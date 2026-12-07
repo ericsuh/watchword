@@ -872,7 +872,10 @@ deletion, (a) every reader and device holds the same erasures, (b) nothing saved
 anywhere, and (c) once every reader has published its bands and everyone has synced until nothing is written, all hold
 the same items. Each run also revokes a device part way through (two in a long run): what a trusted device held of its
 work at the revocation survives everywhere, and no reader accepts a revoked device's band.
-What only the revoked device held is printed, not asserted: 0 to 4 values per standard run.
+What only the revoked device held is printed, not asserted: 0 to 4 values per standard run. A long run (2026-12-07,
+`WATCHWORD_LONG_TESTS=1`, seeds 3125608449 to 3125608451 and 3125608549 to 3125608551: five devices, 1,500 steps, eight
+readers, two devices revoked in each) passed; 0 to 55 values per run were held only by a revoked device, and with
+deletion no reader differed from the devices before republishing.
 
 **Exit criteria, phase 1.**
 
