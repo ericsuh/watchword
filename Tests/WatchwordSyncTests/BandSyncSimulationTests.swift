@@ -24,8 +24,14 @@ import WatchwordTestSupport
 /// - **Revocation.** Part way through, a device is revoked (two in a long run) and the rest carry on without it. A
 ///   revoked device's bands are never fetched again (ADR 0011, departure 5), so what it saved counts as kept only where
 ///   a device still trusted held it at the revocation: that work must then survive everywhere, carried on in the
-///   bands of the devices that read it (the hand-on), and no fresh reader ever accepts a revoked device's band. What
-///   only the revoked device held is printed, not asserted.
+///   bands of the devices that read it (the hand-on), and no device or fresh reader fetches a revoked device's band
+///   after the revocation, let alone accepts one. What only the revoked device held is printed, not asserted.
+/// - **Kinds passed over (review Info D).** Every other device is of the later version and records scan status
+///   (`scanStatus`, joined by `StatusJoinMerger`); the rest are of the earlier version and pass it over: they keep it
+///   in the stash, several carriers' entries of one record side by side, and hand on a revoked carrier's. Part way
+///   through, one of them upgrades and joins what it kept. Every observation a trusted device held at a revocation, in
+///   its store or its stash, must reach every device, every fresh reader of either version, and a reader that carries
+///   the kind.
 ///
 /// Named `LongRunning…` so the nightly widens it (`WATCHWORD_LONG_TESTS=1`) and varies it (`WATCHWORD_TEST_SEED`).
 @Suite("Band sync delivery model")
@@ -62,7 +68,8 @@ struct LongRunningBandSyncSimulationTests {
             views.append(view)
             devices.append(
                 BandTestClient(
-                    deviceID: id, vaultID: BandHousehold.vault, keys: keys, transport: view, bandCount: bandCount))
+                    deviceID: id, vaultID: BandHousehold.vault, keys: keys, transport: view, bandCount: bandCount,
+                    carriesScanStatus: index % 2 == 0))
         }
 
         var savedValues: [UUID: Set<String>] = [:]
@@ -75,19 +82,45 @@ struct LongRunningBandSyncSimulationTests {
         var erased: Set<UUID> = []
         var lostCompareAndSwaps = 0
         var rollbacks = 0
+        var statusGenerator = SeededGenerator(seed: seed ^ 0x5CA7)
+        var savedStatus: [UUID: Set<UInt8>] = [:]
+        var statusBy: [Int: [UUID: Set<UInt8>]] = [:]
+        var droppedStatusWithRevoked = 0
+        var fetchesAtRevocation: [UUID: Int] = [:]
+        let upgradeStep = steps * 2 / 3
+        var upgraded = false
         for step in 0..<steps {
             if revocationSteps.contains(step) {
-                // A device is revoked without warning: what a trusted device held of its work at that moment is kept.
+                // A device is revoked without warning: what a trusted device held of its work at that moment is kept,
+                // in its store or, for a kind it passes over, in its stash.
                 let gone = live.remove(at: Int.random(in: 0..<live.count, using: &generator))
                 var held: [UUID: Set<String>] = [:]
-                for other in live { held.merge(try await presentValues(devices[other])) { $0.union($1) } }
+                var heldStatus: [UUID: Set<UInt8>] = [:]
+                for other in live {
+                    held.merge(try await presentValues(devices[other])) { $0.union($1) }
+                    heldStatus.merge(try await devices[other].heldObservations()) { $0.union($1) }
+                }
                 for (id, values) in savedBy[gone] ?? [:] {
                     let unheld = values.subtracting(held[id] ?? [])
                     droppedWithRevoked += unheld.count
                     savedValues[id]?.subtract(unheld)
                 }
+                for (id, observations) in statusBy[gone] ?? [:] {
+                    let unheld = observations.subtracting(heldStatus[id] ?? [])
+                    droppedStatusWithRevoked += unheld.count
+                    savedStatus[id]?.subtract(unheld)
+                }
                 await keys.retire(device: devices[gone].deviceID)
                 revoked.insert(devices[gone].deviceID)
+                fetchesAtRevocation[devices[gone].deviceID] = await fetches(of: devices[gone].deviceID, in: views)
+            }
+            if step == upgradeStep, !upgraded {
+                // A device of the earlier version upgrades, and joins what it kept of the kind it learns.
+                for index in live where !(await devices[index].carriesScanStatus) {
+                    await devices[index].upgrade()
+                    upgraded = true
+                    break
+                }
             }
             let index = live[Int.random(in: 0..<live.count, using: &generator)]
             let device = devices[index]
@@ -130,6 +163,19 @@ struct LongRunningBandSyncSimulationTests {
             default:
                 lostCompareAndSwaps += try await device.sync().lostCompareAndSwap
             }
+            // Beside that, from a generator of its own (so the histories above stay as they were), a device of the
+            // later version sometimes records a check: of an item it holds, or of a record another device checked.
+            if await device.carriesScanStatus, Int.random(in: 0..<100, using: &statusGenerator) < 12 {
+                let items = try await device.items().keys.sorted { $0.precedes($1) }
+                let known = savedStatus.keys.sorted { $0.precedes($1) }
+                let id =
+                    (Bool.random(using: &statusGenerator) ? items : known).randomElement(using: &statusGenerator)
+                    ?? UUID.random(using: &statusGenerator)
+                let observations = try await device.observe(
+                    UInt8.random(in: 0...255, using: &statusGenerator), of: id)
+                savedStatus[id, default: []].formUnion(observations)
+                statusBy[index, default: [:]][id, default: []].formUnion(observations)
+            }
         }
 
         // Heal, and sync until nothing is written anywhere.
@@ -144,6 +190,7 @@ struct LongRunningBandSyncSimulationTests {
             #expect(try await device.state().erasures == referenceErasures, "seed \(seed)")
         }
         try await expectNothingLost(devices, savedValues: savedValues, erased: erased, seed: seed)
+        try await expectObservations(devices, savedStatus: savedStatus, seed: seed)
 
         // Fresh readers fold the store's bands and random earlier versions of them, in random subsets and orders.
         let histories = await base.allHistories
@@ -155,8 +202,11 @@ struct LongRunningBandSyncSimulationTests {
             let view = HostileBandTransport(
                 base: base, seed: seed &+ 1_000 &+ UInt64(readerIndex), duplicatesAndReorders: true, dropPercent: 60)
             await view.serveStale(history: histories, percent: 40)
+            // Readers of both versions: the earlier passes scan status over, the later joins it.
             let reader = BandTestClient(
-                deviceID: id, vaultID: BandHousehold.vault, keys: keys, transport: view, bandCount: bandCount)
+                deviceID: id, vaultID: BandHousehold.vault, keys: keys, transport: view, bandCount: bandCount,
+                carriesScanStatus: readerIndex % 2 == 1)
+            views.append(view)
             for _ in 0..<Int.random(in: 1...12, using: &generator) {
                 rollbacks += try await reader.pull().rollbacks.count
             }
@@ -180,13 +230,22 @@ struct LongRunningBandSyncSimulationTests {
             readers.append(reader)
         }
         try await expectNothingLost(readers, savedValues: savedValues, erased: erased, seed: seed)
+        try await expectObservations(readers, savedStatus: savedStatus, seed: seed)
+        // No device and no reader fetched a revoked device's band after its revocation (ADR 0011, departure 5).
+        for (gone, before) in fetchesAtRevocation {
+            #expect(await fetches(of: gone, in: views) == before, "seed \(seed): a revoked device's band was fetched")
+        }
         // The run did exercise what it is about: items, stale bands joined and reported, and (on a store that
         // refuses them) compare-and-swaps lost to a second installation.
         #expect(reference.count >= 5 && rollbacks > 0, "seed \(seed): \(reference.count) items, \(rollbacks) rollbacks")
         #expect(revoked.count == revocations && revocations >= 1, "seed \(seed)")
+        // ... and scan status, passed over by the earlier version into its stash.
+        let keptByReader = try await readers[0].state().stash.count
+        #expect(!savedStatus.isEmpty && keptByReader > 0, "seed \(seed): no scan status passed over")
         print(
-            "band delivery model, seed \(seed): \(revoked.count) devices revoked, \(droppedWithRevoked) values held "
-                + "only by a revoked device")
+            "band delivery model, seed \(seed): \(revoked.count) devices revoked, \(droppedWithRevoked) values and "
+                + "\(droppedStatusWithRevoked) observations held only by a revoked device, \(savedStatus.count) "
+                + "records with scan status, \(keptByReader) stash slots in an earlier reader, upgraded: \(upgraded)")
         if run % 2 == 1 { #expect(lostCompareAndSwaps > 0, "seed \(seed)") }
 
         if deletions {
@@ -197,6 +256,7 @@ struct LongRunningBandSyncSimulationTests {
                 #expect(try await BandHousehold.current(client) == settled, "seed \(seed): did not converge")
             }
             try await expectNothingLost(devices + readers, savedValues: savedValues, erased: erased, seed: seed)
+            try await expectObservations(devices + readers, savedStatus: savedStatus, seed: seed)
             print(
                 "band delivery model, seed \(seed): \(erased.count) items erased, \(differedBeforeRepublishing) of "
                     + "\(readerCount) readers differed from the devices before republishing")
@@ -219,6 +279,28 @@ struct LongRunningBandSyncSimulationTests {
                 #expect(lost.isEmpty, "seed \(seed): values lost from \(id): \(lost)")
             }
         }
+    }
+
+    /// Every observation that counts as kept is held by every client: in its store if it carries scan status, and in
+    /// its stash, every carrier's entries side by side, if it passes it over.
+    func expectObservations(_ clients: [BandTestClient], savedStatus: [UUID: Set<UInt8>], seed: UInt64) async throws {
+        for client in clients {
+            let held = try await client.heldObservations()
+            for (id, observations) in savedStatus {
+                let lost = observations.subtracting(held[id] ?? [])
+                #expect(lost.isEmpty, "seed \(seed): observations of \(id) lost: \(lost.sorted())")
+            }
+        }
+    }
+
+    /// How many fetches of `device`'s band names `views` have served.
+    func fetches(of device: UUID, in views: [HostileBandTransport]) async -> Int {
+        let prefix = BandLocation.prefix(BandHousehold.vault, device: device)
+        var count = 0
+        for view in views {
+            for (name, fetched) in await view.fetchCounts where name.hasPrefix(prefix) { count += fetched }
+        }
+        return count
     }
 
     /// Every field value a client holds of each item: shown, in its history, kept as a conflict or retained.

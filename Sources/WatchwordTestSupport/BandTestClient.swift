@@ -8,7 +8,9 @@ import WatchwordSync
 /// One simulated device of an account under the band engine (ADR 0011, "Prototype plan": "a state-sync test client"):
 /// its own store and band state, the fake keyring, the production item merger over it (`FakeItemMerger`, so the
 /// merge is the real `ItemMerge`), and the engine. `save` does what `VaultSession.save` does to the store, as
-/// `SyncTestClient.save` does; `delete` is the engine's own permanent deletion.
+/// `SyncTestClient.save` does; `delete` is the engine's own permanent deletion. A client of the later version
+/// (`carriesScanStatus`, or after `upgrade()`) also carries `scanStatus` records, joined by `StatusJoinMerger`, and
+/// writes them (`observe`); one of the earlier version passes them over (ADR 0011, departure 9).
 public actor BandTestClient {
     public static let schemaVersions: [EnvelopeKind: UInt64] = [.item: ItemCodec.schemaVersion]
 
@@ -22,11 +24,19 @@ public actor BandTestClient {
     public nonisolated let bandCount: Int
     private var tick: TimeInterval = 0
     private var generator: SeededGenerator
+    /// The engine of the later version, once this client carries `scanStatus`; `engine` until then.
+    private var upgradedEngine: BandSyncEngine?
+
+    /// Whether this client carries `scanStatus` records.
+    public var carriesScanStatus: Bool { upgradedEngine != nil }
+
+    /// The engine every call goes through: `engine`, or the later version's once upgraded.
+    public var activeEngine: BandSyncEngine { upgradedEngine ?? engine }
 
     public init(
         deviceID: UUID, vaultID: UUID, keys: FakeAccountKeys, transport: any BandTransport, bandCount: Int = 32,
         store: InMemoryRecordStore = InMemoryRecordStore(),
-        stateStore: InMemoryBandStateStore = InMemoryBandStateStore()
+        stateStore: InMemoryBandStateStore = InMemoryBandStateStore(), carriesScanStatus: Bool = false
     ) {
         self.deviceID = deviceID
         self.vaultID = vaultID
@@ -36,25 +46,92 @@ public actor BandTestClient {
         self.bandCount = bandCount
         generator = SeededGenerator(seed: deviceID.byteArray.reduce(0xBA4D) { $0 &* 31 &+ UInt64($1) })
         keyring = FakeSyncKeyring(deviceID: deviceID, keys: keys)
+        upgradedEngine =
+            carriesScanStatus
+            ? Self.laterEngine(
+                vaultID: vaultID, deviceID: deviceID, store: store, stateStore: stateStore, transport: transport,
+                keyring: keyring, bandCount: bandCount) : nil
         engine = BandSyncEngine(
             vaultID: vaultID, deviceID: deviceID, store: store, stateStore: stateStore, transport: transport,
             keyring: keyring, merger: FakeItemMerger(keyring: keyring),
             configuration: BandSyncConfiguration(schemaVersions: Self.schemaVersions, bandCount: bandCount))
     }
 
+    /// The later version's engine over the same store, state and transport: it carries `scanStatus` too.
+    private static func laterEngine(
+        vaultID: UUID, deviceID: UUID, store: InMemoryRecordStore, stateStore: InMemoryBandStateStore,
+        transport: any BandTransport, keyring: FakeSyncKeyring, bandCount: Int
+    ) -> BandSyncEngine {
+        var schemas = schemaVersions
+        schemas[.scanStatus] = 1
+        return BandSyncEngine(
+            vaultID: vaultID, deviceID: deviceID, store: store, stateStore: stateStore, transport: transport,
+            keyring: keyring, merger: StatusJoinMerger(keyring: keyring),
+            configuration: BandSyncConfiguration(schemaVersions: schemas, bandCount: bandCount))
+    }
+
+    /// Upgrades this client to the later version, which carries `scanStatus`: its next sync joins what it kept of the
+    /// kind (`joinLearnedKinds`).
+    public func upgrade() {
+        if upgradedEngine == nil {
+            upgradedEngine = Self.laterEngine(
+                vaultID: vaultID, deviceID: deviceID, store: store, stateStore: stateStore, transport: transport,
+                keyring: keyring, bandCount: bandCount)
+        }
+    }
+
     @discardableResult
     public func sync() async throws -> BandSyncReport {
-        try await engine.sync()
+        try await activeEngine.sync()
     }
 
     @discardableResult
     public func pull() async throws -> BandSyncReport {
-        try await engine.pull()
+        try await activeEngine.pull()
     }
 
     @discardableResult
     public func publish() async throws -> BandSyncReport {
-        try await engine.publish()
+        try await activeEngine.publish()
+    }
+
+    /// Adds `observation` to this device's scan status of `recordID`, as a device of the later version records a
+    /// check: the observations held so far and the new one, at a version above every status row held. Only a client
+    /// that carries `scanStatus` writes one.
+    @discardableResult
+    public func observe(_ observation: UInt8, of recordID: UUID) async throws -> Set<UInt8> {
+        precondition(carriesScanStatus, "a client of the earlier version writes no scan status")
+        let key = RecordKey(recordID: recordID, kind: .scanStatus)
+        let existing = await store.record(key)
+        var observations: Set<UInt8> = []
+        if let existing { observations = Set(try await keyring.openRecord(existing, schemaVersion: 1)) }
+        observations.insert(observation)
+        let highest = await store.records(in: vaultID, kind: .scanStatus).map(\.version).max() ?? 0
+        let row = try await keyring.sealRecord(
+            observations.sorted(), recordID: recordID, kind: .scanStatus, schemaVersion: 1, vaultID: vaultID,
+            version: max(highest, existing?.version ?? 0) + 1)
+        var change = StoreChange(upserts: [row])
+        change.expectations[key] = existing.map { .version($0.version) } ?? .absent
+        try await store.commit(change)
+        return observations
+    }
+
+    /// Every scan status observation this client holds, by record: in its store, and in the stash it keeps of what
+    /// it passes over (every carrier's entries, opened here only to see them: a client of the earlier version never
+    /// opens them itself).
+    public func heldObservations() async throws -> [UUID: Set<UInt8>] {
+        var held: [UUID: Set<UInt8>] = [:]
+        for row in await store.records(in: vaultID, kind: .scanStatus) {
+            held[row.recordID, default: []].formUnion(try await keyring.openRecord(row, schemaVersion: 1))
+        }
+        for (key, kept) in try await activeEngine.currentState().stash
+        where key.rawKind == EnvelopeKind.scanStatus.rawValue {
+            for entry in kept.records {
+                guard let row = try BandPayload.record(entry, kind: .scanStatus, vaultID: vaultID).row else { continue }
+                held[key.recordID, default: []].formUnion(try await keyring.openRecord(row, schemaVersion: 1))
+            }
+        }
+        return held
     }
 
     /// Creates or replaces an item, as `VaultSession.save` does: a version above every one held, history kept,
@@ -65,7 +142,7 @@ public actor BandTestClient {
         var existing: Item?
         if let existingRow { existing = try await keyring.openItem(existingRow) }
         let highest = await store.records(in: vaultID, kind: .item).map(\.version).max() ?? 0
-        let erased = try await engine.currentState().erasures[RecordKey(recordID: draft.id, kind: .item)]
+        let erased = try await activeEngine.currentState().erasures[RecordKey(recordID: draft.id, kind: .item)]
         var item = draft
         item.vaultID = vaultID
         item.version = max(highest, existing?.version ?? 0, erased?.stamp.version ?? 0) + 1
@@ -103,7 +180,7 @@ public actor BandTestClient {
 
     /// Permanently deletes an item through the engine (ADR 0011, "Deletions").
     public func delete(_ id: UUID) async throws {
-        try await engine.erase(RecordKey(recordID: id, kind: .item))
+        try await activeEngine.erase(RecordKey(recordID: id, kind: .item))
     }
 
     public func item(_ id: UUID) async throws -> Item {
@@ -123,7 +200,7 @@ public actor BandTestClient {
     }
 
     public func state() async throws -> BandSyncState {
-        try await engine.currentState()
+        try await activeEngine.currentState()
     }
 
     /// A validly sealed and signed band of this device at `index`, holding `records` as given, at `counter`: what a
