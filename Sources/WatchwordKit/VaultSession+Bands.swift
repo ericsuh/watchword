@@ -106,10 +106,16 @@ extension VaultSession {
     }
 
     /// The band a signed message names: `BandObject.signedMessage` is `name ‖ 0x00 ‖ envelope`, and a band's name is
-    /// ASCII, so the name ends at the first zero byte.
+    /// ASCII, so the name ends at the first zero byte. The bytes must be the canonical name's bytes exactly, compared
+    /// as bytes, not as `String`s, which compare by canonical equivalence and decode invalid UTF-8 lossily (review
+    /// K1-7): a name is matched on bytes or scalars, never `Character`s. The signature covers the raw bytes.
     static func bandLocation(signedIn message: [UInt8]) -> BandLocation? {
         guard let end = message.firstIndex(of: 0), end <= 128 else { return nil }
-        return BandLocation(name: String(decoding: message[..<end], as: UTF8.self))
+        let bytes = message[..<end]
+        guard let location = BandLocation(name: String(decoding: bytes, as: UTF8.self)),
+            location.name.utf8.elementsEqual(bytes)
+        else { return nil }
+        return location
     }
 
     /// Signs a band twice, the account's Ed25519 key and this device's own, under `SignatureDomain.syncBand` (§7.11).

@@ -152,6 +152,29 @@ struct VaultBandKeyringTests {
         }
     }
 
+    /// Review K1-7: the name a signed message carries is compared as bytes with the canonical name's, so nothing a
+    /// `String` reading would repair (invalid UTF-8, a combining mark after a slash, lower-case hex) names a band.
+    @Test("a signed message names a band only by the canonical name's exact bytes")
+    func bandNameBytes() throws {
+        let location = BandLocation(vaultID: UUID(), device: BandKeyringPair.deviceB, index: 7)
+        let name = Array(location.name.utf8)
+        #expect(VaultSession.bandLocation(signedIn: name + [0, 1, 2]) == location)
+        let slash = try #require(name.firstIndex(of: UInt8(ascii: "/")))
+        var invalid = name
+        invalid[name.count - 1] = 0xFF
+        let variants: [[UInt8]] = [
+            invalid,
+            Array(name[...slash]) + [0xCC, 0x81] + Array(name[(slash + 1)...]),
+            Array(location.name.lowercased().utf8),
+            name + Array(" ".utf8),
+            [UInt8](repeating: UInt8(ascii: "a"), count: 129),
+        ]
+        for variant in variants {
+            #expect(VaultSession.bandLocation(signedIn: variant + [0, 1, 2]) == nil)
+        }
+        #expect(VaultSession.bandLocation(signedIn: name) == nil, "no terminating zero byte")
+    }
+
     @Test("a revoked device's band signature is refused, and it is neither trusted nor listed")
     func revokedAuthor() async throws {
         let pair = try await BandKeyringPair.make()
