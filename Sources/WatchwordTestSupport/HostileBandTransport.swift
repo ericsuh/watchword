@@ -54,7 +54,8 @@ public actor HostileBandTransport: BandTransport {
             listing = try await base.list(prefix: prefix)
         }
         listing.removeAll { dropped.contains($0.name) }
-        servingStale = [:]
+        // What a listing of this prefix chose to serve stale is chosen again; other prefixes' choices stand.
+        servingStale = servingStale.filter { !$0.key.hasPrefix(prefix) }
         if stalePercent > 0 {
             for index in listing.indices {
                 let name = listing[index].name

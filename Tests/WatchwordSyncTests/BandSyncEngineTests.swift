@@ -691,10 +691,11 @@ struct BandSyncEngineTests {
         #expect(try await a.item(id).title == "v2")
     }
 
-    /// Review finding 13: anyone who can create a file can list a band name under a device nobody enrolled. Bands are
-    /// expected only of a device this reader has accepted a band of (and of itself once enrolled), so one junk name
-    /// does not report 31 missing bands of a device that never existed.
-    @Test("a junk band name under an unknown device reports no missing bands")
+    /// Review finding 13: anyone who can create a file can add a band name under a device nobody enrolled. Only the
+    /// registry's devices are listed, so such a name is never listed, fetched or reported, and bands are expected only
+    /// of a device this reader has accepted a band of (and of itself once enrolled): one junk name does not report 31
+    /// missing bands of a device that never existed.
+    @Test("a junk band name under an unknown device is never listed, and reports no missing bands")
     func junkNameReportsNothingMissing() async throws {
         let household = await H.make(2)
         let b = household.devices[1]
@@ -704,7 +705,7 @@ struct BandSyncEngineTests {
         await household.base.tamper(junk.name, contents: [1, 2, 3])
         let report = try await b.pull()
         #expect(report.missing.isEmpty)
-        #expect(report.rejected.map(\.name) == [junk.name])
+        #expect(report.rejected.isEmpty && report.fetched == 0 && report.listed == 64)
     }
 
     @Test("a device whose store and band state were rolled back joins its own bands before writing (P3)")
@@ -784,11 +785,10 @@ struct BandSyncEngineTests {
     }
 
     /// Review finding 2 (the review's PoC1): enrolment writes all N bands at once and the device's registry entry
-    /// travels separately, so a reader can meet a new device's bands before its registry lists it. `untrustedAuthor` is
-    /// remembered under the verification epoch, which moves with the registry (review finding N4): not fetched again
-    /// while the registry stands, and fetched and joined once it catches up, though its author has nothing new to
-    /// write.
-    @Test("a band refused because the reader's registry lagged is fetched again, and joined once it catches up")
+    /// travels separately, so a new device's bands can be on the transport before the reader's registry lists it.
+    /// Only the registry's devices are listed, so such bands are not listed, fetched or refused while the registry
+    /// lags, and are fetched and joined once it catches up, though their author has nothing new to write.
+    @Test("a band of a device the reader's registry does not list yet is fetched and joined once it catches up")
     func registryLag() async throws {
         let household = await H.make(2)
         let (a, b) = (household.devices[0], household.devices[1])
@@ -804,9 +804,9 @@ struct BandSyncEngineTests {
             merger: FakeItemMerger(keyring: b.keyring),
             configuration: BandSyncConfiguration(schemaVersions: BandTestClient.schemaVersions))
         let first = try await reader.pull()
-        #expect(first.rejected.count == 32 && first.joined == 32)
-        #expect(first.rejected.allSatisfy { $0.reason == .keyring(.untrustedAuthor(a.deviceID)) })
-        // Remembered until the registry moves: the next sync fetches nothing.
+        #expect(first.rejected.isEmpty && first.fetched == 32 && first.joined == 32)
+        #expect(try await reader.store.record(RecordKey(recordID: id, kind: .item)) == nil)
+        // Until the registry moves, the next sync fetches nothing.
         #expect(try await reader.pull().fetched == 0)
         await gated.trust(a.deviceID)
         let caughtUp = try await reader.pull()

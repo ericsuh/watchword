@@ -203,7 +203,7 @@ public struct BandSyncReport: Sendable {
 /// - `publish` writes the bands an own write changed (lazily: merging alone is no reason to write), all N at
 ///   enrolment, each with a new counter and the table of the device's band counters, through a conditional
 ///   replacement that, if it loses, fetches what is there, joins it and writes again.
-/// - `pull` lists; skips every band whose token has not moved since it was last accepted; checks the container, the
+/// - `pull` lists the bands of each device the registry trusts, and its own; skips every band whose token has not moved since it was last accepted; checks the container, the
 ///   kind and the context before decryption, the signature, then the AEAD, the payload, and each record's own context
 ///   and band, in that order; ignores whole any copy that fails a check; joins every record of every copy that passes
 ///   through the `RecordMerger`; joins a band below the high-water mark and reports it; and commits the join to the
@@ -383,8 +383,16 @@ public actor BandSyncEngine {
             state.refused = [:]
             state.refusalEpoch = epoch
         }
-        let listing = try await transport.list(prefix: SyncObjectLocation.vaultPrefix(vaultID))
-        report.listed = listing.count
+        // Listed device by device (ADR 0011, "Retired bands"): only devices the registry trusts, and this one, never a
+        // retired ID, so that a sync lists, fetches and verifies nothing of the retired IDs whose bands stay on the
+        // transport, and nothing under an ID no registry lists, which anyone who can create a file could add.
+        let readable = await keyring.trustedAuthors(vaultID: vaultID).union([deviceID]).subtracting(retired)
+        var listing: [BandListingEntry] = []
+        for device in readable.sorted(by: { $0.precedes($1) }) {
+            let entries = try await transport.list(prefix: BandLocation.prefix(vaultID, device: device))
+            report.listed += entries.count
+            listing += entries.filter { BandLocation(name: $0.name)?.device == device }
+        }
         // A name listed twice with different tokens is fetched: the token cannot be trusted to say it has not moved.
         var tokens: [String: BandChangeToken?] = [:]
         for entry in listing {
@@ -422,7 +430,7 @@ public actor BandSyncEngine {
             return true
         }
         try await fetchAndJoin(candidates, state: &state, report: &report)
-        noteWithholding(bands.map(\.0), retired: retired, state: &state, report: &report)
+        noteWithholding(bands.map(\.0), listedDevices: readable, state: &state, report: &report)
         try await stateStore.saveBandState(state)
         return report
     }
@@ -489,11 +497,11 @@ public actor BandSyncEngine {
     }
 
     /// Reports what the listing lacks (ADR 0011, "Withholding"): every band of a device this reader has accepted a
-    /// band of is expected, since an enrolled device always has all N; a band below the floor its device's later bands
-    /// set is frozen. Missing own bands are written again (A1 deleted them, open question 4), unless none is listed,
-    /// which looks like a reset and is left to the person.
+    /// band of, and whose bands it listed, is expected, since an enrolled device always has all N; a band below the
+    /// floor its device's later bands set is frozen. Missing own bands are written again (A1 deleted them, open
+    /// question 4), unless none is listed, which looks like a reset and is left to the person.
     private func noteWithholding(
-        _ listed: [BandLocation], retired: Set<UUID>, state: inout BandSyncState, report: inout BandSyncReport
+        _ listed: [BandLocation], listedDevices: Set<UUID>, state: inout BandSyncState, report: inout BandSyncReport
     ) {
         let present = Set(listed.map { BandKey(device: $0.device, index: $0.index) })
         // Only a device this reader has accepted a band of, and itself once enrolled: a name in the listing alone is
@@ -501,7 +509,7 @@ public actor BandSyncEngine {
         var devices = Set(state.highWater.keys.map(\.device))
         if state.enrolled { devices.insert(deviceID) }
         for device in devices.sorted(by: { $0.precedes($1) }) {
-            guard !retired.contains(device) else { continue }
+            guard listedDevices.contains(device) else { continue }
             if device == deviceID, !state.enrolled { continue }
             let mine = (0..<state.bandCount).map { BandKey(device: device, index: $0) }
             let absent = mine.filter { !present.contains($0) }

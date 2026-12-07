@@ -39,6 +39,13 @@ public protocol BandKeyring: Sendable {
     /// are never fetched again, and what this device joined of them is handed on (ADR 0011, "Retired bands").
     func retiredAuthors(vaultID: UUID) async -> Set<UUID>
 
+    /// The device IDs whose bands this device lists for `vaultID`: the registry's devices that may write to it now
+    /// (registered, not revoked). The engine lists each one's bands by its prefix, and nothing else, so that a sync
+    /// costs nothing for a retired ID whose bands stay on the transport, nor for a name under an ID no registry lists
+    /// (ADR 0011, "Retired bands"). A device whose registry entry has not arrived yet (registry lag) is listed once it
+    /// has. Needs public state only, so it works while locked.
+    func trustedAuthors(vaultID: UUID) async -> Set<UUID>
+
     /// What this device checks a band of `vaultID` against, as opaque bytes compared for equality only: the registry
     /// entries it trusts and those it shows revoked, and the IDs of the vault keys it holds. It changes whenever any of
     /// them does. A band refused for its bytes (a bad signature by a known author, a failed AEAD, a malformed payload)

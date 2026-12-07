@@ -52,6 +52,11 @@ extension FakeSyncKeyring: BandKeyring {
         }
     }
 
+    /// The devices whose signatures verify now: the registry's devices, registered and not revoked.
+    public func trustedAuthors(vaultID: UUID) async -> Set<UUID> {
+        await keys.trustedDevices()
+    }
+
     /// The trusted devices, the retired ones and the vault's key IDs, each sorted: what a band is checked against.
     public func verificationEpoch(vaultID: UUID) async -> [UInt8] {
         func bytes(_ ids: Set<UUID>) -> [UInt8] {
@@ -62,8 +67,8 @@ extension FakeSyncKeyring: BandKeyring {
     }
 }
 
-/// A band keyring whose registry has not yet heard of some devices: their signatures are `untrustedAuthor` until
-/// `trust` is called (registry lag, review finding 2: enrolment writes all N bands at once, and the device's registry
+/// A band keyring whose registry has not yet heard of some devices: their bands are not listed, and their signatures
+/// are `untrustedAuthor`, until `trust` is called (registry lag, review finding 2: enrolment writes all N bands at once, and the device's registry
 /// entry travels separately). Its verification epoch moves when `trust` is called, as `BandKeyring.verificationEpoch`
 /// requires of every keyring whose trusted registry entries change (review finding N4).
 public actor GatedBandKeyring: BandKeyring {
@@ -106,6 +111,11 @@ public actor GatedBandKeyring: BandKeyring {
 
     public func retiredAuthors(vaultID: UUID) async -> Set<UUID> {
         await base.retiredAuthors(vaultID: vaultID)
+    }
+
+    /// The base's trusted devices less those this registry has not heard of yet.
+    public func trustedAuthors(vaultID: UUID) async -> Set<UUID> {
+        await base.trustedAuthors(vaultID: vaultID).subtracting(untrusted)
     }
 
     public func verificationEpoch(vaultID: UUID) async -> [UInt8] {

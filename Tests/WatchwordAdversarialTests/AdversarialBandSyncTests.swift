@@ -152,11 +152,10 @@ struct AdversarialBandSyncTests {
     }
 
     /// The second review's PoC-N4 (and I5). Anyone who can create a file in the vault's folder (A1, or in phase 2 a
-    /// member on a file provider, A4) adds band names under device IDs no registry lists, each
-    /// a well-formed container and envelope (the context is public) with any signature. Each is refused as
-    /// `untrustedAuthor` and remembered under the verification epoch, so it costs one fetch per change of the reader's
-    /// registry or keys, never one per sync, while a registry that lagged is still looked at again once it moves.
-    @Test("names under device IDs no registry lists are fetched once per change of registry, not at every sync")
+    /// member on a file provider, A4) adds band names under device IDs no registry lists, each a well-formed container
+    /// and envelope (the context is public) with any signature. A reader lists only its registry's devices, so these
+    /// are never listed or fetched, at any sync or change of registry: they cost nothing (ADR 0011, "Retired bands").
+    @Test("names under device IDs no registry lists are never listed or fetched")
     func unknownAuthorsRememberedUnderTheEpoch() async throws {
         let household = await H.make(2)
         let b = household.devices[1]
@@ -174,14 +173,12 @@ struct AdversarialBandSyncTests {
         }
 
         let first = try await b.pull()
-        #expect(first.fetched == names.count)
-        #expect(first.rejected.count == names.count)
-        #expect(first.rejected.allSatisfy { $0.reason == .keyring(.untrustedAuthor(stranger)) })
+        #expect(first.fetched == 0 && first.rejected.isEmpty && first.listed == 64)
         for _ in 0..<3 { #expect(try await b.pull().fetched == 0) }
-        // The registry moves: everything refused under the old epoch is looked at once more, then remembered again.
+        // The registry moves: still nothing of the stranger's is listed.
         await household.keys.trust(device: H.randomID(using: &generator))
-        #expect(try await b.pull().fetched == names.count)
-        #expect(try await b.pull().fetched == 0)
+        let moved = try await b.pull()
+        #expect(moved.fetched == 0 && moved.listed == 64)
     }
 
     /// The second review's PoC-N3. Anyone who can create a file under an own band's name (A1, or in phase 2 a member

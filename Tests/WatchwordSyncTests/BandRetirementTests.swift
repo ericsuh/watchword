@@ -431,9 +431,11 @@ struct BandRetirementTests {
         }
     }
 
-    /// Exit criterion 6 (docs/adr/0011-state-based-sync.md): with K retired IDs' bands present, a sync's downloads and
-    /// verifications do not grow with K, only its listing entries, N for each.
-    @Test("a sync's downloads and verifications stay flat as retired IDs' bands pile up", arguments: [0, 10, 50])
+    /// Exit criterion 6 (docs/adr/0011-state-based-sync.md): with K retired IDs' bands present on the transport, which
+    /// nothing deletes, a sync's listing calls, listing entries, downloads and verifications do not grow with K: a reader
+    /// lists the trusted devices' bands alone, device by device, and fetches what moved.
+    @Test(
+        "a sync's listing, downloads and verifications stay flat as retired IDs' bands pile up", arguments: [0, 10, 50])
     func flatCost(_ retiredCount: Int) async throws {
         let household = await H.make(2)
         let (a, b) = (household.devices[0], household.devices[1])
@@ -465,7 +467,11 @@ struct BandRetirementTests {
         let counts = await counter.counts
         #expect(report.fetched == 1 && report.verified == 1 && report.joined == 1, "\(retiredCount)")
         #expect(counts.fetches == 1, "\(retiredCount)")
-        #expect(report.listed == 32 * (2 + retiredCount), "\(retiredCount)")
+        // One listing per live device, and the publish's listing of the reader's own bands.
+        #expect(report.listed == 32 * 2 && counts.listedEntries == 32 * 3 && counts.lists == 3, "\(retiredCount)")
+        #expect(
+            await household.base.allObjects.keys.filter { $0.hasPrefix(BandLocation.prefix(H.vault)) }.count
+                == 32 * (2 + retiredCount))
         await counter.resetCounts()
         let quiet = try await reader.sync()
         let quietFetches = await counter.counts.fetches
@@ -475,7 +481,7 @@ struct BandRetirementTests {
         let lateCounter = HostileBandTransport(base: household.base)
         let late = await household.device(UUID.random(using: &generator), transport: lateCounter)
         let first = try await late.pull()
-        #expect(first.fetched == 64 && first.verified == 64, "\(retiredCount)")
+        #expect(first.fetched == 64 && first.verified == 64 && first.listed == 64, "\(retiredCount)")
         #expect(try await late.item(id).title == "one edit")
     }
 }
