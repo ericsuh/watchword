@@ -55,6 +55,32 @@ struct BandHousehold {
         return maximumRounds
     }
 
+    /// `count` record IDs drawn from `seed`, each in a band of its own under `client`'s current key.
+    static func idsInDistinctBands(_ count: Int, of client: BandTestClient, seed: UInt64) async throws -> [UUID] {
+        var generator = SeededGenerator(seed: seed)
+        var ids: [UUID] = []
+        var bands: Set<Int> = []
+        while ids.count < count {
+            let id = UUID.random(using: &generator)
+            if bands.insert(try await client.band(of: id)).inserted { ids.append(id) }
+        }
+        return ids
+    }
+
+    /// A record ID drawn from `generator` that falls in band `index` (or, with `notIn`, in none of those).
+    static func id(
+        inBand index: Int? = nil, notIn excluded: Set<Int> = [], of client: BandTestClient,
+        using generator: inout SeededGenerator
+    ) async throws -> UUID {
+        while true {
+            let id = UUID.random(using: &generator)
+            let band = try await client.band(of: id)
+            if let index, band != index { continue }
+            if excluded.contains(band) { continue }
+            return id
+        }
+    }
+
     static func current(_ client: BandTestClient) async throws -> [UUID: Item] {
         try await client.items().mapValues(MergeFixtures.current)
     }
@@ -263,6 +289,30 @@ struct BandSyncEngineTests {
         #expect(items[mine]?.title == "first installation" && items[theirs]?.title == "second installation")
         #expect(await household.base.copies(of: name).isEmpty)
         #expect(try await H.current(a) == H.current(b))
+    }
+
+    /// Review finding 15: each band's join is committed alone, so a save that lands during a pull costs the one band
+    /// whose join it touched, never the whole pull, and a busy device's first sync of a large vault still finishes.
+    @Test("a save during a pull costs only the band its join touched; the rest is joined and not fetched again")
+    func commitPerBand() async throws {
+        let household = await H.make(2)
+        let (a, b) = (household.devices[0], household.devices[1])
+        try await household.settle()
+        let ids = try await H.idsInDistinctBands(6, of: a, seed: 0xC0_15)
+        for id in ids { try await a.save(Household.login(id, title: "from A")) }
+        try await a.sync()
+        let armed = ArmedRecordStore(base: b.store)
+        let reader = BandSyncEngine(
+            vaultID: H.vault, deviceID: b.deviceID, store: armed, stateStore: b.stateStore,
+            transport: household.base, keyring: b.keyring, merger: FakeItemMerger(keyring: b.keyring),
+            configuration: BandSyncConfiguration(schemaVersions: BandTestClient.schemaVersions))
+        await armed.arm()
+        let first = try await reader.pull()
+        #expect(first.storeChanged && first.fetched == 6 && first.joined == 5)
+        #expect(await b.store.records(in: H.vault, kind: .item).count == 5)
+        let second = try await reader.pull()
+        #expect(second.fetched == 1 && !second.storeChanged)
+        #expect(await b.store.records(in: H.vault, kind: .item).count == 6)
     }
 
     static func stampedLogin(_ id: UUID, title: String, version: UInt64, device: UUID) -> Item {

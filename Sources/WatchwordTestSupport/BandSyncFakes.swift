@@ -1,5 +1,6 @@
 import Foundation
 import WatchwordEnvelope
+import WatchwordStore
 import WatchwordSync
 
 /// The band keyring over the fakes' keyed checksum (docs/adr/0011-state-based-sync.md, "Prototype plan"): not
@@ -50,4 +51,41 @@ extension FakeSyncKeyring: BandKeyring {
             throw SyncKeyringError.authenticationFailed
         }
     }
+}
+
+/// A record store whose next commits fail, once armed, as if the person had saved meanwhile
+/// (`RecordStoreError.versionConflict`): what a busy device's sync meets (review findings 1 and 15).
+public actor ArmedRecordStore: RecordStore {
+    static let noRecord = UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
+    public let base: InMemoryRecordStore
+    private var failures = 0
+    /// Commits that have failed so far.
+    public private(set) var failed = 0
+
+    public init(base: InMemoryRecordStore) {
+        self.base = base
+    }
+
+    /// Makes the next `count` commits that change something fail.
+    public func arm(failing count: Int = 1) {
+        failures = count
+    }
+
+    public func loadAccount() async throws -> AccountRecord? { try await base.loadAccount() }
+    public func record(_ key: RecordKey) async throws -> StoredRecord? { await base.record(key) }
+    public func records(in vaultID: UUID, kind: EnvelopeKind) async throws -> [StoredRecord] {
+        await base.records(in: vaultID, kind: kind)
+    }
+
+    public func commit(_ change: StoreChange) async throws {
+        if failures > 0, !change.upserts.isEmpty || !change.deletions.isEmpty {
+            failures -= 1
+            failed += 1
+            throw RecordStoreError.versionConflict(
+                recordID: change.upserts.first?.recordID ?? change.deletions.first?.recordID ?? Self.noRecord)
+        }
+        try await base.commit(change)
+    }
+
+    public func eraseAll() async throws { try await base.eraseAll() }
 }

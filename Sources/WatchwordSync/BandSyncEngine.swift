@@ -105,8 +105,8 @@ public struct BandSyncReport: Sendable {
     public var deferred: [String] = []
     /// The vault locked part-way: what was joined so far is kept, nothing more is opened or written.
     public var locked = false
-    /// The store changed under the join (the person saved meanwhile): nothing of it was applied, and the next sync
-    /// tries again.
+    /// The store changed under a band's join (the person saved meanwhile): nothing of that band was applied, and the
+    /// next sync fetches it again. Each band's join is committed alone, so the other bands stand (review finding 15).
     public var storeChanged = false
     /// Retirement records acted on, by retired device.
     public var retired: [UUID] = []
@@ -206,7 +206,9 @@ public actor BandSyncEngine {
         try await exclusively {
             var state = try await self.loadState()
             var report = try await self.pull(state: &state)
-            if !report.locked, !report.storeChanged {
+            // A band whose join met a save is fetched again next time; it holds nothing back from publishing, which
+            // joins each own band again before writing it.
+            if !report.locked {
                 report.absorb(try await self.publish(state: &state))
             }
             return report
@@ -523,17 +525,17 @@ public actor BandSyncEngine {
         var changed: Set<RecordKey> = []
     }
 
-    /// Fetches, checks and joins `bands`, and commits the join. Every copy of a name is checked alone; one that fails
-    /// any check is ignored whole and changes nothing (P6), and the name is looked at again only when its token moves.
+    /// Fetches, checks and joins `bands`, committing each band's join alone, conditionally on the rows it read (review
+    /// finding 15): a save that lands meanwhile costs the band whose join it touched, which is fetched again next time,
+    /// and nothing else. Every copy of a name is checked alone; one that fails any check is ignored whole and changes
+    /// nothing (P6), and the name is looked at again only when its token moves.
     private func fetchAndJoin(
         _ bands: [(BandLocation, BandChangeToken?)], state: inout BandSyncState, report: inout BandSyncReport
     ) async throws {
         guard !bands.isEmpty else { return }
-        var next = state
-        var working = Working(erasures: state.erasures)
-        var acceptedTokens: [(BandLocation, BandChangeToken)] = []
-        var ownFetched: [Int: BandChangeToken] = [:]
-        bandLoop: for (location, _) in bands {
+        let currentKey = try? await keyring.currentKeyID(vaultID: vaultID)
+        for (location, _) in bands {
+            if report.locked { break }
             let fetched: BandFetch?
             do {
                 fetched = try await transport.fetch(
@@ -545,8 +547,11 @@ public actor BandSyncEngine {
             }
             guard let fetched else { continue }
             report.fetched += 1
+            var next = state
+            var working = Working(erasures: state.erasures)
             var bandFailed = fetched.omitted > 0
             var deferred = false
+            var joinedCopies = 0
             var verified: [(BandObject, EnvelopeContext)] = []
             // Signatures and everything that needs no key first, for every copy (§7.4).
             for copy in Self.distinct(fetched.copies) {
@@ -588,7 +593,7 @@ public actor BandSyncEngine {
                         try await join(record, into: &working, state: next)
                     }
                     report.passedOver += opened.payload.passedOver
-                    report.joined += 1
+                    joinedCopies += 1
                     next.highWater[key] = max(next.highWater[key] ?? 0, opened.payload.counter)
                     if !opened.payload.records.isEmpty { next.carrying.insert(key) }
                     for (index, value) in opened.payload.counters.enumerated() where value > 0 {
@@ -610,7 +615,7 @@ public actor BandSyncEngine {
                     report.deferred.append(location.name)
                     if case SyncKeyringError.locked = error {
                         report.locked = true
-                        break bandLoop
+                        break
                     }
                 } catch let error where Self.isFatal(error) {
                     throw error
@@ -621,14 +626,24 @@ public actor BandSyncEngine {
                     if Self.isLaterFormat(error) { report.requiresNewerVersion = true }
                 }
             }
+            // Commit this band's join, conditionally on every row it read; a save meanwhile costs this band alone.
+            guard try await commit(working, report: &report) else { continue }
+            report.joined += joinedCopies
+            try await settle(working, into: &next, currentKey: currentKey)
             if location.device == deviceID {
                 // Own band: the next write replaces exactly what was read, and a copy that failed is junk it removes.
-                if !deferred { ownFetched[location.index] = fetched.token }
+                if !deferred { next.ownTokens[location.index] = fetched.token }
                 if bandFailed { next.dirtyBands.insert(location.index) }
             }
-            if !deferred { acceptedTokens.append((location, fetched.token)) }
+            if !deferred { next.accepted[location.name] = fetched.token }
+            state = next
+            try await stateStore.saveBandState(state)
         }
-        // Commit the join, conditionally on every row it read.
+    }
+
+    /// Commits one band's join conditionally on every row it read. `false`, with `storeChanged` reported, when a row
+    /// changed meanwhile (the person saved): nothing of the band is applied, and it is fetched again next time.
+    private func commit(_ working: Working, report: inout BandSyncReport) async throws -> Bool {
         var change = StoreChange()
         for key in working.changed {
             let original = working.original[key] ?? nil
@@ -645,12 +660,17 @@ public actor BandSyncEngine {
                 try await store.commit(change)
             } catch RecordStoreError.versionConflict {
                 report.storeChanged = true
-                return
+                return false
             }
         }
         report.applied += working.changed.count
+        return true
+    }
+
+    /// What a committed join leaves in the state: its erasures, the bands its own writes mark, and the merge results
+    /// it stored, which alone are no reason to write.
+    private func settle(_ working: Working, into next: inout BandSyncState, currentKey: UUID?) async throws {
         next.erasures = working.erasures
-        let currentKey = try? await keyring.currentKeyID(vaultID: vaultID)
         for key in working.ownWrites {
             if let currentKey {
                 next.dirtyBands.insert(try await band(of: key.recordID, keyID: currentKey))
@@ -664,9 +684,6 @@ public actor BandSyncEngine {
                 next.mergeWritten[key] = RecordStamp(row)
             }
         }
-        for (location, token) in acceptedTokens { next.accepted[location.name] = token }
-        for (index, token) in ownFetched { next.ownTokens[index] = token }
-        state = next
     }
 
     /// Opens one verified copy: the AEAD, the payload, which must say where it was found, and each record's own
