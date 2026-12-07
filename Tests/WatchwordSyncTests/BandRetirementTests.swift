@@ -16,6 +16,8 @@ struct BandRetirementTests {
     /// P7: a clean-up loses nothing. After a retired ID's bands are cleaned up, a device that never read them reaches
     /// the same state as one that did, and a band of that ID served later changes nothing. The retired device stands
     /// for a restore's old ID or a lost device; A1 then serves one of its old bands again (a replay of a deleted file).
+    /// A device that did not accept every band of the ID at its listed token cannot clean it up (review finding N1);
+    /// one that did can, and the other acts on its record, handing on what it accepted first.
     @Test("a clean-up loses nothing, even for a device that never read the retired bands (P7)")
     func cleanUpLosesNothing() async throws {
         let household = await H.make(3)
@@ -36,17 +38,21 @@ struct BandRetirementTests {
 
         // Not every device may be cleaned up: only one the registry shows revoked.
         await #expect(throws: BandSyncError.notRevoked(b.deviceID)) { try await a.engine.cleanUp(retired: b.deviceID) }
-        let report = try await a.engine.cleanUp(retired: retired.deviceID)
+        // A never accepted R's last band, which is fetched no more: A deletes nothing.
+        await #expect(throws: BandSyncError.retiredBandsNotJoined(retired.deviceID)) {
+            try await a.engine.cleanUp(retired: retired.deviceID)
+        }
+        #expect(await household.base.allObjects.keys.filter { BandLocation(name: $0)?.device == retired.deviceID }.count == 32)
+        let report = try await b.engine.cleanUp(retired: retired.deviceID)
         #expect(report.deleted.count == 32 && report.bandsWritten.count == 32)
         let names = await household.base.allObjects.keys
         #expect(!names.contains { BandLocation(name: $0)?.device == retired.deviceID })
         #expect(
-            names.contains(RetirementLocation(vaultID: H.vault, retired: retired.deviceID, cleaner: a.deviceID).name))
+            names.contains(RetirementLocation(vaultID: H.vault, retired: retired.deviceID, cleaner: b.deviceID).name))
 
-        // B acts on the record: what it accepted beyond the record's counters is written into its own bands at once.
-        let bReport = try await b.sync()
-        #expect(bReport.retired == [retired.deviceID])
-        #expect(bReport.bandsWritten.contains(try await b.band(of: ids[0])))
+        // A acts on the record: it hands on what it accepted of R before forgetting R.
+        let aReport = try await a.sync()
+        #expect(aReport.retired == [retired.deviceID])
         try await household.settle([a, b])
 
         // A device that never read R's bands reaches the same state.
@@ -108,6 +114,115 @@ struct BandRetirementTests {
         try await late.pull()
         #expect(try await late.item(x).title == "only R and A's store")
         #expect(try await late.item(y).title == "A's own, band 0")
+    }
+
+    /// The second review's PoC-N1. A and R hold X; R edits it; A's merge of R's version fails for a reason of A's own
+    /// (`resultNotSealable`, a legitimate state: F1.4, SEC9), so A keeps R's version aside and expects to fetch R's band
+    /// again. R is then revoked, and its bands are fetched no more: R's edit is held by A only in its quarantine. A's
+    /// clean-up used to delete all 32 of R's bands; now it refuses and deletes nothing, the report names R, and B, which
+    /// joined R's edit before the revocation, cleans R up instead, losing nothing for a device that joins later.
+    @Test("a clean-up refuses while the cleaner holds a retired device's version only aside (P7)")
+    func cleanUpRefusesWhileTheQuarantineHoldsTheRetiredWork() async throws {
+        let household = await H.make(3)
+        let (a, b, r) = (household.devices[0], household.devices[1], household.devices[2])
+        var generator = SeededGenerator(seed: 0xA11)
+        let x = H.randomID(using: &generator)
+        try await a.save(H.login(x, title: "A's version"))
+        try await household.settle()
+        try await r.edit(x) { $0.title = "R's edit" }
+        try await r.sync()
+        try await b.pull()
+        let switchboard = MergeSwitch(failing: [x])
+        let engine = BandSyncEngine(
+            vaultID: H.vault, deviceID: a.deviceID, store: a.store, stateStore: a.stateStore,
+            transport: household.base, keyring: a.keyring,
+            merger: SwitchableBandMerger(base: FakeItemMerger(keyring: a.keyring), switchboard: switchboard),
+            configuration: BandSyncConfiguration(schemaVersions: BandTestClient.schemaVersions))
+        #expect(try await engine.sync().recordsRefused.map(\.reason) == [.mergeFailed(x)])
+
+        await household.keys.retire(device: r.deviceID)
+        await switchboard.heal()
+        await #expect(throws: BandSyncError.retiredBandsNotJoined(r.deviceID)) {
+            try await engine.cleanUp(retired: r.deviceID)
+        }
+        let names = await household.base.allObjects.keys
+        #expect(names.filter { BandLocation(name: $0)?.device == r.deviceID }.count == 32)
+        #expect(!names.contains { RetirementLocation(name: $0) != nil })
+        #expect(try await engine.sync().retiredHeldAside == [r.deviceID])
+        #expect(try await a.state().quarantine.contains { $0.carriedBy == r.deviceID && $0.record.key.recordID == x })
+
+        #expect(try await b.engine.cleanUp(retired: r.deviceID).deleted.count == 32)
+        try await household.settle([a, b])
+        let late = await household.device(H.randomID(using: &generator))
+        try await late.sync()
+        #expect(try await late.item(x).title == "R's edit")
+    }
+
+    /// Review finding N1, the quarantine on its own: an entry carried by the retired device (here written into the state
+    /// directly, as a stale entry would be) holds the clean-up back though every band of the ID was accepted at its
+    /// listed token, since that version is in no band this device writes.
+    @Test("a clean-up refuses while the quarantine holds anything the retired device carried")
+    func cleanUpRefusesForAnyQuarantinedEntryOfTheRetiredDevice() async throws {
+        let household = await H.make(3)
+        let (a, r) = (household.devices[0], household.devices[2])
+        var generator = SeededGenerator(seed: 0xA12)
+        let x = H.randomID(using: &generator)
+        try await r.save(H.login(x, title: "R's"))
+        try await household.settle()
+        await household.keys.retire(device: r.deviceID)
+        var state = try await a.state()
+        let row = try await a.keyring.sealItem(H.stampedLogin(x, title: "kept aside", version: 9, device: r.deviceID))
+        state.quarantine.insert(
+            QuarantinedRecord(record: BandRecord(key: row.key, row: row, erasure: nil), carriedBy: r.deviceID))
+        await a.stateStore.tamper(vaultID: H.vault, state)
+        await #expect(throws: BandSyncError.retiredBandsNotJoined(r.deviceID)) {
+            try await a.engine.cleanUp(retired: r.deviceID)
+        }
+        #expect(await household.base.allObjects.keys.filter { BandLocation(name: $0)?.device == r.deviceID }.count == 32)
+    }
+
+    /// A band transport that rewrites one name when a retirement record is created: the retired installation, still
+    /// running, writing a band between a clean-up's check and its deletions (or A1 moving the token).
+    actor ChangingOnCreate: BandTransport {
+        let base: InMemoryBandTransport
+        let name: String
+        init(base: InMemoryBandTransport, name: String) {
+            self.base = base
+            self.name = name
+        }
+        func list(prefix: String) async throws -> [BandListingEntry] { await base.list(prefix: prefix) }
+        func fetch(_ name: String, maximumLength: Int, maximumCopies: Int) async throws -> BandFetch? {
+            await base.fetch(name, maximumLength: maximumLength, maximumCopies: maximumCopies)
+        }
+        func put(_ name: String, contents: [UInt8], expecting: BandChangeToken?) async throws -> BandChangeToken {
+            try await base.put(name, contents: contents, expecting: expecting)
+        }
+        func delete(_ name: String) async throws { await base.delete(name) }
+        func create(_ name: String, contents: [UInt8]) async throws {
+            try await base.create(name, contents: contents)
+            await base.moveToken(self.name)
+        }
+    }
+
+    /// Review finding N1: the clean-up deletes only the bands it checked, at the tokens it checked. One that changed
+    /// after the check (a revoked installation still writing) is not deleted unread: the clean-up stops, deleting
+    /// nothing, and its retirement record stands for a later one.
+    @Test("a clean-up deletes nothing if a retired band changed after its check")
+    func cleanUpDeletesOnlyWhatItChecked() async throws {
+        let household = await H.make(3)
+        let (a, r) = (household.devices[0], household.devices[2])
+        try await household.settle()
+        await household.keys.retire(device: r.deviceID)
+        let changing = ChangingOnCreate(
+            base: household.base, name: BandLocation(vaultID: H.vault, device: r.deviceID, index: 7).name)
+        let cleaner = BandSyncEngine(
+            vaultID: H.vault, deviceID: a.deviceID, store: a.store, stateStore: a.stateStore, transport: changing,
+            keyring: a.keyring, merger: FakeItemMerger(keyring: a.keyring),
+            configuration: BandSyncConfiguration(schemaVersions: BandTestClient.schemaVersions))
+        await #expect(throws: BandSyncError.retiredBandsNotJoined(r.deviceID)) {
+            try await cleaner.cleanUp(retired: r.deviceID)
+        }
+        #expect(await household.base.allObjects.keys.filter { BandLocation(name: $0)?.device == r.deviceID }.count == 32)
     }
 
     /// Review note I2: a clean-up whose own pull meets a save (or the vault locking) has not joined everything it must

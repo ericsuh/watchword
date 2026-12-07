@@ -114,6 +114,59 @@ public actor GatedBandKeyring: BandKeyring {
     }
 }
 
+/// Which records' merges fail until healed: a merge the reader cannot complete (`ItemMergeError.resultNotSealable`, the
+/// join of two versions over the payload limit, F1.4 and SEC9), which the band engine counts as the reader's own
+/// refusal (`mergeFailed`).
+public actor MergeSwitch {
+    public private(set) var failing: Set<UUID>
+
+    public init(failing: Set<UUID>) {
+        self.failing = failing
+    }
+
+    public func heal() {
+        failing = []
+    }
+
+    public func fails(_ recordID: UUID) -> Bool {
+        failing.contains(recordID)
+    }
+}
+
+/// `FakeItemMerger` whose merges of the records a `MergeSwitch` names fail (review findings N1 and N2).
+public struct SwitchableBandMerger: BandRecordMerger {
+    public let base: FakeItemMerger
+    public let switchboard: MergeSwitch
+
+    public init(base: FakeItemMerger, switchboard: MergeSwitch) {
+        self.base = base
+        self.switchboard = switchboard
+    }
+
+    public func merge(local: StoredRecord, remote: StoredRecord) async throws -> MergeDecision {
+        if await switchboard.fails(local.recordID) { throw ItemMergeError.resultNotSealable(local.recordID) }
+        return try await base.merge(local: local, remote: remote)
+    }
+
+    public func admit(_ record: StoredRecord) async throws {
+        try await base.admit(record)
+    }
+
+    public func erasureSummary(of record: StoredRecord) async throws -> [UInt8] {
+        try await base.erasureSummary(of: record)
+    }
+
+    public func resolveErasure(_ summary: [UInt8], of record: StoredRecord, above version: UInt64) async throws
+        -> ErasureDecision
+    {
+        try await base.resolveErasure(summary, of: record, above: version)
+    }
+
+    public func joinErasureSummaries(_ first: [UInt8], _ second: [UInt8], kind: EnvelopeKind) async throws -> [UInt8] {
+        try await base.joinErasureSummaries(first, second, kind: kind)
+    }
+}
+
 /// A record store whose next commits fail, once armed, as if the person had saved meanwhile
 /// (`RecordStoreError.versionConflict`): what a busy device's sync meets (review findings 1 and 15).
 public actor ArmedRecordStore: RecordStore {

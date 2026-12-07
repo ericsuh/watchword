@@ -49,6 +49,11 @@ public enum BandSyncError: Error, Equatable, Sendable {
     case notRevoked(UUID)
     /// The cleaning device could not confirm that all its own bands are on the transport, so it deletes nothing.
     case ownBandsNotConfirmed
+    /// The cleaning device cannot show that everything it took from the retired ID is in its own bands (review finding
+    /// N1): it holds some of it only aside (the quarantine), or a band of that ID is listed at a token it did not accept
+    /// (refused for a reason of its own, deferred, or never read before the revocation). It deletes nothing; a device
+    /// that accepted every band of the ID can clean it up.
+    case retiredBandsNotJoined(UUID)
     /// No counter above the last one exists.
     case counterExhausted
     /// The store lists none of this device's bands although it enrolled: a reset (§7.10). Nothing is uploaded unasked;
@@ -158,6 +163,10 @@ public struct BandSyncReport: Sendable {
     public var lostCompareAndSwap = 0
     /// Band names deleted by a clean-up.
     public var deleted: [String] = []
+    /// Retired devices whose versions this device holds only aside, in its quarantine: their bands are fetched no more
+    /// (decision 3), so nothing but the person brings those versions back, and no clean-up of them by this device
+    /// deletes anything (review finding N1).
+    public var retiredHeldAside: [UUID] = []
 
     public init() {}
 
@@ -188,6 +197,7 @@ public struct BandSyncReport: Sendable {
         uploadedBytes += other.uploadedBytes
         lostCompareAndSwap += other.lostCompareAndSwap
         deleted += other.deleted
+        retiredHeldAside = Array(Set(retiredHeldAside).union(other.retiredHeldAside)).sorted { $0.precedes($1) }
     }
 }
 
@@ -332,6 +342,17 @@ public actor BandSyncEngine {
             // A pull that locked or met a save has not joined everything: nothing is deleted, and the caller hears so as
             // it would after the publish (review note I2).
             guard !report.locked, !report.storeChanged else { throw BandSyncError.ownBandsNotConfirmed }
+            // Never-lose-data before clean-up progress (P7, review finding N1): what this device took from the retired
+            // ID must be in what it writes, so nothing of it may be held only aside, and every band of it listed must
+            // be one this device accepted at the token listed now. A band it refused for a reason of its own (a merge
+            // that failed, a version out of reach, the quarantine full), deferred, or never read before the revocation
+            // is fetched no more, so it would be gone.
+            guard !state.quarantine.contains(where: { $0.carriedBy == retired }) else {
+                throw BandSyncError.retiredBandsNotJoined(retired)
+            }
+            let checked = try await self.retiredTokens(retired)
+            guard checked.allSatisfy({ name, tokens in tokens.count == 1 && state.accepted[name] == tokens.first })
+            else { throw BandSyncError.retiredBandsNotJoined(retired) }
             // Everything joined from the retired ID is in the store now (its bands are fetched no more, decision 3):
             // what each own band must hold once this clean-up has written it.
             let joined = try await self.joinedState(state)
@@ -374,8 +395,11 @@ public actor BandSyncEngine {
             } catch BandTransportError.objectExists {
                 // Written by an earlier clean-up of this device that stopped before deleting: it stands.
             }
-            let theirs = try await self.transport.list(prefix: BandLocation.prefix(self.vaultID, device: retired))
-            for name in Set(theirs.map(\.name)) where BandLocation(name: name)?.device == retired {
+            // Only what was checked: a band of the ID changed since (a revoked installation still writing, or A1) is
+            // not deleted unread.
+            let theirs = try await self.retiredTokens(retired)
+            guard theirs == checked else { throw BandSyncError.retiredBandsNotJoined(retired) }
+            for name in theirs.keys.sorted() {
                 try await self.transport.delete(name)
                 report.deleted.append(name)
             }
@@ -384,6 +408,16 @@ public actor BandSyncEngine {
             try await self.stateStore.saveBandState(state)
             return report
         }
+    }
+
+    /// Every name listed under the retired ID's bands, with every token it is listed under.
+    private func retiredTokens(_ retired: UUID) async throws -> [String: Set<BandChangeToken>] {
+        var tokens: [String: Set<BandChangeToken>] = [:]
+        for entry in try await transport.list(prefix: BandLocation.prefix(vaultID, device: retired))
+        where BandLocation(name: entry.name)?.device == retired {
+            tokens[entry.name, default: []].insert(entry.token)
+        }
+        return tokens
     }
 
     /// Every carried record the store holds, by its version, and every erasure this device knows: what a clean-up's
@@ -520,6 +554,7 @@ public actor BandSyncEngine {
         }
         try await fetchAndJoin(candidates, state: &state, report: &report)
         noteWithholding(bands.map(\.0), retired: retired, state: &state, report: &report)
+        report.retiredHeldAside = Set(state.quarantine.map(\.carriedBy)).intersection(retired).sorted { $0.precedes($1) }
         try await stateStore.saveBandState(state)
         return report
     }
@@ -885,7 +920,7 @@ public actor BandSyncEngine {
             highWater = max(highWater, bandHighest)
             try await settle(working, into: &next, currentKey: currentKey)
             for record in joinedRecords {
-                next.quarantine.remove(QuarantinedRecord(record: record, carriedBy: location.device))
+                Self.release(supersededBy: record, carriedBy: location.device, in: &next)
             }
             if location.device == deviceID {
                 // Own band: the next write replaces exactly what was read. A copy that failed is junk the next write
@@ -971,7 +1006,7 @@ public actor BandSyncEngine {
         guard try await commit(working, report: &report) else { return }
         try await settle(working, into: &next, currentKey: currentKey)
         for entry in joined {
-            next.quarantine.remove(QuarantinedRecord(record: entry.record, carriedBy: entry.carriedBy))
+            Self.release(supersededBy: entry.record, carriedBy: entry.carriedBy, in: &next)
         }
         for (name, awaiting) in awaitingRetry where !unresolved.contains(name) {
             remember(name, token: awaiting.token, outcome: outcomes[name] ?? .retry, state: &next)
@@ -987,6 +1022,30 @@ public actor BandSyncEngine {
             highest = max(highest, try await store.records(in: vaultID, kind: kind).map(\.version).max() ?? 0)
         }
         return highest
+    }
+
+    /// Takes out of the quarantine every version of a record that one joined from the same carrier supersedes (review
+    /// note I1): the same bytes, or a later version and erasure of the carrier's. A carrier's band is its joined state
+    /// and contains the band it last wrote (P3: an owner joins its own band before writing it, carrying on even what
+    /// it could not join, finding N2), so what it carried before is in what it carries now, and joined here. Without
+    /// this a refused version stayed after the record moved on, and filled the carrier's share of the quarantine.
+    static func release(supersededBy record: BandRecord, carriedBy carrier: UUID, in state: inout BandSyncState) {
+        guard !state.quarantine.isEmpty else { return }
+        state.quarantine = state.quarantine.filter {
+            !($0.carriedBy == carrier && $0.record.key == record.key && covers(record, $0.record))
+        }
+    }
+
+    /// Whether `newer`, from the carrier of `older`, holds everything `older` did by the carrier's word.
+    static func covers(_ newer: BandRecord, _ older: BandRecord) -> Bool {
+        if newer == older { return true }
+        if let old = older.row {
+            guard let new = newer.row, new == old || new.version > old.version else { return false }
+        }
+        if let old = older.erasure {
+            guard let new = newer.erasure, new.stamp >= old.stamp else { return false }
+        }
+        return true
     }
 
     /// Keeps a record aside, with the device whose band carried it, unless the quarantine has no room for that device.

@@ -172,6 +172,35 @@ struct BandSyncEngineTests {
         #expect(try await b.item(id).title == "kept")
     }
 
+    /// Review note I1: a version refused for a reason of the reader's own is kept aside, and once the same carrier's
+    /// band holds a later version of the record, joined, the entry leaves: the carrier's later state contains its
+    /// earlier one. Before, only the same bytes took an entry out, so stale entries stayed and filled the carrier's share.
+    @Test("a version kept aside leaves the quarantine once its carrier's later version is joined")
+    func supersededQuarantineEntryLeaves() async throws {
+        let household = await H.make(2)
+        let (a, b) = (household.devices[0], household.devices[1])
+        var generator = SeededGenerator(seed: 0x11_01)
+        let x = UUID.random(using: &generator)
+        try await a.save(Household.login(x, title: "A's version"))
+        try await household.settle()
+        try await b.edit(x) { $0.title = "B's first edit" }
+        try await b.sync()
+        let switchboard = MergeSwitch(failing: [x])
+        let engine = BandSyncEngine(
+            vaultID: H.vault, deviceID: a.deviceID, store: a.store, stateStore: a.stateStore,
+            transport: household.base, keyring: a.keyring,
+            merger: SwitchableBandMerger(base: FakeItemMerger(keyring: a.keyring), switchboard: switchboard),
+            configuration: BandSyncConfiguration(schemaVersions: BandTestClient.schemaVersions))
+        #expect(try await engine.pull().recordsRefused.map(\.reason) == [.mergeFailed(x)])
+        #expect(try await a.state().quarantine.count == 1)
+        await switchboard.heal()
+        try await b.edit(x) { $0.title = "B's second edit" }
+        try await b.sync()
+        #expect(try await engine.pull().recordsRefused.isEmpty)
+        #expect(try await a.item(x).title == "B's second edit")
+        #expect(try await a.state().quarantine.isEmpty)
+    }
+
     /// Review note I4: a permanent deletion of a row at U5's ceiling would be stamped above it, and every reader would
     /// refuse that erasure for good. It is refused here instead, recording nothing and deleting nothing.
     @Test("a deletion that would be stamped above the version ceiling is refused, and nothing is recorded")
