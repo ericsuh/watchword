@@ -1,0 +1,960 @@
+import Foundation
+import WatchwordEnvelope
+import WatchwordStore
+
+/// The band engine's settings (docs/adr/0011-state-based-sync.md). Prototype phase 1.
+public struct BandSyncConfiguration: Sendable {
+    /// The record kinds this device carries, with each one's schema version (bound into every record envelope's
+    /// context). A device's own bands hold only these kinds.
+    public var schemaVersions: [EnvelopeKind: UInt64]
+    /// N: how many bands each device keeps per vault (ADR 0011, "Band count"). A power of two.
+    public var bandCount: Int
+    /// Copies of one band name fetched and checked; more are counted, not read.
+    public var maximumCopiesPerBand = 16
+    /// Conditional writes of one band that lose the compare-and-swap before the publish gives up for this sync.
+    public var maximumPutAttempts = 4
+
+    public init(schemaVersions: [EnvelopeKind: UInt64], bandCount: Int = BandFormat.defaultBandCount) {
+        precondition(BandFormat.bandCounts.contains(bandCount), "a band count must be a power of two up to 256")
+        self.schemaVersions = schemaVersions
+        self.bandCount = bandCount
+    }
+
+    /// The most one band object may be: a full envelope, a signature and the container (SEC9: an envelope is at most
+    /// `Envelope.maximumLength`). Open question 2 is what a device does when its join of a band would pass it.
+    public var maximumBandLength: Int {
+        Envelope.maximumLength + BandObject.maximumSignatureLength + 17
+    }
+}
+
+public enum BandSyncError: Error, Equatable, Sendable {
+    /// `sync`, `pull`, `publish`, `erase` or `cleanUp` was called while another of them was running.
+    case syncInProgress
+    /// The stored state is for another band count: a different N is a later format (ADR 0011, decision 1).
+    case bandCountChanged(stored: Int, configured: Int)
+    /// A clean-up of a device the registry does not show revoked: a device that is merely silent is never cleaned up
+    /// (ADR 0011, "Cleaning up a retired ID").
+    case notRevoked(UUID)
+    /// The cleaning device could not confirm that all its own bands are on the transport, so it deletes nothing.
+    case ownBandsNotConfirmed
+    /// No counter above the last one exists.
+    case counterExhausted
+    /// The store lists none of this device's bands although it enrolled: a reset (§7.10). Nothing is uploaded unasked;
+    /// phase 2 wires the person's answer (open question 4).
+    case resetSuspected
+}
+
+/// Why a band or retirement record was ignored whole (ADR 0011, "Band contents and integrity").
+public enum BandRejectionReason: Sendable, Equatable {
+    case format(BandFormatError)
+    case envelope(EnvelopeError)
+    case keyring(SyncKeyringError)
+    /// The payload names another vault, device, index, count or counter than where it was found and what its container
+    /// and context say.
+    case locationMismatch
+    /// A record's envelope claims another record, vault, kind, key or version than its entry: a swap inside a validly
+    /// signed band.
+    case recordContextMismatch(UUID)
+    /// A record whose keyed digest maps to another band than the one it was found in.
+    case wrongBand(UUID)
+    /// The merger could not join a record (it does not open, or opens to another item).
+    case mergeFailed(UUID)
+    /// The merger returned a result the engine must not store.
+    case invalidMergeResult(UUID)
+}
+
+public struct BandRejection: Sendable, Equatable {
+    public var name: String
+    public var reason: BandRejectionReason
+
+    public init(name: String, reason: BandRejectionReason) {
+        self.name = name
+        self.reason = reason
+    }
+}
+
+/// What one pull, publish or clean-up did.
+public struct BandSyncReport: Sendable {
+    /// Listing entries returned, duplicates included.
+    public var listed = 0
+    /// Names fetched (each counts once, whatever its copies).
+    public var fetched = 0
+    /// Copies whose signature was checked.
+    public var verified = 0
+    /// Copies decrypted.
+    public var opened = 0
+    /// Copies joined whole.
+    public var joined = 0
+    /// Records whose stored row or erasure changed.
+    public var applied = 0
+    /// Copies ignored whole for failing a check.
+    public var rejected: [BandRejection] = []
+    /// Bands joined although below the high-water mark for their device and band: a rollback, reported.
+    public var rollbacks: [BandLocation] = []
+    /// Bands held below the counter a later band of their device says they reached: frozen, reported.
+    public var frozen: [BandLocation] = []
+    /// Bands of a device this reader expects (it enrolled, and is not retired or cleaned up) that the listing lacks:
+    /// withheld or deleted, reported.
+    public var missing: [BandLocation] = []
+    /// A band or record of a later format or an unknown critical kind was refused alone.
+    public var requiresNewerVersion = false
+    /// Records of an ignorable kind this version does not carry, passed over unread (ADR 0009). They stay in their
+    /// writers' bands; phase 2 has a version that learns the kind fetch every band once again, whatever its token.
+    public var passedOver = 0
+    /// Bands this sync left for later: a key this device does not hold yet, or the vault locked.
+    public var deferred: [String] = []
+    /// The vault locked part-way: what was joined so far is kept, nothing more is opened or written.
+    public var locked = false
+    /// The store changed under the join (the person saved meanwhile): nothing of it was applied, and the next sync
+    /// tries again.
+    public var storeChanged = false
+    /// Retirement records acted on, by retired device.
+    public var retired: [UUID] = []
+    /// Retirement records held until this device's registry shows the device revoked.
+    public var retirementsHeld: [UUID] = []
+    /// Own bands written, by index.
+    public var bandsWritten: [Int] = []
+    /// Bytes uploaded in bands and retirement records.
+    public var uploadedBytes = 0
+    /// Conditional writes that lost the compare-and-swap and were joined and written again.
+    public var lostCompareAndSwap = 0
+    /// Band names deleted by a clean-up.
+    public var deleted: [String] = []
+
+    public init() {}
+
+    mutating func absorb(_ other: BandSyncReport) {
+        listed += other.listed
+        fetched += other.fetched
+        verified += other.verified
+        opened += other.opened
+        joined += other.joined
+        applied += other.applied
+        rejected += other.rejected
+        rollbacks += other.rollbacks
+        frozen += other.frozen
+        missing += other.missing
+        requiresNewerVersion = requiresNewerVersion || other.requiresNewerVersion
+        passedOver += other.passedOver
+        deferred += other.deferred
+        locked = locked || other.locked
+        storeChanged = storeChanged || other.storeChanged
+        retired += other.retired
+        retirementsHeld += other.retirementsHeld
+        bandsWritten += other.bandsWritten
+        uploadedBytes += other.uploadedBytes
+        lostCompareAndSwap += other.lostCompareAndSwap
+        deleted += other.deleted
+    }
+}
+
+/// State-based sync over banded files (docs/adr/0011-state-based-sync.md, decision 1), beside `SyncEngine`, which it
+/// does not touch. Prototype phase 1: no `VaultSession` integration, no persistence, no staging while locked.
+///
+/// Each device keeps N bands per vault on a `BandTransport`, each holding the device's joined state of the records
+/// whose keyed digest falls in it. Nothing is a log: there is no sequence to keep, no gap to stop at, no snapshot.
+///
+/// - `publish` writes the bands an own write changed (lazily: merging alone is no reason to write), all N at
+///   enrolment, each with a new counter and the table of the device's band counters, through a conditional
+///   replacement that, if it loses, fetches what is there, joins it and writes again.
+/// - `pull` lists; skips every band whose token has not moved since it was last accepted; checks the container, the
+///   kind and the context before decryption, the signature, then the AEAD, the payload, and each record's own context
+///   and band, in that order; ignores whole any copy that fails a check; joins every record of every copy that passes
+///   through the `RecordMerger`; joins a band below the high-water mark and reports it; and commits the join to the
+///   store conditionally on the rows it read.
+/// - A retired device's bands are listed and never fetched; a retirement record is acted on once the registry shows
+///   the device revoked. `cleanUp` is the administrator's clean-up.
+///
+/// Erasures are part of the joined state (ADR 0011, "Deletions"). `erase` is this device's own permanent deletion.
+public actor BandSyncEngine {
+    public let vaultID: UUID
+    public let deviceID: UUID
+    public let store: any RecordStore
+    public let stateStore: any BandStateStore
+    public let transport: any BandTransport
+    public let keyring: any BandKeyring
+    public let merger: any RecordMerger
+    public let configuration: BandSyncConfiguration
+
+    private var running = false
+    private struct DigestKey: Hashable {
+        var recordID: UUID
+        var keyID: UUID
+    }
+    private var digests: [DigestKey: UInt64] = [:]
+
+    public init(
+        vaultID: UUID, deviceID: UUID, store: any RecordStore, stateStore: any BandStateStore,
+        transport: any BandTransport, keyring: any BandKeyring, merger: any RecordMerger,
+        configuration: BandSyncConfiguration
+    ) {
+        self.vaultID = vaultID
+        self.deviceID = deviceID
+        self.store = store
+        self.stateStore = stateStore
+        self.transport = transport
+        self.keyring = keyring
+        self.merger = merger
+        self.configuration = configuration
+    }
+
+    // MARK: - Entry points
+
+    /// A pull, then a publish of whatever own writes changed.
+    @discardableResult
+    public func sync() async throws -> BandSyncReport {
+        try await exclusively {
+            var state = try await self.loadState()
+            var report = try await self.pull(state: &state)
+            if !report.locked, !report.storeChanged {
+                report.absorb(try await self.publish(state: &state))
+            }
+            return report
+        }
+    }
+
+    @discardableResult
+    public func pull() async throws -> BandSyncReport {
+        try await exclusively {
+            var state = try await self.loadState()
+            return try await self.pull(state: &state)
+        }
+    }
+
+    @discardableResult
+    public func publish() async throws -> BandSyncReport {
+        try await exclusively {
+            var state = try await self.loadState()
+            return try await self.publish(state: &state)
+        }
+    }
+
+    /// This device's own permanent deletion of a record (PRD F7.6): what it had seen of the record becomes an erasure,
+    /// joined with any it knows, the row is deleted conditionally on the version read, and the record's band is
+    /// written at the next publish. Phase 2 decides whether `VaultSession`'s deletions keep going through a recording
+    /// store instead, and signs the erasure before the deletion commits (Z28), as the log does.
+    public func erase(_ key: RecordKey) async throws {
+        try await exclusively {
+            var state = try await self.loadState()
+            guard let row = try await self.store.record(key), row.vaultID == self.vaultID else { return }
+            let (next, overflow) = row.version.addingReportingOverflow(1)
+            guard !overflow else { throw ItemMergeError.versionOverflow }
+            let summary = try await self.merger.erasureSummary(of: row)
+            let erasure = try await self.joined(
+                state.erasures[key],
+                Erasure(stamp: RecordStamp(version: next, device: self.deviceID, deleted: true), summary: summary),
+                kind: key.kind)
+            let band = try await self.band(
+                of: key.recordID, keyID: try await self.keyring.currentKeyID(vaultID: self.vaultID))
+            try await self.store.commit(StoreChange(conditionalDeletions: [key: row.version]))
+            state.erasures[key] = erasure
+            state.dirtyBands.insert(band)
+            try await self.stateStore.saveBandState(state)
+        }
+    }
+
+    /// The administrator's clean-up of a retired device ID (ADR 0011, "Cleaning up a retired ID"), in the ADR's order:
+    /// join what this device accepts of it (a pull: after the revocation, nothing new is accepted, decision 3), write
+    /// all N of its own bands and confirm they are listed, write the retirement record, and only then delete that ID's
+    /// bands. Who may clean up (an administrator on the head held, in a shared vault) is phase 2's; here any device of
+    /// the account may, as in a private vault.
+    @discardableResult
+    public func cleanUp(retired: UUID) async throws -> BandSyncReport {
+        try await exclusively {
+            guard await self.keyring.retiredAuthors(vaultID: self.vaultID).contains(retired) else {
+                throw BandSyncError.notRevoked(retired)
+            }
+            var state = try await self.loadState()
+            var report = try await self.pull(state: &state)
+            guard !report.locked, !report.storeChanged else { return report }
+            state.dirtyBands = Set(0..<state.bandCount)
+            try await self.stateStore.saveBandState(state)
+            report.absorb(try await self.publish(state: &state))
+            // Confirmed only if every own band is listed with the token this device wrote.
+            let own = try await self.transport.list(prefix: BandLocation.prefix(self.vaultID, device: self.deviceID))
+            var listed: [String: Set<BandChangeToken>] = [:]
+            for entry in own { listed[entry.name, default: []].insert(entry.token) }
+            for index in 0..<state.bandCount {
+                let name = BandLocation(vaultID: self.vaultID, device: self.deviceID, index: index).name
+                guard let token = state.ownTokens[index], listed[name] == [token] else {
+                    throw BandSyncError.ownBandsNotConfirmed
+                }
+            }
+            let location = RetirementLocation(vaultID: self.vaultID, retired: retired, cleaner: self.deviceID)
+            let payload = RetirementPayload(
+                vaultID: self.vaultID, retired: retired, cleaner: self.deviceID, bandCount: state.bandCount,
+                counters: (0..<state.bandCount).map { state.highWater[BandKey(device: retired, index: $0)] ?? 0 })
+            let keyID = try await self.keyring.currentKeyID(vaultID: self.vaultID)
+            let envelope = try await self.keyring.sealBand(
+                payload.encoded(), context: location.envelopeContext(keyID: keyID))
+            let signature = try await self.keyring.signBand(
+                BandObject.signedMessage(name: location.name, envelope: envelope), author: self.deviceID)
+            let bytes = BandObject(bandCount: state.bandCount, counter: 0, signature: signature, envelope: envelope)
+                .serialized()
+            do {
+                try await self.transport.create(location.name, contents: bytes)
+                report.uploadedBytes += bytes.count
+            } catch BandTransportError.objectExists {
+                // Written by an earlier clean-up of this device that stopped before deleting: it stands.
+            }
+            let theirs = try await self.transport.list(prefix: BandLocation.prefix(self.vaultID, device: retired))
+            for name in Set(theirs.map(\.name)) where BandLocation(name: name)?.device == retired {
+                try await self.transport.delete(name)
+                report.deleted.append(name)
+            }
+            self.forget(retired, in: &state)
+            state.cleanedUp.insert(retired)
+            try await self.stateStore.saveBandState(state)
+            return report
+        }
+    }
+
+    /// The state this engine holds now, for tests and phase 2's screens.
+    public func currentState() async throws -> BandSyncState {
+        try await loadState()
+    }
+
+    private func exclusively<T: Sendable>(_ body: () async throws -> T) async throws -> T {
+        guard !running else { throw BandSyncError.syncInProgress }
+        running = true
+        defer { running = false }
+        return try await body()
+    }
+
+    private func loadState() async throws -> BandSyncState {
+        guard let state = try await stateStore.loadBandState(vaultID: vaultID) else {
+            return BandSyncState(vaultID: vaultID, bandCount: configuration.bandCount)
+        }
+        guard state.bandCount == configuration.bandCount else {
+            throw BandSyncError.bandCountChanged(stored: state.bandCount, configured: configuration.bandCount)
+        }
+        return state
+    }
+
+    // MARK: - Assignment
+
+    /// A record's band under `keyID` (ADR 0011, "Bands"), through the keyring, which alone holds the band key.
+    func band(of recordID: UUID, keyID: UUID) async throws -> Int {
+        let key = DigestKey(recordID: recordID, keyID: keyID)
+        if let digest = digests[key] { return BandFormat.band(ofDigest: digest, bandCount: configuration.bandCount) }
+        let digest = try await keyring.bandDigest(of: recordID, vaultID: vaultID, keyID: keyID)
+        digests[key] = digest
+        return BandFormat.band(ofDigest: digest, bandCount: configuration.bandCount)
+    }
+
+    // MARK: - Pull
+
+    private func pull(state: inout BandSyncState) async throws -> BandSyncReport {
+        var report = BandSyncReport()
+        let retired = await keyring.retiredAuthors(vaultID: vaultID)
+        let listing = try await transport.list(prefix: SyncObjectLocation.vaultPrefix(vaultID))
+        report.listed = listing.count
+        // A name listed twice with different tokens is fetched: the token cannot be trusted to say it has not moved.
+        var tokens: [String: BandChangeToken?] = [:]
+        for entry in listing {
+            if let existing = tokens[entry.name], existing != entry.token {
+                tokens[entry.name] = .some(nil)
+            } else if tokens[entry.name] == nil {
+                tokens[entry.name] = .some(entry.token)
+            }
+        }
+        var bands: [(BandLocation, BandChangeToken?)] = []
+        var retirements: [(RetirementLocation, BandChangeToken?)] = []
+        for (name, token) in tokens {
+            if let location = BandLocation(name: name), location.vaultID == vaultID {
+                bands.append((location, token))
+            } else if let location = RetirementLocation(name: name), location.vaultID == vaultID {
+                retirements.append((location, token))
+            }
+        }
+        bands.sort { $0.0.name < $1.0.name }
+        retirements.sort { $0.0.name < $1.0.name }
+
+        try await processRetirements(retirements, retired: retired, state: &state, report: &report)
+
+        // The hand-on (ADR 0011, decision 3): a device that has stopped being accepted had its content joined here;
+        // this device writes again each own band that holds what it brought, so a device joining later finds it.
+        for device in retired.subtracting(state.handedOn) where device != deviceID {
+            for index in 0..<state.bandCount where state.carrying.contains(BandKey(device: device, index: index)) {
+                state.dirtyBands.insert(index)
+            }
+            state.handedOn.insert(device)
+        }
+
+        let candidates = bands.filter { location, token in
+            guard location.index < state.bandCount else { return false }
+            if state.cleanedUp.contains(location.device) || retired.contains(location.device) { return false }
+            if let token, state.accepted[location.name] == token { return false }
+            return true
+        }
+        try await fetchAndJoin(candidates, state: &state, report: &report)
+        noteWithholding(bands.map(\.0), retired: retired, state: &state, report: &report)
+        try await stateStore.saveBandState(state)
+        return report
+    }
+
+    /// Reports what the listing lacks (ADR 0011, "Withholding"): every band of a device this reader has accepted a
+    /// band of is expected, since an enrolled device always has all N; a band below the floor its device's later bands
+    /// set is frozen. Missing own bands are written again (A1 deleted them, open question 4), unless none is listed,
+    /// which looks like a reset and is left to the person.
+    private func noteWithholding(
+        _ listed: [BandLocation], retired: Set<UUID>, state: inout BandSyncState, report: inout BandSyncReport
+    ) {
+        let present = Set(listed.map { BandKey(device: $0.device, index: $0.index) })
+        var devices = Set(state.highWater.keys.map(\.device))
+        devices.formUnion(listed.map(\.device))
+        for device in devices.sorted(by: { $0.precedes($1) }) {
+            guard !retired.contains(device), !state.cleanedUp.contains(device) else { continue }
+            if device == deviceID, !state.enrolled { continue }
+            let mine = (0..<state.bandCount).map { BandKey(device: device, index: $0) }
+            let absent = mine.filter { !present.contains($0) }
+            if device == deviceID, absent.count < state.bandCount {
+                state.dirtyBands.formUnion(absent.map(\.index))
+            }
+            report.missing += absent.map { BandLocation(vaultID: vaultID, device: device, index: $0.index) }
+            for key in mine where present.contains(key) {
+                if let floor = state.floors[key], floor > (state.highWater[key] ?? 0) {
+                    report.frozen.append(BandLocation(vaultID: vaultID, device: device, index: key.index))
+                }
+            }
+        }
+    }
+
+    private func forget(_ device: UUID, in state: inout BandSyncState) {
+        for index in 0..<state.bandCount {
+            let key = BandKey(device: device, index: index)
+            state.highWater[key] = nil
+            state.floors[key] = nil
+            state.carrying.remove(key)
+            state.accepted[BandLocation(vaultID: vaultID, device: device, index: index).name] = nil
+        }
+    }
+
+    private func processRetirements(
+        _ retirements: [(RetirementLocation, BandChangeToken?)], retired: Set<UUID>, state: inout BandSyncState,
+        report: inout BandSyncReport
+    ) async throws {
+        for (location, token) in retirements where !state.cleanedUp.contains(location.retired) {
+            if let token, state.accepted[location.name] == token { continue }
+            guard
+                let fetched = try await transport.fetch(
+                    location.name, maximumLength: 1 << 20, maximumCopies: configuration.maximumCopiesPerBand)
+            else { continue }
+            report.fetched += 1
+            var payload: RetirementPayload?
+            for copy in Set(fetched.copies) {
+                do {
+                    let object = try BandObject.parse(copy)
+                    let header = try EnvelopeHeader.parse(object.envelope, expecting: .syncRetirement).header
+                    let context = location.envelopeContext(keyID: header.keyID)
+                    _ = try Envelope.parse(object.envelope, expecting: context)
+                    report.verified += 1
+                    try await keyring.verifyBand(
+                        object.signature,
+                        over: BandObject.signedMessage(name: location.name, envelope: object.envelope),
+                        author: location.cleaner, vaultID: vaultID)
+                    let plaintext = try await keyring.openBand(object.envelope, context: context)
+                    report.opened += 1
+                    let parsed = try RetirementPayload.parse(plaintext)
+                    guard parsed.location == location, parsed.bandCount == state.bandCount,
+                        object.bandCount == state.bandCount
+                    else { throw BandRejectionReason.locationMismatch }
+                    payload = parsed
+                    break
+                } catch let error where Self.defers(error) {
+                    if case SyncKeyringError.locked = error { report.locked = true }
+                    report.deferred.append(location.name)
+                    break
+                } catch {
+                    report.rejected.append(BandRejection(name: location.name, reason: Self.reason(error)))
+                    if Self.isLaterFormat(error) { report.requiresNewerVersion = true }
+                }
+            }
+            guard let payload else {
+                if !report.deferred.contains(location.name), let token { state.accepted[location.name] = token }
+                continue
+            }
+            // Acted on only once this device's own registry shows the ID revoked; held, and looked at again, until.
+            guard retired.contains(payload.retired) else {
+                report.retirementsHeld.append(payload.retired)
+                continue
+            }
+            // What this device accepted beyond the record's counters rests on files about to go: rewrite the own bands
+            // that hold it (the same index under the same key).
+            for index in 0..<state.bandCount {
+                let key = BandKey(device: payload.retired, index: index)
+                if state.carrying.contains(key), (state.highWater[key] ?? 0) > payload.counters[index] {
+                    state.dirtyBands.insert(index)
+                }
+            }
+            forget(payload.retired, in: &state)
+            state.cleanedUp.insert(payload.retired)
+            if let token { state.accepted[location.name] = token }
+            report.retired.append(payload.retired)
+        }
+    }
+
+    // MARK: - Checking and joining bands
+
+    /// One verified copy of a band, opened and parsed.
+    private struct OpenedBand {
+        var location: BandLocation
+        var keyID: UUID
+        var payload: BandPayload
+    }
+
+    /// The join in progress: rows and erasures as the bands make them, applied to the store in one commit.
+    private struct Working {
+        var original: [RecordKey: StoredRecord?] = [:]
+        var rows: [RecordKey: StoredRecord?] = [:]
+        var erasures: [RecordKey: Erasure]
+        var ownWrites: Set<RecordKey> = []
+        var mergeWrites: Set<RecordKey> = []
+        var changed: Set<RecordKey> = []
+    }
+
+    /// Fetches, checks and joins `bands`, and commits the join. Every copy of a name is checked alone; one that fails
+    /// any check is ignored whole and changes nothing (P6), and the name is looked at again only when its token moves.
+    private func fetchAndJoin(
+        _ bands: [(BandLocation, BandChangeToken?)], state: inout BandSyncState, report: inout BandSyncReport
+    ) async throws {
+        guard !bands.isEmpty else { return }
+        var next = state
+        var working = Working(erasures: state.erasures)
+        var acceptedTokens: [(BandLocation, BandChangeToken)] = []
+        var ownFetched: [Int: BandChangeToken] = [:]
+        bandLoop: for (location, _) in bands {
+            let fetched: BandFetch?
+            do {
+                fetched = try await transport.fetch(
+                    location.name, maximumLength: configuration.maximumBandLength,
+                    maximumCopies: configuration.maximumCopiesPerBand)
+            } catch let error as SyncTransportError where !error.stopsSync {
+                report.deferred.append(location.name)
+                continue
+            }
+            guard let fetched else { continue }
+            report.fetched += 1
+            var bandFailed = fetched.omitted > 0
+            var deferred = false
+            var verified: [(BandObject, EnvelopeContext)] = []
+            // Signatures and everything that needs no key first, for every copy (§7.4).
+            for copy in Self.distinct(fetched.copies) {
+                do {
+                    let object = try BandObject.parse(copy)
+                    let header = try EnvelopeHeader.parse(object.envelope, expecting: .syncBand).header
+                    guard object.bandCount == next.bandCount else {
+                        throw BandFormatError.unsupportedBandCount(object.bandCount)
+                    }
+                    let context = location.envelopeContext(
+                        keyID: header.keyID, bandCount: object.bandCount, counter: object.counter)
+                    _ = try Envelope.parse(object.envelope, expecting: context)
+                    report.verified += 1
+                    try await keyring.verifyBand(
+                        object.signature,
+                        over: BandObject.signedMessage(name: location.name, envelope: object.envelope),
+                        author: location.device, vaultID: vaultID)
+                    verified.append((object, context))
+                } catch let error where Self.defers(error) {
+                    deferred = true
+                    report.deferred.append(location.name)
+                } catch {
+                    bandFailed = true
+                    report.rejected.append(BandRejection(name: location.name, reason: Self.reason(error)))
+                    if Self.isLaterFormat(error) { report.requiresNewerVersion = true }
+                }
+            }
+            // Then, with the vault key, the AEAD, the payload and each record, and the join, a copy at a time.
+            for (object, context) in verified {
+                let before = working
+                do {
+                    let opened = try await open(object, context: context, at: location, state: next)
+                    report.opened += 1
+                    let key = BandKey(device: location.device, index: location.index)
+                    if let mark = next.highWater[key], opened.payload.counter < mark {
+                        report.rollbacks.append(location)
+                    }
+                    for record in opened.payload.records {
+                        try await join(record, into: &working, state: next)
+                    }
+                    report.passedOver += opened.payload.passedOver
+                    report.joined += 1
+                    next.highWater[key] = max(next.highWater[key] ?? 0, opened.payload.counter)
+                    if !opened.payload.records.isEmpty { next.carrying.insert(key) }
+                    for (index, value) in opened.payload.counters.enumerated() where value > 0 {
+                        let other = BandKey(device: location.device, index: index)
+                        next.floors[other] = max(next.floors[other] ?? 0, value)
+                    }
+                    if location.device == deviceID {
+                        // A copy of an own band this device had not seen (a restore, a write racing its own, or its
+                        // counter above what is remembered): never reuse a counter, and write the band again so the
+                        // conflict versions go.
+                        next.counter = max(next.counter, opened.payload.counter)
+                        if opened.payload.counter != next.ownCounters[location.index] || verified.count > 1 {
+                            next.dirtyBands.insert(location.index)
+                        }
+                    }
+                } catch let error where Self.defers(error) {
+                    working = before
+                    deferred = true
+                    report.deferred.append(location.name)
+                    if case SyncKeyringError.locked = error {
+                        report.locked = true
+                        break bandLoop
+                    }
+                } catch let error where Self.isFatal(error) {
+                    throw error
+                } catch {
+                    working = before
+                    bandFailed = true
+                    report.rejected.append(BandRejection(name: location.name, reason: Self.reason(error)))
+                    if Self.isLaterFormat(error) { report.requiresNewerVersion = true }
+                }
+            }
+            if location.device == deviceID {
+                // Own band: the next write replaces exactly what was read, and a copy that failed is junk it removes.
+                if !deferred { ownFetched[location.index] = fetched.token }
+                if bandFailed { next.dirtyBands.insert(location.index) }
+            }
+            if !deferred { acceptedTokens.append((location, fetched.token)) }
+        }
+        // Commit the join, conditionally on every row it read.
+        var change = StoreChange()
+        for key in working.changed {
+            let original = working.original[key] ?? nil
+            let result = working.rows[key] ?? nil
+            change.expectations[key] = original.map { .version($0.version) } ?? .absent
+            if let result {
+                if result != original { change.upserts.append(result) }
+            } else if original != nil {
+                change.deletions.append(key)
+            }
+        }
+        if !change.upserts.isEmpty || !change.deletions.isEmpty {
+            do {
+                try await store.commit(change)
+            } catch RecordStoreError.versionConflict {
+                report.storeChanged = true
+                return
+            }
+        }
+        report.applied += working.changed.count
+        next.erasures = working.erasures
+        let currentKey = try? await keyring.currentKeyID(vaultID: vaultID)
+        for key in working.ownWrites {
+            if let currentKey {
+                next.dirtyBands.insert(try await band(of: key.recordID, keyID: currentKey))
+            } else {
+                // No key to place it with: every band is written once one is resident.
+                next.dirtyBands.formUnion(0..<next.bandCount)
+            }
+        }
+        for key in working.mergeWrites.subtracting(working.ownWrites) {
+            if let row = working.rows[key] ?? nil, row.deviceID == deviceID {
+                next.mergeWritten[key] = RecordStamp(row)
+            }
+        }
+        for (location, token) in acceptedTokens { next.accepted[location.name] = token }
+        for (index, token) in ownFetched { next.ownTokens[index] = token }
+        state = next
+    }
+
+    /// Opens one verified copy: the AEAD, the payload, which must say where it was found, and each record's own
+    /// context and band, before any record is joined.
+    private func open(
+        _ object: BandObject, context: EnvelopeContext, at location: BandLocation, state: BandSyncState
+    ) async throws -> OpenedBand {
+        let plaintext = try await keyring.openBand(object.envelope, context: context)
+        let payload = try BandPayload.parse(plaintext, allowedKinds: Set(configuration.schemaVersions.keys))
+        guard payload.location == location, payload.bandCount == object.bandCount, payload.counter == object.counter,
+            payload.counters.count == payload.bandCount, payload.counters[location.index] == payload.counter
+        else { throw BandRejectionReason.locationMismatch }
+        for record in payload.records {
+            if let row = record.row {
+                let recordContext = EnvelopeContext(
+                    recordID: row.recordID, vaultID: vaultID, schemaVersion: configuration.schemaVersions[row.kind]!,
+                    kind: row.kind, keyID: row.keyID, recordVersion: row.version)
+                do {
+                    _ = try Envelope.parse(
+                        row.envelope, expecting: recordContext, maximumLength: SyncPayload.maximumEntryEnvelopeLength)
+                } catch {
+                    throw BandRejectionReason.recordContextMismatch(row.recordID)
+                }
+            }
+            guard try await band(of: record.key.recordID, keyID: context.keyID) == location.index else {
+                throw BandRejectionReason.wrongBand(record.key.recordID)
+            }
+        }
+        return OpenedBand(location: location, keyID: context.keyID, payload: payload)
+    }
+
+    /// Joins one record's state from a band into the join in progress (ADR 0011, "Deletions"; docs/10 §5): the
+    /// erasures join first; the band's version is settled against them; the local version is settled again if they
+    /// grew; then the two versions merge.
+    private func join(_ record: BandRecord, into working: inout Working, state: BandSyncState) async throws {
+        let key = record.key
+        if working.rows[key] == nil {
+            let row = try await store.record(key)
+            let local = row.flatMap { $0.vaultID == vaultID ? $0 : nil }
+            working.original[key] = .some(local)
+            working.rows[key] = .some(local)
+            // An own write not yet published, read now: its band is written whatever the merge makes of the row.
+            if let local, isUnpublishedOwnWrite(local, state: state) {
+                working.ownWrites.insert(key)
+            }
+        }
+        let local = working.rows[key] ?? nil
+        var erasure = working.erasures[key]
+        var erasureGrew = false
+        if let remote = record.erasure {
+            let joined = try await joined(erasure, remote, kind: key.kind)
+            if joined != erasure {
+                erasure = joined
+                erasureGrew = true
+            }
+        }
+        var remoteRow = record.row
+        if let erasure, let row = remoteRow {
+            switch try await merger.resolveErasure(erasure.summary, of: row, above: erasure.stamp.version) {
+            case .erase: remoteRow = nil
+            case .keep: break
+            case .replace(let kept):
+                try check(kept, replacing: [row], erasure: erasure)
+                remoteRow = kept
+                working.ownWrites.insert(key)
+            }
+        }
+        var localRow = local
+        if erasureGrew, let erasure, let row = localRow {
+            switch try await merger.resolveErasure(erasure.summary, of: row, above: erasure.stamp.version) {
+            case .erase: localRow = nil
+            case .keep: break
+            case .replace(let kept):
+                try check(kept, replacing: [row], erasure: erasure)
+                localRow = kept
+                working.ownWrites.insert(key)
+            }
+        }
+        var result: StoredRecord?
+        switch (localRow, remoteRow) {
+        case (nil, nil):
+            result = nil
+        case (nil, let remote?):
+            result = remote
+        case (let mine?, nil):
+            result = mine
+        case (let mine?, let remote?):
+            if mine == remote {
+                result = mine
+            } else {
+                switch try await mergeOrFail(local: mine, remote: remote) {
+                case .keepLocal:
+                    result = mine
+                case .adoptRemote:
+                    guard remote.version > mine.version else {
+                        throw BandRejectionReason.invalidMergeResult(key.recordID)
+                    }
+                    result = remote
+                case .replace(let merged):
+                    try check(merged, replacing: [mine, remote], erasure: nil)
+                    result = merged
+                    working.mergeWrites.insert(key)
+                }
+            }
+        }
+        if result != local || erasure != working.erasures[key] { working.changed.insert(key) }
+        working.rows[key] = .some(result)
+        working.erasures[key] = erasure
+    }
+
+    private func mergeOrFail(local: StoredRecord, remote: StoredRecord) async throws -> MergeDecision {
+        do {
+            return try await merger.merge(local: local, remote: remote)
+        } catch let error where Self.isFatal(error) || Self.defers(error) {
+            throw error
+        } catch {
+            throw BandRejectionReason.mergeFailed(remote.recordID)
+        }
+    }
+
+    /// A version the merger wrote must be of the same record and vault, by this device, above what it replaces.
+    private func check(_ row: StoredRecord, replacing: [StoredRecord], erasure: Erasure?) throws {
+        let first = replacing[0]
+        let floor = max(replacing.map(\.version).max() ?? 0, erasure?.stamp.version ?? 0)
+        guard row.recordID == first.recordID, row.kind == first.kind, row.vaultID == vaultID,
+            row.deviceID == deviceID, row.version > floor
+        else { throw BandRejectionReason.invalidMergeResult(first.recordID) }
+    }
+
+    /// The join of two erasures of one record (`RecordMerger.joinErasureSummaries`), stamped with the later stamp; a
+    /// join too large for a band keeps the later erasure, which erases no more than the join would.
+    private func joined(_ first: Erasure?, _ second: Erasure, kind: EnvelopeKind) async throws -> Erasure {
+        guard let first else { return second }
+        if first == second { return first }
+        let stamp = max(first.stamp, second.stamp)
+        do {
+            return Erasure(
+                stamp: stamp, summary: try await merger.joinErasureSummaries(first.summary, second.summary, kind: kind))
+        } catch let error where Self.isFatal(error) || Self.defers(error) {
+            throw error
+        } catch {
+            return first.stamp >= second.stamp ? first : second
+        }
+    }
+
+    /// A row this device wrote that its bands do not carry yet, and that is not a merge result it merely stored.
+    private func isUnpublishedOwnWrite(_ row: StoredRecord, state: BandSyncState) -> Bool {
+        guard row.deviceID == deviceID else { return false }
+        let stamp = RecordStamp(row)
+        return state.published[row.key] != stamp && state.mergeWritten[row.key] != stamp
+    }
+
+    // MARK: - Publish
+
+    private func publish(state: inout BandSyncState) async throws -> BandSyncReport {
+        var report = BandSyncReport()
+        if state.enrolled {
+            let own = try await transport.list(prefix: BandLocation.prefix(vaultID, device: deviceID))
+            if !own.contains(where: { BandLocation(name: $0.name)?.device == deviceID }) {
+                throw BandSyncError.resetSuspected
+            }
+        }
+        let keyID: UUID
+        do {
+            keyID = try await keyring.currentKeyID(vaultID: vaultID)
+        } catch SyncKeyringError.locked {
+            report.locked = true
+            return report
+        }
+        // An own write not yet published marks its band.
+        for kind in configuration.schemaVersions.keys {
+            for row in try await store.records(in: vaultID, kind: kind) where isUnpublishedOwnWrite(row, state: state) {
+                state.dirtyBands.insert(try await band(of: row.recordID, keyID: keyID))
+            }
+        }
+        if !state.enrolled { state.dirtyBands = Set(0..<state.bandCount) }
+
+        for index in state.dirtyBands.sorted() {
+            let location = BandLocation(vaultID: vaultID, device: deviceID, index: index)
+            var attempts = 0
+            while attempts < configuration.maximumPutAttempts {
+                attempts += 1
+                // Before rewriting a band, join every copy of it on the transport: this device may hold less than its
+                // band does (a rolled-back store, a restore over itself), and the new band must contain the old one.
+                var joinReport = BandSyncReport()
+                try await fetchAndJoin([(location, nil)], state: &state, report: &joinReport)
+                report.absorb(joinReport)
+                if joinReport.locked || joinReport.storeChanged { return report }
+                let records = try await contents(of: index, keyID: keyID, state: state)
+                let (counter, overflow) = state.counter.addingReportingOverflow(1)
+                guard !overflow else { throw BandSyncError.counterExhausted }
+                // The counter is reserved before the upload, so a crash never reuses it.
+                state.counter = counter
+                try await stateStore.saveBandState(state)
+                var counters = state.ownCounters
+                counters[index] = counter
+                let payload = BandPayload(
+                    vaultID: vaultID, device: deviceID, index: index, bandCount: state.bandCount, counter: counter,
+                    counters: counters, records: records)
+                let context = location.envelopeContext(keyID: keyID, bandCount: state.bandCount, counter: counter)
+                let envelope: [UInt8]
+                let signature: [UInt8]
+                do {
+                    envelope = try await keyring.sealBand(payload.encoded(), context: context)
+                    signature = try await keyring.signBand(
+                        BandObject.signedMessage(name: location.name, envelope: envelope), author: deviceID)
+                } catch SyncKeyringError.locked {
+                    report.locked = true
+                    return report
+                }
+                let bytes = BandObject(
+                    bandCount: state.bandCount, counter: counter, signature: signature, envelope: envelope
+                ).serialized()
+                do {
+                    let token = try await transport.put(
+                        location.name, contents: bytes, expecting: state.ownTokens[index])
+                    state.ownTokens[index] = token
+                    state.ownCounters[index] = counter
+                    state.accepted[location.name] = token
+                    let key = BandKey(device: deviceID, index: index)
+                    state.highWater[key] = max(state.highWater[key] ?? 0, counter)
+                    for record in records {
+                        if let row = record.row { state.published[record.key] = RecordStamp(row) }
+                    }
+                    state.dirtyBands.remove(index)
+                    report.bandsWritten.append(index)
+                    report.uploadedBytes += bytes.count
+                    try await stateStore.saveBandState(state)
+                    break
+                } catch BandTransportError.changedSinceLastRead {
+                    // Not an error to recover from: fetch what is there, join it, and write again (ADR 0011,
+                    // "Transports", CloudKit). Every save is a join, so any order of them gives the same state.
+                    report.lostCompareAndSwap += 1
+                    state.ownTokens[index] = nil
+                }
+            }
+        }
+        if !state.enrolled, state.ownCounters.allSatisfy({ $0 > 0 }) {
+            state.enrolled = true
+            try await stateStore.saveBandState(state)
+        }
+        return report
+    }
+
+    /// Band `index` as this device holds it now: every row and erasure of a carried kind whose record falls in it.
+    private func contents(of index: Int, keyID: UUID, state: BandSyncState) async throws -> [BandRecord] {
+        var records: [RecordKey: BandRecord] = [:]
+        for kind in configuration.schemaVersions.keys {
+            for row in try await store.records(in: vaultID, kind: kind)
+            where try await band(of: row.recordID, keyID: keyID) == index {
+                records[row.key] = BandRecord(key: row.key, row: row, erasure: nil)
+            }
+        }
+        for (key, erasure) in state.erasures where configuration.schemaVersions[key.kind] != nil {
+            if try await band(of: key.recordID, keyID: keyID) == index {
+                records[key, default: BandRecord(key: key, row: nil, erasure: nil)].erasure = erasure
+            }
+        }
+        return Array(records.values)
+    }
+
+    // MARK: - Errors
+
+    /// Errors that end the sync where it stands: local storage, and a transport that cannot be used now.
+    static func isFatal(_ error: any Error) -> Bool {
+        if error is RecordStoreError { return true }
+        if let error = error as? SyncTransportError { return error.stopsSync }
+        if error is BandSyncError { return true }
+        return false
+    }
+
+    /// Errors that leave a band for a later sync rather than failing it: the vault locked, or a key not held yet.
+    static func defers(_ error: any Error) -> Bool {
+        switch error as? SyncKeyringError {
+        case .locked?, .unknownKey?, .trustedKeyUnavailable?: return true
+        default: return false
+        }
+    }
+
+    static func isLaterFormat(_ error: any Error) -> Bool {
+        switch error as? BandFormatError {
+        case .laterFormat?, .unsupportedRecordKind?: return true
+        default: return false
+        }
+    }
+
+    static func reason(_ error: any Error) -> BandRejectionReason {
+        if let reason = error as? BandRejectionReason { return reason }
+        if let error = error as? BandFormatError { return .format(error) }
+        if let error = error as? EnvelopeError { return .envelope(error) }
+        if let error = error as? SyncKeyringError { return .keyring(error) }
+        return .format(.malformedEntry)
+    }
+
+    static func distinct(_ copies: [[UInt8]]) -> [[UInt8]] {
+        var seen: Set<[UInt8]> = []
+        return copies.filter { seen.insert($0).inserted }
+    }
+}
+
+extension BandRejectionReason: Error {}

@@ -1,0 +1,440 @@
+import Foundation
+import Testing
+import WatchwordEnvelope
+import WatchwordModel
+import WatchwordStore
+import WatchwordTestSupport
+
+@testable import WatchwordSync
+
+/// Simulated devices of one account under the band engine, sharing a band transport.
+struct BandHousehold {
+    let keys: FakeAccountKeys
+    let base: InMemoryBandTransport
+    let devices: [BandTestClient]
+
+    static let vault = SyncFixtures.vault
+    static let deviceIDs = [SyncFixtures.deviceA, SyncFixtures.deviceB, SyncFixtures.deviceC]
+
+    static func make(
+        _ count: Int = 2, bandCount: Int = 32, conflicts: InMemoryBandTransport.ConflictBehaviour = .refuse,
+        seed: UInt64 = 77
+    ) async -> BandHousehold {
+        let keys = FakeAccountKeys(seed: seed)
+        await keys.addVaultKey(vaultID: vault)
+        let base = InMemoryBandTransport(conflictBehaviour: conflicts)
+        var devices: [BandTestClient] = []
+        for index in 0..<count {
+            let id = index < deviceIDs.count ? deviceIDs[index] : UUID()
+            await keys.trust(device: id)
+            devices.append(
+                BandTestClient(deviceID: id, vaultID: vault, keys: keys, transport: base, bandCount: bandCount))
+        }
+        return BandHousehold(keys: keys, base: base, devices: devices)
+    }
+
+    /// Another device of the account on the same transport (or a view of it).
+    func device(_ id: UUID, transport: (any BandTransport)? = nil, bandCount: Int = 32) async -> BandTestClient {
+        await keys.trust(device: id)
+        return BandTestClient(
+            deviceID: id, vaultID: Self.vault, keys: keys, transport: transport ?? base, bandCount: bandCount)
+    }
+
+    /// Syncs every device, round after round, until a full round writes nothing anywhere.
+    @discardableResult
+    func settle(_ clients: [BandTestClient]? = nil, maximumRounds: Int = 12) async throws -> Int {
+        for round in 1...maximumRounds {
+            var changed = false
+            for device in clients ?? devices {
+                let report = try await device.sync()
+                if !report.bandsWritten.isEmpty { changed = true }
+            }
+            if !changed { return round }
+        }
+        Issue.record("did not settle in \(maximumRounds) rounds")
+        return maximumRounds
+    }
+
+    static func current(_ client: BandTestClient) async throws -> [UUID: Item] {
+        try await client.items().mapValues(MergeFixtures.current)
+    }
+}
+
+@Suite("Band sync engine")
+struct BandSyncEngineTests {
+    typealias H = BandHousehold
+
+    @Test("a device's first publish writes all N bands, empty where it holds nothing, and counters only go up")
+    func enrolmentWritesEveryBand() async throws {
+        let household = await H.make(1)
+        let a = household.devices[0]
+        try await a.save(Household.login(UUID(), title: "Bank"))
+        let report = try await a.sync()
+        #expect(report.bandsWritten.sorted() == Array(0..<32))
+        let names = await household.base.allObjects.keys.filter { BandLocation(name: $0)?.device == a.deviceID }
+        #expect(names.count == 32)
+        let state = try await a.state()
+        #expect(state.enrolled && state.counter == 32 && Set(state.ownCounters).count == 32)
+        #expect(try await a.sync().bandsWritten.isEmpty)
+    }
+
+    @Test("an edit rewrites only the band its record falls in; merging alone writes nothing")
+    func lazyWriting() async throws {
+        let household = await H.make(2)
+        let (a, b) = (household.devices[0], household.devices[1])
+        let id = UUID()
+        try await a.save(Household.login(id))
+        try await household.settle()
+        try await a.edit(id) { $0.title = "Bank of Somewhere" }
+        let written = try await a.sync()
+        #expect(written.bandsWritten == [try await a.band(of: id)])
+        let merged = try await b.sync()
+        #expect(merged.fetched == 1 && merged.joined == 1 && merged.bandsWritten.isEmpty)
+        #expect(try await b.item(id).title == "Bank of Somewhere")
+        // Nothing moved since: nothing is fetched again.
+        let quiet = try await b.sync()
+        #expect(quiet.fetched == 0 && quiet.verified == 0 && quiet.bandsWritten.isEmpty)
+    }
+
+    @Test("concurrent edits on two devices converge, with the conflict kept (F7.6)")
+    func concurrentEdits() async throws {
+        let household = await H.make(3)
+        let (a, b, c) = (household.devices[0], household.devices[1], household.devices[2])
+        let id = UUID()
+        try await a.save(Household.login(id))
+        try await household.settle()
+        try await a.edit(id) { $0.fields[1].value = "from-a" }
+        try await b.edit(id) { $0.fields[1].value = "from-b" }
+        try await c.edit(id) { $0.notes = "a note" }
+        try await household.settle()
+        let reference = try await H.current(a)
+        #expect(try await H.current(b) == reference)
+        #expect(try await H.current(c) == reference)
+        let item = try await a.item(id)
+        // One value is shown, the other kept beside it as a conflict.
+        let shown = MergeFixtures.password(item.fields.first { $0.id == MergeFixtures.fieldID(2) }!.value)
+        let kept = Set(MergeFixtures.conflictValues(item, .field(MergeFixtures.fieldID(2))))
+        #expect(kept.union([shown]) == [MergeFixtures.password("from-a"), MergeFixtures.password("from-b")])
+        #expect(kept.count == 1)
+        #expect(item.notes == "a note")
+    }
+
+    @Test("a permanent deletion erases what its author had seen and keeps a concurrent edit, in the trash (F7.6)")
+    func deletion() async throws {
+        let household = await H.make(2)
+        let (a, b) = (household.devices[0], household.devices[1])
+        let kept = UUID()
+        let gone = UUID()
+        try await a.save(Household.login(kept, title: "Kept"))
+        try await a.save(Household.login(gone, title: "Gone"))
+        try await household.settle()
+        try await a.delete(kept)
+        try await a.delete(gone)
+        try await b.edit(kept) { $0.title = "Edited meanwhile" }
+        try await household.settle()
+        for device in [a, b] {
+            let items = try await device.items()
+            #expect(items[gone] == nil)
+            #expect(items[kept]?.title == "Edited meanwhile")
+            #expect(items[kept]?.trashedAt != nil && items[kept]?.keptAfterDeletion == true)
+        }
+        #expect(try await H.current(a) == H.current(b))
+        #expect(
+            try await a.state().erasures.keys.map(\.recordID).sorted { $0.precedes($1) }
+                == [kept, gone].sorted { $0.precedes($1) })
+        #expect(try await a.state().erasures == b.state().erasures)
+    }
+
+    @Test("a band below the high-water mark is joined and reported, never dropped (ADR 0011, \"Reading\")")
+    func rollbackIsReportedAndJoined() async throws {
+        let household = await H.make(2)
+        let (a, b) = (household.devices[0], household.devices[1])
+        let id = UUID()
+        try await a.save(Household.login(id))
+        try await household.settle()
+        try await a.edit(id) { $0.title = "Newer" }
+        try await a.sync()
+        try await b.sync()
+        let location = BandLocation(vaultID: H.vault, device: a.deviceID, index: try await a.band(of: id))
+        await household.base.rollBack(location.name)
+        let report = try await b.pull()
+        #expect(report.rollbacks == [location] && report.joined == 1)
+        #expect(try await b.item(id).title == "Newer")
+
+        // A stale band can hold what nobody else has (a device restored over itself wrote it): it is joined.
+        // Counter 1 is below every band's mark but band 0's, which enrolment wrote at 1.
+        var other = UUID()
+        while try await a.band(of: other) == 0 { other = UUID() }
+        let index = try await a.band(of: other)
+        let row = try await a.keyring.sealItem(
+            Self.stampedLogin(other, title: "Only in the stale band", version: 1, device: a.deviceID))
+        let stale = try await a.signedBand(
+            index: index, counter: 1, records: [BandRecord(key: row.key, row: row, erasure: nil)])
+        let name = BandLocation(vaultID: H.vault, device: a.deviceID, index: index).name
+        await household.base.tamper(name, contents: stale)
+        let staleReport = try await b.pull()
+        #expect(staleReport.rollbacks.map(\.index) == [index])
+        #expect(try await b.item(other).title == "Only in the stale band")
+    }
+
+    @Test("a band held below what a later band of its device says is reported frozen")
+    func frozenBand() async throws {
+        let household = await H.make(2)
+        let (a, b) = (household.devices[0], household.devices[1])
+        var generator = SeededGenerator(seed: 0xF402)
+        let first = UUID.random(using: &generator)
+        var second = UUID.random(using: &generator)
+        while try await a.band(of: first) == a.band(of: second) { second = UUID.random(using: &generator) }
+        try await a.save(Household.login(first))
+        try await a.save(Household.login(second))
+        try await a.sync()
+        try await b.sync()
+        try await a.edit(first) { $0.title = "first, newer" }
+        try await a.sync()
+        try await a.edit(second) { $0.title = "second, newer" }
+        try await a.sync()
+        // A1 serves the first record's band as it was, keeping its token, while the second's is current.
+        let frozen = BandLocation(vaultID: H.vault, device: a.deviceID, index: try await a.band(of: first))
+        await household.base.rollBack(frozen.name, keepingToken: false)
+        let report = try await b.pull()
+        #expect(report.frozen == [frozen])
+        #expect(try await b.item(second).title == "second, newer")
+    }
+
+    @Test("a missing band of an enrolled device is reported, and its author writes it again")
+    func missingBand() async throws {
+        let household = await H.make(2)
+        let (a, b) = (household.devices[0], household.devices[1])
+        try await household.settle()
+        let deleted = BandLocation(vaultID: H.vault, device: a.deviceID, index: 9)
+        await household.base.delete(deleted.name)
+        #expect(try await b.pull().missing == [deleted])
+        let rewritten = try await a.sync()
+        #expect(rewritten.missing == [deleted] && rewritten.bandsWritten == [9])
+        #expect(try await b.pull().missing.isEmpty)
+    }
+
+    @Test("a device whose store and band state were rolled back joins its own bands before writing (P3)")
+    func rolledBackDeviceJoinsItsOwnBands() async throws {
+        let household = await H.make(2)
+        let (a, b) = (household.devices[0], household.devices[1])
+        let ids = (0..<6).map { _ in UUID() }
+        for id in ids { try await a.save(Household.login(id, title: "v1")) }
+        try await household.settle()
+        let counterBefore = try await a.state().counter
+        // Restored from a backup taken before anything was written: empty store, no band state.
+        let restored = BandTestClient(
+            deviceID: a.deviceID, vaultID: H.vault, keys: household.keys, transport: household.base)
+        try await restored.save(Household.login(UUID(), title: "written after the restore"))
+        try await restored.sync()
+        #expect(try await restored.state().counter > counterBefore)
+        for id in ids { #expect(try await restored.item(id).title == "v1") }
+        try await b.sync()
+        #expect(try await b.items().count == 7)
+    }
+
+    @Test("a lost compare-and-swap joins what is there and writes again; nothing is lost", arguments: [false, true])
+    func ownConflict(_ keepBoth: Bool) async throws {
+        let household = await H.make(2, conflicts: keepBoth ? .keepBoth : .refuse)
+        let b = household.devices[1]
+        let hostile = HostileBandTransport(base: household.base)
+        let a = await household.device(SyncFixtures.deviceA, transport: hostile)
+        try await household.settle([a, b])
+        var generator = SeededGenerator(seed: 0xC0_C0)
+        let mine = UUID.random(using: &generator)
+        var theirs = UUID.random(using: &generator)
+        let index = try await a.band(of: mine)
+        while try await a.band(of: theirs) != index { theirs = UUID.random(using: &generator) }
+        // A second installation under the same device ID (restored over itself) writes the same band meanwhile.
+        let row = try await a.keyring.sealItem(
+            Self.stampedLogin(theirs, title: "second installation", version: 40, device: a.deviceID))
+        let racing = try await a.signedBand(
+            index: index, counter: 500, records: [BandRecord(key: row.key, row: row, erasure: nil)])
+        let name = BandLocation(vaultID: H.vault, device: a.deviceID, index: index).name
+        try await a.save(Household.login(mine, title: "first installation"))
+        await hostile.raceNextPut(name, with: racing)
+        let report = try await a.sync()
+        #expect(report.lostCompareAndSwap == (keepBoth ? 0 : 1))
+        // On a file provider the conflict version shows up afterwards, and the owner folds it in at its next sync.
+        if keepBoth { #expect(try await a.sync().bandsWritten == [index]) }
+        #expect(try await a.state().counter > 500)
+        try await b.sync()
+        let items = try await b.items()
+        #expect(items[mine]?.title == "first installation" && items[theirs]?.title == "second installation")
+        #expect(await household.base.copies(of: name).isEmpty)
+        #expect(try await H.current(a) == H.current(b))
+    }
+
+    static func stampedLogin(_ id: UUID, title: String, version: UInt64, device: UUID) -> Item {
+        var item = Household.login(id, title: title)
+        item.version = version
+        return ItemMerge.stamped(item, previous: nil, revision: Revision(version: version, device: device))
+    }
+
+    @Test("a locked device joins nothing and writes nothing, and joins once unlocked")
+    func locked() async throws {
+        let household = await H.make(2)
+        let (a, b) = (household.devices[0], household.devices[1])
+        try await household.settle()
+        let id = UUID()
+        try await a.save(Household.login(id))
+        try await a.sync()
+        await b.keyring.lock()
+        let report = try await b.sync()
+        #expect(report.locked && report.joined == 0 && report.bandsWritten.isEmpty)
+        await b.keyring.unlock()
+        let unlocked = try await b.sync()
+        #expect(unlocked.joined == 1)
+        #expect(try await b.item(id).title == "Bank")
+    }
+
+    @Test("hostile listings (dropped, stale, duplicated, reordered) and withheld bands delay, and lose nothing")
+    func hostileListings() async throws {
+        let household = await H.make(2)
+        let a = household.devices[0]
+        let hostile = HostileBandTransport(base: household.base, seed: 3, duplicatesAndReorders: true, dropPercent: 40)
+        let b = await household.device(SyncFixtures.deviceB, transport: hostile)
+        var ids: [UUID] = []
+        for round in 0..<6 {
+            let id = UUID()
+            ids.append(id)
+            try await a.save(Household.login(id, title: "round \(round)"))
+            try await a.sync()
+            if round == 2 { try await hostile.freezeListing(prefix: "vault/") }
+            if round == 3 {
+                await hostile.heal()
+                await hostile.withhold([
+                    BandLocation(vaultID: H.vault, device: a.deviceID, index: try await a.band(of: id)).name
+                ])
+            }
+            if round == 4 { await hostile.heal() }
+            try await b.sync()
+        }
+        await hostile.heal()
+        try await household.settle([a, b])
+        let items = try await b.items()
+        for id in ids { #expect(items[id] != nil) }
+        #expect(try await H.current(a) == H.current(b))
+    }
+}
+
+/// P6 (docs/adr/0011-state-based-sync.md, "Tests"): a band that fails any check never removes anything from the
+/// join, and adds nothing: folding a set of bands with it gives exactly the fold without it. Each case is a store
+/// adversary (A1, which can write any file) or a device of the account whose client is buggy or planted junk under its
+/// own name (the ADR's only sources of such a band), against a reader that already holds the vault.
+@Suite("Band checks (P6)")
+struct BandCheckTests {
+    typealias H = BandHousehold
+
+    enum Tamper: String, CaseIterable, Sendable {
+        case flippedByte, movedToAnotherIndex, movedToAnotherDevice, recordInTheWrongBand, swappedRecordEnvelope,
+            laterFormat, recordThatDoesNotOpen, counterDisagrees
+    }
+
+    @Test(
+        "a tampered or malformed band is ignored whole and leaves the join exactly as it was",
+        arguments: Tamper.allCases)
+    func ignoredWhole(_ tamper: Tamper) async throws {
+        let household = await H.make(3)
+        let (a, b, c) = (household.devices[0], household.devices[1], household.devices[2])
+        var generator = SeededGenerator(seed: 0x9_6)
+        let ids = (0..<8).map { _ in UUID.random(using: &generator) }
+        for id in ids { try await a.save(Household.login(id, title: "original")) }
+        try await household.settle()
+        let target = ids[0]
+        let index = try await a.band(of: target)
+        let name = BandLocation(vaultID: H.vault, device: a.deviceID, index: index).name
+        let genuine = await household.base.allObjects[name]!
+        // What the bad band carries if any of it were believed: a new item, and an edit of one the reader holds.
+        var newcomer = UUID.random(using: &generator)
+        while try await a.band(of: newcomer) != index { newcomer = UUID.random(using: &generator) }
+        let edited = try await a.keyring.sealItem(
+            BandSyncEngineTests.stampedLogin(newcomer, title: "planted", version: 50, device: a.deviceID))
+        let existing = await a.store.record(RecordKey(recordID: target, kind: .item))!
+        let reference = try await H.current(b)
+        let erasuresBefore = try await b.state().erasures
+
+        let bad: [UInt8]
+        var at = name
+        switch tamper {
+        case .flippedByte:
+            var bytes = genuine
+            bytes[bytes.count - 5] ^= 0x40
+            bad = bytes
+        case .movedToAnotherIndex:
+            bad = genuine
+            at = BandLocation(vaultID: H.vault, device: a.deviceID, index: (index + 1) % 32).name
+        case .movedToAnotherDevice:
+            bad = genuine
+            at = BandLocation(vaultID: H.vault, device: c.deviceID, index: index).name
+        case .recordInTheWrongBand:
+            var elsewhere = UUID.random(using: &generator)
+            while try await a.band(of: elsewhere) == index { elsewhere = UUID.random(using: &generator) }
+            let row = try await a.keyring.sealItem(
+                BandSyncEngineTests.stampedLogin(elsewhere, title: "misfiled", version: 60, device: a.deviceID))
+            bad = try await a.signedBand(
+                index: index, counter: 1_000,
+                records: [
+                    BandRecord(key: edited.key, row: edited, erasure: nil),
+                    BandRecord(key: row.key, row: row, erasure: nil),
+                ])
+        case .swappedRecordEnvelope:
+            var swapped = edited
+            swapped.recordID = target
+            bad = try await a.signedBand(
+                index: index, counter: 1_000, records: [BandRecord(key: swapped.key, row: swapped, erasure: nil)])
+        case .laterFormat:
+            var bytes = genuine
+            bytes[4] = 2
+            bad = bytes
+        case .recordThatDoesNotOpen:
+            // The reader holds this record, so the merger must open the band's version, and cannot.
+            var broken = existing
+            broken.version = existing.version + 10
+            broken.envelope = try await a.keyring.sealRecord(
+                [1, 2, 3], recordID: target, kind: .item, schemaVersion: BandTestClient.schemaVersions[.item]!,
+                vaultID: H.vault, version: broken.version
+            ).envelope
+            bad = try await a.signedBand(
+                index: index, counter: 1_000,
+                records: [
+                    BandRecord(key: edited.key, row: edited, erasure: nil),
+                    BandRecord(key: broken.key, row: broken, erasure: nil),
+                ])
+        case .counterDisagrees:
+            var object = try BandObject.parse(genuine)
+            object.counter += 1
+            bad = object.serialized()
+        }
+        await household.base.tamper(at, contents: bad)
+        let report = try await b.pull()
+        #expect(!report.rejected.isEmpty, "\(tamper): nothing was rejected")
+        #expect(report.joined == 0 && report.applied == 0, "\(tamper): \(report.joined) joined")
+        #expect(try await H.current(b) == reference, "\(tamper) changed the join")
+        #expect(try await b.state().erasures == erasuresBefore)
+        if tamper == .laterFormat { #expect(report.requiresNewerVersion) }
+        // Ignored, it is looked at again only when its token moves.
+        #expect(try await b.pull().fetched == 0)
+        // The genuine band, written again by its author, is joined as ever.
+        if at == name {
+            await household.base.tamper(name, contents: genuine)
+            #expect(try await b.pull().rejected.isEmpty)
+            #expect(try await H.current(b) == reference)
+        }
+    }
+
+    @Test("a copy that fails beside one that passes costs the failing copy alone")
+    func failingCopyBesideAGoodOne() async throws {
+        let household = await H.make(2)
+        let (a, b) = (household.devices[0], household.devices[1])
+        try await household.settle()
+        let id = UUID()
+        try await a.save(Household.login(id, title: "genuine"))
+        try await a.sync()
+        let name = BandLocation(vaultID: H.vault, device: a.deviceID, index: try await a.band(of: id)).name
+        await household.base.plantCopy(name, contents: [0x57, 0x57, 0x42, 0x4F, 1, 0, 0])
+        let report = try await b.pull()
+        #expect(report.joined == 1 && report.rejected.count == 1)
+        #expect(try await b.item(id).title == "genuine")
+    }
+}
