@@ -315,6 +315,57 @@ struct BandSyncEngineTests {
         #expect(await b.store.records(in: H.vault, kind: .item).count == 6)
     }
 
+    /// Review finding 2 (the review's PoC1): enrolment writes all N bands at once and the device's registry entry
+    /// travels separately, so a reader can meet a new device's bands before its registry lists it. `untrustedAuthor` is
+    /// the reader's state, not the band's: it is fetched again at the next sync, and joined once the registry catches
+    /// up, though its author has nothing new to write.
+    @Test("a band refused because the reader's registry lagged is fetched again, and joined once it catches up")
+    func registryLag() async throws {
+        let household = await H.make(2)
+        let (a, b) = (household.devices[0], household.devices[1])
+        try await household.settle()
+        var generator = SeededGenerator(seed: 0x9E_61)
+        let id = UUID.random(using: &generator)
+        try await a.save(Household.login(id, title: "from A"))
+        try await a.sync()
+        let gated = GatedBandKeyring(base: b.keyring, untrusted: [a.deviceID])
+        let reader = BandSyncEngine(
+            vaultID: H.vault, deviceID: UUID.random(using: &generator), store: InMemoryRecordStore(),
+            stateStore: InMemoryBandStateStore(), transport: household.base, keyring: gated,
+            merger: FakeItemMerger(keyring: b.keyring),
+            configuration: BandSyncConfiguration(schemaVersions: BandTestClient.schemaVersions))
+        let first = try await reader.pull()
+        #expect(first.rejected.count == 32 && first.joined == 32)
+        #expect(first.rejected.allSatisfy { $0.reason == .keyring(.untrustedAuthor(a.deviceID)) })
+        // Not remembered: the next sync looks again, registry or no registry.
+        #expect(try await reader.pull().fetched == 32)
+        await gated.trust(a.deviceID)
+        let caughtUp = try await reader.pull()
+        #expect(caughtUp.fetched == 32 && caughtUp.joined == 32 && caughtUp.rejected.isEmpty)
+        #expect(try await reader.store.record(RecordKey(recordID: id, kind: .item)) != nil)
+    }
+
+    /// Review finding 2: a band refused for its bytes is not fetched again while its token stands, but is once the
+    /// reader's registry or keys change, since what it is checked against changed.
+    @Test("a band refused for its bytes is fetched again once the reader's registry or keys change")
+    func refusalForgottenWhenTheReaderChanges() async throws {
+        let household = await H.make(2)
+        let (a, b) = (household.devices[0], household.devices[1])
+        try await household.settle()
+        var generator = SeededGenerator(seed: 0xE9_0C)
+        let name = BandLocation(vaultID: H.vault, device: a.deviceID, index: 3).name
+        var object = try BandObject.parse(await household.base.allObjects[name]!)
+        object.signature[0] ^= 1
+        await household.base.tamper(name, contents: object.serialized())
+        #expect(try await b.pull().rejected == [BandRejection(name: name, reason: .keyring(.authenticationFailed))])
+        #expect(try await b.pull().fetched == 0)
+        await household.keys.trust(device: UUID.random(using: &generator))
+        #expect(try await b.pull().fetched == 1)
+        #expect(try await b.pull().fetched == 0)
+        await household.keys.addVaultKey(vaultID: H.vault)
+        #expect(try await b.pull().fetched == 1)
+    }
+
     static func stampedLogin(_ id: UUID, title: String, version: UInt64, device: UUID) -> Item {
         var item = Household.login(id, title: title)
         item.version = version
@@ -463,8 +514,9 @@ struct BandCheckTests {
         #expect(try await H.current(b) == reference, "\(tamper) changed the join")
         #expect(try await b.state().erasures == erasuresBefore)
         if tamper == .laterFormat { #expect(report.requiresNewerVersion) }
-        // Ignored, it is looked at again only when its token moves.
-        #expect(try await b.pull().fetched == 0)
+        // Ignored for its bytes, it is looked at again only when its token moves; a merge that failed is the reader's,
+        // and is tried again at the next sync (review finding 2).
+        #expect(try await b.pull().fetched == (tamper == .recordThatDoesNotOpen ? 1 : 0))
         // The genuine band, written again by its author, is joined as ever.
         if at == name {
             await household.base.tamper(name, contents: genuine)

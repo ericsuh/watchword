@@ -51,6 +51,65 @@ extension FakeSyncKeyring: BandKeyring {
             throw SyncKeyringError.authenticationFailed
         }
     }
+
+    /// The trusted devices, the retired ones and the vault's key IDs, each sorted: what a band is checked against.
+    public func verificationEpoch(vaultID: UUID) async -> [UInt8] {
+        func bytes(_ ids: Set<UUID>) -> [UInt8] {
+            ids.sorted { $0.precedes($1) }.flatMap(\.byteArray) + [0xFF]
+        }
+        return bytes(await keys.trustedDevices()) + bytes(await keys.retiredDevices())
+            + bytes(await keys.keyIDs(vaultID: vaultID))
+    }
+}
+
+/// A band keyring whose registry has not yet heard of some devices: their signatures are `untrustedAuthor` until
+/// `trust` is called, and its verification epoch does not say so (registry lag, review finding 2: enrolment writes all
+/// N bands at once, and the device's registry entry travels separately).
+public actor GatedBandKeyring: BandKeyring {
+    public let base: FakeSyncKeyring
+    public private(set) var untrusted: Set<UUID>
+
+    public init(base: FakeSyncKeyring, untrusted: Set<UUID>) {
+        self.base = base
+        self.untrusted = untrusted
+    }
+
+    public func trust(_ device: UUID) {
+        untrusted.remove(device)
+    }
+
+    public func currentKeyID(vaultID: UUID) async throws -> UUID {
+        try await base.currentKeyID(vaultID: vaultID)
+    }
+
+    public func bandDigest(of recordID: UUID, vaultID: UUID, keyID: UUID) async throws -> UInt64 {
+        try await base.bandDigest(of: recordID, vaultID: vaultID, keyID: keyID)
+    }
+
+    public func sealBand(_ payload: [UInt8], context: EnvelopeContext) async throws -> [UInt8] {
+        try await base.sealBand(payload, context: context)
+    }
+
+    public func openBand(_ envelope: [UInt8], context: EnvelopeContext) async throws -> [UInt8] {
+        try await base.openBand(envelope, context: context)
+    }
+
+    public func signBand(_ message: [UInt8], author: UUID) async throws -> [UInt8] {
+        try await base.signBand(message, author: author)
+    }
+
+    public func verifyBand(_ signature: [UInt8], over message: [UInt8], author: UUID, vaultID: UUID) async throws {
+        if untrusted.contains(author) { throw SyncKeyringError.untrustedAuthor(author) }
+        try await base.verifyBand(signature, over: message, author: author, vaultID: vaultID)
+    }
+
+    public func retiredAuthors(vaultID: UUID) async -> Set<UUID> {
+        await base.retiredAuthors(vaultID: vaultID)
+    }
+
+    public func verificationEpoch(vaultID: UUID) async -> [UInt8] {
+        await base.verificationEpoch(vaultID: vaultID)
+    }
 }
 
 /// A record store whose next commits fail, once armed, as if the person had saved meanwhile

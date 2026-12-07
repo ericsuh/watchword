@@ -37,4 +37,12 @@ public protocol BandKeyring: Sendable {
     /// The device IDs the account's registry shows revoked for `vaultID` (docs/02-architecture.md §7.8): their bands
     /// are only listed, never fetched, and a retirement record of one is acted on (ADR 0011, "Retired bands").
     func retiredAuthors(vaultID: UUID) async -> Set<UUID>
+
+    /// What this device checks a band of `vaultID` against, as opaque bytes compared for equality only: the registry
+    /// entries it trusts and those it shows revoked, and the IDs of the vault keys it holds. It changes whenever any of
+    /// them does. A band refused for its bytes (a bad signature by a known author, a failed AEAD, a malformed payload)
+    /// is not fetched again while its token and this stay as they were, and is fetched again once either moves (review
+    /// finding 2). Needs no key; phase 2's keyring hashes the registry anchor and the key IDs. Leaving the keys out
+    /// while locked costs a refetch at most.
+    func verificationEpoch(vaultID: UUID) async -> [UInt8]
 }

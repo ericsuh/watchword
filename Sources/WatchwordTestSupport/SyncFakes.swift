@@ -120,6 +120,16 @@ public actor FakeAccountKeys {
         retired
     }
 
+    /// The devices whose signatures verify now.
+    func trustedDevices() -> Set<UUID> {
+        Set(deviceSecrets.keys)
+    }
+
+    /// The IDs of every key of `vaultID`.
+    func keyIDs(vaultID: UUID) -> Set<UUID> {
+        Set(vaultKeys[vaultID].map { Array($0.keys) } ?? [])
+    }
+
     func key(vaultID: UUID, keyID: UUID) -> [UInt8]? {
         vaultKeys[vaultID]?[keyID]
     }

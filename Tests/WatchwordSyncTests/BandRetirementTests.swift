@@ -91,6 +91,8 @@ struct BandRetirementTests {
         let held = try await b.sync()
         #expect(held.retirementsHeld == [other.deviceID] && held.retired.isEmpty)
         #expect(try await b.item(id).title == "still writing")
+        // Held, it is not fetched again until the registry changes (review finding 14).
+        #expect(try await b.sync().fetched == 0)
         await household.keys.retire(device: other.deviceID)
         let acted = try await b.sync()
         #expect(acted.retired == [other.deviceID])

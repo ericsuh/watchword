@@ -349,6 +349,12 @@ public actor BandSyncEngine {
     private func pull(state: inout BandSyncState) async throws -> BandSyncReport {
         var report = BandSyncReport()
         let retired = await keyring.retiredAuthors(vaultID: vaultID)
+        // What was refused for its bytes is looked at again once what it was checked against has changed.
+        let epoch = await verificationEpoch()
+        if state.refusalEpoch != epoch {
+            state.refused = [:]
+            state.refusalEpoch = epoch
+        }
         let listing = try await transport.list(prefix: SyncObjectLocation.vaultPrefix(vaultID))
         report.listed = listing.count
         // A name listed twice with different tokens is fetched: the token cannot be trusted to say it has not moved.
@@ -386,7 +392,9 @@ public actor BandSyncEngine {
         let candidates = bands.filter { location, token in
             guard location.index < state.bandCount else { return false }
             if state.cleanedUp.contains(location.device) || retired.contains(location.device) { return false }
-            if let token, state.accepted[location.name] == token { return false }
+            if let token, state.accepted[location.name] == token || state.refused[location.name] == token {
+                return false
+            }
             return true
         }
         try await fetchAndJoin(candidates, state: &state, report: &report)
@@ -428,7 +436,54 @@ public actor BandSyncEngine {
             state.highWater[key] = nil
             state.floors[key] = nil
             state.carrying.remove(key)
-            state.accepted[BandLocation(vaultID: vaultID, device: device, index: index).name] = nil
+            let name = BandLocation(vaultID: vaultID, device: device, index: index).name
+            state.accepted[name] = nil
+            state.refused[name] = nil
+        }
+    }
+
+    /// What a band is checked against (`BandSyncState.refusalEpoch`): the keyring's verification epoch, the band
+    /// format, and each kind this device carries with its schema version.
+    private func verificationEpoch() async -> [UInt8] {
+        var epoch = await keyring.verificationEpoch(vaultID: vaultID)
+        epoch += [0xFE, BandFormat.version]
+        for (kind, version) in configuration.schemaVersions.sorted(by: { $0.key.rawValue < $1.key.rawValue }) {
+            epoch += [kind.rawValue] + SyncPayload.littleEndian(version)
+        }
+        return epoch
+    }
+
+    /// Remembers what became of a name whose bytes were all read: accepted, refused for its bytes (kept until its
+    /// token or the epoch moves), or neither, where a refusal was the reader's own and the next sync looks again.
+    private func remember(
+        _ name: String, token: BandChangeToken, outcome: Outcome, state: inout BandSyncState
+    ) {
+        switch outcome {
+        case .accepted:
+            state.accepted[name] = token
+            state.refused[name] = nil
+        case .refusedForItsBytes:
+            state.accepted[name] = nil
+            state.refused[name] = token
+        case .retry:
+            state.accepted[name] = nil
+            state.refused[name] = nil
+        }
+    }
+
+    /// What became of a name this sync read (review finding 2).
+    private enum Outcome {
+        case accepted
+        case refusedForItsBytes
+        case retry
+
+        /// The outcome of a name after a failure: a failure of the reader's own outweighs one of the bytes.
+        mutating func note(_ error: any Error) {
+            if BandSyncEngine.isIntrinsic(error) {
+                if self == .accepted { self = .refusedForItsBytes }
+            } else {
+                self = .retry
+            }
         }
     }
 
@@ -437,7 +492,7 @@ public actor BandSyncEngine {
         report: inout BandSyncReport
     ) async throws {
         for (location, token) in retirements where !state.cleanedUp.contains(location.retired) {
-            if let token, state.accepted[location.name] == token { continue }
+            if let token, state.accepted[location.name] == token || state.refused[location.name] == token { continue }
             // One object the transport cannot serve costs that object alone, as a band's does (`fetchAndJoin`) and as
             // an object's does in the log engine: anyone who can create a file under `retired/` could otherwise stop
             // every sync of the vault, own publishing included (review finding 4).
@@ -452,7 +507,8 @@ public actor BandSyncEngine {
             guard let fetched else { continue }
             report.fetched += 1
             var payload: RetirementPayload?
-            for copy in Set(fetched.copies) {
+            var outcome = Outcome.accepted
+            for copy in Self.distinct(fetched.copies) {
                 do {
                     let object = try BandObject.parse(copy)
                     let header = try EnvelopeHeader.parse(object.envelope, expecting: .syncRetirement).header
@@ -478,17 +534,22 @@ public actor BandSyncEngine {
                     report.deferred.append(location.name)
                     break
                 } catch {
+                    outcome.note(error)
                     report.rejected.append(BandRejection(name: location.name, reason: Self.reason(error)))
                     if Self.isLaterFormat(error) { report.requiresNewerVersion = true }
                 }
             }
             guard let payload else {
-                if !report.deferred.contains(location.name), let token { state.accepted[location.name] = token }
+                if !report.deferred.contains(location.name) {
+                    remember(location.name, token: fetched.token, outcome: outcome, state: &state)
+                }
                 continue
             }
-            // Acted on only once this device's own registry shows the ID revoked; held, and looked at again, until.
+            // Acted on only once this device's own registry shows the ID revoked; held until then, and looked at again
+            // only when its token or the registry moves (the epoch covers the revoked devices, review finding 14).
             guard retired.contains(payload.retired) else {
                 report.retirementsHeld.append(payload.retired)
+                remember(location.name, token: fetched.token, outcome: .refusedForItsBytes, state: &state)
                 continue
             }
             // What this device accepted beyond the record's counters rests on files about to go: rewrite the own bands
@@ -501,7 +562,7 @@ public actor BandSyncEngine {
             }
             forget(payload.retired, in: &state)
             state.cleanedUp.insert(payload.retired)
-            if let token { state.accepted[location.name] = token }
+            remember(location.name, token: fetched.token, outcome: .accepted, state: &state)
             report.retired.append(payload.retired)
         }
     }
@@ -551,6 +612,7 @@ public actor BandSyncEngine {
             var working = Working(erasures: state.erasures)
             var bandFailed = fetched.omitted > 0
             var deferred = false
+            var outcome = Outcome.accepted
             var joinedCopies = 0
             var verified: [(BandObject, EnvelopeContext)] = []
             // Signatures and everything that needs no key first, for every copy (§7.4).
@@ -575,6 +637,7 @@ public actor BandSyncEngine {
                     report.deferred.append(location.name)
                 } catch {
                     bandFailed = true
+                    outcome.note(error)
                     report.rejected.append(BandRejection(name: location.name, reason: Self.reason(error)))
                     if Self.isLaterFormat(error) { report.requiresNewerVersion = true }
                 }
@@ -622,6 +685,7 @@ public actor BandSyncEngine {
                 } catch {
                     working = before
                     bandFailed = true
+                    outcome.note(error)
                     report.rejected.append(BandRejection(name: location.name, reason: Self.reason(error)))
                     if Self.isLaterFormat(error) { report.requiresNewerVersion = true }
                 }
@@ -635,7 +699,7 @@ public actor BandSyncEngine {
                 if !deferred { next.ownTokens[location.index] = fetched.token }
                 if bandFailed { next.dirtyBands.insert(location.index) }
             }
-            if !deferred { next.accepted[location.name] = fetched.token }
+            if !deferred { remember(location.name, token: fetched.token, outcome: outcome, state: &next) }
             state = next
             try await stateStore.saveBandState(state)
         }
@@ -959,6 +1023,19 @@ public actor BandSyncEngine {
     static func defers(_ error: any Error) -> Bool {
         switch error as? SyncKeyringError {
         case .locked?, .unknownKey?, .trustedKeyUnavailable?: return true
+        default: return false
+        }
+    }
+
+    /// Failures that are the bytes' own, the same for this reader at every sync until its registry, keys or format
+    /// change (review finding 2): the container, kind, context and payload, a bad signature by an author the registry
+    /// lists, a failed AEAD, and what the payload says against where it was found. Anything else (an author the
+    /// registry does not list yet, a merge that failed) is the reader's, and the name is fetched again next sync.
+    static func isIntrinsic(_ error: any Error) -> Bool {
+        if error is BandFormatError || error is EnvelopeError { return true }
+        if case SyncKeyringError.authenticationFailed? = error as? SyncKeyringError { return true }
+        switch error as? BandRejectionReason {
+        case .locationMismatch?, .recordContextMismatch?, .wrongBand?: return true
         default: return false
         }
     }
