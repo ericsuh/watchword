@@ -90,6 +90,9 @@ extension VaultSession {
     /// `authenticationFailed` (§4: tampering is never told apart from a wrong key).
     func bandOpen(_ envelope: [UInt8], context: EnvelopeContext) async throws -> [UInt8] {
         let (keys, _) = try await bandKeys(context.vaultID)
+        // Defence in depth: the kind is in the envelope's header and its AAD, so `RecordCipher.open` refuses a context
+        // of another kind anyway, and dropping this line changes no outcome (review K1-3, an equivalent mutant). It
+        // keeps the refusal from depending on the cipher's checks, and refuses before a key is looked up.
         guard context.kind == .syncBand else { throw SyncKeyringError.authenticationFailed }
         guard let vaultKey = keys.vaultKeys[context.keyID], vaultKey.vaultID == context.vaultID else {
             throw SyncKeyringError.unknownKey(context.keyID)

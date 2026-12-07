@@ -39,10 +39,17 @@ package enum BandKeys {
         return code.prefix(8).reduce(0) { $0 << 8 | UInt64($1) }
     }
 
-    /// The band digest of `recordID` under `vaultKey`: the band key is derived, used once and zeroised here.
-    package static func digest(of recordID: UUID, vaultKey: VaultKey) -> UInt64 {
+    /// Runs `body` with the band key of `vaultKey` and zeroises it when `body` returns or throws: the one scope a
+    /// band key lives in on the session's path. `package`, so a test can hold on to the buffer it was handed and see it
+    /// zeroised afterwards (review K1-3); `body` must not keep it, since reading a zeroised buffer traps.
+    package static func withBandKey<R>(vaultKey: VaultKey, _ body: (SecureBytes) throws -> R) rethrows -> R {
         let key = bandKey(vaultKey: vaultKey)
         defer { key.zeroise() }
-        return digest(of: recordID, bandKey: key)
+        return try body(key)
+    }
+
+    /// The band digest of `recordID` under `vaultKey`: the band key is derived, used once and zeroised here.
+    package static func digest(of recordID: UUID, vaultKey: VaultKey) -> UInt64 {
+        withBandKey(vaultKey: vaultKey) { digest(of: recordID, bandKey: $0) }
     }
 }

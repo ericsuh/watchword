@@ -82,6 +82,22 @@ struct BandKeysTests {
             BandKeys.digest(of: id, vaultKey: try Self.vaultKey(keyID: Self.otherKeyID)) == 8_557_527_857_659_467_885)
     }
 
+    /// Review K1-3: the zeroisation of the band key is observable only by holding on to the buffer, which
+    /// `withBandKey` hands its body; `digest(of:vaultKey:)` is that function and nothing else.
+    @Test("the band key a digest is computed under is zeroised when the call returns")
+    func bandKeyZeroised() throws {
+        let vaultKey = try Self.vaultKey()
+        let id = try #require(UUID(uuidString: "0F1E2D3C-4B5A-4978-8695-A4B3C2D1E0F0"))
+        var handed: SecureBytes?
+        let digest = BandKeys.withBandKey(vaultKey: vaultKey) { key in
+            handed = key
+            return BandKeys.digest(of: id, bandKey: key)
+        }
+        #expect(digest == 16_196_509_020_675_186_107)
+        #expect(try #require(handed).isZeroised)
+        #expect(BandKeys.digest(of: id, vaultKey: vaultKey) == digest)
+    }
+
     @Test("the vault key is left as it was: the band key is derived per call and zeroised by the caller")
     func vaultKeyUntouched() throws {
         let vaultKey = try Self.vaultKey()
