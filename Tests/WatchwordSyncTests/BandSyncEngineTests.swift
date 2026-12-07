@@ -336,6 +336,40 @@ struct BandSyncEngineTests {
         #expect(await household.base.copies(of: location.name).contains(genuine))
     }
 
+    enum OwnBandReplay: String, CaseIterable, Sendable {
+        case rolledBack, oldCopyBeside, junkCopyBeside
+    }
+
+    /// Review finding 16: A1 serves an own band as it was (a rollback, under a moved token), or plants an old genuine
+    /// copy or junk beside it. Each used to make the owner rewrite the band, about state ÷ N of upload, at every sync A1
+    /// cared to. A copy that adds nothing this device must carry on costs it no upload; one written above its last
+    /// counter, or whose join changed what it holds, still does.
+    @Test(
+        "a stale, replayed or junk copy of an own band that adds nothing forces no rewrite",
+        arguments: OwnBandReplay.allCases)
+    func ownBandReplayForcesNoRewrite(_ replay: OwnBandReplay) async throws {
+        let household = await H.make(2, conflicts: .keepBoth)
+        let a = household.devices[0]
+        var generator = SeededGenerator(seed: 0x16)
+        let id = UUID.random(using: &generator)
+        try await a.save(Household.login(id, title: "v1"))
+        try await household.settle()
+        let location = BandLocation(vaultID: H.vault, device: a.deviceID, index: try await a.band(of: id))
+        let old = await household.base.allObjects[location.name]!
+        try await a.edit(id) { $0.title = "v2" }
+        try await a.sync()
+        switch replay {
+        case .rolledBack: await household.base.rollBack(location.name)
+        case .oldCopyBeside: await household.base.plantCopy(location.name, contents: old)
+        case .junkCopyBeside:
+            await household.base.plantCopy(location.name, contents: [0x57, 0x57, 0x42, 0x4F, 1, 0, 0])
+        }
+        let report = try await a.sync()
+        #expect(report.fetched == 1)
+        #expect(report.bandsWritten.isEmpty && report.uploadedBytes == 0, "\(replay)")
+        #expect(try await a.item(id).title == "v2")
+    }
+
     @Test("a device whose store and band state were rolled back joins its own bands before writing (P3)")
     func rolledBackDeviceJoinsItsOwnBands() async throws {
         let household = await H.make(2)

@@ -618,6 +618,8 @@ public actor BandSyncEngine {
         var ownWrites: Set<RecordKey> = []
         var mergeWrites: Set<RecordKey> = []
         var changed: Set<RecordKey> = []
+        /// How many joins changed a row or an erasure: what tells a copy that added something from one that did not.
+        var joinsThatChanged = 0
     }
 
     /// A record kept aside for now as beyond the jump bound, tried again once the rest of the pull is joined.
@@ -678,7 +680,6 @@ public actor BandSyncEngine {
             report.fetched += 1
             var next = state
             var working = Working(erasures: state.erasures)
-            var bandFailed = fetched.omitted > 0
             var deferred = false
             var outcome = Outcome.accepted
             var joinedCopies = 0
@@ -707,7 +708,6 @@ public actor BandSyncEngine {
                     deferred = true
                     report.deferred.append(location.name)
                 } catch {
-                    bandFailed = true
                     outcome.note(error)
                     report.rejected.append(BandRejection(name: location.name, reason: Self.reason(error)))
                     if Self.isLaterFormat(error) { report.requiresNewerVersion = true }
@@ -729,7 +729,6 @@ public actor BandSyncEngine {
                 } catch let error where Self.isFatal(error) {
                     throw error
                 } catch {
-                    bandFailed = true
                     outcome.note(error)
                     report.rejected.append(BandRejection(name: location.name, reason: Self.reason(error)))
                     if Self.isLaterFormat(error) { report.requiresNewerVersion = true }
@@ -740,6 +739,7 @@ public actor BandSyncEngine {
                 if let mark = next.highWater[key], opened.payload.counter < mark {
                     report.rollbacks.append(location)
                 }
+                let changesBefore = working.joinsThatChanged
                 for record in opened.payload.records {
                     let before = working
                     do {
@@ -784,11 +784,14 @@ public actor BandSyncEngine {
                     next.floors[other] = max(next.floors[other] ?? 0, value)
                 }
                 if location.device == deviceID {
-                    // A copy of an own band this device had not seen (a restore, a write racing its own, or its
-                    // counter above what is remembered): never reuse a counter, and write the band again so the
-                    // conflict versions go.
+                    // A copy of an own band: never reuse a counter. The band is written again only for what this
+                    // device must carry on: a copy above the counter it last wrote there (a restore, or a write racing
+                    // its own), or one whose join changed what it holds. A stale or replayed copy that adds nothing is
+                    // A1's to serve, and costs no upload (review finding 16).
                     next.counter = max(next.counter, opened.payload.counter)
-                    if opened.payload.counter != next.ownCounters[location.index] || verified.count > 1 {
+                    if opened.payload.counter > next.ownCounters[location.index]
+                        || working.joinsThatChanged > changesBefore
+                    {
                         next.dirtyBands.insert(location.index)
                     }
                 }
@@ -802,9 +805,9 @@ public actor BandSyncEngine {
                 next.quarantine.remove(QuarantinedRecord(record: record, carriedBy: location.device))
             }
             if location.device == deviceID {
-                // Own band: the next write replaces exactly what was read, and a copy that failed is junk it removes.
+                // Own band: the next write replaces exactly what was read. A copy that failed is junk the next write
+                // removes, but is no reason for one: A1 could plant junk at every sync (review finding 16).
                 if !deferred { next.ownTokens[location.index] = fetched.token }
-                if bandFailed { next.dirtyBands.insert(location.index) }
                 if !deferred, fetched.omitted == 0 { joinedWhole[location.index] = .some(fetched.token) }
             }
             if !deferred {
@@ -1092,7 +1095,10 @@ public actor BandSyncEngine {
                 }
             }
         }
-        if result != local || erasure != working.erasures[key] { working.changed.insert(key) }
+        if result != local || erasure != working.erasures[key] {
+            working.changed.insert(key)
+            working.joinsThatChanged += 1
+        }
         working.rows[key] = .some(result)
         working.erasures[key] = erasure
     }
