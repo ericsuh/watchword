@@ -150,7 +150,8 @@ struct BandRetirementTests {
         try await household.base.create(
             location.name,
             contents: BandObject(bandCount: 32, counter: 0, signature: signature, envelope: envelope).serialized())
-        let id = UUID()
+        var generator = SeededGenerator(seed: 0x4E1D)
+        let id = UUID.random(using: &generator)
         try await other.save(Household.login(id, title: "still writing"))
         try await other.sync()
         let held = try await b.sync()
@@ -208,7 +209,8 @@ struct BandRetirementTests {
         let household = await H.make(3)
         let (a, b, lost) = (household.devices[0], household.devices[1], household.devices[2])
         try await household.settle()
-        let id = UUID()
+        var generator = SeededGenerator(seed: 0x4A9D)
+        let id = UUID.random(using: &generator)
         try await lost.save(Household.login(id, title: "from the lost device"))
         try await lost.sync()
         try await a.sync()
@@ -216,7 +218,7 @@ struct BandRetirementTests {
         let report = try await a.sync()
         #expect(report.bandsWritten == [try await a.band(of: id)])
         // A device joining now reads nothing of the revoked device's, and still has the item, from A's band.
-        let late = await household.device(UUID())
+        let late = await household.device(UUID.random(using: &generator))
         let first = try await late.sync()
         #expect(first.fetched == 64)
         #expect(try await late.item(id).title == "from the lost device")

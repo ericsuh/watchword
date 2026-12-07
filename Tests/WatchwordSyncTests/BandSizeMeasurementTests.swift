@@ -90,7 +90,8 @@ struct LongRunningBandSizeTests {
         var uploads: [Int] = []
         for _ in 0..<20 {
             let id = ids[Int.random(in: 0..<ids.count, using: &generator)]
-            try await client.edit(id) { $0.fields[1].value = "Changed-\(UUID().uuidString)" }
+            let changed = "Changed-" + UUID.random(using: &generator).uuidString
+            try await client.edit(id) { $0.fields[1].value = changed }
             let report = try await client.publish()
             #expect(report.bandsWritten.count == 1)
             uploads.append(report.uploadedBytes)

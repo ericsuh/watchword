@@ -193,7 +193,7 @@ struct BandAssignmentTests {
         #expect(moved > 150)
         await keyring.lock()
         await #expect(throws: SyncKeyringError.locked) {
-            try await keyring.bandDigest(of: UUID(), vaultID: SyncFixtures.vault, keyID: first)
+            try await keyring.bandDigest(of: SyncFixtures.deviceA, vaultID: SyncFixtures.vault, keyID: first)
         }
     }
 }
