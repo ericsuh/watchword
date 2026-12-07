@@ -747,11 +747,13 @@ extension AdversarialBandSyncTests {
         try await a.save(H.login(id, title: "not published while the prefix cannot be listed"))
         let prefix = BandLocation.prefix(H.vault, device: a.deviceID)
         await hostile.makeUnlistable(prefix: prefix, error: .listingTooLarge(prefix))
+        #expect(try await a.pull().ownBandsUnlisted == .listingTooLarge(prefix))
         for _ in 0..<3 {
             let report = try await a.sync()
             #expect(report.ownBandsUnlisted == .listingTooLarge(prefix))
             #expect(report.bandsWritten.isEmpty)
         }
+        #expect(try await a.publish().ownBandsUnlisted == .listingTooLarge(prefix))
         try await household.devices[1].pull()
         #expect(await household.devices[1].store.record(RecordKey(recordID: id, kind: .item)) == nil)
         // Once the names are gone the edit is published, and nothing is reported.
