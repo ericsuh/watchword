@@ -34,11 +34,16 @@ public struct BandFetch: Sendable, Hashable {
     public var copies: [[UInt8]]
     /// Copies not returned: past the caller's count or over its size limit.
     public var omitted: Int
+    /// Of `omitted`, the copies over the caller's size limit, whatever their place: a copy no reader can ever read, and
+    /// that no writer of the band writes (review finding N3). A provider knows a file's size, so this is as good as
+    /// anything else the store says, and a store that lies about it could delete the copy anyway.
+    public var oversized: Int
     public var token: BandChangeToken
 
-    public init(copies: [[UInt8]], omitted: Int = 0, token: BandChangeToken) {
+    public init(copies: [[UInt8]], omitted: Int = 0, oversized: Int = 0, token: BandChangeToken) {
         self.copies = copies
         self.omitted = omitted
+        self.oversized = oversized
         self.token = token
     }
 }
@@ -72,8 +77,8 @@ public protocol BandTransport: Sendable {
     /// Every name under `prefix` with its token, in no particular order, a name possibly more than once.
     func list(prefix: String) async throws -> [BandListingEntry]
     /// Every copy under `name`, the current one first, at most `maximumCopies` of at most `maximumLength` bytes each
-    /// (more are counted in `omitted`, never thrown), or `nil` if nothing is there (including a name deleted since the
-    /// listing).
+    /// (more are counted in `omitted`, never thrown, and those over `maximumLength` also in `oversized`), or `nil` if
+    /// nothing is there (including a name deleted since the listing).
     func fetch(_ name: String, maximumLength: Int, maximumCopies: Int) async throws -> BandFetch?
     /// Replaces everything under `name` (the current object and every copy beside it) with `contents`, if what is there
     /// still has the token `expecting` (`nil`: nothing is there). Throws `changedSinceLastRead` otherwise, where the
@@ -141,6 +146,7 @@ public actor InMemoryBandTransport: BandTransport {
                 fetched.copies.append(bytes)
             } else {
                 fetched.omitted += 1
+                if bytes.count > maximumLength { fetched.oversized += 1 }
             }
         }
         return fetched

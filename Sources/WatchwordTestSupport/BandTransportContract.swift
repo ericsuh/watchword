@@ -112,8 +112,13 @@ public enum BandTransportContract {
     public static func bounds(_ transport: any BandTransport) async throws -> [String] {
         _ = try await transport.put(name, contents: Array(repeating: 7, count: 101), expecting: nil)
         let fetched = try await transport.fetch(name, maximumLength: 100, maximumCopies: 4)
-        guard let fetched, fetched.copies.isEmpty, fetched.omitted == 1 else {
-            return ["a band over the limit was not counted as omitted: \(String(describing: fetched))"]
+        guard let fetched, fetched.copies.isEmpty, fetched.omitted == 1, fetched.oversized == 1 else {
+            return ["a band over the limit was not counted as omitted and oversized: \(String(describing: fetched))"]
+        }
+        _ = try await transport.put(name, contents: [1], expecting: fetched.token)
+        let one = try await transport.fetch(name, maximumLength: 100, maximumCopies: 0)
+        guard let one, one.copies.isEmpty, one.omitted == 1, one.oversized == 0 else {
+            return ["a copy past the count was counted as oversized: \(String(describing: one))"]
         }
         return []
     }

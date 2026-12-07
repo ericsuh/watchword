@@ -31,11 +31,12 @@ public struct BandSyncConfiguration: Sendable {
         self.bandCount = bandCount
     }
 
-    /// The most one band object may be: a full envelope, a signature and the container (SEC9: an envelope is at most
-    /// `Envelope.maximumLength`). Open question 2 is what a device does when its join of a band would pass it.
-    public var maximumBandLength: Int {
-        Envelope.maximumLength + BandObject.maximumSignatureLength + 17
-    }
+    /// The most one band object may be: by default a full envelope, a signature and the container (SEC9: an envelope is
+    /// at most `Envelope.maximumLength`). A device never writes a band above it (`BandSyncReport.ownBandsTooLarge`), so
+    /// a copy of an own band above it is not this device's and may be replaced unread (review finding N3). Open question
+    /// 2 is what a device does when its join of a band would pass it. Settable for tests; every device of a vault must
+    /// use the same value.
+    public var maximumBandLength = Envelope.maximumLength + BandObject.maximumSignatureLength + 17
 }
 
 public enum BandSyncError: Error, Equatable, Sendable {
@@ -145,6 +146,12 @@ public struct BandSyncReport: Sendable {
     /// `maximumCopiesPerBand`, a copy deferred, a fetch that failed or was withheld): never written over what was not
     /// read (P3; review findings 5 and 6).
     public var ownBandsNotJoined: [BandLocation] = []
+    /// Own bands with copies over `maximumBandLength`: never this device's, which writes nothing that large, so not
+    /// genuine, and replaced unread by the band's next write (review finding N3).
+    public var ownCopiesOversized: [BandLocation] = []
+    /// Own bands left dirty because their join is over `maximumBandLength`: not written, since no reader could read
+    /// them (open question 2).
+    public var ownBandsTooLarge: [BandLocation] = []
     /// Bytes uploaded in bands and retirement records.
     public var uploadedBytes = 0
     /// Conditional writes that lost the compare-and-swap and were joined and written again.
@@ -176,6 +183,8 @@ public struct BandSyncReport: Sendable {
         retirementsHeld += other.retirementsHeld
         bandsWritten += other.bandsWritten
         ownBandsNotJoined += other.ownBandsNotJoined
+        ownCopiesOversized += other.ownCopiesOversized
+        ownBandsTooLarge += other.ownBandsTooLarge
         uploadedBytes += other.uploadedBytes
         lostCompareAndSwap += other.lostCompareAndSwap
         deleted += other.deleted
@@ -880,9 +889,14 @@ public actor BandSyncEngine {
             }
             if location.device == deviceID {
                 // Own band: the next write replaces exactly what was read. A copy that failed is junk the next write
-                // removes, but is no reason for one: A1 could plant junk at every sync (review finding 16).
+                // removes, but is no reason for one: A1 could plant junk at every sync (review finding 16). So is a copy
+                // over the size limit, which this device never writes, though nobody can read it (review finding N3):
+                // anything else left unread holds the write back.
                 if !deferred { next.ownTokens[location.index] = fetched.token }
-                if !deferred, fetched.omitted == 0 { joinedWhole[location.index] = .some(fetched.token) }
+                if fetched.oversized > 0 { report.ownCopiesOversized.append(location) }
+                if !deferred, fetched.omitted <= fetched.oversized {
+                    joinedWhole[location.index] = .some(fetched.token)
+                }
             }
             if !deferred {
                 if bandOutOfReach.isEmpty {
@@ -1307,6 +1321,12 @@ public actor BandSyncEngine {
                 let bytes = BandObject(
                     bandCount: state.bandCount, counter: counter, signature: signature, envelope: envelope
                 ).serialized()
+                // Never above the limit, so that a copy of an own band above it is provably not this device's (review
+                // finding N3). The counter reserved stays used.
+                guard bytes.count <= configuration.maximumBandLength else {
+                    report.ownBandsTooLarge.append(location)
+                    break
+                }
                 do {
                     let token = try await transport.put(location.name, contents: bytes, expecting: read)
                     state.ownTokens[index] = token

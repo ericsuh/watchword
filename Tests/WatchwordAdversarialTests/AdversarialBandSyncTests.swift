@@ -273,6 +273,41 @@ struct AdversarialBandSyncTests {
         #expect(try await b.pull().fetched == 0)
     }
 
+    /// The second review's PoC-N3. Anyone who can create a file under an own band's name (A1, or in phase 2 a member
+    /// on a file provider, A4, who can add files and cannot delete them) plants one copy over `maximumBandLength`
+    /// beside it. No reader can ever read it, and nothing but the owner's own `put` removes it. The owner never writes a
+    /// band that large, so the copy is not its own: it is reported and replaced by the band's next write, which still
+    /// joins every copy it can read first (here a second installation's genuine version), so nothing genuine is lost,
+    /// the owner's edit reaches the other device, and no band is left dirty to hold a clean-up back.
+    @Test("an oversized copy planted beside an own band is replaced, after every readable copy is joined")
+    func oversizedOwnCopyIsReplaced() async throws {
+        let household = await H.make(2, conflicts: .keepBoth)
+        let (a, b) = (household.devices[0], household.devices[1])
+        try await household.settle()
+        var generator = SeededGenerator(seed: 0xC33)
+        let z = H.randomID(using: &generator)
+        let index = try await a.band(of: z)
+        let location = BandLocation(vaultID: H.vault, device: a.deviceID, index: index)
+        let limit = BandSyncConfiguration(schemaVersions: BandTestClient.schemaVersions).maximumBandLength
+        await household.base.plantCopy(location.name, contents: [UInt8](repeating: 0x57, count: limit + 1))
+        let other = try await H.id(inBand: index, of: a, using: &generator)
+        let row = try await a.keyring.sealItem(
+            H.stampedLogin(other, title: "second installation", version: 40, device: a.deviceID))
+        await household.base.plantCopy(
+            location.name,
+            contents: try await a.signedBand(
+                index: index, counter: 500, records: [BandRecord(key: row.key, row: row, erasure: nil)]))
+        try await a.save(H.login(z, title: "A's edit"))
+        let report = try await a.sync()
+        #expect(Set(report.ownCopiesOversized) == [location])
+        #expect(report.bandsWritten.contains(index) && report.ownBandsNotJoined.isEmpty)
+        #expect(await household.base.copies(of: location.name).isEmpty)
+        #expect(try await a.state().dirtyBands.isEmpty)
+        try await b.sync()
+        #expect(try await b.item(z).title == "A's edit")
+        #expect(try await b.item(other).title == "second installation")
+    }
+
     /// The review's PoC7 (finding 8). A device of the account (a buggy client) signs a band holding a record entry for
     /// one ID with the envelope sealed for another, of a record the reader does not hold, so no merge would open it.
     /// The entry's own context check refuses it, and the test names that reason, so that removing the check (which the

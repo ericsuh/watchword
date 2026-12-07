@@ -404,6 +404,33 @@ struct BandSyncEngineTests {
         #expect(await household.base.copies(of: location.name).contains(genuine))
     }
 
+    /// Review finding N3 rests on this: a device never writes a band over `maximumBandLength`, so a copy above it is
+    /// not its own. A join that would pass the limit leaves the band dirty and unwritten, reported (open question 2),
+    /// and the last band written stays as it was.
+    @Test("a band whose join is over the size limit is not written, and is reported")
+    func ownBandOverTheLimitIsNotWritten() async throws {
+        let household = await H.make(1)
+        let probe = household.devices[0]
+        var configuration = BandSyncConfiguration(schemaVersions: BandTestClient.schemaVersions)
+        configuration.maximumBandLength = 2048
+        let engine = BandSyncEngine(
+            vaultID: H.vault, deviceID: probe.deviceID, store: probe.store, stateStore: probe.stateStore,
+            transport: household.base, keyring: probe.keyring, merger: FakeItemMerger(keyring: probe.keyring),
+            configuration: configuration)
+        #expect(try await engine.sync().bandsWritten.count == 32)
+        var generator = SeededGenerator(seed: 0xB16)
+        let id = UUID.random(using: &generator)
+        let location = BandLocation(vaultID: H.vault, device: probe.deviceID, index: try await probe.band(of: id))
+        let before = await household.base.allObjects[location.name]
+        var item = Household.login(id, title: "large")
+        item.notes = String(repeating: "a long note ", count: 400)
+        try await probe.save(item)
+        let report = try await engine.sync()
+        #expect(report.ownBandsTooLarge == [location] && report.bandsWritten.isEmpty)
+        #expect(await household.base.allObjects[location.name] == before)
+        #expect(try await engine.currentState().dirtyBands == [location.index])
+    }
+
     enum OwnBandReplay: String, CaseIterable, Sendable {
         case rolledBack, oldCopyBeside, junkCopyBeside
     }
