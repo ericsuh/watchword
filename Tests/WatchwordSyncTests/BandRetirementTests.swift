@@ -379,6 +379,49 @@ struct BandRetirementTests {
         #expect(try await upgraded.currentState().stash.isEmpty)
     }
 
+    /// Review finding N5 and NEW-6, with R6-1: U5's jump bound for a passed-over entry is measured from what this device
+    /// holds and from what it keeps of kinds it passes over, never from a version of a kind it carries that waits in
+    /// its stash. Such a version is one this device could not join, out of reach among them: it is not something this
+    /// device holds, and a carrier that planted it far above every row (decision 3's adversary, while trusted) would
+    /// otherwise lift the bound for every entry it then passes over to as high as it liked.
+    @Test("a carried kind's version waiting in the stash raises no bound for entries passed over")
+    func waitingCarriedVersionRaisesNoBound() async throws {
+        let household = await H.make(1)
+        let a = household.devices[0]
+        try await household.settle()
+        var generator = SeededGenerator(seed: 0x9049)
+        try await a.save(H.login(H.randomID(using: &generator)))
+        try await a.sync()
+        let recordID = H.randomID(using: &generator)
+        for (device, version) in [
+            (H.randomID(using: &generator), UInt64(1) << 20), (H.randomID(using: &generator), 1 << 21),
+        ] {
+            let newer = await Self.newerDevice(device, household: household)
+            let status = try await newer.keyring.sealRecord(
+                [9], recordID: recordID, kind: .scanStatus, schemaVersion: 1, vaultID: H.vault, version: version)
+            try await newer.store.commit(StoreChange(upserts: [status]))
+            try await newer.engine.sync()
+            #expect(try await a.sync().passedOver == 1)
+        }
+        // A live device writes an entry of a kind nobody carries above the reach of what the upgraded device will hold,
+        // and within the reach of the carried version that will wait in its stash.
+        let l = await household.device(H.randomID(using: &generator))
+        let plantedID = try await H.id(inBand: 3, of: a, using: &generator)
+        let row = try await l.keyring.sealRecord(
+            [7], recordID: plantedID, kind: .scanStatus, schemaVersion: 1, vaultID: H.vault,
+            version: (1 << 21) + 5)
+        let opaque = OpaqueBandRecord(BandRecord(key: row.key, row: row, erasure: nil))
+        let planted = OpaqueBandRecord(recordID: plantedID, rawKind: 77, entry: opaque.entry, version: opaque.version)
+        await household.base.tamper(
+            BandLocation(vaultID: H.vault, device: l.deviceID, index: 3).name,
+            contents: try await l.signedBand(index: 3, counter: 1, records: [], passedOver: [planted]))
+        let upgraded = Self.upgraded(a, household: household)
+        try await upgraded.pull()
+        let state = try await upgraded.currentState()
+        #expect(state.stash.keys.contains { $0.rawKind == EnvelopeKind.scanStatus.rawValue })
+        #expect(!state.stash.keys.contains { $0.rawKind == 77 })
+    }
+
     /// Review finding N5: a passed-over record the stash has no room for is in no band this device writes. It is
     /// reported (`stashFull`) and stays in its carrier's bands, which nothing deletes; once the carrier is revoked, its
     /// bands are fetched no more, so only a device that kept the record, or carries the kind, hands it on.

@@ -672,6 +672,69 @@ extension AdversarialBandSyncTests {
         for record in records { #expect(held.contains(record.row!)) }
     }
 
+    /// ADR 0011, decision 3 (the hand-on). The threat is decision 3's adversary, while trusted, filling its own bands
+    /// with passed-over entries. A device hands on only what its own bands carried and what a device retired here
+    /// brought: a live device's entries are in that device's bands, which every reader fetches, so writing them on here
+    /// too would let one trusted device fill every other device's bands with its entries, under their signatures. They
+    /// are written on once it is retired.
+    @Test("a live device's passed-over entries are written on in this device's bands only once it is retired")
+    func liveCarrierNotHandedOn() async throws {
+        var (household, a, generator) = try await H.passingReader(seed: 0x9A06)
+        let m = await household.device(H.randomID(using: &generator))
+        let index = 5
+        _ = try await Self.fill(index, of: m, limit: 16 << 10, count: 3, household, using: &generator)
+        #expect(try await a.sync().passedOver == 3)
+        try await a.save(H.login(try await H.id(inBand: index, of: a, using: &generator), title: "beside"))
+        let report = try await a.sync()
+        #expect(report.bandsWritten.contains(index) && report.handOnDeferred == 0)
+        let live = try #require(try await household.publishedBand(of: a, index: index, kinds: [.item]))
+        #expect(live.passedOverRecords.isEmpty)
+        await household.keys.retire(device: m.deviceID)
+        #expect(try await a.sync().bandsWritten.contains(index))
+        let retired = try #require(try await household.publishedBand(of: a, index: index, kinds: [.item]))
+        #expect(retired.passedOverRecords.count == 3)
+    }
+
+    /// ADR 0011, the invariant, departure 13: an own band whose store records alone pass `maximumBandLength` is not
+    /// written (`ownBandsTooLarge`). The threat is decision 3's adversary, while trusted, leaving versions this device
+    /// carries beside its rows and entries it hands on, in a band this device's own edits have filled. What that band
+    /// keeps beyond the store's records reaches nobody while it stays unwritten, so it is reported as a band that left
+    /// it out is: every carried version (`carriedUnjoined`) and every entry (`handOnDeferred`).
+    @Test("an own band too large for its store's records reports every version and entry it keeps beyond them")
+    func tooLargeReportsWhatItKeeps() async throws {
+        var (household, a, generator) = try await H.passingReader(seed: 0x9A07)
+        let limit = 8 << 10
+        let reader = H.engine(of: a, transport: household.base) { $0.maximumBandLength = limit }
+        let m = await household.device(H.randomID(using: &generator))
+        let index = 5
+        let id = try await H.id(inBand: index, of: m, using: &generator)
+        let pair = [
+            try await H.status([1], id, version: 1, by: m), try await H.status([2], id, version: 1, by: m),
+        ].map { BandRecord(key: H.statusKey(id), row: $0, erasure: nil) }
+        let plantedID = try await H.id(inBand: index, of: m, using: &generator)
+        let row = try await H.status([0x4D], plantedID, version: 1, by: m)
+        let opaque = OpaqueBandRecord(BandRecord(key: row.key, row: row, erasure: nil))
+        let planted = OpaqueBandRecord(recordID: plantedID, rawKind: 77, entry: opaque.entry, version: opaque.version)
+        await household.base.tamper(
+            BandLocation(vaultID: H.vault, device: m.deviceID, index: index).name,
+            contents: try await m.signedBand(index: index, counter: 1, records: pair, passedOver: [planted]))
+        #expect(try await reader.sync().passedOver == 3)
+        await household.keys.retire(device: m.deviceID)
+        try await reader.sync()
+        let upgraded = H.engine(
+            of: a, transport: household.base, carrying: true, switchboard: MergeSwitch(failing: [id])
+        ) { $0.maximumBandLength = limit }
+        try await upgraded.sync()
+        for n in 0..<12 {
+            let title = String(repeating: "long title \(n) ", count: 60)
+            try await a.save(H.login(try await H.id(inBand: index, of: a, using: &generator), title: title))
+        }
+        let report = try await upgraded.sync()
+        #expect(report.ownBandsTooLarge.contains { $0.index == index })
+        #expect(report.carriedUnjoined == [H.statusKey(id)])
+        #expect(report.handOnDeferred == 2)
+    }
+
     /// Review finding R6-1, the fit's boundary. The threat is decision 3's adversary filling a band to just under the
     /// limit for every older reader to hand on. The fit fills exactly the room the store's records leave: a band written
     /// with part of a hand-on left out has no room left for the smallest entry it left out, so nothing waits that the
