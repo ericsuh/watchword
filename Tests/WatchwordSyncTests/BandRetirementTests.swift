@@ -280,9 +280,11 @@ struct BandRetirementTests {
     /// Review finding NEW-2: what the stash kept is joined under U5 like any band's record. A version further above
     /// what this device holds than `maximumVersionJump` is out of reach, a reason of this device's own: it is not
     /// stored, stays in the stash, and is tried again. Meanwhile the store holds a live device's earlier version of the
-    /// same record: the stash's entry of a kind this device carries is never written beside it (review Info F), and
-    /// the band is written.
-    @Test("a learned kind's stashed version out of reach stays in the stash, and is never written beside the store's")
+    /// same record, and the retired carrier's version is carried beside it in this device's band (ADR 0011, the
+    /// invariant; review finding R6-1): nobody else fetches the retired device's bands, so only a device that kept the
+    /// version hands it on. Only a record refused for its bytes is never written (review Info F). Once in reach, the
+    /// retry joins it and the carry ends.
+    @Test("a learned kind's stashed version out of reach is carried beside the store's until a retry joins it")
     func learnedKindOutOfReachStays() async throws {
         let household = await H.make(1)
         let a = household.devices[0]
@@ -315,10 +317,20 @@ struct BandRetirementTests {
         #expect(try await a.state().stash.keys.map(\.carriedBy) == [r])
         let index = try await a.band(of: recordID)
         let keyID = try await a.keyring.currentKeyID(vaultID: H.vault)
-        #expect(try await upgraded.opaqueContents(of: index, keyID: keyID, state: upgraded.currentState()).isEmpty)
+        let carried = try #require(versions[r])
+        let entry = OpaqueBandRecord(BandRecord(key: carried.key, row: carried, erasure: nil))
+        #expect(try await upgraded.opaqueContents(of: index, keyID: keyID, state: upgraded.currentState()) == [entry])
+        // The hand-on wrote the band with it, read here as a device that does not carry the kind reads it.
+        #expect(report.bandsWritten.contains(index) && report.carriedUnjoined == [carried.key])
+        let band = try #require(try await household.publishedBand(of: a, index: index, kinds: [.item]))
+        #expect(band.passedOverRecords.contains(entry))
+        // Once the store holds the first version, the second is within reach: tried again at the next pull, joined,
+        // and carried no longer.
         try await a.save(H.login(try await H.id(inBand: index, of: a, using: &generator)))
         let written = try await upgraded.sync()
-        #expect(written.bandsWritten.contains(index))
+        #expect(written.bandsWritten.contains(index) && written.carriedUnjoined.isEmpty)
+        #expect(await a.store.record(carried.key) == carried)
+        #expect(try await a.state().stash.isEmpty)
     }
 
     /// Review finding N5: a passed-over record the stash has no room for is in no band this device writes. It is

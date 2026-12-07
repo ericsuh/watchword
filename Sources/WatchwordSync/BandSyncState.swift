@@ -65,6 +65,11 @@ public struct StashKey: Hashable, Sendable {
         self.rawKind = rawKind
         self.carriedBy = carriedBy
     }
+
+    /// Where a version of `record` that `carrier`'s band held is kept.
+    public init(_ record: BandRecord, carriedBy carrier: UUID) {
+        self.init(recordID: record.key.recordID, rawKind: record.key.kind.rawValue, carriedBy: carrier)
+    }
 }
 
 /// What one carrier's bands held, unread, of one record of a kind this device does not carry (review finding NEW-6):
@@ -118,6 +123,36 @@ public enum BandStashMeter {
         var operations = 0
         for await n in visits { operations += n }
         return (result, operations)
+    }
+}
+
+/// What an own band's fit is made from (ADR 0011, the invariant; review finding R6-2): the limit, the length of the
+/// store's records' entries, and each slot of what the band keeps beyond them, in the order the fit takes them, with its entries'
+/// count and length. The fit is a function of these and `maximumBandLength` alone, so a band whose last write left
+/// something out needs writing again only once they change.
+public struct BandFitInputs: Hashable, Sendable {
+    public var limit: Int
+    public var storeLength: Int
+    public var slots: [Slot]
+
+    public struct Slot: Hashable, Sendable {
+        public var recordID: UUID
+        public var rawKind: UInt8
+        public var entries: Int
+        public var length: Int
+
+        public init(recordID: UUID, rawKind: UInt8, entries: Int, length: Int) {
+            self.recordID = recordID
+            self.rawKind = rawKind
+            self.entries = entries
+            self.length = length
+        }
+    }
+
+    public init(limit: Int, storeLength: Int, slots: [Slot]) {
+        self.limit = limit
+        self.storeLength = storeLength
+        self.slots = slots
     }
 }
 
@@ -249,6 +284,10 @@ public struct BandSyncState: Sendable, Hashable {
     /// Retired devices whose joined content this device has handed on by rewriting its own bands (ADR 0011,
     /// decision 3, "The hand-on").
     public var handedOn: Set<UUID> = []
+    /// Own bands whose last write left part of what they keep beyond the store's records out (`handOnDeferred`), with
+    /// what that write's fit was made from: a publish writes such a band again once its fit could differ (review finding
+    /// R6-2).
+    public var handOnWaiting: [Int: BandFitInputs] = [:]
 
     public init(vaultID: UUID, bandCount: Int) {
         self.vaultID = vaultID
