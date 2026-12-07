@@ -887,4 +887,55 @@ extension AdversarialBandSyncTests {
         try await later.engine.pull()
         #expect(try await H.observations(x, in: later) == [1, 2])
     }
+
+    /// Review finding R6-2, the fit's slots. The threat is decision 3's adversary M, while trusted, filling one band with
+    /// `scanStatus` entries whose bytes are junk beside entries of an ignorable kind nobody carries (raw value 77). A,
+    /// of the earlier version, passes all of them over, and once M is revoked its hand-on has no room for every entry
+    /// beside an edit of its own. A then upgrades: the junk is refused for its bytes, leaves the stash for the
+    /// quarantine and is never written under A's signature, so the band has room for what it deferred, though neither
+    /// the store's records nor the limit changed. The band is written again at once (`handOnWaiting` compares what it
+    /// keeps beyond the store's records too), and every entry of the kind nobody carries reaches A's band.
+    @Test("a deferred hand-on is written once entries refused at an upgrade leave room, with no edit")
+    func deferredHandOnWrittenOnceJunkLeaves() async throws {
+        var (household, a, generator) = try await H.passingReader(seed: 0x9A08)
+        let limit = 16 << 10
+        let reader = H.engine(of: a, transport: household.base) { $0.maximumBandLength = limit }
+        let m = await household.device(H.randomID(using: &generator))
+        let index = 5
+        let keyID = try await m.keyring.currentKeyID(vaultID: H.vault)
+        // The junk sorts before every planted entry, so the hand-on defers planted entries, not junk.
+        var pool: [UUID] = []
+        for _ in 0..<40 { pool.append(try await H.id(inBand: index, of: m, using: &generator)) }
+        pool.sort { $0.precedes($1) }
+        var (junk, planted, bytes) = ([BandRecord](), [OpaqueBandRecord](), [UInt8]())
+        for id in pool.prefix(6) {
+            let row = StoredRecord(
+                recordID: id, kind: .scanStatus, vaultID: H.vault, keyID: keyID, version: 1, deviceID: m.deviceID,
+                envelope: Array(repeating: 0x5A, count: 1024))
+            junk.append(BandRecord(key: H.statusKey(id), row: row, erasure: nil))
+        }
+        for id in pool.dropFirst(6) {
+            let row = try await H.status(Array(repeating: 0x4D, count: 1000), id, version: 1, by: m)
+            let opaque = OpaqueBandRecord(BandRecord(key: row.key, row: row, erasure: nil))
+            let next = OpaqueBandRecord(recordID: id, rawKind: 77, entry: opaque.entry, version: opaque.version)
+            let candidate = try await m.signedBand(
+                index: index, counter: 1, records: junk, passedOver: planted + [next])
+            if candidate.count > limit - 64 { break }
+            (planted, bytes) = (planted + [next], candidate)
+        }
+        await household.base.tamper(
+            BandLocation(vaultID: H.vault, device: m.deviceID, index: index).name, contents: bytes)
+        #expect(try await reader.sync().passedOver == junk.count + planted.count)
+        await household.keys.retire(device: m.deviceID)
+        try await a.save(H.login(try await H.id(inBand: index, of: a, using: &generator), title: "beside"))
+        let handOn = try await reader.sync()
+        #expect(handOn.bandsWritten.contains(index) && handOn.handOnDeferred > 0)
+        let before = try #require(try await household.publishedBand(of: a, index: index, kinds: [.item]))
+        #expect(!Set(planted).isSubset(of: Set(before.passedOverRecords)))
+        let upgraded = H.engine(of: a, transport: household.base, carrying: true) { $0.maximumBandLength = limit }
+        let report = try await upgraded.sync()
+        #expect(report.bandsWritten.contains(index) && report.handOnDeferred == 0)
+        let after = try #require(try await household.publishedBand(of: a, index: index, kinds: [.item]))
+        #expect(Set(after.passedOverRecords) == Set(planted))
+    }
 }
