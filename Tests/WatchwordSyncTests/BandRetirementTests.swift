@@ -573,6 +573,73 @@ struct BandRetirementTests {
         }
     }
 
+    /// Review finding NEW-2: what the stash kept is joined under U5 like any band's record. A version further above
+    /// what this device holds than `maximumVersionJump` is out of reach, a reason of this device's own: it is not
+    /// stored, stays in the stash, and is tried again. Meanwhile the store holds a live device's earlier version of the
+    /// same record, and a band holds one entry per record and kind: the stash's entry of a kind this device carries is
+    /// never written beside it, so the band is written and nothing is reported as not canonical.
+    @Test("a learned kind's stashed version out of reach stays in the stash, and is never written beside the store's")
+    func learnedKindOutOfReachStays() async throws {
+        let household = await H.make(1)
+        let a = household.devices[0]
+        try await household.settle()
+        var generator = SeededGenerator(seed: 0x9047)
+        try await a.save(H.login(H.randomID(using: &generator)))
+        try await a.sync()
+        let recordID = H.randomID(using: &generator)
+        let r = H.randomID(using: &generator)
+        var versions: [UUID: StoredRecord] = [:]
+        for (device, version) in [(H.randomID(using: &generator), UInt64(1)), (r, UInt64(1) << 30)] {
+            let (engine, store, keyring) = await Self.newerDevice(device, household: household)
+            let status = try await keyring.sealRecord(
+                [9], recordID: recordID, kind: .scanStatus, schemaVersion: 1, vaultID: H.vault, version: version)
+            try await store.commit(StoreChange(upserts: [status]))
+            try await engine.sync()
+            versions[device] = status
+        }
+        #expect(try await a.sync().passedOver == 2)
+        await household.keys.retire(device: r)
+        let upgraded = Self.upgraded(a, household: household)
+        let report = try await upgraded.sync()
+        #expect(
+            report.recordsRefused.contains(
+                BandRejection(name: "stash/" + r.uuidString, reason: .versionOutOfReach(recordID))))
+        let held = try #require(versions.first { $0.key != r }?.value)
+        #expect(await a.store.record(held.key) == held)
+        #expect(try await a.state().stash.keys.map(\.carriedBy) == [r])
+        let index = try await a.band(of: recordID)
+        try await a.save(H.login(try await H.id(inBand: index, of: a, using: &generator)))
+        let written = try await upgraded.sync()
+        #expect(written.ownBandsNotCanonical.isEmpty && written.bandsWritten.contains(index))
+    }
+
+    /// Review finding NEW-4: a retired band read once more must add nothing, and that includes what it passes over.
+    /// R wrote a record of a kind A passes over, A kept it; R then wrote version 2, which A never read before R's
+    /// revocation. The band's token moved, so A reads it again: it holds no item A lacks, but its passed-over version
+    /// is not the one A keeps for R, so A's clean-up deletes nothing.
+    @Test("a clean-up refuses when a retired band read again passes over a version the stash does not keep")
+    func movedRetiredBandWithAnotherPassedOverVersion() async throws {
+        let household = await H.make(1)
+        let a = household.devices[0]
+        try await household.settle()
+        var generator = SeededGenerator(seed: 0x9048)
+        let r = H.randomID(using: &generator)
+        let (engine, store, keyring) = await Self.newerDevice(r, household: household)
+        let recordID = H.randomID(using: &generator)
+        for version: UInt64 in [1, 2] {
+            let status = try await keyring.sealRecord(
+                [UInt8(version)], recordID: recordID, kind: .scanStatus, schemaVersion: 1, vaultID: H.vault,
+                version: version)
+            try await store.commit(StoreChange(upserts: [status]))
+            try await engine.sync()
+            if version == 1 { #expect(try await a.sync().passedOver == 1) }
+        }
+        await household.keys.retire(device: r)
+        try await a.sync()
+        await #expect(throws: BandSyncError.retiredBandsNotJoined(r)) { try await a.engine.cleanUp(retired: r) }
+        #expect(await household.base.allObjects.keys.filter { BandLocation(name: $0)?.device == r }.count == 32)
+    }
+
     /// Review finding N5: a passed-over record the stash had no room for is in no band this device writes, so its
     /// clean-up of the carrier refuses and deletes nothing.
     @Test("a clean-up refuses when the stash had no room for the retired device's records")
@@ -600,6 +667,40 @@ struct BandRetirementTests {
         await household.keys.retire(device: r)
         await #expect(throws: BandSyncError.retiredBandsNotJoined(r)) { try await narrow.cleanUp(retired: r) }
         #expect(await household.base.allObjects.keys.filter { BandLocation(name: $0)?.device == r }.count == 32)
+    }
+
+    /// Review note B: the stash's cap is per carrier, so one carrier's entries leave another's share alone.
+    @Test("the stash's cap counts each carrier's entries alone")
+    func stashCapIsPerCarrier() async throws {
+        let household = await H.make(1)
+        let a = household.devices[0]
+        try await household.settle()
+        var configuration = BandSyncConfiguration(schemaVersions: BandTestClient.schemaVersions)
+        configuration.maximumStashedPerDevice = 1
+        let narrow = BandSyncEngine(
+            vaultID: H.vault, deviceID: a.deviceID, store: a.store, stateStore: InMemoryBandStateStore(),
+            transport: household.base, keyring: a.keyring, merger: FakeItemMerger(keyring: a.keyring),
+            configuration: configuration)
+        try await narrow.pull()
+        var generator = SeededGenerator(seed: 0xE59)
+        // Both enrol first, so that each one's own record is in its bands alone (an enrolment writes every band).
+        var devices: [(engine: BandSyncEngine, store: InMemoryRecordStore, keyring: FakeSyncKeyring)] = []
+        for _ in 0..<2 {
+            let device = await Self.newerDevice(H.randomID(using: &generator), household: household)
+            try await device.engine.sync()
+            devices.append(device)
+        }
+        for (engine, store, keyring) in devices {
+            let status = try await keyring.sealRecord(
+                [7], recordID: H.randomID(using: &generator), kind: .scanStatus, schemaVersion: 1, vaultID: H.vault,
+                version: 1)
+            try await store.commit(StoreChange(upserts: [status]))
+            try await engine.sync()
+        }
+        let seen = try await narrow.pull()
+        #expect(seen.passedOver == 2)
+        #expect(seen.stashFull == 0)
+        #expect(try await narrow.currentState().stash.count == 2)
     }
 
     /// Review findings N5 and NEW-3: two retired devices carried two versions of one record of a kind this device
@@ -645,25 +746,28 @@ struct BandRetirementTests {
         #expect(cleaned.count == 1)
     }
 
-    /// Review finding NEW-3 (PoC-NEW3): R1 wrote a record of a kind A passes over, and A's hand-on wrote it on; R2, of
-    /// the later version, read it from A's band and wrote version 2 over it; R2 is revoked. A's hand-on used to write
-    /// again what its own band carried (version 1), and a device joining afterwards, which never reads R2's bands,
-    /// never saw version 2. The hand-on now writes on the later version, and R2's clean-up goes through.
+    /// Review finding NEW-3 (PoC-NEW3): R1 wrote records of a kind A passes over, and A's hand-on wrote them on; R2,
+    /// of the later version, read them from A's band and wrote version 2 over each; R2 is revoked. A's hand-on used to
+    /// write again what its own band carried (version 1), and a device joining afterwards, which never reads R2's bands,
+    /// never saw version 2. The hand-on now writes on the later version, and R2's clean-up goes through. Eight records,
+    /// each with three entries in the stash (R1's, A's own band's, R2's), so that a rule that took whichever entry
+    /// came first, in a dictionary's order, would fail but by chance.
     @Test("a hand-on writes on a retired device's later version of a record the reader passes over")
     func handOnWritesTheLaterPassedOverVersion() async throws {
         let household = await H.make(1)
         let a = household.devices[0]
         try await household.settle()
         var generator = SeededGenerator(seed: 0x9043)
-        let recordID = H.randomID(using: &generator)
-        let statusKey = RecordKey(recordID: recordID, kind: .scanStatus)
+        let recordIDs = (0..<8).map { _ in H.randomID(using: &generator) }
         let r1 = H.randomID(using: &generator)
         let (e1, s1, k1) = await Self.newerDevice(r1, household: household)
-        try await s1.commit(
-            StoreChange(upserts: [
+        var first: [StoredRecord] = []
+        for recordID in recordIDs {
+            first.append(
                 try await k1.sealRecord(
-                    [1], recordID: recordID, kind: .scanStatus, schemaVersion: 1, vaultID: H.vault, version: 1)
-            ]))
+                    [1], recordID: recordID, kind: .scanStatus, schemaVersion: 1, vaultID: H.vault, version: 1))
+        }
+        try await s1.commit(StoreChange(upserts: first))
         try await e1.sync()
         try await a.sync()
         await household.keys.retire(device: r1)
@@ -671,18 +775,24 @@ struct BandRetirementTests {
         let r2 = H.randomID(using: &generator)
         let (e2, s2, k2) = await Self.newerDevice(r2, household: household)
         try await e2.pull()
-        #expect(await s2.record(statusKey)?.version == 1)
-        let second = try await k2.sealRecord(
-            [2], recordID: recordID, kind: .scanStatus, schemaVersion: 1, vaultID: H.vault, version: 2)
-        try await s2.commit(StoreChange(upserts: [second]))
+        var second: [StoredRecord] = []
+        for recordID in recordIDs {
+            #expect(await s2.record(RecordKey(recordID: recordID, kind: .scanStatus))?.version == 1)
+            second.append(
+                try await k2.sealRecord(
+                    [2], recordID: recordID, kind: .scanStatus, schemaVersion: 1, vaultID: H.vault, version: 2))
+        }
+        try await s2.commit(StoreChange(upserts: second))
         try await e2.sync()
         try await a.sync()
         await household.keys.retire(device: r2)
         let handOn = try await a.sync()
-        #expect(handOn.bandsWritten.contains(try await a.band(of: recordID)))
+        #expect(handOn.bandsWritten.contains(try await a.band(of: recordIDs[0])))
         let (late, lateStore, _) = await Self.newerDevice(H.randomID(using: &generator), household: household)
         try await late.pull()
-        #expect(await lateStore.record(statusKey) == second)
+        for record in second {
+            #expect(await lateStore.record(record.key) == record)
+        }
         #expect(try await a.engine.cleanUp(retired: r2).deleted.count == 32)
     }
 

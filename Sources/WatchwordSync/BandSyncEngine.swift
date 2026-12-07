@@ -509,11 +509,9 @@ public actor BandSyncEngine {
                     keyID: header.keyID, bandCount: object.bandCount, counter: object.counter)
                 _ = try Envelope.parse(object.envelope, expecting: context)
                 let opened = try await open(object, context: context, at: location, state: state)
-                for record in opened.payload.records {
-                    _ = try checkRecord(record)
-                    try await checkBand(of: record, at: location, keyID: opened.keyID)
-                    try await join(record, into: &working, state: state)
-                }
+                // A record's own checks (its context, band and ceiling) are not asked for either: they decide what is
+                // accepted, and nothing here is; a record that fails them and would change nothing loses nothing.
+                for record in opened.payload.records { try await join(record, into: &working, state: state) }
                 for record in opened.payload.passedOverRecords {
                     let key = StashKey(recordID: record.recordID, rawKind: record.rawKind, carriedBy: location.device)
                     guard state.stash[key] == record else { return false }

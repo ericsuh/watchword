@@ -940,21 +940,21 @@ everything that band held; that needs a design.
     therefore throws `retiredBandsNotJoined`, deleting nothing, while the quarantine holds an entry the retired ID
     carried or its stash dropped one. A listed band of the ID that this device did not accept at its single listed token
     is fetched once more, every copy whole, and goes ahead only if every copy passes the band's own checks (container,
-    kind, context, AEAD, payload, each record's context, band and ceiling) and, joined in a dry run against what this
-    device holds, would change no row and no erasure, and every record it passes over is the one the stash keeps for
-    that device. Nothing of it is committed or accepted (decision 3), and its signature is not asked for: a revoked
-    device's never verifies, and a band that adds nothing loses nothing when deleted, whoever wrote it. (Before, any
-    token move after the revocation stopped every clean-up of the ID for good: finding NEW-4.) At deletion it lists
-    again and goes ahead only if the names and tokens are those of its first listing. That narrows the race and cannot
-    close it: `delete` takes no token, so a write between the second listing and the deletion is deleted unread (review
-    note A), which loses nothing that decision 3 would accept from a revoked ID. Costs, accepted: a device that heard
-    less of the retired ID than the latest it wrote can never clean it up, since what it never read adds something;
-    another device that accepted everything can, unless a band of the ID holds what was written after the revocation, or
-    junk, which adds something or does not open and keeps every clean-up of it waiting for good (whether to delete
-    content decision 3 refuses anyway is for the owner), or unless it holds a record of the ID in its quarantine (note
-    C, below). The lagging device hands on what it holds and acts on the other's retirement record. Nothing but the
-    person brings a quarantined version of a revoked device back (as in the log engine, nothing is merged from the
-    quarantine); the screen for that is phase 2's.
+    kind, context, AEAD, payload; not a record's own checks, which decide what is accepted, and nothing here is) and,
+    joined in a dry run against what this device holds, would change no row and no erasure, and every record it passes
+    over is the one the stash keeps for that device. Nothing of it is committed or accepted (decision 3), and its
+    signature is not asked for: a revoked device's never verifies, and a band that adds nothing loses nothing when
+    deleted, whoever wrote it. (Before, any token move after the revocation stopped every clean-up of the ID for good:
+    finding NEW-4.) At deletion it lists again and goes ahead only if the names and tokens are those of its first
+    listing. That narrows the race and cannot close it: `delete` takes no token, so a write between the second listing
+    and the deletion is deleted unread (review note A), which loses nothing that decision 3 would accept from a revoked
+    ID. Costs, accepted: a device that heard less of the retired ID than the latest it wrote can never clean it up,
+    since what it never read adds something; another device that accepted everything can, unless a band of the ID holds
+    what was written after the revocation, or junk, which adds something or does not open and keeps every clean-up of it
+    waiting for good (whether to delete content decision 3 refuses anyway is for the owner), or unless it holds a record
+    of the ID in its quarantine (note C, below). The lagging device hands on what it holds and acts on the other's
+    retirement record. Nothing but the person brings a quarantined version of a revoked device back (as in the log
+    engine, nothing is merged from the quarantine); the screen for that is phase 2's.
 18. *A device never writes a band over `maximumBandLength`* (review finding N3), so a copy of its own band over the
     limit is provably not its own (it never wrote one) and is replaced unread, reported as `ownCopiesOversized`. One
     planted oversized file used to stop the owner writing that band for good. A band whose join would pass the limit is

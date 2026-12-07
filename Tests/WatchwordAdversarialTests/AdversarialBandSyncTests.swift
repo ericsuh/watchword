@@ -706,6 +706,9 @@ extension AdversarialBandSyncTests {
         case writtenAfterTheRevocation
         /// A1 replaced the band with bytes that are no band.
         case junk
+        /// A1, or a revoked installation on a file provider, put the late version behind more unchanged copies than a
+        /// fetch reads: what is read adds nothing, and what is not read could hold anything.
+        case copiesLeftUnread
     }
 
     /// Review finding NEW-4 (PoC-NEW4). After R's revocation, a token of R's bands moves: the provider (A1, or a
@@ -714,8 +717,8 @@ extension AdversarialBandSyncTests {
     /// fetched again, so the clean-up's check that each was accepted at its listed token used to fail for good, on every
     /// device. Now the cleaner fetches such a band once more and deletes it only if joining it would change nothing it
     /// holds (A's row, which contains R's version, counts as holding it); it accepts nothing from it (decision 3), so a
-    /// version R wrote after the revocation reaches no store, and a band that adds something or cannot be read keeps the
-    /// clean-up waiting, every bit as before.
+    /// version R wrote after the revocation reaches no store, and a band that adds something or cannot be read whole
+    /// (its copies past what a fetch reads) keeps the clean-up waiting, every bit as before.
     @Test(
         "a retired band whose token moved after the revocation is deleted only if it adds nothing",
         arguments: TokenMove.allCases)
@@ -746,6 +749,12 @@ extension AdversarialBandSyncTests {
             await household.base.tamper(name, contents: afterRevocation)
         case .junk:
             await household.base.tamper(name, contents: [UInt8](repeating: 0x4A, count: 300))
+        case .copiesLeftUnread:
+            let current = try #require(await household.base.allObjects[name])
+            for _ in 0..<BandSyncConfiguration(schemaVersions: BandTestClient.schemaVersions).maximumCopiesPerBand {
+                await household.base.plantCopy(name, contents: current)
+            }
+            await household.base.plantCopy(name, contents: afterRevocation)
         }
         guard move != .sameBytes else {
             try await b.sync()
