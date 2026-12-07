@@ -726,8 +726,10 @@ the history.
   conflicts, deletion and its order against a stop, rollback, frozen and missing bands, registry lag, lost
   compare-and-swap, locking, hostile listings, held-back edits); `BandRetirementTests` (P7 by the hand-on, flat cost at
   0, 10 and 50 retired IDs, passed-over records, upgrades); `BandPassedOverTests` (several carriers' entries of one
-  slot handed on side by side: concurrent versions, a row against an erasure, a lower and a higher version; a stash
-  entry joined at an upgrade releasing the quarantine); `LongRunningBandSyncSimulationTests` (P1 and P2 over random
+  slot handed on side by side: concurrent versions, a row against an erasure, a lower and a higher version; how the
+  stash keeps a carrier's bands, at a later, the same or an earlier counter and with a copy deferred; U5's bound within
+  a pull and for an own band; a stash entry joined at an upgrade releasing the quarantine and leaving the slot's other
+  entries); `LongRunningBandSyncSimulationTests` (P1 and P2 over random
   histories, with revocations); `LongRunningBandSizeTests`. `AdversarialBandSyncTests`, "Adversarial: sync state
   (prototype)", listed in `mise-tasks/test/adversarial-suites.txt`: the kind swaps, P6 against A1 and against an
   insider's signed band, a poisoned row, U5's jump bound, a replayed band, a swapped envelope, names under device IDs
