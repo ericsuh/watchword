@@ -377,24 +377,19 @@ public actor BandSyncEngine {
                     throw BandSyncError.retiredBandsNotJoined(retired)
                 }
             }
-            let counterBefore = state.counter
             state.dirtyBands = Set(0..<state.bandCount)
             try await self.stateStore.saveBandState(state)
             var written: [RecordKey: BandRecord] = [:]
             var writtenOpaque: [StashSlot: OpaqueBandRecord] = [:]
             let published = try await self.publish(state: &state, written: &written, writtenOpaque: &writtenOpaque)
             report.absorb(published)
-            // Confirmed only if this clean-up wrote every own band, after its join (a counter above every one used
-            // before it), each holding what the store held after the join, and every own band is listed with the token
-            // this device wrote. A publish that stopped early (a save meanwhile, the vault locked, a compare-and-swap
-            // lost too often, a band not joined whole) deletes nothing (review finding 1).
-            guard !published.locked, !published.storeChanged, state.dirtyBands.isEmpty,
-                state.ownCounters.allSatisfy({ $0 > counterBefore })
-            else { throw BandSyncError.ownBandsNotConfirmed }
             // Everything joined from the retired ID is in the store now (its bands are fetched no more, decision 3), so
-            // what was written must be the store and the erasures as they stand after the publish, byte for byte (review
-            // finding NEW-1): a band that carried another version in a record's place, or held a row back, does not
-            // hold what was joined, and nothing is deleted.
+            // what this publish wrote must be the store and the erasures as they stand after it, byte for byte (review
+            // findings 1 and NEW-1): a band that carried another version in a record's place, or held a row back, does
+            // not hold what was joined, and nor does a publish that stopped early (a save meanwhile, the vault locked,
+            // a compare-and-swap lost too often, a band not joined whole) and left a band holding anything unwritten.
+            // Nothing is deleted then. A band left unwritten that holds nothing loses nothing, so this one rule replaces
+            // the check that every band was written (the third review's mutation run).
             guard Self.holds(written, everything: try await self.joinedState(state)) else {
                 throw BandSyncError.ownBandsNotConfirmed
             }

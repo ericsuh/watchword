@@ -921,18 +921,19 @@ everything that band held; that needs a design.
 14. *Bands are expected only of a device whose band this reader accepted,* and of itself once enrolled (review finding
     13): a name in the listing alone is anyone's to create.
 15. *The clean-up confirms what it wrote* (review findings 1, N1, N5 and note I2). It deletes the retired ID's bands
-    only if its pull neither locked nor met a save, its publish neither locked nor met a save, no own band is left
-    dirty, every own band's counter is above the one taken before it, the bands it wrote hold, byte for byte, every row
-    the store holds and every erasure this device knows once the publish is done, every record of a kind it does not
-    carry that the retired ID's bands held is in what it wrote byte for byte, and every own band is listed with the
-    token it wrote. Otherwise it throws (`ownBandsNotConfirmed`, `retiredBandsNotJoined`) having deleted nothing. (A
-    later version or an erasure used to count as holding a row, so a band that carried another version in the row's
-    place, departure 19, passed, and the retired bands, the row's only carrier on the transport, were deleted: finding
-    NEW-1.) One byte-exact rule replaces a check for held-back rows: a held-back row is by definition not what its band
-    holds, so the rule refuses it, and a second check would decide nothing. Cost: a clean-up waits while any own band
-    carries a version in a row's place, whoever wrote it. P7 rests on this order together with departure 17's checks
-    before it; with both, everything the cleaner accepted of the retired ID is in its own bands before anything is
-    deleted, and what it did not accept it refuses, as every device holding the revocation does.
+    only if its pull neither locked nor met a save, the bands its publish wrote hold, byte for byte, every row the store
+    holds and every erasure this device knows once the publish is done, every record of a kind it does not carry that
+    the retired ID's bands held is in what it wrote byte for byte, and every own band is listed with the token it wrote.
+    Otherwise it throws (`ownBandsNotConfirmed`, `retiredBandsNotJoined`) having deleted nothing. (A later version or an
+    erasure used to count as holding a row, so a band that carried another version in the row's place, departure 19,
+    passed, and the retired bands, the row's only carrier on the transport, were deleted: finding NEW-1.) One byte-exact
+    rule replaces two checks: one for held-back rows (a held-back row is by definition not what its band holds) and one
+    that every own band was written after the join (a publish that stopped early fails the rule unless what it left
+    unwritten holds nothing, which loses nothing; the third review's mutation run showed it decided nothing more). Cost:
+    a clean-up waits while any own band carries a version in a row's place, whoever wrote it. P7 rests on this order
+    together with departure 17's checks before it; with both, everything the cleaner accepted of the retired ID is in
+    its own bands before anything is deleted, and what it did not accept it refuses, as every device holding the
+    revocation does.
 16. *A retirement record's container counter is fixed at 0,* and any other is refused (review finding 17), so the
     record has one encoding.
 17. *A clean-up needs every band of the retired ID to add nothing, and nothing of it held only aside* (review findings
