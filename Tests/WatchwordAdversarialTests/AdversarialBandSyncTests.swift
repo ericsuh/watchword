@@ -509,6 +509,39 @@ extension AdversarialBandSyncTests {
         #expect(try await b.pull().fetched == 0)
     }
 
+    /// Review finding N5's checks. A signer of the vault (a buggy client of the account in phase 1, any member in
+    /// phase 2) puts a record of a kind the reader passes over into its band, misfiled in another band or above U5's
+    /// ceiling. The reader cannot open it, but checks what it can unread: the record is refused alone, for its bytes,
+    /// and never kept or written on under the reader's own signature, where every reader would have to refuse it.
+    @Test(
+        "a passed-over record in the wrong band or above the ceiling is refused, and never kept",
+        arguments: [false, true])
+    func passedOverRecordChecked(_ aboveCeiling: Bool) async throws {
+        let household = await H.make(2)
+        let (a, b) = (household.devices[0], household.devices[1])
+        try await household.settle()
+        var generator = SeededGenerator(seed: 0x05E_A5 &+ (aboveCeiling ? 1 : 0))
+        let index = 3
+        let recordID =
+            aboveCeiling
+            ? try await H.id(inBand: index, of: a, using: &generator)
+            : try await H.id(notIn: [index], of: a, using: &generator)
+        let status = try await a.keyring.sealRecord(
+            [5], recordID: recordID, kind: .scanStatus, schemaVersion: 1, vaultID: H.vault,
+            version: aboveCeiling ? (1 << 62) + 1 : 1)
+        let name = BandLocation(vaultID: H.vault, device: a.deviceID, index: index).name
+        await household.base.tamper(
+            name,
+            contents: try await a.signedBand(
+                index: index, counter: 1_000, records: [BandRecord(key: status.key, row: status, erasure: nil)]))
+        let report = try await b.pull()
+        let expected: BandRejectionReason = aboveCeiling ? .versionAboveCeiling(recordID) : .wrongBand(recordID)
+        #expect(report.rejected.isEmpty && report.passedOver == 1)
+        #expect(report.recordsRefused == [BandRejection(name: name, reason: expected)])
+        #expect(try await b.state().stash.isEmpty)
+        #expect(try await b.pull().fetched == 0)
+    }
+
     /// The review's PoC5 (finding 3). The threat is any signer of the vault (in phase 1 a buggy device of the account,
     /// in phase 2 any member): a signer (a buggy client of the account) puts a version of a record that does not
     /// decode, or one at the top version, into its band. A reader that holds nothing of the record keeps it aside and

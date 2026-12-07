@@ -779,7 +779,8 @@ stated beside it.
   insider's signed band (each with its exact reason, finding 8), a poisoned row, U5's jump bound, a replayed band, a
   retirement record with its counter relabelled, a junk and an unreadable retirement record, and a swapped envelope of
   a record the reader does not hold, an author no registry lists remembered under the epoch (with a retirement record
-  whose cleaner the registry does not list), and an oversized copy of an own band replaced.
+  whose cleaner the registry does not list), an oversized copy of an own band replaced, and a passed-over record in the
+  wrong band or above the ceiling refused and never kept.
 
 **Measured sizes** (`LongRunningBandSizeTests`, `WATCHWORD_LONG_TESTS=1`; one device's state; fake sealing, whose
 envelope is the production header and AAD with a 16-byte tag, so record sizes are production sizes, and whose
