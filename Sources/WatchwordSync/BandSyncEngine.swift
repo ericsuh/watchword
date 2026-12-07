@@ -520,8 +520,10 @@ public actor BandSyncEngine {
         _ listed: [BandLocation], retired: Set<UUID>, state: inout BandSyncState, report: inout BandSyncReport
     ) {
         let present = Set(listed.map { BandKey(device: $0.device, index: $0.index) })
+        // Only a device this reader has accepted a band of, and itself once enrolled: a name in the listing alone is
+        // anyone's to create, so it makes no device expected (review finding 13).
         var devices = Set(state.highWater.keys.map(\.device))
-        devices.formUnion(listed.map(\.device))
+        if state.enrolled { devices.insert(deviceID) }
         for device in devices.sorted(by: { $0.precedes($1) }) {
             guard !retired.contains(device), !state.cleanedUp.contains(device) else { continue }
             if device == deviceID, !state.enrolled { continue }

@@ -494,6 +494,22 @@ struct BandSyncEngineTests {
         #expect(try await a.item(id).title == "v2")
     }
 
+    /// Review finding 13: anyone who can create a file can list a band name under a device nobody enrolled. Bands are
+    /// expected only of a device this reader has accepted a band of (and of itself once enrolled), so one junk name
+    /// does not report 31 missing bands of a device that never existed.
+    @Test("a junk band name under an unknown device reports no missing bands")
+    func junkNameReportsNothingMissing() async throws {
+        let household = await H.make(2)
+        let b = household.devices[1]
+        try await household.settle()
+        var generator = SeededGenerator(seed: 0x13)
+        let junk = BandLocation(vaultID: H.vault, device: UUID.random(using: &generator), index: 4)
+        await household.base.tamper(junk.name, contents: [1, 2, 3])
+        let report = try await b.pull()
+        #expect(report.missing.isEmpty)
+        #expect(report.rejected.map(\.name) == [junk.name])
+    }
+
     @Test("a device whose store and band state were rolled back joins its own bands before writing (P3)")
     func rolledBackDeviceJoinsItsOwnBands() async throws {
         let household = await H.make(2)
