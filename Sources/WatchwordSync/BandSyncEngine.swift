@@ -303,10 +303,22 @@ public actor BandSyncEngine {
             var state = try await self.loadState()
             var report = try await self.pull(state: &state)
             guard !report.locked, !report.storeChanged else { return report }
+            // Everything joined from the retired ID is in the store now (its bands are fetched no more, decision 3):
+            // what each own band must hold once this clean-up has written it.
+            let joined = try await self.joinedState(state)
+            let counterBefore = state.counter
             state.dirtyBands = Set(0..<state.bandCount)
             try await self.stateStore.saveBandState(state)
-            report.absorb(try await self.publish(state: &state))
-            // Confirmed only if every own band is listed with the token this device wrote.
+            var written: [RecordKey: BandRecord] = [:]
+            let published = try await self.publish(state: &state, written: &written)
+            report.absorb(published)
+            // Confirmed only if this clean-up wrote every own band, after its join (a counter above every one used
+            // before it), each holding what the store held after the join, and every own band is listed with the token
+            // this device wrote. A publish that stopped early (a save meanwhile, the vault locked, a compare-and-swap
+            // lost too often, a band not joined whole) deletes nothing (review finding 1).
+            guard !published.locked, !published.storeChanged, state.dirtyBands.isEmpty,
+                state.ownCounters.allSatisfy({ $0 > counterBefore }), Self.holds(written, everything: joined)
+            else { throw BandSyncError.ownBandsNotConfirmed }
             let own = try await self.transport.list(prefix: BandLocation.prefix(self.vaultID, device: self.deviceID))
             var listed: [String: Set<BandChangeToken>] = [:]
             for entry in own { listed[entry.name, default: []].insert(entry.token) }
@@ -343,6 +355,30 @@ public actor BandSyncEngine {
             try await self.stateStore.saveBandState(state)
             return report
         }
+    }
+
+    /// Every carried record the store holds, by its version, and every erasure this device knows: what a clean-up's
+    /// bands must hold.
+    private func joinedState(_ state: BandSyncState) async throws -> (rows: [RecordKey: UInt64], erasures: [RecordKey])
+    {
+        var rows: [RecordKey: UInt64] = [:]
+        for kind in configuration.schemaVersions.keys {
+            for row in try await store.records(in: vaultID, kind: kind) { rows[row.key] = row.version }
+        }
+        return (rows, Array(state.erasures.keys))
+    }
+
+    /// Whether the bands written hold everything joined: every row at its version or a later one, or erased since (an
+    /// erasure removes only what its author had seen, and is itself carried), and every erasure.
+    static func holds(
+        _ written: [RecordKey: BandRecord], everything joined: (rows: [RecordKey: UInt64], erasures: [RecordKey])
+    ) -> Bool {
+        for (key, version) in joined.rows {
+            guard let record = written[key] else { return false }
+            if let row = record.row, row.version < version { return false }
+            if record.row == nil, record.erasure == nil { return false }
+        }
+        return joined.erasures.allSatisfy { written[$0]?.erasure != nil }
     }
 
     /// The state this engine holds now, for tests and phase 2's screens.
@@ -1161,6 +1197,14 @@ public actor BandSyncEngine {
     // MARK: - Publish
 
     private func publish(state: inout BandSyncState) async throws -> BandSyncReport {
+        var written: [RecordKey: BandRecord] = [:]
+        return try await publish(state: &state, written: &written)
+    }
+
+    /// Publishes, and adds to `written` every record of every band it wrote, as written.
+    private func publish(
+        state: inout BandSyncState, written: inout [RecordKey: BandRecord]
+    ) async throws -> BandSyncReport {
         var report = BandSyncReport()
         if state.enrolled {
             let own = try await transport.list(prefix: BandLocation.prefix(vaultID, device: deviceID))
@@ -1234,6 +1278,7 @@ public actor BandSyncEngine {
                     state.highWater[key] = max(state.highWater[key] ?? 0, counter)
                     for record in records {
                         if let row = record.row { state.published[record.key] = RecordStamp(row) }
+                        written[record.key] = record
                     }
                     state.dirtyBands.remove(index)
                     report.bandsWritten.append(index)

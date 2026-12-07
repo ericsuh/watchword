@@ -68,6 +68,71 @@ struct BandRetirementTests {
         }
     }
 
+    /// The review's PoC2 (finding 1): during the clean-up the person saves a record the rewrite of an own band touches
+    /// (here, after a store-only rollback, that band's join must commit). The publish stops on `storeChanged` with
+    /// every own band still dirty, and the old confirmation, which only compared listed tokens with the ones from the
+    /// bands' earlier writes, let the record be written and all of the retired ID's bands be deleted, though the
+    /// retired device's item lived only in the cleaner's store. Now nothing is deleted until each own band was written
+    /// by this clean-up, after its join, holding everything the store held then.
+    @Test("a clean-up whose own-band rewrite stops deletes nothing, and a later one loses nothing (P7)")
+    func cleanUpStopsWhenItsOwnBandsAreNotWritten() async throws {
+        let household = await H.make(3)
+        let (a, r) = (household.devices[0], household.devices[2])
+        try await household.settle()
+        var generator = SeededGenerator(seed: 0xC1EA)
+        let x = try await H.id(notIn: [0], of: a, using: &generator)
+        let y = try await H.id(inBand: 0, of: a, using: &generator)
+        try await a.save(Household.login(y, title: "A's own, band 0"))
+        try await a.sync()
+        try await r.save(Household.login(x, title: "only R and A's store"))
+        try await r.sync()
+        try await a.pull()
+        // A's store loses Y (a rolled-back database file), so joining its own band 0 commits.
+        try await a.store.commit(StoreChange(deletions: [RecordKey(recordID: y, kind: .item)]))
+        await household.keys.retire(device: r.deviceID)
+        let armed = ArmedRecordStore(base: a.store)
+        let cleaner = BandSyncEngine(
+            vaultID: H.vault, deviceID: a.deviceID, store: armed, stateStore: a.stateStore,
+            transport: household.base, keyring: a.keyring, merger: FakeItemMerger(keyring: a.keyring),
+            configuration: BandSyncConfiguration(schemaVersions: BandTestClient.schemaVersions))
+        await armed.arm()
+        await #expect(throws: BandSyncError.ownBandsNotConfirmed) { try await cleaner.cleanUp(retired: r.deviceID) }
+        #expect(await armed.failed == 1)
+        let names = await household.base.allObjects.keys
+        #expect(names.filter { BandLocation(name: $0)?.device == r.deviceID }.count == 32)
+        #expect(!names.contains { RetirementLocation(name: $0) != nil })
+
+        let report = try await cleaner.cleanUp(retired: r.deviceID)
+        #expect(report.deleted.count == 32 && report.bandsWritten.count == 32)
+        let late = await household.device(UUID.random(using: &generator))
+        try await late.pull()
+        #expect(try await late.item(x).title == "only R and A's store")
+        #expect(try await late.item(y).title == "A's own, band 0")
+    }
+
+    /// What the clean-up's confirmation counts as holding what was joined (review finding 1): a row at its version or a
+    /// later one, or the record erased since, and every erasure.
+    @Test("a clean-up's bands hold what was joined only if each row is there, as late or erased, with every erasure")
+    func holdsWhatWasJoined() {
+        let id = UUID(uuid: (1, 0, 0, 0, 0, 0, 0x40, 0, 0x80, 0, 0, 0, 0, 0, 0, 1))
+        let key = RecordKey(recordID: id, kind: .item)
+        func row(_ version: UInt64) -> StoredRecord {
+            StoredRecord(
+                recordID: id, kind: .item, vaultID: H.vault, keyID: H.vault, version: version,
+                deviceID: SyncFixtures.deviceA, envelope: [1])
+        }
+        let erasure = Erasure(stamp: RecordStamp(version: 3, device: SyncFixtures.deviceA, deleted: true), summary: [])
+        let joined = (rows: [key: UInt64(5)], erasures: [RecordKey]())
+        #expect(!BandSyncEngine.holds([:], everything: joined))
+        #expect(!BandSyncEngine.holds([key: BandRecord(key: key, row: row(4), erasure: nil)], everything: joined))
+        #expect(BandSyncEngine.holds([key: BandRecord(key: key, row: row(5), erasure: nil)], everything: joined))
+        #expect(BandSyncEngine.holds([key: BandRecord(key: key, row: row(9), erasure: nil)], everything: joined))
+        #expect(BandSyncEngine.holds([key: BandRecord(key: key, row: nil, erasure: erasure)], everything: joined))
+        let erased = (rows: [RecordKey: UInt64](), erasures: [key])
+        #expect(!BandSyncEngine.holds([key: BandRecord(key: key, row: row(5), erasure: nil)], everything: erased))
+        #expect(BandSyncEngine.holds([key: BandRecord(key: key, row: nil, erasure: erasure)], everything: erased))
+    }
+
     @Test("a retirement record is held until this device's registry shows the device revoked, then acted on")
     func recordHeldUntilRevoked() async throws {
         let household = await H.make(3)
