@@ -165,6 +165,44 @@ struct BandRetirementTests {
         #expect(try await b.item(id).title == "still writing")
     }
 
+    /// Review finding 10: a reader meets the retirement record in the same pull as the revocation. The record's
+    /// counters are the cleaner's word (a buggy cleaner, equal counters over different copies, or a clean-up that did
+    /// not write its bands); the reader hands on every band that brought it something, whatever they say, before it
+    /// forgets the retired ID.
+    @Test("a retirement record met with the revocation never replaces the hand-on")
+    func retirementRecordDoesNotReplaceTheHandOn() async throws {
+        let household = await H.make(3)
+        let (a, b, r) = (household.devices[0], household.devices[1], household.devices[2])
+        try await household.settle()
+        var generator = SeededGenerator(seed: 0x10_10)
+        let q = UUID.random(using: &generator)
+        try await r.save(Household.login(q, title: "from R, read by B only"))
+        try await r.sync()
+        try await b.pull()
+        await household.keys.retire(device: r.deviceID)
+        // A record from A, claiming it accepted everything any band of R could hold.
+        let location = RetirementLocation(vaultID: H.vault, retired: r.deviceID, cleaner: a.deviceID)
+        let keyID = try await a.keyring.currentKeyID(vaultID: H.vault)
+        let payload = RetirementPayload(
+            vaultID: H.vault, retired: r.deviceID, cleaner: a.deviceID, bandCount: 32,
+            counters: Array(repeating: .max, count: 32))
+        let envelope = try await a.keyring.sealBand(payload.encoded(), context: location.envelopeContext(keyID: keyID))
+        let signature = try await a.keyring.signBand(
+            BandObject.signedMessage(name: location.name, envelope: envelope), author: a.deviceID)
+        try await household.base.create(
+            location.name,
+            contents: BandObject(bandCount: 32, counter: 0, signature: signature, envelope: envelope).serialized())
+        let report = try await b.sync()
+        #expect(report.retired == [r.deviceID])
+        #expect(report.bandsWritten == [try await b.band(of: q)])
+        for name in await household.base.allObjects.keys where BandLocation(name: name)?.device == r.deviceID {
+            await household.base.delete(name)
+        }
+        let late = await household.device(UUID.random(using: &generator))
+        try await late.pull()
+        #expect(try await late.item(q).title == "from R, read by B only")
+    }
+
     @Test("a revoked device's content is handed on: its readers write it into their own bands")
     func handOn() async throws {
         let household = await H.make(3)

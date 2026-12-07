@@ -448,16 +448,18 @@ public actor BandSyncEngine {
         bands.sort { $0.0.name < $1.0.name }
         retirements.sort { $0.0.name < $1.0.name }
 
-        try await processRetirements(retirements, retired: retired, state: &state, report: &report)
-
         // The hand-on (ADR 0011, decision 3): a device that has stopped being accepted had its content joined here;
-        // this device writes again each own band that holds what it brought, so a device joining later finds it.
+        // this device writes again each own band that holds what it brought, so a device joining later finds it. Before
+        // any retirement record is acted on, whatever its counters say: they are the cleaner's word, and an equal
+        // counter need not mean equal content (review finding 10).
         for device in retired.subtracting(state.handedOn) where device != deviceID {
             for index in 0..<state.bandCount where state.carrying.contains(BandKey(device: device, index: index)) {
                 state.dirtyBands.insert(index)
             }
             state.handedOn.insert(device)
         }
+
+        try await processRetirements(retirements, retired: retired, state: &state, report: &report)
 
         let candidates = bands.filter { location, token in
             guard location.index < state.bandCount else { return false }
@@ -622,14 +624,8 @@ public actor BandSyncEngine {
                 remember(location.name, token: fetched.token, outcome: .refusedForItsBytes, state: &state)
                 continue
             }
-            // What this device accepted beyond the record's counters rests on files about to go: rewrite the own bands
-            // that hold it (the same index under the same key).
-            for index in 0..<state.bandCount {
-                let key = BandKey(device: payload.retired, index: index)
-                if state.carrying.contains(key), (state.highWater[key] ?? 0) > payload.counters[index] {
-                    state.dirtyBands.insert(index)
-                }
-            }
+            // What this device accepted of the retired ID was handed on above, in this pull or an earlier one (a revoked
+            // device's bands are fetched no more), so it may forget it now. The record's counters decide nothing.
             forget(payload.retired, in: &state)
             state.cleanedUp.insert(payload.retired)
             remember(location.name, token: fetched.token, outcome: .accepted, state: &state)
