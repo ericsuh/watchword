@@ -433,4 +433,70 @@ extension AdversarialBandSyncTests {
         #expect(report.rejected.isEmpty)
         #expect(await transport.fetched.allSatisfy { BandLocation(name: $0)?.device != u.deviceID })
     }
+
+    /// The versions an own band `client` has published holds of `key`, by version.
+    static func published(_ key: RecordKey, in band: Int, of client: BandTestClient, _ household: BandHousehold)
+        async throws -> [UInt64]
+    {
+        let payload = try await household.publishedBand(of: client, index: band)
+        return (payload?.records ?? []).filter { $0.key == key }.compactMap { $0.row?.version }.sorted()
+    }
+
+    /// Review finding R6-3. The threat is A8: this device's record store is restored from a backup taken before its own
+    /// second edit of X was published, while its band state stays (or a second installation runs under one device ID).
+    /// The person edits the restored row twice (its title), and the join of the band's published second edit with that work fails
+    /// (in production a join over the payload limit, Y37). The band carries the published edit beside the store's row.
+    /// A carried version used to leave the band, and the quarantine, as soon as a later version "by the same writer"
+    /// was joined, and this device's own later edit is not built on what its rolled-back store never held: the edit was
+    /// gone at the band's next write. Now only a join that succeeds here ends a carry (ADR 0011, the invariant): the
+    /// version stays in the band at every write and in the quarantine, and once the join succeeds it is in the row.
+    @Test("this device's own later edit never ends a carry after its store was rolled back; a successful join does")
+    func ownLaterEditNeverEndsACarry() async throws {
+        let household = await H.make(1)
+        let a = household.devices[0]
+        try await household.settle()
+        var generator = SeededGenerator(seed: 0x9A03)
+        let x = H.randomID(using: &generator)
+        let key = RecordKey(recordID: x, kind: .item)
+        try await a.save(H.login(x, title: "first"))
+        try await a.sync()
+        let rolledBackTo = try #require(await a.store.record(key))
+        // The second edit sets the password; the work on the restored row sets the title only, so the item's join of the
+        // two keeps the second edit's password whatever stamps the rollback made both reuse.
+        try await a.edit(x) { $0.fields[1].value = "pw-second, lost by the rollback" }
+        try await a.sync()
+        await a.store.tamper(rolledBackTo)
+        let switchboard = MergeSwitch(failing: [x])
+        let engine = BandSyncEngine(
+            vaultID: H.vault, deviceID: a.deviceID, store: a.store, stateStore: a.stateStore,
+            transport: household.base, keyring: a.keyring,
+            merger: SwitchableBandMerger(base: FakeItemMerger(keyring: a.keyring), switchboard: switchboard),
+            configuration: BandSyncConfiguration(schemaVersions: BandTestClient.schemaVersions))
+        try await a.edit(x) { $0.title = "third, on the restored row" }
+        try await a.edit(x) { $0.title = "fourth, on the restored row" }
+        let index = try await a.band(of: x)
+        let first = try await engine.sync()
+        #expect(first.carriedUnjoined == [key])
+        #expect(try await Self.published(key, in: index, of: a, household) == [2, 3])
+        // Later writes of the band, for other items saved in it: the carried edit stays in it each time.
+        for n in 0..<2 {
+            try await a.save(H.login(try await H.id(inBand: index, of: a, using: &generator), title: "beside \(n)"))
+            let report = try await engine.sync()
+            #expect(report.bandsWritten.contains(index) && report.carriedUnjoined == [key])
+            #expect(try await Self.published(key, in: index, of: a, household) == [2, 3])
+        }
+        #expect(try await engine.currentState().quarantine.contains { $0.record.key == key })
+        let late = await household.device(H.randomID(using: &generator))
+        try await late.pull()
+        #expect(try await late.item(x).fields[1].value == "pw-second, lost by the rollback")
+        // The join succeeds: the store's row holds the carried edit, and the band's next write carries nothing beside it.
+        await switchboard.heal()
+        try await engine.sync()
+        #expect(try await a.item(x).fields[1].value == "pw-second, lost by the rollback")
+        try await a.save(H.login(try await H.id(inBand: index, of: a, using: &generator), title: "after the join"))
+        let joined = try await engine.sync()
+        #expect(joined.bandsWritten.contains(index) && joined.carriedUnjoined.isEmpty)
+        #expect(try await Self.published(key, in: index, of: a, household).count == 1)
+        #expect(try await !engine.currentState().quarantine.contains { $0.record.key == key })
+    }
 }

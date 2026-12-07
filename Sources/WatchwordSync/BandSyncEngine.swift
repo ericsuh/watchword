@@ -518,7 +518,7 @@ public actor BandSyncEngine {
         try await settle(working, into: &next, currentKey: currentKey)
         // What a joined entry supersedes in the quarantine leaves it, as after a band's join (review Info K).
         for (record, carrier) in joined {
-            Self.release(supersededBy: record, carriedBy: carrier, in: &next)
+            Self.release(supersededBy: record, carriedBy: carrier, reader: deviceID, in: &next)
         }
         state = next
         try await stateStore.saveBandState(state)
@@ -662,7 +662,6 @@ public actor BandSyncEngine {
         _ bands: [(BandLocation, BandChangeToken?)], state: inout BandSyncState, report: inout BandSyncReport
     ) async throws -> [Int: OwnBandRead] {
         var joinedWhole: [Int: OwnBandRead] = [:]
-        var ownJoined: [Int: [BandRecord]] = [:]
         guard !bands.isEmpty else { return joinedWhole }
         let currentKey = try? await keyring.currentKeyID(vaultID: vaultID)
         // U5: what this device holds bounds how far a version may jump; a device that holds nothing of the vault takes
@@ -858,21 +857,19 @@ public actor BandSyncEngine {
             opaqueHigh = kept.reduce(opaqueHigh) { max($0, $1.version) }
             try await settle(working, into: &next, currentKey: currentKey)
             for record in joinedRecords {
-                Self.release(supersededBy: record, carriedBy: location.device, in: &next)
+                Self.release(supersededBy: record, carriedBy: location.device, reader: deviceID, in: &next)
             }
             if location.device == deviceID {
                 // Own band: the next write replaces exactly what was read. A copy that failed is junk the next write
                 // removes, but is no reason for one: A1 could plant junk at every sync (review finding 16). So is a copy
                 // over the size limit, which this device never writes, though nobody can read it (review finding N3):
                 // anything else left unread holds the write back. A record refused for a reason of this device's own is
-                // carried on as it was, beside the store's version, unless a version joined from another copy holds it
-                // by its writer's word (N2, R5-1): a slot may hold several entries, so nothing waits on a choice.
+                // carried on as it was, beside the store's version (N2, R5-1): a slot may hold several entries, so
+                // nothing waits on a choice, and only a join that succeeds ends a carry (ADR 0011, the invariant).
                 if !deferred { next.ownTokens[location.index] = fetched.token }
                 if fetched.oversized > 0 { report.ownCopiesOversized.append(location) }
-                Self.settleCarried(&carried, against: joinedRecords)
                 if !deferred, fetched.omitted == fetched.oversized {
                     joinedWhole[location.index] = OwnBandRead(token: fetched.token, carried: carried)
-                    ownJoined[location.index] = joinedRecords
                 }
             }
             if !deferred {
@@ -910,7 +907,6 @@ public actor BandSyncEngine {
                 }
             }
             Self.carry(entry.record, in: &read.carried)
-            Self.settleCarried(&read.carried, against: ownJoined[location.index] ?? [])
             joinedWhole[location.index] = read
         }
         return joinedWhole
@@ -925,25 +921,11 @@ public actor BandSyncEngine {
         var carried: [RecordKey: Set<BandRecord>] = [:]
     }
 
-    /// Adds `record` to what an own band's write carries on, beside every other version of the record it carries but
-    /// those that one of them holds by its writer's word (`covers`).
+    /// Adds `record` to what an own band's write carries on, beside every other version of the record it carries
+    /// (review finding R6-3): none is taken to hold another, since only a join that succeeds here shows that a version
+    /// contains one (ADR 0011, the invariant), and a carried version is one whose join did not.
     static func carry(_ record: BandRecord, in carried: inout [RecordKey: Set<BandRecord>]) {
-        var slot = carried[record.key] ?? []
-        guard !slot.contains(where: { covers($0, record) }) else { return }
-        slot = slot.filter { !covers(record, $0) }
-        slot.insert(record)
-        carried[record.key] = slot
-    }
-
-    /// Drops from `carried` what a version joined from another copy of the same band holds by its writer's word (the
-    /// writer's later version contains its earlier one): the store holds that version's join now. Anything else stays
-    /// beside it.
-    static func settleCarried(_ carried: inout [RecordKey: Set<BandRecord>], against joined: [BandRecord]) {
-        for record in joined {
-            guard let slot = carried[record.key] else { continue }
-            let rest = slot.filter { !covers(record, $0) }
-            carried[record.key] = rest.isEmpty ? nil : rest
-        }
+        carried[record.key, default: []].insert(record)
     }
 
     /// Tries again, lowest version first, what this pull kept aside as beyond the jump bound, now that the rest is
@@ -1011,7 +993,7 @@ public actor BandSyncEngine {
         guard try await commit(working, report: &report) else { return waiting.map { ($0, intrinsic: false) } }
         try await settle(working, into: &next, currentKey: currentKey)
         for entry in joined {
-            Self.release(supersededBy: entry.record, carriedBy: entry.carriedBy, in: &next)
+            Self.release(supersededBy: entry.record, carriedBy: entry.carriedBy, reader: deviceID, in: &next)
         }
         for (name, awaiting) in awaitingRetry where !unresolved.contains(name) {
             remember(name, token: awaiting.token, outcome: outcomes[name] ?? .retry, state: &next)
@@ -1030,29 +1012,33 @@ public actor BandSyncEngine {
         return highest
     }
 
-    /// Takes out of the quarantine every version of a record that one joined from the same carrier holds by its
-    /// writer's word (review note I1, `covers`): the same bytes, or a later version of the same writer's. Without this a
-    /// refused version stayed after its writer moved the record on, and filled the carrier's share of the quarantine.
-    /// A version of another writer's is never taken to hold it, whatever its number (review finding R5-1): a carrier's
-    /// band may hold several writers' versions side by side, this device's own band above all.
-    static func release(supersededBy record: BandRecord, carriedBy carrier: UUID, in state: inout BandSyncState) {
+    /// Takes out of the quarantine every version of a record that one joined from the same carrier holds (review note
+    /// I1, `holds`). Without this a refused version stayed after its writer moved the record on, and filled the
+    /// carrier's share of the quarantine. A version of another writer's or carrier's is never taken to hold it, whatever
+    /// its number (review finding R5-1), nor this device's own later one (review finding R6-3).
+    static func release(
+        supersededBy record: BandRecord, carriedBy carrier: UUID, reader: UUID, in state: inout BandSyncState
+    ) {
         guard !state.quarantine.isEmpty else { return }
         state.quarantine = state.quarantine.filter {
-            !($0.carriedBy == carrier && $0.record.key == record.key && covers(record, $0.record))
+            !($0.carriedBy == carrier && $0.record.key == record.key
+                && holds(record, $0.record, carriedBy: carrier, reader: reader))
         }
     }
 
-    /// Whether `newer` holds everything `older` did, by the word of the one writer of both (review finding R5-1): the
-    /// same bytes, or for each part `older` has, a version of the same writer at least as high, holding the same erasure.
-    /// A writer's later version contains its earlier one (it is written over it, P3); a version of another writer's
-    /// holds nothing by its number, nor a joined erasure by its stamp, since joins carry the latest stamp of any writer.
-    /// Where it cannot tell, it says no, and both are kept, side by side.
-    static func covers(_ newer: BandRecord, _ older: BandRecord) -> Bool {
+    /// Whether `newer`, read from `carrier`'s band, holds everything `older` did, which the quarantine kept of the same
+    /// carrier: the same bytes; or, for each part `older` has, a later version written by the carrier itself, holding
+    /// the same erasure. A writer's later version contains its earlier one only if it joined it first (P3), so the
+    /// writer's word is taken only where the band's signer is that writer (the entry's writer is otherwise a claim,
+    /// review Info G), and never where the writer is this device (`reader`), whose store may have been rolled back
+    /// since (A8, review finding R6-3). A joined erasure holds nothing by its stamp, since joins carry the latest stamp
+    /// of any writer. Where it cannot tell, it says no, and both are kept.
+    static func holds(_ newer: BandRecord, _ older: BandRecord, carriedBy carrier: UUID, reader: UUID) -> Bool {
         if newer == older { return true }
+        guard carrier != reader else { return false }
         if let old = older.row {
-            guard let new = newer.row, new.deviceID == old.deviceID, new == old || new.version > old.version else {
-                return false
-            }
+            guard let new = newer.row, new.deviceID == carrier, old.deviceID == carrier, new.version > old.version
+            else { return false }
         }
         if let old = older.erasure {
             guard newer.erasure == old else { return false }

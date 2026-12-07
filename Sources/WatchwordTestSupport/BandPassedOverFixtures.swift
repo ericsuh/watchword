@@ -57,6 +57,22 @@ extension BandHousehold {
         return location
     }
 
+    /// What `client`'s band `index` holds on the transport now, opened as any reader would open it, with `kinds` as the
+    /// record kinds read (the rest are passed over): `nil` where nothing is there.
+    public func publishedBand(
+        of client: BandTestClient, index: Int, kinds: Set<EnvelopeKind> = [.item, .scanStatus]
+    ) async throws -> BandPayload? {
+        let location = BandLocation(vaultID: Self.vault, device: client.deviceID, index: index)
+        guard let bytes = await base.allObjects[location.name] else { return nil }
+        let object = try BandObject.parse(bytes)
+        let header = try EnvelopeHeader.parse(object.envelope, expecting: .syncBand).header
+        let plaintext = try await client.keyring.openBand(
+            object.envelope,
+            context: location.envelopeContext(keyID: header.keyID, bandCount: object.bandCount, counter: object.counter)
+        )
+        return try BandPayload.parse(plaintext, allowedKinds: kinds)
+    }
+
     /// The entries a stash keeps of `recordID` from `carrier`, by version.
     public static func stashed(_ recordID: UUID, from carrier: UUID, in state: BandSyncState) -> [UInt64] {
         let slot = StashKey(recordID: recordID, rawKind: EnvelopeKind.scanStatus.rawValue, carriedBy: carrier)
