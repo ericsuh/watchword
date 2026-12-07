@@ -3,7 +3,8 @@
 Status: proposed. Date: 2026-12-02; owner decision recorded 2026-12-07; revised 2026-12-07: banded files; no read-only
 or administrator-only naming; a restore registers a new device ID; retired device IDs' bands may accumulate, and an
 administrator may clean them up. Drafted at the owner's request from the proposal the owner agreed to have written up;
-nothing here is implemented. Figures marked as estimates are estimates, and judgements are marked as such.
+nothing here is implemented in the app; phase 1 of the prototype is built beside the log engine (Prototype plan, "Phase
+1 status"). Figures marked as estimates are estimates, and judgements are marked as such.
 
 **Owner decisions (2026-12-07).**
 
@@ -701,6 +702,140 @@ Exit criteria:
 7. A go/no-go list, answered honestly: go only if (1)–(3) and (6) hold, the deletion question has an answer the owner
    accepts, the upload per edit and the scanning cost are acceptable, iCloud Drive carries rewritten bands (5), and the
    owner accepts decision 3's late-write semantics; no-go, or go for CloudKit only, if iCloud Drive cannot.
+
+### Phase 1 status (2026-12-07)
+Built on Linux, beside `SyncEngine`, which is untouched and passes as before; `WatchwordSync` still imports only
+Foundation and the package's own modules, and reaches keys only through ports. Nothing is wired into `VaultSession`.
+
+**What was built.**
+
+- *Two envelope kinds,* `syncBand` (128) and `syncRetirement` (129), critical by ADR 0009's ranges, so a band can be
+  presented neither as a segment, a snapshot or a record nor the reverse (`AdversarialBandSyncTests`).
+- *A band transport port,* `BandTransport` (`BandTransport.swift`), beside `SyncTransport` rather than in it: the
+  "never add an update to `SyncTransport`" invariant stands until phase 2 decides. Listing returns a token per name;
+  `put` replaces everything under a name, current object and copies, conditional on the token read (`nil`: nothing
+  there); `delete`; `create` (written once) for retirement records. `InMemoryBandTransport` refuses a stale write as
+  CloudKit does, or keeps both as a file provider does and then lists the name under a token the writer was not given;
+  it can plant copies, tamper, roll back to any earlier contents and move or hold a token. `HostileBandTransport`
+  (test support) wraps any band transport to drop, freeze, duplicate and shuffle listings, withhold fetches, serve
+  random earlier versions, race a second installation's write, and count everything. `BandTransportContract` runs
+  against all three.
+- *The band format* (`BandLocation.swift`, `BandPayload.swift`): names `vault/<vault>/band/<device>/<NN>` and
+  `vault/<vault>/retired/<retired>/<cleaner>`; a container (`BandObject`, `WWBO`) carrying the format version, band
+  count and counter before the signature and envelope; a payload (`WWBD`) with the vault, device, index, count,
+  counter, the device's table of band counters, and records sorted by ID and kind, each with its live row (the sealed
+  record envelope as stored), its joined erasure, or both; a retirement payload (`WWBR`). Binary and canonical in the
+  manner of `SyncPayload`: the envelope's context is canonical CBOR as everywhere, but `CanonicalCBOR` has no decoder
+  by design, so what must be parsed has a bounded reader of its own.
+- *A key port,* `BandKeyring`: the current key ID, the band digest, sealing, opening, signing and verifying bands, and
+  the retired devices. `FakeSyncKeyring` implements it over its keyed checksum; `VaultSyncAdapter` is phase 2.
+- *Assignment* `BandFormat.band(ofDigest:bandCount:)`: the digest's low bits, N a power of two; the digest only through
+  the keyring.
+- *The engine,* `BandSyncEngine`, with its state (`BandSyncState`: counter, own counters and tokens, dirty bands, the
+  stamps its bands carry, merge results it stored, erasures, accepted tokens, high-water marks, floors, cleaned-up and
+  handed-on devices) behind `BandStateStore` with an in-memory store. `pull`, `publish`, `sync`, `erase` (a permanent
+  deletion) and `cleanUp(retired:)`, as decision 1 describes; details below where they differ.
+- *Tests* (Swift Testing, `Tests/WatchwordSyncTests`): `BandTransportTests`, `BandFormatTests` (format and P5),
+  `BandSyncEngineTests` (enrolment, lazy writing, conflicts, deletion, rollback, frozen and missing bands, a rolled-back
+  device, lost compare-and-swap on both kinds of store, locking, hostile listings; P6 in eight ways),
+  `BandRetirementTests` (P7, a held retirement record, the hand-on, flat cost at 0, 10 and 50 retired IDs),
+  `LongRunningBandSyncSimulationTests` (P1 and P2 over random histories) and `LongRunningBandSizeTests`; and
+  `AdversarialBandSyncTests`, "Adversarial: sync state (prototype)", not in the CI list yet.
+
+**Measured sizes** (`LongRunningBandSizeTests`, `WATCHWORD_LONG_TESTS=1`; one device's state; fake sealing, whose
+envelope is the production header and AAD with a 16-byte tag, so record sizes are production sizes, and whose
+signature is one 64-byte tag where production has two; a synthetic login of four fields, two note lines and one
+history entry seals to about 4.4 KiB with its sync metadata, ADR 0007's figure; upload per edit is the mean of 20
+single-item edits; listing pages at CloudKit's 400 names; first download for six devices is six whole states):
+
+| N | items | sealed item | device state | average band | largest band | upload per edit | names, 2 / 6 devices | listing pages (400), 6 devices | first download, 6 devices | log: segment per edit | log: snapshot |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 16 | 1000 | 4476 B | 4439 KiB | 277 KiB | 364 KiB | 299 KiB | 32 / 96 | 1 | 26632 KiB | 5 KiB | 4446 KiB |
+| 32 | 1000 | 4476 B | 4449 KiB | 139 KiB | 200 KiB | 152 KiB | 64 / 192 | 1 | 26692 KiB | 5 KiB | 4446 KiB |
+| 64 | 1000 | 4476 B | 4481 KiB | 70 KiB | 111 KiB | 78 KiB | 128 / 384 | 1 | 26884 KiB | 5 KiB | 4446 KiB |
+| 16 | 5000 | 4516 B | 22360 KiB | 1398 KiB | 1539 KiB | 1414 KiB | 32 / 96 | 1 | 134163 KiB | 5 KiB | 22368 KiB |
+| 32 | 5000 | 4516 B | 22371 KiB | 699 KiB | 792 KiB | 685 KiB | 64 / 192 | 1 | 134223 KiB | 5 KiB | 22368 KiB |
+| 64 | 5000 | 4516 B | 22403 KiB | 350 KiB | 470 KiB | 367 KiB | 128 / 384 | 1 | 134415 KiB | 5 KiB | 22368 KiB |
+
+A band's name is 87 bytes (`vault/`, two UUIDs, `band/`, two digits), so a listing of 192 names is about 17 KB of
+names plus tokens, on one CloudKit page; for two devices, halve the names and divide the first download by three. The
+log's segment for the same edit is about 5 KiB and its snapshot about the device state, so the band engine uploads
+about 30 times a segment per edit at N = 32 and 1,000 items, or about twice the log's per-edit cost with a snapshot
+amortised over 64 segments (about 5 + 4,446 ÷ 64 = 75 KiB), as decision 1 estimated.
+
+Against decision 1's table, the per-edit uploads match the estimates (state ÷ N, with the luck of the assignment).
+What the table does not show: **every write of a band is preceded by a download of the same band**, because the
+engine joins its own band before rewriting it (decision 1, "Writing (lazy)") so that a rolled-back store never writes
+a band lacking what the last held; a device's own tokens cannot tell it its store was rolled back. An edit therefore
+costs about twice the upload figure in transfer. Phase 2 may keep a digest of the last band written somewhere the
+store's rollback does not reach (the Keychain beside the counter) and skip the download when the store still holds
+everything that band held; that needs a design.
+
+**Where the build departs from, or had to add to, the ADR.**
+
+1. *The counter cannot come from the name,* as a segment's sequence does: a band's name is fixed. The reader needs it
+   before decryption, to build the context it expects, so the container carries it (with the count and the format),
+   believed only because the envelope's context binds all three and the signature covers that envelope.
+2. *`EnvelopeContext` has six fields and a band needs eight bound* (vault, device, index, count, format, key,
+   counter, kind): the prototype packs format, count and index into `schemaVersion` (`format << 32 | count << 16 |
+   index`). Phase 2 decides whether the context map grows a field instead.
+3. *Dirtiness must be decided by edits, not by stamps.* A merge result is written by this device, so a stamp-based
+   rule ("an own row not yet published") cannot tell an own edit from a merge; and once a merge has replaced an own
+   unpublished edit, the edit's stamp is gone. The engine marks a band when it first reads an own unpublished row,
+   before merging over it, and records the merge results it stored so that they alone are no reason to write.
+4. *The hand-on is needed without a clean-up too.* With lazy writing a device's bands need not hold what it merged
+   from a device that is then revoked; decision 3 says the device rewrites what that band brought, and the prototype
+   does so for every band of the revoked device that held a record (empty bands bring nothing). Without it P7 fails
+   for a device that joins later.
+5. *A revoked device's bands are never fetched,* not only "once joined": under forward-only acceptance a band not
+   accepted before the revocation is refused whatever it holds, so fetching it can only cost. Flat cost then holds
+   from the first sync, not after it.
+6. *A file provider's conflict version reaches the owner after the fact.* The in-memory model lists the name under a
+   token the writer was not given, the owner's next pull fetches both copies and the owner writes once more, which
+   removes them. Whether iCloud Drive's date and size do this is exit criterion 5.
+7. *P6 holds for every check the engine makes before joining,* but a record the merger never opens is not checked:
+   as in the log engine, the merger opens a remote version only where the reader holds one too, so a band carrying a
+   record that does not decrypt, of an ID the reader does not hold, is joined and stored unread. Phase 2 decides
+   whether the engine opens every record on arrival (a decryption per record per band fetched).
+8. *Not built in phase 1:* the counter reservation in the Keychain (the counter is in the band state); the
+   write-admission port of decision 3 (no shared vaults here; P4 is untested); staging while locked (signatures are
+   checked without keys, but nothing is kept between syncs, so a locked sync downloads again when unlocked); U5's
+   ceilings and the quarantine; scan status and vault metadata (only items are carried); re-banding at a rotation;
+   persistence and signing of the band state; who may clean up (any device of the account may); the registry entry in
+   a retirement record (an opaque field); refetching everything when a version learns an ignorable kind; a store that
+   lists none of a device's own bands throws `resetSuspected` and uploads nothing (open question 4 stays open).
+
+**Open question 1, as built.** The prototype keeps `10-sync-correctness.md` §5's semantics. What holds, and is tested
+(`LongRunningBandSyncSimulationTests`): without permanent deletion, P1 exactly (every reader that folds the store's
+current bands with any subset of earlier versions, in any order, holds the settled devices' items); with permanent
+deletion, (a) every reader and device holds the same erasures (their join is a set union, exact), (b) nothing saved of
+an item nobody erased is missing anywhere, and (c) once every reader has published its bands (a version kept after a
+deletion is its own write) and everyone has synced until nothing is written, all hold the same items. In the standard
+runs (3 seeds, 3 readers each) and the long ones (3 seeds, 5 devices, 1,500 steps, 52 to 67 items erased, 8 readers
+each) no reader differed before republishing; §5 shows that one can.
+
+**Exit criteria, phase 1.**
+
+1. *Met:* `LongRunningItemMergeLawTests` and `LongRunningItemMergeExhaustiveTests` pass unchanged; nothing in the merge
+   was touched.
+2. *Partly met:* P1 (as stated above), P2, P3 (a band below the mark is joined and reported; a rolled-back device joins
+   its own bands first), P5 (over the fakes), P6 and P7 hold, randomly and in targeted tests; the delivery model is not
+   yet *exhaustive* at small bounds, and P4 needs shared vaults (phase 2).
+3. *Not met:* the vault simulation needs `VaultSession` (phase 2).
+4. *Partly met:* bands per vault, band and edit sizes, listing pages and a new device's first download at N = 16, 32,
+   64 for 1,000 and 5,000 items, against the log's segment and snapshot. Not measured: scan status (not carried yet),
+   and the log engine on the same histories rather than the same vault.
+5. *Not met:* needs a Mac.
+6. *Met:* with 0, 10 and 50 retired IDs a sync after one edit fetches and verifies one band, a quiet sync none, and a
+   new device the live devices' bands only; only the listing grows, by N per retired ID.
+7. *Not yet answerable:* (3) and (5) are open, and the transfer per edit above is about twice decision 1's figure.
+
+**Phase 2 needs:** `VaultSyncAdapter` as a `BandKeyring` (RecordCipher, `DualSignature` under a band signature domain,
+the band digest with Python `hmac` known-answer vectors); the engine switch in `VaultSession` and the adapted
+`LongRunningVaultSimulationTests`; scan status and vault metadata in the bands (`KindRoutingMerger`); persistent,
+signed band state and the Keychain counter reservation; staging while locked; the quarantine and U5; the write
+admission of decision 3 and P4; re-banding under a rotated key; an exhaustive delivery model; decisions on items 2, 3
+and 7 above; drafts of the band transport over CloudKit and iCloud Drive, and a Mac run for exit criterion 5.
 
 ## Open questions
 1. **Permanent deletion and P1.** Keep `10` §5's semantics (order may decide how much covered content rides along with a
