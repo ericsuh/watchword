@@ -21,6 +21,11 @@ import WatchwordTestSupport
 ///   content beside a kept edit than another, depending on order (§5); once every reader has published its bands
 ///   (a version kept after a deletion is its own write) and every device and reader has synced until nothing is
 ///   written, all hold the same items. How many readers differed before republishing is printed, not asserted.
+/// - **Revocation.** Part way through, a device is revoked (two in a long run) and the rest carry on without it. A
+///   revoked device's bands are never fetched again (ADR 0011, departure 5), so what it saved counts as kept only where
+///   a device still trusted held it at the revocation: that work must then survive everywhere, carried on in the
+///   bands of the devices that read it (the hand-on), and no fresh reader ever accepts a revoked device's band. What
+///   only the revoked device held is printed, not asserted.
 ///
 /// Named `LongRunning…` so the nightly widens it (`WATCHWORD_LONG_TESTS=1`) and varies it (`WATCHWORD_TEST_SEED`).
 @Suite("Band sync delivery model")
@@ -61,11 +66,30 @@ struct LongRunningBandSyncSimulationTests {
         }
 
         var savedValues: [UUID: Set<String>] = [:]
+        var savedBy: [Int: [UUID: Set<String>]] = [:]
+        var live = Array(0..<deviceCount)
+        var revoked: Set<UUID> = []
+        var droppedWithRevoked = 0
+        let revocations = min(deviceCount - 1, TestEnvironment.iterations(standard: 1, long: 2))
+        let revocationSteps = (1...revocations).map { steps * $0 / (revocations + 1) }
         var erased: Set<UUID> = []
         var lostCompareAndSwaps = 0
         var rollbacks = 0
         for step in 0..<steps {
-            let index = Int.random(in: 0..<deviceCount, using: &generator)
+            if revocationSteps.contains(step) {
+                // A device is revoked without warning: what a trusted device held of its work at that moment is kept.
+                let gone = live.remove(at: Int.random(in: 0..<live.count, using: &generator))
+                var held: [UUID: Set<String>] = [:]
+                for other in live { held.merge(try await presentValues(devices[other])) { $0.union($1) } }
+                for (id, values) in savedBy[gone] ?? [:] {
+                    let unheld = values.subtracting(held[id] ?? [])
+                    droppedWithRevoked += unheld.count
+                    savedValues[id]?.subtract(unheld)
+                }
+                await keys.retire(device: devices[gone].deviceID)
+                revoked.insert(devices[gone].deviceID)
+            }
+            let index = live[Int.random(in: 0..<live.count, using: &generator)]
             let device = devices[index]
             let roll = Int.random(in: 0..<100, using: &generator)
             let existing = (10..<50).contains(roll) ? try await device.items() : [:]
@@ -75,12 +99,14 @@ struct LongRunningBandSyncSimulationTests {
                     Household.login(
                         UUID.random(using: &generator), title: "Title-\(step)", password: "pw-\(seed)-\(step)"))
                 savedValues[item.id, default: []].formUnion(item.fields.map(\.value))
+                savedBy[index, default: [:]][item.id, default: []].formUnion(item.fields.map(\.value))
             case 10..<45 where !existing.isEmpty:
                 let id = existing.keys.sorted { $0.precedes($1) }[Int.random(in: 0..<existing.count, using: &generator)]
                 var edited = existing[id]!
                 ItemMergeTests.randomEdit(&edited, using: &generator)
                 let saved = try await device.save(edited)
                 savedValues[id, default: []].formUnion(saved.fields.map(\.value))
+                savedBy[index, default: [:]][id, default: []].formUnion(saved.fields.map(\.value))
             case 45..<50 where deletions && !existing.isEmpty:
                 let id = existing.keys.sorted { $0.precedes($1) }[Int.random(in: 0..<existing.count, using: &generator)]
                 try await device.delete(id)
@@ -108,6 +134,7 @@ struct LongRunningBandSyncSimulationTests {
 
         // Heal, and sync until nothing is written anywhere.
         for view in views { await view.heal() }
+        devices = live.map { devices[$0] }
         let household = BandHousehold(keys: keys, base: base, devices: devices)
         try await household.settle(maximumRounds: 16)
         let reference = try await BandHousehold.current(devices[0])
@@ -140,6 +167,10 @@ struct LongRunningBandSyncSimulationTests {
                 if rounds > 8 { break }
             }
             let held = try await BandHousehold.current(reader)
+            let acceptedRevoked = try await reader.state().accepted.keys.filter {
+                BandLocation(name: $0).map { revoked.contains($0.device) } ?? false
+            }
+            #expect(acceptedRevoked.isEmpty, "seed \(seed): a reader accepted a revoked device's band")
             #expect(try await reader.state().erasures == referenceErasures, "seed \(seed): erasures differ")
             if deletions {
                 if held != reference { differedBeforeRepublishing += 1 }
@@ -152,6 +183,10 @@ struct LongRunningBandSyncSimulationTests {
         // The run did exercise what it is about: items, stale bands joined and reported, and (on a store that
         // refuses them) compare-and-swaps lost to a second installation.
         #expect(reference.count >= 5 && rollbacks > 0, "seed \(seed): \(reference.count) items, \(rollbacks) rollbacks")
+        #expect(revoked.count == revocations && revocations >= 1, "seed \(seed)")
+        print(
+            "band delivery model, seed \(seed): \(revoked.count) devices revoked, \(droppedWithRevoked) values held "
+                + "only by a revoked device")
         if run % 2 == 1 { #expect(lostCompareAndSwaps > 0, "seed \(seed)") }
 
         if deletions {
@@ -174,20 +209,29 @@ struct LongRunningBandSyncSimulationTests {
         _ clients: [BandTestClient], savedValues: [UUID: Set<String>], erased: Set<UUID>, seed: UInt64
     ) async throws {
         for client in clients {
-            let items = try await client.items()
-            for (id, values) in savedValues where !erased.contains(id) {
-                guard let item = items[id] else {
+            let present = try await presentValues(client)
+            for (id, values) in savedValues where !erased.contains(id) && !values.isEmpty {
+                guard let held = present[id] else {
                     Issue.record("seed \(seed): item \(id) disappeared though nobody erased it")
                     continue
                 }
-                var present = Set(item.fields.map(\.value))
-                present.formUnion(item.history.flatMap(\.fields).map(\.value))
-                for conflict in Array(item.conflicts.values.joined()) + item.retainedValues {
-                    if case .field(let field?) = conflict.value { present.insert(field.value) }
-                }
-                let lost = values.subtracting(present)
+                let lost = values.subtracting(held)
                 #expect(lost.isEmpty, "seed \(seed): values lost from \(id): \(lost)")
             }
         }
+    }
+
+    /// Every field value a client holds of each item: shown, in its history, kept as a conflict or retained.
+    func presentValues(_ client: BandTestClient) async throws -> [UUID: Set<String>] {
+        var present: [UUID: Set<String>] = [:]
+        for (id, item) in try await client.items() {
+            var values = Set(item.fields.map(\.value))
+            values.formUnion(item.history.flatMap(\.fields).map(\.value))
+            for conflict in Array(item.conflicts.values.joined()) + item.retainedValues {
+                if case .field(let field?) = conflict.value { values.insert(field.value) }
+            }
+            present[id] = values
+        }
+        return present
     }
 }
