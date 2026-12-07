@@ -13,6 +13,17 @@ public struct BandSyncConfiguration: Sendable {
     public var maximumCopiesPerBand = 16
     /// Conditional writes of one band that lose the compare-and-swap before the publish gives up for this sync.
     public var maximumPutAttempts = 4
+    /// Record versions and erasure stamps above this are kept aside, never stored (review finding U5, as
+    /// `SyncConfiguration.maximumVersion`): far from `UInt64.max`, so no record can be frozen by a version with no room
+    /// above it.
+    public var maximumVersion: UInt64 = 1 << 62
+    /// Versions more than this far above the highest this device holds in the vault are kept aside rather than stored
+    /// (U5's implausible jumps, as `SyncConfiguration.maximumVersionJump`), and tried again, lowest first, once the rest
+    /// of the pull is joined. A device that holds nothing of the vault takes what it reads as its baseline (Z25).
+    public var maximumVersionJump: UInt64 = 1 << 20
+    /// Records kept aside per writing device (`BandSyncState.quarantine`); past it a record is not kept on this device,
+    /// and the report counts it (`quarantineFull`).
+    public var maximumQuarantinedPerDevice = 256
 
     public init(schemaVersions: [EnvelopeKind: UInt64], bandCount: Int = BandFormat.defaultBandCount) {
         precondition(BandFormat.bandCounts.contains(bandCount), "a band count must be a power of two up to 256")
@@ -53,13 +64,23 @@ public enum BandRejectionReason: Sendable, Equatable {
     /// and context say.
     case locationMismatch
     /// A record's envelope claims another record, vault, kind, key or version than its entry: a swap inside a validly
-    /// signed band.
+    /// signed band. The record alone is kept aside.
     case recordContextMismatch(UUID)
-    /// A record whose keyed digest maps to another band than the one it was found in.
+    /// A record whose keyed digest maps to another band than the one it was found in. The record alone is kept aside.
     case wrongBand(UUID)
-    /// The merger could not join a record (it does not open, or opens to another item).
+    /// A record version that does not open, does not decode, or decodes to another record (`BandRecordMerger.admit`).
+    /// The record alone is kept aside.
+    case recordDoesNotOpen(UUID)
+    /// A record version or erasure stamp above `maximumVersion` (U5). The record alone is kept aside.
+    case versionAboveCeiling(UUID)
+    /// A record version or erasure stamp more than `maximumVersionJump` above what this device holds (U5), after the
+    /// rest of the pull was joined. The record alone is kept aside, and its band is fetched again next sync.
+    case versionOutOfReach(UUID)
+    /// The merger could not join a record that opens (its join does not fit in one record, or the merge failed). The
+    /// record alone is kept aside, and its band is fetched again next sync.
     case mergeFailed(UUID)
-    /// The merger returned a result the engine must not store.
+    /// The merger returned a result the engine must not store. The record alone is kept aside, and its band is fetched
+    /// again next sync.
     case invalidMergeResult(UUID)
 }
 
@@ -87,8 +108,14 @@ public struct BandSyncReport: Sendable {
     public var joined = 0
     /// Records whose stored row or erasure changed.
     public var applied = 0
-    /// Copies ignored whole for failing a check.
+    /// Copies ignored whole for failing a check of the band itself (P6).
     public var rejected: [BandRejection] = []
+    /// Records of copies that passed every check of the band and failed one of their own (their context, their band,
+    /// opening, U5's ceiling and jump, the merge), each kept aside alone while the rest of the copy was joined (review
+    /// finding 3).
+    public var recordsRefused: [BandRejection] = []
+    /// Records refused that the quarantine had no room for (`maximumQuarantinedPerDevice`): not kept on this device.
+    public var quarantineFull = 0
     /// Bands joined although below the high-water mark for their device and band: a rollback, reported.
     public var rollbacks: [BandLocation] = []
     /// Bands held below the counter a later band of their device says they reached: frozen, reported.
@@ -131,6 +158,8 @@ public struct BandSyncReport: Sendable {
         joined += other.joined
         applied += other.applied
         rejected += other.rejected
+        recordsRefused += other.recordsRefused
+        quarantineFull += other.quarantineFull
         rollbacks += other.rollbacks
         frozen += other.frozen
         missing += other.missing
@@ -173,7 +202,7 @@ public actor BandSyncEngine {
     public let stateStore: any BandStateStore
     public let transport: any BandTransport
     public let keyring: any BandKeyring
-    public let merger: any RecordMerger
+    public let merger: any BandRecordMerger
     public let configuration: BandSyncConfiguration
 
     private var running = false
@@ -185,7 +214,7 @@ public actor BandSyncEngine {
 
     public init(
         vaultID: UUID, deviceID: UUID, store: any RecordStore, stateStore: any BandStateStore,
-        transport: any BandTransport, keyring: any BandKeyring, merger: any RecordMerger,
+        transport: any BandTransport, keyring: any BandKeyring, merger: any BandRecordMerger,
         configuration: BandSyncConfiguration
     ) {
         self.vaultID = vaultID
@@ -586,15 +615,39 @@ public actor BandSyncEngine {
         var changed: Set<RecordKey> = []
     }
 
+    /// A record kept aside for now as beyond the jump bound, tried again once the rest of the pull is joined.
+    private struct OutOfReach {
+        var name: String
+        var carriedBy: UUID
+        var record: BandRecord
+        var version: UInt64
+    }
+
+    /// A band whose token waits on its out-of-reach records: remembered once they are all joined, or refused for
+    /// their bytes.
+    private struct AwaitingRetry {
+        var token: BandChangeToken
+        var outcome: Outcome
+    }
+
     /// Fetches, checks and joins `bands`, committing each band's join alone, conditionally on the rows it read (review
     /// finding 15): a save that lands meanwhile costs the band whose join it touched, which is fetched again next time,
-    /// and nothing else. Every copy of a name is checked alone; one that fails any check is ignored whole and changes
-    /// nothing (P6), and the name is looked at again only when its token moves.
+    /// and nothing else. Every copy of a name is checked alone; one that fails a check of the band itself is ignored
+    /// whole and changes nothing (P6). A record that fails one of its own (its context, its band, opening, U5's
+    /// ceiling and jump, the merge) is kept aside alone and the rest of its copy is joined, since the copy's signature
+    /// and AEAD vouch for every other record in it (review finding 3). A name is looked at again when its token moves,
+    /// when what it was checked against changes, or, after a refusal of the reader's own, at the next sync.
     private func fetchAndJoin(
         _ bands: [(BandLocation, BandChangeToken?)], state: inout BandSyncState, report: inout BandSyncReport
     ) async throws {
         guard !bands.isEmpty else { return }
         let currentKey = try? await keyring.currentKeyID(vaultID: vaultID)
+        // U5: what this device holds bounds how far a version may jump; a device that holds nothing of the vault takes
+        // what it reads as its baseline (Z25), held to the ceiling alone.
+        var highWater = try await vaultHighWater(state)
+        let baseline = highWater == 0
+        var outOfReach: [OutOfReach] = []
+        var awaitingRetry: [String: AwaitingRetry] = [:]
         for (location, _) in bands {
             if report.locked { break }
             let fetched: BandFetch?
@@ -614,6 +667,9 @@ public actor BandSyncEngine {
             var deferred = false
             var outcome = Outcome.accepted
             var joinedCopies = 0
+            var joinedRecords: [BandRecord] = []
+            var bandHighest: UInt64 = 0
+            var bandOutOfReach: [OutOfReach] = []
             var verified: [(BandObject, EnvelopeContext)] = []
             // Signatures and everything that needs no key first, for every copy (§7.4).
             for copy in Self.distinct(fetched.copies) {
@@ -642,67 +698,210 @@ public actor BandSyncEngine {
                     if Self.isLaterFormat(error) { report.requiresNewerVersion = true }
                 }
             }
-            // Then, with the vault key, the AEAD, the payload and each record, and the join, a copy at a time.
-            for (object, context) in verified {
-                let before = working
+            // Then, with the vault key, the AEAD and the payload, a copy at a time; then each record alone.
+            copyLoop: for (object, context) in verified {
+                let opened: OpenedBand
                 do {
-                    let opened = try await open(object, context: context, at: location, state: next)
-                    report.opened += 1
-                    let key = BandKey(device: location.device, index: location.index)
-                    if let mark = next.highWater[key], opened.payload.counter < mark {
-                        report.rollbacks.append(location)
-                    }
-                    for record in opened.payload.records {
-                        try await join(record, into: &working, state: next)
-                    }
-                    report.passedOver += opened.payload.passedOver
-                    joinedCopies += 1
-                    next.highWater[key] = max(next.highWater[key] ?? 0, opened.payload.counter)
-                    if !opened.payload.records.isEmpty { next.carrying.insert(key) }
-                    for (index, value) in opened.payload.counters.enumerated() where value > 0 {
-                        let other = BandKey(device: location.device, index: index)
-                        next.floors[other] = max(next.floors[other] ?? 0, value)
-                    }
-                    if location.device == deviceID {
-                        // A copy of an own band this device had not seen (a restore, a write racing its own, or its
-                        // counter above what is remembered): never reuse a counter, and write the band again so the
-                        // conflict versions go.
-                        next.counter = max(next.counter, opened.payload.counter)
-                        if opened.payload.counter != next.ownCounters[location.index] || verified.count > 1 {
-                            next.dirtyBands.insert(location.index)
-                        }
-                    }
+                    opened = try await open(object, context: context, at: location, state: next)
                 } catch let error where Self.defers(error) {
-                    working = before
                     deferred = true
                     report.deferred.append(location.name)
                     if case SyncKeyringError.locked = error {
                         report.locked = true
-                        break
+                        break copyLoop
                     }
+                    continue copyLoop
                 } catch let error where Self.isFatal(error) {
                     throw error
                 } catch {
-                    working = before
                     bandFailed = true
                     outcome.note(error)
                     report.rejected.append(BandRejection(name: location.name, reason: Self.reason(error)))
                     if Self.isLaterFormat(error) { report.requiresNewerVersion = true }
+                    continue copyLoop
+                }
+                report.opened += 1
+                let key = BandKey(device: location.device, index: location.index)
+                if let mark = next.highWater[key], opened.payload.counter < mark {
+                    report.rollbacks.append(location)
+                }
+                for record in opened.payload.records {
+                    let before = working
+                    do {
+                        let version = try checkRecord(record, at: location, keyID: opened.keyID)
+                        try await checkBand(of: record, at: location, keyID: opened.keyID)
+                        let (ceiling, overflow) = highWater.addingReportingOverflow(configuration.maximumVersionJump)
+                        guard baseline || overflow || version <= ceiling else {
+                            // Kept aside now, so that a lock or a crash before the retry loses nothing of it.
+                            bandOutOfReach.append(
+                                OutOfReach(
+                                    name: location.name, carriedBy: location.device, record: record, version: version))
+                            keepAside(record, carriedBy: location.device, state: &next, report: &report)
+                            continue
+                        }
+                        try await join(record, into: &working, state: next)
+                        joinedRecords.append(record)
+                        bandHighest = max(bandHighest, version)
+                    } catch let error where Self.defers(error) {
+                        working = before
+                        deferred = true
+                        report.deferred.append(location.name)
+                        if case SyncKeyringError.locked = error {
+                            report.locked = true
+                            break copyLoop
+                        }
+                    } catch let error where Self.isFatal(error) {
+                        throw error
+                    } catch {
+                        working = before
+                        outcome.note(error)
+                        refuse(
+                            record, carriedBy: location.device, name: location.name, error, state: &next,
+                            report: &report)
+                    }
+                }
+                report.passedOver += opened.payload.passedOver
+                joinedCopies += 1
+                next.highWater[key] = max(next.highWater[key] ?? 0, opened.payload.counter)
+                if !opened.payload.records.isEmpty { next.carrying.insert(key) }
+                for (index, value) in opened.payload.counters.enumerated() where value > 0 {
+                    let other = BandKey(device: location.device, index: index)
+                    next.floors[other] = max(next.floors[other] ?? 0, value)
+                }
+                if location.device == deviceID {
+                    // A copy of an own band this device had not seen (a restore, a write racing its own, or its
+                    // counter above what is remembered): never reuse a counter, and write the band again so the
+                    // conflict versions go.
+                    next.counter = max(next.counter, opened.payload.counter)
+                    if opened.payload.counter != next.ownCounters[location.index] || verified.count > 1 {
+                        next.dirtyBands.insert(location.index)
+                    }
                 }
             }
             // Commit this band's join, conditionally on every row it read; a save meanwhile costs this band alone.
             guard try await commit(working, report: &report) else { continue }
             report.joined += joinedCopies
+            highWater = max(highWater, bandHighest)
             try await settle(working, into: &next, currentKey: currentKey)
+            for record in joinedRecords {
+                next.quarantine.remove(QuarantinedRecord(record: record, carriedBy: location.device))
+            }
             if location.device == deviceID {
                 // Own band: the next write replaces exactly what was read, and a copy that failed is junk it removes.
                 if !deferred { next.ownTokens[location.index] = fetched.token }
                 if bandFailed { next.dirtyBands.insert(location.index) }
             }
-            if !deferred { remember(location.name, token: fetched.token, outcome: outcome, state: &next) }
+            if !deferred {
+                if bandOutOfReach.isEmpty {
+                    remember(location.name, token: fetched.token, outcome: outcome, state: &next)
+                } else {
+                    remember(location.name, token: fetched.token, outcome: .retry, state: &next)
+                    awaitingRetry[location.name] = AwaitingRetry(token: fetched.token, outcome: outcome)
+                }
+            }
+            outOfReach += bandOutOfReach
             state = next
             try await stateStore.saveBandState(state)
         }
+        try await retryOutOfReach(
+            outOfReach, awaitingRetry: awaitingRetry, highWater: highWater, currentKey: currentKey, state: &state,
+            report: &report)
+    }
+
+    /// Tries again, lowest version first, what this pull kept aside as beyond the jump bound, now that the rest is
+    /// joined (U5, as the log engine's `retryOutOfReach`, Z25): bands are read in name order and a band in record-ID
+    /// order, so a version can be met before the ones that bring this device within reach of it. One still out of reach
+    /// stays aside, reported, and its band is fetched again at the next sync; a band whose every such record is joined
+    /// now is remembered as it would have been.
+    private func retryOutOfReach(
+        _ waiting: [OutOfReach], awaitingRetry: [String: AwaitingRetry], highWater initial: UInt64, currentKey: UUID?,
+        state: inout BandSyncState, report: inout BandSyncReport
+    ) async throws {
+        guard !waiting.isEmpty, !report.locked else { return }
+        var highWater = initial
+        var next = state
+        var working = Working(erasures: state.erasures)
+        var joined: [OutOfReach] = []
+        var unresolved: Set<String> = []
+        var outcomes = awaitingRetry.mapValues(\.outcome)
+        let sorted = waiting.sorted {
+            ($0.version, $0.name, $0.record.key.recordID.uuidString, $0.record.key.kind.rawValue)
+                < ($1.version, $1.name, $1.record.key.recordID.uuidString, $1.record.key.kind.rawValue)
+        }
+        for (offset, entry) in sorted.enumerated() {
+            let (ceiling, overflow) = highWater.addingReportingOverflow(configuration.maximumVersionJump)
+            guard overflow || entry.version <= ceiling else {
+                // Ascending: once one is out of reach, so is every one after it.
+                for rest in sorted[offset...] {
+                    unresolved.insert(rest.name)
+                    report.recordsRefused.append(
+                        BandRejection(name: rest.name, reason: .versionOutOfReach(rest.record.key.recordID)))
+                }
+                break
+            }
+            let before = working
+            do {
+                try await join(entry.record, into: &working, state: next)
+                highWater = max(highWater, entry.version)
+                joined.append(entry)
+            } catch let error where Self.defers(error) {
+                working = before
+                unresolved.insert(entry.name)
+                if case SyncKeyringError.locked = error {
+                    report.locked = true
+                    for rest in sorted[(offset + 1)...] { unresolved.insert(rest.name) }
+                    break
+                }
+            } catch let error where Self.isFatal(error) {
+                throw error
+            } catch {
+                working = before
+                outcomes[entry.name, default: .accepted].note(error)
+                refuse(entry.record, carriedBy: entry.carriedBy, name: entry.name, error, state: &next, report: &report)
+            }
+        }
+        guard try await commit(working, report: &report) else { return }
+        try await settle(working, into: &next, currentKey: currentKey)
+        for entry in joined {
+            next.quarantine.remove(QuarantinedRecord(record: entry.record, carriedBy: entry.carriedBy))
+        }
+        for (name, awaiting) in awaitingRetry where !unresolved.contains(name) {
+            remember(name, token: awaiting.token, outcome: outcomes[name] ?? .retry, state: &next)
+        }
+        state = next
+        try await stateStore.saveBandState(state)
+    }
+
+    /// The highest version this device holds in the vault, of a row or an erasure: what U5's jump is measured from.
+    private func vaultHighWater(_ state: BandSyncState) async throws -> UInt64 {
+        var highest = state.erasures.values.map(\.stamp.version).max() ?? 0
+        for kind in configuration.schemaVersions.keys {
+            highest = max(highest, try await store.records(in: vaultID, kind: kind).map(\.version).max() ?? 0)
+        }
+        return highest
+    }
+
+    /// Keeps a record aside, with the device whose band carried it, unless the quarantine has no room for that device.
+    private func keepAside(
+        _ record: BandRecord, carriedBy device: UUID, state: inout BandSyncState, report: inout BandSyncReport
+    ) {
+        let entry = QuarantinedRecord(record: record, carriedBy: device)
+        guard !state.quarantine.contains(entry) else { return }
+        guard state.quarantine.filter({ $0.carriedBy == device }).count < configuration.maximumQuarantinedPerDevice
+        else {
+            report.quarantineFull += 1
+            return
+        }
+        state.quarantine.insert(entry)
+    }
+
+    /// Refuses one record alone: reported, and kept aside.
+    private func refuse(
+        _ record: BandRecord, carriedBy device: UUID, name: String, _ error: any Error, state: inout BandSyncState,
+        report: inout BandSyncReport
+    ) {
+        report.recordsRefused.append(BandRejection(name: name, reason: Self.reason(error)))
+        keepAside(record, carriedBy: device, state: &state, report: &report)
     }
 
     /// Commits one band's join conditionally on every row it read. `false`, with `storeChanged` reported, when a row
@@ -750,8 +949,8 @@ public actor BandSyncEngine {
         }
     }
 
-    /// Opens one verified copy: the AEAD, the payload, which must say where it was found, and each record's own
-    /// context and band, before any record is joined.
+    /// Opens one verified copy: the AEAD, and the payload, which must say where it was found. Each record's own checks
+    /// follow, one record at a time (`checkRecord`, `checkBand`).
     private func open(
         _ object: BandObject, context: EnvelopeContext, at location: BandLocation, state: BandSyncState
     ) async throws -> OpenedBand {
@@ -760,23 +959,35 @@ public actor BandSyncEngine {
         guard payload.location == location, payload.bandCount == object.bandCount, payload.counter == object.counter,
             payload.counters.count == payload.bandCount, payload.counters[location.index] == payload.counter
         else { throw BandRejectionReason.locationMismatch }
-        for record in payload.records {
-            if let row = record.row {
-                let recordContext = EnvelopeContext(
-                    recordID: row.recordID, vaultID: vaultID, schemaVersion: configuration.schemaVersions[row.kind]!,
-                    kind: row.kind, keyID: row.keyID, recordVersion: row.version)
-                do {
-                    _ = try Envelope.parse(
-                        row.envelope, expecting: recordContext, maximumLength: SyncPayload.maximumEntryEnvelopeLength)
-                } catch {
-                    throw BandRejectionReason.recordContextMismatch(row.recordID)
-                }
-            }
-            guard try await band(of: record.key.recordID, keyID: context.keyID) == location.index else {
-                throw BandRejectionReason.wrongBand(record.key.recordID)
+        return OpenedBand(location: location, keyID: context.keyID, payload: payload)
+    }
+
+    /// A record's own checks that need no key: its envelope's context against its entry (a swap inside a signed band),
+    /// and U5's ceiling on its version and its erasure's stamp. Returns the highest version it names.
+    private func checkRecord(_ record: BandRecord, at location: BandLocation, keyID: UUID) throws -> UInt64 {
+        if let row = record.row {
+            let recordContext = EnvelopeContext(
+                recordID: row.recordID, vaultID: vaultID, schemaVersion: configuration.schemaVersions[row.kind]!,
+                kind: row.kind, keyID: row.keyID, recordVersion: row.version)
+            do {
+                _ = try Envelope.parse(
+                    row.envelope, expecting: recordContext, maximumLength: SyncPayload.maximumEntryEnvelopeLength)
+            } catch {
+                throw BandRejectionReason.recordContextMismatch(row.recordID)
             }
         }
-        return OpenedBand(location: location, keyID: context.keyID, payload: payload)
+        let version = max(record.row?.version ?? 0, record.erasure?.stamp.version ?? 0)
+        guard version <= configuration.maximumVersion else {
+            throw BandRejectionReason.versionAboveCeiling(record.key.recordID)
+        }
+        return version
+    }
+
+    /// A record must fall in the band it was found in, under the key that seals the band.
+    private func checkBand(of record: BandRecord, at location: BandLocation, keyID: UUID) async throws {
+        guard try await band(of: record.key.recordID, keyID: keyID) == location.index else {
+            throw BandRejectionReason.wrongBand(record.key.recordID)
+        }
     }
 
     /// Joins one record's state from a band into the join in progress (ADR 0011, "Deletions"; docs/10 §5): the
@@ -795,6 +1006,17 @@ public actor BandSyncEngine {
             }
         }
         let local = working.rows[key] ?? nil
+        // Every version is opened on arrival unless this device holds exactly those bytes, so that one which does not
+        // open is never stored and never carried on in a band of this device's (review finding 3).
+        if let row = record.row, row != local {
+            do {
+                try await merger.admit(row)
+            } catch let error where Self.isFatal(error) || Self.defers(error) {
+                throw error
+            } catch {
+                throw BandRejectionReason.recordDoesNotOpen(key.recordID)
+            }
+        }
         var erasure = working.erasures[key]
         var erasureGrew = false
         if let remote = record.erasure {
@@ -806,7 +1028,7 @@ public actor BandSyncEngine {
         }
         var remoteRow = record.row
         if let erasure, let row = remoteRow {
-            switch try await merger.resolveErasure(erasure.summary, of: row, above: erasure.stamp.version) {
+            switch try await resolve(erasure, of: row) {
             case .erase: remoteRow = nil
             case .keep: break
             case .replace(let kept):
@@ -817,7 +1039,7 @@ public actor BandSyncEngine {
         }
         var localRow = local
         if erasureGrew, let erasure, let row = localRow {
-            switch try await merger.resolveErasure(erasure.summary, of: row, above: erasure.stamp.version) {
+            switch try await resolve(erasure, of: row) {
             case .erase: localRow = nil
             case .keep: break
             case .replace(let kept):
@@ -858,6 +1080,18 @@ public actor BandSyncEngine {
         working.erasures[key] = erasure
     }
 
+    /// The merger's judgement of a version against an erasure; a failure that is not storage or the keys is the
+    /// merger's, the reader's own (`mergeFailed`).
+    private func resolve(_ erasure: Erasure, of row: StoredRecord) async throws -> ErasureDecision {
+        do {
+            return try await merger.resolveErasure(erasure.summary, of: row, above: erasure.stamp.version)
+        } catch let error where Self.isFatal(error) || Self.defers(error) {
+            throw error
+        } catch {
+            throw BandRejectionReason.mergeFailed(row.recordID)
+        }
+    }
+
     private func mergeOrFail(local: StoredRecord, remote: StoredRecord) async throws -> MergeDecision {
         do {
             return try await merger.merge(local: local, remote: remote)
@@ -868,12 +1102,13 @@ public actor BandSyncEngine {
         }
     }
 
-    /// A version the merger wrote must be of the same record and vault, by this device, above what it replaces.
+    /// A version the merger wrote must be of the same record and vault, by this device, above what it replaces, and
+    /// within U5's ceiling.
     private func check(_ row: StoredRecord, replacing: [StoredRecord], erasure: Erasure?) throws {
         let first = replacing[0]
         let floor = max(replacing.map(\.version).max() ?? 0, erasure?.stamp.version ?? 0)
         guard row.recordID == first.recordID, row.kind == first.kind, row.vaultID == vaultID,
-            row.deviceID == deviceID, row.version > floor
+            row.deviceID == deviceID, row.version > floor, row.version <= configuration.maximumVersion
         else { throw BandRejectionReason.invalidMergeResult(first.recordID) }
     }
 
@@ -1035,7 +1270,8 @@ public actor BandSyncEngine {
         if error is BandFormatError || error is EnvelopeError { return true }
         if case SyncKeyringError.authenticationFailed? = error as? SyncKeyringError { return true }
         switch error as? BandRejectionReason {
-        case .locationMismatch?, .recordContextMismatch?, .wrongBand?: return true
+        case .locationMismatch?, .recordContextMismatch?, .wrongBand?, .recordDoesNotOpen?, .versionAboveCeiling?:
+            return true
         default: return false
         }
     }

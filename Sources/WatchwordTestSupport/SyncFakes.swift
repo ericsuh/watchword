@@ -291,7 +291,7 @@ public actor FakeSyncKeyring: SyncKeyring {
 }
 
 /// `ItemRecordMerger` over the fake keyring: the production merger, with only the sealing faked.
-public struct FakeItemMerger: RecordMerger {
+public struct FakeItemMerger: BandRecordMerger {
     public let keyring: FakeSyncKeyring
     let base: ItemRecordMerger
 
@@ -302,6 +302,10 @@ public struct FakeItemMerger: RecordMerger {
 
     public func merge(local: StoredRecord, remote: StoredRecord) async throws -> MergeDecision {
         try await base.merge(local: local, remote: remote)
+    }
+
+    public func admit(_ record: StoredRecord) async throws {
+        try await base.admit(record)
     }
 
     public func erasureSummary(of record: StoredRecord) async throws -> [UInt8] {

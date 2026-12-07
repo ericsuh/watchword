@@ -1,5 +1,6 @@
 import Foundation
 import WatchwordEnvelope
+import WatchwordStore
 
 /// The band engine's only access to keys (docs/adr/0011-state-based-sync.md, "Prototype plan": keys only through
 /// ports, the band key included), so that `WatchwordSync` stays free of CryptoKit and testable on Linux. Prototype
@@ -45,4 +46,26 @@ public protocol BandKeyring: Sendable {
     /// finding 2). Needs no key; phase 2's keyring hashes the registry anchor and the key IDs. Leaving the keys out
     /// while locked costs a refetch at most.
     func verificationEpoch(vaultID: UUID) async -> [UInt8]
+}
+
+/// The band engine's merger: a `RecordMerger` that can also open a version on its own (docs/adr/0011-state-based-sync.md,
+/// "Phase 1 status", departure 7; review finding 3). The log engine stores a remote version this device holds nothing of
+/// without opening it, and a band would then carry it on under the reader's own signature; the band engine opens every
+/// version on arrival unless it already holds exactly those bytes, so a version that does not open is kept aside, never
+/// stored or written into a band. A protocol of its own so that `SyncEngine`, its mergers and `VaultSession` are
+/// untouched; phase 2's `KindRoutingMerger` conforms by routing to the kind's merger.
+public protocol BandRecordMerger: RecordMerger {
+    /// Opens `record` as the record its storage location names (its ID, kind and vault, under the envelope context the
+    /// engine has already checked) and decodes it. Throws if it does not open, does not decode, or decodes to another
+    /// record or vault; `SyncKeyringError.locked` or `unknownKey` where it cannot try now.
+    func admit(_ record: StoredRecord) async throws
+}
+
+extension ItemRecordMerger: BandRecordMerger {
+    public func admit(_ record: StoredRecord) async throws {
+        let item = try await sealer.openItem(record)
+        guard item.id == record.recordID, item.vaultID == record.vaultID else {
+            throw ItemMergeError.identityMismatch(record.recordID)
+        }
+    }
 }

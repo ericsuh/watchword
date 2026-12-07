@@ -12,6 +12,17 @@ public struct BandKey: Hashable, Sendable {
     }
 }
 
+/// A record a band carried that this device refused alone, with the device whose band carried it.
+public struct QuarantinedRecord: Hashable, Sendable {
+    public var record: BandRecord
+    public var carriedBy: UUID
+
+    public init(record: BandRecord, carriedBy: UUID) {
+        self.record = record
+        self.carriedBy = carriedBy
+    }
+}
+
 /// What the band engine keeps between syncs for one vault (docs/adr/0011-state-based-sync.md, "Retired bands",
 /// "Rollback", "Withholding"). Prototype phase 1: kept in memory (`InMemoryBandStateStore`); phase 2 persists it,
 /// signed, as the log's state is (`SyncState.authenticator`), and moves `counter` to a `ThisDeviceOnly` Keychain
@@ -63,6 +74,10 @@ public struct BandSyncState: Sendable, Hashable {
     /// Bands whose accepted versions held at least one record: what a hand-on or a clean-up has to carry on. An empty
     /// band of a retired device brought nothing, so it costs no rewrite.
     public var carrying: Set<BandKey> = []
+    /// Records refused alone, kept aside with the device whose band carried them (review finding 3, U5): never stored,
+    /// never merged from, never written into a band; only the person may discard one (PRD F7.7). One joined later from
+    /// the same band bytes leaves. Phase 2 persists and signs it as the log's quarantine is.
+    public var quarantine: Set<QuarantinedRecord> = []
     /// Retired devices whose retirement record this device acted on: their bands are junk from then on.
     public var cleanedUp: Set<UUID> = []
     /// Retired devices whose joined content this device has handed on by rewriting its own bands (ADR 0011,

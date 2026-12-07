@@ -419,17 +419,19 @@ struct BandSyncEngineTests {
     }
 }
 
-/// P6 (docs/adr/0011-state-based-sync.md, "Tests"): a band that fails any check never removes anything from the
-/// join, and adds nothing: folding a set of bands with it gives exactly the fold without it. Each case is a store
-/// adversary (A1, which can write any file) or a device of the account whose client is buggy or planted junk under its
-/// own name (the ADR's only sources of such a band), against a reader that already holds the vault.
+/// P6 (docs/adr/0011-state-based-sync.md, "Tests"), at two levels. A copy that fails a check of the band itself (its
+/// container, kind, context, signature, AEAD or payload) is ignored whole: it removes nothing from the join and adds
+/// nothing. A record of a copy that passed all of those and fails one of its own (its context, its band, opening, U5's
+/// ceiling) is kept aside alone and the rest of the copy is joined, since the copy's signature and AEAD vouch for every
+/// other record in it; that record removes nothing and adds nothing (review finding 3). Each case is a store adversary
+/// (A1, which can write any file) or a device of the account whose client is buggy or planted junk under its own name
+/// (the ADR's only sources of such a band), against a reader that already holds the vault.
 @Suite("Band checks (P6)")
 struct BandCheckTests {
     typealias H = BandHousehold
 
     enum Tamper: String, CaseIterable, Sendable {
-        case flippedByte, movedToAnotherIndex, movedToAnotherDevice, recordInTheWrongBand, swappedRecordEnvelope,
-            laterFormat, recordThatDoesNotOpen, counterDisagrees
+        case flippedByte, movedToAnotherIndex, movedToAnotherDevice, laterFormat, counterDisagrees
     }
 
     @Test(
@@ -442,87 +444,212 @@ struct BandCheckTests {
         let ids = (0..<8).map { _ in UUID.random(using: &generator) }
         for id in ids { try await a.save(Household.login(id, title: "original")) }
         try await household.settle()
-        let target = ids[0]
-        let index = try await a.band(of: target)
+        let index = try await a.band(of: ids[0])
         let name = BandLocation(vaultID: H.vault, device: a.deviceID, index: index).name
         let genuine = await household.base.allObjects[name]!
-        // What the bad band carries if any of it were believed: a new item, and an edit of one the reader holds.
-        var newcomer = UUID.random(using: &generator)
-        while try await a.band(of: newcomer) != index { newcomer = UUID.random(using: &generator) }
-        let edited = try await a.keyring.sealItem(
-            BandSyncEngineTests.stampedLogin(newcomer, title: "planted", version: 50, device: a.deviceID))
-        let existing = await a.store.record(RecordKey(recordID: target, kind: .item))!
         let reference = try await H.current(b)
         let erasuresBefore = try await b.state().erasures
 
         let bad: [UInt8]
         var at = name
+        let expected: BandRejectionReason
         switch tamper {
         case .flippedByte:
             var bytes = genuine
             bytes[bytes.count - 5] ^= 0x40
             bad = bytes
+            expected = .keyring(.authenticationFailed)
         case .movedToAnotherIndex:
             bad = genuine
             at = BandLocation(vaultID: H.vault, device: a.deviceID, index: (index + 1) % 32).name
+            expected = .envelope(.contextMismatch)
         case .movedToAnotherDevice:
             bad = genuine
             at = BandLocation(vaultID: H.vault, device: c.deviceID, index: index).name
-        case .recordInTheWrongBand:
-            var elsewhere = UUID.random(using: &generator)
-            while try await a.band(of: elsewhere) == index { elsewhere = UUID.random(using: &generator) }
-            let row = try await a.keyring.sealItem(
-                BandSyncEngineTests.stampedLogin(elsewhere, title: "misfiled", version: 60, device: a.deviceID))
-            bad = try await a.signedBand(
-                index: index, counter: 1_000,
-                records: [
-                    BandRecord(key: edited.key, row: edited, erasure: nil),
-                    BandRecord(key: row.key, row: row, erasure: nil),
-                ])
-        case .swappedRecordEnvelope:
-            var swapped = edited
-            swapped.recordID = target
-            bad = try await a.signedBand(
-                index: index, counter: 1_000, records: [BandRecord(key: swapped.key, row: swapped, erasure: nil)])
+            expected = .envelope(.contextMismatch)
         case .laterFormat:
             var bytes = genuine
             bytes[4] = 2
             bad = bytes
-        case .recordThatDoesNotOpen:
-            // The reader holds this record, so the merger must open the band's version, and cannot.
-            var broken = existing
-            broken.version = existing.version + 10
-            broken.envelope = try await a.keyring.sealRecord(
-                [1, 2, 3], recordID: target, kind: .item, schemaVersion: BandTestClient.schemaVersions[.item]!,
-                vaultID: H.vault, version: broken.version
-            ).envelope
-            bad = try await a.signedBand(
-                index: index, counter: 1_000,
-                records: [
-                    BandRecord(key: edited.key, row: edited, erasure: nil),
-                    BandRecord(key: broken.key, row: broken, erasure: nil),
-                ])
+            expected = .format(.laterFormat(2))
         case .counterDisagrees:
             var object = try BandObject.parse(genuine)
             object.counter += 1
             bad = object.serialized()
+            expected = .envelope(.contextMismatch)
         }
         await household.base.tamper(at, contents: bad)
         let report = try await b.pull()
-        #expect(!report.rejected.isEmpty, "\(tamper): nothing was rejected")
+        #expect(report.rejected == [BandRejection(name: at, reason: expected)], "\(tamper)")
         #expect(report.joined == 0 && report.applied == 0, "\(tamper): \(report.joined) joined")
         #expect(try await H.current(b) == reference, "\(tamper) changed the join")
         #expect(try await b.state().erasures == erasuresBefore)
-        if tamper == .laterFormat { #expect(report.requiresNewerVersion) }
-        // Ignored for its bytes, it is looked at again only when its token moves; a merge that failed is the reader's,
-        // and is tried again at the next sync (review finding 2).
-        #expect(try await b.pull().fetched == (tamper == .recordThatDoesNotOpen ? 1 : 0))
+        #expect(report.requiresNewerVersion == (tamper == .laterFormat))
+        // Ignored for its bytes, it is looked at again only when its token moves (review finding 2).
+        #expect(try await b.pull().fetched == 0)
         // The genuine band, written again by its author, is joined as ever.
         if at == name {
             await household.base.tamper(name, contents: genuine)
             #expect(try await b.pull().rejected.isEmpty)
             #expect(try await H.current(b) == reference)
         }
+    }
+
+    enum RecordTamper: String, CaseIterable, Sendable {
+        case inTheWrongBand, swappedEnvelope, doesNotOpen, aboveTheCeiling
+    }
+
+    @Test(
+        "a record that fails its own checks is kept aside alone, and the rest of its band is joined",
+        arguments: RecordTamper.allCases)
+    func refusedAlone(_ tamper: RecordTamper) async throws {
+        let household = await H.make(3)
+        let (a, b) = (household.devices[0], household.devices[1])
+        var generator = SeededGenerator(seed: 0x9_7)
+        let ids = (0..<8).map { _ in UUID.random(using: &generator) }
+        for id in ids { try await a.save(Household.login(id, title: "original")) }
+        try await household.settle()
+        let target = ids[0]
+        let index = try await a.band(of: target)
+        let name = BandLocation(vaultID: H.vault, device: a.deviceID, index: index).name
+        // What the band also carries, genuinely: a new item.
+        let newcomer = try await H.id(inBand: index, of: a, using: &generator)
+        let planted = try await a.keyring.sealItem(
+            BandSyncEngineTests.stampedLogin(newcomer, title: "planted", version: 50, device: a.deviceID))
+        let existing = await a.store.record(RecordKey(recordID: target, kind: .item))!
+        let held = await b.store.record(RecordKey(recordID: target, kind: .item))
+
+        let bad: StoredRecord
+        let expected: BandRejectionReason
+        switch tamper {
+        case .inTheWrongBand:
+            let elsewhere = try await H.id(notIn: [index], of: a, using: &generator)
+            bad = try await a.keyring.sealItem(
+                BandSyncEngineTests.stampedLogin(elsewhere, title: "misfiled", version: 60, device: a.deviceID))
+            expected = .wrongBand(elsewhere)
+        case .swappedEnvelope:
+            let sealedFor = try await H.id(inBand: index, of: a, using: &generator)
+            var swapped = try await a.keyring.sealItem(
+                BandSyncEngineTests.stampedLogin(sealedFor, title: "swapped", version: 55, device: a.deviceID))
+            swapped.recordID = target
+            bad = swapped
+            expected = .recordContextMismatch(target)
+        case .doesNotOpen:
+            var broken = existing
+            broken.version = existing.version + 10
+            broken.envelope = try await a.keyring.sealRecord(
+                [1, 2, 3], recordID: target, kind: .item, schemaVersion: BandTestClient.schemaVersions[.item]!,
+                vaultID: H.vault, version: broken.version
+            ).envelope
+            bad = broken
+            expected = .recordDoesNotOpen(target)
+        case .aboveTheCeiling:
+            bad = try await a.keyring.sealItem(
+                BandSyncEngineTests.stampedLogin(target, title: "too high", version: (1 << 62) + 1, device: a.deviceID))
+            expected = .versionAboveCeiling(target)
+        }
+        let band = try await a.signedBand(
+            index: index, counter: 1_000,
+            records: [
+                BandRecord(key: planted.key, row: planted, erasure: nil),
+                BandRecord(key: bad.key, row: bad, erasure: nil),
+            ])
+        await household.base.tamper(name, contents: band)
+        let report = try await b.pull()
+        #expect(report.rejected.isEmpty, "\(tamper)")
+        #expect(report.recordsRefused == [BandRejection(name: name, reason: expected)], "\(tamper)")
+        #expect(report.joined == 1, "\(tamper)")
+        #expect(try await b.item(newcomer).title == "planted")
+        #expect(await b.store.record(RecordKey(recordID: target, kind: .item)) == held, "\(tamper) changed the target")
+        #expect(await b.store.record(bad.key) != bad, "\(tamper): the refused version was stored")
+        let quarantined = QuarantinedRecord(
+            record: BandRecord(key: bad.key, row: bad, erasure: nil), carriedBy: a.deviceID)
+        #expect(try await b.state().quarantine.contains(quarantined))
+        // Refused for its bytes: looked at again only when its token moves.
+        #expect(try await b.pull().fetched == 0)
+    }
+
+    /// The review's PoC5 (finding 3): a signer (a buggy client of the account) puts a version of a record that does not
+    /// decode, or one at the top version, into its band. A reader that holds nothing of the record keeps it aside and
+    /// never stores it, so it neither shows an unreadable item nor carries the row on in a band of its own, and a later
+    /// genuine band carrying that record and an unrelated one is joined as ever.
+    @Test(
+        "a record that does not open, or sits at the top version, never poisons the record or its band",
+        arguments: [7, UInt64.max])
+    func poisonRow(_ version: UInt64) async throws {
+        let household = await H.make(3)
+        let (a, b, c) = (household.devices[0], household.devices[1], household.devices[2])
+        try await household.settle()
+        var generator = SeededGenerator(seed: 0x9015)
+        let x = UUID.random(using: &generator)
+        let index = try await a.band(of: x)
+        let w = try await H.id(inBand: index, of: a, using: &generator)
+        let junk = try await a.keyring.sealRecord(
+            [1, 2, 3], recordID: x, kind: .item, schemaVersion: BandTestClient.schemaVersions[.item]!,
+            vaultID: H.vault, version: version)
+        let band = try await a.signedBand(
+            index: index, counter: 900, records: [BandRecord(key: junk.key, row: junk, erasure: nil)])
+        await household.base.tamper(
+            BandLocation(vaultID: H.vault, device: a.deviceID, index: index).name, contents: band)
+        let first = try await c.pull()
+        #expect(
+            first.recordsRefused.map(\.reason) == [version == .max ? .versionAboveCeiling(x) : .recordDoesNotOpen(x)])
+        #expect(await c.store.record(junk.key) == nil)
+        try await b.save(Household.login(x, title: "genuine X"))
+        try await b.save(Household.login(w, title: "W, unrelated"))
+        try await b.sync()
+        try await c.pull()
+        try await b.edit(w) { $0.title = "W, edited" }
+        try await b.edit(x) { $0.title = "X, edited" }
+        try await b.sync()
+        let second = try await c.pull()
+        #expect(second.rejected.isEmpty)
+        #expect(try await c.item(w).title == "W, edited")
+        #expect(try await c.item(x).title == "X, edited")
+        // C's own band never carries the junk.
+        try await c.edit(x) { $0.title = "X, from C" }
+        try await c.sync()
+        try await a.sync()
+        #expect(try await a.item(x).title == "X, from C")
+    }
+
+    /// U5's jump bound (review finding 3): a version far above anything this device holds is kept aside, not stored;
+    /// versions met before the ones that bring it within reach are tried again, lowest first, once the rest of the pull
+    /// is joined, as the log engine does (Z25); one still out of reach stays aside and its band is fetched again.
+    @Test("a version beyond the jump bound is kept aside; versions brought within reach by the pull are joined")
+    func versionJump() async throws {
+        let household = await H.make(2)
+        let (a, b) = (household.devices[0], household.devices[1])
+        var generator = SeededGenerator(seed: 0x05_5)
+        try await a.save(Household.login(UUID.random(using: &generator), title: "held"))
+        try await household.settle()
+        var configuration = BandSyncConfiguration(schemaVersions: BandTestClient.schemaVersions)
+        configuration.maximumVersionJump = 10
+        let reader = BandSyncEngine(
+            vaultID: H.vault, deviceID: b.deviceID, store: b.store, stateStore: b.stateStore,
+            transport: household.base, keyring: b.keyring, merger: FakeItemMerger(keyring: b.keyring),
+            configuration: configuration)
+        let index = 4
+        var rows: [UInt64: StoredRecord] = [:]
+        for version: UInt64 in [5, 14, 23, 1_000] {
+            let id = try await H.id(inBand: index, of: a, using: &generator)
+            rows[version] = try await a.keyring.sealItem(
+                BandSyncEngineTests.stampedLogin(id, title: "at \(version)", version: version, device: a.deviceID))
+        }
+        let band = try await a.signedBand(
+            index: index, counter: 2_000, records: rows.values.map { BandRecord(key: $0.key, row: $0, erasure: nil) })
+        let name = BandLocation(vaultID: H.vault, device: a.deviceID, index: index).name
+        await household.base.tamper(name, contents: band)
+        let report = try await reader.pull()
+        #expect(report.recordsRefused == [BandRejection(name: name, reason: .versionOutOfReach(rows[1_000]!.recordID))])
+        for version: UInt64 in [5, 14, 23] { #expect(await b.store.record(rows[version]!.key) == rows[version]) }
+        #expect(await b.store.record(rows[1_000]!.key) == nil)
+        #expect(
+            try await reader.currentState().quarantine.contains(
+                QuarantinedRecord(
+                    record: BandRecord(key: rows[1_000]!.key, row: rows[1_000], erasure: nil), carriedBy: a.deviceID)))
+        // Out of reach is the reader's state, not the band's: it is fetched again at the next sync.
+        #expect(try await reader.pull().fetched == 1)
     }
 
     @Test("a copy that fails beside one that passes costs the failing copy alone")
