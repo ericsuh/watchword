@@ -32,6 +32,15 @@ import WatchwordTestSupport
 ///   through, one of them upgrades and joins what it kept. Every observation a trusted device held at a revocation, in
 ///   its store or its stash, must reach every device, every fresh reader of either version, and a reader that carries
 ///   the kind.
+/// - **Carrying, the fit and the stash's bounds (review Info K).** Merges of a changing set of records fail until the
+///   devices settle (`MergeSwitch`), so versions are refused for a reason of the reader's own and carried beside the
+///   store's row. A device M of the account plants, before anything else, bands of an ignorable kind nobody carries
+///   (raw value 77), and is revoked at the first revocation: a small band every device hands on, and in run 2 one
+///   filled to just under a band limit every client uses, so that hand-ons are fitted and deferred. In run 3 one
+///   device of the earlier version has a stash share smaller than M's band, so that what it cannot keep is reported
+///   and its band fetched again. Every planted entry a trusted device kept at M's revocation must stay with every
+///   device (its stash, deferred or not), and the small band's must reach every fresh reader, through the hand-on
+///   alone. The run asserts that each path it is about was reached.
 ///
 /// Named `LongRunning…` so the nightly widens it (`WATCHWORD_LONG_TESTS=1`) and varies it (`WATCHWORD_TEST_SEED`).
 @Suite("Band sync delivery model")
@@ -58,6 +67,13 @@ struct LongRunningBandSyncSimulationTests {
         let keys = FakeAccountKeys(seed: seed)
         await keys.addVaultKey(vaultID: BandHousehold.vault)
         let base = InMemoryBandTransport(conflictBehaviour: run % 2 == 0 ? .keepBoth : .refuse)
+        // Review Info K: merges that fail for a while, a small band limit (run 2), a small stash share (run 3).
+        let switchboard = MergeSwitch(failing: [])
+        let bandLimit = run == 2 ? 384 << 10 : nil
+        let stashLimited = run == 3 ? 1 : nil
+        let configure: @Sendable (inout BandSyncConfiguration) -> Void = { configuration in
+            if let bandLimit { configuration.maximumBandLength = bandLimit }
+        }
         var devices: [BandTestClient] = []
         var views: [HostileBandTransport] = []
         for index in 0..<deviceCount {
@@ -69,11 +85,35 @@ struct LongRunningBandSyncSimulationTests {
             devices.append(
                 BandTestClient(
                     deviceID: id, vaultID: BandHousehold.vault, keys: keys, transport: view, bandCount: bandCount,
-                    carriesScanStatus: index % 2 == 0))
+                    carriesScanStatus: index % 2 == 0, switchboard: switchboard,
+                    configure: { configuration in
+                        configure(&configuration)
+                        if index == stashLimited { configuration.maximumStashedPerDevice = 4 }
+                    }))
         }
+        // M plants its bands before anything else, and is revoked at the first revocation.
+        let planter = BandTestClient(
+            deviceID: UUID.random(using: &generator), vaultID: BandHousehold.vault, keys: keys, transport: base,
+            bandCount: bandCount)
+        await keys.trust(device: planter.deviceID)
+        let (smallPlanted, fullPlanted) = try await plant(by: planter, on: base, limit: bandLimit, using: &generator)
+        var savedPlanted = smallPlanted.union(fullPlanted)
+        var droppedPlantedWithRevoked = 0
+        var carriedBeside = 0
+        var handOnDeferred = 0
+        var stashFull = 0
 
         var savedValues: [UUID: Set<String>] = [:]
         var savedBy: [Int: [UUID: Set<String>]] = [:]
+        if bandLimit != nil {
+            // An item in M's full band, so that every hand-on of it has store records to fit beside.
+            var placing = SeededGenerator(seed: seed ^ 0xF17)
+            var id = UUID.random(using: &placing)
+            while try await devices[0].band(of: id) != 1 { id = UUID.random(using: &placing) }
+            let item = try await devices[0].save(Household.login(id, title: "in M's full band", password: "pw-\(seed)"))
+            savedValues[item.id, default: []].formUnion(item.fields.map(\.value))
+            savedBy[0, default: [:]][item.id, default: []].formUnion(item.fields.map(\.value))
+        }
         var live = Array(0..<deviceCount)
         var revoked: Set<UUID> = []
         var droppedWithRevoked = 0
@@ -96,9 +136,18 @@ struct LongRunningBandSyncSimulationTests {
                 let gone = live.remove(at: Int.random(in: 0..<live.count, using: &generator))
                 var held: [UUID: Set<String>] = [:]
                 var heldStatus: [UUID: Set<UInt8>] = [:]
+                var heldPlanted: Set<OpaqueBandRecord> = []
                 for other in live {
-                    held.merge(try await presentValues(devices[other])) { $0.union($1) }
+                    held.merge(try await presentValues(devices[other], keptBeside: true)) { $0.union($1) }
                     heldStatus.merge(try await devices[other].heldObservations()) { $0.union($1) }
+                    heldPlanted.formUnion(try await devices[other].heldPassedOver(rawKind: Self.plantedKind))
+                }
+                if !revoked.contains(planter.deviceID) {
+                    droppedPlantedWithRevoked += savedPlanted.subtracting(heldPlanted).count
+                    savedPlanted.formIntersection(heldPlanted)
+                    await keys.retire(device: planter.deviceID)
+                    revoked.insert(planter.deviceID)
+                    fetchesAtRevocation[planter.deviceID] = await fetches(of: planter.deviceID, in: views)
                 }
                 for (id, values) in savedBy[gone] ?? [:] {
                     let unheld = values.subtracting(held[id] ?? [])
@@ -121,6 +170,11 @@ struct LongRunningBandSyncSimulationTests {
                     upgraded = true
                     break
                 }
+            }
+            if step % 30 == 0 {
+                // From a generator of their own, merges of about a quarter of the records start or stop failing.
+                let known = Set(savedValues.keys).union(savedStatus.keys).sorted { $0.precedes($1) }
+                await switchboard.fail(Set(known.filter { _ in Int.random(in: 0..<4, using: &statusGenerator) == 0 }))
             }
             let index = live[Int.random(in: 0..<live.count, using: &generator)]
             let device = devices[index]
@@ -145,9 +199,12 @@ struct LongRunningBandSyncSimulationTests {
                 try await device.delete(id)
                 erased.insert(id)
             case 50..<55:
-                try await device.pull()
+                stashFull += try await device.pull().stashFull
             case 55..<58:
-                lostCompareAndSwaps += try await device.publish().lostCompareAndSwap
+                let report = try await device.publish()
+                lostCompareAndSwaps += report.lostCompareAndSwap
+                carriedBeside += report.carriedUnjoined.count
+                handOnDeferred += report.handOnDeferred
             case 58..<62:
                 // A second installation of this device (restored over itself) writes one of its bands meanwhile.
                 let rows = await device.store.records(in: BandHousehold.vault, kind: .item)
@@ -161,7 +218,11 @@ struct LongRunningBandSyncSimulationTests {
                         with: racing)
                 }
             default:
-                lostCompareAndSwaps += try await device.sync().lostCompareAndSwap
+                let report = try await device.sync()
+                lostCompareAndSwaps += report.lostCompareAndSwap
+                carriedBeside += report.carriedUnjoined.count
+                handOnDeferred += report.handOnDeferred
+                stashFull += report.stashFull
             }
             // Beside that, from a generator of its own (so the histories above stay as they were), a device of the
             // later version sometimes records a check: of an item it holds, or of a record another device checked.
@@ -180,9 +241,12 @@ struct LongRunningBandSyncSimulationTests {
 
         // Heal, and sync until nothing is written anywhere.
         for view in views { await view.heal() }
+        await switchboard.heal()
+        let devicesBeforeRevocation = devices
         devices = live.map { devices[$0] }
         let household = BandHousehold(keys: keys, base: base, devices: devices)
         try await household.settle(maximumRounds: 16)
+        let limited = Set(stashLimited.map { [devicesBeforeRevocation[$0].deviceID] } ?? [])
         let reference = try await BandHousehold.current(devices[0])
         let referenceErasures = try await devices[0].state().erasures
         for device in devices.dropFirst() {
@@ -190,7 +254,14 @@ struct LongRunningBandSyncSimulationTests {
             #expect(try await device.state().erasures == referenceErasures, "seed \(seed)")
         }
         try await expectNothingLost(devices, savedValues: savedValues, erased: erased, seed: seed)
-        try await expectObservations(devices, savedStatus: savedStatus, seed: seed)
+        try await expectObservations(
+            devices.filter { !limited.contains($0.deviceID) }, savedStatus: savedStatus, seed: seed)
+        // Every planted entry a trusted device kept at M's revocation stays with every device, in its stash: written
+        // into its bands as far as they have room, deferred otherwise (ADR 0011, the invariant).
+        for device in devices where !limited.contains(device.deviceID) {
+            let lost = savedPlanted.subtracting(try await device.heldPassedOver(rawKind: Self.plantedKind))
+            #expect(lost.isEmpty, "seed \(seed): \(lost.count) planted entries lost from a device")
+        }
 
         // Fresh readers fold the store's bands and random earlier versions of them, in random subsets and orders.
         let histories = await base.allHistories
@@ -205,7 +276,7 @@ struct LongRunningBandSyncSimulationTests {
             // Readers of both versions: the earlier passes scan status over, the later joins it.
             let reader = BandTestClient(
                 deviceID: id, vaultID: BandHousehold.vault, keys: keys, transport: view, bandCount: bandCount,
-                carriesScanStatus: readerIndex % 2 == 1)
+                carriesScanStatus: readerIndex % 2 == 1, configure: configure)
             views.append(view)
             for _ in 0..<Int.random(in: 1...12, using: &generator) {
                 rollbacks += try await reader.pull().rollbacks.count
@@ -231,6 +302,13 @@ struct LongRunningBandSyncSimulationTests {
         }
         try await expectNothingLost(readers, savedValues: savedValues, erased: erased, seed: seed)
         try await expectObservations(readers, savedStatus: savedStatus, seed: seed)
+        // M's small band reaches every fresh reader through the hand-on alone: nobody fetches M's bands any more, and
+        // no device carries the kind (review Info K).
+        for reader in readers {
+            let lost = savedPlanted.intersection(smallPlanted)
+                .subtracting(try await reader.heldPassedOver(rawKind: Self.plantedKind))
+            #expect(lost.isEmpty, "seed \(seed): \(lost.count) of M's handed-on entries missing from a reader")
+        }
         // No device and no reader fetched a revoked device's band after its revocation (ADR 0011, departure 5).
         for (gone, before) in fetchesAtRevocation {
             #expect(await fetches(of: gone, in: views) == before, "seed \(seed): a revoked device's band was fetched")
@@ -238,14 +316,21 @@ struct LongRunningBandSyncSimulationTests {
         // The run did exercise what it is about: items, stale bands joined and reported, and (on a store that
         // refuses them) compare-and-swaps lost to a second installation.
         #expect(reference.count >= 5 && rollbacks > 0, "seed \(seed): \(reference.count) items, \(rollbacks) rollbacks")
-        #expect(revoked.count == revocations && revocations >= 1, "seed \(seed)")
+        #expect(revoked.count == revocations + 1 && revocations >= 1, "seed \(seed)")
+        // ... and the paths review Info K found unreached: versions carried beside, and M's entries kept to the end.
+        #expect(carriedBeside > 0, "seed \(seed): no version was carried beside")
+        #expect(!savedPlanted.intersection(smallPlanted).isEmpty, "seed \(seed): no planted entry was kept")
+        if bandLimit != nil { #expect(handOnDeferred > 0, "seed \(seed): no hand-on was deferred") }
+        if stashLimited != nil { #expect(stashFull > 0, "seed \(seed): the stash was never full") }
         // ... and scan status, passed over by the earlier version into its stash.
         let keptByReader = try await readers[0].state().stash.count
         #expect(!savedStatus.isEmpty && keptByReader > 0, "seed \(seed): no scan status passed over")
         print(
             "band delivery model, seed \(seed): \(revoked.count) devices revoked, \(droppedWithRevoked) values and "
                 + "\(droppedStatusWithRevoked) observations held only by a revoked device, \(savedStatus.count) "
-                + "records with scan status, \(keptByReader) stash slots in an earlier reader, upgraded: \(upgraded)")
+                + "records with scan status, \(keptByReader) stash slots in an earlier reader, upgraded: \(upgraded); "
+                + "\(carriedBeside) versions carried beside, \(handOnDeferred) entries deferred, \(stashFull) not "
+                + "stashed, \(savedPlanted.count) planted entries kept, \(droppedPlantedWithRevoked) held by none")
         if run % 2 == 1 { #expect(lostCompareAndSwaps > 0, "seed \(seed)") }
 
         if deletions {
@@ -256,11 +341,58 @@ struct LongRunningBandSyncSimulationTests {
                 #expect(try await BandHousehold.current(client) == settled, "seed \(seed): did not converge")
             }
             try await expectNothingLost(devices + readers, savedValues: savedValues, erased: erased, seed: seed)
-            try await expectObservations(devices + readers, savedStatus: savedStatus, seed: seed)
+            try await expectObservations(
+                (devices + readers).filter { !limited.contains($0.deviceID) }, savedStatus: savedStatus, seed: seed)
             print(
                 "band delivery model, seed \(seed): \(erased.count) items erased, \(differedBeforeRepublishing) of "
                     + "\(readerCount) readers differed from the devices before republishing")
         }
+    }
+
+    /// The ignorable kind M's planted entries have: no client carries it.
+    static let plantedKind: UInt8 = 77
+
+    /// M's planted bands (review Info K): a small one of eight entries in band 0, and with `limit` one filled with
+    /// entries of about 4 KiB to just under it in band 1. Entries of raw kind 77, each a record of its own at version 1,
+    /// built as a `scanStatus` row's entry would be. Returns the two sets of entries.
+    func plant(
+        by planter: BandTestClient, on base: InMemoryBandTransport, limit: Int?,
+        using generator: inout SeededGenerator
+    ) async throws -> (small: Set<OpaqueBandRecord>, full: Set<OpaqueBandRecord>) {
+        func entry(_ recordID: UUID, size: Int) async throws -> OpaqueBandRecord {
+            let row = try await planter.keyring.sealRecord(
+                [UInt8](repeating: 0x4D, count: size), recordID: recordID, kind: .scanStatus, schemaVersion: 1,
+                vaultID: BandHousehold.vault, version: 1)
+            let opaque = OpaqueBandRecord(BandRecord(key: row.key, row: row, erasure: nil))
+            return OpaqueBandRecord(
+                recordID: recordID, rawKind: Self.plantedKind, entry: opaque.entry, version: opaque.version)
+        }
+        func ids(inBand index: Int, count: Int?, using generator: inout SeededGenerator) async throws -> [UUID] {
+            var found: [UUID] = []
+            while found.count < (count ?? 1) {
+                let id = UUID.random(using: &generator)
+                if try await planter.band(of: id) == index { found.append(id) }
+            }
+            return found
+        }
+        var small: [OpaqueBandRecord] = []
+        for id in try await ids(inBand: 0, count: 8, using: &generator) { small.append(try await entry(id, size: 32)) }
+        await base.tamper(
+            BandLocation(vaultID: BandHousehold.vault, device: planter.deviceID, index: 0).name,
+            contents: try await planter.signedBand(index: 0, counter: 1, records: [], passedOver: small))
+        guard let limit else { return (Set(small), []) }
+        var full: [OpaqueBandRecord] = []
+        var bytes: [UInt8] = []
+        while true {
+            let next = try await entry(try await ids(inBand: 1, count: nil, using: &generator)[0], size: 4_000)
+            let candidate = try await planter.signedBand(index: 1, counter: 1, records: [], passedOver: full + [next])
+            guard candidate.count <= limit - 2_048 else { break }
+            full.append(next)
+            bytes = candidate
+        }
+        await base.tamper(
+            BandLocation(vaultID: BandHousehold.vault, device: planter.deviceID, index: 1).name, contents: bytes)
+        return (Set(small), Set(full))
     }
 
     /// P2: nothing anyone saved of an item nobody erased is missing: shown, kept as a conflict, retained after an
@@ -303,16 +435,19 @@ struct LongRunningBandSyncSimulationTests {
         return count
     }
 
-    /// Every field value a client holds of each item: shown, in its history, kept as a conflict or retained.
-    func presentValues(_ client: BandTestClient) async throws -> [UUID: Set<String>] {
+    /// Every field value a client holds of each item: shown, in its history, kept as a conflict or retained; and with
+    /// `keptBeside`, also in the versions it keeps beside its store, which its bands carry (ADR 0011, the invariant).
+    func presentValues(_ client: BandTestClient, keptBeside: Bool = false) async throws -> [UUID: Set<String>] {
         var present: [UUID: Set<String>] = [:]
-        for (id, item) in try await client.items() {
+        let items = try await client.items().map { ($0.key, $0.value) }
+        let beside = keptBeside ? try await client.itemsKeptBeside().map { ($0.id, $0) } : []
+        for (id, item) in items + beside {
             var values = Set(item.fields.map(\.value))
             values.formUnion(item.history.flatMap(\.fields).map(\.value))
             for conflict in Array(item.conflicts.values.joined()) + item.retainedValues {
                 if case .field(let field?) = conflict.value { values.insert(field.value) }
             }
-            present[id] = values
+            present[id, default: []].formUnion(values)
         }
         return present
     }
