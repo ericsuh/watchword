@@ -724,23 +724,25 @@ the history.
 - *The engine,* `BandSyncEngine`: `pull`, `publish`, `sync` and `erase`, over `BandSyncState` in memory.
 - *Tests* (Swift Testing). `BandTransportTests`; `BandFormatTests`; `BandSyncEngineTests` (enrolment, lazy writing,
   conflicts, deletion and its order against a stop, rollback, frozen and missing bands, registry lag, lost
-  compare-and-swap, locking, hostile listings, versions carried beside an own edit); `BandRetirementTests` (P7 by the hand-on, flat cost at
-  0, 10 and 50 retired IDs, passed-over records, upgrades); `BandPassedOverTests` (several carriers' entries of one
-  slot handed on side by side: concurrent versions, a row against an erasure, a lower and a higher version; how the
-  stash keeps a carrier's bands, at a later, the same or an earlier counter and with a copy deferred; U5's bound within
-  a pull and for an own band; a stash entry joined at an upgrade releasing the quarantine and leaving the slot's other
-  entries; an own band with no share of the stash, after a loss of the sync state and in a second-generation
-  hand-on); `LongRunningBandSyncSimulationTests` (P1 and P2 over random histories, with revocations, devices of both
-  versions passing scan status over or carrying it, and an upgrade); `LongRunningBandSizeTests`. `AdversarialBandSyncTests`, "Adversarial: sync state
-  (prototype)", listed in `mise-tasks/test/adversarial-suites.txt`: the kind swaps, P6 against A1 and against an
-  insider's signed band, a poisoned row, U5's jump bound, a replayed band, a swapped envelope, names under device IDs
-  no registry lists (never listed or fetched), an oversized own copy, a passed-over record misfiled or above the
-  ceiling, a crafted passed-over version beyond U5's jump, and a revoked device's band rewritten after the revocation,
-  never fetched; and, from the fifth review (`AdversarialBandStashTests.swift`), two revoked carriers' versions whose
-  join fails at an upgrade, a copy buried past the copy bound, a device whose folder cannot be listed, a hand-on filling
-  an own band to the size limit, a chain of passed-over versions in one band, a trusted device's listing padded with
-  another ID's names, the cost of keeping a band's entries counted against the stash's size, and the stash's byte
-  bound.
+  compare-and-swap, locking, hostile listings, a listing error that stops a sync, versions carried beside an own edit
+  and a version carried beside another writer's higher row); `BandRetirementTests` (P7 by the hand-on, flat cost at 0,
+  10 and 50 retired IDs, passed-over records, upgrades); `BandPassedOverTests` (several carriers' entries of one slot
+  handed on side by side: concurrent versions, a row against an erasure, a lower and a higher version; how the stash
+  keeps a carrier's bands, at a later, the same or an earlier counter and with a copy deferred; U5's bound within a pull
+  and for an own band; a stash entry joined at an upgrade releasing the quarantine and leaving the slot's other entries;
+  an own band with no share of the stash, after a loss of the sync state and in a second-generation hand-on);
+  `LongRunningBandSyncSimulationTests` (P1 and P2 over random histories, with revocations, devices of both versions
+  passing scan status over or carrying it, and an upgrade); `LongRunningBandSizeTests`. `AdversarialBandSyncTests`,
+  "Adversarial: sync state (prototype)", listed in `mise-tasks/test/adversarial-suites.txt`: the kind swaps, P6 against
+  A1 and against an insider's signed band, a poisoned row, U5's jump bound, a replayed band, a swapped envelope, names
+  under device IDs no registry lists (never listed or fetched), an oversized own copy, a passed-over record misfiled or
+  above the ceiling, a crafted passed-over version beyond U5's jump, and a revoked device's band rewritten after the
+  revocation, never fetched; and, from the fifth review (`AdversarialBandStashTests.swift`), two revoked carriers'
+  versions whose join fails at an upgrade, a copy buried past the copy bound, a device whose folder cannot be listed (or
+  lists too many names), a hand-on filling an own band to the size limit, an earlier hand-on kept ahead of a later one,
+  a quarantined version released only by its own carrier, an entry the stash had no room for raising no bound, a chain
+  of passed-over versions in one band, a trusted device's listing padded with another ID's names, the cost of keeping a
+  band's entries counted against the stash's size, and the stash's byte bound.
 
 **Measured sizes** (`LongRunningBandSizeTests`, `WATCHWORD_LONG_TESTS=1`; one device's state; fake sealing, whose
 envelope is the production header and AAD with a 16-byte tag, so record sizes are production sizes, and whose

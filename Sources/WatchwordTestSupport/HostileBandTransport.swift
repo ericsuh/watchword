@@ -27,9 +27,9 @@ public actor HostileBandTransport: BandTransport {
     /// Prefixes under which every fetch throws `SyncTransportError.objectUnreadable` until healed: an object the
     /// provider cannot serve (a damaged download, a coordination timeout), one object at a time.
     public private(set) var unreadablePrefixes: Set<String> = []
-    /// Prefixes whose listing throws `SyncTransportError.objectUnreadable` until healed: one device's folder the
-    /// provider cannot list (a damaged directory, a coordination timeout), or A1 refusing it (review finding R5-4).
-    public private(set) var unlistablePrefixes: Set<String> = []
+    /// Prefixes whose listing throws until healed, and what: one device's folder the provider cannot list (a damaged
+    /// directory, a coordination timeout, too many names), or A1 refusing it (review finding R5-4).
+    public private(set) var unlistablePrefixes: [String: SyncTransportError] = [:]
     /// Every name fetched since the counts were last reset: what a reader asked the store for, whatever came back.
     public private(set) var fetchedNames: Set<String> = []
     /// How many times each name was fetched since the last `resetCounts`: what shows a name was fetched again after a
@@ -55,7 +55,7 @@ public actor HostileBandTransport: BandTransport {
 
     public func list(prefix: String) async throws -> [BandListingEntry] {
         counts.lists += 1
-        if unlistablePrefixes.contains(prefix) { throw SyncTransportError.objectUnreadable(prefix) }
+        if let error = unlistablePrefixes[prefix] { throw error }
         var listing: [BandListingEntry]
         if let frozenListing {
             listing = frozenListing.filter { $0.name.hasPrefix(prefix) }
@@ -155,8 +155,9 @@ public actor HostileBandTransport: BandTransport {
     }
 
     /// Makes every listing of exactly `prefix` throw `objectUnreadable` until healed.
-    public func makeUnlistable(prefix: String) {
-        unlistablePrefixes.insert(prefix)
+    /// Makes a listing of `prefix` fail with `error` (by default one that does not stop a sync) until `heal`.
+    public func makeUnlistable(prefix: String, error: SyncTransportError? = nil) {
+        unlistablePrefixes[prefix] = error ?? .objectUnreadable(prefix)
     }
 
     public func setDropPercent(_ percent: Int) {
@@ -177,7 +178,7 @@ public actor HostileBandTransport: BandTransport {
         dropped = []
         withheld = []
         unreadablePrefixes = []
-        unlistablePrefixes = []
+        unlistablePrefixes = [:]
         frozenListing = nil
         dropPercent = 0
         stalePercent = 0
