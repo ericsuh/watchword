@@ -1,0 +1,269 @@
+import Foundation
+import Testing
+import WatchwordEnvelope
+import WatchwordModel
+import WatchwordStore
+import WatchwordSync
+import WatchwordTestSupport
+
+@testable import WatchwordCrypto
+@testable import WatchwordKit
+
+// The band engine's threats against the production band keyring (docs/adr/0011-state-based-sync.md, "Phase 2 needs";
+// docs/02-architecture.md §7.11): `VaultSession` sealing bands with AES-GCM under the vault key and signing them with
+// the account's Ed25519 key and the device's own under `SignatureDomain.syncBand`. The band engine's own suites show it
+// checks the right things over fakes; these show the real primitives are wired to those checks. In the suite "sync with
+// real keys". Adversaries (§2): A1, the sync store, holding no key; an insider device of the account, holding every key;
+// a revoked device, holding every key it ever had, its registered device key included.
+extension AdversarialVaultSyncTests {
+    struct BandFixture {
+        let transport: InMemorySyncTransport
+        let bands: InMemoryBandTransport
+        let a: TestVault
+        let b: TestVault
+        let vaultID: UUID
+        let engineA: BandSyncEngine
+        let engineB: BandSyncEngine
+
+        var keyringA: VaultSyncAdapter { VaultSyncAdapter(session: a.session) }
+        var keyringB: VaultSyncAdapter { VaultSyncAdapter(session: b.session) }
+
+        func bandsOf(_ device: UUID) async -> [String: [UInt8]] {
+            let prefix = BandLocation.prefix(vaultID, device: device)
+            return await bands.allObjects.filter { $0.key.hasPrefix(prefix) }
+        }
+    }
+
+    static func bandEngine(_ vault: TestVault, vaultID: UUID, bands: InMemoryBandTransport) async throws
+        -> BandSyncEngine
+    {
+        let deviceID = try #require(await vault.store.loadAccount()?.deviceID)
+        let adapter = VaultSyncAdapter(session: vault.session)
+        return BandSyncEngine(
+            vaultID: vaultID, deviceID: deviceID, store: vault.store, stateStore: InMemoryBandStateStore(),
+            transport: bands, keyring: adapter, merger: ItemRecordMerger(sealer: adapter, deviceID: deviceID),
+            configuration: BandSyncConfiguration(schemaVersions: [.item: ItemCodec.schemaVersion]))
+    }
+
+    /// A creates the account; B, enrolled from it, is registered on both; each runs the band engine over the real
+    /// keyring, and B's item "Bank" has reached A through B's bands.
+    static func bandFixture() async throws -> (BandFixture, itemID: UUID) {
+        let transport = InMemorySyncTransport()
+        let a = TestVault.syncing(over: transport)
+        try await a.createAccount()
+        let b = try await a.enrolledDevice(deviceID: deviceB, over: transport)
+        try await b.session.unlock(password: TestVault.password)
+        try await b.session.sync()
+        try await a.session.sync()
+        let vaultID = try #require(await a.session.personalVaultID)
+        let bands = InMemoryBandTransport()
+        let f = BandFixture(
+            transport: transport, bands: bands, a: a, b: b, vaultID: vaultID,
+            engineA: try await bandEngine(a, vaultID: vaultID, bands: bands),
+            engineB: try await bandEngine(b, vaultID: vaultID, bands: bands))
+        let item = try await b.session.save(
+            Item(
+                vaultID: vaultID, title: "Bank", scopes: [ServiceScope(host: "firstbank.co.uk")],
+                fields: [Field(kind: .password, label: "Password", value: "band-secret")]))
+        try await f.engineB.sync()
+        try await f.engineA.sync()
+        #expect(try await a.session.item(id: item.id).title == "Bank")
+        return (f, item.id)
+    }
+
+    /// The name of B's band that holds `itemID`: the one whose bytes change when B edits it.
+    static func bandHolding(_ f: BandFixture, edit: () async throws -> Void) async throws -> String {
+        let before = await f.bandsOf(deviceB)
+        try await edit()
+        try await f.engineB.sync()
+        let after = await f.bandsOf(deviceB)
+        let changed = after.filter { before[$0.key] != $0.value }.map(\.key)
+        #expect(changed.count == 1)
+        return try #require(changed.first)
+    }
+
+    /// Threat: A1 swaps genuine band files, between two bands of one device and between two devices, to move a
+    /// record to a place where it means something else or to misattribute it. Each file is refused twice over, both
+    /// before any key is needed: the envelope's authenticated context names the device and index it was written for,
+    /// which the engine compares first, and the real signature covers the band's name, which the keyring refuses for
+    /// any other name. Nothing changes.
+    @Test("a band file moved to another band or another device's name is refused by its context and its signature")
+    func swappedBands() async throws {
+        let (f, itemID) = try await Self.bandFixture()
+        let held = try await Self.bandHolding(f) {
+            var item = try await f.b.session.item(id: itemID)
+            item.title = "Bank (joint)"
+            try await f.b.session.save(item)
+        }
+        let location = try #require(BandLocation(name: held))
+        let otherIndex = (location.index + 1) % BandFormat.defaultBandCount
+        let otherOfB = BandLocation(vaultID: f.vaultID, device: Self.deviceB, index: otherIndex).name
+        let deviceA = try #require(await f.a.store.loadAccount()?.deviceID)
+        let ofA = BandLocation(vaultID: f.vaultID, device: deviceA, index: location.index).name
+        let objects = await f.bands.allObjects
+        let (heldBytes, otherBytes) = (try #require(objects[held]), try #require(objects[otherOfB]))
+        #expect(objects[ofA] != nil)
+        await f.bands.tamper(held, contents: otherBytes)
+        await f.bands.tamper(otherOfB, contents: heldBytes)
+        await f.bands.tamper(ofA, contents: heldBytes)
+
+        let report = try await f.engineA.pull()
+        let refused = Dictionary(report.rejected.map { ($0.name, $0.reason) }, uniquingKeysWith: { first, _ in first })
+        for name in [held, otherOfB, ofA] {
+            #expect(refused[name] == .envelope(.contextMismatch), "\(name)")
+            // Had the context been left out, the signature would refuse it: it was made for another name.
+            let moved = try BandObject.parse(try #require(await f.bands.allObjects[name]))
+            let author = try #require(BandLocation(name: name)).device
+            await #expect(throws: SyncKeyringError.authenticationFailed) {
+                try await f.keyringA.verifyBand(
+                    moved.signature, over: BandObject.signedMessage(name: name, envelope: moved.envelope),
+                    author: author, vaultID: f.vaultID)
+            }
+        }
+        #expect(try await f.a.session.item(id: itemID).title == "Bank", "the edit in the moved band never arrives")
+    }
+
+    /// Threat: an insider device, holding every key, re-signs a genuine band of its own under another band's name, so
+    /// the signature passes. The envelope's authenticated context binds the band's index, count, counter and device, so
+    /// the copy is refused before decryption, and nothing changes.
+    @Test("an insider's band re-signed under another band's name is refused by its context")
+    func resignedUnderAnotherName() async throws {
+        let (f, itemID) = try await Self.bandFixture()
+        let held = try await Self.bandHolding(f) {
+            var item = try await f.b.session.item(id: itemID)
+            item.title = "Bank (joint)"
+            try await f.b.session.save(item)
+        }
+        let location = try #require(BandLocation(name: held))
+        let target = BandLocation(
+            vaultID: f.vaultID, device: Self.deviceB, index: (location.index + 1) % BandFormat.defaultBandCount)
+        let genuine = try BandObject.parse(try #require(await f.bands.allObjects[held]))
+        let signature = try await f.keyringB.signBand(
+            BandObject.signedMessage(name: target.name, envelope: genuine.envelope), author: Self.deviceB)
+        await f.bands.tamper(
+            target.name,
+            contents: BandObject(
+                bandCount: genuine.bandCount, counter: genuine.counter, signature: signature,
+                envelope: genuine.envelope
+            ).serialized())
+        await f.bands.rollBack(held)
+
+        let report = try await f.engineA.pull()
+        let rejection = try #require(report.rejected.first { $0.name == target.name })
+        guard case .envelope = rejection.reason else {
+            Issue.record("refused for \(rejection.reason), not by the envelope's context")
+            return
+        }
+        #expect(try await f.a.session.item(id: itemID).title == "Bank")
+    }
+
+    /// Threat: A1 replays a device's earlier band, genuine and correctly signed, after a reader has joined a later one.
+    /// The counter the envelope binds is below the reader's high-water mark, so the replay is reported as a rollback,
+    /// and since bands are joined, never replaced, the reader keeps the later edit.
+    @Test("a replayed earlier band is reported as a rollback and takes nothing back")
+    func replayedBand() async throws {
+        let (f, itemID) = try await Self.bandFixture()
+        let held = try await Self.bandHolding(f) {
+            var item = try await f.b.session.item(id: itemID)
+            item.title = "Bank (joint)"
+            try await f.b.session.save(item)
+        }
+        #expect(try await f.engineA.pull().applied == 1)
+        #expect(try await f.a.session.item(id: itemID).title == "Bank (joint)")
+
+        await f.bands.rollBack(held)
+        let report = try await f.engineA.pull()
+        #expect(report.rejected.isEmpty, "a genuine earlier band verifies")
+        #expect(report.rollbacks.map(\.name) == [held])
+        #expect(report.applied == 0)
+        #expect(try await f.a.session.item(id: itemID).title == "Bank (joint)")
+    }
+
+    /// Threat: cross-protocol replay by A1 or an insider: a signature made for one kind of sync object presented for
+    /// another. Bands and log objects sign messages of the same shape (`name ‖ 0x00 ‖ envelope`), so only the domain
+    /// keeps them apart: a dual signature under `logSegment` over a band's message is no band signature, one under
+    /// `syncBand` over a segment's message is no segment signature, and the band keyring signs no segment name.
+    @Test("a band signed under the segment domain is refused as a band, and the reverse")
+    func crossProtocol() async throws {
+        let (f, _) = try await Self.bandFixture()
+        let keys = try #require(await f.b.session.keys)
+        let account = try #require(await f.b.session.account)
+        let band = try #require(await f.bandsOf(Self.deviceB).first)
+        let object = try BandObject.parse(band.value)
+        let bandMessage = BandObject.signedMessage(name: band.key, envelope: object.envelope)
+        let asSegment = try await f.b.session.dualSignature(
+            bandMessage, domain: .logSegment, keys: keys, account: account)
+        await #expect(throws: SyncKeyringError.authenticationFailed) {
+            try await f.keyringA.verifyBand(asSegment, over: bandMessage, author: Self.deviceB, vaultID: f.vaultID)
+        }
+
+        let segment = SyncObjectLocation.segment(vaultID: f.vaultID, author: Self.deviceB, sequence: 1)
+        let segmentEnvelope = try await f.b.session.syncSeal([1, 2, 3], at: segment)
+        let segmentMessage = VaultSession.syncSignedMessage(segmentEnvelope, at: segment)
+        let asBand = try await f.b.session.dualSignature(
+            segmentMessage, domain: .syncBand, keys: keys, account: account)
+        await #expect(throws: SyncKeyringError.authenticationFailed) {
+            try await f.a.session.syncVerify(asBand, over: segmentEnvelope, at: segment)
+        }
+        await #expect(throws: SyncKeyringError.untrustedAuthor(Self.deviceB)) {
+            try await f.keyringB.signBand(segmentMessage, author: Self.deviceB)
+        }
+        // The genuine signatures, for contrast.
+        try await f.keyringA.verifyBand(object.signature, over: bandMessage, author: Self.deviceB, vaultID: f.vaultID)
+        try await f.a.session.syncVerify(
+            try await f.b.session.syncSign(segmentEnvelope, at: segment), over: segmentEnvelope, at: segment)
+    }
+
+    /// Threat: a revoked device — lost, stolen, sold — that still holds every key it ever had, its own registered
+    /// device key included, keeps writing bands, validly sealed and signed. From the moment a device knows of the
+    /// revocation it neither lists nor accepts them, locked or unlocked; what the revoked device wrote before stays.
+    @Test("a revoked device's newly written bands are refused, locked or unlocked")
+    func revokedDeviceBands() async throws {
+        let (f, itemID) = try await Self.bandFixture()
+        try await f.a.session.revokeDevice(Self.deviceB, password: .keepPassword(current: TestVault.password))
+        try await f.b.session.save(Item(vaultID: f.vaultID, title: "Planted after revocation", scopes: [], fields: []))
+        #expect(!(try await f.engineB.sync()).bandsWritten.isEmpty)
+
+        let report = try await f.engineA.sync()
+        #expect(report.rejected.isEmpty && report.applied == 0, "B's bands are not fetched")
+        #expect(try await f.a.session.items().items.map(\.id) == [itemID])
+        for locked in [false, true] {
+            if locked { await f.a.session.lock() }
+            #expect(!(await f.keyringA.trustedAuthors(vaultID: f.vaultID).contains(Self.deviceB)))
+            #expect(await f.keyringA.retiredAuthors(vaultID: f.vaultID).contains(Self.deviceB))
+            for (name, bytes) in await f.bandsOf(Self.deviceB) {
+                let object = try BandObject.parse(bytes)
+                await #expect(throws: SyncKeyringError.untrustedAuthor(Self.deviceB), "locked: \(locked)") {
+                    try await f.keyringA.verifyBand(
+                        object.signature, over: BandObject.signedMessage(name: name, envelope: object.envelope),
+                        author: Self.deviceB, vaultID: f.vaultID)
+                }
+            }
+        }
+    }
+
+    /// Threat: A1, holding no key, forges a band signature of the form that verifies for every message under a
+    /// small-order Ed25519 key (R the identity, S = 0; review finding R4), hoping some key it is checked against is
+    /// one. No registry entry can name such a device key, and against the keys the registry does hold the forgery
+    /// fails, locked or unlocked.
+    @Test("a universal forgery for small-order keys verifies as no band, and no device key can be small-order")
+    func smallOrderKeys() async throws {
+        let (f, _) = try await Self.bandFixture()
+        for key in Signatures.smallOrderEncodings {
+            #expect(throws: CryptoError.weakSigningKey) {
+                try DevicePublicKey(algorithm: .ed25519, rawRepresentation: key)
+            }
+        }
+        let identity: [UInt8] = [1] + [UInt8](repeating: 0, count: 31)
+        let universal = identity + [UInt8](repeating: 0, count: 32)
+        let forged = [DualSignature.version] + universal + universal
+        let band = try #require(await f.bandsOf(Self.deviceB).first)
+        let message = BandObject.signedMessage(name: band.key, envelope: try BandObject.parse(band.value).envelope)
+        for locked in [false, true] {
+            if locked { await f.a.session.lock() }
+            await #expect(throws: SyncKeyringError.authenticationFailed, "locked: \(locked)") {
+                try await f.keyringA.verifyBand(forged, over: message, author: Self.deviceB, vaultID: f.vaultID)
+            }
+        }
+    }
+}
