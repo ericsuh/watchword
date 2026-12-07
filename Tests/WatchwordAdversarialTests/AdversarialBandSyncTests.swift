@@ -450,6 +450,53 @@ extension AdversarialBandSyncTests {
         #expect(try await b.pull().fetched == 0)
     }
 
+    /// Review finding NEW-6 (PoC-NEW6 `craftedHigherVersion`). The threat is a signer of the vault (a device of the
+    /// account, later revoked; in phase 2 any member) that seals, in its own band, an entry for a record of a kind the
+    /// reader passes over, at a version of its choosing, to displace the genuine version the reader carries on for a
+    /// revoked device. Before the fix the stash checked only U5's ceiling and the reader's band kept the latest entry
+    /// per slot, so after both carriers were revoked a newer device found the crafted version and the genuine one on no
+    /// band at all. Now a passed-over entry more than `maximumVersionJump` above what the reader holds is out of reach,
+    /// never kept and tried again only while its carrier is trusted, and nothing the reader keeps is ever displaced.
+    @Test("a crafted passed-over version beyond U5's jump never displaces a revoked device's genuine one")
+    func craftedPassedOverVersionRefused() async throws {
+        let household = await H.make(1)
+        let a = household.devices[0]
+        try await household.settle()
+        var generator = SeededGenerator(seed: 0x9061)
+        try await a.save(H.login(H.randomID(using: &generator)))
+        try await a.sync()
+        let recordID = H.randomID(using: &generator)
+        let key = RecordKey(recordID: recordID, kind: .scanStatus)
+        let (g, r) = (H.randomID(using: &generator), H.randomID(using: &generator))
+        var genuine: StoredRecord?
+        for (device, version) in [(g, UInt64(1)), (r, UInt64(1) << 40)] {
+            let writer = await household.statusDevice(device)
+            let row = try await writer.keyring.sealRecord(
+                [device == g ? 1 : 2], recordID: recordID, kind: .scanStatus, schemaVersion: 1, vaultID: H.vault,
+                version: version)
+            if device == g { genuine = row }
+            try await writer.store.commit(StoreChange(upserts: [row]))
+            try await writer.engine.publish()
+        }
+        let index = try await a.band(of: recordID)
+        let crafted = BandLocation(vaultID: H.vault, device: r, index: index).name
+        let first = try await a.sync()
+        #expect(first.recordsRefused.contains(BandRejection(name: crafted, reason: .versionOutOfReach(recordID))))
+        #expect(try await a.state().stash.keys.map(\.carriedBy) == [g])
+        // Out of reach is this reader's own reason: the band is fetched again while R is trusted, and refused again.
+        #expect(
+            try await a.sync().recordsRefused.contains(
+                BandRejection(name: crafted, reason: .versionOutOfReach(recordID))))
+        for retired in [g, r] {
+            await household.keys.retire(device: retired)
+            try await a.sync()
+        }
+        #expect(try await a.state().stash.keys.allSatisfy { $0.carriedBy != r })
+        let late = await household.statusDevice(H.randomID(using: &generator))
+        try await late.engine.pull()
+        #expect(await late.store.record(key) == genuine)
+    }
+
     /// The review's PoC5 (finding 3). The threat is any signer of the vault (in phase 1 a buggy device of the account,
     /// in phase 2 any member): a signer (a buggy client of the account) puts a version of a record that does not
     /// decode, or one at the top version, into its band. A reader that holds nothing of the record keeps it aside and

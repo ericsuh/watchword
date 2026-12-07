@@ -177,6 +177,85 @@ public struct SwitchableBandMerger: BandRecordMerger {
     }
 }
 
+/// A join for `scanStatus` records a later version carries (review finding NEW-6's tests): each record's plaintext is
+/// a set of byte values, its observations; two versions join to their union, and a deletion's summary is the set its
+/// author had seen. So a version holding an observation no deletion saw is kept, and one the deletion covers goes,
+/// whichever arrives first: what the tests check a device reading several passed-over entries side by side ends with.
+/// Items go to `FakeItemMerger`.
+public struct StatusJoinMerger: BandRecordMerger {
+    public let base: FakeItemMerger
+    public let keyring: FakeSyncKeyring
+
+    public init(keyring: FakeSyncKeyring) {
+        self.keyring = keyring
+        base = FakeItemMerger(keyring: keyring)
+    }
+
+    func observations(_ record: StoredRecord) async throws -> Set<UInt8> {
+        Set(try await keyring.openRecord(record, schemaVersion: 1))
+    }
+
+    public func merge(local: StoredRecord, remote: StoredRecord) async throws -> MergeDecision {
+        guard remote.kind == .scanStatus else { return try await base.merge(local: local, remote: remote) }
+        let (mine, theirs) = (try await observations(local), try await observations(remote))
+        if theirs.isSubset(of: mine) { return .keepLocal }
+        if mine.isSubset(of: theirs), remote.version > local.version { return .adoptRemote }
+        return .replace(
+            try await keyring.sealRecord(
+                mine.union(theirs).sorted(), recordID: local.recordID, kind: .scanStatus, schemaVersion: 1,
+                vaultID: local.vaultID, version: max(local.version, remote.version) + 1))
+    }
+
+    public func admit(_ record: StoredRecord) async throws {
+        guard record.kind == .scanStatus else { return try await base.admit(record) }
+        _ = try await observations(record)
+    }
+
+    public func erasureSummary(of record: StoredRecord) async throws -> [UInt8] {
+        guard record.kind == .scanStatus else { return try await base.erasureSummary(of: record) }
+        return try await observations(record).sorted()
+    }
+
+    public func resolveErasure(_ summary: [UInt8], of record: StoredRecord, above version: UInt64) async throws
+        -> ErasureDecision
+    {
+        guard record.kind == .scanStatus else {
+            return try await base.resolveErasure(summary, of: record, above: version)
+        }
+        let held = try await observations(record)
+        if held.isSubset(of: Set(summary)) { return .erase }
+        if record.version > version { return .keep }
+        return .replace(
+            try await keyring.sealRecord(
+                held.sorted(), recordID: record.recordID, kind: .scanStatus, schemaVersion: 1,
+                vaultID: record.vaultID, version: version + 1))
+    }
+
+    public func joinErasureSummaries(_ first: [UInt8], _ second: [UInt8], kind: EnvelopeKind) async throws -> [UInt8] {
+        guard kind == .scanStatus else { return try await base.joinErasureSummaries(first, second, kind: kind) }
+        return Set(first).union(second).sorted()
+    }
+}
+
+extension BandHousehold {
+    /// A device of a later version, which carries `scanStatus` and joins it with `StatusJoinMerger`, trusted here.
+    public func statusDevice(_ id: UUID) async -> (
+        engine: BandSyncEngine, store: InMemoryRecordStore,
+        keyring: FakeSyncKeyring
+    ) {
+        await keys.trust(device: id)
+        let store = InMemoryRecordStore()
+        let keyring = FakeSyncKeyring(deviceID: id, keys: keys)
+        var schemas = BandTestClient.schemaVersions
+        schemas[.scanStatus] = 1
+        let engine = BandSyncEngine(
+            vaultID: Self.vault, deviceID: id, store: store, stateStore: InMemoryBandStateStore(), transport: base,
+            keyring: keyring, merger: StatusJoinMerger(keyring: keyring),
+            configuration: BandSyncConfiguration(schemaVersions: schemas))
+        return (engine, store, keyring)
+    }
+}
+
 /// A record store whose next commits fail, once armed, as if the person had saved meanwhile
 /// (`RecordStoreError.versionConflict`): what a busy device's sync meets (review findings 1 and 15).
 public actor ArmedRecordStore: RecordStore {
