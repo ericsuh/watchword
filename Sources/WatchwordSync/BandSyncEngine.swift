@@ -24,8 +24,9 @@ public struct BandSyncConfiguration: Sendable {
     /// Records kept aside per writing device (`BandSyncState.quarantine`); past it a record is not kept on this device,
     /// and the report counts it (`quarantineFull`).
     public var maximumQuarantinedPerDevice = 256
-    /// Records of a kind this device does not carry kept per carrying device (`BandSyncState.stash`); past it a record
-    /// is not kept on this device, and the report counts it (`stashFull`).
+    /// Entries of a kind this device does not carry kept per carrying device (`BandSyncState.stash`); past it a band's
+    /// entries for a record are not kept on this device (the earlier ones stay), and the report counts them
+    /// (`stashFull`).
     public var maximumStashedPerDevice = 4096
 
     public init(schemaVersions: [EnvelopeKind: UInt64], bandCount: Int = BandFormat.defaultBandCount) {
@@ -128,7 +129,7 @@ public struct BandSyncReport: Sendable {
     /// (`BandSyncState.stash`, review finding N5). Phase 2 has a version that learns the kind fetch every band once
     /// again, whatever its token, and join what it kept.
     public var passedOver = 0
-    /// Passed-over records the stash had no room for (`maximumStashedPerDevice`): not kept on this device.
+    /// Passed-over entries the stash had no room for (`maximumStashedPerDevice`): not kept on this device.
     public var stashFull = 0
     /// Bands this sync left for later: a key this device does not hold yet, or the vault locked.
     public var deferred: [String] = []
@@ -149,9 +150,6 @@ public struct BandSyncReport: Sendable {
     /// Own bands left dirty because their join is over `maximumBandLength`: not written, since no reader could read
     /// them (open question 2).
     public var ownBandsTooLarge: [BandLocation] = []
-    /// Own bands left dirty because their contents would hold two entries for one record and kind, which every reader
-    /// refuses whole (review finding NEW-2): never written. A defect if it is ever reported.
-    public var ownBandsNotCanonical: [BandLocation] = []
     /// This device's own rows whose band carried on, in their place, a version this device could not join with them (a
     /// merge that failed, an invalid merge result, a version out of reach): the row stays here, unwritten, until a read
     /// of that band no longer carries the other version, and the band is then written (review findings N2 and NEW-5).
@@ -187,7 +185,6 @@ public struct BandSyncReport: Sendable {
         ownBandsNotJoined += other.ownBandsNotJoined
         ownCopiesOversized += other.ownCopiesOversized
         ownBandsTooLarge += other.ownBandsTooLarge
-        ownBandsNotCanonical += other.ownBandsNotCanonical
         ownWritesHeldBack += other.ownWritesHeldBack
         uploadedBytes += other.uploadedBytes
         lostCompareAndSwap += other.lostCompareAndSwap
@@ -440,20 +437,28 @@ public actor BandSyncEngine {
     /// U5's bounds, opening, the merge, one commit conditional on the rows read. A record joined, or refused for its
     /// bytes and kept aside in the quarantine with its carrier, leaves the stash; one refused for a reason of this
     /// device's own (a merge that failed, a version out of reach, the vault locked) stays there and is tried again at
-    /// the next pull. So a kind is never both in the store and in the stash for long, and the stash's entries of
-    /// a kind this device carries are never written on (`opaqueContents`). Every carrier's entries are joined, a live
+    /// the next pull, for as long as that reason lasts. The stash's entries of a kind this device carries are never
+    /// written on (`opaqueContents`): one refused for its bytes leaves this device's bands with the upgrade, though its
+    /// carrier's bands keep it (review Info F, decision 7). Every carrier's entries are joined, a live
     /// device's included, which stands in for fetching its bands again: what the stash dropped when it was full is
     /// not, and stays in its carrier's bands (`stashFull`).
     private func joinLearnedKinds(state: inout BandSyncState, report: inout BandSyncReport) async throws {
-        let learned = state.stash.filter { key, _ in carriedKind(key.rawKind) != nil }.sorted {
-            ($0.key.recordID.uuidString, $0.key.rawKind, $0.key.carriedBy.uuidString)
-                < ($1.key.recordID.uuidString, $1.key.rawKind, $1.key.carriedBy.uuidString)
-        }
+        let learned = state.stash.filter { key, _ in carriedKind(key.rawKind) != nil }
+            .flatMap { key, kept in kept.records.map { (key: key, kept: $0) } }
+            .sorted {
+                let (a, b) = ($0.key, $1.key)
+                if (a.recordID, a.rawKind, a.carriedBy) != (b.recordID, b.rawKind, b.carriedBy) {
+                    return (a.recordID.uuidString, a.rawKind, a.carriedBy.uuidString)
+                        < (b.recordID.uuidString, b.rawKind, b.carriedBy.uuidString)
+                }
+                return $0.kept.entry.lexicographicallyPrecedes($1.kept.entry)
+            }
         guard !learned.isEmpty else { return }
         let currentKey = try? await keyring.currentKeyID(vaultID: vaultID)
         let highWater = try await vaultHighWater(state)
         var next = state
         var working = Working(erasures: state.erasures)
+        var joined: [(BandRecord, carriedBy: UUID)] = []
         for (key, kept) in learned {
             let name = "stash/" + key.carriedBy.uuidString
             guard let kind = carriedKind(key.rawKind),
@@ -467,7 +472,8 @@ public actor BandSyncEngine {
                     throw BandRejectionReason.versionOutOfReach(key.recordID)
                 }
                 try await join(record, into: &working, state: next)
-                next.stash[key] = nil
+                Self.unstash(kept, at: key, in: &next)
+                joined.append((record, carriedBy: key.carriedBy))
             } catch let error where Self.defers(error) {
                 working = before
                 if case SyncKeyringError.locked = error {
@@ -481,14 +487,24 @@ public actor BandSyncEngine {
                 report.recordsRefused.append(BandRejection(name: name, reason: Self.reason(error)))
                 if Self.isIntrinsic(error) {
                     keepAside(record, carriedBy: key.carriedBy, state: &next, report: &report)
-                    next.stash[key] = nil
+                    Self.unstash(kept, at: key, in: &next)
                 }
             }
         }
         guard try await commit(working, report: &report) else { return }
         try await settle(working, into: &next, currentKey: currentKey)
+        // What a joined entry supersedes in the quarantine leaves it, as after a band's join (review Info K).
+        for (record, carrier) in joined {
+            Self.release(supersededBy: record, carriedBy: carrier, in: &next)
+        }
         state = next
         try await stateStore.saveBandState(state)
+    }
+
+    /// Takes one entry out of the stash, and the record's place with it once it holds none.
+    static func unstash(_ record: OpaqueBandRecord, at key: StashKey, in state: inout BandSyncState) {
+        state.stash[key]?.records.remove(record)
+        if state.stash[key]?.records.isEmpty == true { state.stash[key] = nil }
     }
 
     /// The kind of `rawKind` if this device carries it.
@@ -630,6 +646,9 @@ public actor BandSyncEngine {
         // what it reads as its baseline (Z25), held to the ceiling alone.
         var highWater = try await vaultHighWater(state)
         let baseline = highWater == 0
+        // The same bound for what is passed over, measured also from what the stash holds (review finding NEW-6).
+        var opaqueHigh = state.stash.values.flatMap(\.records).map(\.version).reduce(highWater, max)
+        let opaqueBaseline = opaqueHigh == 0
         var outOfReach: [OutOfReach] = []
         var awaitingRetry: [String: AwaitingRetry] = [:]
         for (location, _) in bands {
@@ -660,6 +679,8 @@ public actor BandSyncEngine {
             var verified: [(BandObject, EnvelopeContext)] = []
             // An own band's records this device refused for a reason of its own, to be carried on as they are (N2).
             var carried: [RecordKey: BandRecord] = [:]
+            // What the copies read pass over, by record, kind and carrier, kept once the band's join commits.
+            var passedOverRead: [StashKey: StashedEntries] = [:]
             var ownConflict = false
             // Signatures and everything that needs no key first, for every copy (§7.4).
             for copy in Self.distinct(fetched.copies) {
@@ -753,12 +774,16 @@ public actor BandSyncEngine {
                     }
                 }
                 report.passedOver += opened.payload.passedOver
-                var stashed = next.stash.keys.count(where: { $0.carriedBy == location.device })
                 for record in opened.payload.passedOverRecords {
                     do {
-                        try await keep(
-                            record, from: location, keyID: opened.keyID, stashed: &stashed, state: &next,
-                            report: &report)
+                        try await checkPassedOver(
+                            record, at: location, keyID: opened.keyID, high: &opaqueHigh, baseline: opaqueBaseline)
+                        let key = StashKey(
+                            recordID: record.recordID, rawKind: record.rawKind, carriedBy: location.device)
+                        var read = passedOverRead[key] ?? StashedEntries(counter: opened.payload.counter, records: [])
+                        read.counter = max(read.counter, opened.payload.counter)
+                        read.records.insert(record)
+                        passedOverRead[key] = read
                     } catch let error where Self.defers(error) {
                         deferred = true
                         report.deferred.append(location.name)
@@ -795,6 +820,7 @@ public actor BandSyncEngine {
                     }
                 }
             }
+            keep(passedOverRead, replacing: !deferred, state: &next, report: &report)
             // Commit this band's join, conditionally on every row it read; a save meanwhile costs this band alone.
             guard try await commit(working, report: &report) else { continue }
             report.joined += joinedCopies
@@ -875,12 +901,6 @@ public actor BandSyncEngine {
     /// An own band as one attempt read it whole: the token a `put` may name, and the records it held that this device
     /// refused for a reason of its own (a merge that failed, an invalid merge result, a version out of reach), which
     /// the write carries on as they were so that no version the band held disappears from it (review finding N2).
-    /// A record of a kind this device does not carry, by record and kind: one slot in a band.
-    struct StashSlot: Hashable {
-        var recordID: UUID
-        var rawKind: UInt8
-    }
-
     struct OwnBandRead {
         var token: BandChangeToken?
         var carried: [RecordKey: BandRecord] = [:]
@@ -1023,13 +1043,14 @@ public actor BandSyncEngine {
         return true
     }
 
-    /// Keeps a passed-over record with the device whose band carried it (review finding N5), after the checks it can
-    /// have without being read: U5's ceiling and its band. A carrier's later entry replaces its earlier one (its band is
-    /// its joined state); between two copies of one version the order of their bytes decides, so every reader keeps the
-    /// same one.
-    private func keep(
-        _ record: OpaqueBandRecord, from location: BandLocation, keyID: UUID, stashed: inout Int,
-        state: inout BandSyncState, report: inout BandSyncReport
+    /// The checks a passed-over record can have without being read (review findings N5 and NEW-6): U5's ceiling, its
+    /// band, and U5's jump bound, measured from the highest version this device holds in the vault or keeps in the
+    /// stash, for any carrier but this device (its own band's entries are what it wrote). A version beyond the bound
+    /// is the reader's own refusal (`versionOutOfReach`): the band is fetched again at the next sync, by when a version
+    /// within reach may have raised the bound, and the version stays in its carrier's bands meanwhile. So a carrier
+    /// cannot plant an entry at any version it likes to lie beside the genuine ones in every reader's hand-on.
+    private func checkPassedOver(
+        _ record: OpaqueBandRecord, at location: BandLocation, keyID: UUID, high: inout UInt64, baseline: Bool
     ) async throws {
         guard record.version <= configuration.maximumVersion else {
             throw BandRejectionReason.versionAboveCeiling(record.recordID)
@@ -1037,49 +1058,68 @@ public actor BandSyncEngine {
         guard try await band(of: record.recordID, keyID: keyID) == location.index else {
             throw BandRejectionReason.wrongBand(record.recordID)
         }
-        let key = StashKey(recordID: record.recordID, rawKind: record.rawKind, carriedBy: location.device)
-        if let kept = state.stash[key] {
-            if Self.later(record, than: kept) { state.stash[key] = record }
-            return
+        if location.device != deviceID {
+            let (ceiling, overflow) = high.addingReportingOverflow(configuration.maximumVersionJump)
+            guard baseline || overflow || record.version <= ceiling else {
+                throw BandRejectionReason.versionOutOfReach(record.recordID)
+            }
         }
-        guard stashed < configuration.maximumStashedPerDevice else {
-            report.stashFull += 1
-            return
-        }
-        state.stash[key] = record
-        stashed += 1
+        high = max(high, record.version)
     }
 
-    /// Whether `record` is a later entry than `kept`: a higher version, or the same version with greater bytes.
-    static func later(_ record: OpaqueBandRecord, than kept: OpaqueBandRecord) -> Bool {
-        if record.version != kept.version { return record.version > kept.version }
-        return record.entry.lexicographicallyPrecedes(kept.entry) ? false : record.entry != kept.entry
+    /// Keeps what one band's copies passed over with the device whose band carried them (review findings N5 and
+    /// NEW-6), by record and kind (`StashedEntries`): a later band of the carrier replaces what an earlier one held,
+    /// copies of the same counter add to it, and an earlier band (a replay, or a rollback) changes nothing. A read
+    /// that left a copy unread (`replacing` false) only adds, since the copy it missed may hold what it would replace.
+    /// Entries are never chosen between: every one is kept and written on. Past the carrier's share of the stash, what
+    /// the band held of a record is not kept (what was kept of it stays), and the report counts it.
+    private func keep(
+        _ read: [StashKey: StashedEntries], replacing: Bool, state: inout BandSyncState, report: inout BandSyncReport
+    ) {
+        let ordered = read.sorted {
+            ($0.key.recordID.uuidString, $0.key.rawKind) < ($1.key.recordID.uuidString, $1.key.rawKind)
+        }
+        for (key, entries) in ordered {
+            let kept = state.stash[key]
+            var next = entries
+            if let kept {
+                if replacing, entries.counter < kept.counter { continue }
+                if !replacing || entries.counter == kept.counter {
+                    next.records.formUnion(kept.records)
+                    next.counter = max(next.counter, kept.counter)
+                }
+            }
+            guard next != kept else { continue }
+            let others = state.stash.filter { $0.key.carriedBy == key.carriedBy && $0.key != key }
+                .reduce(0) { $0 + $1.value.records.count }
+            guard others + next.records.count <= configuration.maximumStashedPerDevice else {
+                report.stashFull += next.records.subtracting(kept?.records ?? []).count
+                continue
+            }
+            state.stash[key] = next
+        }
     }
 
-    /// What an own band writes on of the records it does not carry, by record and kind (review finding N5): the latest
-    /// entry (`later`: the higher version, then the greater bytes) that this device's own band, or a device retired
-    /// here or whose bands this device handed on, carried, so that the hand-on never writes on an earlier version over
-    /// a retired device's later one (review finding NEW-3). A version of a kind this reader cannot open is taken to
-    /// cover a lower one, as a write contains the version its writer read. A live device's records stay in its own
-    /// bands (lazy writing). A kind this device carries is never written from the stash (review finding NEW-2): its records are in
-    /// the store, and are written from there.
-    func opaqueContents(of index: Int, keyID: UUID, state: BandSyncState) async throws -> [StashSlot: OpaqueBandRecord]
-    {
+    /// What an own band writes on of the records it does not carry (review findings N5, NEW-3 and NEW-6): every entry
+    /// that this device's own band, or a device retired here or whose bands this device handed on, carried, side by
+    /// side. A reader that cannot open a kind cannot tell which of two entries holds the other, so it chooses none: a
+    /// hand-on never displaces a version another carrier wrote, at a lower version, the same version or as an erasure
+    /// beside a row, and a device that carries the kind joins them all. A live device's records stay in its own bands
+    /// (lazy writing). A kind this device carries is never written from the stash (review finding NEW-2): its records
+    /// are in the store, and are written from there.
+    func opaqueContents(of index: Int, keyID: UUID, state: BandSyncState) async throws -> [OpaqueBandRecord] {
         let retired = await keyring.retiredAuthors(vaultID: vaultID)
-        var latest: [StashSlot: OpaqueBandRecord] = [:]
-        for (key, record) in state.stash where carriedKind(key.rawKind) == nil {
+        var contents: Set<OpaqueBandRecord> = []
+        for (key, kept) in state.stash where carriedKind(key.rawKind) == nil {
             guard
                 key.carriedBy == deviceID || retired.contains(key.carriedBy) || state.handedOn.contains(key.carriedBy)
             else { continue }
-            let slot = StashSlot(recordID: key.recordID, rawKind: key.rawKind)
-            if let other = latest[slot], !Self.later(record, than: other) { continue }
-            latest[slot] = record
+            guard try await band(of: key.recordID, keyID: keyID) == index else { continue }
+            contents.formUnion(kept.records)
         }
-        var contents: [StashSlot: OpaqueBandRecord] = [:]
-        for (slot, record) in latest where try await band(of: slot.recordID, keyID: keyID) == index {
-            contents[slot] = record
+        return contents.sorted {
+            OpaqueBandRecord.precedes(($0.recordID, $0.rawKind, $0.entry), ($1.recordID, $1.rawKind, $1.entry))
         }
-        return contents
     }
 
     /// Keeps a record aside, with the device whose band carried it, unless the quarantine has no room for that device.
@@ -1405,18 +1445,9 @@ public actor BandSyncEngine {
                 counters[index] = counter
                 let payload = BandPayload(
                     vaultID: vaultID, device: deviceID, index: index, bandCount: state.bandCount, counter: counter,
-                    counters: counters, records: records,
-                    passedOverRecords: Array(opaque.values))
+                    counters: counters, records: records, passedOverRecords: opaque)
                 let context = location.envelopeContext(keyID: keyID, bandCount: state.bandCount, counter: counter)
-                // Never a band with two entries for one record and kind, which every reader refuses whole (review
-                // finding NEW-2): left dirty and reported. The counter reserved stays used.
-                let plaintext: [UInt8]
-                do {
-                    plaintext = try payload.encoded()
-                } catch {
-                    report.ownBandsNotCanonical.append(location)
-                    break
-                }
+                let plaintext = payload.encoded()
                 let envelope: [UInt8]
                 let signature: [UInt8]
                 do {

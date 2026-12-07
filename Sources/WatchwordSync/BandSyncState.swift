@@ -67,6 +67,21 @@ public struct StashKey: Hashable, Sendable {
     }
 }
 
+/// What one carrier's bands held, unread, of one record of a kind this device does not carry (review finding NEW-6):
+/// every entry its latest band held for the record and kind (one, unless it carried on versions it could not join
+/// either), and the counter of that band. A later band of the carrier replaces them, since it contains the earlier
+/// (P3: a writer joins its own band before writing it); copies of one counter add to them; an earlier band changes
+/// nothing. No rule here chooses between two entries: a device that cannot read them cannot tell which holds the other.
+public struct StashedEntries: Hashable, Sendable {
+    public var counter: UInt64
+    public var records: Set<OpaqueBandRecord>
+
+    public init(counter: UInt64, records: Set<OpaqueBandRecord>) {
+        self.counter = counter
+        self.records = records
+    }
+}
+
 /// What the band engine keeps between syncs for one vault (docs/adr/0011-state-based-sync.md, "Retired bands",
 /// "Rollback", "Withholding"). Prototype phase 1: kept in memory (`InMemoryBandStateStore`); phase 2 persists it,
 /// signed, as the log's state is (`SyncState.authenticator`), and moves `counter` to a `ThisDeviceOnly` Keychain
@@ -132,13 +147,14 @@ public struct BandSyncState: Sendable, Hashable {
     /// the same band bytes leaves. Phase 2 persists and signs it as the log's quarantine is.
     public var quarantine: Set<QuarantinedRecord> = []
     /// Records of an ignorable kind this device does not carry, passed over unread and kept byte for byte with the
-    /// device whose band carried them (review finding N5), as the log engine's `SyncStash` keeps them: the latest a
-    /// carrier's bands held. What this device's own bands, and the bands of a device retired here, carried is written on
-    /// in this device's own bands (`BandSyncEngine.publish`), so that a hand-on loses none of it. Never
-    /// stored, merged or opened while the kind is not carried; once a version carries it, each entry is joined through
-    /// the path a band's record takes and leaves (review finding NEW-2). Phase 2 persists and signs it as the log's
-    /// stash is.
-    public var stash: [StashKey: OpaqueBandRecord] = [:]
+    /// device whose band carried them (review finding N5), as the log engine's `SyncStash` keeps them: every entry the
+    /// carrier's latest band held for the record and kind (`StashedEntries`). What this device's own bands, and the
+    /// bands of a device retired here, carried is written on in this device's own bands, every entry of every such
+    /// carrier side by side (`BandSyncEngine.opaqueContents`), so that a hand-on loses none of it and displaces nothing
+    /// (review finding NEW-6). Never stored, merged or opened while the kind is not carried; once a version carries
+    /// it, each entry is joined through the path a band's record takes and leaves (review finding NEW-2). Phase 2
+    /// persists and signs it as the log's stash is.
+    public var stash: [StashKey: StashedEntries] = [:]
     /// Retired devices whose joined content this device has handed on by rewriting its own bands (ADR 0011,
     /// decision 3, "The hand-on").
     public var handedOn: Set<UUID> = []

@@ -226,7 +226,7 @@ struct BandRetirementTests {
         try await a.save(H.login(item, title: "saved after the upgrade"))
         let written = try await upgraded.sync()
         #expect(written.bandsWritten.contains(index))
-        #expect(written.rejected.isEmpty && written.ownBandsNotCanonical.isEmpty)
+        #expect(written.rejected.isEmpty)
         #expect(await a.store.record(status.key) == status)
         #expect(try await a.state().stash.isEmpty)
         let (later, laterStore, _) = await Self.newerDevice(H.randomID(using: &generator), household: household)
@@ -280,8 +280,8 @@ struct BandRetirementTests {
     /// Review finding NEW-2: what the stash kept is joined under U5 like any band's record. A version further above
     /// what this device holds than `maximumVersionJump` is out of reach, a reason of this device's own: it is not
     /// stored, stays in the stash, and is tried again. Meanwhile the store holds a live device's earlier version of the
-    /// same record, and a band holds one entry per record and kind: the stash's entry of a kind this device carries is
-    /// never written beside it, so the band is written and nothing is reported as not canonical.
+    /// same record: the stash's entry of a kind this device carries is never written beside it (review Info F), and
+    /// the band is written.
     @Test("a learned kind's stashed version out of reach stays in the stash, and is never written beside the store's")
     func learnedKindOutOfReachStays() async throws {
         let household = await H.make(1)
@@ -293,15 +293,17 @@ struct BandRetirementTests {
         let recordID = H.randomID(using: &generator)
         let r = H.randomID(using: &generator)
         var versions: [UUID: StoredRecord] = [:]
-        for (device, version) in [(H.randomID(using: &generator), UInt64(1)), (r, UInt64(1) << 30)] {
+        // Each version is within U5's reach of what this device held when it was passed over (the stash's highest
+        // included, review finding NEW-6), but the second is beyond the reach of what the store holds at the upgrade.
+        for (device, version) in [(H.randomID(using: &generator), UInt64(1) << 20), (r, UInt64(1) << 21)] {
             let (engine, store, keyring) = await Self.newerDevice(device, household: household)
             let status = try await keyring.sealRecord(
                 [9], recordID: recordID, kind: .scanStatus, schemaVersion: 1, vaultID: H.vault, version: version)
             try await store.commit(StoreChange(upserts: [status]))
             try await engine.sync()
             versions[device] = status
+            #expect(try await a.sync().passedOver == 1)
         }
-        #expect(try await a.sync().passedOver == 2)
         await household.keys.retire(device: r)
         let upgraded = Self.upgraded(a, household: household)
         let report = try await upgraded.sync()
@@ -314,7 +316,7 @@ struct BandRetirementTests {
         let index = try await a.band(of: recordID)
         try await a.save(H.login(try await H.id(inBand: index, of: a, using: &generator)))
         let written = try await upgraded.sync()
-        #expect(written.ownBandsNotCanonical.isEmpty && written.bandsWritten.contains(index))
+        #expect(written.bandsWritten.contains(index))
     }
 
     /// Review finding N5: a passed-over record the stash has no room for is in no band this device writes. It is

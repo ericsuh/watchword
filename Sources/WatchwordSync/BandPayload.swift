@@ -16,7 +16,7 @@ public enum BandFormatError: Error, Equatable, Sendable {
     /// the band is malformed, and a newer version would not help (review finding 18).
     case notARecordKind(UInt8)
     case unknownFlags(UInt8)
-    /// Records or counters out of order or repeated: one canonical encoding per band.
+    /// Entries out of order or repeated byte for byte: one canonical encoding per band.
     case notCanonical
     /// A declared count larger than the bytes that remain could hold; refused before allocating (SEC9).
     case countTooLarge
@@ -66,9 +66,12 @@ public struct OpaqueBandRecord: Sendable, Hashable {
         self.version = version
     }
 
-    /// The order a band holds its entries in: by record ID, then kind.
-    static func precedes(_ a: (UUID, UInt8), _ b: (UUID, UInt8)) -> Bool {
-        a.0 == b.0 ? a.1 < b.1 : a.0.precedes(b.0)
+    /// The order a band holds its entries in: by record ID, then kind, then the entry's bytes (several entries of one
+    /// record and kind are kept side by side where the writer could not join them, review finding NEW-6).
+    static func precedes(_ a: (UUID, UInt8, [UInt8]), _ b: (UUID, UInt8, [UInt8])) -> Bool {
+        if a.0 != b.0 { return a.0.precedes(b.0) }
+        if a.1 != b.1 { return a.1 < b.1 }
+        return a.2.lexicographicallyPrecedes(b.2)
     }
 }
 
@@ -84,7 +87,7 @@ public struct OpaqueBandRecord: Sendable, Hashable {
 /// vaultID 16  device 16  index u16  bandCount u16  counter u64
 /// counters: bandCount × u64      (this device's counter for each of its bands, as uploaded when this one was
 ///                                 written, this one's own included; 0 where none was)
-/// recordCount u32, then per record (strictly ascending by record ID, then kind):
+/// recordCount u32, then per record (strictly ascending by record ID, then kind, then the entry's bytes after the kind):
 ///   recordID 16  kind u8  flags u8 (bit 0: a live version, bit 1: an erasure; at least one)
 ///   live:     keyID 16  version u64  device 16  envelopeLength u32  envelope
 ///   erasure:  version u64  device 16  summaryLength u32  summary
@@ -94,9 +97,11 @@ public struct OpaqueBandRecord: Sendable, Hashable {
 /// The counters table is what tells a frozen band (ADR 0011, "Withholding"): a reader holding a later band of a device
 /// knows the least counter each other band of it must have. Records of an ignorable kind this reader does not carry
 /// are passed over unread and kept byte for byte (`passedOverRecords`, review finding N5); a critical one refuses the
-/// band. The payload is parsed only after the signature and the AEAD have passed, but a member can pass both, so it is
-/// treated as hostile: counts are checked against the bytes that remain before anything is allocated, lengths are
-/// capped, and order is canonical.
+/// band. One record and kind may have several entries, each different, side by side: a writer that does not carry the
+/// kind cannot join the versions it carries on, so it writes each (review finding NEW-6), and a reader that carries the
+/// kind joins them all. The payload is parsed only after the signature and the AEAD have passed, but a member can pass
+/// both, so it is treated as hostile: counts are checked against the bytes that remain before anything is allocated,
+/// lengths are capped, and order is canonical.
 public struct BandPayload: Sendable, Hashable {
     static let magic: [UInt8] = Array("WWBD".utf8)
     static let minimumRecordLength = 16 + 1 + 1 + 8 + 16 + 4
@@ -144,10 +149,10 @@ public struct BandPayload: Sendable, Hashable {
         return a.kind.rawValue < b.kind.rawValue
     }
 
-    /// The band's one canonical encoding. Throws `notCanonical`, writing nothing, if two entries name the same record
-    /// and kind (review finding NEW-2): every reader, the writer included, refuses such a band whole, so a writer that
-    /// would make one is stopped here, before anything is sealed or uploaded.
-    public func encoded() throws -> [UInt8] {
+    /// The band's one canonical encoding: entries in `precedes` order, each distinct entry once. Two entries for one
+    /// record and kind are two versions this writer could not join, both carried on (review finding NEW-6), so nothing
+    /// here can fail; an identical entry given twice is written once.
+    public func encoded() -> [UInt8] {
         var out = Self.magic + [BandFormat.version]
         out += SyncPayload.bytes(vaultID) + SyncPayload.bytes(device)
         out += SyncPayload.littleEndian(UInt16(index)) + SyncPayload.littleEndian(UInt16(bandCount))
@@ -157,10 +162,10 @@ public struct BandPayload: Sendable, Hashable {
             (record.key.recordID, record.key.kind.rawValue, Self.entry(record))
         }
         entries += passedOverRecords.map { ($0.recordID, $0.rawKind, $0.entry) }
-        entries.sort { OpaqueBandRecord.precedes(($0.0, $0.1), ($1.0, $1.1)) }
-        for (earlier, later) in zip(entries, entries.dropFirst()) where earlier.0 == later.0 && earlier.1 == later.1 {
-            throw BandFormatError.notCanonical
-        }
+        entries.sort { OpaqueBandRecord.precedes($0, $1) }
+        entries = entries.enumerated().filter { offset, entry in
+            offset == 0 || entries[offset - 1] != entry
+        }.map(\.element)
         out += SyncPayload.littleEndian(UInt32(entries.count))
         for (recordID, rawKind, entry) in entries {
             out += SyncPayload.bytes(recordID)
@@ -208,14 +213,10 @@ public struct BandPayload: Sendable, Hashable {
             guard count <= reader.remaining / minimumRecordLength else { throw BandFormatError.countTooLarge }
             var records: [BandRecord] = []
             var passedOver: [OpaqueBandRecord] = []
-            var previous: (UUID, UInt8)?
+            var previous: (UUID, UInt8, [UInt8])?
             for _ in 0..<count {
                 let recordID = try reader.uuid()
                 let rawKind = try reader.byte()
-                if let previous, !(previous.0 == recordID ? previous.1 < rawKind : previous.0.precedes(recordID)) {
-                    throw BandFormatError.notCanonical
-                }
-                previous = (recordID, rawKind)
                 let known = EnvelopeKind(rawValue: rawKind)
                 if let known, !recordKinds.contains(known) { throw BandFormatError.notARecordKind(rawKind) }
                 let kind = known.flatMap { allowedKinds.contains($0) ? $0 : nil }
@@ -225,14 +226,17 @@ public struct BandPayload: Sendable, Hashable {
                 let entryStart = bytes.count - reader.remaining
                 let (row, erasure, highest) = try readEntry(
                     &reader, recordID: recordID, kind: kind ?? .item, vaultID: vaultID)
+                let entry = Array(bytes[entryStart..<(bytes.count - reader.remaining)])
+                if let previous, !OpaqueBandRecord.precedes(previous, (recordID, rawKind, entry)) {
+                    throw BandFormatError.notCanonical
+                }
+                previous = (recordID, rawKind, entry)
                 if let kind {
                     records.append(
                         BandRecord(key: RecordKey(recordID: recordID, kind: kind), row: row, erasure: erasure))
                 } else {
                     passedOver.append(
-                        OpaqueBandRecord(
-                            recordID: recordID, rawKind: rawKind,
-                            entry: Array(bytes[entryStart..<(bytes.count - reader.remaining)]), version: highest))
+                        OpaqueBandRecord(recordID: recordID, rawKind: rawKind, entry: entry, version: highest))
                 }
             }
             guard reader.remaining == 0 else { throw BandFormatError.trailingBytes }
