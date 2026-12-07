@@ -239,14 +239,17 @@ revocation, decision 2); a device that is merely silent is never cleaned up. The
 
 Nothing is lost, even for a device that never read the retired bands: whatever the cleaner accepted from them is in its
 own bands before anything is deleted, and whatever it did not accept is refused by every device that holds the
-revocation (decision 3's forward-only rule). A device that had accepted more than the record's counters, having heard
-of the revocation later, keeps it, and rewrites at once the bands of its own that hold it, so it no longer rests on the
-deleted files. A reader acts on a retirement record only once its own copy of that account's registry shows the ID
-revoked, and holds it unused until then. Then it stops expecting that ID's bands (their absence is no longer
-withholding), stops tracking them, and treats any band of that ID that turns up later as junk. An exception for a band
-whose counter is above the record's is not needed: the reader acts only once it holds the revocation, after which it
-refuses every band of that ID it had not already accepted, whatever the counter, so the exception would let through
-nothing that is accepted. Two administrators cleaning up at once write two records under two names; either suffices.
+revocation (decision 3's forward-only rule). A device that had accepted more than the record's counters, having heard of
+the revocation later, keeps it, and rewrites at once the bands of its own that hold it, so it no longer rests on the
+deleted files. (As built in phase 1, every device hands on every band that brought it something of the retired ID before
+it acts on the record, whatever the counters say: they are the cleaner's word, and an equal counter need not mean equal
+content. "Phase 1 status", departure 4.) A reader acts on a retirement record only once its own copy of that account's
+registry shows the ID revoked, and holds it unused until then. Then it stops expecting that ID's bands (their absence is
+no longer withholding), stops tracking them, and treats any band of that ID that turns up later as junk. An exception
+for a band whose counter is above the record's is not needed: the reader acts only once it holds the revocation, after
+which it refuses every band of that ID it had not already accepted, whatever the counter, so the exception would let
+through nothing that is accepted. Two administrators cleaning up at once write two records under two names; either
+suffices.
 
 **Never lose data (F7.6, F7.7).** A band is replaced only by the same device's later band, and that band contains it
 (the device joined every copy of it first; A1 withholding them is the case under "What gets worse"). Records leave a
@@ -591,7 +594,9 @@ Nothing has been released (`owner-decisions.md`, item 21), so the upgrade is one
   assignment is total and stable: every record ID maps to exactly one band in 0 to N − 1 under a given key, the same on
   every device and every run, with known-answer vectors from Python's `hmac` (not from our own code), and a band holding
   a record that maps elsewhere fails; (P6) a band that fails any check never removes anything from the join: folding a
-  set of bands with it gives exactly the fold without it; (P7) a clean-up loses nothing: after a retired ID's bands are
+  set of bands with it gives exactly the fold without it (as built, a check of the band itself refuses the copy whole,
+  and a record's own check refuses that record alone, which then adds and removes nothing: "Phase 1 status", departure
+  7); (P7) a clean-up loses nothing: after a retired ID's bands are
   cleaned up, a device that never read them reaches the same state as one that did, and a band of that ID served later
   changes nothing.
 - **Flat cost:** with a counting transport, the downloads and verifications of a sync do not grow with the number of
@@ -703,14 +708,21 @@ Exit criteria:
    accepts, the upload per edit and the scanning cost are acceptable, iCloud Drive carries rewritten bands (5), and the
    owner accepts decision 3's late-write semantics; no-go, or go for CloudKit only, if iCloud Drive cannot.
 
-### Phase 1 status (2026-12-07)
+### Phase 1 status (2026-12-07, revised after review)
 Built on Linux, beside `SyncEngine`, which is untouched and passes as before; `WatchwordSync` still imports only
 Foundation and the package's own modules, and reaches keys only through ports. Nothing is wired into `VaultSession`.
+The review of phase 1 (findings 1 to 22) is answered below: each finding is fixed, with a test, or accepted here with
+a reason.
 
 **What was built.**
 
-- *Two envelope kinds,* `syncBand` (128) and `syncRetirement` (129), critical by ADR 0009's ranges, so a band can be
-  presented neither as a segment, a snapshot or a record nor the reverse (`AdversarialBandSyncTests`).
+- *Two envelope kinds,* `syncBand` (128) and `syncRetirement` (129), critical by ADR 0009's ranges. Every reader
+  checks an envelope's kind before its context, signature or AEAD, so a band cannot be read as any other kind of
+  object nor the reverse. Tested (`AdversarialBandSyncTests`): a band presented to the log engine as a segment, a
+  segment presented to the band engine as a band, a band and a retirement record for each other, and a band copied
+  into another vault. A band presented as a snapshot or an item record, and the reverse, goes through the same kind
+  check and is not tested. A band holding a record of a kind that is never a record (a segment, a snapshot, a band, a
+  key wrap) is malformed (`notARecordKind`), not of a later version (review finding 18).
 - *A band transport port,* `BandTransport` (`BandTransport.swift`), beside `SyncTransport` rather than in it: the
   "never add an update to `SyncTransport`" invariant stands until phase 2 decides. Listing returns a token per name;
   `put` replaces everything under a name, current object and copies, conditional on the token read (`nil`: nothing
@@ -727,20 +739,33 @@ Foundation and the package's own modules, and reaches keys only through ports. N
   record envelope as stored), its joined erasure, or both; a retirement payload (`WWBR`). Binary and canonical in the
   manner of `SyncPayload`: the envelope's context is canonical CBOR as everywhere, but `CanonicalCBOR` has no decoder
   by design, so what must be parsed has a bounded reader of its own.
-- *A key port,* `BandKeyring`: the current key ID, the band digest, sealing, opening, signing and verifying bands, and
-  the retired devices. `FakeSyncKeyring` implements it over its keyed checksum; `VaultSyncAdapter` is phase 2.
+- *A key port,* `BandKeyring`: the current key ID, the band digest, sealing, opening, signing and verifying bands, the
+  retired devices, and a verification epoch (what a band is checked against: trusted and revoked devices, vault key
+  IDs). `FakeSyncKeyring` implements it over its keyed checksum; `VaultSyncAdapter` is phase 2.
+- *A merger port,* `BandRecordMerger`: a `RecordMerger` that can also open a version alone (`admit`), so that the
+  engine opens every version on arrival (departure 7). A protocol of its own, so `SyncEngine`, its mergers and
+  `VaultSession` are untouched; `ItemRecordMerger` conforms, and phase 2's `KindRoutingMerger` would route it.
 - *Assignment* `BandFormat.band(ofDigest:bandCount:)`: the digest's low bits, N a power of two; the digest only through
   the keyring.
 - *The engine,* `BandSyncEngine`, with its state (`BandSyncState`: counter, own counters and tokens, dirty bands, the
-  stamps its bands carry, merge results it stored, erasures, accepted tokens, high-water marks, floors, cleaned-up and
-  handed-on devices) behind `BandStateStore` with an in-memory store. `pull`, `publish`, `sync`, `erase` (a permanent
-  deletion) and `cleanUp(retired:)`, as decision 1 describes; details below where they differ.
-- *Tests* (Swift Testing, `Tests/WatchwordSyncTests`): `BandTransportTests`, `BandFormatTests` (format and P5),
-  `BandSyncEngineTests` (enrolment, lazy writing, conflicts, deletion, rollback, frozen and missing bands, a rolled-back
-  device, lost compare-and-swap on both kinds of store, locking, hostile listings; P6 in eight ways),
-  `BandRetirementTests` (P7, a held retirement record, the hand-on, flat cost at 0, 10 and 50 retired IDs),
-  `LongRunningBandSyncSimulationTests` (P1 and P2 over random histories) and `LongRunningBandSizeTests`; and
-  `AdversarialBandSyncTests`, "Adversarial: sync state (prototype)", not in the CI list yet.
+  versions its bands carry and the merge results it stored, by stamp and sealing, erasures and the deletions recorded
+  before their commit, accepted tokens, tokens refused for their bytes with the epoch they were checked against,
+  high-water marks, floors, the quarantine, cleaned-up and handed-on devices) behind `BandStateStore` with an in-memory
+  store. `pull`, `publish`, `sync`, `erase` (a permanent deletion) and `cleanUp(retired:)`, as decision 1 describes;
+  details below where they differ.
+- *Tests* (Swift Testing). `Tests/WatchwordSyncTests`: `BandTransportTests`, `BandFormatTests` (format, P5, kinds that
+  are never records), `BandSyncEngineTests` (enrolment, lazy writing and a merge result that uploads nothing,
+  conflicts, deletion and its order against a stop, rollback, frozen and missing bands and a junk name, a commit per
+  band, registry lag and the refusal epoch, a rolled-back device, a store-only rollback, an own band that cannot be
+  joined whole or has copies left unread, a replay that forces no rewrite, a reused stamp, lost compare-and-swap on
+  both kinds of store, locking, hostile listings), `BandRetirementTests` (P7, a clean-up whose rewrite stops, its
+  containment check, a held retirement record, the hand-on before a record, flat cost at 0, 10 and 50 retired IDs),
+  `LongRunningBandSyncSimulationTests` (P1 and P2 over random histories) and `LongRunningBandSizeTests`.
+  `Tests/WatchwordAdversarialTests`: `AdversarialBandSyncTests`, "Adversarial: sync state (prototype)", listed in
+  `mise-tasks/test/adversarial-suites.txt` (review finding 19), with the kind swaps above, P6 against A1 and against an
+  insider's signed band (each with its exact reason, finding 8), a poisoned row, U5's jump bound, a replayed band, a
+  retirement record with its counter relabelled, a junk and an unreadable retirement record, and a swapped envelope of
+  a record the reader does not hold.
 
 **Measured sizes** (`LongRunningBandSizeTests`, `WATCHWORD_LONG_TESTS=1`; one device's state; fake sealing, whose
 envelope is the production header and AAD with a 16-byte tag, so record sizes are production sizes, and whose
@@ -783,27 +808,106 @@ everything that band held; that needs a design.
    rule ("an own row not yet published") cannot tell an own edit from a merge; and once a merge has replaced an own
    unpublished edit, the edit's stamp is gone. The engine marks a band when it first reads an own unpublished row,
    before merging over it, and records the merge results it stored so that they alone are no reason to write.
-4. *The hand-on is needed without a clean-up too.* With lazy writing a device's bands need not hold what it merged
-   from a device that is then revoked; decision 3 says the device rewrites what that band brought, and the prototype
-   does so for every band of the revoked device that held a record (empty bands bring nothing). Without it P7 fails
-   for a device that joins later.
+4. *The hand-on is needed without a clean-up too, and comes before any retirement record.* With lazy writing a device's
+   bands need not hold what it merged from a device that is then revoked; decision 3 says the device rewrites what that
+   band brought, and the prototype does so for every band of the revoked device that held a record (empty bands bring
+   nothing). Without it P7 fails for a device that joins later. The hand-on runs before a retirement record is acted on,
+   whatever the record's counters say (review finding 10): they are the cleaner's word, an equal counter need not mean
+   equal content, and a cleaner can be buggy. It costs one rewrite per carrying band, once. The record's counters are
+   carried and decide nothing.
 5. *A revoked device's bands are never fetched,* not only "once joined": under forward-only acceptance a band not
    accepted before the revocation is refused whatever it holds, so fetching it can only cost. Flat cost then holds
    from the first sync, not after it.
 6. *A file provider's conflict version reaches the owner after the fact.* The in-memory model lists the name under a
    token the writer was not given, the owner's next pull fetches both copies and the owner writes once more, which
    removes them. Whether iCloud Drive's date and size do this is exit criterion 5.
-7. *P6 holds for every check the engine makes before joining,* but a record the merger never opens is not checked:
-   as in the log engine, the merger opens a remote version only where the reader holds one too, so a band carrying a
-   record that does not decrypt, of an ID the reader does not hold, is joined and stored unread. Phase 2 decides
-   whether the engine opens every record on arrival (a decryption per record per band fetched).
-8. *Not built in phase 1:* the counter reservation in the Keychain (the counter is in the band state); the
-   write-admission port of decision 3 (no shared vaults here; P4 is untested); staging while locked (signatures are
-   checked without keys, but nothing is kept between syncs, so a locked sync downloads again when unlocked); U5's
-   ceilings and the quarantine; scan status and vault metadata (only items are carried); re-banding at a rotation;
-   persistence and signing of the band state; who may clean up (any device of the account may); the registry entry in
-   a retirement record (an opaque field); refetching everything when a version learns an ignorable kind; a store that
-   lists none of a device's own bands throws `resetSuspected` and uploads nothing (open question 4 stays open).
+7. *Every record is opened on arrival, U5 is built, and a record's own failure costs that record alone* (review finding
+   3; this replaces the departure that said a record the merger never opens is not checked). Decision: the engine opens
+   every version on arrival (`BandRecordMerger.admit`) unless it already holds exactly those bytes, so that a version
+   which does not open is never stored, never shown as an unreadable item, and never carried on in a band under the
+   reader's own signature. The cost is about one opening per version a device first sees: where it holds the record,
+   the merge opens the version anyway, and a band is fetched again only when its token moves. This departs from the log
+   engine, which in a vault with no judge stores such a version unopened. U5 is built as the log engine has it:
+   versions and erasure stamps above `maximumVersion` (2^62), or more than `maximumVersionJump` (2^20) above the highest
+   this device holds, are kept aside and never stored; jumps are tried again, lowest first, once the rest of the pull is
+   joined, and a device that holds nothing takes what it reads as its baseline (Z25). A record that fails its own checks
+   (its context, its band, opening, U5, the merge) is kept aside alone in the quarantine (`BandSyncState.quarantine`,
+   capped per carrying device; never stored, merged from or written into a band) and the rest of its copy is joined.
+   That is sound, and P6 holds per record, because the copy's signature and AEAD have already vouched for the band as a
+   whole: the record's own failure says nothing about the others, which its author stated as genuinely as any band,
+   and a refused record adds nothing to the join and removes nothing. A check of the band itself (container, kind,
+   context, signature, AEAD, payload, location) still refuses the copy whole. So one bad record, of a buggy signer in
+   phase 1 or any member in phase 2, can no longer make every genuine band carrying it unacceptable for good. Phase 2's
+   admission (decision 3) is per account, not per record, so this opening on arrival is what keeps the gap from
+   reaching shared vaults.
+8. *What is remembered of a refusal* (review findings 2 and 14). A name is remembered as accepted, or as refused for its
+   bytes (container, kind, context, payload, a bad signature by an author the registry lists, a failed AEAD, what the
+   payload says against where it was found, a record's context, band, opening or ceiling; and a retirement record held
+   because its device is not revoked here), until its token moves or the reader's refusal epoch does: the keyring's
+   verification epoch (trusted and revoked devices, key IDs), the band format and the kinds carried. A refusal of the
+   reader's own (an author its registry does not list yet, a merge that failed, a version out of reach, the vault
+   locked, a storage failure) is not remembered, and the name is fetched again at the next sync, as the log engine
+   retries a refused object. Cost: a band with a record that keeps failing to merge, or stays out of reach, is fetched
+   at every sync until its token moves or the record joins; every change of registry or keys fetches every band refused
+   for its bytes once more.
+9. *Each band's join is committed alone* (review finding 15), conditionally on the rows it read, and its token
+   accepted only after that commit: a save that lands during a pull costs the band its join touched, never the pull,
+   so a busy device's first sync of a large vault finishes. `sync` goes on to publish after such a band.
+10. *An own band is written only over what that attempt joined whole* (review findings 5, 6 and 7). Publishing joins
+    the band first, and the `put` names only the token of that join: every copy read, none deferred, the join
+    committed, or nothing there at all. A band whose fetch failed, was withheld, or had copies past
+    `maximumCopiesPerBand` is not written; it stays dirty and is reported (`ownBandsNotJoined`). A withheld band reads
+    as nothing there, so its write names no token and a store that can tell refuses it.
+11. *An own band is written again after a pull only for what it must carry on* (review finding 16): a copy above the
+    counter this device last wrote there (a restore, a racing write), or one whose join changed what it holds. A stale
+    or replayed copy, or junk beside the band, costs no upload; junk goes at the owner's next genuine write.
+12. *A permanent deletion is recorded before it commits* (review finding 11, Z28's order): the erasure, the dirty band
+    and a pending mark are saved, then the deletion commits, then the mark goes; a save meanwhile withdraws them. A
+    deletion recorded and not known to be committed is committed at the next load if the row is still the one read,
+    and its erasure kept if the row is gone or was written since (it removes only what this device had seen). Phase 2
+    signs the recorded erasure, as the log signs its prepared tombstone.
+13. *Published versions and merge results are matched on their sealing* (review finding 12): the stamp and the
+    envelope's header through its nonce, unique to each sealing under a key. After a rollback of the record store a new
+    edit given a published stamp is still written. Phase 2 may keep a SHA-256 of the envelope instead, through the
+    keyring.
+14. *Bands are expected only of a device whose band this reader accepted,* and of itself once enrolled (review finding
+    13): a name in the listing alone is anyone's to create.
+15. *The clean-up confirms what it wrote* (review finding 1). It deletes the retired ID's bands only if its publish
+    neither locked nor met a save, no own band is left dirty, every own band's counter is above the one taken before
+    it, the bands it wrote hold every row the store held after its join (at that version or later, or erased since)
+    and every erasure, and every own band is listed with the token it wrote. Otherwise it throws `ownBandsNotConfirmed`
+    having deleted nothing. P7 rests on this order, and the order is now enforced.
+16. *A retirement record's container counter is fixed at 0,* and any other is refused (review finding 17), so the
+    record has one encoding.
+17. *Not built in phase 1:* the counter reservation in the Keychain (the counter is in the band state); the
+    write-admission port of decision 3 (no shared vaults here; P4 is untested); staging while locked (signatures are
+    checked without keys, but nothing is kept between syncs, so a locked sync downloads again when unlocked);
+    persistence and signing of the band state, the quarantine and the deletions recorded before their commit (all
+    in memory); a way for the person to see or discard what the quarantine holds; scan status and vault metadata (only
+    items are carried); re-banding at a rotation; who may clean up (any device of the account may); the registry entry
+    in a retirement record (an opaque field); refetching everything when a version learns an ignorable kind; a store
+    that lists none of a device's own bands throws `resetSuspected` and uploads nothing (open question 4 stays open).
+
+**Accepted, with reasons.**
+
+- *An insider can keep an owner from rewriting one of its bands* (residual of review finding 5). A member on a file
+  provider (A4) who plants more than `maximumCopiesPerBand` copies beside an owner's band stops the owner writing that
+  band: it is reported, and nothing is lost, since nothing is written over what was not read. A1 can do as much by
+  withholding. Phase 2 pages through every copy of an own band (an offset, or a higher bound for own names).
+- *A record kept aside is not carried into the owner's rewrite of its band* (residual of P3): if a copy of an own band
+  holds a record this device refuses, its next write of that band lacks the record, which stays in the local
+  quarantine for the person. Carrying refused bytes on under this device's signature is what decision 7 above forbids.
+- *An own band copy at the same counter with different bytes is not told apart* (residual of review finding 16): a
+  racing write at the counter this device last used is joined, and forces a rewrite only if it changed what this
+  device holds. Telling it apart needs the sealing of the last band written, which phase 2 may keep beside the counter.
+- *Two decoders accept rows of kinds 128 and 129* (review finding 18): `SQLiteRecordStore.storedRecord` and
+  `EncodedState.Stamp.decoded` now read them where they refused them as malformed. Harmless: no code writes such a
+  row, every reader queries the store by the kinds it carries, and a stamp of such a kind matches no row; changing them
+  would touch the log engine's state encoding, which phase 1 leaves alone. The log engine reports a segment entry of
+  kind 128 as `unsupportedRecordKind` and an envelope headed 128 as `kindMismatch`, refused either way.
+- *The hand-on and the dirtying after a retirement map a retired device's band index to the same index here* (review
+  finding 21): that holds only while both bands are under the same key. Re-banding at a rotation (phase 2) must hand
+  on by record, not by index.
 
 **Open question 1, as built.** The prototype keeps `10-sync-correctness.md` §5's semantics. What holds, and is tested
 (`LongRunningBandSyncSimulationTests`): without permanent deletion, P1 exactly (every reader that folds the store's
@@ -818,24 +922,34 @@ each) no reader differed before republishing; §5 shows that one can.
 
 1. *Met:* `LongRunningItemMergeLawTests` and `LongRunningItemMergeExhaustiveTests` pass unchanged; nothing in the merge
    was touched.
-2. *Partly met:* P1 (as stated above), P2, P3 (a band below the mark is joined and reported; a rolled-back device joins
-   its own bands first), P5 (over the fakes), P6 and P7 hold, randomly and in targeted tests; the delivery model is not
-   yet *exhaustive* at small bounds, and P4 needs shared vaults (phase 2).
+2. *Partly met:* P1 (as stated above), P2, P5 (over the fakes), P6 (per copy for a band's own checks, per record for a
+   record's own, departure 7) and P7 (with the clean-up's confirmation, departure 15) hold, randomly and in targeted
+   tests. P3 holds as tested and with the residuals stated above: a band below the mark is joined and reported; a
+   rolled-back device, and a device whose record store alone was rolled back, joins its own band before writing it;
+   an own band is never written over a copy it did not read, or after a fetch that failed or was withheld. It did not
+   hold before the review (findings 5 to 7). The delivery model is not yet *exhaustive* at small bounds, and P4 needs
+   shared vaults (phase 2).
 3. *Not met:* the vault simulation needs `VaultSession` (phase 2).
 4. *Partly met:* bands per vault, band and edit sizes, listing pages and a new device's first download at N = 16, 32,
    64 for 1,000 and 5,000 items, against the log's segment and snapshot. Not measured: scan status (not carried yet),
    and the log engine on the same histories rather than the same vault.
 5. *Not met:* needs a Mac.
-6. *Met:* with 0, 10 and 50 retired IDs a sync after one edit fetches and verifies one band, a quiet sync none, and a
-   new device the live devices' bands only; only the listing grows, by N per retired ID.
+6. *Met for retired bands, with stated costs elsewhere:* with 0, 10 and 50 retired IDs a sync after one edit fetches
+   and verifies one band, a quiet sync none, and a new device the live devices' bands only; only the listing grows, by
+   N per retired ID. A retirement record held because its device is not revoked here was fetched, verified and opened
+   at every sync until review finding 14; it is now fetched again only when its token or the registry moves. What
+   still costs a fetch per sync is a band refused for a reason of the reader's own (departure 8), and a change of
+   registry or keys fetches every band refused for its bytes once more.
 7. *Not yet answerable:* (3) and (5) are open, and the transfer per edit above is about twice decision 1's figure.
 
 **Phase 2 needs:** `VaultSyncAdapter` as a `BandKeyring` (RecordCipher, `DualSignature` under a band signature domain,
 the band digest with Python `hmac` known-answer vectors); the engine switch in `VaultSession` and the adapted
-`LongRunningVaultSimulationTests`; scan status and vault metadata in the bands (`KindRoutingMerger`); persistent,
-signed band state and the Keychain counter reservation; staging while locked; the quarantine and U5; the write
-admission of decision 3 and P4; re-banding under a rotated key; an exhaustive delivery model; decisions on items 2, 3
-and 7 above; drafts of the band transport over CloudKit and iCloud Drive, and a Mac run for exit criterion 5.
+`LongRunningVaultSimulationTests`; scan status and vault metadata in the bands (`KindRoutingMerger`, which must
+conform to `BandRecordMerger`); persistent, signed band state, quarantine and recorded deletions, and the Keychain
+counter reservation; the quarantine's screen; staging while locked; the write admission of decision 3 and P4;
+re-banding under a rotated key, handing on by record; paging through an own band's copies; an exhaustive delivery
+model; decisions on departures 2 and 3 and the accepted items above; drafts of the band transport over CloudKit and
+iCloud Drive, and a Mac run for exit criterion 5.
 
 ## Open questions
 1. **Permanent deletion and P1.** Keep `10` §5's semantics (order may decide how much covered content rides along with a
