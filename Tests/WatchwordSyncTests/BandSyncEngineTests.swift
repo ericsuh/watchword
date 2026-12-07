@@ -454,7 +454,8 @@ struct BandSyncEngineTests {
         let y = UUID.random(using: &generator)
         let index = try await a.band(of: y)
         let name = BandLocation(vaultID: H.vault, device: a.deviceID, index: index).name
-        let first = try await a.keyring.sealItem(Self.stampedLogin(y, title: "copy one", version: 7, device: a.deviceID))
+        let first = try await a.keyring.sealItem(
+            Self.stampedLogin(y, title: "copy one", version: 7, device: a.deviceID))
         let second = try await a.keyring.sealItem(
             Self.stampedLogin(y, title: "copy two", version: 7, device: a.deviceID))
         let counter = try await a.state().counter

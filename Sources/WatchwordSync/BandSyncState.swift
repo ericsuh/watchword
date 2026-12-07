@@ -54,6 +54,19 @@ public struct QuarantinedRecord: Hashable, Sendable {
     }
 }
 
+/// Where a passed-over record is kept: its record, its kind's raw value, and the device whose band carried it.
+public struct StashKey: Hashable, Sendable {
+    public var recordID: UUID
+    public var rawKind: UInt8
+    public var carriedBy: UUID
+
+    public init(recordID: UUID, rawKind: UInt8, carriedBy: UUID) {
+        self.recordID = recordID
+        self.rawKind = rawKind
+        self.carriedBy = carriedBy
+    }
+}
+
 /// What the band engine keeps between syncs for one vault (docs/adr/0011-state-based-sync.md, "Retired bands",
 /// "Rollback", "Withholding"). Prototype phase 1: kept in memory (`InMemoryBandStateStore`); phase 2 persists it,
 /// signed, as the log's state is (`SyncState.authenticator`), and moves `counter` to a `ThisDeviceOnly` Keychain
@@ -117,6 +130,15 @@ public struct BandSyncState: Sendable, Hashable {
     /// never merged from, never written into a band; only the person may discard one (PRD F7.7). One joined later from
     /// the same band bytes leaves. Phase 2 persists and signs it as the log's quarantine is.
     public var quarantine: Set<QuarantinedRecord> = []
+    /// Records of an ignorable kind this device does not carry, passed over unread and kept byte for byte with the
+    /// device whose band carried them (review finding N5), as the log engine's `SyncStash` keeps them: the latest a
+    /// carrier's bands held. What this device's own bands, and the bands of a device retired here, carried is written on
+    /// in this device's own bands (`BandSyncEngine.publish`), so that a hand-on or a clean-up loses none of it. Never
+    /// stored, merged or opened. Phase 2 persists and signs it as the log's stash is.
+    public var stash: [StashKey: OpaqueBandRecord] = [:]
+    /// Devices a record of which the stash had no room for (`BandSyncConfiguration.maximumStashedPerDevice`): no
+    /// clean-up of them by this device deletes anything.
+    public var stashDropped: Set<UUID> = []
     /// Retired devices whose retirement record this device acted on: their bands are junk from then on.
     public var cleanedUp: Set<UUID> = []
     /// Retired devices whose joined content this device has handed on by rewriting its own bands (ADR 0011,

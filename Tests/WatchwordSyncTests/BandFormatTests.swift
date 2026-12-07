@@ -76,6 +76,20 @@ struct BandFormatTests {
         let passed = try BandPayload.parse(
             Self.payload(records: [Self.record(1), ignorable]).encoded(), allowedKinds: [.item])
         #expect(passed.records.count == 1 && passed.passedOver == 1)
+        // Kept byte for byte (review finding N5): a band written with it again is the band it came from, and a reader
+        // that carries the kind reads the record itself.
+        let opaque = try #require(passed.passedOverRecords.first)
+        #expect(opaque.recordID == ignorable.key.recordID && opaque.rawKind == EnvelopeKind.scanStatus.rawValue)
+        #expect(opaque.version == ignorable.row?.version)
+        let original = Self.payload(records: [Self.record(1), Self.record(9), ignorable]).encoded()
+        let reread = try BandPayload.parse(original, allowedKinds: [.item])
+        #expect(reread.encoded() == original)
+        let carried = try BandPayload.parse(original, allowedKinds: [.item, .scanStatus])
+        #expect(carried.passedOver == 0 && carried.records.contains(ignorable))
+        var erasedOnly = Self.record(6, live: false, erased: true)
+        erasedOnly.key.kind = .scanStatus
+        let erased = try BandPayload.parse(Self.payload(records: [erasedOnly]).encoded(), allowedKinds: [.item])
+        #expect(erased.passedOverRecords.map(\.version) == [erasedOnly.erasure?.stamp.version])
         var critical = Self.record(4)
         critical.key.kind = .vaultMetadata
         critical.row?.kind = .vaultMetadata

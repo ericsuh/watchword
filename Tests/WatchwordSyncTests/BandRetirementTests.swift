@@ -42,7 +42,9 @@ struct BandRetirementTests {
         await #expect(throws: BandSyncError.retiredBandsNotJoined(retired.deviceID)) {
             try await a.engine.cleanUp(retired: retired.deviceID)
         }
-        #expect(await household.base.allObjects.keys.filter { BandLocation(name: $0)?.device == retired.deviceID }.count == 32)
+        #expect(
+            await household.base.allObjects.keys.filter { BandLocation(name: $0)?.device == retired.deviceID }.count
+                == 32)
         let report = try await b.engine.cleanUp(retired: retired.deviceID)
         #expect(report.deleted.count == 32 && report.bandsWritten.count == 32)
         let names = await household.base.allObjects.keys
@@ -178,7 +180,8 @@ struct BandRetirementTests {
         await #expect(throws: BandSyncError.retiredBandsNotJoined(r.deviceID)) {
             try await a.engine.cleanUp(retired: r.deviceID)
         }
-        #expect(await household.base.allObjects.keys.filter { BandLocation(name: $0)?.device == r.deviceID }.count == 32)
+        #expect(
+            await household.base.allObjects.keys.filter { BandLocation(name: $0)?.device == r.deviceID }.count == 32)
     }
 
     /// A band transport that rewrites one name when a retirement record is created: the retired installation, still
@@ -222,7 +225,8 @@ struct BandRetirementTests {
         await #expect(throws: BandSyncError.retiredBandsNotJoined(r.deviceID)) {
             try await cleaner.cleanUp(retired: r.deviceID)
         }
-        #expect(await household.base.allObjects.keys.filter { BandLocation(name: $0)?.device == r.deviceID }.count == 32)
+        #expect(
+            await household.base.allObjects.keys.filter { BandLocation(name: $0)?.device == r.deviceID }.count == 32)
     }
 
     /// Review note I2: a clean-up whose own pull meets a save (or the vault locking) has not joined everything it must
@@ -367,6 +371,183 @@ struct BandRetirementTests {
         #expect(first.fetched == 64)
         #expect(try await late.item(id).title == "from the lost device")
         _ = b
+    }
+
+    /// A merger that also carries `scanStatus` records, which it admits without opening: a later version's merger
+    /// table, for a device that carries a kind the household's other devices pass over (ADR 0009).
+    struct NewerMerger: BandRecordMerger {
+        let base: FakeItemMerger
+        func merge(local: StoredRecord, remote: StoredRecord) async throws -> MergeDecision {
+            try await base.merge(local: local, remote: remote)
+        }
+        func admit(_ record: StoredRecord) async throws {
+            if record.kind == .scanStatus { return }
+            try await base.admit(record)
+        }
+        func erasureSummary(of record: StoredRecord) async throws -> [UInt8] {
+            try await base.erasureSummary(of: record)
+        }
+        func resolveErasure(_ summary: [UInt8], of record: StoredRecord, above version: UInt64) async throws
+            -> ErasureDecision
+        {
+            try await base.resolveErasure(summary, of: record, above: version)
+        }
+        func joinErasureSummaries(_ first: [UInt8], _ second: [UInt8], kind: EnvelopeKind) async throws -> [UInt8] {
+            try await base.joinErasureSummaries(first, second, kind: kind)
+        }
+    }
+
+    static let newerSchemas: [EnvelopeKind: UInt64] = {
+        var schemas = BandTestClient.schemaVersions
+        schemas[.scanStatus] = 1
+        return schemas
+    }()
+
+    /// A device of a later version, which carries `scanStatus`.
+    static func newerDevice(
+        _ id: UUID, household: H
+    ) async -> (engine: BandSyncEngine, store: InMemoryRecordStore, keyring: FakeSyncKeyring) {
+        await household.keys.trust(device: id)
+        let store = InMemoryRecordStore()
+        let keyring = FakeSyncKeyring(deviceID: id, keys: household.keys)
+        let engine = BandSyncEngine(
+            vaultID: H.vault, deviceID: id, store: store, stateStore: InMemoryBandStateStore(),
+            transport: household.base, keyring: keyring, merger: NewerMerger(base: FakeItemMerger(keyring: keyring)),
+            configuration: BandSyncConfiguration(schemaVersions: newerSchemas))
+        return (engine, store, keyring)
+    }
+
+    /// A retired device of a later version whose bands carried a `scanStatus` record that `a` passes over.
+    static func retiredNewerDevice(
+        household: H, a: BandTestClient, generator: inout SeededGenerator
+    ) async throws -> (retired: UUID, record: StoredRecord) {
+        let r = H.randomID(using: &generator)
+        let (engine, store, keyring) = await newerDevice(r, household: household)
+        let status = try await keyring.sealRecord(
+            [9, 9, 9], recordID: H.randomID(using: &generator), kind: .scanStatus, schemaVersion: 1, vaultID: H.vault,
+            version: 1)
+        try await store.commit(StoreChange(upserts: [status]))
+        try await engine.sync()
+        let seen = try await a.sync()
+        #expect(seen.passedOver == 1)
+        return (r, status)
+    }
+
+    /// Review finding N5 (PoC-N5): an older device passes over a record of an ignorable kind it does not carry, and
+    /// its clean-up of the newer device that wrote it deleted the only bands holding it. It keeps such a record byte for
+    /// byte, with its carrier, and writes it on in its own bands, so a device of the newer version that joins after the
+    /// clean-up still gets it.
+    @Test("a clean-up keeps what the cleaner passes over: a later device finds it in the cleaner's bands")
+    func cleanUpKeepsPassedOverRecords() async throws {
+        let household = await H.make(1)
+        let a = household.devices[0]
+        try await household.settle()
+        var generator = SeededGenerator(seed: 0xE55)
+        let (r, status) = try await Self.retiredNewerDevice(household: household, a: a, generator: &generator)
+        await household.keys.retire(device: r)
+        let report = try await a.engine.cleanUp(retired: r)
+        #expect(report.deleted.count == 32)
+        let (after, afterStore, _) = await Self.newerDevice(H.randomID(using: &generator), household: household)
+        let first = try await after.pull()
+        #expect(first.recordsRefused.isEmpty && first.rejected.isEmpty)
+        #expect(await afterStore.record(status.key) == status)
+        // A later write of that band keeps it, read back from the band itself, now its carrier.
+        let band = try await a.band(of: status.recordID)
+        try await a.save(H.login(try await H.id(inBand: band, of: a, using: &generator), title: "beside it"))
+        try await a.sync()
+        let ownCopy = try await a.state().stash[
+            StashKey(recordID: status.recordID, rawKind: status.kind.rawValue, carriedBy: a.deviceID)]
+        #expect(ownCopy != nil)
+        let (later, laterStore, _) = await Self.newerDevice(H.randomID(using: &generator), household: household)
+        try await later.pull()
+        #expect(await laterStore.record(status.key) == status)
+    }
+
+    /// Review finding N5 without a clean-up: the hand-on writes on what the reader passed over of the retired device,
+    /// so a device of the newer version joining after the revocation, which never reads the retired bands, gets it.
+    @Test("a hand-on carries on what the reader passes over")
+    func handOnCarriesPassedOverRecords() async throws {
+        let household = await H.make(1)
+        let a = household.devices[0]
+        try await household.settle()
+        var generator = SeededGenerator(seed: 0xE56)
+        let (r, status) = try await Self.retiredNewerDevice(household: household, a: a, generator: &generator)
+        await household.keys.retire(device: r)
+        let report = try await a.sync()
+        #expect(report.bandsWritten == [try await a.band(of: status.recordID)])
+        let (after, afterStore, _) = await Self.newerDevice(H.randomID(using: &generator), household: household)
+        try await after.pull()
+        #expect(await afterStore.record(status.key) == status)
+    }
+
+    /// Review finding N5: a passed-over record the stash had no room for is in no band this device writes, so its
+    /// clean-up of the carrier refuses and deletes nothing.
+    @Test("a clean-up refuses when the stash had no room for the retired device's records")
+    func cleanUpRefusesWhenTheStashWasFull() async throws {
+        let household = await H.make(1)
+        let a = household.devices[0]
+        try await household.settle()
+        var configuration = BandSyncConfiguration(schemaVersions: BandTestClient.schemaVersions)
+        configuration.maximumStashedPerDevice = 0
+        let narrow = BandSyncEngine(
+            vaultID: H.vault, deviceID: a.deviceID, store: a.store, stateStore: InMemoryBandStateStore(),
+            transport: household.base, keyring: a.keyring, merger: FakeItemMerger(keyring: a.keyring),
+            configuration: configuration)
+        try await narrow.pull()
+        var generator = SeededGenerator(seed: 0xE57)
+        let r = H.randomID(using: &generator)
+        let (engine, store, keyring) = await Self.newerDevice(r, household: household)
+        let status = try await keyring.sealRecord(
+            [7], recordID: H.randomID(using: &generator), kind: .scanStatus, schemaVersion: 1, vaultID: H.vault,
+            version: 1)
+        try await store.commit(StoreChange(upserts: [status]))
+        try await engine.sync()
+        let seen = try await narrow.pull()
+        #expect(seen.stashFull == 1)
+        await household.keys.retire(device: r)
+        await #expect(throws: BandSyncError.retiredBandsNotJoined(r)) { try await narrow.cleanUp(retired: r) }
+        #expect(await household.base.allObjects.keys.filter { BandLocation(name: $0)?.device == r }.count == 32)
+    }
+
+    /// Review finding N5: two retired devices carried different versions of one record of a kind this device passes
+    /// over. Its own band keeps the first it wrote on, since it cannot tell whether the other holds it; the clean-up of
+    /// the device whose version is not in its bands refuses, deleting nothing (only a device that carries the kind can
+    /// join the two).
+    @Test("a clean-up refuses when its bands hold another version of a record it passes over")
+    func cleanUpRefusesWhenItsBandsHoldAnotherPassedOverVersion() async throws {
+        let household = await H.make(1)
+        let a = household.devices[0]
+        try await household.settle()
+        var generator = SeededGenerator(seed: 0xE58)
+        let recordID = H.randomID(using: &generator)
+        var retired: [UUID] = []
+        for payload: [UInt8] in [[1], [2]] {
+            let r = H.randomID(using: &generator)
+            let (engine, store, keyring) = await Self.newerDevice(r, household: household)
+            let status = try await keyring.sealRecord(
+                payload, recordID: recordID, kind: .scanStatus, schemaVersion: 1, vaultID: H.vault, version: 1)
+            try await store.commit(StoreChange(upserts: [status]))
+            try await engine.publish()
+            retired.append(r)
+        }
+        try await a.sync()
+        await household.keys.retire(device: retired[0])
+        try await a.engine.cleanUp(retired: retired[0])
+        await household.keys.retire(device: retired[1])
+        let kept = try await a.state().stash
+        let first = kept[StashKey(recordID: recordID, rawKind: EnvelopeKind.scanStatus.rawValue, carriedBy: retired[0])]
+        let second = kept[
+            StashKey(recordID: recordID, rawKind: EnvelopeKind.scanStatus.rawValue, carriedBy: retired[1])]
+        #expect(first != nil && second != nil && first != second)
+        await #expect(throws: BandSyncError.retiredBandsNotJoined(retired[1])) {
+            try await a.engine.cleanUp(retired: retired[1])
+        }
+        #expect(
+            try await a.state().stash[
+                StashKey(recordID: recordID, rawKind: EnvelopeKind.scanStatus.rawValue, carriedBy: a.deviceID)] == first
+        )
+        #expect(
+            await household.base.allObjects.keys.filter { BandLocation(name: $0)?.device == retired[1] }.count == 32)
     }
 
     /// Exit criterion 6 (docs/adr/0011-state-based-sync.md): with K retired IDs' bands present, a sync's downloads and

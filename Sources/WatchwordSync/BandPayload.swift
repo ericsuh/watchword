@@ -46,6 +46,32 @@ public struct BandRecord: Sendable, Hashable {
     }
 }
 
+/// A record of an ignorable kind a reader does not carry (ADR 0009), kept byte for byte as its band encoded it (review
+/// finding N5), as the log engine's `SyncStash` keeps one: the reader can neither open nor merge it, but carries it on
+/// in its own bands where no other device would (the hand-on, a clean-up), and a reader that carries the kind reads it
+/// as any other record.
+public struct OpaqueBandRecord: Sendable, Hashable {
+    public var recordID: UUID
+    public var rawKind: UInt8
+    /// The entry after its kind, exactly as encoded: the flags, then the live version and the erasure.
+    public var entry: [UInt8]
+    /// The higher of its live version and its erasure's stamp: what U5's ceiling bounds, and what tells a carrier's later
+    /// entry from an earlier one.
+    public var version: UInt64
+
+    public init(recordID: UUID, rawKind: UInt8, entry: [UInt8], version: UInt64) {
+        self.recordID = recordID
+        self.rawKind = rawKind
+        self.entry = entry
+        self.version = version
+    }
+
+    /// The order a band holds its entries in: by record ID, then kind.
+    static func precedes(_ a: (UUID, UInt8), _ b: (UUID, UInt8)) -> Bool {
+        a.0 == b.0 ? a.1 < b.1 : a.0.precedes(b.0)
+    }
+}
+
 /// The plaintext of a band (ADR 0011, decision 1). It travels sealed under the vault key in an envelope of kind
 /// `.syncBand`, inside a `BandObject`. Prototype phase 1.
 ///
@@ -67,9 +93,10 @@ public struct BandRecord: Sendable, Hashable {
 ///
 /// The counters table is what tells a frozen band (ADR 0011, "Withholding"): a reader holding a later band of a device
 /// knows the least counter each other band of it must have. Records of an ignorable kind this reader does not carry
-/// are passed over (counted in `passedOver`); a critical one refuses the band. The payload is parsed only after the
-/// signature and the AEAD have passed, but a member can pass both, so it is treated as hostile: counts are checked
-/// against the bytes that remain before anything is allocated, lengths are capped, and order is canonical.
+/// are passed over unread and kept byte for byte (`passedOverRecords`, review finding N5); a critical one refuses the
+/// band. The payload is parsed only after the signature and the AEAD have passed, but a member can pass both, so it is
+/// treated as hostile: counts are checked against the bytes that remain before anything is allocated, lengths are
+/// capped, and order is canonical.
 public struct BandPayload: Sendable, Hashable {
     static let magic: [UInt8] = Array("WWBD".utf8)
     static let minimumRecordLength = 16 + 1 + 1 + 8 + 16 + 4
@@ -85,12 +112,13 @@ public struct BandPayload: Sendable, Hashable {
     /// This device's counter for every band of it, by index; 0 where it had uploaded none.
     public var counters: [UInt64]
     public var records: [BandRecord]
-    /// Records of an ignorable kind this reader does not carry, passed over unread (ADR 0009).
-    public var passedOver: Int
+    /// Records of an ignorable kind this reader does not carry, passed over unread and kept as encoded (ADR 0009,
+    /// review finding N5); a writer puts them back in order among `records`.
+    public var passedOverRecords: [OpaqueBandRecord]
 
     public init(
         vaultID: UUID, device: UUID, index: Int, bandCount: Int, counter: UInt64, counters: [UInt64],
-        records: [BandRecord], passedOver: Int = 0
+        records: [BandRecord], passedOverRecords: [OpaqueBandRecord] = []
     ) {
         self.vaultID = vaultID
         self.device = device
@@ -99,7 +127,12 @@ public struct BandPayload: Sendable, Hashable {
         self.counter = counter
         self.counters = counters
         self.records = records
-        self.passedOver = passedOver
+        self.passedOverRecords = passedOverRecords
+    }
+
+    /// How many records were passed over unread.
+    public var passedOver: Int {
+        passedOverRecords.count
     }
 
     public var location: BandLocation {
@@ -117,21 +150,31 @@ public struct BandPayload: Sendable, Hashable {
         out += SyncPayload.littleEndian(UInt16(index)) + SyncPayload.littleEndian(UInt16(bandCount))
         out += SyncPayload.littleEndian(counter)
         for value in counters { out += SyncPayload.littleEndian(value) }
-        let sorted = records.sorted { Self.order($0.key, $1.key) }
-        out += SyncPayload.littleEndian(UInt32(sorted.count))
-        for record in sorted {
-            out += SyncPayload.bytes(record.key.recordID)
-            out.append(record.key.kind.rawValue)
-            out.append((record.row == nil ? 0 : 1) | (record.erasure == nil ? 0 : 2))
-            if let row = record.row {
-                out += SyncPayload.bytes(row.keyID) + SyncPayload.littleEndian(row.version)
-                out += SyncPayload.bytes(row.deviceID)
-                out += SyncPayload.littleEndian(UInt32(row.envelope.count)) + row.envelope
-            }
-            if let erasure = record.erasure {
-                out += SyncPayload.littleEndian(erasure.stamp.version) + SyncPayload.bytes(erasure.stamp.device)
-                out += SyncPayload.littleEndian(UInt32(erasure.summary.count)) + erasure.summary
-            }
+        var entries = records.map { record -> (UUID, UInt8, [UInt8]) in
+            (record.key.recordID, record.key.kind.rawValue, Self.entry(record))
+        }
+        entries += passedOverRecords.map { ($0.recordID, $0.rawKind, $0.entry) }
+        entries.sort { OpaqueBandRecord.precedes(($0.0, $0.1), ($1.0, $1.1)) }
+        out += SyncPayload.littleEndian(UInt32(entries.count))
+        for (recordID, rawKind, entry) in entries {
+            out += SyncPayload.bytes(recordID)
+            out.append(rawKind)
+            out += entry
+        }
+        return out
+    }
+
+    /// One record's entry after its kind: the flags, then the live version and the erasure.
+    static func entry(_ record: BandRecord) -> [UInt8] {
+        var out: [UInt8] = [(record.row == nil ? 0 : 1) | (record.erasure == nil ? 0 : 2)]
+        if let row = record.row {
+            out += SyncPayload.bytes(row.keyID) + SyncPayload.littleEndian(row.version)
+            out += SyncPayload.bytes(row.deviceID)
+            out += SyncPayload.littleEndian(UInt32(row.envelope.count)) + row.envelope
+        }
+        if let erasure = record.erasure {
+            out += SyncPayload.littleEndian(erasure.stamp.version) + SyncPayload.bytes(erasure.stamp.device)
+            out += SyncPayload.littleEndian(UInt32(erasure.summary.count)) + erasure.summary
         }
         return out
     }
@@ -158,7 +201,7 @@ public struct BandPayload: Sendable, Hashable {
             let count = Int(try reader.uint32())
             guard count <= reader.remaining / minimumRecordLength else { throw BandFormatError.countTooLarge }
             var records: [BandRecord] = []
-            var passedOver = 0
+            var passedOver: [OpaqueBandRecord] = []
             var previous: (UUID, UInt8)?
             for _ in 0..<count {
                 let recordID = try reader.uuid()
@@ -173,11 +216,13 @@ public struct BandPayload: Sendable, Hashable {
                 guard kind != nil || EnvelopeKind.criticality(ofRawValue: rawKind) == .ignorable else {
                     throw BandFormatError.unsupportedRecordKind(rawKind)
                 }
+                let entryStart = bytes.count - reader.remaining
                 let flags = try reader.byte()
                 guard flags & ~3 == 0 else { throw BandFormatError.unknownFlags(flags) }
                 guard flags != 0 else { throw BandFormatError.malformedEntry }
                 var row: StoredRecord?
                 var erasure: Erasure?
+                var highest: UInt64 = 0
                 if flags & 1 != 0 {
                     let keyID = try reader.uuid()
                     let recordVersion = try reader.uint64()
@@ -188,6 +233,7 @@ public struct BandPayload: Sendable, Hashable {
                     }
                     guard length > 0, recordVersion > 0 else { throw BandFormatError.malformedEntry }
                     let envelope = try reader.read(length)
+                    highest = recordVersion
                     if let kind {
                         row = StoredRecord(
                             recordID: recordID, kind: kind, vaultID: vaultID, keyID: keyID, version: recordVersion,
@@ -203,6 +249,7 @@ public struct BandPayload: Sendable, Hashable {
                     }
                     guard stampVersion > 0 else { throw BandFormatError.malformedEntry }
                     let summary = try reader.read(length)
+                    highest = max(highest, stampVersion)
                     erasure = Erasure(
                         stamp: RecordStamp(version: stampVersion, device: stampDevice, deleted: true), summary: summary)
                 }
@@ -210,13 +257,16 @@ public struct BandPayload: Sendable, Hashable {
                     records.append(
                         BandRecord(key: RecordKey(recordID: recordID, kind: kind), row: row, erasure: erasure))
                 } else {
-                    passedOver += 1
+                    passedOver.append(
+                        OpaqueBandRecord(
+                            recordID: recordID, rawKind: rawKind,
+                            entry: Array(bytes[entryStart..<(bytes.count - reader.remaining)]), version: highest))
                 }
             }
             guard reader.remaining == 0 else { throw BandFormatError.trailingBytes }
             return BandPayload(
                 vaultID: vaultID, device: device, index: index, bandCount: bandCount, counter: counter,
-                counters: counters, records: records, passedOver: passedOver)
+                counters: counters, records: records, passedOverRecords: passedOver)
         } catch SyncFormatError.truncated {
             throw BandFormatError.truncated
         }
