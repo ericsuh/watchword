@@ -240,6 +240,102 @@ struct BandSyncEngineTests {
         #expect(try await b.pull().missing.isEmpty)
     }
 
+    /// The review's PoC6 (finding 7): the record store alone goes back (a restored database file) and the band state
+    /// does not, so no own token moves and the pull fetches nothing. Only the join in `publish`, before each write,
+    /// keeps the rewritten band from losing what its predecessor held (P3).
+    @Test("a store rolled back under a kept band state joins its own band before writing it (P3)")
+    func storeOnlyRollback() async throws {
+        let household = await H.make(2)
+        let (a, b) = (household.devices[0], household.devices[1])
+        try await household.settle()
+        var generator = SeededGenerator(seed: 0x5707)
+        let first = UUID.random(using: &generator)
+        let index = try await a.band(of: first)
+        let later = try await H.id(inBand: index, of: a, using: &generator)
+        try await a.save(Household.login(first, title: "before the rollback"))
+        try await a.sync()
+        try await b.sync()
+        try await a.store.commit(StoreChange(deletions: [RecordKey(recordID: first, kind: .item)]))
+        try await a.save(Household.login(later, title: "after the rollback"))
+        try await a.sync()
+        let late = await household.device(UUID.random(using: &generator))
+        try await late.pull()
+        #expect(try await late.item(first).title == "before the rollback")
+        #expect(try await late.item(later).title == "after the rollback")
+    }
+
+    /// Review finding 6: the join before a write is skipped when the fetch of the own band fails or is withheld (A1, or a
+    /// provider that lists a file before it can serve it). Writing over the old token then would replace a band this
+    /// device did not read, after a store-only rollback losing what it held (P3). The band waits, reported, until a
+    /// sync can join it whole.
+    @Test(
+        "an own band whose fetch fails or is withheld is not written until it can be joined whole (P3)",
+        arguments: [false, true])
+    func ownBandNotJoinedIsNotWritten(_ withheld: Bool) async throws {
+        let household = await H.make(2)
+        let b = household.devices[1]
+        let view = HostileBandTransport(base: household.base)
+        let a = await household.device(SyncFixtures.deviceA, transport: view)
+        try await household.settle([a, b])
+        var generator = SeededGenerator(seed: withheld ? 0x0B_E6 : 0x0B_E7)
+        let first = UUID.random(using: &generator)
+        let index = try await a.band(of: first)
+        let later = try await H.id(inBand: index, of: a, using: &generator)
+        let location = BandLocation(vaultID: H.vault, device: a.deviceID, index: index)
+        try await a.save(Household.login(first, title: "before the rollback"))
+        try await a.sync()
+        try await a.store.commit(StoreChange(deletions: [RecordKey(recordID: first, kind: .item)]))
+        try await a.save(Household.login(later, title: "after the rollback"))
+        if withheld {
+            await view.withhold([location.name])
+        } else {
+            await view.makeUnreadable(prefix: location.name)
+        }
+        let blocked = try await a.sync()
+        #expect(!blocked.bandsWritten.contains(index))
+        if withheld {
+            // Withheld, the band reads as nothing there, so the write names no token, and the store refuses it.
+            #expect(blocked.lostCompareAndSwap == 4)
+        } else {
+            #expect(blocked.ownBandsNotJoined == [location])
+        }
+        await view.heal()
+        let healed = try await a.sync()
+        #expect(healed.bandsWritten == [index])
+        let late = await household.device(UUID.random(using: &generator))
+        try await late.pull()
+        #expect(try await late.item(first).title == "before the rollback")
+        #expect(try await late.item(later).title == "after the rollback")
+    }
+
+    /// The review's PoC4 (finding 5): copies beyond `maximumCopiesPerBand` are counted and never read, so the owner's
+    /// `put`, which replaces everything under the name, would delete them unread, here a second installation's genuine
+    /// version holding an item nobody else has, hidden behind 16 junk copies (a member on a file provider, A4, can plant
+    /// copies and cannot delete them). The owner leaves the band, reported, rather than write over copies it never read.
+    @Test("an own band with copies left unread is never written over them")
+    func unreadCopiesAreNotReplaced() async throws {
+        let household = await H.make(2, conflicts: .keepBoth)
+        let a = household.devices[0]
+        try await household.settle()
+        var generator = SeededGenerator(seed: 0xC0_17)
+        let z = UUID.random(using: &generator)
+        let index = try await a.band(of: z)
+        let location = BandLocation(vaultID: H.vault, device: a.deviceID, index: index)
+        for n in 0..<16 {
+            await household.base.plantCopy(location.name, contents: [0x57, 0x57, 0x42, 0x4F, 1, 0, UInt8(n)])
+        }
+        let row = try await a.keyring.sealItem(
+            BandSyncEngineTests.stampedLogin(z, title: "second installation", version: 40, device: a.deviceID))
+        let genuine = try await a.signedBand(
+            index: index, counter: 500, records: [BandRecord(key: row.key, row: row, erasure: nil)])
+        await household.base.plantCopy(location.name, contents: genuine)
+        let mine = try await H.id(inBand: index, of: a, using: &generator)
+        try await a.save(Household.login(mine, title: "first installation"))
+        let report = try await a.sync()
+        #expect(!report.bandsWritten.contains(index) && report.ownBandsNotJoined.contains(location))
+        #expect(await household.base.copies(of: location.name).contains(genuine))
+    }
+
     @Test("a device whose store and band state were rolled back joins its own bands before writing (P3)")
     func rolledBackDeviceJoinsItsOwnBands() async throws {
         let household = await H.make(2)

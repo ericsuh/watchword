@@ -141,6 +141,10 @@ public struct BandSyncReport: Sendable {
     public var retirementsHeld: [UUID] = []
     /// Own bands written, by index.
     public var bandsWritten: [Int] = []
+    /// Own bands left dirty because this sync could not join every copy the transport holds under the name (copies past
+    /// `maximumCopiesPerBand`, a copy deferred, a fetch that failed or was withheld): never written over what was not
+    /// read (P3; review findings 5 and 6).
+    public var ownBandsNotJoined: [BandLocation] = []
     /// Bytes uploaded in bands and retirement records.
     public var uploadedBytes = 0
     /// Conditional writes that lost the compare-and-swap and were joined and written again.
@@ -171,6 +175,7 @@ public struct BandSyncReport: Sendable {
         retired += other.retired
         retirementsHeld += other.retirementsHeld
         bandsWritten += other.bandsWritten
+        ownBandsNotJoined += other.ownBandsNotJoined
         uploadedBytes += other.uploadedBytes
         lostCompareAndSwap += other.lostCompareAndSwap
         deleted += other.deleted
@@ -637,10 +642,16 @@ public actor BandSyncEngine {
     /// ceiling and jump, the merge) is kept aside alone and the rest of its copy is joined, since the copy's signature
     /// and AEAD vouch for every other record in it (review finding 3). A name is looked at again when its token moves,
     /// when what it was checked against changes, or, after a refusal of the reader's own, at the next sync.
+    ///
+    /// Returns, for each own band it joined whole, the token of what it read (`nil` where the transport had nothing
+    /// under the name): every copy read, none deferred, the join committed. That token is the only one a `put` of that
+    /// band may name (P3; review findings 5 and 6).
+    @discardableResult
     private func fetchAndJoin(
         _ bands: [(BandLocation, BandChangeToken?)], state: inout BandSyncState, report: inout BandSyncReport
-    ) async throws {
-        guard !bands.isEmpty else { return }
+    ) async throws -> [Int: BandChangeToken?] {
+        var joinedWhole: [Int: BandChangeToken?] = [:]
+        guard !bands.isEmpty else { return joinedWhole }
         let currentKey = try? await keyring.currentKeyID(vaultID: vaultID)
         // U5: what this device holds bounds how far a version may jump; a device that holds nothing of the vault takes
         // what it reads as its baseline (Z25), held to the ceiling alone.
@@ -659,7 +670,11 @@ public actor BandSyncEngine {
                 report.deferred.append(location.name)
                 continue
             }
-            guard let fetched else { continue }
+            guard let fetched else {
+                // Nothing there to join: a write may name no token, and fails if something is there after all.
+                if location.device == deviceID { joinedWhole[location.index] = .some(nil) }
+                continue
+            }
             report.fetched += 1
             var next = state
             var working = Working(erasures: state.erasures)
@@ -790,6 +805,7 @@ public actor BandSyncEngine {
                 // Own band: the next write replaces exactly what was read, and a copy that failed is junk it removes.
                 if !deferred { next.ownTokens[location.index] = fetched.token }
                 if bandFailed { next.dirtyBands.insert(location.index) }
+                if !deferred, fetched.omitted == 0 { joinedWhole[location.index] = .some(fetched.token) }
             }
             if !deferred {
                 if bandOutOfReach.isEmpty {
@@ -806,6 +822,7 @@ public actor BandSyncEngine {
         try await retryOutOfReach(
             outOfReach, awaitingRetry: awaitingRetry, highWater: highWater, currentKey: currentKey, state: &state,
             report: &report)
+        return joinedWhole
     }
 
     /// Tries again, lowest version first, what this pull kept aside as beyond the jump bound, now that the rest is
@@ -1168,9 +1185,15 @@ public actor BandSyncEngine {
                 // Before rewriting a band, join every copy of it on the transport: this device may hold less than its
                 // band does (a rolled-back store, a restore over itself), and the new band must contain the old one.
                 var joinReport = BandSyncReport()
-                try await fetchAndJoin([(location, nil)], state: &state, report: &joinReport)
+                let joined = try await fetchAndJoin([(location, nil)], state: &state, report: &joinReport)
                 report.absorb(joinReport)
                 if joinReport.locked || joinReport.storeChanged { return report }
+                // Only over what this attempt read and joined whole: a band with copies left unread, deferred, or
+                // whose fetch failed or was withheld waits, dirty and reported, for a sync that can (P3).
+                guard let read = joined[index] else {
+                    report.ownBandsNotJoined.append(location)
+                    break
+                }
                 let records = try await contents(of: index, keyID: keyID, state: state)
                 let (counter, overflow) = state.counter.addingReportingOverflow(1)
                 guard !overflow else { throw BandSyncError.counterExhausted }
@@ -1197,8 +1220,7 @@ public actor BandSyncEngine {
                     bandCount: state.bandCount, counter: counter, signature: signature, envelope: envelope
                 ).serialized()
                 do {
-                    let token = try await transport.put(
-                        location.name, contents: bytes, expecting: state.ownTokens[index])
+                    let token = try await transport.put(location.name, contents: bytes, expecting: read)
                     state.ownTokens[index] = token
                     state.ownCounters[index] = counter
                     state.accepted[location.name] = token
