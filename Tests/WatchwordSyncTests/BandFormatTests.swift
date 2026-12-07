@@ -84,6 +84,22 @@ struct BandFormatTests {
         }
     }
 
+    /// A kind this version knows and that is never a record (a segment, a snapshot, a band, a retirement record, a
+    /// key wrap): a newer version would not carry it either, so the band is malformed, not of a later version (review
+    /// finding 18).
+    @Test(
+        "a known kind that is never a record refuses the band as malformed, not as needing a newer version",
+        arguments: [EnvelopeKind.vaultKeyWrap, .logSegment, .snapshot, .syncBand, .syncRetirement])
+    func knownKindThatIsNoRecord(_ kind: EnvelopeKind) throws {
+        var record = Self.record(4)
+        record.key.kind = kind
+        record.row?.kind = kind
+        #expect(throws: BandFormatError.notARecordKind(kind.rawValue)) {
+            try BandPayload.parse(Self.payload(records: [record]).encoded(), allowedKinds: [.item])
+        }
+        #expect(!BandSyncEngine.isLaterFormat(BandFormatError.notARecordKind(kind.rawValue)))
+    }
+
     @Test("band and retirement names parse exactly")
     func names() {
         let band = BandLocation(vaultID: Self.vault, device: Self.device, index: 7)

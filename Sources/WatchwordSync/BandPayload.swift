@@ -9,8 +9,12 @@ public enum BandFormatError: Error, Equatable, Sendable {
     /// (docs/adr/0011-state-based-sync.md, "Kinds a reader does not know").
     case laterFormat(UInt8)
     case unsupportedBandCount(Int)
-    /// A record of a critical kind this reader does not carry: the band is refused alone (ADR 0009, ADR 0011).
+    /// A record of a critical kind this reader does not carry: the band is refused alone (ADR 0009, ADR 0011), and the
+    /// report says a newer version is needed.
     case unsupportedRecordKind(UInt8)
+    /// A record of a kind this version knows and that is never a record (a segment, a snapshot, a band, a key wrap):
+    /// the band is malformed, and a newer version would not help (review finding 18).
+    case notARecordKind(UInt8)
     case unknownFlags(UInt8)
     /// Records or counters out of order or repeated: one canonical encoding per band.
     case notCanonical
@@ -69,6 +73,9 @@ public struct BandRecord: Sendable, Hashable {
 public struct BandPayload: Sendable, Hashable {
     static let magic: [UInt8] = Array("WWBD".utf8)
     static let minimumRecordLength = 16 + 1 + 1 + 8 + 16 + 4
+    /// The kinds a vault's sync carries as records (`SyncEngine`'s merger table): a band may hold only these. Any other
+    /// kind this version knows is never a record, so a band naming one is malformed (`notARecordKind`).
+    public static let recordKinds: Set<EnvelopeKind> = [.item, .vaultMetadata, .scanStatus]
 
     public var vaultID: UUID
     public var device: UUID
@@ -160,7 +167,9 @@ public struct BandPayload: Sendable, Hashable {
                     throw BandFormatError.notCanonical
                 }
                 previous = (recordID, rawKind)
-                let kind = EnvelopeKind(rawValue: rawKind).flatMap { allowedKinds.contains($0) ? $0 : nil }
+                let known = EnvelopeKind(rawValue: rawKind)
+                if let known, !recordKinds.contains(known) { throw BandFormatError.notARecordKind(rawKind) }
+                let kind = known.flatMap { allowedKinds.contains($0) ? $0 : nil }
                 guard kind != nil || EnvelopeKind.criticality(ofRawValue: rawKind) == .ignorable else {
                     throw BandFormatError.unsupportedRecordKind(rawKind)
                 }
@@ -302,7 +311,8 @@ public struct RetirementPayload: Sendable, Hashable {
 /// expects. None of the three is believed: the envelope's authenticated context binds all of them, so a container
 /// that lies fails `Envelope.parse`'s byte-for-byte comparison before anything is decrypted, and the signature covers
 /// that envelope with the name. A later format is refused here alone, before anything else is read
-/// (`requiresNewerVersion`). A retirement record carries its band count and counter 0.
+/// (`requiresNewerVersion`). A retirement record carries its band count and counter 0, and a reader refuses any other
+/// counter, so that the record has one encoding.
 public struct BandObject: Sendable, Hashable {
     static let magic: [UInt8] = Array("WWBO".utf8)
     public static let maximumSignatureLength = 512

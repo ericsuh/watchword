@@ -157,6 +157,30 @@ struct AdversarialBandSyncTests {
         #expect(try await writer.item(Self.record(1)).title == "B's edit")
     }
 
+    /// A1 takes a genuine retirement record and rewrites its container's counter, which the signature does not cover
+    /// (the envelope's context binds a band's counter, and a retirement record's is fixed at 0). A record has one
+    /// encoding: the rewritten one is refused, so the store cannot make two objects of one record (review finding 17).
+    @Test("a retirement record whose container counter is not 0 is refused")
+    func retirementCounterIsFixed() async throws {
+        let keys = FakeAccountKeys(seed: 6)
+        let transport = InMemoryBandTransport()
+        let (writer, reader) = await Self.household(keys, transport: transport)
+        let retirement = RetirementLocation(vaultID: Self.vault, retired: Self.c, cleaner: Self.a)
+        let keyID = try await writer.keyring.currentKeyID(vaultID: Self.vault)
+        let payload = RetirementPayload(
+            vaultID: Self.vault, retired: Self.c, cleaner: Self.a, bandCount: 32,
+            counters: Array(repeating: 0, count: 32))
+        let envelope = try await writer.keyring.sealBand(
+            payload.encoded(), context: retirement.envelopeContext(keyID: keyID))
+        let signature = try await writer.keyring.signBand(
+            BandObject.signedMessage(name: retirement.name, envelope: envelope), author: Self.a)
+        let relabelled = BandObject(bandCount: 32, counter: 7, signature: signature, envelope: envelope).serialized()
+        try await transport.create(retirement.name, contents: relabelled)
+        let report = try await reader.pull()
+        #expect(report.rejected == [BandRejection(name: retirement.name, reason: .locationMismatch)])
+        #expect(report.retirementsHeld.isEmpty && report.retired.isEmpty)
+    }
+
     /// A1 copies a genuine band of one vault into another vault's folder, under the same device and index. The context
     /// a reader expects names the vault where it found the band, so the band fails before decryption, even where the
     /// reader holds both vaults' keys.

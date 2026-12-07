@@ -464,8 +464,10 @@ public actor BandSyncEngine {
                     let plaintext = try await keyring.openBand(object.envelope, context: context)
                     report.opened += 1
                     let parsed = try RetirementPayload.parse(plaintext)
+                    // The container's counter is outside the signature; a retirement record's is fixed at 0, so the
+                    // record has one encoding (review finding 17).
                     guard parsed.location == location, parsed.bandCount == state.bandCount,
-                        object.bandCount == state.bandCount
+                        object.bandCount == state.bandCount, object.counter == 0
                     else { throw BandRejectionReason.locationMismatch }
                     payload = parsed
                     break
