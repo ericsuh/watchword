@@ -35,6 +35,36 @@ struct BandPassedOverTests {
         }
     }
 
+    /// A scan status row of `recordID` at `version`, sealed by `device`.
+    static func status(
+        _ observations: [UInt8], _ recordID: UUID, version: UInt64, by device: BandTestClient
+    ) async throws -> StoredRecord {
+        try await device.keyring.sealRecord(
+            observations, recordID: recordID, kind: .scanStatus, schemaVersion: 1, vaultID: H.vault, version: version)
+    }
+
+    /// Writes `device`'s band holding `rows` (all of one band) at `counter`, as that device would write it: a later
+    /// band, a second installation's write at the same counter, or a copy A1 serves again.
+    @discardableResult
+    static func write(_ rows: [StoredRecord], by device: BandTestClient, counter: UInt64, in household: H) async throws
+        -> BandLocation
+    {
+        let index = try await device.band(of: rows[0].recordID)
+        let location = BandLocation(vaultID: H.vault, device: device.deviceID, index: index)
+        await household.base.tamper(
+            location.name,
+            contents: try await device.signedBand(
+                index: index, counter: counter,
+                records: rows.map { BandRecord(key: key($0.recordID), row: $0, erasure: nil) }))
+        return location
+    }
+
+    /// The entries `engine`'s stash keeps of `recordID` from `carrier`, by version.
+    static func stashed(_ recordID: UUID, from carrier: UUID, in state: BandSyncState) -> [UInt64] {
+        let slot = StashKey(recordID: recordID, rawKind: EnvelopeKind.scanStatus.rawValue, carriedBy: carrier)
+        return (state.stash[slot]?.records.map(\.version) ?? []).sorted()
+    }
+
     /// A device of the earlier version that holds one item, so that U5's jump bound has something to measure from.
     static func reader(seed: UInt64) async throws -> (H, BandTestClient, SeededGenerator) {
         let household = await H.make(1)
@@ -72,6 +102,8 @@ struct BandPassedOverTests {
             let handOn = try await a.sync()
             #expect(handOn.bandsWritten.contains(try await a.band(of: recordID)))
             #expect(handOn.recordsRefused.isEmpty)
+            // A revoked device's bands are not listed, so none is reported missing (ADR 0011, "Withholding").
+            #expect(handOn.missing.allSatisfy { $0.device != g && $0.device != r })
         }
         let late = await household.statusDevice(H.randomID(using: &generator))
         try await late.engine.pull()
@@ -211,5 +243,171 @@ struct BandPassedOverTests {
         #expect(await a.store.record(Self.key(recordID)) == good)
         let state = try await upgraded.currentState()
         #expect(state.quarantine.isEmpty && state.stash.isEmpty)
+    }
+
+    /// Review finding NEW-6, how the stash keeps a carrier's bands: a later band replaces what an earlier one held, a
+    /// second write at the same counter (a second installation of the carrier, restored over itself) adds to it, and
+    /// an earlier band (A1 serving it again) changes nothing. Before the fix a slot held one entry; were the same
+    /// counter to replace, or an earlier band to count, the version only the other write held would be lost from the
+    /// only band left to carry it once the carrier is revoked.
+    @Test("a carrier's second write at one counter adds to the stash, and an earlier band changes nothing")
+    func sameCounterAddsEarlierChangesNothing() async throws {
+        var (household, a, generator) = try await Self.reader(seed: 0x9078)
+        let recordID = H.randomID(using: &generator)
+        let c = await household.device(H.randomID(using: &generator))
+        try await Self.write(
+            [try await Self.status([1], recordID, version: 1, by: c)], by: c, counter: 5, in: household)
+        #expect(try await a.sync().passedOver == 1)
+        try await Self.write(
+            [try await Self.status([2], recordID, version: 1, by: c)], by: c, counter: 5, in: household)
+        #expect(try await a.sync().passedOver == 1)
+        #expect(Self.stashed(recordID, from: c.deviceID, in: try await a.state()).count == 2)
+        let rolledBack = try await Self.write(
+            [try await Self.status([3], recordID, version: 1, by: c)], by: c, counter: 3, in: household)
+        #expect(try await a.sync().rollbacks == [rolledBack])
+        #expect(Self.stashed(recordID, from: c.deviceID, in: try await a.state()).count == 2)
+        await household.keys.retire(device: c.deviceID)
+        #expect(try await a.sync().recordsRefused.isEmpty)
+        let late = await household.statusDevice(H.randomID(using: &generator))
+        try await late.engine.pull()
+        #expect(try await Self.observations(recordID, in: late) == [1, 2])
+    }
+
+    /// Review finding NEW-6: a band read with a copy left unread only adds to the stash. C's band at counter 2 has a
+    /// conflict copy sealed under a vault key A does not hold yet (a rotation it has not received); what the copy A
+    /// read passes over joins what A kept from counter 1, and replaces nothing, since the unread copy may hold it.
+    @Test("a band read with a copy deferred adds what it passed over to the stash, and replaces nothing")
+    func deferredCopyOnlyAdds() async throws {
+        var (household, a, generator) = try await Self.reader(seed: 0x9079)
+        let recordID = H.randomID(using: &generator)
+        let c = await household.device(H.randomID(using: &generator))
+        try await Self.write(
+            [try await Self.status([1], recordID, version: 1, by: c)], by: c, counter: 1, in: household)
+        #expect(try await a.sync().passedOver == 1)
+        let location = try await Self.write(
+            [try await Self.status([1, 2], recordID, version: 2, by: c)], by: c, counter: 2, in: household)
+        // The copy: signed by C, sealed under a key only another key store holds.
+        let foreign = FakeAccountKeys(seed: 0x907A)
+        let foreignKey = await foreign.addVaultKey(vaultID: H.vault)
+        await foreign.trust(device: c.deviceID)
+        var counters = Array(repeating: UInt64(0), count: c.bandCount)
+        counters[location.index] = 2
+        let payload = BandPayload(
+            vaultID: H.vault, device: c.deviceID, index: location.index, bandCount: c.bandCount, counter: 2,
+            counters: counters, records: [])
+        let envelope = try await FakeSyncKeyring(deviceID: c.deviceID, keys: foreign).sealBand(
+            payload.encoded(),
+            context: location.envelopeContext(keyID: foreignKey, bandCount: c.bandCount, counter: 2))
+        let signature = try await c.keyring.signBand(
+            BandObject.signedMessage(name: location.name, envelope: envelope), author: c.deviceID)
+        await household.base.plantCopy(
+            location.name,
+            contents: BandObject(bandCount: c.bandCount, counter: 2, signature: signature, envelope: envelope)
+                .serialized())
+        let report = try await a.sync()
+        #expect(report.deferred.contains(location.name))
+        #expect(Self.stashed(recordID, from: c.deviceID, in: try await a.state()) == [1, 2])
+    }
+
+    /// Review finding NEW-6, U5's bound over one pull: a passed-over version within reach raises the bound for the
+    /// bands read after it, as a joined record does. X's band (read first) passes over version 2^20 of one record,
+    /// within reach of A's version 1; Y's passes over version 2^21 of another, within reach of 2^20 only.
+    @Test("a passed-over version within reach raises U5's bound for the bands read after it in the same pull")
+    func passedOverVersionRaisesTheBound() async throws {
+        var (household, a, generator) = try await Self.reader(seed: 0x907B)
+        let ids = [H.randomID(using: &generator), H.randomID(using: &generator)].sorted {
+            $0.uuidString < $1.uuidString
+        }
+        let (x, y) = (await household.device(ids[0]), await household.device(ids[1]))
+        let (first, second) = (H.randomID(using: &generator), H.randomID(using: &generator))
+        try await Self.write(
+            [try await Self.status([1], first, version: 1 << 20, by: x)], by: x, counter: 1, in: household)
+        try await Self.write(
+            [try await Self.status([2], second, version: 1 << 21, by: y)], by: y, counter: 1, in: household)
+        let report = try await a.sync()
+        #expect(report.passedOver == 2 && report.recordsRefused.isEmpty)
+        let state = try await a.state()
+        #expect(Self.stashed(first, from: x.deviceID, in: state) == [1 << 20])
+        #expect(Self.stashed(second, from: y.deviceID, in: state) == [1 << 21])
+    }
+
+    /// Review finding NEW-6: U5's jump bound is for other carriers' entries; this device's own band holds what it
+    /// handed on. A's sync state is lost (its store kept); its own band is then the only carrier of a revoked
+    /// carrier's version 2^21, which A reached in two steps, and is far beyond what its store holds. A reads it back,
+    /// and writes it on when it next writes that band.
+    @Test("a device whose sync state was lost keeps what its own band handed on, whatever its version")
+    func ownBandEntryBeyondTheJumpIsKept() async throws {
+        var (household, a, generator) = try await Self.reader(seed: 0x907C)
+        let recordID = H.randomID(using: &generator)
+        let c = await household.device(H.randomID(using: &generator))
+        for (counter, version) in [(UInt64(1), UInt64(1) << 20), (2, 1 << 21)] {
+            try await Self.write(
+                [try await Self.status([UInt8(counter)], recordID, version: version, by: c)], by: c,
+                counter: counter, in: household)
+            #expect(try await a.sync().passedOver == 1)
+        }
+        await household.keys.retire(device: c.deviceID)
+        let index = try await a.band(of: recordID)
+        #expect(try await a.sync().bandsWritten.contains(index))
+        let restored = BandTestClient(
+            deviceID: a.deviceID, vaultID: H.vault, keys: household.keys, transport: household.base,
+            bandCount: a.bandCount, store: a.store)
+        let report = try await restored.pull()
+        #expect(report.recordsRefused.isEmpty)
+        #expect(Self.stashed(recordID, from: a.deviceID, in: try await restored.state()) == [1 << 21])
+        try await restored.save(H.login(try await H.id(inBand: index, of: restored, using: &generator)))
+        #expect(try await restored.sync().bandsWritten.contains(index))
+        let late = await household.statusDevice(H.randomID(using: &generator))
+        try await late.engine.pull()
+        #expect(try await Self.observations(recordID, in: late) == [2])
+    }
+
+    /// Review finding NEW-6, the hand-on before the next pull: C is revoked and A writes the band C's entry falls in
+    /// (a save) without pulling first. The band still carries what A kept of C, so a device that carries the kind finds
+    /// it, though it never reads C's bands.
+    @Test("a band written after a carrier's revocation, before the next pull, still carries what it passed over")
+    func bandWrittenBeforeTheNextPullCarriesTheRevoked() async throws {
+        var (household, a, generator) = try await Self.reader(seed: 0x907D)
+        let recordID = H.randomID(using: &generator)
+        let c = await household.device(H.randomID(using: &generator))
+        try await Self.write(
+            [try await Self.status([4], recordID, version: 1, by: c)], by: c, counter: 1, in: household)
+        #expect(try await a.sync().passedOver == 1)
+        await household.keys.retire(device: c.deviceID)
+        let index = try await a.band(of: recordID)
+        try await a.save(H.login(try await H.id(inBand: index, of: a, using: &generator)))
+        #expect(try await a.publish().bandsWritten.contains(index))
+        let late = await household.statusDevice(H.randomID(using: &generator))
+        try await late.engine.pull()
+        #expect(try await Self.observations(recordID, in: late) == [4])
+    }
+
+    /// Review finding NEW-6 at an upgrade: one carrier's slot holds two entries, version 2^20 and version 2^21 (each
+    /// within reach when it was passed over). Upgraded, A joins the first; the second is beyond U5's reach of what the
+    /// store holds and stays in the stash, beside nothing, to be tried again: joining one entry of a slot takes out
+    /// that entry alone.
+    @Test("joining one entry of a stashed slot at an upgrade leaves the slot's other entries in the stash")
+    func joiningOneEntryLeavesTheOthers() async throws {
+        var (household, a, generator) = try await Self.reader(seed: 0x907E)
+        let recordID = H.randomID(using: &generator)
+        let c = await household.device(H.randomID(using: &generator))
+        let lower = try await Self.status([1], recordID, version: 1 << 20, by: c)
+        let higher = try await Self.status([1, 2], recordID, version: 1 << 21, by: c)
+        try await Self.write([lower], by: c, counter: 1, in: household)
+        #expect(try await a.sync().passedOver == 1)
+        try await Self.write([lower, higher], by: c, counter: 2, in: household)
+        #expect(try await a.sync().passedOver == 2)
+        var schemas = BandTestClient.schemaVersions
+        schemas[.scanStatus] = 1
+        let upgraded = BandSyncEngine(
+            vaultID: H.vault, deviceID: a.deviceID, store: a.store, stateStore: a.stateStore, transport: household.base,
+            keyring: a.keyring, merger: StatusJoinMerger(keyring: a.keyring),
+            configuration: BandSyncConfiguration(schemaVersions: schemas))
+        let report = try await upgraded.sync()
+        #expect(
+            report.recordsRefused.contains(
+                BandRejection(name: "stash/" + c.deviceID.uuidString, reason: .versionOutOfReach(recordID))))
+        #expect(await a.store.record(Self.key(recordID)) == lower)
+        #expect(Self.stashed(recordID, from: c.deviceID, in: try await upgraded.currentState()) == [1 << 21])
     }
 }
