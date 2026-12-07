@@ -21,6 +21,12 @@ struct AdversarialBandSyncTests {
     static let otherVault = UUID(uuidString: "0B0B0B0B-0000-4000-8000-00000000000B")!
     static let a = UUID(uuidString: "D0000000-0000-4000-8000-0000000000A0")!
     static let b = UUID(uuidString: "D0000000-0000-4000-8000-0000000000B0")!
+    static let c = UUID(uuidString: "D0000000-0000-4000-8000-0000000000C0")!
+
+    /// A fixed record ID, so that which band a record falls in is the same at every run.
+    static func record(_ n: UInt8) -> UUID {
+        UUID(uuid: (0x5E, n, 0, 0, 0, 0, 0x40, 0, 0x80, 0, 0, 0, 0, 0, 0, n))
+    }
 
     static func login(_ id: UUID, title: String) -> Item {
         Item(
@@ -127,6 +133,28 @@ struct AdversarialBandSyncTests {
         #expect(asRecord.retired.isEmpty && asRecord.retirementsHeld.isEmpty)
         #expect(
             asRecord.rejected.map(\.reason) == [.envelope(.kindMismatch(expected: .syncRetirement, actual: .syncBand))])
+    }
+
+    /// A1, or a provider that cannot serve one file (a damaged download, a coordination timeout), makes an object
+    /// under `retired/` unreadable: any file A1 creates at a retirement name will do. It costs that object alone, as a
+    /// broken object does in the log engine: the sync goes on, and this device's own edit is published (review
+    /// finding 4).
+    @Test("an unreadable object under retired/ is refused alone, and the device still publishes its own edit")
+    func unreadableRetirementObject() async throws {
+        let keys = FakeAccountKeys(seed: 5)
+        let transport = InMemoryBandTransport()
+        let (writer, _) = await Self.household(keys, transport: transport)
+        let view = HostileBandTransport(base: transport)
+        let reader = BandTestClient(deviceID: Self.b, vaultID: Self.vault, keys: keys, transport: view)
+        let junk = RetirementLocation(vaultID: Self.vault, retired: Self.c, cleaner: Self.a).name
+        try await transport.create(junk, contents: [1, 2, 3])
+        await view.makeUnreadable(prefix: RetirementLocation.prefix(Self.vault))
+        try await reader.save(Self.login(Self.record(1), title: "B's edit"))
+        let report = try await reader.sync()
+        #expect(report.deferred == [junk])
+        #expect(report.bandsWritten.count == 32)
+        try await writer.pull()
+        #expect(try await writer.item(Self.record(1)).title == "B's edit")
     }
 
     /// A1 copies a genuine band of one vault into another vault's folder, under the same device and index. The context

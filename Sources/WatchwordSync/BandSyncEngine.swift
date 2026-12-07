@@ -436,10 +436,18 @@ public actor BandSyncEngine {
     ) async throws {
         for (location, token) in retirements where !state.cleanedUp.contains(location.retired) {
             if let token, state.accepted[location.name] == token { continue }
-            guard
-                let fetched = try await transport.fetch(
+            // One object the transport cannot serve costs that object alone, as a band's does (`fetchAndJoin`) and as
+            // an object's does in the log engine: anyone who can create a file under `retired/` could otherwise stop
+            // every sync of the vault, own publishing included (review finding 4).
+            let fetched: BandFetch?
+            do {
+                fetched = try await transport.fetch(
                     location.name, maximumLength: 1 << 20, maximumCopies: configuration.maximumCopiesPerBand)
-            else { continue }
+            } catch let error as SyncTransportError where !error.stopsSync {
+                report.deferred.append(location.name)
+                continue
+            }
+            guard let fetched else { continue }
             report.fetched += 1
             var payload: RetirementPayload?
             for copy in Set(fetched.copies) {

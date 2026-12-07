@@ -26,6 +26,9 @@ public actor HostileBandTransport: BandTransport {
     public private(set) var dropped: Set<String> = []
     /// Names whose fetch returns nothing until healed (still listed).
     public private(set) var withheld: Set<String> = []
+    /// Prefixes under which every fetch throws `SyncTransportError.objectUnreadable` until healed: an object the
+    /// provider cannot serve (a damaged download, a coordination timeout), one object at a time.
+    public private(set) var unreadablePrefixes: Set<String> = []
     /// Whether each listing repeats some entries and comes back shuffled.
     public var duplicatesAndReorders: Bool
     /// The probability, in percent, that any one name is left out of a listing.
@@ -80,6 +83,9 @@ public actor HostileBandTransport: BandTransport {
 
     public func fetch(_ name: String, maximumLength: Int, maximumCopies: Int) async throws -> BandFetch? {
         counts.fetches += 1
+        if unreadablePrefixes.contains(where: { name.hasPrefix($0) }) {
+            throw SyncTransportError.objectUnreadable(name)
+        }
         guard !withheld.contains(name) else { return nil }
         if let version = servingStale[name], let bytes = staleHistory[name]?[version] {
             counts.fetchedBytes += bytes.count
@@ -142,6 +148,11 @@ public actor HostileBandTransport: BandTransport {
         withheld.formUnion(names)
     }
 
+    /// Makes every fetch of a name under `prefix` throw `objectUnreadable` until healed.
+    public func makeUnreadable(prefix: String) {
+        unreadablePrefixes.insert(prefix)
+    }
+
     public func setDropPercent(_ percent: Int) {
         dropPercent = percent
     }
@@ -159,6 +170,7 @@ public actor HostileBandTransport: BandTransport {
     public func heal() {
         dropped = []
         withheld = []
+        unreadablePrefixes = []
         frozenListing = nil
         dropPercent = 0
         stalePercent = 0
