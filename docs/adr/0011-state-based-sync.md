@@ -768,30 +768,32 @@ fixed or accepted below. Where a fix trades one cost for another, the trade is s
   store. `pull`, `publish`, `sync`, `erase` (a permanent deletion) and `cleanUp(retired:)`, as decision 1 describes;
   details below where they differ.
 - *Tests* (Swift Testing). `Tests/WatchwordSyncTests`: `BandTransportTests`, `BandFormatTests` (format, P5, kinds that
-  are never records), `BandSyncEngineTests` (enrolment, lazy writing and a merge result that uploads nothing,
-  conflicts, deletion and its order against a stop, rollback, frozen and missing bands and a junk name, a commit per
-  band, registry lag and the refusal epoch, a rolled-back device, a store-only rollback, an own band that cannot be
-  joined whole or has copies left unread, a replay that forces no rewrite, a reused stamp, lost compare-and-swap on
-  both kinds of store, locking, hostile listings, an erasure above the ceiling, an own band over the size limit, a
-  quarantined version superseded, an own band that carries on what its join refused or kept out of reach, one
-  with two refused versions that waits, and a held-back edit written once its carried version joins as the local
-  row), `BandRetirementTests` (P7, a clean-up whose rewrite stops, whose pull stops,
-  that finds the retired ID's version only in its quarantine, any quarantined entry of the ID, or a band changed after
-  its check, its byte-exact containment check, a held retirement record, the hand-on before a record, passed-over
-  records kept through a clean-up and a hand-on, a full stash and two different passed-over versions at one version
-  that refuse one of two clean-ups, the later of two passed-over versions handed on, an upgraded device whose bands it
-  and others read, a learned kind joined from the stash or kept aside for its context, flat cost at 0, 10 and 50
-  retired IDs), `BandFormatTests` also refusing to encode two entries for one record and kind,
+  are never records), `BandSyncEngineTests` (enrolment, lazy writing and a merge result that uploads nothing, conflicts,
+  deletion and its order against a stop, rollback, frozen and missing bands and a junk name, a commit per band, registry
+  lag and the refusal epoch, a rolled-back device, a store-only rollback, an own band that cannot be joined whole or has
+  copies left unread, a replay that forces no rewrite, a reused stamp, lost compare-and-swap on both kinds of store,
+  locking, hostile listings, an erasure above the ceiling, an own band over the size limit, a quarantined version
+  superseded, an own band that carries on what its join refused or kept out of reach, one with two refused versions that
+  waits, and a held-back edit, or another device's held-back row, written once the carried version joins as the local
+  row), `BandRetirementTests` (P7, a clean-up whose rewrite stops, whose pull stops, that finds the retired ID's version
+  only in its quarantine, any quarantined entry of the ID, or a band changed after its check, its byte-exact containment
+  check, a held retirement record, the hand-on before a record, passed-over records kept through a clean-up and a
+  hand-on, a full stash and two different passed-over versions at one version that refuse one of two clean-ups, the
+  later of two passed-over versions handed on, an upgraded device whose bands it and others read, a learned kind joined
+  from the stash, kept aside for its context or left there out of reach and never written beside the store's row, the
+  stash's cap per carrier, a retired band read again that passes over a version the stash does not keep, flat cost at 0,
+  10 and 50 retired IDs), `BandFormatTests` also refusing to encode two entries for one record and kind,
   `LongRunningBandSyncSimulationTests` (P1 and P2 over random histories) and `LongRunningBandSizeTests`.
   `Tests/WatchwordAdversarialTests`: `AdversarialBandSyncTests`, "Adversarial: sync state (prototype)", listed in
   `mise-tasks/test/adversarial-suites.txt` (review finding 19), with the kind swaps above, P6 against A1 and against an
   insider's signed band (each with its exact reason, finding 8), a poisoned row, U5's jump bound, a replayed band, a
-  retirement record with its counter relabelled, a junk and an unreadable retirement record, and a swapped envelope of
-  a record the reader does not hold, an author no registry lists remembered under the epoch (with a retirement record
+  retirement record with its counter relabelled, a junk and an unreadable retirement record, and a swapped envelope of a
+  record the reader does not hold, an author no registry lists remembered under the epoch (with a retirement record
   whose cleaner the registry does not list), an oversized copy of an own band replaced, a passed-over record in the
   wrong band or above the ceiling refused and never kept, a clean-up that deletes nothing while a band it wrote carries
-  another version in a row's place, and a retired band whose token moved after the revocation, deleted when it holds
-  the same bytes and kept when it holds a version written after the revocation or junk.
+  another version in a row's place, and a retired band whose token moved after the revocation, deleted when it holds the
+  same bytes and kept when it holds a version written after the revocation, junk, or a late copy past what a fetch
+  reads.
 
 **Measured sizes** (`LongRunningBandSizeTests`, `WATCHWORD_LONG_TESTS=1`; one device's state; fake sealing, whose
 envelope is the production header and AAD with a 16-byte tag, so record sizes are production sizes, and whose
