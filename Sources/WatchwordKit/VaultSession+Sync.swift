@@ -826,7 +826,7 @@ extension VaultSession {
 
     /// The keys and the account, or `SyncKeyringError.locked`. Every caller below is synchronous from here on, so
     /// a `lock()` cannot land between this check and the use of the keys.
-    private func syncKeys() throws -> (UnlockedKeys, AccountRecord) {
+    func syncKeys() throws -> (UnlockedKeys, AccountRecord) {
         guard let keys, let account else { throw SyncKeyringError.locked }
         return (keys, account)
     }
