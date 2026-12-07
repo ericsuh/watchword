@@ -1,0 +1,183 @@
+import Foundation
+import Testing
+import WatchwordEnvelope
+import WatchwordStore
+import WatchwordTestSupport
+
+@testable import WatchwordSync
+
+@Suite("Band format")
+struct BandFormatTests {
+    static let vault = SyncFixtures.vault
+    static let device = SyncFixtures.deviceA
+
+    static func record(_ n: UInt8, live: Bool = true, erased: Bool = false) -> BandRecord {
+        let id = UUID(uuid: (n, 0, 0, 0, 0, 0, 0x40, 0, 0x80, 0, 0, 0, 0, 0, 0, n))
+        let key = RecordKey(recordID: id, kind: .item)
+        let row =
+            live
+            ? StoredRecord(
+                recordID: id, kind: .item, vaultID: vault, keyID: SyncFixtures.deviceC, version: UInt64(n) + 1,
+                deviceID: SyncFixtures.deviceB, envelope: Array(repeating: n, count: Int(n) + 3)) : nil
+        let erasure =
+            erased
+            ? Erasure(stamp: RecordStamp(version: UInt64(n) + 7, device: device, deleted: true), summary: [n, n]) : nil
+        return BandRecord(key: key, row: row, erasure: erasure)
+    }
+
+    static func payload(
+        records: [BandRecord] = [record(1), record(2, erased: true), record(3, live: false, erased: true)]
+    )
+        -> BandPayload
+    {
+        BandPayload(
+            vaultID: vault, device: device, index: 5, bandCount: 16, counter: 42,
+            counters: (0..<16).map { $0 == 5 ? 42 : UInt64($0) }, records: records)
+    }
+
+    @Test("a band round-trips in one canonical encoding, whatever order its records were given in")
+    func roundTrip() throws {
+        let band = Self.payload()
+        let bytes = band.encoded()
+        let parsed = try BandPayload.parse(bytes, allowedKinds: [.item])
+        #expect(parsed.records.count == 3 && parsed.counter == 42 && parsed.counters == band.counters)
+        #expect(parsed.encoded() == bytes)
+        #expect(Self.payload(records: band.records.reversed()).encoded() == bytes)
+        #expect(Set(parsed.records) == Set(band.records))
+    }
+
+    @Test("a band out of canonical order, with trailing bytes, truncated or of a later format is refused")
+    func hostileBytes() throws {
+        let bytes = Self.payload().encoded()
+        #expect(throws: BandFormatError.trailingBytes) { try BandPayload.parse(bytes + [0], allowedKinds: [.item]) }
+        #expect(throws: BandFormatError.truncated) {
+            try BandPayload.parse(Array(bytes.dropLast()), allowedKinds: [.item])
+        }
+        var later = bytes
+        later[4] = 2
+        #expect(throws: BandFormatError.laterFormat(2)) { try BandPayload.parse(later, allowedKinds: [.item]) }
+        // Two records swapped: the encoder sorts, so swap the encoded records by hand.
+        let one = Self.payload(records: [Self.record(1)]).encoded()
+        let two = Self.payload(records: [Self.record(2)]).encoded()
+        let header = 4 + 1 + 16 + 16 + 2 + 2 + 8 + 16 * 8
+        var swapped = Array(one[..<header]) + SyncPayload.littleEndian(UInt32(2))
+        swapped += Array(two[(header + 4)...]) + Array(one[(header + 4)...])
+        #expect(throws: BandFormatError.notCanonical) { try BandPayload.parse(swapped, allowedKinds: [.item]) }
+        var huge = Array(one[..<header]) + SyncPayload.littleEndian(UInt32.max)
+        huge += Array(one[(header + 4)...])
+        #expect(throws: BandFormatError.countTooLarge) { try BandPayload.parse(huge, allowedKinds: [.item]) }
+    }
+
+    @Test("an unknown ignorable kind is passed over and an unknown critical kind refuses the band (ADR 0009)")
+    func unknownKinds() throws {
+        var ignorable = Self.record(4)
+        ignorable.key.kind = .scanStatus
+        ignorable.row?.kind = .scanStatus
+        let passed = try BandPayload.parse(
+            Self.payload(records: [Self.record(1), ignorable]).encoded(), allowedKinds: [.item])
+        #expect(passed.records.count == 1 && passed.passedOver == 1)
+        var critical = Self.record(4)
+        critical.key.kind = .vaultMetadata
+        critical.row?.kind = .vaultMetadata
+        #expect(throws: BandFormatError.unsupportedRecordKind(EnvelopeKind.vaultMetadata.rawValue)) {
+            try BandPayload.parse(Self.payload(records: [critical]).encoded(), allowedKinds: [.item])
+        }
+    }
+
+    @Test("band and retirement names parse exactly")
+    func names() {
+        let band = BandLocation(vaultID: Self.vault, device: Self.device, index: 7)
+        #expect(band.name == "vault/\(Self.vault.uuidString)/band/\(Self.device.uuidString)/07")
+        #expect(BandLocation(name: band.name) == band)
+        #expect(BandLocation(name: BandLocation(vaultID: Self.vault, device: Self.device, index: 31).name)?.index == 31)
+        for bad in [
+            band.name.replacingOccurrences(of: "/07", with: "/7"),
+            band.name.replacingOccurrences(of: "/07", with: "/007"),
+            band.name.replacingOccurrences(of: "/07", with: "/256"),
+            band.name.lowercased(),
+            band.name + "/",
+            band.name.replacingOccurrences(of: "/band/", with: "/log/"),
+        ] {
+            #expect(BandLocation(name: bad) == nil, "\(bad)")
+        }
+        let retirement = RetirementLocation(vaultID: Self.vault, retired: SyncFixtures.deviceB, cleaner: Self.device)
+        #expect(RetirementLocation(name: retirement.name) == retirement)
+        #expect(RetirementLocation(name: band.name) == nil && BandLocation(name: retirement.name) == nil)
+    }
+
+    @Test("a retirement record and a band's container round-trip, and a later format is refused")
+    func retirementAndContainer() throws {
+        let record = RetirementPayload(
+            vaultID: Self.vault, retired: SyncFixtures.deviceB, cleaner: Self.device, bandCount: 32,
+            counters: (0..<32).map(UInt64.init), revocation: [1, 2, 3])
+        #expect(try RetirementPayload.parse(record.encoded()) == record)
+        let object = BandObject(bandCount: 32, counter: 9, signature: [7, 7], envelope: [1, 2, 3])
+        #expect(try BandObject.parse(object.serialized()) == object)
+        var later = object.serialized()
+        later[4] = 9
+        #expect(throws: BandFormatError.laterFormat(9)) { try BandObject.parse(later) }
+        var odd = object.serialized()
+        odd[5] = 33
+        #expect(throws: BandFormatError.unsupportedBandCount(33)) { try BandObject.parse(odd) }
+    }
+}
+
+/// P5 (docs/adr/0011-state-based-sync.md, "Tests"): the band assignment is total and stable. Every record ID maps to
+/// exactly one band in 0 to N − 1 under a given key, the same on every device and every run. Here over the fakes'
+/// keyed checksum; production known-answer vectors from Python's `hmac` are phase 2's, with the real keyring.
+@Suite("Band assignment (P5)")
+struct BandAssignmentTests {
+    @Test(
+        "the reduction is the digest's low bits, so every digest has exactly one band below N", arguments: [16, 32, 64])
+    func reduction(_ count: Int) {
+        #expect(BandFormat.band(ofDigest: 0, bandCount: count) == 0)
+        #expect(BandFormat.band(ofDigest: UInt64.max, bandCount: count) == count - 1)
+        #expect(BandFormat.band(ofDigest: 0x0123_4567_89AB_CDEF, bandCount: count) == 0xEF & (count - 1))
+        #expect(BandFormat.band(ofDigest: UInt64(count) * 1_000_003 + 5, bandCount: count) == 5)
+    }
+
+    @Test(
+        "every record falls in exactly one band, the same on every device and every call, and every band is used",
+        arguments: [16, 32, 64])
+    func totalAndStable(_ count: Int) async throws {
+        let keys = FakeAccountKeys(seed: 5)
+        let keyID = await keys.addVaultKey(vaultID: SyncFixtures.vault)
+        let a = FakeSyncKeyring(deviceID: SyncFixtures.deviceA, keys: keys)
+        let b = FakeSyncKeyring(deviceID: SyncFixtures.deviceB, keys: keys)
+        var generator = SeededGenerator(seed: TestEnvironment.seed(fallback: 0x5BA4D) &+ UInt64(count))
+        var used: Set<Int> = []
+        for _ in 0..<1_000 {
+            let id = UUID.random(using: &generator)
+            let first = try await a.bandDigest(of: id, vaultID: SyncFixtures.vault, keyID: keyID)
+            #expect(try await a.bandDigest(of: id, vaultID: SyncFixtures.vault, keyID: keyID) == first)
+            #expect(try await b.bandDigest(of: id, vaultID: SyncFixtures.vault, keyID: keyID) == first)
+            let band = BandFormat.band(ofDigest: first, bandCount: count)
+            #expect((0..<count).contains(band))
+            used.insert(band)
+        }
+        #expect(used.count == count)
+    }
+
+    @Test("another key assigns records differently, so a former member cannot tell bands after a rotation")
+    func keyedByTheVaultKey() async throws {
+        let keys = FakeAccountKeys(seed: 6)
+        let first = await keys.addVaultKey(vaultID: SyncFixtures.vault)
+        let second = await keys.addVaultKey(vaultID: SyncFixtures.vault)
+        let keyring = FakeSyncKeyring(deviceID: SyncFixtures.deviceA, keys: keys)
+        var generator = SeededGenerator(seed: 0x0A55)
+        var moved = 0
+        for _ in 0..<200 {
+            let id = UUID.random(using: &generator)
+            let before = try await keyring.bandDigest(of: id, vaultID: SyncFixtures.vault, keyID: first)
+            let after = try await keyring.bandDigest(of: id, vaultID: SyncFixtures.vault, keyID: second)
+            if BandFormat.band(ofDigest: before, bandCount: 32) != BandFormat.band(ofDigest: after, bandCount: 32) {
+                moved += 1
+            }
+        }
+        #expect(moved > 150)
+        await keyring.lock()
+        await #expect(throws: SyncKeyringError.locked) {
+            try await keyring.bandDigest(of: UUID(), vaultID: SyncFixtures.vault, keyID: first)
+        }
+    }
+}

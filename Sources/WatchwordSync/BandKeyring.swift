@@ -1,0 +1,40 @@
+import Foundation
+import WatchwordEnvelope
+
+/// The band engine's only access to keys (docs/adr/0011-state-based-sync.md, "Prototype plan": keys only through
+/// ports, the band key included), so that `WatchwordSync` stays free of CryptoKit and testable on Linux. Prototype
+/// phase 1: `WatchwordTestSupport.FakeSyncKeyring` implements it over its keyed checksum.
+///
+/// Phase 2: `VaultSession`'s `VaultSyncAdapter` implements it with `RecordCipher` under the vault key for sealing and
+/// opening, `DualSignature` (the account key's and the device's, as segments now) under a signature domain of its own
+/// for bands, and `bandDigest` as the ADR specifies, checked against known-answer vectors from Python's `hmac`.
+public protocol BandKeyring: Sendable {
+    /// The ID of the vault key bands are sealed under now. Throws `SyncKeyringError.locked` when no key is resident.
+    func currentKeyID(vaultID: UUID) async throws -> UUID
+
+    /// The keyed digest that assigns `recordID` to a band under the vault key `keyID`: the first 8 bytes of
+    /// `HMAC-SHA256(K_band, recordID)`, big-endian, with `K_band = HKDF-SHA256(vault key, salt: vaultID ‖ keyID, info:
+    /// "WW-sync-band-v1")` (ADR 0011, decision 1, "Bands"). The engine reduces it modulo the band count
+    /// (`BandFormat.band(ofDigest:bandCount:)`). The same on every device and every run for one key; needs the key,
+    /// so throws `locked` without it and `unknownKey` for a key this keyring does not hold.
+    func bandDigest(of recordID: UUID, vaultID: UUID, keyID: UUID) async throws -> UInt64
+
+    /// Seals `payload` as an envelope bound to `context` (whose `keyID` names the key). Throws `locked` or `unknownKey`.
+    func sealBand(_ payload: [UInt8], context: EnvelopeContext) async throws -> [UInt8]
+
+    /// Opens an envelope whose expected context the engine derived from where it found it, after `Envelope.parse`
+    /// against that context. Throws `locked`, `unknownKey` or `authenticationFailed`.
+    func openBand(_ envelope: [UInt8], context: EnvelopeContext) async throws -> [UInt8]
+
+    /// Signs `BandObject.signedMessage(name:envelope:)` as this device, for an object at `name` it writes.
+    func signBand(_ message: [UInt8], author: UUID) async throws -> [UInt8]
+
+    /// Checks that `signature` over `message` was made by `author` and that `author` may write to `vaultID`. Needs
+    /// public keys only, so it works while locked. Throws `untrustedAuthor` or `authenticationFailed`; a revoked
+    /// device's signature does not verify (decision 3's forward-only rule: what was accepted before stays joined).
+    func verifyBand(_ signature: [UInt8], over message: [UInt8], author: UUID, vaultID: UUID) async throws
+
+    /// The device IDs the account's registry shows revoked for `vaultID` (docs/02-architecture.md §7.8): their bands
+    /// are only listed, never fetched, and a retirement record of one is acted on (ADR 0011, "Retired bands").
+    func retiredAuthors(vaultID: UUID) async -> Set<UUID>
+}
