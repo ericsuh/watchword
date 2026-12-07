@@ -144,6 +144,12 @@ public struct BandSyncReport: Sendable {
     /// Devices whose bands could not be listed (review finding R5-4): left for the next sync, and expected of nothing
     /// this one (`missing`). This device's own, at a publish, keeps every band unwritten.
     public var listingsDeferred: [UUID] = []
+    /// This device's own bands could not be listed (review Info I): nothing is written until they can be, since only
+    /// the listing tells a reset from a deleted band (open question 4), so no edit of this device's reaches anyone
+    /// meanwhile. Its own report, beside `listingsDeferred`, because it is the one listing failure that stops this
+    /// device publishing: A1 can cause it for good by planting names under the prefix (`listingTooLarge`), and the
+    /// person must be told that their changes are not leaving the device. The listing error, as the transport gave it.
+    public var ownBandsUnlisted: SyncTransportError?
     /// Bands this sync left for later: a key this device does not hold yet, or the vault locked.
     public var deferred: [String] = []
     /// The vault locked part-way: what was joined so far is kept, nothing more is opened or written.
@@ -195,6 +201,7 @@ public struct BandSyncReport: Sendable {
         stashFull += other.stashFull
         handOnDeferred += other.handOnDeferred
         listingsDeferred += other.listingsDeferred
+        ownBandsUnlisted = ownBandsUnlisted ?? other.ownBandsUnlisted
         deferred += other.deferred
         locked = locked || other.locked
         storeChanged = storeChanged || other.storeChanged
@@ -411,6 +418,7 @@ public actor BandSyncEngine {
                 entries = try await transport.list(prefix: BandLocation.prefix(vaultID, device: device))
             } catch let error as SyncTransportError where Self.listingDefers(error) {
                 report.listingsDeferred.append(device)
+                if device == deviceID { report.ownBandsUnlisted = error }
                 listed.remove(device)
                 continue
             }
@@ -1483,6 +1491,7 @@ public actor BandSyncEngine {
                 own = try await transport.list(prefix: BandLocation.prefix(vaultID, device: deviceID))
             } catch let error as SyncTransportError where Self.listingDefers(error) {
                 report.listingsDeferred.append(deviceID)
+                report.ownBandsUnlisted = error
                 return report
             }
             if !own.contains(where: { BandLocation(name: $0.name)?.device == deviceID }) {
