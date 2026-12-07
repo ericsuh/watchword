@@ -4,8 +4,7 @@ import WatchwordSync
 /// The `BandTransport` contract (docs/adr/0011-state-based-sync.md, "Transports"), as checks any test target can run
 /// against any band transport, as `SyncTransportContract` does for `SyncTransport`: names listed by prefix with a
 /// token that moves with every change and only then; copies fetched within bounds, the current one first; a device's
-/// own band replaced only over the token it read; deletion of every copy; retirement records written once. Each check
-/// returns what it found wrong.
+/// own band replaced only over the token it read. Each check returns what it found wrong.
 public enum BandTransportContract {
     public static let vault = UUID(uuidString: "0A0A0A0A-0000-4000-8000-00000000000A")!
     public static let otherVault = UUID(uuidString: "0B0B0B0B-0000-4000-8000-00000000000B")!
@@ -32,8 +31,6 @@ public enum BandTransportContract {
         found += try await listingAndTokens(try await make())
         found += try await conditionalReplacement(try await make(), staleWrites: staleWrites)
         found += try await bounds(try await make())
-        found += try await deletion(try await make())
-        found += try await retirementRecords(try await make())
         return found
     }
 
@@ -121,39 +118,5 @@ public enum BandTransportContract {
             return ["a copy past the count was counted as oversized: \(String(describing: one))"]
         }
         return []
-    }
-
-    public static func deletion(_ transport: any BandTransport) async throws -> [String] {
-        _ = try await transport.put(name, contents: [1], expecting: nil)
-        try await transport.delete(name)
-        try await transport.delete(name)
-        var found: [String] = []
-        if try await !transport.list(prefix: prefix).isEmpty { found.append("a deleted band is still listed") }
-        if try await transport.fetch(name, maximumLength: 100, maximumCopies: 4) != nil {
-            found.append("a deleted band fetched")
-        }
-        if (try? await transport.put(name, contents: [2], expecting: nil)) == nil {
-            found.append("a deleted band could not be written again")
-        }
-        return found
-    }
-
-    public static func retirementRecords(_ transport: any BandTransport) async throws -> [String] {
-        var found: [String] = []
-        let record = RetirementLocation(vaultID: vault, retired: deviceB, cleaner: deviceA).name
-        try await transport.create(record, contents: [1])
-        do {
-            try await transport.create(record, contents: [2])
-            found.append("a retirement record was written twice")
-        } catch BandTransportError.objectExists(let existing) {
-            if existing != record { found.append("objectExists named \(existing)") }
-        }
-        if try await transport.fetch(record, maximumLength: 100, maximumCopies: 4)?.copies != [[1]] {
-            found.append("the retirement record changed")
-        }
-        if try await transport.list(prefix: RetirementLocation.prefix(vault)).map(\.name) != [record] {
-            found.append("the retirement record is not listed")
-        }
-        return found
     }
 }

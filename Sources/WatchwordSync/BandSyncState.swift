@@ -106,12 +106,12 @@ public struct BandSyncState: Sendable, Hashable {
     /// This device's own deletions recorded in `erasures` and not yet known to be committed: applied again, if the row
     /// is still the one read, whenever the state is loaded (review finding 11).
     public var pendingErasures: [RecordKey: PendingErasure] = [:]
-    /// For every band or retirement record name, the token it had when this device last accepted it: it is fetched
+    /// For every band name, the token it had when this device last accepted it: it is fetched
     /// again only when the token moves.
     public var accepted: [String: BandChangeToken] = [:]
     /// For every name refused, or held, for a reason that stands until the token or the reader's registry, keys or
     /// format change (a bad signature by a known author, an author the registry does not list, a failed AEAD, a
-    /// malformed payload, a retirement record of a device not revoked here), the token it had: it is fetched again when
+    /// malformed payload), the token it had: it is fetched again when
     /// the token moves, or when `refusalEpoch` does (review findings 2, 14 and N4). A refusal that is the reader's (a
     /// merge that failed, a version out of reach, the vault locked) is never here: such a name is fetched again at the
     /// next sync.
@@ -124,7 +124,7 @@ public struct BandSyncState: Sendable, Hashable {
     /// The least counter each band must have, from the counters tables of later bands of its device: a band served
     /// below it is frozen (ADR 0011, "Withholding").
     public var floors: [BandKey: UInt64] = [:]
-    /// Bands whose accepted versions held at least one record: what a hand-on or a clean-up has to carry on. An empty
+    /// Bands whose accepted versions held at least one record: what a hand-on has to carry on. An empty
     /// band of a retired device brought nothing, so it costs no rewrite.
     public var carrying: Set<BandKey> = []
     /// Records refused alone, kept aside with the device whose band carried them (review finding 3, U5): never stored,
@@ -134,16 +134,11 @@ public struct BandSyncState: Sendable, Hashable {
     /// Records of an ignorable kind this device does not carry, passed over unread and kept byte for byte with the
     /// device whose band carried them (review finding N5), as the log engine's `SyncStash` keeps them: the latest a
     /// carrier's bands held. What this device's own bands, and the bands of a device retired here, carried is written on
-    /// in this device's own bands (`BandSyncEngine.publish`), so that a hand-on or a clean-up loses none of it. Never
+    /// in this device's own bands (`BandSyncEngine.publish`), so that a hand-on loses none of it. Never
     /// stored, merged or opened while the kind is not carried; once a version carries it, each entry is joined through
     /// the path a band's record takes and leaves (review finding NEW-2). Phase 2 persists and signs it as the log's
     /// stash is.
     public var stash: [StashKey: OpaqueBandRecord] = [:]
-    /// Devices a record of which the stash had no room for (`BandSyncConfiguration.maximumStashedPerDevice`): no
-    /// clean-up of them by this device deletes anything.
-    public var stashDropped: Set<UUID> = []
-    /// Retired devices whose retirement record this device acted on: their bands are junk from then on.
-    public var cleanedUp: Set<UUID> = []
     /// Retired devices whose joined content this device has handed on by rewriting its own bands (ADR 0011,
     /// decision 3, "The hand-on").
     public var handedOn: Set<UUID> = []

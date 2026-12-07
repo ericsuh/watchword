@@ -48,8 +48,8 @@ public struct BandRecord: Sendable, Hashable {
 
 /// A record of an ignorable kind a reader does not carry (ADR 0009), kept byte for byte as its band encoded it (review
 /// finding N5), as the log engine's `SyncStash` keeps one: the reader can neither open nor merge it, but carries it on
-/// in its own bands where no other device would (the hand-on, a clean-up), and a reader that carries the kind reads it
-/// as any other record.
+/// in its own bands where no other device would (the hand-on), and a reader that carries the kind reads it as any other
+/// record.
 public struct OpaqueBandRecord: Sendable, Hashable {
     public var recordID: UUID
     public var rawKind: UInt8
@@ -299,84 +299,7 @@ extension BandPayload {
     }
 }
 
-/// A retirement record's plaintext (ADR 0011, "Cleaning up a retired ID"): written by the cleaning device in place of
-/// a retired device ID's bands, before deleting them, sealed under the vault key in an envelope of kind
-/// `.syncRetirement`.
-///
-/// ```
-/// magic "WWBR"  formatVersion u8 = 1
-/// vaultID 16  retired 16  cleaner 16  bandCount u16
-/// counters: bandCount × u64   (the highest counter the cleaner accepted from each band of the retired ID; 0: none)
-/// revocationLength u16  revocation   (the registry entry that revoked it: opaque here, phase 2 fills and checks it)
-/// ```
-public struct RetirementPayload: Sendable, Hashable {
-    static let magic: [UInt8] = Array("WWBR".utf8)
-    static let maximumRevocationLength = 4096
-
-    public var vaultID: UUID
-    public var retired: UUID
-    public var cleaner: UUID
-    public var bandCount: Int
-    public var counters: [UInt64]
-    /// The registry entry that revoked the retired ID, as the account's registry names it. Opaque in phase 1: the
-    /// fakes have no registry, and a reader acts on the record only once its own keyring reports the ID retired
-    /// (`BandKeyring.retiredAuthors`), whatever this says.
-    public var revocation: [UInt8]
-
-    public init(
-        vaultID: UUID, retired: UUID, cleaner: UUID, bandCount: Int, counters: [UInt64], revocation: [UInt8] = []
-    ) {
-        self.vaultID = vaultID
-        self.retired = retired
-        self.cleaner = cleaner
-        self.bandCount = bandCount
-        self.counters = counters
-        self.revocation = revocation
-    }
-
-    public var location: RetirementLocation {
-        RetirementLocation(vaultID: vaultID, retired: retired, cleaner: cleaner)
-    }
-
-    public func encoded() -> [UInt8] {
-        var out = Self.magic + [BandFormat.version]
-        out += SyncPayload.bytes(vaultID) + SyncPayload.bytes(retired) + SyncPayload.bytes(cleaner)
-        out += SyncPayload.littleEndian(UInt16(bandCount))
-        for value in counters { out += SyncPayload.littleEndian(value) }
-        out += SyncPayload.littleEndian(UInt16(revocation.count)) + revocation
-        return out
-    }
-
-    public static func parse(_ bytes: [UInt8]) throws -> RetirementPayload {
-        var reader = ByteReader(bytes)
-        do {
-            guard try reader.read(4) == magic else { throw BandFormatError.badMagic }
-            let version = try reader.byte()
-            guard version == BandFormat.version else { throw BandFormatError.laterFormat(version) }
-            let vaultID = try reader.uuid()
-            let retired = try reader.uuid()
-            let cleaner = try reader.uuid()
-            let bandCount = Int(try reader.uint16())
-            guard BandFormat.bandCounts.contains(bandCount) else {
-                throw BandFormatError.unsupportedBandCount(bandCount)
-            }
-            guard bandCount <= reader.remaining / 8 else { throw BandFormatError.countTooLarge }
-            var counters: [UInt64] = []
-            for _ in 0..<bandCount { counters.append(try reader.uint64()) }
-            let length = Int(try reader.uint16())
-            guard length <= maximumRevocationLength else { throw BandFormatError.entryTooLarge(length) }
-            let revocation = try reader.read(length)
-            guard reader.remaining == 0 else { throw BandFormatError.trailingBytes }
-            return RetirementPayload(
-                vaultID: vaultID, retired: retired, cleaner: cleaner, bandCount: bandCount, counters: counters,
-                revocation: revocation)
-        } catch SyncFormatError.truncated {
-            throw BandFormatError.truncated
-        }
-    }
-}
-
-/// A sealed band or retirement record and its author's signature: what a band transport stores.
+/// A sealed band and its author's signature: what a band transport stores.
 ///
 /// ```
 /// magic "WWBO"  formatVersion u8 = 1  bandCount u16  counter u64  signatureLength u16  signature  envelope (the rest)
@@ -387,8 +310,7 @@ public struct RetirementPayload: Sendable, Hashable {
 /// expects. None of the three is believed: the envelope's authenticated context binds all of them, so a container
 /// that lies fails `Envelope.parse`'s byte-for-byte comparison before anything is decrypted, and the signature covers
 /// that envelope with the name. A later format is refused here alone, before anything else is read
-/// (`requiresNewerVersion`). A retirement record carries its band count and counter 0, and a reader refuses any other
-/// counter, so that the record has one encoding.
+/// (`requiresNewerVersion`).
 public struct BandObject: Sendable, Hashable {
     static let magic: [UInt8] = Array("WWBO".utf8)
     public static let maximumSignatureLength = 512

@@ -8,8 +8,8 @@ import WatchwordTestSupport
 @testable import WatchwordSync
 
 /// The state-based sync prototype's checks against hostile stores and signers (docs/adr/0011-state-based-sync.md, phase
-/// 1): the two envelope kinds it adds (`syncBand`, `syncRetirement`), bands moved, relabelled, replayed or tampered
-/// with, junk and unreadable retirement records, and records a signed band should not carry (P6).
+/// 1): the envelope kind it adds (`syncBand`), bands moved, relabelled, replayed or tampered with, unreadable bands,
+/// a revoked device's bands written again after the revocation, and records a signed band should not carry (P6).
 ///
 /// Listed in `mise-tasks/test/adversarial-suites.txt` (review finding 19), though the ADR is proposed and the engine a
 /// prototype beside `SyncEngine`: a rename, a disabled test or a skip then fails CI instead of passing silently.
@@ -108,83 +108,24 @@ struct AdversarialBandSyncTests {
         #expect(report.joined == 0 && items.isEmpty)
     }
 
-    /// A1 files a genuine retirement record under a band name, and a genuine band under a retirement record's name:
-    /// neither is read as the other, so a store cannot make a device act on a clean-up nobody signed as one, or join a
-    /// record of the wrong kind.
-    @Test("a retirement record and a band cannot stand in for each other")
-    func retirementAndBandKinds() async throws {
-        let keys = FakeAccountKeys(seed: 3)
-        let transport = InMemoryBandTransport()
-        let (writer, reader) = await Self.household(keys, transport: transport)
-        let retirement = RetirementLocation(vaultID: Self.vault, retired: Self.b, cleaner: Self.a)
-        let keyID = try await writer.keyring.currentKeyID(vaultID: Self.vault)
-        let payload = RetirementPayload(
-            vaultID: Self.vault, retired: Self.b, cleaner: Self.a, bandCount: 32,
-            counters: Array(repeating: 0, count: 32))
-        let envelope = try await writer.keyring.sealBand(
-            payload.encoded(), context: retirement.envelopeContext(keyID: keyID))
-        let signature = try await writer.keyring.signBand(
-            BandObject.signedMessage(name: retirement.name, envelope: envelope), author: Self.a)
-        let record = BandObject(bandCount: 32, counter: 0, signature: signature, envelope: envelope).serialized()
-        let bandName = BandLocation(vaultID: Self.vault, device: Self.a, index: 3).name
-        await transport.tamper(bandName, contents: record)
-        let asBand = try await reader.pull()
-        #expect(
-            asBand.rejected.map(\.reason) == [.envelope(.kindMismatch(expected: .syncBand, actual: .syncRetirement))])
-
-        let band = try await writer.signedBand(index: 3, counter: 1, records: [])
-        let otherRetirement = RetirementLocation(vaultID: Self.vault, retired: Self.a, cleaner: Self.b)
-        await transport.tamper(otherRetirement.name, contents: band)
-        let asRecord = try await reader.pull()
-        #expect(asRecord.retired.isEmpty && asRecord.retirementsHeld.isEmpty)
-        #expect(
-            asRecord.rejected.map(\.reason) == [.envelope(.kindMismatch(expected: .syncRetirement, actual: .syncBand))])
-    }
-
-    /// A1, or a provider that cannot serve one file (a damaged download, a coordination timeout), makes an object
-    /// under `retired/` unreadable: any file A1 creates at a retirement name will do. It costs that object alone, as a
-    /// broken object does in the log engine: the sync goes on, and this device's own edit is published (review
-    /// finding 4).
-    @Test("an unreadable object under retired/ is refused alone, and the device still publishes its own edit")
-    func unreadableRetirementObject() async throws {
+    /// A1, or a provider that cannot serve a file (a damaged download, a coordination timeout), makes another device's
+    /// bands unreadable. Each costs that band alone, as a broken object does in the log engine: the sync goes on, and
+    /// this device's own edit is published (review finding 4).
+    @Test("an unreadable band of another device is left for later alone, and the device still publishes its own edit")
+    func unreadableBand() async throws {
         let keys = FakeAccountKeys(seed: 5)
         let transport = InMemoryBandTransport()
         let (writer, _) = await Self.household(keys, transport: transport)
+        try await writer.sync()
         let view = HostileBandTransport(base: transport)
         let reader = BandTestClient(deviceID: Self.b, vaultID: Self.vault, keys: keys, transport: view)
-        let junk = RetirementLocation(vaultID: Self.vault, retired: Self.c, cleaner: Self.a).name
-        try await transport.create(junk, contents: [1, 2, 3])
-        await view.makeUnreadable(prefix: RetirementLocation.prefix(Self.vault))
+        await view.makeUnreadable(prefix: BandLocation.prefix(Self.vault, device: Self.a))
         try await reader.save(Self.login(Self.record(1), title: "B's edit"))
         let report = try await reader.sync()
-        #expect(report.deferred == [junk])
+        #expect(report.deferred == (0..<32).map { BandLocation(vaultID: Self.vault, device: Self.a, index: $0).name })
         #expect(report.bandsWritten.count == 32)
         try await writer.pull()
         #expect(try await writer.item(Self.record(1)).title == "B's edit")
-    }
-
-    /// A1 takes a genuine retirement record and rewrites its container's counter, which the signature does not cover
-    /// (the envelope's context binds a band's counter, and a retirement record's is fixed at 0). A record has one
-    /// encoding: the rewritten one is refused, so the store cannot make two objects of one record (review finding 17).
-    @Test("a retirement record whose container counter is not 0 is refused")
-    func retirementCounterIsFixed() async throws {
-        let keys = FakeAccountKeys(seed: 6)
-        let transport = InMemoryBandTransport()
-        let (writer, reader) = await Self.household(keys, transport: transport)
-        let retirement = RetirementLocation(vaultID: Self.vault, retired: Self.c, cleaner: Self.a)
-        let keyID = try await writer.keyring.currentKeyID(vaultID: Self.vault)
-        let payload = RetirementPayload(
-            vaultID: Self.vault, retired: Self.c, cleaner: Self.a, bandCount: 32,
-            counters: Array(repeating: 0, count: 32))
-        let envelope = try await writer.keyring.sealBand(
-            payload.encoded(), context: retirement.envelopeContext(keyID: keyID))
-        let signature = try await writer.keyring.signBand(
-            BandObject.signedMessage(name: retirement.name, envelope: envelope), author: Self.a)
-        let relabelled = BandObject(bandCount: 32, counter: 7, signature: signature, envelope: envelope).serialized()
-        try await transport.create(retirement.name, contents: relabelled)
-        let report = try await reader.pull()
-        #expect(report.rejected == [BandRejection(name: retirement.name, reason: .locationMismatch)])
-        #expect(report.retirementsHeld.isEmpty && report.retired.isEmpty)
     }
 
     /// A1 replays an old genuine band of another device, under a moved token (a rollback, or a deleted file served
@@ -210,26 +151,8 @@ struct AdversarialBandSyncTests {
         #expect(try await b.item(id).title == "v2")
     }
 
-    /// A1 creates junk under a retirement record's name. It is refused for its bytes, costs one fetch until its token
-    /// moves, and stops nothing: the device publishes its own edit.
-    @Test("a junk retirement record is refused once, and stops nothing")
-    func junkRetirementRecord() async throws {
-        let keys = FakeAccountKeys(seed: 7)
-        let transport = InMemoryBandTransport()
-        let (writer, reader) = await Self.household(keys, transport: transport)
-        let junk = RetirementLocation(vaultID: Self.vault, retired: Self.c, cleaner: Self.a).name
-        try await transport.create(junk, contents: [1, 2, 3])
-        try await reader.save(Self.login(Self.record(5), title: "B's edit"))
-        let report = try await reader.sync()
-        #expect(report.rejected == [BandRejection(name: junk, reason: .format(.truncated))])
-        #expect(report.bandsWritten.count == 32)
-        #expect(try await reader.sync().fetched == 0)
-        try await writer.pull()
-        #expect(try await writer.item(Self.record(5)).title == "B's edit")
-    }
-
     /// The second review's PoC-N4 (and I5). Anyone who can create a file in the vault's folder (A1, or in phase 2 a
-    /// member on a file provider, A4) adds band names and a retirement record under device IDs no registry lists, each
+    /// member on a file provider, A4) adds band names under device IDs no registry lists, each
     /// a well-formed container and envelope (the context is public) with any signature. Each is refused as
     /// `untrustedAuthor` and remembered under the verification epoch, so it costs one fetch per change of the reader's
     /// registry or keys, never one per sync, while a registry that lagged is still looked at again once it moves.
@@ -249,27 +172,15 @@ struct AdversarialBandSyncTests {
             await household.base.tamper(
                 name, contents: try await forger.signedBand(index: index, counter: 1, records: []))
         }
-        let location = RetirementLocation(vaultID: H.vault, retired: b.deviceID, cleaner: stranger)
-        let keyID = try await forger.keyring.currentKeyID(vaultID: H.vault)
-        let envelope = try await forger.keyring.sealBand(
-            RetirementPayload(
-                vaultID: H.vault, retired: b.deviceID, cleaner: stranger, bandCount: 32,
-                counters: Array(repeating: 0, count: 32)
-            ).encoded(), context: location.envelopeContext(keyID: keyID))
-        let signature = try await forger.keyring.signBand(
-            BandObject.signedMessage(name: location.name, envelope: envelope), author: stranger)
-        try await household.base.create(
-            location.name,
-            contents: BandObject(bandCount: 32, counter: 0, signature: signature, envelope: envelope).serialized())
 
         let first = try await b.pull()
-        #expect(first.fetched == names.count + 1)
-        #expect(first.rejected.count == names.count + 1)
+        #expect(first.fetched == names.count)
+        #expect(first.rejected.count == names.count)
         #expect(first.rejected.allSatisfy { $0.reason == .keyring(.untrustedAuthor(stranger)) })
         for _ in 0..<3 { #expect(try await b.pull().fetched == 0) }
         // The registry moves: everything refused under the old epoch is looked at once more, then remembered again.
         await household.keys.trust(device: H.randomID(using: &generator))
-        #expect(try await b.pull().fetched == names.count + 1)
+        #expect(try await b.pull().fetched == names.count)
         #expect(try await b.pull().fetched == 0)
     }
 
@@ -278,7 +189,7 @@ struct AdversarialBandSyncTests {
     /// beside it. No reader can ever read it, and nothing but the owner's own `put` removes it. The owner never writes a
     /// band that large, so the copy is not its own: it is reported and replaced by the band's next write, which still
     /// joins every copy it can read first (here a second installation's genuine version), so nothing genuine is lost,
-    /// the owner's edit reaches the other device, and no band is left dirty to hold a clean-up back.
+    /// the owner's edit reaches the other device, and no band is left dirty.
     @Test("an oversized copy planted beside an own band is replaced, after every readable copy is joined")
     func oversizedOwnCopyIsReplaced() async throws {
         let household = await H.make(2, conflicts: .keepBoth)
@@ -646,18 +557,18 @@ extension AdversarialBandSyncTests {
     }
 }
 
-/// The clean-up against a rolled-back store and against moved tokens (third review of phase 1, findings NEW-1 and
-/// NEW-4).
+/// A revoked device's bands after the revocation (ADR 0011, decision 3; third review of phase 1, finding NEW-4, which
+/// clean-up's deferral leaves as a test that nothing is fetched and nothing is lost).
 extension AdversarialBandSyncTests {
-    /// Review finding NEW-1 (PoC-NEW1). A8, which can replace the cleaner's record store with an older file and leaves
-    /// its band state alone, rolls A's store back to before record X; R, a device that never saw A's later version of
-    /// X, edits X and is then revoked. A stores R's version, and its merge of R's version with its own published one
-    /// fails (their join does not fit one record, F1.4 and SEC9), so A's own band carries its published version on in
-    /// X's place (N2) and R's version stays in A's store alone. The clean-up used to count A's later version as holding
-    /// R's and deleted R's bands, leaving R's edit on no band anywhere. It now compares bytes, so it deletes nothing
-    /// until the merge succeeds; then it goes through, and a device joining afterwards gets both versions.
-    @Test("a clean-up deletes nothing while a band it wrote carries another version in a row's place")
-    func cleanUpRefusesWhileAVersionIsCarriedInARowsPlace() async throws {
+    /// Review finding NEW-1 (PoC-NEW1), without clean-up. A8, which can replace A's record store with an older file and
+    /// leaves its band state alone, rolls A's store back to before record X; R, a device that never saw A's later
+    /// version of X, edits X and is then revoked. A stores R's version, and its merge of R's version with its own
+    /// published one fails (their join does not fit one record, F1.4 and SEC9), so A's band carries its published
+    /// version on in X's place (N2) and R's version waits in A's store, held back. R's bands are never fetched again,
+    /// so A's store is where R's edit lives until the merge succeeds; then A writes the join, and a device joining
+    /// afterwards gets both versions.
+    @Test("a revoked device's version held back behind a version a band carries on reaches a later device")
+    func heldBackRetiredVersionReachesALaterDevice() async throws {
         let household = await H.make(2)
         let (a, r) = (household.devices[0], household.devices[1])
         try await household.settle()
@@ -675,7 +586,7 @@ extension AdversarialBandSyncTests {
         #expect(try await a.item(x).title == "edit by R")
         await household.keys.retire(device: r.deviceID)
         let switchboard = MergeSwitch(failing: [x])
-        let cleaner = BandSyncEngine(
+        let engine = BandSyncEngine(
             vaultID: H.vault, deviceID: a.deviceID, store: a.store, stateStore: a.stateStore,
             transport: household.base, keyring: a.keyring,
             merger: SwitchableBandMerger(base: FakeItemMerger(keyring: a.keyring), switchboard: switchboard),
@@ -683,16 +594,14 @@ extension AdversarialBandSyncTests {
         // Another edit in X's band writes it: R's row is held back, and is not reported as an own write (note D).
         let beside = try await H.id(inBand: try await a.band(of: x), of: a, using: &generator)
         try await a.save(H.login(beside, title: "beside X"))
-        let written = try await cleaner.sync()
+        let written = try await engine.sync()
         #expect(written.bandsWritten == [try await a.band(of: x)])
         #expect(written.ownWritesHeldBack.isEmpty)
         #expect(try await a.state().heldBack[key] != nil)
-        await #expect(throws: BandSyncError.ownBandsNotConfirmed) { try await cleaner.cleanUp(retired: r.deviceID) }
-        let names = await household.base.allObjects.keys
-        #expect(names.filter { BandLocation(name: $0)?.device == r.deviceID }.count == 32)
-        #expect(!names.contains { RetirementLocation(name: $0) != nil })
+        #expect(
+            await household.base.allObjects.keys.filter { BandLocation(name: $0)?.device == r.deviceID }.count == 32)
         await switchboard.heal()
-        #expect(try await cleaner.cleanUp(retired: r.deviceID).deleted.count == 32)
+        try await engine.sync()
         let late = await household.device(H.randomID(using: &generator))
         try await late.pull()
         let seen = String(reflecting: try await late.item(x))
@@ -707,20 +616,18 @@ extension AdversarialBandSyncTests {
         /// A1 replaced the band with bytes that are no band.
         case junk
         /// A1, or a revoked installation on a file provider, put the late version behind more unchanged copies than a
-        /// fetch reads: what is read adds nothing, and what is not read could hold anything.
+        /// fetch reads.
         case copiesLeftUnread
     }
 
-    /// Review finding NEW-4 (PoC-NEW4). After R's revocation, a token of R's bands moves: the provider (A1, or a
-    /// provider that rewrites metadata, here every token), a revoked installation of R that still holds the vault key
-    /// and writes once more (it signs as R, which no longer verifies), or A1 putting junk there. Retired bands are never
-    /// fetched again, so the clean-up's check that each was accepted at its listed token used to fail for good, on every
-    /// device. Now the cleaner fetches such a band once more and deletes it only if joining it would change nothing it
-    /// holds (A's row, which contains R's version, counts as holding it); it accepts nothing from it (decision 3), so a
-    /// version R wrote after the revocation reaches no store, and a band that adds something or cannot be read whole
-    /// (its copies past what a fetch reads) keeps the clean-up waiting, every bit as before.
+    /// Review finding NEW-4 (PoC-NEW4), without clean-up. After R's revocation a token of R's bands moves: the provider
+    /// (A1, or a provider that rewrites metadata, here every token), a revoked installation of R that still holds the
+    /// vault key and writes once more (it signs as R, which no longer verifies), or A1 putting junk there. A revoked
+    /// device's bands are never fetched again, whatever their tokens (decision 3), so nothing R wrote after the
+    /// revocation reaches any store; and since nothing deletes them, R's bands stay, and what A and B joined of R before
+    /// the revocation stays joined and is handed on.
     @Test(
-        "a retired band whose token moved after the revocation is deleted only if it adds nothing",
+        "a revoked device's band whose token moved after the revocation is never fetched, and nothing is lost",
         arguments: TokenMove.allCases)
     func movedRetiredBand(_ move: TokenMove) async throws {
         let household = await H.make(3)
@@ -756,23 +663,19 @@ extension AdversarialBandSyncTests {
             }
             await household.base.plantCopy(name, contents: afterRevocation)
         }
-        guard move != .sameBytes else {
-            try await b.sync()
-            #expect(try await a.engine.cleanUp(retired: r.deviceID).deleted.count == 32)
-            try await b.sync()
-            #expect(try await b.item(y).title == "A's edit of R's item")
-            return
-        }
         for _ in 0..<2 {
             for device in [a, b] {
-                try await device.sync()
-                await #expect(throws: BandSyncError.retiredBandsNotJoined(r.deviceID)) {
-                    try await device.engine.cleanUp(retired: r.deviceID)
-                }
-                #expect(await device.store.record(lateRow.key) == nil)
+                let report = try await device.sync()
+                #expect(report.rejected.isEmpty, "\(move)")
+                #expect(await device.store.record(lateRow.key) == nil, "\(move)")
+                #expect(try await device.item(y).title == "A's edit of R's item", "\(move)")
             }
         }
         #expect(
             await household.base.allObjects.keys.filter { BandLocation(name: $0)?.device == r.deviceID }.count == 32)
+        let fresh = await household.device(H.randomID(using: &generator))
+        try await fresh.pull()
+        #expect(try await fresh.item(y).title == "A's edit of R's item")
+        #expect(await fresh.store.record(lateRow.key) == nil)
     }
 }

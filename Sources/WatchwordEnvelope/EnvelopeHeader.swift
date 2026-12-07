@@ -36,9 +36,6 @@ public enum EnvelopeKind: UInt8, Sendable, Hashable, CaseIterable {
     /// presented as a log segment, a snapshot or a record, or the reverse. Critical (128 and above, ADR 0009): a
     /// reader that does not know it must not pass a band over as advisory. Prototype phase 1; nothing writes it yet.
     case syncBand = 128
-    /// The record an administrator's device writes in place of a retired device ID's bands before deleting them
-    /// (ADR 0011, "Cleaning up a retired ID"). Critical, as the ADR requires.
-    case syncRetirement = 129
 }
 
 /// What a sync reader that does not know a record kind does with a record of it (ADR 0009), in the spirit of X.509's

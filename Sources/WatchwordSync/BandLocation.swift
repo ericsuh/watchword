@@ -10,8 +10,6 @@ public enum BandFormat {
     public static let defaultBandCount = 32
     /// The band counts the prototype accepts: powers of two, so that `digest mod N` has no bias.
     public static let bandCounts: Set<Int> = [1, 2, 4, 8, 16, 32, 64, 128, 256]
-    /// The `schemaVersion` of a retirement record's envelope context.
-    public static let retirementSchemaVersion: UInt64 = 1
 
     /// A record's band: its keyed digest (the first 8 bytes of `HMAC-SHA256(K_band, recordID)`, big-endian, which only
     /// the keyring can compute) modulo the band count, a power of two.
@@ -82,47 +80,5 @@ public struct BandLocation: Hashable, Sendable {
         EnvelopeContext(
             recordID: device, vaultID: vaultID, schemaVersion: Self.schemaVersion(bandCount: bandCount, index: index),
             kind: .syncBand, keyID: keyID, recordVersion: counter)
-    }
-}
-
-/// Where a retirement record lives (ADR 0011, "Cleaning up a retired ID"):
-/// `vault/<vaultID>/retired/<retired deviceID>/<cleaning deviceID>`, written once by the cleaning device. Two
-/// administrators cleaning up at once write two records under two names; either suffices.
-public struct RetirementLocation: Hashable, Sendable {
-    public let vaultID: UUID
-    public let retired: UUID
-    /// The device that cleaned up, and whose signature the record must carry.
-    public let cleaner: UUID
-
-    public init(vaultID: UUID, retired: UUID, cleaner: UUID) {
-        self.vaultID = vaultID
-        self.retired = retired
-        self.cleaner = cleaner
-    }
-
-    public static func prefix(_ vaultID: UUID) -> String {
-        SyncObjectLocation.vaultPrefix(vaultID) + "retired/"
-    }
-
-    public var name: String {
-        Self.prefix(vaultID) + retired.uuidString + "/" + cleaner.uuidString
-    }
-
-    public init?(name: String) {
-        let parts = name.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
-        guard parts.count == 5, parts[0] == "vault", parts[2] == "retired",
-            let vaultID = SyncObjectLocation.uuid(parts[1]), let retired = SyncObjectLocation.uuid(parts[3]),
-            let cleaner = SyncObjectLocation.uuid(parts[4])
-        else { return nil }
-        self.init(vaultID: vaultID, retired: retired, cleaner: cleaner)
-        guard self.name == name else { return nil }
-    }
-
-    /// The retired device as record ID; the record version is unused (0). The cleaner is bound by the signature over
-    /// the name and by the payload, which must name it.
-    public func envelopeContext(keyID: UUID) -> EnvelopeContext {
-        EnvelopeContext(
-            recordID: retired, vaultID: vaultID, schemaVersion: BandFormat.retirementSchemaVersion,
-            kind: .syncRetirement, keyID: keyID, recordVersion: 0)
     }
 }

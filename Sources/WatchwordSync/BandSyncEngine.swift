@@ -25,7 +25,7 @@ public struct BandSyncConfiguration: Sendable {
     /// and the report counts it (`quarantineFull`).
     public var maximumQuarantinedPerDevice = 256
     /// Records of a kind this device does not carry kept per carrying device (`BandSyncState.stash`); past it a record
-    /// is not kept, the report counts it (`stashFull`), and no clean-up of that device by this one deletes anything.
+    /// is not kept on this device, and the report counts it (`stashFull`).
     public var maximumStashedPerDevice = 4096
 
     public init(schemaVersions: [EnvelopeKind: UInt64], bandCount: Int = BandFormat.defaultBandCount) {
@@ -43,20 +43,10 @@ public struct BandSyncConfiguration: Sendable {
 }
 
 public enum BandSyncError: Error, Equatable, Sendable {
-    /// `sync`, `pull`, `publish`, `erase` or `cleanUp` was called while another of them was running.
+    /// `sync`, `pull`, `publish` or `erase` was called while another of them was running.
     case syncInProgress
     /// The stored state is for another band count: a different N is a later format (ADR 0011, decision 1).
     case bandCountChanged(stored: Int, configured: Int)
-    /// A clean-up of a device the registry does not show revoked: a device that is merely silent is never cleaned up
-    /// (ADR 0011, "Cleaning up a retired ID").
-    case notRevoked(UUID)
-    /// The cleaning device could not confirm that all its own bands are on the transport, so it deletes nothing.
-    case ownBandsNotConfirmed
-    /// The cleaning device cannot show that everything it took from the retired ID is in its own bands (review finding
-    /// N1): it holds some of it only aside (the quarantine), or a band of that ID is listed at a token it did not accept
-    /// (refused for a reason of its own, deferred, or never read before the revocation). It deletes nothing; a device
-    /// that accepted every band of the ID can clean it up.
-    case retiredBandsNotJoined(UUID)
     /// No counter above the last one exists.
     case counterExhausted
     /// The store lists none of this device's bands although it enrolled: a reset (§7.10). Nothing is uploaded unasked;
@@ -64,7 +54,7 @@ public enum BandSyncError: Error, Equatable, Sendable {
     case resetSuspected
 }
 
-/// Why a band or retirement record was ignored whole (ADR 0011, "Band contents and integrity").
+/// Why a band was ignored whole (ADR 0011, "Band contents and integrity").
 public enum BandRejectionReason: Sendable, Equatable {
     case format(BandFormatError)
     case envelope(EnvelopeError)
@@ -103,7 +93,7 @@ public struct BandRejection: Sendable, Equatable {
     }
 }
 
-/// What one pull, publish or clean-up did.
+/// What one pull or publish did.
 public struct BandSyncReport: Sendable {
     /// Listing entries returned, duplicates included.
     public var listed = 0
@@ -129,7 +119,7 @@ public struct BandSyncReport: Sendable {
     public var rollbacks: [BandLocation] = []
     /// Bands held below the counter a later band of their device says they reached: frozen, reported.
     public var frozen: [BandLocation] = []
-    /// Bands of a device this reader expects (it enrolled, and is not retired or cleaned up) that the listing lacks:
+    /// Bands of a device this reader expects (it enrolled, and is not retired) that the listing lacks:
     /// withheld or deleted, reported.
     public var missing: [BandLocation] = []
     /// A band or record of a later format or an unknown critical kind was refused alone.
@@ -147,10 +137,6 @@ public struct BandSyncReport: Sendable {
     /// The store changed under a band's join (the person saved meanwhile): nothing of that band was applied, and the
     /// next sync fetches it again. Each band's join is committed alone, so the other bands stand (review finding 15).
     public var storeChanged = false
-    /// Retirement records acted on, by retired device.
-    public var retired: [UUID] = []
-    /// Retirement records held until this device's registry shows the device revoked.
-    public var retirementsHeld: [UUID] = []
     /// Own bands written, by index.
     public var bandsWritten: [Int] = []
     /// Own bands left dirty because this sync could not join every copy the transport holds under the name (copies past
@@ -171,16 +157,10 @@ public struct BandSyncReport: Sendable {
     /// of that band no longer carries the other version, and the band is then written (review findings N2 and NEW-5).
     /// Another device's row held back that way is not listed (note D): it is in that device's bands.
     public var ownWritesHeldBack: [RecordKey] = []
-    /// Bytes uploaded in bands and retirement records.
+    /// Bytes uploaded in bands.
     public var uploadedBytes = 0
     /// Conditional writes that lost the compare-and-swap and were joined and written again.
     public var lostCompareAndSwap = 0
-    /// Band names deleted by a clean-up.
-    public var deleted: [String] = []
-    /// Retired devices whose versions this device holds only aside, in its quarantine: their bands are fetched no more
-    /// (decision 3), so nothing but the person brings those versions back, and no clean-up of them by this device
-    /// deletes anything (review finding N1).
-    public var retiredHeldAside: [UUID] = []
 
     public init() {}
 
@@ -203,8 +183,6 @@ public struct BandSyncReport: Sendable {
         deferred += other.deferred
         locked = locked || other.locked
         storeChanged = storeChanged || other.storeChanged
-        retired += other.retired
-        retirementsHeld += other.retirementsHeld
         bandsWritten += other.bandsWritten
         ownBandsNotJoined += other.ownBandsNotJoined
         ownCopiesOversized += other.ownCopiesOversized
@@ -213,8 +191,6 @@ public struct BandSyncReport: Sendable {
         ownWritesHeldBack += other.ownWritesHeldBack
         uploadedBytes += other.uploadedBytes
         lostCompareAndSwap += other.lostCompareAndSwap
-        deleted += other.deleted
-        retiredHeldAside = Array(Set(retiredHeldAside).union(other.retiredHeldAside)).sorted { $0.precedes($1) }
     }
 }
 
@@ -232,8 +208,8 @@ public struct BandSyncReport: Sendable {
 ///   and band, in that order; ignores whole any copy that fails a check; joins every record of every copy that passes
 ///   through the `RecordMerger`; joins a band below the high-water mark and reports it; and commits the join to the
 ///   store conditionally on the rows it read.
-/// - A retired device's bands are listed and never fetched; a retirement record is acted on once the registry shows
-///   the device revoked. `cleanUp` is the administrator's clean-up.
+/// - A retired device's bands are never fetched again; what this device joined of them is handed on in its own bands
+///   (decision 3). They stay on the transport: retired-ID clean-up is deferred (ADR 0011).
 ///
 /// Erasures are part of the joined state (ADR 0011, "Deletions"). `erase` is this device's own permanent deletion.
 public actor BandSyncEngine {
@@ -343,183 +319,6 @@ public actor BandSyncEngine {
         }
     }
 
-    /// The administrator's clean-up of a retired device ID (ADR 0011, "Cleaning up a retired ID"), in the ADR's order:
-    /// join what this device accepts of it (a pull: after the revocation, nothing new is accepted, decision 3), write
-    /// all N of its own bands and confirm they are listed, write the retirement record, and only then delete that ID's
-    /// bands. Who may clean up (an administrator on the head held, in a shared vault) is phase 2's; here any device of
-    /// the account may, as in a private vault.
-    @discardableResult
-    public func cleanUp(retired: UUID) async throws -> BandSyncReport {
-        try await exclusively {
-            guard await self.keyring.retiredAuthors(vaultID: self.vaultID).contains(retired) else {
-                throw BandSyncError.notRevoked(retired)
-            }
-            var state = try await self.loadSettledState()
-            var report = try await self.pull(state: &state)
-            // A pull that locked or met a save has not joined everything: nothing is deleted, and the caller hears so as
-            // it would after the publish (review note I2).
-            guard !report.locked, !report.storeChanged else { throw BandSyncError.ownBandsNotConfirmed }
-            // Never-lose-data before clean-up progress (P7, review finding N1): what this device took from the retired
-            // ID must be in what it writes, so nothing of it may be held only aside, and every band of it listed must
-            // be one this device accepted at the token listed now. A band it refused for a reason of its own (a merge
-            // that failed, a version out of reach, the quarantine full), deferred, or never read before the revocation
-            // is fetched no more, so it would be gone.
-            guard !state.quarantine.contains(where: { $0.carriedBy == retired }), !state.stashDropped.contains(retired)
-            else { throw BandSyncError.retiredBandsNotJoined(retired) }
-            // A band listed at a token this device did not accept (its token moved after the revocation, by the
-            // provider, A1 or a revoked installation still writing, or it was never read) is fetched once more and
-            // deleted only if it adds nothing to what this device holds (review finding NEW-4). Nothing of it is
-            // accepted: decision 3 holds.
-            let checked = try await self.retiredTokens(retired)
-            for (name, tokens) in checked.sorted(by: { $0.key < $1.key })
-            where !(tokens.count == 1 && state.accepted[name] == tokens.first) {
-                guard try await self.addsNothing(name, state: state) else {
-                    throw BandSyncError.retiredBandsNotJoined(retired)
-                }
-            }
-            state.dirtyBands = Set(0..<state.bandCount)
-            try await self.stateStore.saveBandState(state)
-            var written: [RecordKey: BandRecord] = [:]
-            var writtenOpaque: [StashSlot: OpaqueBandRecord] = [:]
-            let published = try await self.publish(state: &state, written: &written, writtenOpaque: &writtenOpaque)
-            report.absorb(published)
-            // Everything joined from the retired ID is in the store now (its bands are fetched no more, decision 3), so
-            // what this publish wrote must be the store and the erasures as they stand after it, byte for byte (review
-            // findings 1 and NEW-1): a band that carried another version in a record's place, or held a row back, does
-            // not hold what was joined, and nor does a publish that stopped early (a save meanwhile, the vault locked,
-            // a compare-and-swap lost too often, a band not joined whole) and left a band holding anything unwritten.
-            // Nothing is deleted then. A band left unwritten that holds nothing loses nothing, so this one rule replaces
-            // the check that every band was written (the third review's mutation run).
-            guard Self.holds(written, everything: try await self.joinedState(state)) else {
-                throw BandSyncError.ownBandsNotConfirmed
-            }
-            // Every record of a kind this device does not carry that the retired ID's bands held must be in what it
-            // wrote, byte for byte: it cannot tell whether another version holds it (review finding N5).
-            for (key, kept) in state.stash where key.carriedBy == retired {
-                guard writtenOpaque[StashSlot(recordID: key.recordID, rawKind: key.rawKind)] == kept else {
-                    throw BandSyncError.retiredBandsNotJoined(retired)
-                }
-            }
-            let own = try await self.transport.list(prefix: BandLocation.prefix(self.vaultID, device: self.deviceID))
-            var listed: [String: Set<BandChangeToken>] = [:]
-            for entry in own { listed[entry.name, default: []].insert(entry.token) }
-            for index in 0..<state.bandCount {
-                let name = BandLocation(vaultID: self.vaultID, device: self.deviceID, index: index).name
-                guard let token = state.ownTokens[index], listed[name] == [token] else {
-                    throw BandSyncError.ownBandsNotConfirmed
-                }
-            }
-            let location = RetirementLocation(vaultID: self.vaultID, retired: retired, cleaner: self.deviceID)
-            let payload = RetirementPayload(
-                vaultID: self.vaultID, retired: retired, cleaner: self.deviceID, bandCount: state.bandCount,
-                counters: (0..<state.bandCount).map { state.highWater[BandKey(device: retired, index: $0)] ?? 0 })
-            let keyID = try await self.keyring.currentKeyID(vaultID: self.vaultID)
-            let envelope = try await self.keyring.sealBand(
-                payload.encoded(), context: location.envelopeContext(keyID: keyID))
-            let signature = try await self.keyring.signBand(
-                BandObject.signedMessage(name: location.name, envelope: envelope), author: self.deviceID)
-            let bytes = BandObject(bandCount: state.bandCount, counter: 0, signature: signature, envelope: envelope)
-                .serialized()
-            do {
-                try await self.transport.create(location.name, contents: bytes)
-                report.uploadedBytes += bytes.count
-            } catch BandTransportError.objectExists {
-                // Written by an earlier clean-up of this device that stopped before deleting: it stands.
-            }
-            // Only what was checked: a band of the ID changed since (a revoked installation still writing, or A1) is
-            // not deleted unread.
-            let theirs = try await self.retiredTokens(retired)
-            guard theirs == checked else { throw BandSyncError.retiredBandsNotJoined(retired) }
-            for name in theirs.keys.sorted() {
-                try await self.transport.delete(name)
-                report.deleted.append(name)
-            }
-            self.forget(retired, in: &state)
-            state.cleanedUp.insert(retired)
-            try await self.stateStore.saveBandState(state)
-            return report
-        }
-    }
-
-    /// Every name listed under the retired ID's bands, with every token it is listed under.
-    private func retiredTokens(_ retired: UUID) async throws -> [String: Set<BandChangeToken>] {
-        var tokens: [String: Set<BandChangeToken>] = [:]
-        for entry in try await transport.list(prefix: BandLocation.prefix(vaultID, device: retired))
-        where BandLocation(name: entry.name)?.device == retired {
-            tokens[entry.name, default: []].insert(entry.token)
-        }
-        return tokens
-    }
-
-    /// Every carried record the store holds, and every erasure this device knows: what a clean-up's bands must hold.
-    private func joinedState(_ state: BandSyncState) async throws -> (
-        rows: [RecordKey: StoredRecord], erasures: [RecordKey: Erasure]
-    ) {
-        var rows: [RecordKey: StoredRecord] = [:]
-        for kind in configuration.schemaVersions.keys {
-            for row in try await store.records(in: vaultID, kind: kind) { rows[row.key] = row }
-        }
-        return (rows, state.erasures.filter { configuration.schemaVersions[$0.key.kind] != nil })
-    }
-
-    /// Whether the bands written hold everything joined, byte for byte: every row the store holds, and every erasure
-    /// this device knows (review finding NEW-1). Neither a later version nor an erasure is taken for a row: a version
-    /// carried on in its place (review finding N2) was written because the two could not be joined, so it need not
-    /// hold it.
-    static func holds(
-        _ written: [RecordKey: BandRecord],
-        everything joined: (rows: [RecordKey: StoredRecord], erasures: [RecordKey: Erasure])
-    ) -> Bool {
-        joined.rows.allSatisfy { written[$0.key]?.row == $0.value }
-            && joined.erasures.allSatisfy { written[$0.key]?.erasure == $0.value }
-    }
-
-    /// Whether a retired band listed at a token this device did not accept adds nothing to what it holds (review
-    /// finding NEW-4): every copy under the name, read whole, passes the band's checks that need no author (container,
-    /// kind and context, the AEAD, the payload's location), and joining it would change no row and no erasure, and every
-    /// record it passes over is kept here, byte for byte, as that device's. Nothing is joined or kept: decision 3 accepts
-    /// nothing new of a revoked ID. Its signature is not asked for, since a revoked device's never verifies, and is not
-    /// needed: a band that adds nothing loses nothing when deleted, whoever wrote it. Anything else, a copy that does not
-    /// open included, keeps the clean-up waiting.
-    private func addsNothing(_ name: String, state: BandSyncState) async throws -> Bool {
-        guard let location = BandLocation(name: name), location.vaultID == vaultID, location.index < state.bandCount
-        else { return false }
-        let fetched: BandFetch?
-        do {
-            fetched = try await transport.fetch(
-                name, maximumLength: configuration.maximumBandLength, maximumCopies: configuration.maximumCopiesPerBand)
-        } catch let error as SyncTransportError where !error.stopsSync {
-            return false
-        }
-        // Every copy, or none: a copy left unread could hold anything. The token it was read at need not be checked
-        // here: deletion lists the names again and goes ahead only at the tokens of the first listing.
-        guard let fetched, fetched.omitted == 0 else { return false }
-        var working = Working(erasures: state.erasures)
-        for copy in Self.distinct(fetched.copies) {
-            do {
-                let object = try BandObject.parse(copy)
-                let header = try EnvelopeHeader.parse(object.envelope, expecting: .syncBand).header
-                guard object.bandCount == state.bandCount else { return false }
-                let context = location.envelopeContext(
-                    keyID: header.keyID, bandCount: object.bandCount, counter: object.counter)
-                _ = try Envelope.parse(object.envelope, expecting: context)
-                let opened = try await open(object, context: context, at: location, state: state)
-                // A record's own checks (its context, band and ceiling) are not asked for either: they decide what is
-                // accepted, and nothing here is; a record that fails them and would change nothing loses nothing.
-                for record in opened.payload.records { try await join(record, into: &working, state: state) }
-                for record in opened.payload.passedOverRecords {
-                    let key = StashKey(recordID: record.recordID, rawKind: record.rawKind, carriedBy: location.device)
-                    guard state.stash[key] == record else { return false }
-                }
-            } catch let error where Self.isFatal(error) {
-                throw error
-            } catch {
-                return false
-            }
-        }
-        return working.joinsThatChanged == 0
-    }
-
     /// The state this engine holds now, for tests and phase 2's screens.
     public func currentState() async throws -> BandSyncState {
         try await loadState()
@@ -596,21 +395,15 @@ public actor BandSyncEngine {
             }
         }
         var bands: [(BandLocation, BandChangeToken?)] = []
-        var retirements: [(RetirementLocation, BandChangeToken?)] = []
         for (name, token) in tokens {
             if let location = BandLocation(name: name), location.vaultID == vaultID {
                 bands.append((location, token))
-            } else if let location = RetirementLocation(name: name), location.vaultID == vaultID {
-                retirements.append((location, token))
             }
         }
         bands.sort { $0.0.name < $1.0.name }
-        retirements.sort { $0.0.name < $1.0.name }
 
         // The hand-on (ADR 0011, decision 3): a device that has stopped being accepted had its content joined here;
-        // this device writes again each own band that holds what it brought, so a device joining later finds it. Before
-        // any retirement record is acted on, whatever its counters say: they are the cleaner's word, and an equal
-        // counter need not mean equal content (review finding 10).
+        // this device writes again each own band that holds what it brought, so a device joining later finds it.
         for device in retired.subtracting(state.handedOn) where device != deviceID {
             for index in 0..<state.bandCount where state.carrying.contains(BandKey(device: device, index: index)) {
                 state.dirtyBands.insert(index)
@@ -619,11 +412,10 @@ public actor BandSyncEngine {
         }
 
         try await joinLearnedKinds(state: &state, report: &report)
-        try await processRetirements(retirements, retired: retired, state: &state, report: &report)
 
         let candidates = bands.filter { location, token in
             guard location.index < state.bandCount else { return false }
-            if state.cleanedUp.contains(location.device) || retired.contains(location.device) { return false }
+            if retired.contains(location.device) { return false }
             if let token, state.accepted[location.name] == token || state.refused[location.name] == token {
                 return false
             }
@@ -631,9 +423,6 @@ public actor BandSyncEngine {
         }
         try await fetchAndJoin(candidates, state: &state, report: &report)
         noteWithholding(bands.map(\.0), retired: retired, state: &state, report: &report)
-        report.retiredHeldAside = Set(state.quarantine.map(\.carriedBy)).intersection(retired).sorted {
-            $0.precedes($1)
-        }
         try await stateStore.saveBandState(state)
         return report
     }
@@ -646,7 +435,7 @@ public actor BandSyncEngine {
     /// the next pull. So a kind is never both in the store and in the stash for long, and the stash's entries of
     /// a kind this device carries are never written on (`opaqueContents`). Every carrier's entries are joined, a live
     /// device's included, which stands in for fetching its bands again: what the stash dropped when it was full is
-    /// not (`stashDropped`).
+    /// not, and stays in its carrier's bands (`stashFull`).
     private func joinLearnedKinds(state: inout BandSyncState, report: inout BandSyncReport) async throws {
         let learned = state.stash.filter { key, _ in carriedKind(key.rawKind) != nil }.sorted {
             ($0.key.recordID.uuidString, $0.key.rawKind, $0.key.carriedBy.uuidString)
@@ -712,7 +501,7 @@ public actor BandSyncEngine {
         var devices = Set(state.highWater.keys.map(\.device))
         if state.enrolled { devices.insert(deviceID) }
         for device in devices.sorted(by: { $0.precedes($1) }) {
-            guard !retired.contains(device), !state.cleanedUp.contains(device) else { continue }
+            guard !retired.contains(device) else { continue }
             if device == deviceID, !state.enrolled { continue }
             let mine = (0..<state.bandCount).map { BandKey(device: device, index: $0) }
             let absent = mine.filter { !present.contains($0) }
@@ -725,18 +514,6 @@ public actor BandSyncEngine {
                     report.frozen.append(BandLocation(vaultID: vaultID, device: device, index: key.index))
                 }
             }
-        }
-    }
-
-    private func forget(_ device: UUID, in state: inout BandSyncState) {
-        for index in 0..<state.bandCount {
-            let key = BandKey(device: device, index: index)
-            state.highWater[key] = nil
-            state.floors[key] = nil
-            state.carrying.remove(key)
-            let name = BandLocation(vaultID: vaultID, device: device, index: index).name
-            state.accepted[name] = nil
-            state.refused[name] = nil
         }
     }
 
@@ -782,80 +559,6 @@ public actor BandSyncEngine {
             } else {
                 self = .retry
             }
-        }
-    }
-
-    private func processRetirements(
-        _ retirements: [(RetirementLocation, BandChangeToken?)], retired: Set<UUID>, state: inout BandSyncState,
-        report: inout BandSyncReport
-    ) async throws {
-        for (location, token) in retirements where !state.cleanedUp.contains(location.retired) {
-            if let token, state.accepted[location.name] == token || state.refused[location.name] == token { continue }
-            // One object the transport cannot serve costs that object alone, as a band's does (`fetchAndJoin`) and as
-            // an object's does in the log engine: anyone who can create a file under `retired/` could otherwise stop
-            // every sync of the vault, own publishing included (review finding 4).
-            let fetched: BandFetch?
-            do {
-                fetched = try await transport.fetch(
-                    location.name, maximumLength: 1 << 20, maximumCopies: configuration.maximumCopiesPerBand)
-            } catch let error as SyncTransportError where !error.stopsSync {
-                report.deferred.append(location.name)
-                continue
-            }
-            guard let fetched else { continue }
-            report.fetched += 1
-            var payload: RetirementPayload?
-            var outcome = Outcome.accepted
-            for copy in Self.distinct(fetched.copies) {
-                do {
-                    let object = try BandObject.parse(copy)
-                    let header = try EnvelopeHeader.parse(object.envelope, expecting: .syncRetirement).header
-                    let context = location.envelopeContext(keyID: header.keyID)
-                    _ = try Envelope.parse(object.envelope, expecting: context)
-                    report.verified += 1
-                    try await keyring.verifyBand(
-                        object.signature,
-                        over: BandObject.signedMessage(name: location.name, envelope: object.envelope),
-                        author: location.cleaner, vaultID: vaultID)
-                    let plaintext = try await keyring.openBand(object.envelope, context: context)
-                    report.opened += 1
-                    let parsed = try RetirementPayload.parse(plaintext)
-                    // The container's counter is outside the signature; a retirement record's is fixed at 0, so the
-                    // record has one encoding (review finding 17).
-                    guard parsed.location == location, parsed.bandCount == state.bandCount,
-                        object.bandCount == state.bandCount, object.counter == 0
-                    else { throw BandRejectionReason.locationMismatch }
-                    payload = parsed
-                    break
-                } catch let error where Self.defers(error) {
-                    if case SyncKeyringError.locked = error { report.locked = true }
-                    report.deferred.append(location.name)
-                    break
-                } catch {
-                    outcome.note(error)
-                    report.rejected.append(BandRejection(name: location.name, reason: Self.reason(error)))
-                    if Self.isLaterFormat(error) { report.requiresNewerVersion = true }
-                }
-            }
-            guard let payload else {
-                if !report.deferred.contains(location.name) {
-                    remember(location.name, token: fetched.token, outcome: outcome, state: &state)
-                }
-                continue
-            }
-            // Acted on only once this device's own registry shows the ID revoked; held until then, and looked at again
-            // only when its token or the registry moves (the epoch covers the revoked devices, review finding 14).
-            guard retired.contains(payload.retired) else {
-                report.retirementsHeld.append(payload.retired)
-                remember(location.name, token: fetched.token, outcome: .refusedForItsBytes, state: &state)
-                continue
-            }
-            // What this device accepted of the retired ID was handed on above, in this pull or an earlier one (a revoked
-            // device's bands are fetched no more), so it may forget it now. The record's counters decide nothing.
-            forget(payload.retired, in: &state)
-            state.cleanedUp.insert(payload.retired)
-            remember(location.name, token: fetched.token, outcome: .accepted, state: &state)
-            report.retired.append(payload.retired)
         }
     }
 
@@ -1333,7 +1036,6 @@ public actor BandSyncEngine {
         }
         guard stashed < configuration.maximumStashedPerDevice else {
             report.stashFull += 1
-            state.stashDropped.insert(location.device)
             return
         }
         state.stash[key] = record
@@ -1348,12 +1050,10 @@ public actor BandSyncEngine {
 
     /// What an own band writes on of the records it does not carry, by record and kind (review finding N5): the latest
     /// entry (`later`: the higher version, then the greater bytes) that this device's own band, or a device retired
-    /// here or whose bands this device handed on or cleaned up, carried, so that the hand-on never writes on an earlier
-    /// version over a retired device's later one (review finding NEW-3). A version of a kind this reader cannot open
-    /// is taken to cover a lower one, as a write contains the version its writer read; one at the same version with
-    /// other bytes is not, and the other entry stays in the stash, so a clean-up of its carrier refuses (it checks
-    /// that what it wrote is exactly what the retired ID carried). A live device's records stay in its own bands (lazy
-    /// writing). A kind this device carries is never written from the stash (review finding NEW-2): its records are in
+    /// here or whose bands this device handed on, carried, so that the hand-on never writes on an earlier version over
+    /// a retired device's later one (review finding NEW-3). A version of a kind this reader cannot open is taken to
+    /// cover a lower one, as a write contains the version its writer read. A live device's records stay in its own
+    /// bands (lazy writing). A kind this device carries is never written from the stash (review finding NEW-2): its records are in
     /// the store, and are written from there.
     func opaqueContents(of index: Int, keyID: UUID, state: BandSyncState) async throws -> [StashSlot: OpaqueBandRecord]
     {
@@ -1362,7 +1062,6 @@ public actor BandSyncEngine {
         for (key, record) in state.stash where carriedKind(key.rawKind) == nil {
             guard
                 key.carriedBy == deviceID || retired.contains(key.carriedBy) || state.handedOn.contains(key.carriedBy)
-                    || state.cleanedUp.contains(key.carriedBy)
             else { continue }
             let slot = StashSlot(recordID: key.recordID, rawKind: key.rawKind)
             if let other = latest[slot], !Self.later(record, than: other) { continue }
@@ -1637,16 +1336,6 @@ public actor BandSyncEngine {
     // MARK: - Publish
 
     private func publish(state: inout BandSyncState) async throws -> BandSyncReport {
-        var written: [RecordKey: BandRecord] = [:]
-        var writtenOpaque: [StashSlot: OpaqueBandRecord] = [:]
-        return try await publish(state: &state, written: &written, writtenOpaque: &writtenOpaque)
-    }
-
-    /// Publishes, and adds to `written` and `writtenOpaque` every record of every band it wrote, as written.
-    private func publish(
-        state: inout BandSyncState, written: inout [RecordKey: BandRecord],
-        writtenOpaque: inout [StashSlot: OpaqueBandRecord]
-    ) async throws -> BandSyncReport {
         var report = BandSyncReport()
         if state.enrolled {
             let own = try await transport.list(prefix: BandLocation.prefix(vaultID, device: deviceID))
@@ -1751,9 +1440,7 @@ public actor BandSyncEngine {
                     for record in records {
                         if let row = record.row { state.published[record.key] = RecordSeal(row) }
                         state.heldBack[record.key] = heldBack[record.key].map(RecordSeal.init)
-                        written[record.key] = record
                     }
-                    writtenOpaque.merge(opaque) { _, new in new }
                     report.ownWritesHeldBack += heldBack.filter { $0.value.deviceID == deviceID }.keys.sorted(
                         by: BandPayload.order)
                     state.dirtyBands.remove(index)

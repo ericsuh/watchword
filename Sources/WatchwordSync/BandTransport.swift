@@ -53,8 +53,6 @@ public enum BandTransportError: Error, Equatable, Sendable {
     /// device's own earlier write it had not seen, a response lost after a save that succeeded, or A1). Not damage:
     /// the engine fetches what is there, verifies and joins it, and writes again (ADR 0011, "Transports").
     case changedSinceLastRead(String)
-    /// `create` found an object under the name already: a retirement record is written once.
-    case objectExists(String)
     /// A name the transport will not touch.
     case invalidName(String)
 }
@@ -64,9 +62,9 @@ public enum BandTransportError: Error, Equatable, Sendable {
 /// `SyncEngine` invariants). Prototype phase 1.
 ///
 /// What it adds is exactly what the ADR asks for and nothing else: a listing returns each name's change token, and a
-/// device *replaces* a band of its own (`put`), conditional on the token of what it last wrote or read. It also deletes
-/// a band of its own only when the engine says so (an administrator's clean-up deletes a retired ID's bands, after its
-/// retirement record), and creates retirement records once each. Adapters stay thin: they map names to storage and the
+/// device *replaces* a band of its own (`put`), conditional on the token of what it last wrote or read. Nothing
+/// deletes: a retired ID's bands stay on the transport, never fetched again, while retired-ID clean-up is deferred
+/// (ADR 0011, "Deferred: retired-ID clean-up"). Adapters stay thin: they map names to storage and the
 /// provider's failures to errors, and decide nothing about trust; every check is the engine's. Transports carry
 /// ciphertext only (PRD F7.3).
 ///
@@ -85,10 +83,6 @@ public protocol BandTransport: Sendable {
     /// provider can tell (CloudKit); a provider that cannot (a file provider) may keep the loser as a conflict copy
     /// instead, which every reader joins. Returns the new token.
     func put(_ name: String, contents: [UInt8], expecting: BandChangeToken?) async throws -> BandChangeToken
-    /// Deletes everything under `name`. Succeeds if nothing is there.
-    func delete(_ name: String) async throws
-    /// Creates an object written once (a retirement record). Throws `objectExists` if one is there.
-    func create(_ name: String, contents: [UInt8]) async throws
 }
 
 /// A band transport in memory, shared by every simulated device that should see the same store, with seams for what a
@@ -178,18 +172,12 @@ public actor InMemoryBandTransport: BandTransport {
         }
     }
 
+    // MARK: - Seams: what the provider does on its own, and what A1 can do to what is stored.
+
+    /// Deletes everything under `name` without checks: A1 removing a band, or a provider losing it. No engine deletes.
     public func delete(_ name: String) {
         entries[name] = nil
     }
-
-    public func create(_ name: String, contents: [UInt8]) throws {
-        if let entry = entries[name], entry.current != nil || !entry.copies.isEmpty {
-            throw BandTransportError.objectExists(name)
-        }
-        entries[name] = Entry(current: contents, copies: [], token: newToken(), history: [contents])
-    }
-
-    // MARK: - Seams: what the provider does on its own, and what A1 can do to what is stored.
 
     /// The current bytes of every name, for inspecting what reached the store.
     public var allObjects: [String: [UInt8]] {

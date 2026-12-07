@@ -121,12 +121,11 @@ struct BandFormatTests {
         }
     }
 
-    /// A kind this version knows and that is never a record (a segment, a snapshot, a band, a retirement record, a
-    /// key wrap): a newer version would not carry it either, so the band is malformed, not of a later version (review
+    /// A kind this version knows and that is never a record (a segment, a snapshot, a band, a key wrap): a newer version would not carry it either, so the band is malformed, not of a later version (review
     /// finding 18).
     @Test(
         "a known kind that is never a record refuses the band as malformed, not as needing a newer version",
-        arguments: [EnvelopeKind.vaultKeyWrap, .logSegment, .snapshot, .syncBand, .syncRetirement])
+        arguments: [EnvelopeKind.vaultKeyWrap, .logSegment, .snapshot, .syncBand])
     func knownKindThatIsNoRecord(_ kind: EnvelopeKind) throws {
         var record = Self.record(4)
         record.key.kind = kind
@@ -137,7 +136,7 @@ struct BandFormatTests {
         #expect(!BandSyncEngine.isLaterFormat(BandFormatError.notARecordKind(kind.rawValue)))
     }
 
-    @Test("band and retirement names parse exactly")
+    @Test("band names parse exactly")
     func names() {
         let band = BandLocation(vaultID: Self.vault, device: Self.device, index: 7)
         #expect(band.name == "vault/\(Self.vault.uuidString)/band/\(Self.device.uuidString)/07")
@@ -150,20 +149,14 @@ struct BandFormatTests {
             band.name.lowercased(),
             band.name + "/",
             band.name.replacingOccurrences(of: "/band/", with: "/log/"),
+            band.name.replacingOccurrences(of: "/band/", with: "/retired/"),
         ] {
             #expect(BandLocation(name: bad) == nil, "\(bad)")
         }
-        let retirement = RetirementLocation(vaultID: Self.vault, retired: SyncFixtures.deviceB, cleaner: Self.device)
-        #expect(RetirementLocation(name: retirement.name) == retirement)
-        #expect(RetirementLocation(name: band.name) == nil && BandLocation(name: retirement.name) == nil)
     }
 
-    @Test("a retirement record and a band's container round-trip, and a later format is refused")
-    func retirementAndContainer() throws {
-        let record = RetirementPayload(
-            vaultID: Self.vault, retired: SyncFixtures.deviceB, cleaner: Self.device, bandCount: 32,
-            counters: (0..<32).map(UInt64.init), revocation: [1, 2, 3])
-        #expect(try RetirementPayload.parse(record.encoded()) == record)
+    @Test("a band's container round-trips, and a later format is refused")
+    func container() throws {
         let object = BandObject(bandCount: 32, counter: 9, signature: [7, 7], envelope: [1, 2, 3])
         #expect(try BandObject.parse(object.serialized()) == object)
         var later = object.serialized()

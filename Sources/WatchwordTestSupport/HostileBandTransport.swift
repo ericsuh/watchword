@@ -9,8 +9,6 @@ public struct BandTransportCounts: Sendable, Hashable {
     public var fetchedBytes = 0
     public var puts = 0
     public var putBytes = 0
-    public var deletes = 0
-    public var creates = 0
 
     public init() {}
 }
@@ -105,17 +103,6 @@ public actor HostileBandTransport: BandTransport {
         counts.puts += 1
         counts.putBytes += contents.count
         return try await base.put(name, contents: contents, expecting: expecting)
-    }
-
-    public func delete(_ name: String) async throws {
-        counts.deletes += 1
-        try await base.delete(name)
-    }
-
-    public func create(_ name: String, contents: [UInt8]) async throws {
-        counts.creates += 1
-        counts.putBytes += contents.count
-        try await base.create(name, contents: contents)
     }
 
     /// At the next `put` of `name`, writes `contents` there first, over whatever is current: a second installation

@@ -36,7 +36,7 @@ public protocol BandKeyring: Sendable {
     func verifyBand(_ signature: [UInt8], over message: [UInt8], author: UUID, vaultID: UUID) async throws
 
     /// The device IDs the account's registry shows revoked for `vaultID` (docs/02-architecture.md §7.8): their bands
-    /// are only listed, never fetched, and a retirement record of one is acted on (ADR 0011, "Retired bands").
+    /// are never fetched again, and what this device joined of them is handed on (ADR 0011, "Retired bands").
     func retiredAuthors(vaultID: UUID) async -> Set<UUID>
 
     /// What this device checks a band of `vaultID` against, as opaque bytes compared for equality only: the registry
