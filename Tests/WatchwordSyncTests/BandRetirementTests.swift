@@ -251,25 +251,28 @@ struct BandRetirementTests {
         #expect(try await cleaner.cleanUp(retired: r.deviceID).deleted.count == 32)
     }
 
-    /// What the clean-up's confirmation counts as holding what was joined (review finding 1): a row at its version or a
-    /// later one, or the record erased since, and every erasure.
+    /// What the clean-up's confirmation counts as holding what was joined (review findings 1 and N2): the row itself or
+    /// a later version, or the record erased since, and every erasure; another version at the same version is not it.
     @Test("a clean-up's bands hold what was joined only if each row is there, as late or erased, with every erasure")
     func holdsWhatWasJoined() {
         let id = UUID(uuid: (1, 0, 0, 0, 0, 0, 0x40, 0, 0x80, 0, 0, 0, 0, 0, 0, 1))
         let key = RecordKey(recordID: id, kind: .item)
-        func row(_ version: UInt64) -> StoredRecord {
+        func row(_ version: UInt64, envelope: [UInt8] = [1]) -> StoredRecord {
             StoredRecord(
                 recordID: id, kind: .item, vaultID: H.vault, keyID: H.vault, version: version,
-                deviceID: SyncFixtures.deviceA, envelope: [1])
+                deviceID: SyncFixtures.deviceA, envelope: envelope)
         }
         let erasure = Erasure(stamp: RecordStamp(version: 3, device: SyncFixtures.deviceA, deleted: true), summary: [])
-        let joined = (rows: [key: UInt64(5)], erasures: [RecordKey]())
+        let joined = (rows: [key: row(5)], erasures: [RecordKey]())
         #expect(!BandSyncEngine.holds([:], everything: joined))
         #expect(!BandSyncEngine.holds([key: BandRecord(key: key, row: row(4), erasure: nil)], everything: joined))
         #expect(BandSyncEngine.holds([key: BandRecord(key: key, row: row(5), erasure: nil)], everything: joined))
+        #expect(
+            !BandSyncEngine.holds(
+                [key: BandRecord(key: key, row: row(5, envelope: [2]), erasure: nil)], everything: joined))
         #expect(BandSyncEngine.holds([key: BandRecord(key: key, row: row(9), erasure: nil)], everything: joined))
         #expect(BandSyncEngine.holds([key: BandRecord(key: key, row: nil, erasure: erasure)], everything: joined))
-        let erased = (rows: [RecordKey: UInt64](), erasures: [key])
+        let erased = (rows: [RecordKey: StoredRecord](), erasures: [key])
         #expect(!BandSyncEngine.holds([key: BandRecord(key: key, row: row(5), erasure: nil)], everything: erased))
         #expect(BandSyncEngine.holds([key: BandRecord(key: key, row: nil, erasure: erasure)], everything: erased))
     }

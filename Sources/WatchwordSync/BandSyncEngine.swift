@@ -157,6 +157,10 @@ public struct BandSyncReport: Sendable {
     /// Own bands left dirty because their join is over `maximumBandLength`: not written, since no reader could read
     /// them (open question 2).
     public var ownBandsTooLarge: [BandLocation] = []
+    /// Records whose own band carried on a version this device could not join with the one it holds (a merge that
+    /// failed, an invalid merge result, a version out of reach): the store's version stays here, unwritten, until a join
+    /// succeeds or the person edits it again (review finding N2).
+    public var ownWritesHeldBack: [RecordKey] = []
     /// Bytes uploaded in bands and retirement records.
     public var uploadedBytes = 0
     /// Conditional writes that lost the compare-and-swap and were joined and written again.
@@ -194,6 +198,7 @@ public struct BandSyncReport: Sendable {
         ownBandsNotJoined += other.ownBandsNotJoined
         ownCopiesOversized += other.ownCopiesOversized
         ownBandsTooLarge += other.ownBandsTooLarge
+        ownWritesHeldBack += other.ownWritesHeldBack
         uploadedBytes += other.uploadedBytes
         lostCompareAndSwap += other.lostCompareAndSwap
         deleted += other.deleted
@@ -420,25 +425,26 @@ public actor BandSyncEngine {
         return tokens
     }
 
-    /// Every carried record the store holds, by its version, and every erasure this device knows: what a clean-up's
-    /// bands must hold.
-    private func joinedState(_ state: BandSyncState) async throws -> (rows: [RecordKey: UInt64], erasures: [RecordKey])
-    {
-        var rows: [RecordKey: UInt64] = [:]
+    /// Every carried record the store holds, and every erasure this device knows: what a clean-up's bands must hold.
+    private func joinedState(_ state: BandSyncState) async throws -> (
+        rows: [RecordKey: StoredRecord], erasures: [RecordKey]
+    ) {
+        var rows: [RecordKey: StoredRecord] = [:]
         for kind in configuration.schemaVersions.keys {
-            for row in try await store.records(in: vaultID, kind: kind) { rows[row.key] = row.version }
+            for row in try await store.records(in: vaultID, kind: kind) { rows[row.key] = row }
         }
         return (rows, Array(state.erasures.keys))
     }
 
-    /// Whether the bands written hold everything joined: every row at its version or a later one, or erased since (an
-    /// erasure removes only what its author had seen, and is itself carried), and every erasure.
+    /// Whether the bands written hold everything joined: every row itself or a later version, or erased since (an
+    /// erasure removes only what its author had seen, and is itself carried), and every erasure. A row is matched on
+    /// its bytes, not its version alone: a version carried on in its place (review finding N2) is not it.
     static func holds(
-        _ written: [RecordKey: BandRecord], everything joined: (rows: [RecordKey: UInt64], erasures: [RecordKey])
+        _ written: [RecordKey: BandRecord], everything joined: (rows: [RecordKey: StoredRecord], erasures: [RecordKey])
     ) -> Bool {
-        for (key, version) in joined.rows {
+        for (key, stored) in joined.rows {
             guard let record = written[key] else { return false }
-            if let row = record.row, row.version < version { return false }
+            if let row = record.row, row != stored, row.version <= stored.version { return false }
             if record.row == nil, record.erasure == nil { return false }
         }
         return joined.erasures.allSatisfy { written[$0]?.erasure != nil }
@@ -764,13 +770,15 @@ public actor BandSyncEngine {
     /// when what it was checked against changes, or, after a refusal of the reader's own, at the next sync.
     ///
     /// Returns, for each own band it joined whole, the token of what it read (`nil` where the transport had nothing
-    /// under the name): every copy read, none deferred, the join committed. That token is the only one a `put` of that
-    /// band may name (P3; review findings 5 and 6).
+    /// under the name): every copy read, none deferred, the join committed, and every record of it either joined or
+    /// to be carried on as it was (`OwnBandRead`). That token is the only one a `put` of that band may name (P3; review
+    /// findings 5, 6 and N2).
     @discardableResult
     private func fetchAndJoin(
         _ bands: [(BandLocation, BandChangeToken?)], state: inout BandSyncState, report: inout BandSyncReport
-    ) async throws -> [Int: BandChangeToken?] {
-        var joinedWhole: [Int: BandChangeToken?] = [:]
+    ) async throws -> [Int: OwnBandRead] {
+        var joinedWhole: [Int: OwnBandRead] = [:]
+        var ownJoined: [Int: [BandRecord]] = [:]
         guard !bands.isEmpty else { return joinedWhole }
         let currentKey = try? await keyring.currentKeyID(vaultID: vaultID)
         // U5: what this device holds bounds how far a version may jump; a device that holds nothing of the vault takes
@@ -792,7 +800,7 @@ public actor BandSyncEngine {
             }
             guard let fetched else {
                 // Nothing there to join: a write may name no token, and fails if something is there after all.
-                if location.device == deviceID { joinedWhole[location.index] = .some(nil) }
+                if location.device == deviceID { joinedWhole[location.index] = OwnBandRead(token: nil) }
                 continue
             }
             report.fetched += 1
@@ -805,6 +813,9 @@ public actor BandSyncEngine {
             var bandHighest: UInt64 = 0
             var bandOutOfReach: [OutOfReach] = []
             var verified: [(BandObject, EnvelopeContext)] = []
+            // An own band's records this device refused for a reason of its own, to be carried on as they are (N2).
+            var carried: [RecordKey: BandRecord] = [:]
+            var ownConflict = false
             // Signatures and everything that needs no key first, for every copy (§7.4).
             for copy in Self.distinct(fetched.copies) {
                 do {
@@ -891,6 +902,9 @@ public actor BandSyncEngine {
                         refuse(
                             record, carriedBy: location.device, name: location.name, error, state: &next,
                             report: &report)
+                        if location.device == deviceID, !Self.isIntrinsic(error) {
+                            Self.carry(record, in: &carried, conflict: &ownConflict)
+                        }
                     }
                 }
                 report.passedOver += opened.payload.passedOver
@@ -926,11 +940,15 @@ public actor BandSyncEngine {
                 // Own band: the next write replaces exactly what was read. A copy that failed is junk the next write
                 // removes, but is no reason for one: A1 could plant junk at every sync (review finding 16). So is a copy
                 // over the size limit, which this device never writes, though nobody can read it (review finding N3):
-                // anything else left unread holds the write back.
+                // anything else left unread holds the write back. A record refused for a reason of this device's own is
+                // carried on as it was, unless another copy's version of it was joined that neither holds the other:
+                // two versions cannot share a slot, so the band waits (N2).
                 if !deferred { next.ownTokens[location.index] = fetched.token }
                 if fetched.oversized > 0 { report.ownCopiesOversized.append(location) }
-                if !deferred, fetched.omitted <= fetched.oversized {
-                    joinedWhole[location.index] = .some(fetched.token)
+                Self.settleCarried(&carried, against: joinedRecords, conflict: &ownConflict)
+                if !deferred, fetched.omitted <= fetched.oversized, !ownConflict {
+                    joinedWhole[location.index] = OwnBandRead(token: fetched.token, carried: carried)
+                    ownJoined[location.index] = joinedRecords
                 }
             }
             if !deferred {
@@ -945,10 +963,71 @@ public actor BandSyncEngine {
             state = next
             try await stateStore.saveBandState(state)
         }
-        try await retryOutOfReach(
+        let notJoined = try await retryOutOfReach(
             outOfReach, awaitingRetry: awaitingRetry, highWater: highWater, currentKey: currentKey, state: &state,
             report: &report)
+        // What an own band held that stays out of reach, or that its retry refused for a reason of this device's own,
+        // is carried on too, once it opens (decision 7: a version that does not open is never carried on).
+        for (entry, intrinsic) in notJoined {
+            guard !intrinsic, let location = BandLocation(name: entry.name), location.device == deviceID,
+                var read = joinedWhole[location.index]
+            else { continue }
+            if let row = entry.record.row {
+                do {
+                    try await merger.admit(row)
+                } catch let error where Self.isFatal(error) {
+                    throw error
+                } catch let error where Self.defers(error) {
+                    joinedWhole[location.index] = nil
+                    report.deferred.append(location.name)
+                    continue
+                } catch {
+                    continue
+                }
+            }
+            var conflict = false
+            Self.carry(entry.record, in: &read.carried, conflict: &conflict)
+            Self.settleCarried(&read.carried, against: ownJoined[location.index] ?? [], conflict: &conflict)
+            joinedWhole[location.index] = conflict ? nil : read
+        }
         return joinedWhole
+    }
+
+    /// An own band as one attempt read it whole: the token a `put` may name, and the records it held that this device
+    /// refused for a reason of its own (a merge that failed, an invalid merge result, a version out of reach), which
+    /// the write carries on as they were so that no version the band held disappears from it (review finding N2).
+    struct OwnBandRead {
+        var token: BandChangeToken?
+        var carried: [RecordKey: BandRecord] = [:]
+    }
+
+    /// Adds `record` to what an own band's write carries on; a second, different version of the same record cannot
+    /// share its slot.
+    static func carry(_ record: BandRecord, in carried: inout [RecordKey: BandRecord], conflict: inout Bool) {
+        if let existing = carried[record.key], existing != record {
+            if covers(record, existing) {
+                carried[record.key] = record
+            } else if !covers(existing, record) {
+                conflict = true
+            }
+        } else {
+            carried[record.key] = record
+        }
+    }
+
+    /// Drops from `carried` what a version joined from another copy of the same band holds already (the owner's later
+    /// band contains its earlier one), and finds a conflict where neither holds the other.
+    static func settleCarried(
+        _ carried: inout [RecordKey: BandRecord], against joined: [BandRecord], conflict: inout Bool
+    ) {
+        for record in joined {
+            guard let kept = carried[record.key], kept != record else { continue }
+            if covers(record, kept) {
+                carried[record.key] = nil
+            } else if !covers(kept, record) {
+                conflict = true
+            }
+        }
     }
 
     /// Tries again, lowest version first, what this pull kept aside as beyond the jump bound, now that the rest is
@@ -956,11 +1035,15 @@ public actor BandSyncEngine {
     /// order, so a version can be met before the ones that bring this device within reach of it. One still out of reach
     /// stays aside, reported, and its band is fetched again at the next sync; a band whose every such record is joined
     /// now is remembered as it would have been.
+    ///
+    /// Returns what it did not join, each with whether the refusal was the bytes' own (`isIntrinsic`).
+    @discardableResult
     private func retryOutOfReach(
         _ waiting: [OutOfReach], awaitingRetry: [String: AwaitingRetry], highWater initial: UInt64, currentKey: UUID?,
         state: inout BandSyncState, report: inout BandSyncReport
-    ) async throws {
-        guard !waiting.isEmpty, !report.locked else { return }
+    ) async throws -> [(OutOfReach, intrinsic: Bool)] {
+        guard !waiting.isEmpty, !report.locked else { return waiting.map { ($0, intrinsic: false) } }
+        var notJoined: [(OutOfReach, intrinsic: Bool)] = []
         var highWater = initial
         var next = state
         var working = Working(erasures: state.erasures)
@@ -977,6 +1060,7 @@ public actor BandSyncEngine {
                 // Ascending: once one is out of reach, so is every one after it.
                 for rest in sorted[offset...] {
                     unresolved.insert(rest.name)
+                    notJoined.append((rest, intrinsic: false))
                     report.recordsRefused.append(
                         BandRejection(name: rest.name, reason: .versionOutOfReach(rest.record.key.recordID)))
                 }
@@ -990,9 +1074,13 @@ public actor BandSyncEngine {
             } catch let error where Self.defers(error) {
                 working = before
                 unresolved.insert(entry.name)
+                notJoined.append((entry, intrinsic: false))
                 if case SyncKeyringError.locked = error {
                     report.locked = true
-                    for rest in sorted[(offset + 1)...] { unresolved.insert(rest.name) }
+                    for rest in sorted[(offset + 1)...] {
+                        unresolved.insert(rest.name)
+                        notJoined.append((rest, intrinsic: false))
+                    }
                     break
                 }
             } catch let error where Self.isFatal(error) {
@@ -1001,9 +1089,10 @@ public actor BandSyncEngine {
                 working = before
                 outcomes[entry.name, default: .accepted].note(error)
                 refuse(entry.record, carriedBy: entry.carriedBy, name: entry.name, error, state: &next, report: &report)
+                notJoined.append((entry, intrinsic: Self.isIntrinsic(error)))
             }
         }
-        guard try await commit(working, report: &report) else { return }
+        guard try await commit(working, report: &report) else { return waiting.map { ($0, intrinsic: false) } }
         try await settle(working, into: &next, currentKey: currentKey)
         for entry in joined {
             Self.release(supersededBy: entry.record, carriedBy: entry.carriedBy, in: &next)
@@ -1013,6 +1102,7 @@ public actor BandSyncEngine {
         }
         state = next
         try await stateStore.saveBandState(state)
+        return notJoined
     }
 
     /// The highest version this device holds in the vault, of a row or an erasure: what U5's jump is measured from.
@@ -1298,11 +1388,12 @@ public actor BandSyncEngine {
         }
     }
 
-    /// A row this device wrote that its bands do not carry yet, and that is not a merge result it merely stored.
+    /// A row this device wrote that its bands do not carry yet, and that is not a merge result it merely stored, nor a
+    /// write held back behind a version its band carries on (`BandSyncState.heldBack`).
     private func isUnpublishedOwnWrite(_ row: StoredRecord, state: BandSyncState) -> Bool {
         guard row.deviceID == deviceID else { return false }
         let seal = RecordSeal(row)
-        return state.published[row.key] != seal && state.mergeWritten[row.key] != seal
+        return state.published[row.key] != seal && state.mergeWritten[row.key] != seal && state.heldBack[row.key] != seal
     }
 
     // MARK: - Publish
@@ -1355,7 +1446,18 @@ public actor BandSyncEngine {
                     report.ownBandsNotJoined.append(location)
                     break
                 }
-                let records = try await contents(of: index, keyID: keyID, state: state)
+                // What the band held that this device could not join is carried on as it was (review finding N2): the
+                // store's version of such a record waits, held back, for a join that succeeds.
+                var byKey = try await contents(of: index, keyID: keyID, state: state)
+                var heldBack: [RecordKey: StoredRecord] = [:]
+                for (key, kept) in read.carried.sorted(by: { BandPayload.order($0.key, $1.key) }) {
+                    let current = byKey[key]
+                    var erasure = current?.erasure
+                    if let theirs = kept.erasure { erasure = try await self.joined(erasure, theirs, kind: key.kind) }
+                    byKey[key] = BandRecord(key: key, row: kept.row, erasure: erasure)
+                    if let row = current?.row, row != kept.row { heldBack[key] = row }
+                }
+                let records = Array(byKey.values)
                 let (counter, overflow) = state.counter.addingReportingOverflow(1)
                 guard !overflow else { throw BandSyncError.counterExhausted }
                 // The counter is reserved before the upload, so a crash never reuses it.
@@ -1387,16 +1489,20 @@ public actor BandSyncEngine {
                     break
                 }
                 do {
-                    let token = try await transport.put(location.name, contents: bytes, expecting: read)
+                    let token = try await transport.put(location.name, contents: bytes, expecting: read.token)
                     state.ownTokens[index] = token
                     state.ownCounters[index] = counter
-                    state.accepted[location.name] = token
+                    // A band that carries on what this device could not join is fetched again at the next sync, as a
+                    // band refused for a reason of the reader's own is, so that a join that succeeds later ends the wait.
+                    state.accepted[location.name] = read.carried.isEmpty ? token : nil
                     let key = BandKey(device: deviceID, index: index)
                     state.highWater[key] = max(state.highWater[key] ?? 0, counter)
                     for record in records {
                         if let row = record.row { state.published[record.key] = RecordSeal(row) }
+                        state.heldBack[record.key] = heldBack[record.key].map(RecordSeal.init)
                         written[record.key] = record
                     }
+                    report.ownWritesHeldBack += heldBack.keys.sorted(by: BandPayload.order)
                     state.dirtyBands.remove(index)
                     report.bandsWritten.append(index)
                     report.uploadedBytes += bytes.count
@@ -1418,7 +1524,7 @@ public actor BandSyncEngine {
     }
 
     /// Band `index` as this device holds it now: every row and erasure of a carried kind whose record falls in it.
-    private func contents(of index: Int, keyID: UUID, state: BandSyncState) async throws -> [BandRecord] {
+    private func contents(of index: Int, keyID: UUID, state: BandSyncState) async throws -> [RecordKey: BandRecord] {
         var records: [RecordKey: BandRecord] = [:]
         for kind in configuration.schemaVersions.keys {
             for row in try await store.records(in: vaultID, kind: kind)
@@ -1431,7 +1537,7 @@ public actor BandSyncEngine {
                 records[key, default: BandRecord(key: key, row: nil, erasure: nil)].erasure = erasure
             }
         }
-        return Array(records.values)
+        return records
     }
 
     // MARK: - Errors

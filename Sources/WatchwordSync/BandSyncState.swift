@@ -83,6 +83,10 @@ public struct BandSyncState: Sendable, Hashable {
     /// Rows this engine stored as a merge result written by this device: no reason to write a band (ADR 0011,
     /// "Writing (lazy)": anyone can compute the same join).
     public var mergeWritten: [RecordKey: RecordSeal] = [:]
+    /// Own rows held back from this device's bands because the band carries on a version of the record this device
+    /// could not join with them (review finding N2): no reason to write the band again until the row changes, or a
+    /// join of the band's version succeeds and changes it.
+    public var heldBack: [RecordKey: RecordSeal] = [:]
     /// The join of every erasure of each record this device knows: part of the joined state.
     public var erasures: [RecordKey: Erasure] = [:]
     /// This device's own deletions recorded in `erasures` and not yet known to be committed: applied again, if the row

@@ -361,6 +361,124 @@ struct BandSyncEngineTests {
         #expect(try await late.item(later).title == "after the rollback")
     }
 
+    /// The second review's PoC-N2. A publishes Y; its record store alone is rolled back and the person saves Y again,
+    /// with a different password. The join of A's own band before the write refuses the published Y for a reason of A's
+    /// own (the merge fails, `mergeFailed`), and A used to write the band from its store anyway, so the published
+    /// version reached no device that joined later. Now the band carries the published version on as it was, the
+    /// store's version waits, held back and reported, without a rewrite at every sync, and once the merge succeeds both
+    /// reach every device. The control arm, with a merger that does not fail, carries both at once.
+    @Test(
+        "an own band is never written without a version its join refused for a reason of the reader's own (P3)",
+        arguments: [false, true])
+    func ownBandCarriesOnWhatItsJoinRefused(_ failing: Bool) async throws {
+        let household = await H.make(2)
+        let a = household.devices[0]
+        try await household.settle()
+        var generator = SeededGenerator(seed: 0xB22)
+        let y = H.randomID(using: &generator)
+        let key = RecordKey(recordID: y, kind: .item)
+        try await a.save(H.login(y, title: "published before the rollback"))
+        try await a.sync()
+        let index = try await a.band(of: y)
+        try await a.store.commit(StoreChange(deletions: [key]))
+        try await a.save(H.login(y, title: "after the rollback", password: "different"))
+        let switchboard = MergeSwitch(failing: failing ? [y] : [])
+        let engine = BandSyncEngine(
+            vaultID: H.vault, deviceID: a.deviceID, store: a.store, stateStore: a.stateStore,
+            transport: household.base, keyring: a.keyring,
+            merger: SwitchableBandMerger(base: FakeItemMerger(keyring: a.keyring), switchboard: switchboard),
+            configuration: BandSyncConfiguration(schemaVersions: BandTestClient.schemaVersions))
+        let report = try await engine.sync()
+        #expect(report.bandsWritten == [index])
+        #expect(report.recordsRefused.map(\.reason) == (failing ? [.mergeFailed(y)] : []))
+        #expect(report.ownWritesHeldBack == (failing ? [key] : []))
+        let late = await household.device(H.randomID(using: &generator))
+        try await late.pull()
+        let held = String(reflecting: try await late.item(y))
+        #expect(held.contains("published before the rollback"))
+        #expect(held.contains("after the rollback") == !failing)
+        guard failing else { return }
+        #expect(String(reflecting: try await a.item(y)).contains("after the rollback"))
+        // Held back, the store's version is no reason to write the band again while the merge keeps failing.
+        #expect(try await engine.sync().bandsWritten.isEmpty)
+        await switchboard.heal()
+        #expect(try await engine.sync().bandsWritten == [index])
+        let later = await household.device(H.randomID(using: &generator))
+        try await later.pull()
+        let both = String(reflecting: try await later.item(y))
+        #expect(both.contains("published before the rollback") && both.contains("after the rollback"))
+        #expect(try await a.state().heldBack.isEmpty)
+    }
+
+    /// Review finding N2, U5's jump bound: A's own band holds a version far above anything A's store holds now (the
+    /// store alone was rolled back to an older file). The join keeps it aside as out of reach, and A used to write the
+    /// band without it. Now it is carried on as it was, once it opens, beside the edit that dirtied the band.
+    @Test("an own band's version out of reach is carried on into the band's next write")
+    func ownBandCarriesOnAVersionOutOfReach() async throws {
+        let household = await H.make(2)
+        let a = household.devices[0]
+        try await household.settle()
+        var generator = SeededGenerator(seed: 0xB23)
+        let far = UUID.random(using: &generator)
+        let index = try await a.band(of: far)
+        let near = try await H.id(inBand: index, of: a, using: &generator)
+        try await a.save(Household.login(try await H.id(notIn: [index], of: a, using: &generator), title: "elsewhere"))
+        try await a.sync()
+        let row = try await a.keyring.sealItem(
+            Self.stampedLogin(far, title: "far above", version: 3 << 20, device: a.deviceID))
+        let name = BandLocation(vaultID: H.vault, device: a.deviceID, index: index).name
+        let counter = try await a.state().counter + 1
+        await household.base.tamper(
+            name,
+            contents: try await a.signedBand(
+                index: index, counter: counter, records: [BandRecord(key: row.key, row: row, erasure: nil)]))
+        try await a.save(Household.login(near, title: "the edit that dirties the band"))
+        let report = try await a.sync()
+        #expect(report.recordsRefused.contains { $0.reason == .versionOutOfReach(far) })
+        #expect(report.bandsWritten.contains(index))
+        let late = await household.device(UUID.random(using: &generator))
+        try await late.pull()
+        #expect(try await late.item(far).title == "far above")
+        #expect(try await late.item(near).title == "the edit that dirties the band")
+    }
+
+    /// Review finding N2: two copies of an own band (a file provider kept both) hold two versions of one record at the
+    /// same version, and this device can join neither with what it holds. Two versions cannot share a slot and neither
+    /// holds the other, so the band is not written over either: it waits, dirty and reported.
+    @Test("an own band whose copies hold two versions it cannot join waits rather than drop one")
+    func ownBandWithTwoRefusedVersionsWaits() async throws {
+        let household = await H.make(2, conflicts: .keepBoth)
+        let a = household.devices[0]
+        try await household.settle()
+        var generator = SeededGenerator(seed: 0xB24)
+        let y = UUID.random(using: &generator)
+        let index = try await a.band(of: y)
+        let name = BandLocation(vaultID: H.vault, device: a.deviceID, index: index).name
+        let first = try await a.keyring.sealItem(Self.stampedLogin(y, title: "copy one", version: 7, device: a.deviceID))
+        let second = try await a.keyring.sealItem(
+            Self.stampedLogin(y, title: "copy two", version: 7, device: a.deviceID))
+        let counter = try await a.state().counter
+        await household.base.tamper(
+            name,
+            contents: try await a.signedBand(
+                index: index, counter: counter + 1, records: [BandRecord(key: first.key, row: first, erasure: nil)]))
+        await household.base.plantCopy(
+            name,
+            contents: try await a.signedBand(
+                index: index, counter: counter + 2, records: [BandRecord(key: second.key, row: second, erasure: nil)]))
+        try await a.save(Household.login(y, title: "this device's", password: "other"))
+        let engine = BandSyncEngine(
+            vaultID: H.vault, deviceID: a.deviceID, store: a.store, stateStore: a.stateStore,
+            transport: household.base, keyring: a.keyring,
+            merger: SwitchableBandMerger(
+                base: FakeItemMerger(keyring: a.keyring), switchboard: MergeSwitch(failing: [y])),
+            configuration: BandSyncConfiguration(schemaVersions: BandTestClient.schemaVersions))
+        let report = try await engine.publish()
+        #expect(!report.bandsWritten.contains(index))
+        #expect(report.ownBandsNotJoined == [BandLocation(vaultID: H.vault, device: a.deviceID, index: index)])
+        #expect(await household.base.copies(of: name).count == 1)
+    }
+
     /// Review finding 6: the join before a write is skipped when the fetch of the own band fails or is withheld (A1, or a
     /// provider that lists a file before it can serve it). Writing over the old token then would replace a band this
     /// device did not read, after a store-only rollback losing what it held (P3). The band waits, reported, until a
