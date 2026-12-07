@@ -414,24 +414,28 @@ struct BandPassedOverTests {
     }
 
     /// Review finding R5-5, after a loss of the sync state (A8 restoring an older file, or a reinstall that keeps the
-    /// store). A's own band carries two revoked carriers' entries, more than one carrier's share of the stash. Its
-    /// state lost, A reads its own band back; the share used to apply to this device's own band too, so the entries
-    /// past it were dropped and the next write of the band, the only one left carrying them, lost them. This device's
-    /// own band is bounded by what it may write (`maximumBandLength` a band), so it has no share.
+    /// store). Two devices were revoked here before G and R wrote, so each of their shares was three of one carrier's;
+    /// each wrote three entries, and A's own band carries all six once G and R are revoked too. Its state lost, A reads
+    /// its own band back; the share used to apply to this device's own band too (five, for the four devices revoked
+    /// here), so the entries past it were dropped, and the next write of the band, the only one left carrying them,
+    /// lost them. This device's own band is bounded by what it may write (`maximumBandLength` a band), so it has no
+    /// share.
     @Test("a device whose sync state was lost keeps every entry its own band handed on, past any share")
     func ownBandHasNoShare() async throws {
         var (household, a, generator) = try await Self.reader(seed: 0x9805)
         let capped = { (stateStore: InMemoryBandStateStore?) in
-            H.engine(of: a, transport: household.base, stateStore: stateStore) { $0.maximumStashedPerDevice = 3 }
+            H.engine(of: a, transport: household.base, stateStore: stateStore) { $0.maximumStashedPerDevice = 1 }
         }
         let reader = capped(nil)
+        for _ in 0..<2 { await household.keys.retire(device: H.randomID(using: &generator)) }
         let first = H.randomID(using: &generator)
         let index = try await a.band(of: first)
-        let second = try await H.id(inBand: index, of: a, using: &generator)
+        var ids = [first]
+        for _ in 0..<2 { ids.append(try await H.id(inBand: index, of: a, using: &generator)) }
         let (g, r) = (H.randomID(using: &generator), H.randomID(using: &generator))
         for (device, observation) in [(g, UInt8(1)), (r, UInt8(2))] {
             let writer = await household.statusDevice(device)
-            for id in [first, second] {
+            for id in ids {
                 try await writer.store.commit(
                     StoreChange(upserts: [
                         try await writer.keyring.sealRecord(
@@ -441,7 +445,8 @@ struct BandPassedOverTests {
             }
             try await writer.engine.publish()
         }
-        #expect(try await reader.sync().passedOver == 4)
+        let read = try await reader.sync()
+        #expect(read.passedOver == 6 && read.stashFull == 0)
         for retired in [g, r] {
             await household.keys.retire(device: retired)
             try await reader.sync()
@@ -453,8 +458,7 @@ struct BandPassedOverTests {
         #expect(try await restored.sync().bandsWritten.contains(index))
         let late = await household.statusDevice(H.randomID(using: &generator))
         try await late.engine.pull()
-        #expect(try await Self.observations(first, in: late) == [1, 2])
-        #expect(try await Self.observations(second, in: late) == [1, 2])
+        for id in ids { #expect(try await Self.observations(id, in: late) == [1, 2]) }
     }
 
     /// Review finding R5-5, a second-generation hand-on. A, of the earlier version, hands on two revoked carriers'

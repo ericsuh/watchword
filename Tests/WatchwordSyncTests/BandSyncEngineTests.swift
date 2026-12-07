@@ -574,6 +574,65 @@ struct BandSyncEngineTests {
         #expect(joined.contains("copy one") && joined.contains("copy two"))
     }
 
+    /// Review finding R5-1, "holds" across writers: two copies of an own band hold versions of one record by two other
+    /// devices, G's at version 2 and R's at version 1, concurrent edits. The first copy's is joined; this device's merge
+    /// of the second with it fails, so the second is carried on beside it. A higher version of another writer was
+    /// taken to hold it, so it was dropped from the carry and left the band; "holds" is now believed only of one
+    /// writer's versions, and a reader that joins the band keeps both edits.
+    @Test("a version carried on is never taken to be held by another writer's higher version")
+    func carriedVersionNotHeldByAnotherWriter() async throws {
+        let household = await H.make(2, conflicts: .keepBoth)
+        let a = household.devices[0]
+        try await household.settle()
+        var generator = SeededGenerator(seed: 0xB25)
+        let y = UUID.random(using: &generator)
+        let index = try await a.band(of: y)
+        let name = BandLocation(vaultID: H.vault, device: a.deviceID, index: index).name
+        let (g, r) = (UUID.random(using: &generator), UUID.random(using: &generator))
+        let byG = try await FakeSyncKeyring(deviceID: g, keys: household.keys).sealItem(
+            Self.stampedLogin(y, title: "edit by G", version: 2, device: g))
+        let byR = try await FakeSyncKeyring(deviceID: r, keys: household.keys).sealItem(
+            Self.stampedLogin(y, title: "edit by R", version: 1, device: r))
+        let counter = try await a.state().counter
+        await household.base.tamper(
+            name,
+            contents: try await a.signedBand(
+                index: index, counter: counter + 1, records: [BandRecord(key: byG.key, row: byG, erasure: nil)]))
+        await household.base.plantCopy(
+            name,
+            contents: try await a.signedBand(
+                index: index, counter: counter + 2, records: [BandRecord(key: byR.key, row: byR, erasure: nil)]))
+        try await a.save(Household.login(try await H.id(inBand: index, of: a, using: &generator), title: "beside"))
+        let engine = BandSyncEngine(
+            vaultID: H.vault, deviceID: a.deviceID, store: a.store, stateStore: a.stateStore,
+            transport: household.base, keyring: a.keyring,
+            merger: SwitchableBandMerger(
+                base: FakeItemMerger(keyring: a.keyring), switchboard: MergeSwitch(failing: [y])),
+            configuration: BandSyncConfiguration(schemaVersions: BandTestClient.schemaVersions))
+        let report = try await engine.sync()
+        #expect(report.bandsWritten.contains(index) && report.carriedUnjoined == [byR.key])
+        let late = await household.device(UUID.random(using: &generator))
+        try await late.pull()
+        let joined = String(reflecting: try await late.item(y))
+        #expect(joined.contains("edit by G") && joined.contains("edit by R"))
+    }
+
+    /// Review finding R5-4, the other side: a listing error that says the store cannot be used now (unavailable, over
+    /// quota, rate-limited, not authenticated, reset) still stops the sync where it stands, as the log engine's does,
+    /// rather than being taken for one device's folder.
+    @Test("a listing error that stops a sync still stops it")
+    func listingErrorThatStopsASync() async throws {
+        let household = await H.make(2)
+        let b = household.devices[1]
+        try await household.settle()
+        let hostile = HostileBandTransport(base: household.base)
+        let a = BandTestClient(
+            deviceID: household.devices[0].deviceID, vaultID: H.vault, keys: household.keys, transport: hostile,
+            store: household.devices[0].store, stateStore: household.devices[0].stateStore)
+        await hostile.makeUnlistable(prefix: BandLocation.prefix(H.vault, device: b.deviceID), error: .unavailable)
+        await #expect(throws: SyncTransportError.unavailable) { try await a.sync() }
+    }
+
     /// Review finding 6: the join before a write is skipped when the fetch of the own band fails or is withheld (A1, or a
     /// provider that lists a file before it can serve it). Writing over the old token then would replace a band this
     /// device did not read, after a store-only rollback losing what it held (P3). The band waits, reported, until a
