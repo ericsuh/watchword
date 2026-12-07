@@ -38,17 +38,17 @@ struct BandFormatTests {
     @Test("a band round-trips in one canonical encoding, whatever order its records were given in")
     func roundTrip() throws {
         let band = Self.payload()
-        let bytes = band.encoded()
+        let bytes = try band.encoded()
         let parsed = try BandPayload.parse(bytes, allowedKinds: [.item])
         #expect(parsed.records.count == 3 && parsed.counter == 42 && parsed.counters == band.counters)
-        #expect(parsed.encoded() == bytes)
-        #expect(Self.payload(records: band.records.reversed()).encoded() == bytes)
+        #expect(try parsed.encoded() == bytes)
+        #expect(try Self.payload(records: band.records.reversed()).encoded() == bytes)
         #expect(Set(parsed.records) == Set(band.records))
     }
 
     @Test("a band out of canonical order, with trailing bytes, truncated or of a later format is refused")
     func hostileBytes() throws {
-        let bytes = Self.payload().encoded()
+        let bytes = try Self.payload().encoded()
         #expect(throws: BandFormatError.trailingBytes) { try BandPayload.parse(bytes + [0], allowedKinds: [.item]) }
         #expect(throws: BandFormatError.truncated) {
             try BandPayload.parse(Array(bytes.dropLast()), allowedKinds: [.item])
@@ -57,8 +57,8 @@ struct BandFormatTests {
         later[4] = 2
         #expect(throws: BandFormatError.laterFormat(2)) { try BandPayload.parse(later, allowedKinds: [.item]) }
         // Two records swapped: the encoder sorts, so swap the encoded records by hand.
-        let one = Self.payload(records: [Self.record(1)]).encoded()
-        let two = Self.payload(records: [Self.record(2)]).encoded()
+        let one = try Self.payload(records: [Self.record(1)]).encoded()
+        let two = try Self.payload(records: [Self.record(2)]).encoded()
         let header = 4 + 1 + 16 + 16 + 2 + 2 + 8 + 16 * 8
         var swapped = Array(one[..<header]) + SyncPayload.littleEndian(UInt32(2))
         swapped += Array(two[(header + 4)...]) + Array(one[(header + 4)...])
@@ -68,33 +68,56 @@ struct BandFormatTests {
         #expect(throws: BandFormatError.countTooLarge) { try BandPayload.parse(huge, allowedKinds: [.item]) }
     }
 
+    /// Review finding NEW-2: a band with two entries for one record and kind is refused whole by every reader, so the
+    /// encoder refuses to make one, whether the second entry is a record or one passed over unread.
+    @Test("a band with two entries for one record and kind is never encoded")
+    func oneEntryPerSlot() throws {
+        let record = Self.record(1)
+        #expect(throws: BandFormatError.notCanonical) {
+            try Self.payload(records: [record, Self.record(1, live: false, erased: true)]).encoded()
+        }
+        var status = Self.record(2, erased: true)
+        status.key.kind = .scanStatus
+        status.row?.kind = .scanStatus
+        let reread = try BandPayload.parse(try Self.payload(records: [status]).encoded(), allowedKinds: [.item])
+        let kept = try #require(reread.passedOverRecords.first)
+        var twice = Self.payload(records: [status])
+        twice.passedOverRecords = [kept]
+        #expect(throws: BandFormatError.notCanonical) { try twice.encoded() }
+        // Read again as a record of its kind once this device carries it: the same record.
+        #expect(try BandPayload.record(kept, kind: .scanStatus, vaultID: Self.vault) == status)
+        #expect(throws: BandFormatError.malformedEntry) {
+            try BandPayload.record(kept, kind: .item, vaultID: Self.vault)
+        }
+    }
+
     @Test("an unknown ignorable kind is passed over and an unknown critical kind refuses the band (ADR 0009)")
     func unknownKinds() throws {
         var ignorable = Self.record(4)
         ignorable.key.kind = .scanStatus
         ignorable.row?.kind = .scanStatus
         let passed = try BandPayload.parse(
-            Self.payload(records: [Self.record(1), ignorable]).encoded(), allowedKinds: [.item])
+            try Self.payload(records: [Self.record(1), ignorable]).encoded(), allowedKinds: [.item])
         #expect(passed.records.count == 1 && passed.passedOver == 1)
         // Kept byte for byte (review finding N5): a band written with it again is the band it came from, and a reader
         // that carries the kind reads the record itself.
         let opaque = try #require(passed.passedOverRecords.first)
         #expect(opaque.recordID == ignorable.key.recordID && opaque.rawKind == EnvelopeKind.scanStatus.rawValue)
         #expect(opaque.version == ignorable.row?.version)
-        let original = Self.payload(records: [Self.record(1), Self.record(9), ignorable]).encoded()
+        let original = try Self.payload(records: [Self.record(1), Self.record(9), ignorable]).encoded()
         let reread = try BandPayload.parse(original, allowedKinds: [.item])
-        #expect(reread.encoded() == original)
+        #expect(try reread.encoded() == original)
         let carried = try BandPayload.parse(original, allowedKinds: [.item, .scanStatus])
         #expect(carried.passedOver == 0 && carried.records.contains(ignorable))
         var erasedOnly = Self.record(6, live: false, erased: true)
         erasedOnly.key.kind = .scanStatus
-        let erased = try BandPayload.parse(Self.payload(records: [erasedOnly]).encoded(), allowedKinds: [.item])
+        let erased = try BandPayload.parse(try Self.payload(records: [erasedOnly]).encoded(), allowedKinds: [.item])
         #expect(erased.passedOverRecords.map(\.version) == [erasedOnly.erasure?.stamp.version])
         var critical = Self.record(4)
         critical.key.kind = .vaultMetadata
         critical.row?.kind = .vaultMetadata
         #expect(throws: BandFormatError.unsupportedRecordKind(EnvelopeKind.vaultMetadata.rawValue)) {
-            try BandPayload.parse(Self.payload(records: [critical]).encoded(), allowedKinds: [.item])
+            try BandPayload.parse(try Self.payload(records: [critical]).encoded(), allowedKinds: [.item])
         }
     }
 
@@ -109,7 +132,7 @@ struct BandFormatTests {
         record.key.kind = kind
         record.row?.kind = kind
         #expect(throws: BandFormatError.notARecordKind(kind.rawValue)) {
-            try BandPayload.parse(Self.payload(records: [record]).encoded(), allowedKinds: [.item])
+            try BandPayload.parse(try Self.payload(records: [record]).encoded(), allowedKinds: [.item])
         }
         #expect(!BandSyncEngine.isLaterFormat(BandFormatError.notARecordKind(kind.rawValue)))
     }

@@ -645,3 +645,125 @@ extension AdversarialBandSyncTests {
         #expect(try await b.item(id).title == "genuine")
     }
 }
+
+/// The clean-up against a rolled-back store and against moved tokens (third review of phase 1, findings NEW-1 and
+/// NEW-4).
+extension AdversarialBandSyncTests {
+    /// Review finding NEW-1 (PoC-NEW1). A8, which can replace the cleaner's record store with an older file and leaves
+    /// its band state alone, rolls A's store back to before record X; R, a device that never saw A's later version of
+    /// X, edits X and is then revoked. A stores R's version, and its merge of R's version with its own published one
+    /// fails (their join does not fit one record, F1.4 and SEC9), so A's own band carries its published version on in
+    /// X's place (N2) and R's version stays in A's store alone. The clean-up used to count A's later version as holding
+    /// R's and deleted R's bands, leaving R's edit on no band anywhere. It now compares bytes, so it deletes nothing
+    /// until the merge succeeds; then it goes through, and a device joining afterwards gets both versions.
+    @Test("a clean-up deletes nothing while a band it wrote carries another version in a row's place")
+    func cleanUpRefusesWhileAVersionIsCarriedInARowsPlace() async throws {
+        let household = await H.make(2)
+        let (a, r) = (household.devices[0], household.devices[1])
+        try await household.settle()
+        var generator = SeededGenerator(seed: 0x9041)
+        let x = H.randomID(using: &generator)
+        let key = RecordKey(recordID: x, kind: .item)
+        try await a.save(H.login(x, title: "A v1"))
+        try await household.settle()
+        for n in 2...4 { try await a.edit(x) { $0.title = "A v\(n)" } }
+        try await a.sync()
+        try await a.store.commit(StoreChange(deletions: [key]))
+        try await r.edit(x) { $0.title = "edit by R" }
+        try await r.publish()
+        try await a.pull()
+        #expect(try await a.item(x).title == "edit by R")
+        await household.keys.retire(device: r.deviceID)
+        let switchboard = MergeSwitch(failing: [x])
+        let cleaner = BandSyncEngine(
+            vaultID: H.vault, deviceID: a.deviceID, store: a.store, stateStore: a.stateStore,
+            transport: household.base, keyring: a.keyring,
+            merger: SwitchableBandMerger(base: FakeItemMerger(keyring: a.keyring), switchboard: switchboard),
+            configuration: BandSyncConfiguration(schemaVersions: BandTestClient.schemaVersions))
+        // Another edit in X's band writes it: R's row is held back, and is not reported as an own write (note D).
+        let beside = try await H.id(inBand: try await a.band(of: x), of: a, using: &generator)
+        try await a.save(H.login(beside, title: "beside X"))
+        let written = try await cleaner.sync()
+        #expect(written.bandsWritten == [try await a.band(of: x)])
+        #expect(written.ownWritesHeldBack.isEmpty)
+        #expect(try await a.state().heldBack[key] != nil)
+        await #expect(throws: BandSyncError.ownBandsNotConfirmed) { try await cleaner.cleanUp(retired: r.deviceID) }
+        let names = await household.base.allObjects.keys
+        #expect(names.filter { BandLocation(name: $0)?.device == r.deviceID }.count == 32)
+        #expect(!names.contains { RetirementLocation(name: $0) != nil })
+        await switchboard.heal()
+        #expect(try await cleaner.cleanUp(retired: r.deviceID).deleted.count == 32)
+        let late = await household.device(H.randomID(using: &generator))
+        try await late.pull()
+        let seen = String(reflecting: try await late.item(x))
+        #expect(seen.contains("A v4") && seen.contains("edit by R"))
+    }
+
+    enum TokenMove: String, CaseIterable, Sendable {
+        /// The provider moved every token without a change (iCloud Drive's token is a date and a size).
+        case sameBytes
+        /// A revoked installation still running wrote a new version of its band after the revocation.
+        case writtenAfterTheRevocation
+        /// A1 replaced the band with bytes that are no band.
+        case junk
+    }
+
+    /// Review finding NEW-4 (PoC-NEW4). After R's revocation, a token of R's bands moves: the provider (A1, or a
+    /// provider that rewrites metadata, here every token), a revoked installation of R that still holds the vault key
+    /// and writes once more (it signs as R, which no longer verifies), or A1 putting junk there. Retired bands are never
+    /// fetched again, so the clean-up's check that each was accepted at its listed token used to fail for good, on every
+    /// device. Now the cleaner fetches such a band once more and deletes it only if joining it would change nothing it
+    /// holds (A's row, which contains R's version, counts as holding it); it accepts nothing from it (decision 3), so a
+    /// version R wrote after the revocation reaches no store, and a band that adds something or cannot be read keeps the
+    /// clean-up waiting, every bit as before.
+    @Test(
+        "a retired band whose token moved after the revocation is deleted only if it adds nothing",
+        arguments: TokenMove.allCases)
+    func movedRetiredBand(_ move: TokenMove) async throws {
+        let household = await H.make(3)
+        let (a, b, r) = (household.devices[0], household.devices[1], household.devices[2])
+        var generator = SeededGenerator(seed: 0x9044)
+        let y = H.randomID(using: &generator)
+        try await r.save(H.login(y, title: "from R"))
+        try await household.settle()
+        try await a.edit(y) { $0.title = "A's edit of R's item" }
+        try await household.settle()
+        let index = try await r.band(of: y)
+        let late = try await H.id(inBand: index, of: r, using: &generator)
+        let lateRow = try await r.keyring.sealItem(
+            H.stampedLogin(late, title: "written after the revocation", version: 1, device: r.deviceID))
+        let afterRevocation = try await r.signedBand(
+            index: index, counter: try await r.state().counter + 1,
+            records: [BandRecord(key: lateRow.key, row: lateRow, erasure: nil)])
+        await household.keys.retire(device: r.deviceID)
+        let name = BandLocation(vaultID: H.vault, device: r.deviceID, index: index).name
+        switch move {
+        case .sameBytes:
+            for other in 0..<32 {
+                await household.base.moveToken(BandLocation(vaultID: H.vault, device: r.deviceID, index: other).name)
+            }
+        case .writtenAfterTheRevocation:
+            await household.base.tamper(name, contents: afterRevocation)
+        case .junk:
+            await household.base.tamper(name, contents: [UInt8](repeating: 0x4A, count: 300))
+        }
+        guard move != .sameBytes else {
+            try await b.sync()
+            #expect(try await a.engine.cleanUp(retired: r.deviceID).deleted.count == 32)
+            try await b.sync()
+            #expect(try await b.item(y).title == "A's edit of R's item")
+            return
+        }
+        for _ in 0..<2 {
+            for device in [a, b] {
+                try await device.sync()
+                await #expect(throws: BandSyncError.retiredBandsNotJoined(r.deviceID)) {
+                    try await device.engine.cleanUp(retired: r.deviceID)
+                }
+                #expect(await device.store.record(lateRow.key) == nil)
+            }
+        }
+        #expect(
+            await household.base.allObjects.keys.filter { BandLocation(name: $0)?.device == r.deviceID }.count == 32)
+    }
+}

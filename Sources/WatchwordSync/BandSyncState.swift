@@ -96,9 +96,10 @@ public struct BandSyncState: Sendable, Hashable {
     /// Rows this engine stored as a merge result written by this device: no reason to write a band (ADR 0011,
     /// "Writing (lazy)": anyone can compute the same join).
     public var mergeWritten: [RecordKey: RecordSeal] = [:]
-    /// Own rows held back from this device's bands because the band carries on a version of the record this device
-    /// could not join with them (review finding N2): no reason to write the band again until the row changes, or a
-    /// join of the band's version succeeds and changes it.
+    /// Rows held back from this device's bands because the band carries on, in their place, a version of the record
+    /// this device could not join with them (review finding N2): an own row held back is no reason to write the band
+    /// again until it changes. Held only while a read of the band carries that version: a whole read that carries
+    /// nothing in its place releases the row and marks the band, whatever the join made of it (review finding NEW-5).
     public var heldBack: [RecordKey: RecordSeal] = [:]
     /// The join of every erasure of each record this device knows: part of the joined state.
     public var erasures: [RecordKey: Erasure] = [:]
@@ -134,7 +135,9 @@ public struct BandSyncState: Sendable, Hashable {
     /// device whose band carried them (review finding N5), as the log engine's `SyncStash` keeps them: the latest a
     /// carrier's bands held. What this device's own bands, and the bands of a device retired here, carried is written on
     /// in this device's own bands (`BandSyncEngine.publish`), so that a hand-on or a clean-up loses none of it. Never
-    /// stored, merged or opened. Phase 2 persists and signs it as the log's stash is.
+    /// stored, merged or opened while the kind is not carried; once a version carries it, each entry is joined through
+    /// the path a band's record takes and leaves (review finding NEW-2). Phase 2 persists and signs it as the log's
+    /// stash is.
     public var stash: [StashKey: OpaqueBandRecord] = [:]
     /// Devices a record of which the stash had no room for (`BandSyncConfiguration.maximumStashedPerDevice`): no
     /// clean-up of them by this device deletes anything.

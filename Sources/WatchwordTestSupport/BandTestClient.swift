@@ -140,7 +140,8 @@ public actor BandTestClient {
             records: records)
         let keyID = try await keyring.currentKeyID(vaultID: vaultID)
         let envelope = try await keyring.sealBand(
-            payload.encoded(), context: location.envelopeContext(keyID: keyID, bandCount: bandCount, counter: counter))
+            try payload.encoded(),
+            context: location.envelopeContext(keyID: keyID, bandCount: bandCount, counter: counter))
         let signature = try await keyring.signBand(
             BandObject.signedMessage(name: location.name, envelope: envelope), author: deviceID)
         return BandObject(bandCount: bandCount, counter: counter, signature: signature, envelope: envelope)

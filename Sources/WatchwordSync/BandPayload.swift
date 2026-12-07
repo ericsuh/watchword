@@ -144,7 +144,10 @@ public struct BandPayload: Sendable, Hashable {
         return a.kind.rawValue < b.kind.rawValue
     }
 
-    public func encoded() -> [UInt8] {
+    /// The band's one canonical encoding. Throws `notCanonical`, writing nothing, if two entries name the same record
+    /// and kind (review finding NEW-2): every reader, the writer included, refuses such a band whole, so a writer that
+    /// would make one is stopped here, before anything is sealed or uploaded.
+    public func encoded() throws -> [UInt8] {
         var out = Self.magic + [BandFormat.version]
         out += SyncPayload.bytes(vaultID) + SyncPayload.bytes(device)
         out += SyncPayload.littleEndian(UInt16(index)) + SyncPayload.littleEndian(UInt16(bandCount))
@@ -155,6 +158,9 @@ public struct BandPayload: Sendable, Hashable {
         }
         entries += passedOverRecords.map { ($0.recordID, $0.rawKind, $0.entry) }
         entries.sort { OpaqueBandRecord.precedes(($0.0, $0.1), ($1.0, $1.1)) }
+        for (earlier, later) in zip(entries, entries.dropFirst()) where earlier.0 == later.0 && earlier.1 == later.1 {
+            throw BandFormatError.notCanonical
+        }
         out += SyncPayload.littleEndian(UInt32(entries.count))
         for (recordID, rawKind, entry) in entries {
             out += SyncPayload.bytes(recordID)
@@ -217,42 +223,8 @@ public struct BandPayload: Sendable, Hashable {
                     throw BandFormatError.unsupportedRecordKind(rawKind)
                 }
                 let entryStart = bytes.count - reader.remaining
-                let flags = try reader.byte()
-                guard flags & ~3 == 0 else { throw BandFormatError.unknownFlags(flags) }
-                guard flags != 0 else { throw BandFormatError.malformedEntry }
-                var row: StoredRecord?
-                var erasure: Erasure?
-                var highest: UInt64 = 0
-                if flags & 1 != 0 {
-                    let keyID = try reader.uuid()
-                    let recordVersion = try reader.uint64()
-                    let writer = try reader.uuid()
-                    let length = Int(try reader.uint32())
-                    guard length <= SyncPayload.maximumEntryEnvelopeLength else {
-                        throw BandFormatError.entryTooLarge(length)
-                    }
-                    guard length > 0, recordVersion > 0 else { throw BandFormatError.malformedEntry }
-                    let envelope = try reader.read(length)
-                    highest = recordVersion
-                    if let kind {
-                        row = StoredRecord(
-                            recordID: recordID, kind: kind, vaultID: vaultID, keyID: keyID, version: recordVersion,
-                            deviceID: writer, envelope: envelope)
-                    }
-                }
-                if flags & 2 != 0 {
-                    let stampVersion = try reader.uint64()
-                    let stampDevice = try reader.uuid()
-                    let length = Int(try reader.uint32())
-                    guard length <= SyncPayload.maximumErasureLength else {
-                        throw BandFormatError.erasureTooLarge(length)
-                    }
-                    guard stampVersion > 0 else { throw BandFormatError.malformedEntry }
-                    let summary = try reader.read(length)
-                    highest = max(highest, stampVersion)
-                    erasure = Erasure(
-                        stamp: RecordStamp(version: stampVersion, device: stampDevice, deleted: true), summary: summary)
-                }
+                let (row, erasure, highest) = try readEntry(
+                    &reader, recordID: recordID, kind: kind ?? .item, vaultID: vaultID)
                 if let kind {
                     records.append(
                         BandRecord(key: RecordKey(recordID: recordID, kind: kind), row: row, erasure: erasure))
@@ -267,6 +239,60 @@ public struct BandPayload: Sendable, Hashable {
             return BandPayload(
                 vaultID: vaultID, device: device, index: index, bandCount: bandCount, counter: counter,
                 counters: counters, records: records, passedOverRecords: passedOver)
+        } catch SyncFormatError.truncated {
+            throw BandFormatError.truncated
+        }
+    }
+}
+
+extension BandPayload {
+    /// One entry after its kind (the flags, then the live version and the erasure), with the higher of its version and
+    /// its erasure's stamp. Rows are given `kind` and `vaultID`; a caller that passes the entry over ignores them.
+    static func readEntry(
+        _ reader: inout ByteReader, recordID: UUID, kind: EnvelopeKind, vaultID: UUID
+    ) throws -> (row: StoredRecord?, erasure: Erasure?, highest: UInt64) {
+        let flags = try reader.byte()
+        guard flags & ~3 == 0 else { throw BandFormatError.unknownFlags(flags) }
+        guard flags != 0 else { throw BandFormatError.malformedEntry }
+        var row: StoredRecord?
+        var erasure: Erasure?
+        var highest: UInt64 = 0
+        if flags & 1 != 0 {
+            let keyID = try reader.uuid()
+            let recordVersion = try reader.uint64()
+            let writer = try reader.uuid()
+            let length = Int(try reader.uint32())
+            guard length <= SyncPayload.maximumEntryEnvelopeLength else { throw BandFormatError.entryTooLarge(length) }
+            guard length > 0, recordVersion > 0 else { throw BandFormatError.malformedEntry }
+            let envelope = try reader.read(length)
+            highest = recordVersion
+            row = StoredRecord(
+                recordID: recordID, kind: kind, vaultID: vaultID, keyID: keyID, version: recordVersion,
+                deviceID: writer, envelope: envelope)
+        }
+        if flags & 2 != 0 {
+            let stampVersion = try reader.uint64()
+            let stampDevice = try reader.uuid()
+            let length = Int(try reader.uint32())
+            guard length <= SyncPayload.maximumErasureLength else { throw BandFormatError.erasureTooLarge(length) }
+            guard stampVersion > 0 else { throw BandFormatError.malformedEntry }
+            let summary = try reader.read(length)
+            highest = max(highest, stampVersion)
+            erasure = Erasure(
+                stamp: RecordStamp(version: stampVersion, device: stampDevice, deleted: true), summary: summary)
+        }
+        return (row, erasure, highest)
+    }
+
+    /// A passed-over record read as a record of `kind`, once this device carries that kind (review finding NEW-2): the
+    /// same bytes a band carrying the kind would have given it.
+    static func record(_ kept: OpaqueBandRecord, kind: EnvelopeKind, vaultID: UUID) throws -> BandRecord {
+        guard kind.rawValue == kept.rawKind else { throw BandFormatError.malformedEntry }
+        var reader = ByteReader(kept.entry)
+        do {
+            let (row, erasure, _) = try readEntry(&reader, recordID: kept.recordID, kind: kind, vaultID: vaultID)
+            guard reader.remaining == 0 else { throw BandFormatError.trailingBytes }
+            return BandRecord(key: RecordKey(recordID: kept.recordID, kind: kind), row: row, erasure: erasure)
         } catch SyncFormatError.truncated {
             throw BandFormatError.truncated
         }

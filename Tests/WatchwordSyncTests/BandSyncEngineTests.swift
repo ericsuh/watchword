@@ -410,6 +410,46 @@ struct BandSyncEngineTests {
         #expect(try await a.state().heldBack.isEmpty)
     }
 
+    /// Review finding NEW-5 (PoC-NEW5): A's store alone loses X; A stores B's version, which contains A's published
+    /// one, and the person edits it. A's merge of its own band's version with that edit fails, so the band carries its
+    /// published version on and the edit is held back (N2). When the merge later succeeds it keeps the local row (the
+    /// edit already contains the band's version), which changes nothing and used to dirty nothing: the edit was never
+    /// written. A whole read of the band that no longer carries anything in the row's place now releases it, and the
+    /// next publish writes it.
+    @Test("a held-back own edit is written once a read of its band carries nothing in its place")
+    func heldBackEditWrittenAfterKeepLocal() async throws {
+        let household = await H.make(2)
+        let (a, b) = (household.devices[0], household.devices[1])
+        try await household.settle()
+        var generator = SeededGenerator(seed: 0x9045)
+        let x = H.randomID(using: &generator)
+        let key = RecordKey(recordID: x, kind: .item)
+        try await a.save(H.login(x, title: "v1"))
+        try await household.settle()
+        try await a.edit(x) { $0.title = "A's C" }
+        try await a.sync()
+        try await b.sync()
+        try await a.store.commit(StoreChange(deletions: [key]))
+        try await b.edit(x) { $0.title = "B on top of C" }
+        try await b.sync()
+        let switchboard = MergeSwitch(failing: [x])
+        let engine = BandSyncEngine(
+            vaultID: H.vault, deviceID: a.deviceID, store: a.store, stateStore: a.stateStore,
+            transport: household.base, keyring: a.keyring,
+            merger: SwitchableBandMerger(base: FakeItemMerger(keyring: a.keyring), switchboard: switchboard),
+            configuration: BandSyncConfiguration(schemaVersions: BandTestClient.schemaVersions))
+        try await engine.pull()
+        try await a.edit(x) { $0.title = "A's edit on top of B" }
+        #expect(try await engine.sync().ownWritesHeldBack == [key])
+        #expect(try await engine.sync().bandsWritten.isEmpty)
+        await switchboard.heal()
+        #expect(try await engine.sync().bandsWritten == [try await a.band(of: x)])
+        #expect(try await a.state().heldBack.isEmpty)
+        let late = await household.device(H.randomID(using: &generator))
+        try await late.pull()
+        #expect(try await late.item(x).title == "A's edit on top of B")
+    }
+
     /// Review finding N2, U5's jump bound: A's own band holds a version far above anything A's store holds now (the
     /// store alone was rolled back to an older file). The join keeps it aside as out of reach, and A used to write the
     /// band without it. Now it is carried on as it was, once it opens, beside the edit that dirtied the band.
