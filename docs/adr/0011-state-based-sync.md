@@ -243,13 +243,14 @@ revocation (decision 3's forward-only rule). A device that had accepted more tha
 the revocation later, keeps it, and rewrites at once the bands of its own that hold it, so it no longer rests on the
 deleted files. (As built in phase 1, every device hands on every band that brought it something of the retired ID before
 it acts on the record, whatever the counters say: they are the cleaner's word, and an equal counter need not mean equal
-content. "Phase 1 status", departure 4. And a cleaner deletes nothing unless it accepted every band of that ID at the
-token listed now, holds nothing of it only in its quarantine, and wrote on byte for byte every record of it of a kind it
-passes over: "Phase 1 status", departures 15, 17 and 21.) A reader acts on a retirement record only once its own copy of
-that account's registry shows the ID revoked, and holds it unused until then. Then it stops expecting that ID's bands
-(their absence is no longer withholding), stops tracking them, and treats any band of that ID that turns up later as
-junk. An exception for a band whose counter is above the record's is not needed: the reader acts only once it holds the
-revocation, after which it refuses every band of that ID it had not already accepted, whatever the counter, so the
+content. "Phase 1 status", departure 4. And a cleaner deletes nothing unless every band of that ID listed now was
+accepted at that token or, read once more, adds nothing to what it holds; it holds nothing of the ID only in its
+quarantine; and the bands it wrote hold, byte for byte, every row and erasure it holds and every record of the ID of a
+kind it passes over: "Phase 1 status", departures 15, 17 and 21.) A reader acts on a retirement record only once its own
+copy of that account's registry shows the ID revoked, and holds it unused until then. Then it stops expecting that ID's
+bands (their absence is no longer withholding), stops tracking them, and treats any band of that ID that turns up later
+as junk. An exception for a band whose counter is above the record's is not needed: the reader acts only once it holds
+the revocation, after which it refuses every band of that ID it had not already accepted, whatever the counter, so the
 exception would let through nothing that is accepted. Two administrators cleaning up at once write two records under two
 names; either suffices.
 
@@ -303,7 +304,9 @@ older device's bands drop nothing of anyone else's. A band holding a record of a
 refused alone, and `requiresNewerVersion` is reported; nothing else stops. ADR 0009's criticality rule stays, and so
 does its stash, in a narrower form; its snapshot withholding goes. A passed-over record's writer's bands are its only
 carrier once the writer is revoked (never fetched again) or cleaned up, so the reader keeps it byte for byte with its
-carrier and writes it on in its own bands from then on ("Phase 1 status", departure 21; review finding N5).
+carrier and writes the latest such version on in its own bands from then on ("Phase 1 status", departure 21; review
+findings N5 and NEW-3). A version that learns the kind joins what it kept, and from then on writes the kind as records
+(departure 25).
 
 **Reset** (§7.10). "After a reset nothing is uploaded again unasked" stays. The upload, when the person says yes, is
 each device writing all N of its bands again with counters above its Keychain reservation, so no name or counter is
@@ -719,8 +722,11 @@ The review of phase 1 (findings 1 to 22) is answered below: each finding is fixe
 a reason. So is the second review (findings N1 to N5, notes I1 to I7), which found that two of the first round's fixes
 had traded one problem for another (finding 5's for a stall, finding 2's for a fetch at every sync) and that the
 clean-up's confirmation did not cover everything the cleaner held: each is fixed with a test that fails without the fix
-(departures 17 to 23), or accepted below at its full strength. Where a fix trades one cost for another, the trade is
-stated beside it.
+(departures 17 to 23), or accepted below at its full strength. The third review (findings NEW-1 to NEW-5, notes A to
+E) found the clean-up's confirmation still weaker than stated, an upgrade that wrote bands nobody could read, a hand-on
+that dropped a later version, a clean-up that one token move stopped for good, and a held-back edit that was never
+released; each is fixed with a test that fails without the fix (departures 15, 17, 19, 21 and 25), and its notes are
+fixed or accepted below. Where a fix trades one cost for another, the trade is stated beside it.
 
 **What was built.**
 
@@ -767,20 +773,25 @@ stated beside it.
   band, registry lag and the refusal epoch, a rolled-back device, a store-only rollback, an own band that cannot be
   joined whole or has copies left unread, a replay that forces no rewrite, a reused stamp, lost compare-and-swap on
   both kinds of store, locking, hostile listings, an erasure above the ceiling, an own band over the size limit, a
-  quarantined version superseded, an own band that carries on what its join refused or kept out of reach, and one
-  with two refused versions that waits), `BandRetirementTests` (P7, a clean-up whose rewrite stops, whose pull stops,
+  quarantined version superseded, an own band that carries on what its join refused or kept out of reach, one
+  with two refused versions that waits, and a held-back edit written once its carried version joins as the local
+  row), `BandRetirementTests` (P7, a clean-up whose rewrite stops, whose pull stops,
   that finds the retired ID's version only in its quarantine, any quarantined entry of the ID, or a band changed after
-  its check, its containment check, a held retirement record, the hand-on before a record, passed-over records kept
-  through a clean-up and a hand-on, a full stash and two versions of a passed-over record that refuse a clean-up, flat
-  cost at 0, 10 and 50 retired IDs),
+  its check, its byte-exact containment check, a held retirement record, the hand-on before a record, passed-over
+  records kept through a clean-up and a hand-on, a full stash and two different passed-over versions at one version
+  that refuse one of two clean-ups, the later of two passed-over versions handed on, an upgraded device whose bands it
+  and others read, a learned kind joined from the stash or kept aside for its context, flat cost at 0, 10 and 50
+  retired IDs), `BandFormatTests` also refusing to encode two entries for one record and kind,
   `LongRunningBandSyncSimulationTests` (P1 and P2 over random histories) and `LongRunningBandSizeTests`.
   `Tests/WatchwordAdversarialTests`: `AdversarialBandSyncTests`, "Adversarial: sync state (prototype)", listed in
   `mise-tasks/test/adversarial-suites.txt` (review finding 19), with the kind swaps above, P6 against A1 and against an
   insider's signed band (each with its exact reason, finding 8), a poisoned row, U5's jump bound, a replayed band, a
   retirement record with its counter relabelled, a junk and an unreadable retirement record, and a swapped envelope of
   a record the reader does not hold, an author no registry lists remembered under the epoch (with a retirement record
-  whose cleaner the registry does not list), an oversized copy of an own band replaced, and a passed-over record in the
-  wrong band or above the ceiling refused and never kept.
+  whose cleaner the registry does not list), an oversized copy of an own band replaced, a passed-over record in the
+  wrong band or above the ceiling refused and never kept, a clean-up that deletes nothing while a band it wrote carries
+  another version in a row's place, and a retired band whose token moved after the revocation, deleted when it holds
+  the same bytes and kept when it holds a version written after the revocation or junk.
 
 **Measured sizes** (`LongRunningBandSizeTests`, `WATCHWORD_LONG_TESTS=1`; one device's state; fake sealing, whose
 envelope is the production header and AAD with a 16-byte tag, so record sizes are production sizes, and whose
@@ -853,11 +864,14 @@ everything that band held; that needs a design.
    and a refused record adds nothing to the join and removes nothing from it. In an owner's rewrite of its own band, a
    record refused for its bytes is not written again (decision above: no version that does not open is carried on
    under the reader's signature), while one refused for a reason of the owner's own (a merge that failed, an invalid
-   merge result, a version out of reach) is carried on as it was (departure 19). A check of the band itself (container,
-   kind, context, signature, AEAD, payload, location) still refuses the copy whole. So one bad record, of a buggy signer in
-   phase 1 or any member in phase 2, can no longer make every genuine band carrying it unacceptable for good. Phase 2's
-   admission (decision 3) is per account, not per record, so this opening on arrival is what keeps the gap from
-   reaching shared vaults.
+   merge result, a version out of reach) is carried on as it was (departure 19). One exception, which the reader cannot
+   avoid: a record of a kind it does not carry is carried on unopened, under its own signature, since it cannot open
+   it (departure 21; review note E). A later version that carries the kind and refuses such a record keeps it aside as
+   carried by the device whose band held it (departure 25), which can keep that device's clean-up waiting (accepted,
+   note C). A check of the band itself (container, kind, context, signature, AEAD, payload, location) still refuses the
+   copy whole. So one bad record, of a buggy signer in phase 1 or any member in phase 2, can no longer make every
+   genuine band carrying it unacceptable for good. Phase 2's admission (decision 3) is per account, not per record,
+   so this opening on arrival is what keeps the gap from reaching shared vaults.
 8. *What is remembered of a refusal* (review findings 2, 14 and N4). A name is remembered as accepted, or as refused
    for its bytes (container, kind, context, payload, a bad signature by an author the registry lists, a signature by an
    author the registry does not list, a failed AEAD, what the payload says against where it was found, a record's
@@ -906,27 +920,41 @@ everything that band held; that needs a design.
     13): a name in the listing alone is anyone's to create.
 15. *The clean-up confirms what it wrote* (review findings 1, N1, N5 and note I2). It deletes the retired ID's bands
     only if its pull neither locked nor met a save, its publish neither locked nor met a save, no own band is left
-    dirty, every own band's counter is above the one taken before it, the bands it wrote hold every row the store held
-    after its join (that row's bytes, a later version, or erased since) and every erasure, every record of a kind it
-    does not carry that the retired ID's bands held is in what it wrote byte for byte, and every own band is listed with
-    the token it wrote. Otherwise it throws (`ownBandsNotConfirmed`, `retiredBandsNotJoined`) having deleted nothing. P7
-    rests on this order together with departure 17's checks before it; with both, everything the cleaner accepted of the
-    retired ID is in its own bands before anything is deleted, and what it did not accept it refuses, as every device
-    holding the revocation does.
+    dirty, every own band's counter is above the one taken before it, the bands it wrote hold, byte for byte, every row
+    the store holds and every erasure this device knows once the publish is done, every record of a kind it does not
+    carry that the retired ID's bands held is in what it wrote byte for byte, and every own band is listed with the
+    token it wrote. Otherwise it throws (`ownBandsNotConfirmed`, `retiredBandsNotJoined`) having deleted nothing. (A
+    later version or an erasure used to count as holding a row, so a band that carried another version in the row's
+    place, departure 19, passed, and the retired bands, the row's only carrier on the transport, were deleted: finding
+    NEW-1.) One byte-exact rule replaces a check for held-back rows: a held-back row is by definition not what its band
+    holds, so the rule refuses it, and a second check would decide nothing. Cost: a clean-up waits while any own band
+    carries a version in a row's place, whoever wrote it. P7 rests on this order together with departure 17's checks
+    before it; with both, everything the cleaner accepted of the retired ID is in its own bands before anything is
+    deleted, and what it did not accept it refuses, as every device holding the revocation does.
 16. *A retirement record's container counter is fixed at 0,* and any other is refused (review finding 17), so the
     record has one encoding.
-17. *A clean-up needs every band of the retired ID accepted at the token listed now, and nothing of it held only
-    aside* (review finding N1). A band of the retired ID this device refused for a reason of its own (a merge that
-    failed, a version out of reach, the quarantine full), deferred, or never read before the revocation is fetched no
-    more (departure 5), so a version of it held only in the quarantine would be in no band once the retired bands are
-    deleted. The clean-up therefore throws `retiredBandsNotJoined`, deleting nothing, while the quarantine holds an entry
-    the retired ID carried, or any listed band of the ID is not one this device accepted at its single listed token; and
-    at deletion it lists again and deletes only the names it checked, at the tokens it checked, or none (a revoked
-    installation still writing, or A1 moving a token). Cost, accepted: a device that heard less of the retired ID than
-    the latest it wrote can never clean it up, since it will never fetch those bands again; another device that accepted
-    everything can, and the lagging device hands on what it holds and acts on that device's retirement record. Nothing
-    but the person brings a quarantined version of a revoked device back (as in the log engine, nothing is merged from
-    the quarantine); the screen for that is phase 2's.
+17. *A clean-up needs every band of the retired ID to add nothing, and nothing of it held only aside* (review findings
+    N1 and NEW-4). A band of the retired ID this device refused for a reason of its own (a merge that failed, a version
+    out of reach, the quarantine full), deferred, or never read before the revocation is fetched no more (departure 5),
+    so a version of it held only in the quarantine would be in no band once the retired bands are deleted. The clean-up
+    therefore throws `retiredBandsNotJoined`, deleting nothing, while the quarantine holds an entry the retired ID
+    carried or its stash dropped one. A listed band of the ID that this device did not accept at its single listed token
+    is fetched once more, every copy whole, and goes ahead only if every copy passes the band's own checks (container,
+    kind, context, AEAD, payload, each record's context, band and ceiling) and, joined in a dry run against what this
+    device holds, would change no row and no erasure, and every record it passes over is the one the stash keeps for
+    that device. Nothing of it is committed or accepted (decision 3), and its signature is not asked for: a revoked
+    device's never verifies, and a band that adds nothing loses nothing when deleted, whoever wrote it. (Before, any
+    token move after the revocation stopped every clean-up of the ID for good: finding NEW-4.) At deletion it lists
+    again and goes ahead only if the names and tokens are those of its first listing. That narrows the race and cannot
+    close it: `delete` takes no token, so a write between the second listing and the deletion is deleted unread (review
+    note A), which loses nothing that decision 3 would accept from a revoked ID. Costs, accepted: a device that heard
+    less of the retired ID than the latest it wrote can never clean it up, since what it never read adds something;
+    another device that accepted everything can, unless a band of the ID holds what was written after the revocation, or
+    junk, which adds something or does not open and keeps every clean-up of it waiting for good (whether to delete
+    content decision 3 refuses anyway is for the owner), or unless it holds a record of the ID in its quarantine (note
+    C, below). The lagging device hands on what it holds and acts on the other's retirement record. Nothing but the
+    person brings a quarantined version of a revoked device back (as in the log engine, nothing is merged from the
+    quarantine); the screen for that is phase 2's.
 18. *A device never writes a band over `maximumBandLength`* (review finding N3), so a copy of its own band over the
     limit is provably not its own (it never wrote one) and is replaced unread, reported as `ownCopiesOversized`. One
     planted oversized file used to stop the owner writing that band for good. A band whose join would pass the limit is
@@ -938,24 +966,34 @@ everything that band held; that needs a design.
     own band's copy that fails to merge, gives an invalid merge result, or is out of reach used to be dropped from the
     band's next write, though it was genuine and opened; with the quarantine full, it was then on no device. Now the
     write carries that record on as the band held it (its erasure joined with this device's), and the store's version
-    of it waits, held back (`BandSyncState.heldBack`, reported as `ownWritesHeldBack`), until a join succeeds or the
-    person edits it again; a version out of reach is carried on only once it opens (decision 7). Two such versions of
-    one record that neither holds the other cannot share the slot: the band is not written (`ownBandsNotJoined`) and
-    waits. Cost: a band that carries such a record is not remembered as accepted, so it is fetched again at every sync
-    until the join succeeds; the owner's edit of that record reaches nobody meanwhile.
+    of it waits, held back (`BandSyncState.heldBack`; reported as `ownWritesHeldBack` when this device wrote the row,
+    review note D). It is released when a whole read of that band carries nothing in its place: the carried version
+    joined, whether the join changed the row or kept the local one (review finding NEW-5: a join that kept the local row
+    used to leave it held back for good), or a later band of this device's own written over it. The band is then dirtied
+    and the store's version written. An edit made while the join still fails is held back again; it does not end the
+    wait. A version out of reach is carried on only once it opens (decision 7). Two such versions of one record that
+    neither holds the other cannot share the slot: the band is not written (`ownBandsNotJoined`) and waits. Cost: a band
+    that carries such a record is not remembered as accepted, so it is fetched again at every sync until the join
+    succeeds; the owner's edit of that record reaches nobody meanwhile. `heldBack` stays: without it a stuck band would
+    be rewritten at every sync, and it also covers a retired device's row that a band carries in place of the store's.
 20. *A retirement record's cleaner revoked later* (review note I5): it is refused for its bytes under the epoch like a
     band of an unlisted author (departure 8), so it costs one fetch per change of registry, not one per sync.
 21. *Records of a kind the reader does not carry are kept and written on* (review finding N5). The reader keeps each
     byte for byte with the device whose band carried it (`BandSyncState.stash`, the latest that carrier's bands held,
     capped per carrier by `maximumStashedPerDevice`), after the checks it can make unread: U5's ceiling and its band.
-    Its own bands write on, per record and kind, what its own band carried, which nothing displaces, since nothing here
-    can tell whether another version holds it; else the latest that a device revoked, handed on or cleaned up here
-    carried. A live device's records stay in its own bands (lazy writing). So the hand-on and a clean-up carry such
-    records on, and a device of a later version that joins afterwards reads them from the cleaner's bands
-    (`cleanUpKeepsPassedOverRecords`, `handOnCarriesPassedOverRecords`). A clean-up refuses unless every such record
-    of the retired ID is written exactly (two retired devices with different versions of one record: only one fits) and
-    the stash had room for all of them. The payload keeps such entries as encoded (`OpaqueBandRecord`), so a band
-    written with them parses back to the same entries, and a reader that carries the kind reads them as records.
+    Its own bands write on, per record and kind, the latest version (by version, then by bytes) that it or a device
+    revoked, handed on or cleaned up here carried. (Its own band's entry used to win, so the hand-on dropped a retired
+    device's later version: finding NEW-3.) That rests on an assumption, as every rule for versions it cannot open must:
+    a higher version of an ignorable kind holds a lower one, as a version written knowing the earlier does. Residual: an
+    entry of a cleaned-up device whose only carrier left is this device's own band, concurrent with a revoked device's
+    higher version, is displaced from the transport and stays only in this device's stash; phase 2 decides it with the
+    kind's merger. A live device's records stay in its own bands (lazy writing). So the hand-on and a clean-up carry the
+    latest on, and a device of a later version that joins afterwards reads them from the cleaner's bands
+    (`cleanUpKeepsPassedOverRecords`, `handOnCarriesPassedOverRecords`, `handOnWritesTheLaterPassedOverVersion`). A
+    clean-up still refuses unless every such record of the retired ID is written byte for byte, and the stash had room
+    for all of them: of two versions of one record at the same version with different bytes, only one fits, and the
+    other device's clean-up waits. The payload keeps such entries as encoded (`OpaqueBandRecord`), so a band written
+    with them parses back to the same entries, and a reader that carries the kind reads them as records.
 22. *A quarantined version leaves once its carrier's later version is joined* (review note I1). A carrier's band is its
     joined state and contains what it carried before, so a version joined from the same carrier that holds the
     quarantined one (equal, or a later version and erasure) takes it out; before, only identical bytes did, and stale
@@ -969,10 +1007,21 @@ everything that band held; that needs a design.
     persistence and signing of the band state, the quarantine and the deletions recorded before their commit (all
     in memory); a way for the person to see or discard what the quarantine holds; scan status and vault metadata (only
     items are carried); re-banding at a rotation; who may clean up (any device of the account may); the registry entry
-    in a retirement record (an opaque field); refetching everything when a version learns an ignorable kind, and
-    joining what the stash kept of it (a version that learns a kind leaves the stash as it is, and its own bands keep
-    writing those entries on unread until then); persistence and signing of the stash; a store that lists none of a
-    device's own bands throws `resetSuspected` and uploads nothing (open question 4 stays open).
+    in a retirement record (an opaque field); fetching again, when a version learns an ignorable kind, what the stash
+    dropped when it was full (`stashDropped`; what it kept is joined, departure 25); persistence and signing of the
+    stash; a store that lists none of a device's own bands throws `resetSuspected` and uploads nothing (open question 4
+    stays open).
+25. *One entry per record and kind, and the stash joined once its kind is carried* (review finding NEW-2). (A version
+    that learned a kind used to write the stash's entries on beside its records of the same slot, two entries for one
+    record and kind, which every reader, itself included, refuses whole.) Each pull, after the hand-on, joins the
+    stash's entries of a kind this device carries through the path a band's record takes: its own context, U5's ceiling
+    and jump, opening, the merge, one commit conditional on the rows read. An entry joined, or refused for its bytes and
+    kept aside in the quarantine with its carrier, leaves the stash; one refused for a reason of this device's own stays
+    and is tried again. Joining the stash stands in for fetching the carriers' bands again, which a revoked device's are
+    not. Only kinds this device does not carry are written on unread, and `BandPayload.encoded` refuses (`notCanonical`)
+    a band with two entries for one record and kind, so a writer never seals one: such a band is left dirty and reported
+    (`ownBandsNotCanonical`). Tested (`upgradedDeviceWritesReadableBands`, `learnedKindJoinsTheStash`): an upgraded
+    device's bands are read by itself, an older device and another upgraded one.
 
 **Accepted, with reasons.**
 
@@ -1007,6 +1056,14 @@ everything that band held; that needs a design.
   row, every reader queries the store by the kinds it carries, and a stamp of such a kind matches no row; changing them
   would touch the log engine's state encoding, which phase 1 leaves alone. The log engine reports a segment entry of
   kind 128 as `unsupportedRecordKind` and an envelope headed 128 as `kindMismatch`, refused either way.
+- *A record of a revoked device refused for its bytes keeps its clean-up waiting for good* (review note C). It is
+  kept aside in the quarantine as carried by that device, a passed-over record refused for its band or ceiling is never
+  kept, and either way its band is never accepted; nothing in phase 1 discards a quarantine entry (departure 24). Phase
+  1 can make one only through a buggy client of the account's own; in phase 2 a member can do it to its own clean-up.
+  Accepted for phase 1: phase 2's quarantine screen, where the person sees and discards such a record, is the remedy.
+- *The stash only grows* (review note B). Entries of retired and cleaned-up devices stay, because the bands written on
+  need them; it is bounded per carrier (`maximumStashedPerDevice`), and a carrier's count is now taken once per copy
+  rather than once per record.
 - *The hand-on and the dirtying after a retirement map a retired device's band index to the same index here* (review
   finding 21): that holds only while both bands are under the same key. Re-banding at a rotation (phase 2) must hand
   on by record, not by index.
@@ -1027,12 +1084,13 @@ each) no reader differed before republishing; §5 shows that one can.
 2. *Partly met:* P1 (as stated above), P2, P5 (over the fakes), P6 (per copy for a band's own checks, per record for a
    record's own, departure 7) and P7 (with the clean-up's checks and confirmation, departures 15, 17 and 21) hold,
    randomly and in targeted tests. P7 did not hold before the second review: a clean-up could delete a version the
-   cleaner held only in its quarantine (N1), or a record of a kind it passes over (N5). P3 holds as tested and with the residuals stated above: a band below the mark is joined and reported; a
-   rolled-back device, and a device whose record store alone was rolled back, joins its own band before writing it;
-   an own band is never written over a copy it did not read, or after a fetch that failed or was withheld. It did not
-   hold before the review (findings 5 to 7), nor, for a record an own band's join refused for a reason of the owner's
-   own, before the second (N2). The delivery model is not yet *exhaustive* at small bounds, and P4 needs
-   shared vaults (phase 2).
+   cleaner held only in its quarantine (N1), or a record of a kind it passes over (N5); nor before the third, when a
+   band that carried another version in a row's place passed the confirmation (NEW-1). P3 holds as tested and with the
+   residuals stated above: a band below the mark is joined and reported; a rolled-back device, and a device whose record
+   store alone was rolled back, joins its own band before writing it; an own band is never written over a copy it did
+   not read, or after a fetch that failed or was withheld. It did not hold before the review (findings 5 to 7), nor, for
+   a record an own band's join refused for a reason of the owner's own, before the second (N2). The delivery model is
+   not yet *exhaustive* at small bounds, and P4 needs shared vaults (phase 2).
 3. *Not met:* the vault simulation needs `VaultSession` (phase 2).
 4. *Partly met:* bands per vault, band and edit sizes, listing pages and a new device's first download at N = 16, 32,
    64 for 1,000 and 5,000 items, against the log's segment and snapshot. Not measured: scan status (not carried yet;
@@ -1053,14 +1111,14 @@ each) no reader differed before republishing; §5 shows that one can.
 
 **Phase 2 needs:** `VaultSyncAdapter` as a `BandKeyring` (RecordCipher, `DualSignature` under a band signature domain,
 the band digest with Python `hmac` known-answer vectors); the engine switch in `VaultSession` and the adapted
-`LongRunningVaultSimulationTests`; scan status and vault metadata in the bands (`KindRoutingMerger`, which must
-conform to `BandRecordMerger`); joining what the stash kept once a version carries the kind; persistent, signed band
-state, quarantine, stash and recorded deletions, and the Keychain
-counter reservation; the quarantine's screen; staging while locked; the write admission of decision 3 and P4;
-re-banding under a rotated key, handing on by record; paging through an own band's copies; a baseline for U5 that
-one signer cannot set (note I3); what a device does when a band's join passes the size limit; an exhaustive delivery
-model; decisions on departures 2 and 3 and the accepted items above; drafts of the band transport over CloudKit and
-iCloud Drive, and a Mac run for exit criterion 5.
+`LongRunningVaultSimulationTests`; scan status and vault metadata in the bands (`KindRoutingMerger`, which must conform
+to `BandRecordMerger`); fetching again what the stash dropped once a version carries the kind; persistent, signed band
+state, quarantine, stash and recorded deletions, and the Keychain counter reservation; the quarantine's screen, which
+also ends note C's wait; which of two concurrent passed-over versions is written on (departure 21); staging while
+locked; the write admission of decision 3 and P4; re-banding under a rotated key, handing on by record; paging through
+an own band's copies; a baseline for U5 that one signer cannot set (note I3); what a device does when a band's join
+passes the size limit; an exhaustive delivery model; decisions on departures 2 and 3 and the accepted items above;
+drafts of the band transport over CloudKit and iCloud Drive, and a Mac run for exit criterion 5.
 
 ## Open questions
 1. **Permanent deletion and P1.** Keep `10` §5's semantics (order may decide how much covered content rides along with a
