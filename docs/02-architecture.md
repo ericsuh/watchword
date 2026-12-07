@@ -149,7 +149,8 @@ Rationale and parameters:
   (`PublicKeyBundle`, whose initializer rejects low-order X25519 points, small-order Ed25519 keys —
   for which one signature verifies for every message — and bad self-signatures).
   Every signature covers `"WW-sig-v1" ‖ 0x00 ‖ domain ‖ message`, with one domain per purpose
-  (key bundle, key grant, membership, log segment), so no signature verifies for another purpose.
+  (key bundle, key grant, membership, log segment, sync band (§7.11), the device registry and others; `SignatureDomain`
+  lists them all, and its raw values are never renumbered), so no signature verifies for another purpose.
   The keyset is wrapped under AUK as an `accountHeader` envelope bound to the account ID.
 - **Device keys.** Each device also has a signing key of its own, registered in the account's device registry
   (§7.8): P-256 in the Secure Enclave where there is one, an Ed25519 key in the Keychain otherwise (the only
@@ -1712,6 +1713,44 @@ screen shows the notice, an "Upload Again…" button and the question as an aler
 upload is done only when every vault the plan named ran and nothing is still asked for
 (`DevicesModel.uploadFinished`); a vault outside the plan, a shared one waiting for its key say, does not hold it back
 (SR28).
+
+### 7.11 The band keyring (ADR 0011 phase 2, first slice; as built, not wired in)
+
+ADR 0011 proposes state sync in band files beside the log; phase 1 built `BandSyncEngine` in `WatchwordSync` over the
+`BandKeyring` port and fakes. This slice gives the port its production implementation: `VaultSyncAdapter`, the log's
+keyring (§7.6), conforms to `BandKeyring` too (`VaultSession+Bands.swift`). Nothing in `VaultSession` runs a band
+engine yet; the engine switch is a later slice. Built and tested on Linux only (swift-crypto over BoringSSL, ADR 0006).
+
+- **One adapter, the same rules.** It holds the session and never a key; every key operation reads the keys after its
+  last suspension and throws `SyncKeyringError.locked` once `lock()` has run.
+- **Sealing.** `RecordCipher` under the vault key, in the context the engine derives from the band's location
+  (`BandLocation.envelopeContext`: the device as record ID, the counter as record version, format, count and index in
+  `schemaVersion`, kind `syncBand`). A band is sealed only under the vault's *current* key: a context naming any
+  other is `unknownKey`, and one of another kind `BandKeyringError.notABand`. Opening uses whichever key of the vault
+  the context names, and every failure, a context of another kind included, is `authenticationFailed`.
+- **Signatures.** `DualSignature` (the account key's and the device key's) over `name ‖ 0x00 ‖ envelope` under
+  `SignatureDomain.syncBand` (raw value 12), a domain of its own: band and segment messages have the same shape, and the
+  domain alone keeps a signature for one from verifying as the other. The keyring signs only a band named after its own
+  device, of a vault it holds a key for. `verifyBand` follows `syncVerify`: the author must be registered and not
+  revoked, the account key is the keyset's own while unlocked and the Keychain copy (`accountSigningKey`, with the
+  registry anchor) while locked, and with neither every band is refused (`trustedKeyUnavailable`). The message must name
+  a band of that author in that vault.
+- **Band digest** (`BandKeys`, `WatchwordCrypto`): `band key = HKDF-SHA256(ikm: vault key, salt: vaultID ‖ keyID,
+  info: "WW-sync-band-v1")`, and the digest is the first 8 bytes of `HMAC-SHA256(band key, recordID)`, big-endian; the
+  engine reduces it modulo N. The band key is derived per call and zeroised before the call returns, so a lock finds
+  none to zeroise. Known answers from Python's `hmac` and `hashlib`, the HKDF step included (`BandKeysTests`).
+- **Trusted and retired authors** come from the registry as evaluated (§7.8): the devices registered and not revoked,
+  and the revoked ones.
+- **Verification epoch.** SHA-256 over a label, the vault ID, the evaluated registry (genesis, the credential entry
+  followed, the heads, each registered device's ID and key, the revoked IDs) and the IDs of the vault's key wraps in
+  the local store. All public: the epoch is the same locked and unlocked and on every device with the same registry,
+  moves with every registry entry applied and every key wrap added, and carries no key material.
+- **Shared vaults are refused** (`BandKeyringError.sharedVault`) by every keyed operation and by `verifyBand`, and list
+  no trusted authors: a shared vault's objects are judged write by write against its chain (§8.10), and bands there
+  need ADR 0011's write admission (decision 3) and P4, not built. Until the account's markers are read, a vault other
+  than the Personal one may be shared, so the answer is `trustedKeyUnavailable`, which the engine defers.
+- **Open.** A band entry's `device` (who wrote the record version) is the carrier's claim, not authenticated per entry;
+  the carrier itself is bound twice (the context's record ID and the signed name).
 
 ## 8. Sharing protocol
 
