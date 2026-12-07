@@ -513,8 +513,9 @@ struct BandSyncEngineTests {
 
     /// Review finding 2 (the review's PoC1): enrolment writes all N bands at once and the device's registry entry
     /// travels separately, so a reader can meet a new device's bands before its registry lists it. `untrustedAuthor` is
-    /// the reader's state, not the band's: it is fetched again at the next sync, and joined once the registry catches
-    /// up, though its author has nothing new to write.
+    /// remembered under the verification epoch, which moves with the registry (review finding N4): not fetched again
+    /// while the registry stands, and fetched and joined once it catches up, though its author has nothing new to
+    /// write.
     @Test("a band refused because the reader's registry lagged is fetched again, and joined once it catches up")
     func registryLag() async throws {
         let household = await H.make(2)
@@ -533,8 +534,8 @@ struct BandSyncEngineTests {
         let first = try await reader.pull()
         #expect(first.rejected.count == 32 && first.joined == 32)
         #expect(first.rejected.allSatisfy { $0.reason == .keyring(.untrustedAuthor(a.deviceID)) })
-        // Not remembered: the next sync looks again, registry or no registry.
-        #expect(try await reader.pull().fetched == 32)
+        // Remembered until the registry moves: the next sync fetches nothing.
+        #expect(try await reader.pull().fetched == 0)
         await gated.trust(a.deviceID)
         let caughtUp = try await reader.pull()
         #expect(caughtUp.fetched == 32 && caughtUp.joined == 32 && caughtUp.rejected.isEmpty)

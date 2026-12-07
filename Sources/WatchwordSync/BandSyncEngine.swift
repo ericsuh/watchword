@@ -1370,13 +1370,19 @@ public actor BandSyncEngine {
         }
     }
 
-    /// Failures that are the bytes' own, the same for this reader at every sync until its registry, keys or format
-    /// change (review finding 2): the container, kind, context and payload, a bad signature by an author the registry
-    /// lists, a failed AEAD, and what the payload says against where it was found. Anything else (an author the
-    /// registry does not list yet, a merge that failed) is the reader's, and the name is fetched again next sync.
+    /// Failures that are the same for this reader at every sync until its registry, keys or format change (review
+    /// findings 2 and N4), so that the name is remembered under the verification epoch: the container, kind, context
+    /// and payload, a bad signature by an author the registry lists, a signature by an author the registry does not list
+    /// (`untrustedAuthor`: the epoch moves with the registry, `BandKeyring.verificationEpoch`, so a registry that lagged
+    /// is looked at again once it catches up, while a name under a device ID anyone made up costs one fetch per change
+    /// of registry, not one per sync), a failed AEAD, and what the payload says against where it was found. Anything
+    /// else (a merge that failed, a version out of reach) is the reader's, and the name is fetched again next sync.
     static func isIntrinsic(_ error: any Error) -> Bool {
         if error is BandFormatError || error is EnvelopeError { return true }
-        if case SyncKeyringError.authenticationFailed? = error as? SyncKeyringError { return true }
+        switch error as? SyncKeyringError {
+        case .authenticationFailed?, .untrustedAuthor?: return true
+        default: break
+        }
         switch error as? BandRejectionReason {
         case .locationMismatch?, .recordContextMismatch?, .wrongBand?, .recordDoesNotOpen?, .versionAboveCeiling?:
             return true

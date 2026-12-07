@@ -91,11 +91,12 @@ public struct BandSyncState: Sendable, Hashable {
     /// For every band or retirement record name, the token it had when this device last accepted it: it is fetched
     /// again only when the token moves.
     public var accepted: [String: BandChangeToken] = [:]
-    /// For every name refused, or held, for a reason that is the bytes' own (a bad signature by a known author, a
-    /// failed AEAD, a malformed payload, a retirement record of a device not revoked here), the token it had: it is
-    /// fetched again when the token moves, or when `refusalEpoch` does (review findings 2 and 14). A refusal that is
-    /// the reader's (an author its registry does not list yet, a merge that failed, the vault locked) is never here:
-    /// such a name is fetched again at the next sync.
+    /// For every name refused, or held, for a reason that stands until the token or the reader's registry, keys or
+    /// format change (a bad signature by a known author, an author the registry does not list, a failed AEAD, a
+    /// malformed payload, a retirement record of a device not revoked here), the token it had: it is fetched again when
+    /// the token moves, or when `refusalEpoch` does (review findings 2, 14 and N4). A refusal that is the reader's (a
+    /// merge that failed, a version out of reach, the vault locked) is never here: such a name is fetched again at the
+    /// next sync.
     public var refused: [String: BandChangeToken] = [:]
     /// What the names in `refused` were checked against: the keyring's verification epoch, the band format and the
     /// kinds this device carries. When it changes, `refused` is emptied.

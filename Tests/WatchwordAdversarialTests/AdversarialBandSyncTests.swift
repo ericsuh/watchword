@@ -228,6 +228,51 @@ struct AdversarialBandSyncTests {
         #expect(try await writer.item(Self.record(5)).title == "B's edit")
     }
 
+    /// The second review's PoC-N4 (and I5). Anyone who can create a file in the vault's folder (A1, or in phase 2 a
+    /// member on a file provider, A4) adds band names and a retirement record under device IDs no registry lists, each
+    /// a well-formed container and envelope (the context is public) with any signature. Each is refused as
+    /// `untrustedAuthor` and remembered under the verification epoch, so it costs one fetch per change of the reader's
+    /// registry or keys, never one per sync, while a registry that lagged is still looked at again once it moves.
+    @Test("names under device IDs no registry lists are fetched once per change of registry, not at every sync")
+    func unknownAuthorsRememberedUnderTheEpoch() async throws {
+        let household = await H.make(2)
+        let b = household.devices[1]
+        try await household.settle()
+        var generator = SeededGenerator(seed: 0xD44)
+        let stranger = H.randomID(using: &generator)
+        let otherKeys = FakeAccountKeys(seed: 4242)
+        await otherKeys.addVaultKey(vaultID: H.vault)
+        await otherKeys.trust(device: stranger)
+        let forger = BandTestClient(deviceID: stranger, vaultID: H.vault, keys: otherKeys, transport: household.base)
+        let names = (0..<4).map { BandLocation(vaultID: H.vault, device: stranger, index: $0).name }
+        for (index, name) in names.enumerated() {
+            await household.base.tamper(
+                name, contents: try await forger.signedBand(index: index, counter: 1, records: []))
+        }
+        let location = RetirementLocation(vaultID: H.vault, retired: b.deviceID, cleaner: stranger)
+        let keyID = try await forger.keyring.currentKeyID(vaultID: H.vault)
+        let envelope = try await forger.keyring.sealBand(
+            RetirementPayload(
+                vaultID: H.vault, retired: b.deviceID, cleaner: stranger, bandCount: 32,
+                counters: Array(repeating: 0, count: 32)
+            ).encoded(), context: location.envelopeContext(keyID: keyID))
+        let signature = try await forger.keyring.signBand(
+            BandObject.signedMessage(name: location.name, envelope: envelope), author: stranger)
+        try await household.base.create(
+            location.name,
+            contents: BandObject(bandCount: 32, counter: 0, signature: signature, envelope: envelope).serialized())
+
+        let first = try await b.pull()
+        #expect(first.fetched == names.count + 1)
+        #expect(first.rejected.count == names.count + 1)
+        #expect(first.rejected.allSatisfy { $0.reason == .keyring(.untrustedAuthor(stranger)) })
+        for _ in 0..<3 { #expect(try await b.pull().fetched == 0) }
+        // The registry moves: everything refused under the old epoch is looked at once more, then remembered again.
+        await household.keys.trust(device: H.randomID(using: &generator))
+        #expect(try await b.pull().fetched == names.count + 1)
+        #expect(try await b.pull().fetched == 0)
+    }
+
     /// The review's PoC7 (finding 8). A device of the account (a buggy client) signs a band holding a record entry for
     /// one ID with the envelope sealed for another, of a record the reader does not hold, so no merge would open it.
     /// The entry's own context check refuses it, and the test names that reason, so that removing the check (which the

@@ -63,8 +63,9 @@ extension FakeSyncKeyring: BandKeyring {
 }
 
 /// A band keyring whose registry has not yet heard of some devices: their signatures are `untrustedAuthor` until
-/// `trust` is called, and its verification epoch does not say so (registry lag, review finding 2: enrolment writes all
-/// N bands at once, and the device's registry entry travels separately).
+/// `trust` is called (registry lag, review finding 2: enrolment writes all N bands at once, and the device's registry
+/// entry travels separately). Its verification epoch moves when `trust` is called, as `BandKeyring.verificationEpoch`
+/// requires of every keyring whose trusted registry entries change (review finding N4).
 public actor GatedBandKeyring: BandKeyring {
     public let base: FakeSyncKeyring
     public private(set) var untrusted: Set<UUID>
@@ -108,7 +109,8 @@ public actor GatedBandKeyring: BandKeyring {
     }
 
     public func verificationEpoch(vaultID: UUID) async -> [UInt8] {
-        await base.verificationEpoch(vaultID: vaultID)
+        await base.verificationEpoch(vaultID: vaultID) + untrusted.sorted { $0.precedes($1) }.flatMap(\.byteArray)
+            + [0xFF]
     }
 }
 
