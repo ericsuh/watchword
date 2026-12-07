@@ -700,6 +700,36 @@ it the retirement record and envelope kind 129: about a third of all the finding
 worse, had lived there ("Deferred: retired-ID clean-up"). This section says what holds now; the reviews' reports keep
 the history.
 
+**The invariant of this device's bands** (after the sixth review, whose findings R6-1 to R6-3 each came from a special
+case of carrying, stashing or handing on; the code follows this statement, and nothing else ends a carry).
+
+- *What a band holds.* A band of this device holds the store's rows and erasures of its records, and then everything
+  this device keeps for that band beyond them. That second part is in the stash, under the device whose band carried
+  it to this one (this device for its own band): entries of kinds it passes over, and versions of kinds it carries
+  that it could not join (a merge that failed, an invalid merge result, a version out of reach). There is no other
+  place a version waits.
+- *When a version may leave.* A version this device's bands held, or that it keeps for them, leaves them only when
+  one of these holds, and anything else stays:
+  1. the store's row contains it, because its join into that row succeeded here (the row is what is written), or
+     because it is the same bytes. A writer's later version is not taken as proof that it contains the earlier one:
+     not this device's own, whose store may have been rolled back (A8), and not another device's, whose writer the
+     entry names unauthenticated (Info G);
+  2. a permanent deletion that saw it erased it (its join with the erasure is `.erase`);
+  3. the person discarded it (the quarantine's screen, phase 2).
+
+  A record that does not open, or whose envelope names another place, is not a version: it was never written under
+  this device's signature (departure 7) and is kept in the quarantine.
+- *What goes into the fit.* The store's records, whole; then, whole slots at a time, the versions carried beside (its
+  own band's first, then a revoked carrier's), then what its own band handed on before, then what it newly hands on
+  of a revoked carrier. Whatever does not fit stays in the stash, reported (`handOnDeferred`), and the band is written
+  again at the first publish whose fit could differ (`handOnWaiting`). Only the store's records can keep a band over
+  `maximumBandLength` (`ownBandsTooLarge`).
+- *What survives a loss of the sync state (A8).* The store's rows, and every entry this device's bands hold on the
+  transport: the next read of an own band joins each again, or keeps it in the stash again. What only the stash held
+  does not: a hand-on that did not fit, and versions carried beside that the store's records pushed out of the band.
+  For a live carrier's entries that costs nothing (with no token remembered, its bands are fetched again); for a
+  revoked carrier's it loses them from this device, and from every device if none wrote them.
+
 **What was built.**
 
 - *One envelope kind,* `syncBand` (128), critical by ADR 0009's ranges, checked before an envelope's context, signature
