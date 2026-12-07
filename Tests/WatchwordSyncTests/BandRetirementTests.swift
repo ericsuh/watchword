@@ -510,9 +510,9 @@ struct BandRetirementTests {
     }
 
     /// Review finding N5: two retired devices carried different versions of one record of a kind this device passes
-    /// over. Its own band keeps the first it wrote on, since it cannot tell whether the other holds it; the clean-up of
-    /// the device whose version is not in its bands refuses, deleting nothing (only a device that carries the kind can
-    /// join the two).
+    /// over. Its own band keeps the first it wrote on, even below the other's version, since it cannot tell whether the
+    /// other holds it; the clean-up of the device whose version is not in its bands refuses, deleting nothing (only a
+    /// device that carries the kind can join the two).
     @Test("a clean-up refuses when its bands hold another version of a record it passes over")
     func cleanUpRefusesWhenItsBandsHoldAnotherPassedOverVersion() async throws {
         let household = await H.make(1)
@@ -521,11 +521,14 @@ struct BandRetirementTests {
         var generator = SeededGenerator(seed: 0xE58)
         let recordID = H.randomID(using: &generator)
         var retired: [UUID] = []
-        for payload: [UInt8] in [[1], [2]] {
+        // The second device's version is the higher, so a rule that let the latest version displace what the own band
+        // carried would write it, and the second clean-up would go through.
+        for version: UInt64 in [1, 2] {
             let r = H.randomID(using: &generator)
             let (engine, store, keyring) = await Self.newerDevice(r, household: household)
             let status = try await keyring.sealRecord(
-                payload, recordID: recordID, kind: .scanStatus, schemaVersion: 1, vaultID: H.vault, version: 1)
+                [UInt8(version)], recordID: recordID, kind: .scanStatus, schemaVersion: 1, vaultID: H.vault,
+                version: version)
             try await store.commit(StoreChange(upserts: [status]))
             try await engine.publish()
             retired.append(r)
