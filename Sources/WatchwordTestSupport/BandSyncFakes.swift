@@ -130,14 +130,14 @@ public actor ArmedRecordStore: RecordStore {
         failures = count
     }
 
-    public func loadAccount() async throws -> AccountRecord? { try await base.loadAccount() }
+    public func loadAccount() async throws -> AccountRecord? { await base.loadAccount() }
     public func record(_ key: RecordKey) async throws -> StoredRecord? { await base.record(key) }
     public func records(in vaultID: UUID, kind: EnvelopeKind) async throws -> [StoredRecord] {
         await base.records(in: vaultID, kind: kind)
     }
 
     public func commit(_ change: StoreChange) async throws {
-        if failures > 0, !change.upserts.isEmpty || !change.deletions.isEmpty {
+        if failures > 0, !change.upserts.isEmpty || !change.deletions.isEmpty || !change.conditionalDeletions.isEmpty {
             failures -= 1
             failed += 1
             throw RecordStoreError.versionConflict(
@@ -146,5 +146,5 @@ public actor ArmedRecordStore: RecordStore {
         try await base.commit(change)
     }
 
-    public func eraseAll() async throws { try await base.eraseAll() }
+    public func eraseAll() async throws { await base.eraseAll() }
 }

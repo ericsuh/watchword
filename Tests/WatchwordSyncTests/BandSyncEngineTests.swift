@@ -171,6 +171,83 @@ struct BandSyncEngineTests {
         #expect(try await a.state().erasures == b.state().erasures)
     }
 
+    /// Review finding 11: the app stops between a permanent deletion's commit and the save of the band state. The
+    /// erasure is recorded before the commit (Z28's order, as the log engine's prepared tombstone), so the deletion is
+    /// carried to the other devices rather than lost, which would leave this device diverged for good.
+    @Test("a deletion recorded before its commit survives a crash after the commit")
+    func erasureRecordedBeforeTheCommit() async throws {
+        let household = await H.make(2)
+        let (a, b) = (household.devices[0], household.devices[1])
+        var generator = SeededGenerator(seed: 0xE4A5)
+        let id = UUID.random(using: &generator)
+        try await a.save(Household.login(id, title: "to delete"))
+        try await household.settle()
+        let states = CrashingBandStateStore(base: a.stateStore)
+        let store = DeletionWatchingStore(base: a.store, states: states)
+        let engine = BandSyncEngine(
+            vaultID: H.vault, deviceID: a.deviceID, store: store, stateStore: states, transport: household.base,
+            keyring: a.keyring, merger: FakeItemMerger(keyring: a.keyring),
+            configuration: BandSyncConfiguration(schemaVersions: BandTestClient.schemaVersions))
+        let key = RecordKey(recordID: id, kind: .item)
+        await #expect(throws: CrashingBandStateStore.Crash.self) { try await engine.erase(key) }
+        #expect(await a.store.record(key) == nil)
+        try await a.sync()
+        try await b.sync()
+        #expect(try await b.items()[id] == nil)
+        let settled = try await a.state()
+        #expect(settled.erasures[key] != nil && settled.pendingErasures.isEmpty)
+    }
+
+    /// Review finding 11: a save that lands between a deletion's record and its commit means nothing was deleted, so
+    /// the recorded erasure is withdrawn and nothing reaches another device.
+    @Test("a deletion whose commit meets a save is withdrawn")
+    func erasureWithdrawnOnASave() async throws {
+        let household = await H.make(2)
+        let (a, b) = (household.devices[0], household.devices[1])
+        var generator = SeededGenerator(seed: 0xE4A7)
+        let id = UUID.random(using: &generator)
+        try await a.save(Household.login(id, title: "kept"))
+        try await household.settle()
+        let armed = ArmedRecordStore(base: a.store)
+        let engine = BandSyncEngine(
+            vaultID: H.vault, deviceID: a.deviceID, store: armed, stateStore: a.stateStore, transport: household.base,
+            keyring: a.keyring, merger: FakeItemMerger(keyring: a.keyring),
+            configuration: BandSyncConfiguration(schemaVersions: BandTestClient.schemaVersions))
+        await armed.arm()
+        let key = RecordKey(recordID: id, kind: .item)
+        await #expect(throws: RecordStoreError.self) { try await engine.erase(key) }
+        let state = try await a.state()
+        #expect(state.erasures[key] == nil && state.pendingErasures.isEmpty)
+        try await household.settle()
+        #expect(try await a.item(id).title == "kept")
+        #expect(try await b.item(id).title == "kept")
+    }
+
+    /// Review finding 11: a deletion recorded and not committed (the app stopped in between) is committed when the
+    /// state is next loaded, if the row is still the one it read.
+    @Test("a deletion recorded and not committed is committed at the next load")
+    func recordedErasureIsApplied() async throws {
+        let household = await H.make(2)
+        let (a, b) = (household.devices[0], household.devices[1])
+        var generator = SeededGenerator(seed: 0xE4A6)
+        let id = UUID.random(using: &generator)
+        try await a.save(Household.login(id, title: "to delete"))
+        try await household.settle()
+        let key = RecordKey(recordID: id, kind: .item)
+        let row = await a.store.record(key)!
+        var state = try await a.state()
+        state.pendingErasures[key] = PendingErasure(rowVersion: row.version, previous: nil)
+        state.dirtyBands.insert(try await a.band(of: id))
+        state.erasures[key] = Erasure(
+            stamp: RecordStamp(version: row.version + 1, device: a.deviceID, deleted: true),
+            summary: try await FakeItemMerger(keyring: a.keyring).erasureSummary(of: row))
+        await a.stateStore.tamper(vaultID: H.vault, state)
+        try await a.sync()
+        #expect(await a.store.record(key) == nil)
+        try await b.sync()
+        #expect(try await b.items()[id] == nil)
+    }
+
     @Test("a band below the high-water mark is joined and reported, never dropped (ADR 0011, \"Reading\")")
     func rollbackIsReportedAndJoined() async throws {
         let household = await H.make(2)
@@ -796,4 +873,55 @@ struct BandCheckTests {
         #expect(report.joined == 1 && report.rejected.count == 1)
         #expect(try await b.item(id).title == "genuine")
     }
+}
+
+/// A band state store whose next save, once armed, fails: the app stopping before the save.
+actor CrashingBandStateStore: BandStateStore {
+    struct Crash: Error {}
+    let base: InMemoryBandStateStore
+    private var armed = false
+
+    init(base: InMemoryBandStateStore) {
+        self.base = base
+    }
+
+    func arm() {
+        armed = true
+    }
+
+    func loadBandState(vaultID: UUID) async throws -> BandSyncState? {
+        await base.loadBandState(vaultID: vaultID)
+    }
+
+    func saveBandState(_ state: BandSyncState) async throws {
+        if armed {
+            armed = false
+            throw Crash()
+        }
+        await base.saveBandState(state)
+    }
+}
+
+/// A record store that arms a `CrashingBandStateStore` once it has committed a deletion.
+actor DeletionWatchingStore: RecordStore {
+    let base: InMemoryRecordStore
+    let states: CrashingBandStateStore
+
+    init(base: InMemoryRecordStore, states: CrashingBandStateStore) {
+        self.base = base
+        self.states = states
+    }
+
+    func loadAccount() async throws -> AccountRecord? { await base.loadAccount() }
+    func record(_ key: RecordKey) async throws -> StoredRecord? { await base.record(key) }
+    func records(in vaultID: UUID, kind: EnvelopeKind) async throws -> [StoredRecord] {
+        await base.records(in: vaultID, kind: kind)
+    }
+
+    func commit(_ change: StoreChange) async throws {
+        try await base.commit(change)
+        if !change.deletions.isEmpty || !change.conditionalDeletions.isEmpty { await states.arm() }
+    }
+
+    func eraseAll() async throws { await base.eraseAll() }
 }

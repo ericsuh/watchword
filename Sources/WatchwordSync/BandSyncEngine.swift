@@ -238,7 +238,7 @@ public actor BandSyncEngine {
     @discardableResult
     public func sync() async throws -> BandSyncReport {
         try await exclusively {
-            var state = try await self.loadState()
+            var state = try await self.loadSettledState()
             var report = try await self.pull(state: &state)
             // A band whose join met a save is fetched again next time; it holds nothing back from publishing, which
             // joins each own band again before writing it.
@@ -252,7 +252,7 @@ public actor BandSyncEngine {
     @discardableResult
     public func pull() async throws -> BandSyncReport {
         try await exclusively {
-            var state = try await self.loadState()
+            var state = try await self.loadSettledState()
             return try await self.pull(state: &state)
         }
     }
@@ -260,31 +260,48 @@ public actor BandSyncEngine {
     @discardableResult
     public func publish() async throws -> BandSyncReport {
         try await exclusively {
-            var state = try await self.loadState()
+            var state = try await self.loadSettledState()
             return try await self.publish(state: &state)
         }
     }
 
     /// This device's own permanent deletion of a record (PRD F7.6): what it had seen of the record becomes an erasure,
     /// joined with any it knows, the row is deleted conditionally on the version read, and the record's band is
-    /// written at the next publish. Phase 2 decides whether `VaultSession`'s deletions keep going through a recording
-    /// store instead, and signs the erasure before the deletion commits (Z28), as the log does.
+    /// written at the next publish. In Z28's order (review finding 11): the erasure and the dirty band are recorded
+    /// first, with the deletion pending, then the deletion commits, then the pending mark goes. A stop in between
+    /// leaves the erasure recorded and the deletion applied again at the next load (`settlePendingErasures`); a save
+    /// that landed meanwhile withdraws it. Phase 2 decides whether `VaultSession`'s deletions keep going through a
+    /// recording store instead, and signs the recorded erasure as the log signs its prepared tombstone.
     public func erase(_ key: RecordKey) async throws {
         try await exclusively {
-            var state = try await self.loadState()
+            var state = try await self.loadSettledState()
             guard let row = try await self.store.record(key), row.vaultID == self.vaultID else { return }
             let (next, overflow) = row.version.addingReportingOverflow(1)
             guard !overflow else { throw ItemMergeError.versionOverflow }
             let summary = try await self.merger.erasureSummary(of: row)
+            let previous = state.erasures[key]
             let erasure = try await self.joined(
-                state.erasures[key],
+                previous,
                 Erasure(stamp: RecordStamp(version: next, device: self.deviceID, deleted: true), summary: summary),
                 kind: key.kind)
             let band = try await self.band(
                 of: key.recordID, keyID: try await self.keyring.currentKeyID(vaultID: self.vaultID))
-            try await self.store.commit(StoreChange(conditionalDeletions: [key: row.version]))
+            let wasDirty = state.dirtyBands.contains(band)
+            state.pendingErasures[key] = PendingErasure(rowVersion: row.version, previous: previous)
             state.erasures[key] = erasure
             state.dirtyBands.insert(band)
+            try await self.stateStore.saveBandState(state)
+            do {
+                try await self.store.commit(StoreChange(conditionalDeletions: [key: row.version]))
+            } catch RecordStoreError.versionConflict(let recordID) {
+                // The person saved meanwhile: nothing was deleted, so nothing is recorded.
+                state.erasures[key] = previous
+                state.pendingErasures[key] = nil
+                if !wasDirty { state.dirtyBands.remove(band) }
+                try await self.stateStore.saveBandState(state)
+                throw RecordStoreError.versionConflict(recordID: recordID)
+            }
+            state.pendingErasures[key] = nil
             try await self.stateStore.saveBandState(state)
         }
     }
@@ -300,7 +317,7 @@ public actor BandSyncEngine {
             guard await self.keyring.retiredAuthors(vaultID: self.vaultID).contains(retired) else {
                 throw BandSyncError.notRevoked(retired)
             }
-            var state = try await self.loadState()
+            var state = try await self.loadSettledState()
             var report = try await self.pull(state: &state)
             guard !report.locked, !report.storeChanged else { return report }
             // Everything joined from the retired ID is in the store now (its bands are fetched no more, decision 3):
@@ -391,6 +408,26 @@ public actor BandSyncEngine {
         running = true
         defer { running = false }
         return try await body()
+    }
+
+    /// The stored state, with any deletion recorded and not known to be committed applied again (review finding 11):
+    /// committed if the row is still the one read, done if the row is gone; a row written since keeps the erasure,
+    /// which removes only what this device had seen.
+    private func loadSettledState() async throws -> BandSyncState {
+        var state = try await loadState()
+        guard !state.pendingErasures.isEmpty else { return state }
+        for (key, pending) in state.pendingErasures.sorted(by: { $0.key.recordID.precedes($1.key.recordID) }) {
+            if let row = try await store.record(key), row.vaultID == vaultID, row.version == pending.rowVersion {
+                do {
+                    try await store.commit(StoreChange(conditionalDeletions: [key: row.version]))
+                } catch RecordStoreError.versionConflict {
+                    // Saved over between the read and the commit: as a save after the deletion, the erasure stays.
+                }
+            }
+            state.pendingErasures[key] = nil
+        }
+        try await stateStore.saveBandState(state)
+        return state
     }
 
     private func loadState() async throws -> BandSyncState {

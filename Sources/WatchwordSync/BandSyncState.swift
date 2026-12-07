@@ -12,6 +12,18 @@ public struct BandKey: Hashable, Sendable {
     }
 }
 
+/// A permanent deletion this device recorded before committing it (review finding 11, Z28's order): the version of the
+/// row it deletes, and the erasure the record had before, to put back if the deletion does not happen.
+public struct PendingErasure: Hashable, Sendable {
+    public var rowVersion: UInt64
+    public var previous: Erasure?
+
+    public init(rowVersion: UInt64, previous: Erasure?) {
+        self.rowVersion = rowVersion
+        self.previous = previous
+    }
+}
+
 /// A record a band carried that this device refused alone, with the device whose band carried it.
 public struct QuarantinedRecord: Hashable, Sendable {
     public var record: BandRecord
@@ -54,6 +66,9 @@ public struct BandSyncState: Sendable, Hashable {
     public var mergeWritten: [RecordKey: RecordStamp] = [:]
     /// The join of every erasure of each record this device knows: part of the joined state.
     public var erasures: [RecordKey: Erasure] = [:]
+    /// This device's own deletions recorded in `erasures` and not yet known to be committed: applied again, if the row
+    /// is still the one read, whenever the state is loaded (review finding 11).
+    public var pendingErasures: [RecordKey: PendingErasure] = [:]
     /// For every band or retirement record name, the token it had when this device last accepted it: it is fetched
     /// again only when the token moves.
     public var accepted: [String: BandChangeToken] = [:]
