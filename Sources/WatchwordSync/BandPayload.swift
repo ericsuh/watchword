@@ -66,6 +66,11 @@ public struct OpaqueBandRecord: Sendable, Hashable {
         self.version = version
     }
 
+    /// What the entry takes in a band and in the stash: its record ID, its kind and the entry itself.
+    public var storedLength: Int {
+        16 + 1 + entry.count
+    }
+
     /// The order a band holds its entries in: by record ID, then kind, then the entry's bytes (several entries of one
     /// record and kind are kept side by side where the writer could not join them, review finding NEW-6).
     static func precedes(_ a: (UUID, UInt8, [UInt8]), _ b: (UUID, UInt8, [UInt8])) -> Bool {
@@ -290,7 +295,7 @@ extension BandPayload {
 
     /// A passed-over record read as a record of `kind`, once this device carries that kind (review finding NEW-2): the
     /// same bytes a band carrying the kind would have given it.
-    static func record(_ kept: OpaqueBandRecord, kind: EnvelopeKind, vaultID: UUID) throws -> BandRecord {
+    public static func record(_ kept: OpaqueBandRecord, kind: EnvelopeKind, vaultID: UUID) throws -> BandRecord {
         guard kind.rawValue == kept.rawKind else { throw BandFormatError.malformedEntry }
         var reader = ByteReader(kept.entry)
         do {

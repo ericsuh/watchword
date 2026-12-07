@@ -1,0 +1,315 @@
+import Foundation
+import Testing
+import WatchwordEnvelope
+import WatchwordModel
+import WatchwordStore
+import WatchwordTestSupport
+
+@testable import WatchwordSync
+
+/// The fifth review of ADR 0011's phase 1 (findings R5-1 to R5-6, Info A, B and E): what a device that passes a kind
+/// over keeps, writes on and joins, against the adversaries that can bend it. Part of "Adversarial: sync state
+/// (prototype)".
+///
+/// "Decision 3's adversary" is a device of the account (stolen, or with a buggy client) that signs while trusted and
+/// is revoked later (docs/02-architecture.md §2: in phase 1 a device of the account; in phase 2 any member, A4, or
+/// former member, A5). A1 is the sync store, which holds no key and can list, withhold, bury and create objects.
+extension AdversarialBandSyncTests {
+    /// Review finding R5-1. The threat is decision 3's adversary, while trusted, sealing a version of a passed-over
+    /// record whose join with the genuine one fails, at a version above it or equal to it; the same happens honestly
+    /// when two devices' concurrent versions join over the payload limit (F1.4, SEC9). G and R, devices of the later
+    /// version, write concurrent versions of one `scanStatus` record; A, of the earlier version, passes both over and,
+    /// once both are revoked, hands them on side by side. A then upgrades, and its merge of the two fails. Reading its
+    /// own band, A used to judge the two entries as one carrier's successive versions (the higher "holds" the lower):
+    /// one was written in place of the store's version and the other left every band anyone reads, or, at equal
+    /// versions, the band waited for good and A's own edits there reached nobody. Now a version A cannot join is
+    /// written beside the store's, "holds" is believed only of one writer's versions, and every version it carries
+    /// unjoined is reported.
+    @Test(
+        "an upgrade writes two revoked carriers' versions whose join fails side by side, and never stalls",
+        arguments: [false, true])
+    func upgradeCarriesUnjoinableVersionsBeside(_ equalVersions: Bool) async throws {
+        var (household, a, generator) = try await H.passingReader(seed: 0x9801 &+ (equalVersions ? 1 : 0))
+        let recordID = H.randomID(using: &generator)
+        let (g, r) = (H.randomID(using: &generator), H.randomID(using: &generator))
+        for (device, observation, version) in [(g, UInt8(1), UInt64(equalVersions ? 1 : 2)), (r, UInt8(2), 1)] {
+            try await H.publishStatus(
+                [observation], recordID, version: version, by: await household.statusDevice(device))
+        }
+        #expect(try await a.sync().passedOver == 2)
+        for retired in [g, r] {
+            await household.keys.retire(device: retired)
+            try await a.sync()
+        }
+        let upgraded = H.engine(
+            of: a, transport: household.base, carrying: true, switchboard: MergeSwitch(failing: [recordID]))
+        try await upgraded.sync()
+        let index = try await a.band(of: recordID)
+        let itemID = try await H.id(inBand: index, of: a, using: &generator)
+        try await a.save(H.login(itemID, title: "edited after the upgrade"))
+        var (written, carried) = (0, Set<RecordKey>())
+        for _ in 0..<3 {
+            let report = try await upgraded.sync()
+            #expect(!report.ownBandsNotJoined.contains { $0.index == index })
+            if report.bandsWritten.contains(index) { written += 1 }
+            carried.formUnion(report.carriedUnjoined)
+        }
+        #expect(written >= 1)
+        #expect(carried == [H.statusKey(recordID)])
+        let late = await household.statusDevice(H.randomID(using: &generator))
+        try await late.engine.pull()
+        #expect(try await H.observations(recordID, in: late) == [1, 2])
+        #expect(await late.store.record(RecordKey(recordID: itemID, kind: .item)) != nil)
+    }
+
+    /// Review finding R5-2. A1 (or a member on a file provider, A4, who can add copies) buries a carrier's band copy
+    /// behind more copies than a fetch reads, while a second installation of the carrier wrote a later counter without
+    /// having read it. The reader read the later copy and left the earlier one unread; a read like that used to replace
+    /// what the stash kept of the carrier, so once the carrier was revoked its earlier entry was on no band anyone
+    /// reads. A read that left a copy unread now only adds.
+    @Test("a carrier's band read with a copy left unread only adds to the stash")
+    func copyLeftUnreadOnlyAdds() async throws {
+        var (household, a, generator) = try await H.passingReader(seed: 0x9803)
+        let recordID = H.randomID(using: &generator)
+        let c = await household.device(H.randomID(using: &generator))
+        let location = try await household.writeStatusBand(
+            [try await H.status([1], recordID, version: 1, by: c)], by: c, counter: 10)
+        #expect(try await a.sync().passedOver == 1)
+        let ten = try #require(await household.base.allObjects[location.name])
+        let eleven = try await c.signedBand(
+            index: location.index, counter: 11,
+            records: [
+                BandRecord(
+                    key: H.statusKey(recordID), row: try await H.status([2], recordID, version: 1, by: c), erasure: nil)
+            ])
+        await household.base.delete(location.name)
+        await household.base.tamper(location.name, contents: eleven)
+        for n in 0..<15 { await household.base.plantCopy(location.name, contents: [0xBA, 0xD0, UInt8(n)]) }
+        await household.base.plantCopy(location.name, contents: ten)
+        try await a.sync()
+        #expect(H.stashed(recordID, from: c.deviceID, in: try await a.state()).count == 2)
+        await household.keys.retire(device: c.deviceID)
+        try await a.sync()
+        let late = await household.statusDevice(H.randomID(using: &generator))
+        try await late.engine.pull()
+        #expect(try await H.observations(recordID, in: late) == [1, 2])
+    }
+
+    /// Review finding R5-4. A1, or a provider that cannot list one device's folder (a damaged directory, a coordination
+    /// timeout; in phase 2 a member with write access to the folder, A4), makes B's prefix fail to list. That used to
+    /// end A's whole sync, its own edits included. Now B alone is left for later and reported, A joins C's bands and
+    /// publishes its own edit, and once B's folder lists again A joins B's.
+    @Test("one device's folder that cannot be listed defers that device alone")
+    func unlistableDeviceDeferredAlone() async throws {
+        let household = await H.make(3)
+        let (b, c) = (household.devices[1], household.devices[2])
+        try await household.settle()
+        let hostile = HostileBandTransport(base: household.base)
+        let a = BandTestClient(
+            deviceID: household.devices[0].deviceID, vaultID: H.vault, keys: household.keys, transport: hostile,
+            store: household.devices[0].store, stateStore: household.devices[0].stateStore)
+        var generator = SeededGenerator(seed: 0x9804)
+        let (fromB, fromC, fromA) = (
+            H.randomID(using: &generator), H.randomID(using: &generator), H.randomID(using: &generator)
+        )
+        try await b.save(H.login(fromB, title: "from B"))
+        try await b.sync()
+        try await c.save(H.login(fromC, title: "from C"))
+        try await c.sync()
+        try await a.save(H.login(fromA, title: "from A"))
+        await hostile.makeUnlistable(prefix: BandLocation.prefix(H.vault, device: b.deviceID))
+        let report = try await a.sync()
+        #expect(report.listingsDeferred == [b.deviceID])
+        #expect(report.missing.allSatisfy { $0.device != b.deviceID })
+        #expect(try await a.item(fromC).title == "from C")
+        #expect(await a.store.record(RecordKey(recordID: fromB, kind: .item)) == nil)
+        try await c.sync()
+        #expect(try await c.item(fromA).title == "from A")
+        await hostile.heal()
+        #expect(try await a.sync().listingsDeferred.isEmpty)
+        #expect(try await a.item(fromB).title == "from B")
+    }
+
+    /// Review finding R5-6. Decision 3's adversary M fills one band with passed-over entries to just under
+    /// `maximumBandLength` while trusted; A, of the earlier version, keeps them, and M is revoked. A's hand-on writes
+    /// M's entries beside A's own records, which used to pass the limit, so the band was never written again and A's
+    /// own edits there reached nobody, for good. Now the store's own records come first and the hand-on fills what
+    /// room is left: A's edit is published, and what did not fit stays in the stash.
+    @Test("a revoked signer's passed-over entries never keep an own band's edits from being published")
+    func handOnNeverBlocksOwnEdits() async throws {
+        var (household, a, generator) = try await H.passingReader(seed: 0x9806)
+        let limit = 16 << 10
+        let reader = H.engine(of: a, transport: household.base) { $0.maximumBandLength = limit }
+        let m = await household.device(H.randomID(using: &generator))
+        let keyID = try await m.keyring.currentKeyID(vaultID: H.vault)
+        let index = 5
+        var records: [BandRecord] = []
+        var bytes: [UInt8] = []
+        while true {
+            let id = try await H.id(inBand: index, of: m, using: &generator)
+            let row = StoredRecord(
+                recordID: id, kind: .scanStatus, vaultID: H.vault, keyID: keyID, version: 1, deviceID: m.deviceID,
+                envelope: Array(repeating: 0x5A, count: 1024))
+            let candidate = records + [BandRecord(key: H.statusKey(id), row: row, erasure: nil)]
+            let next = try await m.signedBand(index: index, counter: 1, records: candidate)
+            if next.count > limit - 64 { break }
+            (records, bytes) = (candidate, next)
+        }
+        await household.base.tamper(
+            BandLocation(vaultID: H.vault, device: m.deviceID, index: index).name, contents: bytes)
+        #expect(try await reader.sync().passedOver == records.count)
+        await household.keys.retire(device: m.deviceID)
+        let itemID = try await H.id(inBand: index, of: a, using: &generator)
+        try await a.save(H.login(itemID, title: "edited beside the hand-on"))
+        let report = try await reader.sync()
+        #expect(report.bandsWritten.contains(index) && report.ownBandsTooLarge.isEmpty)
+        #expect(report.handOnDeferred > 0)
+        let late = await household.device(H.randomID(using: &generator))
+        try await late.pull()
+        #expect(try await late.item(itemID).title == "edited beside the hand-on")
+        let kept = try await reader.currentState().stash.keys.filter { $0.carriedBy == m.deviceID }
+        #expect(kept.count == records.count)
+    }
+
+    /// Review finding R5-3. Decision 3's adversary (in phase 2 any member, A4) fills a band with passed-over entries,
+    /// each a new record, for every reader to keep. Keeping each used to filter the whole stash for its carrier's
+    /// share, so a band of K entries over a stash of S cost K × S, a reader's sync slowed by every entry any carrier
+    /// had left. Now a carrier's share is kept beside the stash and looked up: the pull's stash work is counted, not
+    /// timed (`BandStashMeter`), and stays within a few operations per entry read and per entry held.
+    @Test("keeping a band's passed-over entries costs a lookup each, whatever the stash holds")
+    func keepCostsALookupPerEntry() async throws {
+        var (household, a, generator) = try await H.passingReader(seed: 0x9808)
+        let c = await household.device(H.randomID(using: &generator))
+        let (held, read) = (600, 200)
+        guard var state = try await a.stateStore.loadBandState(vaultID: H.vault) else {
+            Issue.record("no band state")
+            return
+        }
+        for n in 0..<held {
+            let id = H.randomID(using: &generator)
+            let entry = OpaqueBandRecord(
+                recordID: id, rawKind: EnvelopeKind.scanStatus.rawValue, entry: [0, UInt8(n % 251)], version: 1)
+            state.stash[StashKey(recordID: id, rawKind: entry.rawKind, carriedBy: c.deviceID)] = StashedEntries(
+                counter: 1, records: [entry])
+        }
+        try await a.stateStore.saveBandState(state)
+        let index = 7
+        var rows: [StoredRecord] = []
+        for n in 0..<read {
+            let id = try await H.id(inBand: index, of: c, using: &generator)
+            rows.append(try await H.status([UInt8(n % 251)], id, version: 1, by: c))
+        }
+        try await household.writeStatusBand(rows, by: c, counter: 2)
+        let (report, operations) = try await BandStashMeter.counting { try await a.pull() }
+        #expect(report.passedOver == read && report.stashFull == 0)
+        #expect(operations <= 6 * (held + read))
+    }
+
+    /// Review Info E. Decision 3's adversary, while trusted, writes passed-over entries of up to `maximumRecordLength`
+    /// each, a few at a time in later bands that keep what earlier ones held: the stash held 4,096 entries a carrier
+    /// whatever their size, gigabytes once phase 2 persists it. A carrier's share is now bounded in bytes too
+    /// (`maximumStashedBytesPerDevice`). What passes it is not kept, never silently: the report counts it
+    /// (`stashFull`), and it stays in its carrier's bands, where a device that carries the kind reads it.
+    @Test("a carrier's share of the stash is bounded in bytes, and what it cannot keep is reported, never lost")
+    func stashBoundedInBytes() async throws {
+        var (household, a, generator) = try await H.passingReader(seed: 0x9809)
+        let limit = 4 << 10
+        let reader = H.engine(of: a, transport: household.base) { $0.maximumStashedBytesPerDevice = limit }
+        let c = await household.device(H.randomID(using: &generator))
+        let index = 9
+        var ids: [UUID] = []
+        var rows: [StoredRecord] = []
+        var refused = 0
+        for counter in UInt64(1)...3 {
+            for _ in 0..<3 {
+                let id = try await H.id(inBand: index, of: c, using: &generator)
+                ids.append(id)
+                rows.append(try await H.status(Array(repeating: UInt8(ids.count), count: 900), id, version: 1, by: c))
+            }
+            // Each band holds everything C holds in it, as C's own would.
+            try await household.writeStatusBand(rows, by: c, counter: counter)
+            refused = try await reader.sync().stashFull
+        }
+        let state = try await reader.currentState()
+        let kept = ids.filter { !H.stashed($0, from: c.deviceID, in: state).isEmpty }
+        #expect(state.stash.share(of: c.deviceID).bytes <= limit)
+        #expect(refused > 0 && kept.count + refused == ids.count)
+        let carrier = await household.statusDevice(H.randomID(using: &generator))
+        try await carrier.engine.pull()
+        for id in ids { #expect(try await H.observations(id, in: carrier) != nil) }
+    }
+
+    /// Review Info A. The threat is a signer of the vault (decision 3's adversary) that chains passed-over entries in
+    /// one band, each `maximumVersionJump` above the one before it, ordered so that each is checked after the one that
+    /// would bring it within reach. U5's bound for passed-over entries used to rise with every entry checked, so k
+    /// entries reached k jumps above what the reader held. Now it rises only once a band's join is committed, from the
+    /// entries the stash kept: one jump per band.
+    @Test("passed-over entries of one band cannot ratchet U5's bound within that band")
+    func passedOverBoundDoesNotRatchetWithinABand() async throws {
+        var (household, a, generator) = try await H.passingReader(seed: 0x9807)
+        let c = await household.device(H.randomID(using: &generator))
+        let index = 6
+        var ids: [UUID] = []
+        for _ in 0..<3 { ids.append(try await H.id(inBand: index, of: c, using: &generator)) }
+        ids.sort { $0.precedes($1) }
+        let jump = BandSyncConfiguration(schemaVersions: BandTestClient.schemaVersions).maximumVersionJump
+        var rows: [StoredRecord] = []
+        for (step, id) in ids.enumerated() {
+            rows.append(try await H.status([UInt8(step)], id, version: 1 + UInt64(step + 1) * jump, by: c))
+        }
+        let location = try await household.writeStatusBand(rows, by: c, counter: 1)
+        let report = try await a.sync()
+        #expect(H.stashed(ids[0], from: c.deviceID, in: try await a.state()) == [1 + jump])
+        #expect(
+            report.recordsRefused
+                == ids.dropFirst().map { BandRejection(name: location.name, reason: .versionOutOfReach($0)) })
+    }
+
+    /// Review Info B: the per-device listing's own filter. A1 controls the listing, and serves a trusted device's
+    /// prefix with the names of a device ID no registry lists (here a device removed from it) added to it. The reader keeps
+    /// from each device's listing only that device's names, so none of them is fetched or verified (departure 5).
+    @Test("a name under another device ID added to a trusted device's listing is never fetched")
+    func injectedNameNeverFetched() async throws {
+        actor InjectingListing: BandTransport {
+            let base: InMemoryBandTransport
+            let into: String
+            let extra: String
+            private(set) var fetched: Set<String> = []
+            init(base: InMemoryBandTransport, into: String, extra: String) {
+                self.base = base
+                self.into = into
+                self.extra = extra
+            }
+            func list(prefix: String) async throws -> [BandListingEntry] {
+                var listing = await base.list(prefix: prefix)
+                if prefix == into { listing += await base.list(prefix: extra) }
+                return listing
+            }
+            func fetch(_ name: String, maximumLength: Int, maximumCopies: Int) async throws -> BandFetch? {
+                fetched.insert(name)
+                return await base.fetch(name, maximumLength: maximumLength, maximumCopies: maximumCopies)
+            }
+            func put(_ name: String, contents: [UInt8], expecting: BandChangeToken?) async throws -> BandChangeToken {
+                try await base.put(name, contents: contents, expecting: expecting)
+            }
+        }
+        let household = await H.make(2)
+        try await household.settle()
+        let (a, b) = (household.devices[0], household.devices[1])
+        var generator = SeededGenerator(seed: 0x98F1)
+        let u = await household.device(H.randomID(using: &generator))
+        try await u.sync()
+        // Removed from the registry: a device ID it does not list, though its bands are on the transport.
+        await household.keys.revoke(device: u.deviceID)
+        let transport = InjectingListing(
+            base: household.base, into: BandLocation.prefix(H.vault, device: b.deviceID),
+            extra: BandLocation.prefix(H.vault, device: u.deviceID))
+        let viewOfA = BandTestClient(
+            deviceID: a.deviceID, vaultID: H.vault, keys: household.keys, transport: transport, store: a.store,
+            stateStore: a.stateStore)
+        let report = try await viewOfA.sync()
+        #expect(report.listed > 64)
+        #expect(report.rejected.isEmpty)
+        #expect(await transport.fetched.allSatisfy { BandLocation(name: $0)?.device != u.deviceID })
+    }
+}

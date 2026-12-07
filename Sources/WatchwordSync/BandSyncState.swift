@@ -82,6 +82,102 @@ public struct StashedEntries: Hashable, Sendable {
     }
 }
 
+/// How much of the stash one carrier's entries take: what its share is measured in (review findings R5-3, R5-5, Info E).
+public struct StashShare: Hashable, Sendable {
+    public var entries = 0
+    public var bytes = 0
+
+    public init(entries: Int = 0, bytes: Int = 0) {
+        self.entries = entries
+        self.bytes = bytes
+    }
+
+    /// What `kept` takes: its entries, and each entry's bytes with its record ID and kind.
+    public init(_ kept: StashedEntries?) {
+        entries = kept?.records.count ?? 0
+        bytes = kept?.records.reduce(0) { $0 + $1.storedLength } ?? 0
+    }
+}
+
+/// Counts every element and slot a stash is asked for, while a test counts (`BandStashMeter.counting`): what the cost
+/// test reads to show that keeping one band's entries costs the same whatever else the stash holds (review finding
+/// R5-3), counted rather than timed. Each visit is yielded to a stream the test drains afterwards, so nothing here is
+/// shared and mutable. Everywhere else the task-local is nil and a visit costs its read.
+public enum BandStashMeter {
+    @TaskLocal static var current: AsyncStream<Int>.Continuation?
+
+    static func note(_ n: Int = 1) {
+        current?.yield(n)
+    }
+
+    /// Runs `body`, and returns its result with the number of slots and elements of any stash visited meanwhile.
+    public static func counting<Result>(_ body: () async throws -> Result) async rethrows -> (Result, operations: Int) {
+        let (visits, continuation) = AsyncStream<Int>.makeStream(bufferingPolicy: .unbounded)
+        let result = try await $current.withValue(continuation) { try await body() }
+        continuation.finish()
+        var operations = 0
+        for await n in visits { operations += n }
+        return (result, operations)
+    }
+}
+
+/// The stash (`BandSyncState.stash`): every carrier's entries by slot, with each carrier's share kept up to date at
+/// every change, so that checking a carrier's share costs one lookup whatever the stash holds (review finding R5-3,
+/// where `keep` used to filter the whole stash for every record of a band read). Reads like a dictionary.
+public struct BandStash: Hashable, Sendable, Sequence {
+    public typealias Element = (key: StashKey, value: StashedEntries)
+
+    private var slots: [StashKey: StashedEntries] = [:]
+    /// What each carrier's entries take now, changed with every slot.
+    public private(set) var shares: [UUID: StashShare] = [:]
+
+    public init() {}
+
+    public subscript(key: StashKey) -> StashedEntries? {
+        get {
+            BandStashMeter.note()
+            return slots[key]
+        }
+        set {
+            BandStashMeter.note()
+            let (before, after) = (StashShare(slots[key]), StashShare(newValue))
+            slots[key] = newValue
+            var share = shares[key.carriedBy] ?? StashShare()
+            share.entries += after.entries - before.entries
+            share.bytes += after.bytes - before.bytes
+            shares[key.carriedBy] = share.entries == 0 ? nil : share
+        }
+    }
+
+    /// What `carrier`'s entries take now.
+    public func share(of carrier: UUID) -> StashShare {
+        BandStashMeter.note()
+        return shares[carrier] ?? StashShare()
+    }
+
+    public var isEmpty: Bool { slots.isEmpty }
+    public var count: Int { slots.count }
+
+    public var keys: [StashKey] {
+        BandStashMeter.note(slots.count)
+        return Array(slots.keys)
+    }
+
+    public var values: [StashedEntries] {
+        BandStashMeter.note(slots.count)
+        return Array(slots.values)
+    }
+
+    public func makeIterator() -> AnyIterator<Element> {
+        var base = slots.makeIterator()
+        return AnyIterator {
+            guard let next = base.next() else { return nil }
+            BandStashMeter.note()
+            return (key: next.key, value: next.value)
+        }
+    }
+}
+
 /// What the band engine keeps between syncs for one vault (docs/adr/0011-state-based-sync.md, "Retired bands",
 /// "Rollback", "Withholding"). Prototype phase 1: kept in memory (`InMemoryBandStateStore`); phase 2 persists it,
 /// signed, as the log's state is (`SyncState.authenticator`), and moves `counter` to a `ThisDeviceOnly` Keychain
@@ -111,11 +207,6 @@ public struct BandSyncState: Sendable, Hashable {
     /// Rows this engine stored as a merge result written by this device: no reason to write a band (ADR 0011,
     /// "Writing (lazy)": anyone can compute the same join).
     public var mergeWritten: [RecordKey: RecordSeal] = [:]
-    /// Rows held back from this device's bands because the band carries on, in their place, a version of the record
-    /// this device could not join with them (review finding N2): an own row held back is no reason to write the band
-    /// again until it changes. Held only while a read of the band carries that version: a whole read that carries
-    /// nothing in its place releases the row and marks the band, whatever the join made of it (review finding NEW-5).
-    public var heldBack: [RecordKey: RecordSeal] = [:]
     /// The join of every erasure of each record this device knows: part of the joined state.
     public var erasures: [RecordKey: Erasure] = [:]
     /// This device's own deletions recorded in `erasures` and not yet known to be committed: applied again, if the row
@@ -154,7 +245,7 @@ public struct BandSyncState: Sendable, Hashable {
     /// (review finding NEW-6). Never stored, merged or opened while the kind is not carried; once a version carries
     /// it, each entry is joined through the path a band's record takes and leaves (review finding NEW-2). Phase 2
     /// persists and signs it as the log's stash is.
-    public var stash: [StashKey: StashedEntries] = [:]
+    public var stash = BandStash()
     /// Retired devices whose joined content this device has handed on by rewriting its own bands (ADR 0011,
     /// decision 3, "The hand-on").
     public var handedOn: Set<UUID> = []

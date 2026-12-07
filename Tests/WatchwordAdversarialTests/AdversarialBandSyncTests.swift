@@ -457,7 +457,9 @@ extension AdversarialBandSyncTests {
     /// per slot, so after both carriers were revoked a newer device found the crafted version and the genuine one on no
     /// band at all. Now a passed-over entry more than `maximumVersionJump` above what the reader holds is out of reach,
     /// never kept and tried again only while its carrier is trusted, and nothing the reader keeps is ever displaced.
-    @Test("a crafted passed-over version beyond U5's jump never displaces a revoked device's genuine one")
+    /// The second half holds by the side-by-side entries alone (review Info A): what the bound still checks is that the
+    /// crafted version is not kept and written on in every reader's hand-on.
+    @Test("a crafted passed-over version beyond U5's jump is never kept, nor written on in a reader's hand-on")
     func craftedPassedOverVersionRefused() async throws {
         let household = await H.make(1)
         let a = household.devices[0]
@@ -604,14 +606,15 @@ extension AdversarialBandSyncTests {
 /// A revoked device's bands after the revocation (ADR 0011, decision 3; third review of phase 1, finding NEW-4, which
 /// clean-up's deferral leaves as a test that nothing is fetched and nothing is lost).
 extension AdversarialBandSyncTests {
-    /// Review finding NEW-1 (PoC-NEW1), without clean-up. A8, which can replace A's record store with an older file and
-    /// leaves its band state alone, rolls A's store back to before record X; R, a device that never saw A's later
-    /// version of X, edits X and is then revoked. A stores R's version, and its merge of R's version with its own
-    /// published one fails (their join does not fit one record, F1.4 and SEC9), so A's band carries its published
-    /// version on in X's place (N2) and R's version waits in A's store, held back. R's bands are never fetched again,
-    /// so A's store is where R's edit lives until the merge succeeds; then A writes the join, and a device joining
-    /// afterwards gets both versions.
-    @Test("a revoked device's version held back behind a version a band carries on reaches a later device")
+    /// Review finding NEW-1 (PoC-NEW1), without clean-up, and review Info C. A8, which can replace A's record store with
+    /// an older file and leaves its band state alone, rolls A's store back to before record X; R, a device that never
+    /// saw A's later version of X, edits X and is then revoked. A stores R's version, and its merge of R's version with
+    /// its own published one fails (their join does not fit one record, F1.4 and SEC9). R's bands are never fetched
+    /// again, so A's store is where R's edit lives. A's band used to carry its published version on in X's place and
+    /// hold R's back, unreported (a row of another device's was assumed to be in that device's bands, which R's no
+    /// longer are). Now A's band carries its published version beside R's (review finding R5-1), which the report
+    /// names, so a device joining afterwards gets both versions at once, and once the merge succeeds, from A's join.
+    @Test("a revoked device's version beside a version a band carries on reaches a later device at once")
     func heldBackRetiredVersionReachesALaterDevice() async throws {
         let household = await H.make(2)
         let (a, r) = (household.devices[0], household.devices[1])
@@ -635,15 +638,17 @@ extension AdversarialBandSyncTests {
             transport: household.base, keyring: a.keyring,
             merger: SwitchableBandMerger(base: FakeItemMerger(keyring: a.keyring), switchboard: switchboard),
             configuration: BandSyncConfiguration(schemaVersions: BandTestClient.schemaVersions))
-        // Another edit in X's band writes it: R's row is held back, and is not reported as an own write (note D).
+        // Another edit in X's band writes it: R's row goes beside A's published version.
         let beside = try await H.id(inBand: try await a.band(of: x), of: a, using: &generator)
         try await a.save(H.login(beside, title: "beside X"))
         let written = try await engine.sync()
         #expect(written.bandsWritten == [try await a.band(of: x)])
-        #expect(written.ownWritesHeldBack.isEmpty)
-        #expect(try await a.state().heldBack[key] != nil)
         #expect(
             await household.base.allObjects.keys.filter { BandLocation(name: $0)?.device == r.deviceID }.count == 32)
+        let early = await household.device(H.randomID(using: &generator))
+        try await early.pull()
+        let both = String(reflecting: try await early.item(x))
+        #expect(both.contains("A v4") && both.contains("edit by R"))
         await switchboard.heal()
         try await engine.sync()
         let late = await household.device(H.randomID(using: &generator))

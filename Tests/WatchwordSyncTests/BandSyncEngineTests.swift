@@ -364,9 +364,10 @@ struct BandSyncEngineTests {
     /// The second review's PoC-N2. A publishes Y; its record store alone is rolled back and the person saves Y again,
     /// with a different password. The join of A's own band before the write refuses the published Y for a reason of A's
     /// own (the merge fails, `mergeFailed`), and A used to write the band from its store anyway, so the published
-    /// version reached no device that joined later. Now the band carries the published version on as it was, the
-    /// store's version waits, held back and reported, without a rewrite at every sync, and once the merge succeeds both
-    /// reach every device. The control arm, with a merger that does not fail, carries both at once.
+    /// version reached no device that joined later. Review round 5 (R5-1) then found that holding the store's version
+    /// back instead stalled it. Now the band carries the published version on beside the store's row (ADR 0011,
+    /// departure 13), reported as `carriedUnjoined`, without a rewrite at every sync, and every device that joins
+    /// later gets both at once. The control arm, with a merger that does not fail, carries both at once too.
     @Test(
         "an own band is never written without a version its join refused for a reason of the reader's own (P3)",
         arguments: [false, true])
@@ -391,33 +392,32 @@ struct BandSyncEngineTests {
         let report = try await engine.sync()
         #expect(report.bandsWritten == [index])
         #expect(report.recordsRefused.map(\.reason) == (failing ? [.mergeFailed(y)] : []))
-        #expect(report.ownWritesHeldBack == (failing ? [key] : []))
+        #expect(report.carriedUnjoined == (failing ? [key] : []))
         let late = await household.device(H.randomID(using: &generator))
         try await late.pull()
         let held = String(reflecting: try await late.item(y))
-        #expect(held.contains("published before the rollback"))
-        #expect(held.contains("after the rollback") == !failing)
+        #expect(held.contains("published before the rollback") && held.contains("after the rollback"))
         guard failing else { return }
         #expect(String(reflecting: try await a.item(y)).contains("after the rollback"))
-        // Held back, the store's version is no reason to write the band again while the merge keeps failing.
+        // Carried beside the store's row, the refused version is no reason to write the band again while the merge
+        // keeps failing.
         #expect(try await engine.sync().bandsWritten.isEmpty)
         await switchboard.heal()
-        #expect(try await engine.sync().bandsWritten == [index])
+        try await engine.sync()
         let later = await household.device(H.randomID(using: &generator))
         try await later.pull()
         let both = String(reflecting: try await later.item(y))
         #expect(both.contains("published before the rollback") && both.contains("after the rollback"))
-        #expect(try await a.state().heldBack.isEmpty)
+        #expect(String(reflecting: try await a.item(y)).contains("published before the rollback"))
     }
 
-    /// Review finding NEW-5 (PoC-NEW5): A's store alone loses X; A stores B's version, which contains A's published
-    /// one, and the person edits it. A's merge of its own band's version with that edit fails, so the band carries its
-    /// published version on and the edit is held back (N2). When the merge later succeeds it keeps the local row (the
-    /// edit already contains the band's version), which changes nothing and used to dirty nothing: the edit was never
-    /// written. A whole read of the band that no longer carries anything in the row's place now releases it, and the
-    /// next publish writes it.
-    @Test("a held-back own edit is written once a read of its band carries nothing in its place")
-    func heldBackEditWrittenAfterKeepLocal() async throws {
+    /// Review finding NEW-5 (PoC-NEW5), as review round 5 (R5-1) left it: A's store alone loses X; A stores B's
+    /// version, which contains A's published one, and the person edits it. A's merge of its own band's version with
+    /// that edit fails, so the band carries its published version on, and the edit is written beside it at once,
+    /// never held back (ADR 0011, departure 13). When the merge later succeeds it keeps the local row, which by the
+    /// same writer covers the carried version, so nothing is carried any longer, and every device reads the edit.
+    @Test("an own edit beside a version its band's join refused is written at once")
+    func ownEditWrittenBesideARefusedVersion() async throws {
         let household = await H.make(2)
         let (a, b) = (household.devices[0], household.devices[1])
         try await household.settle()
@@ -440,22 +440,26 @@ struct BandSyncEngineTests {
             configuration: BandSyncConfiguration(schemaVersions: BandTestClient.schemaVersions))
         try await engine.pull()
         try await a.edit(x) { $0.title = "A's edit on top of B" }
-        #expect(try await engine.sync().ownWritesHeldBack == [key])
+        let written = try await engine.sync()
+        #expect(written.bandsWritten == [try await a.band(of: x)] && written.carriedUnjoined == [key])
+        let early = await household.device(H.randomID(using: &generator))
+        try await early.pull()
+        #expect(try await early.item(x).title == "A's edit on top of B")
         #expect(try await engine.sync().bandsWritten.isEmpty)
         await switchboard.heal()
-        #expect(try await engine.sync().bandsWritten == [try await a.band(of: x)])
-        #expect(try await a.state().heldBack.isEmpty)
+        #expect(try await engine.sync().carriedUnjoined.isEmpty)
         let late = await household.device(H.randomID(using: &generator))
         try await late.pull()
         #expect(try await late.item(x).title == "A's edit on top of B")
     }
 
     /// Review finding NEW-5, for a row of another device's: the store holds B's version, which contains A's published
-    /// one; the merge of the two fails, so A's band, written for an edit beside it, carries A's version on in B's place.
-    /// When the merge succeeds it keeps B's row and changes nothing, and B's row is no own write to mark the band: the
-    /// release itself marks it, so A's band then holds B's version too.
-    @Test("a held-back row of another device is written once a read of its band carries nothing in its place")
-    func heldBackRowOfAnotherDeviceWrittenAfterKeepLocal() async throws {
+    /// one; the merge of the two fails, so A's band, written for an edit beside it, carries A's version on beside B's
+    /// row, which it writes too (R5-1, Info C: a row of another device's is no more held back than an own one). When
+    /// the merge succeeds it keeps B's row, which covers nothing of A's by writer, so A's version is still carried: it
+    /// is A's to supersede, and every reader's join of the two keeps B's anyway.
+    @Test("a row of another device beside a version its band's join refused is written at once")
+    func rowOfAnotherDeviceWrittenBesideARefusedVersion() async throws {
         let household = await H.make(2)
         let (a, b) = (household.devices[0], household.devices[1])
         try await household.settle()
@@ -480,11 +484,15 @@ struct BandSyncEngineTests {
         let index = try await a.band(of: x)
         try await a.save(H.login(try await H.id(inBand: index, of: a, using: &generator), title: "beside X"))
         let written = try await engine.sync()
-        #expect(written.bandsWritten == [index] && written.ownWritesHeldBack.isEmpty)
-        #expect(try await a.state().heldBack[key] != nil)
+        #expect(written.bandsWritten == [index] && written.carriedUnjoined == [key])
+        // A reader that cannot list B's bands finds B's version in A's band.
+        let blind = HostileBandTransport(base: household.base)
+        await blind.makeUnlistable(prefix: BandLocation.prefix(H.vault, device: b.deviceID))
+        let early = await household.device(H.randomID(using: &generator), transport: blind)
+        #expect(try await early.pull().listingsDeferred == [b.deviceID])
+        #expect(try await early.item(x).title == "B on top of C")
         await switchboard.heal()
-        #expect(try await engine.sync().bandsWritten == [index])
-        #expect(try await a.state().heldBack.isEmpty)
+        try await engine.sync()
         #expect(try await a.item(x).title == "B on top of C")
     }
 
@@ -520,11 +528,13 @@ struct BandSyncEngineTests {
         #expect(try await late.item(near).title == "the edit that dirties the band")
     }
 
-    /// Review finding N2: two copies of an own band (a file provider kept both) hold two versions of one record at the
-    /// same version, and this device can join neither with what it holds. Two versions cannot share a slot and neither
-    /// holds the other, so the band is not written over either: it waits, dirty and reported.
-    @Test("an own band whose copies hold two versions it cannot join waits rather than drop one")
-    func ownBandWithTwoRefusedVersionsWaits() async throws {
+    /// Review finding N2, as review round 5 (R5-1) left it: two copies of an own band (a file provider kept both) hold
+    /// two versions of one record at the same version, and this device can join neither with what it holds. The band
+    /// used to wait for good, since two versions could not share a slot; a slot now holds several entries, so both are
+    /// carried on beside the store's row and the band is written over both copies, reported (`carriedUnjoined`). An
+    /// equal-version conflict never stalls the band (ADR 0011, departure 13).
+    @Test("an own band whose copies hold two versions it cannot join carries both beside the store's row")
+    func ownBandWithTwoRefusedVersionsCarriesBoth() async throws {
         let household = await H.make(2, conflicts: .keepBoth)
         let a = household.devices[0]
         try await household.settle()
@@ -553,9 +563,15 @@ struct BandSyncEngineTests {
                 base: FakeItemMerger(keyring: a.keyring), switchboard: MergeSwitch(failing: [y])),
             configuration: BandSyncConfiguration(schemaVersions: BandTestClient.schemaVersions))
         let report = try await engine.publish()
-        #expect(!report.bandsWritten.contains(index))
-        #expect(report.ownBandsNotJoined == [BandLocation(vaultID: H.vault, device: a.deviceID, index: index)])
-        #expect(await household.base.copies(of: name).count == 1)
+        #expect(report.bandsWritten.contains(index) && report.ownBandsNotJoined.isEmpty)
+        #expect(report.carriedUnjoined == [first.key])
+        #expect(await household.base.copies(of: name).isEmpty)
+        let late = await household.device(UUID.random(using: &generator))
+        try await late.pull()
+        let joined = String(reflecting: try await late.item(y))
+        // The store's row, stamped by a store that knew nothing of either, is superseded by its own writer's later
+        // stamps in the item's join; both copies' values stay.
+        #expect(joined.contains("copy one") && joined.contains("copy two"))
     }
 
     /// Review finding 6: the join before a write is skipped when the fetch of the own band fails or is withheld (A1, or a

@@ -27,6 +27,14 @@ public actor HostileBandTransport: BandTransport {
     /// Prefixes under which every fetch throws `SyncTransportError.objectUnreadable` until healed: an object the
     /// provider cannot serve (a damaged download, a coordination timeout), one object at a time.
     public private(set) var unreadablePrefixes: Set<String> = []
+    /// Prefixes whose listing throws `SyncTransportError.objectUnreadable` until healed: one device's folder the
+    /// provider cannot list (a damaged directory, a coordination timeout), or A1 refusing it (review finding R5-4).
+    public private(set) var unlistablePrefixes: Set<String> = []
+    /// Every name fetched since the counts were last reset: what a reader asked the store for, whatever came back.
+    public private(set) var fetchedNames: Set<String> = []
+    /// How many times each name was fetched since the last `resetCounts`: what shows a name was fetched again after a
+    /// moment, where `fetchedNames` shows only that it was fetched at all.
+    public private(set) var fetchCounts: [String: Int] = [:]
     /// Whether each listing repeats some entries and comes back shuffled.
     public var duplicatesAndReorders: Bool
     /// The probability, in percent, that any one name is left out of a listing.
@@ -47,6 +55,7 @@ public actor HostileBandTransport: BandTransport {
 
     public func list(prefix: String) async throws -> [BandListingEntry] {
         counts.lists += 1
+        if unlistablePrefixes.contains(prefix) { throw SyncTransportError.objectUnreadable(prefix) }
         var listing: [BandListingEntry]
         if let frozenListing {
             listing = frozenListing.filter { $0.name.hasPrefix(prefix) }
@@ -82,6 +91,8 @@ public actor HostileBandTransport: BandTransport {
 
     public func fetch(_ name: String, maximumLength: Int, maximumCopies: Int) async throws -> BandFetch? {
         counts.fetches += 1
+        fetchedNames.insert(name)
+        fetchCounts[name, default: 0] += 1
         if unreadablePrefixes.contains(where: { name.hasPrefix($0) }) {
             throw SyncTransportError.objectUnreadable(name)
         }
@@ -126,6 +137,8 @@ public actor HostileBandTransport: BandTransport {
 
     public func resetCounts() {
         counts = BandTransportCounts()
+        fetchedNames = []
+        fetchCounts = [:]
     }
 
     public func drop(_ names: Set<String>) {
@@ -139,6 +152,11 @@ public actor HostileBandTransport: BandTransport {
     /// Makes every fetch of a name under `prefix` throw `objectUnreadable` until healed.
     public func makeUnreadable(prefix: String) {
         unreadablePrefixes.insert(prefix)
+    }
+
+    /// Makes every listing of exactly `prefix` throw `objectUnreadable` until healed.
+    public func makeUnlistable(prefix: String) {
+        unlistablePrefixes.insert(prefix)
     }
 
     public func setDropPercent(_ percent: Int) {
@@ -159,6 +177,7 @@ public actor HostileBandTransport: BandTransport {
         dropped = []
         withheld = []
         unreadablePrefixes = []
+        unlistablePrefixes = []
         frozenListing = nil
         dropPercent = 0
         stalePercent = 0
