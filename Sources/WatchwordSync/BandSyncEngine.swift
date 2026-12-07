@@ -1033,7 +1033,7 @@ public actor BandSyncEngine {
         }
         for key in working.mergeWrites.subtracting(working.ownWrites) {
             if let row = working.rows[key] ?? nil, row.deviceID == deviceID {
-                next.mergeWritten[key] = RecordStamp(row)
+                next.mergeWritten[key] = RecordSeal(row)
             }
         }
     }
@@ -1223,8 +1223,8 @@ public actor BandSyncEngine {
     /// A row this device wrote that its bands do not carry yet, and that is not a merge result it merely stored.
     private func isUnpublishedOwnWrite(_ row: StoredRecord, state: BandSyncState) -> Bool {
         guard row.deviceID == deviceID else { return false }
-        let stamp = RecordStamp(row)
-        return state.published[row.key] != stamp && state.mergeWritten[row.key] != stamp
+        let seal = RecordSeal(row)
+        return state.published[row.key] != seal && state.mergeWritten[row.key] != seal
     }
 
     // MARK: - Publish
@@ -1310,7 +1310,7 @@ public actor BandSyncEngine {
                     let key = BandKey(device: deviceID, index: index)
                     state.highWater[key] = max(state.highWater[key] ?? 0, counter)
                     for record in records {
-                        if let row = record.row { state.published[record.key] = RecordStamp(row) }
+                        if let row = record.row { state.published[record.key] = RecordSeal(row) }
                         written[record.key] = record
                     }
                     state.dirtyBands.remove(index)

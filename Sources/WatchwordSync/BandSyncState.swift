@@ -1,4 +1,5 @@
 import Foundation
+import WatchwordEnvelope
 import WatchwordStore
 
 /// One band of one device: what a reader keeps a high-water mark for (docs/adr/0011-state-based-sync.md, "Reading").
@@ -9,6 +10,24 @@ public struct BandKey: Hashable, Sendable {
     public init(device: UUID, index: Int) {
         self.device = device
         self.index = index
+    }
+}
+
+/// One version of a record as this device sealed it: its stamp and its sealing (review finding 12). A stamp alone does
+/// not name a version: after a rollback of the record store (A8, or a database restored without its band state) the
+/// next edit can be given a `(version, device)` already published, and would read as published, never to be written.
+/// The sealing is the envelope's header up to and including its nonce (magic, version, kind, key ID, nonce), unique
+/// to each sealing under a key (`NonceLedger`), so two versions under one stamp differ in it. Phase 2 may keep a
+/// SHA-256 of the envelope instead, through the keyring.
+public struct RecordSeal: Hashable, Sendable {
+    public static let sealingLength = 4 + 2 + 1 + 16 + EnvelopeHeader.nonceLength
+
+    public var stamp: RecordStamp
+    public var sealing: [UInt8]
+
+    public init(_ row: StoredRecord) {
+        stamp = RecordStamp(row)
+        sealing = Array(row.envelope.prefix(Self.sealingLength))
     }
 }
 
@@ -58,12 +77,12 @@ public struct BandSyncState: Sendable, Hashable {
     public var ownTokens: [Int: BandChangeToken] = [:]
     /// Own bands an own write changed since they were last uploaded: written at the next publish.
     public var dirtyBands: Set<Int> = []
-    /// For each record, the stamp of the live version this device's bands last carried. A row this device wrote at
-    /// another stamp is an own write not yet published.
-    public var published: [RecordKey: RecordStamp] = [:]
+    /// For each record, the live version this device's bands last carried, by stamp and sealing. A row this device
+    /// wrote that is not this one is an own write not yet published.
+    public var published: [RecordKey: RecordSeal] = [:]
     /// Rows this engine stored as a merge result written by this device: no reason to write a band (ADR 0011,
     /// "Writing (lazy)": anyone can compute the same join).
-    public var mergeWritten: [RecordKey: RecordStamp] = [:]
+    public var mergeWritten: [RecordKey: RecordSeal] = [:]
     /// The join of every erasure of each record this device knows: part of the joined state.
     public var erasures: [RecordKey: Erasure] = [:]
     /// This device's own deletions recorded in `erasures` and not yet known to be committed: applied again, if the row

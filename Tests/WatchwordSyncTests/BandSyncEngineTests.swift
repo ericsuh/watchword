@@ -317,6 +317,29 @@ struct BandSyncEngineTests {
         #expect(try await b.pull().missing.isEmpty)
     }
 
+    /// Review finding 12: the record store alone goes back (A8, or a database restored without its band state), and
+    /// the next edit of a record is given the version and device its published version had. Matched on the stamp
+    /// alone, it read as published and was never written; matched on the sealing too, it is written, and the devices
+    /// converge.
+    @Test("an own edit that reuses a published stamp after a store rollback is still written")
+    func reusedStampAfterARollback() async throws {
+        let household = await H.make(2)
+        let (a, b) = (household.devices[0], household.devices[1])
+        try await household.settle()
+        var generator = SeededGenerator(seed: 0x12)
+        let id = UUID.random(using: &generator)
+        let first = try await a.save(Household.login(id, title: "first"))
+        try await a.sync()
+        try await b.sync()
+        try await a.store.commit(StoreChange(deletions: [RecordKey(recordID: id, kind: .item)]))
+        let second = try await a.save(Household.login(id, title: "second"))
+        #expect(second.version == first.version)
+        let report = try await a.sync()
+        #expect(report.bandsWritten == [try await a.band(of: id)])
+        try await household.settle()
+        #expect(try await H.current(a) == H.current(b))
+    }
+
     /// The review's PoC6 (finding 7): the record store alone goes back (a restored database file) and the band state
     /// does not, so no own token moves and the pull fetches nothing. Only the join in `publish`, before each write,
     /// keeps the rewritten band from losing what its predecessor held (P3).
