@@ -242,6 +242,72 @@ extension AdversarialVaultSyncTests {
         }
     }
 
+    /// Threat: A8 (§2), malware with the person's file access on one of the owner's own devices: it can delete rows
+    /// of the record store, not reach the Keychain (review K1-1). The owner shared vault V, which has never rotated, so
+    /// it holds one key ID, the account's own, not one that arrived by grant. A8 deletes the account's shared-marker
+    /// rows; after a relaunch nothing the markers say marks V, and a band keyring that read only them would seal, sign,
+    /// digest and verify V's bands as a private vault's, so the owner's devices would exchange V's state outside the
+    /// judge of §8.10. The keyring reads the signed sharing state too, as the log does before any log (§8.8): V is
+    /// refused by every keyed operation and by verification. While sharing is configured and that state is not loaded
+    /// (locked after the relaunch), every vault but the Personal one is `trustedKeyUnavailable`, which the engine defers.
+    @Test("A8 deletes the shared-marker rows: the band keyring still refuses the owner's shared vault")
+    func bandsMarkerRowsDeleted() async throws {
+        let household = SharedVaultHousehold()
+        let (vaultID, owner, _) = try await household.household(roles: [.readWrite])
+        let deviceID = try #require(await owner.session.account?.deviceID)
+        let personalVaultID = try #require(await owner.session.personalVaultID)
+        // Genuine dual signatures under the band domain, made with the account's keys, for a band of V and one of the
+        // Personal vault.
+        let keys = try #require(await owner.session.keys)
+        let account = try #require(await owner.session.account)
+        let band = BandLocation(vaultID: vaultID, device: deviceID, index: 0)
+        let message = BandObject.signedMessage(name: band.name, envelope: [1, 2, 3])
+        let signature = try await owner.session.dualSignature(message, domain: .syncBand, keys: keys, account: account)
+        let personalBand = BandLocation(vaultID: personalVaultID, device: deviceID, index: 0)
+        let personalMessage = BandObject.signedMessage(name: personalBand.name, envelope: [1, 2, 3])
+        let personalSignature = try await owner.session.dualSignature(
+            personalMessage, domain: .syncBand, keys: keys, account: account)
+
+        let store = try #require(owner.vault.store as? InMemoryRecordStore)
+        let markers = await store.records(in: owner.accountID, kind: .vaultDirectory)
+            .filter { $0.envelope.first == VaultSession.sharedMarkerTag }
+        #expect(!markers.isEmpty)
+        try await store.commit(StoreChange(deletions: markers.map(\.key)))
+
+        let relaunched = owner.vault.relaunched()
+        await relaunched.session.configureSharing(
+            SharingSettings(
+                state: owner.state, contacts: owner.contacts, directory: household.directory,
+                shareAccess: owner.shareAccess, board: household.board))
+        let keyring = VaultSyncAdapter(session: relaunched.session)
+        // Locked: the sharing state cannot be read, so V is not yet known to be private.
+        await #expect(throws: SyncKeyringError.trustedKeyUnavailable) {
+            try await keyring.verifyBand(signature, over: message, author: deviceID, vaultID: vaultID)
+        }
+        #expect(await keyring.trustedAuthors(vaultID: vaultID).isEmpty)
+        try await keyring.verifyBand(
+            personalSignature, over: personalMessage, author: deviceID, vaultID: personalVaultID)
+
+        try await relaunched.session.unlock(password: TestVault.password)
+        let keyID = try #require(
+            await relaunched.session.keys?.vaultKeys.values.first { $0.vaultID == vaultID }?.key.keyID)
+        let context = band.envelopeContext(keyID: keyID, bandCount: 32, counter: 1)
+        let refused = BandKeyringError.sharedVault(vaultID)
+        await #expect(throws: refused) { try await keyring.currentKeyID(vaultID: vaultID) }
+        await #expect(throws: refused) { try await keyring.bandDigest(of: UUID(), vaultID: vaultID, keyID: keyID) }
+        await #expect(throws: refused) { try await keyring.sealBand([1, 2, 3], context: context) }
+        await #expect(throws: refused) { try await keyring.openBand([1, 2, 3], context: context) }
+        await #expect(throws: refused) { try await keyring.signBand(message, author: deviceID) }
+        await #expect(throws: refused) {
+            try await keyring.verifyBand(signature, over: message, author: deviceID, vaultID: vaultID)
+        }
+        #expect(await keyring.trustedAuthors(vaultID: vaultID).isEmpty)
+        // The account's other vaults are bands' as before.
+        #expect(await keyring.trustedAuthors(vaultID: personalVaultID).contains(deviceID))
+        let own = try await relaunched.session.createVault(name: "Own").id
+        _ = try await keyring.currentKeyID(vaultID: own)
+    }
+
     /// Threat: A1, holding no key, forges a band signature of the form that verifies for every message under a
     /// small-order Ed25519 key (R the identity, S = 0; review finding R4), hoping some key it is checked against is
     /// one. No registry entry can name such a device key, and against the keys the registry does hold the forgery

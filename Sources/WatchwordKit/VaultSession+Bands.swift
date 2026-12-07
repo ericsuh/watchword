@@ -28,11 +28,24 @@ extension VaultSession {
     /// Refuses a vault that is shared, or marked shared (`isMarkedShared`, Z41), with `BandKeyringError.sharedVault`.
     /// Until the account's markers can be read every vault but the Personal one might be shared, and that is not yet
     /// known: `trustedKeyUnavailable`, which the band engine defers rather than remembers.
+    ///
+    /// The markers are rows A8 can delete, so the signed sharing state is read as well, as the log's sync reads it
+    /// before any log (`syncSharedVaultsBeforeLogs`; review K1-1): with the markers gone, an owner's shared vault that
+    /// never rotated (one key ID, not arrived by grant) is shared only by its ledger. Loading needs the keys, so while
+    /// sharing is configured and its state not loaded (locked after a relaunch, or a read that failed) every vault but
+    /// the Personal one is `trustedKeyUnavailable` too: the same fail-closed stance as unread markers.
+    ///
+    /// `personalVaultID` is the caller's account row, which while locked after a relaunch is the store's (A8's to
+    /// edit), as in `syncVerify`: harmless, since verifying applies nothing, opening needs an unlock, and an unlock
+    /// refuses a row whose Personal vault the header does not bind (Z5; review K1-9).
     func refuseSharedBands(_ vaultID: UUID, personalVaultID: UUID) async throws {
         guard vaultID != personalVaultID else { return }
         await loadSharedMarkersIfNeeded()
-        guard isMarkedShared(vaultID, keys: keys, personalVaultID: personalVaultID) else { return }
-        throw sharing.markersLoaded ? BandKeyringError.sharedVault(vaultID) : SyncKeyringError.trustedKeyUnavailable
+        await loadSharedVaultsIfNeeded()
+        if isMarkedShared(vaultID, keys: keys, personalVaultID: personalVaultID) {
+            throw sharing.markersLoaded ? BandKeyringError.sharedVault(vaultID) : SyncKeyringError.trustedKeyUnavailable
+        }
+        if sharing.settings != nil, !sharing.loaded { throw SyncKeyringError.trustedKeyUnavailable }
     }
 
     /// The keys and the account after the shared-vault check, with no suspension between reading them and the caller's
