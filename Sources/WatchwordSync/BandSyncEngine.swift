@@ -5,7 +5,7 @@ import WatchwordStore
 /// The band engine's settings (docs/adr/0011-state-based-sync.md). Prototype phase 1.
 public struct BandSyncConfiguration: Sendable {
     /// The record kinds this device carries, with each one's schema version (bound into every record envelope's
-    /// context). A device's own bands hold only these kinds.
+    /// context). A device joins only these kinds; its own bands carry others on unread (`BandSyncState.stash`).
     public var schemaVersions: [EnvelopeKind: UInt64]
     /// N: how many bands each device keeps per vault (ADR 0011, "Band count"). A power of two.
     public var bandCount: Int
