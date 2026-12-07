@@ -901,16 +901,18 @@ still holds everything it held; that needs a design.
     last wrote, or one whose join changed what it holds.
 13. *A device never writes a band over `maximumBandLength`,* so a copy of its own band over the limit is not its own and
     is replaced unread (`ownCopiesOversized`). The store's records come first, whole; what the band keeps beyond them
-    fills the room that is left, whole slots at a time in the invariant's order: versions carried beside (its own band's,
-    then a revoked carrier's), then what its own band handed on before, then what it newly hands on (review findings R5-6
-    and R6-1: a revoked signer filling one of its bands to just under the limit, or entries carried beside after an
-    upgrade, used to keep an older reader's own band over the limit for good, so its edits there reached nobody). The
-    fit fills exactly the room left (`fitFillsTheRoomLeft`). What does not fit stays in the stash, is reported
-    (`handOnDeferred`, and `carriedUnjoined` for a carried version), and the band records what its fit was made from
-    (`BandSyncState.handOnWaiting`): it is written again at the first publish whose fit could differ (the store's
-    records shrank, the limit grew, or what it keeps beyond them changed, an entry joined at an upgrade included), with
-    no edit of its own needed (review finding R6-2). Only a band whose store records alone pass the limit stays dirty
-    and unwritten (`ownBandsTooLarge`, open question 2), and it reports what it would carry and hand on.
+    fills the room that is left, whole slots at a time in the invariant's order: versions carried beside (its own
+    band's, then a revoked carrier's), then what its own band handed on before, then what it newly hands on (review
+    findings R5-6 and R6-1: a revoked signer filling one of its bands to just under the limit, or entries carried beside
+    after an upgrade, used to keep an older reader's own band over the limit for good, so its edits there reached
+    nobody). The fit fills exactly the room left (`fitFillsTheRoomLeft`), in that order (`carriedBesideFittedFirst`).
+    What does not fit stays in the stash, is reported (`handOnDeferred`, and `carriedUnjoined` for a carried version,
+    also where the store's records alone pass the limit, `tooLargeReportsWhatItKeeps`), and the band records what its
+    fit was made from (`BandSyncState.handOnWaiting`): it is written again at the first publish whose fit could differ
+    (the store's records shrank, the limit grew, or what it keeps beyond them changed, an entry joined at an upgrade
+    included), with no edit of its own needed (review finding R6-2). Only a band whose store records alone pass the
+    limit stays dirty and unwritten (`ownBandsTooLarge`, open question 2), and it reports what it would carry and hand
+    on.
 14. *A permanent deletion is recorded before it commits* (Z28's order), and committed at the next load if the row is
     still the one read; `erase` refuses an erasure whose stamp would pass `maximumVersion`.
 15. *Published versions and merge results are matched on their sealing* (the stamp and the envelope's header through
