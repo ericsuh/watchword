@@ -317,6 +317,8 @@ struct BandRetirementTests {
         try await a.save(H.login(try await H.id(inBand: index, of: a, using: &generator)))
         let written = try await upgraded.sync()
         #expect(written.bandsWritten.contains(index))
+        let keyID = try await a.keyring.currentKeyID(vaultID: H.vault)
+        #expect(try await upgraded.opaqueContents(of: index, keyID: keyID, state: upgraded.currentState()).isEmpty)
     }
 
     /// Review finding N5: a passed-over record the stash has no room for is in no band this device writes. It is

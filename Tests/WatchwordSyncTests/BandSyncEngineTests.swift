@@ -708,6 +708,23 @@ struct BandSyncEngineTests {
         #expect(report.rejected.isEmpty && report.fetched == 0 && report.listed == 64)
     }
 
+    /// Review finding 13, under a device the registry does list: A1 can create a name under the prefix of an enrolled
+    /// device that has written nothing yet. The name is fetched and refused, and that device is still not expected to
+    /// hold all N bands: bands are expected only of a device this reader has accepted a band of.
+    @Test("a junk band name under an enrolled device that has written nothing reports no missing bands")
+    func junkNameUnderAQuietDevice() async throws {
+        let household = await H.make(2)
+        let b = household.devices[1]
+        try await household.settle()
+        var generator = SeededGenerator(seed: 0x14)
+        let quiet = await household.device(UUID.random(using: &generator))
+        let junk = BandLocation(vaultID: H.vault, device: quiet.deviceID, index: 4)
+        await household.base.tamper(junk.name, contents: [1, 2, 3])
+        let report = try await b.pull()
+        #expect(report.fetched == 1 && report.rejected.map(\.name) == [junk.name])
+        #expect(report.missing.isEmpty)
+    }
+
     @Test("a device whose store and band state were rolled back joins its own bands before writing (P3)")
     func rolledBackDeviceJoinsItsOwnBands() async throws {
         let household = await H.make(2)
@@ -807,6 +824,34 @@ struct BandSyncEngineTests {
         #expect(first.rejected.isEmpty && first.fetched == 32 && first.joined == 32)
         #expect(try await reader.store.record(RecordKey(recordID: id, kind: .item)) == nil)
         // Until the registry moves, the next sync fetches nothing.
+        #expect(try await reader.pull().fetched == 0)
+        await gated.trust(a.deviceID)
+        let caughtUp = try await reader.pull()
+        #expect(caughtUp.fetched == 32 && caughtUp.joined == 32 && caughtUp.rejected.isEmpty)
+        #expect(try await reader.store.record(RecordKey(recordID: id, kind: .item)) != nil)
+    }
+
+    /// Review findings 2 and N4, when the registry moves within a sync: a band listed under a device the verification
+    /// then does not know is refused as `untrustedAuthor` and remembered under the verification epoch, so it costs no
+    /// fetch while the registry stands, and is fetched again and joined once the registry trusts its author.
+    @Test("a band whose author the registry did not know at verification is fetched again once it does")
+    func untrustedAuthorRememberedUntilTheRegistryMoves() async throws {
+        let household = await H.make(2)
+        let (a, b) = (household.devices[0], household.devices[1])
+        try await household.settle()
+        var generator = SeededGenerator(seed: 0x9E_62)
+        let id = UUID.random(using: &generator)
+        try await a.save(Household.login(id, title: "from A"))
+        try await a.sync()
+        let gated = GatedBandKeyring(base: b.keyring, untrusted: [a.deviceID], listsUntrusted: true)
+        let reader = BandSyncEngine(
+            vaultID: H.vault, deviceID: UUID.random(using: &generator), store: InMemoryRecordStore(),
+            stateStore: InMemoryBandStateStore(), transport: household.base, keyring: gated,
+            merger: FakeItemMerger(keyring: b.keyring),
+            configuration: BandSyncConfiguration(schemaVersions: BandTestClient.schemaVersions))
+        let first = try await reader.pull()
+        #expect(first.rejected.count == 32 && first.joined == 32)
+        #expect(first.rejected.allSatisfy { $0.reason == .keyring(.untrustedAuthor(a.deviceID)) })
         #expect(try await reader.pull().fetched == 0)
         await gated.trust(a.deviceID)
         let caughtUp = try await reader.pull()

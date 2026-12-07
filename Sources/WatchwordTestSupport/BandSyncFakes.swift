@@ -74,10 +74,14 @@ extension FakeSyncKeyring: BandKeyring {
 public actor GatedBandKeyring: BandKeyring {
     public let base: FakeSyncKeyring
     public private(set) var untrusted: Set<UUID>
+    /// Whether the untrusted devices are listed all the same: a registry that moved between a sync's listing and its
+    /// verification, so that a listed band's author is one the verification does not know.
+    public let listsUntrusted: Bool
 
-    public init(base: FakeSyncKeyring, untrusted: Set<UUID>) {
+    public init(base: FakeSyncKeyring, untrusted: Set<UUID>, listsUntrusted: Bool = false) {
         self.base = base
         self.untrusted = untrusted
+        self.listsUntrusted = listsUntrusted
     }
 
     public func trust(_ device: UUID) {
@@ -113,9 +117,10 @@ public actor GatedBandKeyring: BandKeyring {
         await base.retiredAuthors(vaultID: vaultID)
     }
 
-    /// The base's trusted devices less those this registry has not heard of yet.
+    /// The base's trusted devices less those this registry has not heard of yet (unless `listsUntrusted`).
     public func trustedAuthors(vaultID: UUID) async -> Set<UUID> {
-        await base.trustedAuthors(vaultID: vaultID).subtracting(untrusted)
+        let trusted = await base.trustedAuthors(vaultID: vaultID)
+        return listsUntrusted ? trusted : trusted.subtracting(untrusted)
     }
 
     public func verificationEpoch(vaultID: UUID) async -> [UInt8] {
