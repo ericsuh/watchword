@@ -854,9 +854,14 @@ public actor BandSyncEngine {
             }
             // A read that left a copy unread (deferred, or past the copy bound other than for its size) only adds: the
             // copy it missed may hold what it would replace (review finding R5-2).
+            let fullBefore = report.stashFull
             let kept = keep(
                 passedOverRead, replacing: !deferred && fetched.omitted == fetched.oversized,
                 revokedCount: revokedCount, state: &next, report: &report)
+            // A band whose entries the stash had no room for is not accepted: it is fetched again at the next sync, once
+            // a sync, until the stash keeps them (review finding R6-4), as a band refused for a reason of the reader's
+            // own is. Accepted, it was read again only if its carrier wrote it again, never once revoked.
+            if report.stashFull > fullBefore { outcome = .retry }
             // Commit this band's join, conditionally on every row it read; a save meanwhile costs this band alone.
             guard try await commit(working, report: &report) else { continue }
             report.joined += joinedCopies

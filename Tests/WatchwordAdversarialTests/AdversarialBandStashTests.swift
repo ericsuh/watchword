@@ -253,8 +253,11 @@ extension AdversarialBandSyncTests {
     /// each, a few at a time in later bands that keep what earlier ones held: the stash held 4,096 entries a carrier
     /// whatever their size, gigabytes once phase 2 persists it. A carrier's share is now bounded in bytes too
     /// (`maximumStashedBytesPerDevice`). What passes it is not kept, never silently: the report counts it
-    /// (`stashFull`), and it stays in its carrier's bands, where a device that carries the kind reads it.
-    @Test("a carrier's share of the stash is bounded in bytes, and what it cannot keep is reported, never lost")
+    /// (`stashFull`), and it stays in its carrier's bands, where a device that carries the kind reads it, and which this
+    /// device fetches again at its next sync (`stashFullReadAgain`). Not "never lost": a carrier revoked before any
+    /// device kept or joined it takes it with it (ADR 0011, the invariant).
+    @Test(
+        "a carrier's share of the stash is bounded in bytes, and what it cannot keep is reported and left in its bands")
     func stashBoundedInBytes() async throws {
         var (household, a, generator) = try await H.passingReader(seed: 0x9809)
         let limit = 4 << 10
@@ -281,6 +284,42 @@ extension AdversarialBandSyncTests {
         let carrier = await household.statusDevice(H.randomID(using: &generator))
         try await carrier.engine.pull()
         for id in ids { #expect(try await H.observations(id, in: carrier) != nil) }
+    }
+
+    /// Review finding R6-4. The threat is decision 3's adversary, or an honest device of a later version with more
+    /// observations than this device's share of the stash, whose entries this device cannot all keep. The band's token
+    /// used to be accepted all the same, so what was not kept was never read again: not when room freed up (a
+    /// revocation adds a share), and not after its carrier was revoked, when no reader fetches its bands any more and a
+    /// later device found one record of two. A band whose read left entries out is now fetched again at the next sync,
+    /// once per sync, until the stash keeps them, and only then accepted.
+    @Test("a band whose entries the stash had no room for is read again until they are kept")
+    func stashFullReadAgain() async throws {
+        var (household, a, generator) = try await H.passingReader(seed: 0xA604)
+        let reader = H.engine(of: a, transport: household.base) { $0.maximumStashedPerDevice = 1 }
+        let cID = H.randomID(using: &generator)
+        let c = await household.statusDevice(cID)
+        let ids = [H.randomID(using: &generator), H.randomID(using: &generator)]
+        for (n, id) in ids.enumerated() { try await H.publishStatus([UInt8(n + 1)], id, version: 1, by: c) }
+        #expect(try await reader.sync().stashFull == 1)
+        // Fetched again at the next sync, still without room: reported again, never accepted.
+        let again = try await reader.sync()
+        #expect(again.stashFull == 1 && again.fetched > 0)
+        // Room frees: an unrelated device is revoked, and every share doubles.
+        let d = await household.device(H.randomID(using: &generator))
+        try await d.sync()
+        try await reader.sync()
+        await household.keys.retire(device: d.deviceID)
+        let freed = try await reader.sync()
+        #expect(freed.stashFull == 0)
+        let state = try await reader.currentState()
+        #expect(ids.allSatisfy { !H.stashed($0, from: cID, in: state).isEmpty })
+        // Kept now, so the band is accepted and not fetched again.
+        #expect(try await reader.sync().fetched == 0)
+        await household.keys.retire(device: cID)
+        try await reader.sync()
+        let late = await household.statusDevice(H.randomID(using: &generator))
+        try await late.engine.pull()
+        for id in ids { #expect(try await H.observations(id, in: late) != nil) }
     }
 
     /// Review finding R5-6, the order of what is handed on. A hands on revoked M1's entries in band 5; then decision 3's
