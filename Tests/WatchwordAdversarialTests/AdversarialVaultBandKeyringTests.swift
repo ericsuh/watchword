@@ -179,6 +179,54 @@ extension AdversarialVaultSyncTests {
         #expect(try await f.a.session.item(id: itemID).title == "Bank (joint)")
     }
 
+    /// Threat: a device of the account running a modified client, which holds every key of the account. §2 names no
+    /// such adversary for the account's own vaults; it is A4's access (a member's own devices and the vault's key) in
+    /// the one vault bands serve now. It signs, under the band domain and with its own registered key, a message
+    /// naming its band of another vault of the account, or another device's band, and presents it for this vault or
+    /// as this band. The signature verifies; `verifyBand` refuses it because the signed name is not a band of that
+    /// author in that vault, so a signature counts only for the band it was made for (review K1-3: no other test
+    /// reaches this check, the signature refusing first in each).
+    @Test("verifyBand refuses a modified client's band signature over a name for another vault or device")
+    func bandSignatureForAnotherName() async throws {
+        let (f, _) = try await Self.bandFixture()
+        let keys = try #require(await f.b.session.keys)
+        let account = try #require(await f.b.session.account)
+        let deviceA = try #require(await f.a.session.account?.deviceID)
+        let work = try await f.a.session.createVault(name: "Work").id
+        let ofAnotherVault = BandObject.signedMessage(
+            name: BandLocation(vaultID: work, device: Self.deviceB, index: 1).name, envelope: [9, 9, 9])
+        let ofAnotherDevice = BandObject.signedMessage(
+            name: BandLocation(vaultID: f.vaultID, device: deviceA, index: 1).name, envelope: [9, 9, 9])
+        for message in [ofAnotherVault, ofAnotherDevice] {
+            let signature = try await f.b.session.dualSignature(
+                message, domain: .syncBand, keys: keys, account: account)
+            await #expect(throws: SyncKeyringError.authenticationFailed) {
+                try await f.keyringA.verifyBand(signature, over: message, author: Self.deviceB, vaultID: f.vaultID)
+            }
+        }
+        // The same kind of signature over B's own band of this vault verifies, for contrast.
+        let own = BandObject.signedMessage(
+            name: BandLocation(vaultID: f.vaultID, device: Self.deviceB, index: 1).name, envelope: [9, 9, 9])
+        try await f.keyringA.verifyBand(
+            try await f.b.session.dualSignature(own, domain: .syncBand, keys: keys, account: account), over: own,
+            author: Self.deviceB, vaultID: f.vaultID)
+    }
+
+    /// Threat: the same modified client asking its own keyring, which it does not control, to sign another device's
+    /// band as itself, so that a band it planted under that device's name would carry its signatures. The keyring signs
+    /// only a band named after its own device: `untrustedAuthor` (review K1-3: the check that the signed name is this
+    /// device's is otherwise never the one that refuses).
+    @Test("signBand refuses to sign another device's band name, even as this device")
+    func signAnotherDevicesBand() async throws {
+        let (f, _) = try await Self.bandFixture()
+        let deviceA = try #require(await f.a.session.account?.deviceID)
+        let ofA = BandObject.signedMessage(
+            name: BandLocation(vaultID: f.vaultID, device: deviceA, index: 1).name, envelope: [9])
+        await #expect(throws: SyncKeyringError.untrustedAuthor(Self.deviceB)) {
+            try await f.keyringB.signBand(ofA, author: Self.deviceB)
+        }
+    }
+
     /// Threat: cross-protocol replay by A1 or an insider: a signature made for one kind of sync object presented for
     /// another. Bands and log objects sign messages of the same shape (`name ‖ 0x00 ‖ envelope`), so only the domain
     /// keeps them apart: a dual signature under `logSegment` over a band's message is no band signature, one under
