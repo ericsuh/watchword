@@ -1734,11 +1734,17 @@ engine yet; the engine switch is a later slice. Built and tested on Linux only (
   device, of a vault it holds a key for. `verifyBand` follows `syncVerify`: the author must be registered and not
   revoked, the account key is the keyset's own while unlocked and the Keychain copy (`accountSigningKey`, with the
   registry anchor) while locked, and with neither every band is refused (`trustedKeyUnavailable`). The message must name
-  a band of that author in that vault.
+  a band of that author in that vault, the name compared as bytes with the canonical name's (review K1-7).
 - **Band digest** (`BandKeys`, `WatchwordCrypto`): `band key = HKDF-SHA256(ikm: vault key, salt: vaultID ‖ keyID,
   info: "WW-sync-band-v1")`, and the digest is the first 8 bytes of `HMAC-SHA256(band key, recordID)`, big-endian; the
   engine reduces it modulo N. The band key is derived per call and zeroised before the call returns, so a lock finds
-  none to zeroise. Known answers from Python's `hmac` and `hashlib`, the HKDF step included (`BandKeysTests`).
+  none to zeroise. Known answers from Python's `hmac` and `hashlib`, the HKDF step included (`BandKeysTests`). The
+  keyed digest keeps A1 (and a former member, after a rotation) from computing which band a record is in, but the
+  assignment is fixed for the life of the key, and a private vault's key never rotates: a record's band index is a
+  stable 1-in-32 pseudonym to A1 for years. Every edit of a record changes the same band of the writer's files, so A1
+  sees "band 7 of device B changed" with its time and size, a periodic edit (a password changed monthly) becomes a
+  recognisable pattern, and a band's size bounds how many records share it. This is ADR 0011's band-level leak (which
+  of a device's bands changed when, and their sizes) made persistent per record (review K1-4).
 - **Trusted and retired authors** come from the registry as evaluated (§7.8): the devices registered and not revoked,
   and the revoked ones.
 - **Verification epoch.** SHA-256 over a label, the vault ID, the evaluated registry (genesis, the credential entry
@@ -1747,10 +1753,19 @@ engine yet; the engine switch is a later slice. Built and tested on Linux only (
   moves with every registry entry applied and every key wrap added, and carries no key material.
 - **Shared vaults are refused** (`BandKeyringError.sharedVault`) by every keyed operation and by `verifyBand`, and list
   no trusted authors: a shared vault's objects are judged write by write against its chain (§8.10), and bands there
-  need ADR 0011's write admission (decision 3) and P4, not built. Until the account's markers are read, a vault other
-  than the Personal one may be shared, so the answer is `trustedKeyUnavailable`, which the engine defers.
+  need ADR 0011's write admission (decision 3) and P4, not built. Whether a vault is shared is asked as the log asks
+  it (`isMarkedShared`), after reading both the account's markers and the signed sharing state, as the log's sync does
+  before any log (§8.8): the markers are rows A8 can delete, and an owner's vault that never rotated is then shared
+  only by its ledger (review K1-1). Until the markers are read, or while sharing is configured and its state not
+  loaded (locked after a relaunch), a vault other than the Personal one may be shared, so the answer is
+  `trustedKeyUnavailable`, which the engine defers. A8 deleting both the markers and the sharing state remains Z77's
+  residual.
 - **Open.** A band entry's `device` (who wrote the record version) is the carrier's claim, not authenticated per entry;
-  the carrier itself is bound twice (the context's record ID and the signed name).
+  the carrier itself is bound twice (the context's record ID and the signed name). `verifyBand` evaluates this
+  account's registry only and does not ask whether an author's ID commits to the account (Z157, Z162): right for a
+  private vault, whose every writer is a device of the one account, and the registry's own rules do not ask. Before
+  bands carry a shared vault, where a stream is attributed by commitment, committing device IDs are required there too,
+  as `sharedVerify` requires them (review K1-11).
 
 ## 8. Sharing protocol
 
