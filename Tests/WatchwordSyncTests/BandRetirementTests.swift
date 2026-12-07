@@ -110,6 +110,32 @@ struct BandRetirementTests {
         #expect(try await late.item(y).title == "A's own, band 0")
     }
 
+    /// Review note I2: a clean-up whose own pull meets a save (or the vault locking) has not joined everything it must
+    /// carry on. It deletes nothing and throws, as it does when its publish stops, so a caller that checks only for an
+    /// error cannot read it as done.
+    @Test("a clean-up whose pull meets a save throws and deletes nothing")
+    func cleanUpThrowsWhenItsPullStops() async throws {
+        let household = await H.make(3)
+        let (a, b, r) = (household.devices[0], household.devices[1], household.devices[2])
+        try await household.settle()
+        var generator = SeededGenerator(seed: 0xC1EB)
+        try await b.save(Household.login(UUID.random(using: &generator), title: "B's, joined by the clean-up's pull"))
+        try await b.sync()
+        await household.keys.retire(device: r.deviceID)
+        let armed = ArmedRecordStore(base: a.store)
+        let cleaner = BandSyncEngine(
+            vaultID: H.vault, deviceID: a.deviceID, store: armed, stateStore: a.stateStore,
+            transport: household.base, keyring: a.keyring, merger: FakeItemMerger(keyring: a.keyring),
+            configuration: BandSyncConfiguration(schemaVersions: BandTestClient.schemaVersions))
+        await armed.arm()
+        await #expect(throws: BandSyncError.ownBandsNotConfirmed) { try await cleaner.cleanUp(retired: r.deviceID) }
+        #expect(await armed.failed == 1)
+        let names = await household.base.allObjects.keys
+        #expect(names.filter { BandLocation(name: $0)?.device == r.deviceID }.count == 32)
+        #expect(!names.contains { RetirementLocation(name: $0) != nil })
+        #expect(try await cleaner.cleanUp(retired: r.deviceID).deleted.count == 32)
+    }
+
     /// What the clean-up's confirmation counts as holding what was joined (review finding 1): a row at its version or a
     /// later one, or the record erased since, and every erasure.
     @Test("a clean-up's bands hold what was joined only if each row is there, as late or erased, with every erasure")

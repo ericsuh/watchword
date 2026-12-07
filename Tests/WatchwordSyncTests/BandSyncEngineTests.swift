@@ -172,6 +172,25 @@ struct BandSyncEngineTests {
         #expect(try await b.item(id).title == "kept")
     }
 
+    /// Review note I4: a permanent deletion of a row at U5's ceiling would be stamped above it, and every reader would
+    /// refuse that erasure for good. It is refused here instead, recording nothing and deleting nothing.
+    @Test("a deletion that would be stamped above the version ceiling is refused, and nothing is recorded")
+    func erasureAboveTheCeilingIsRefused() async throws {
+        let household = await H.make(1)
+        let a = household.devices[0]
+        var generator = SeededGenerator(seed: 0xE4A9)
+        let id = UUID.random(using: &generator)
+        let ceiling = BandSyncConfiguration(schemaVersions: BandTestClient.schemaVersions).maximumVersion
+        let row = try await a.keyring.sealItem(
+            H.stampedLogin(id, title: "at the ceiling", version: ceiling, device: a.deviceID))
+        try await a.store.commit(StoreChange(upserts: [row]))
+        let key = RecordKey(recordID: id, kind: .item)
+        await #expect(throws: ItemMergeError.versionOverflow) { try await a.delete(id) }
+        #expect(await a.store.record(key) == row)
+        let state = try await a.state()
+        #expect(state.erasures[key] == nil && state.pendingErasures.isEmpty)
+    }
+
     /// Review finding 11: a deletion recorded and not committed (the app stopped in between) is committed when the
     /// state is next loaded, if the row is still the one it read.
     @Test("a deletion recorded and not committed is committed at the next load")

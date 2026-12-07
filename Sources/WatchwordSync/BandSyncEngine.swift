@@ -276,8 +276,9 @@ public actor BandSyncEngine {
         try await exclusively {
             var state = try await self.loadSettledState()
             guard let row = try await self.store.record(key), row.vaultID == self.vaultID else { return }
+            // An erasure stamped above U5's ceiling would be refused by every reader for good (review note I4).
             let (next, overflow) = row.version.addingReportingOverflow(1)
-            guard !overflow else { throw ItemMergeError.versionOverflow }
+            guard !overflow, next <= self.configuration.maximumVersion else { throw ItemMergeError.versionOverflow }
             let summary = try await self.merger.erasureSummary(of: row)
             let previous = state.erasures[key]
             let erasure = try await self.joined(
@@ -319,7 +320,9 @@ public actor BandSyncEngine {
             }
             var state = try await self.loadSettledState()
             var report = try await self.pull(state: &state)
-            guard !report.locked, !report.storeChanged else { return report }
+            // A pull that locked or met a save has not joined everything: nothing is deleted, and the caller hears so as
+            // it would after the publish (review note I2).
+            guard !report.locked, !report.storeChanged else { throw BandSyncError.ownBandsNotConfirmed }
             // Everything joined from the retired ID is in the store now (its bands are fetched no more, decision 3):
             // what each own band must hold once this clean-up has written it.
             let joined = try await self.joinedState(state)
