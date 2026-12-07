@@ -373,7 +373,7 @@ public actor BandSyncEngine {
             let checked = try await self.retiredTokens(retired)
             for (name, tokens) in checked.sorted(by: { $0.key < $1.key })
             where !(tokens.count == 1 && state.accepted[name] == tokens.first) {
-                guard try await self.addsNothing(name, listedAt: tokens, state: state) else {
+                guard try await self.addsNothing(name, state: state) else {
                     throw BandSyncError.retiredBandsNotJoined(retired)
                 }
             }
@@ -486,9 +486,7 @@ public actor BandSyncEngine {
     /// nothing new of a revoked ID. Its signature is not asked for, since a revoked device's never verifies, and is not
     /// needed: a band that adds nothing loses nothing when deleted, whoever wrote it. Anything else, a copy that does not
     /// open included, keeps the clean-up waiting.
-    private func addsNothing(
-        _ name: String, listedAt tokens: Set<BandChangeToken>, state: BandSyncState
-    ) async throws -> Bool {
+    private func addsNothing(_ name: String, state: BandSyncState) async throws -> Bool {
         guard let location = BandLocation(name: name), location.vaultID == vaultID, location.index < state.bandCount
         else { return false }
         let fetched: BandFetch?
@@ -498,8 +496,9 @@ public actor BandSyncEngine {
         } catch let error as SyncTransportError where !error.stopsSync {
             return false
         }
-        guard let fetched else { return false }
-        guard tokens.contains(fetched.token), fetched.omitted == 0 else { return false }
+        // Every copy, or none: a copy left unread could hold anything. The token it was read at need not be checked
+        // here: deletion lists the names again and goes ahead only at the tokens of the first listing.
+        guard let fetched, fetched.omitted == 0 else { return false }
         var working = Working(erasures: state.erasures)
         for copy in Self.distinct(fetched.copies) {
             do {
