@@ -145,6 +145,30 @@ struct BandSyncEngineTests {
         #expect(item.notes == "a note")
     }
 
+    /// Review finding 9: "merging alone is no reason to write" (ADR 0011, "Writing (lazy)") is what the upload per
+    /// edit and decision 1's cost argument rest on. A and B each publish a concurrent edit without reading the other's;
+    /// C, which edited nothing, merges the two into a version of its own and uploads nothing.
+    @Test("a device that merges two concurrent edits into a version of its own uploads nothing")
+    func mergeResultIsNotUploaded() async throws {
+        let household = await H.make(3)
+        let (a, b, c) = (household.devices[0], household.devices[1], household.devices[2])
+        var generator = SeededGenerator(seed: 0x09)
+        let id = UUID.random(using: &generator)
+        try await a.save(Household.login(id))
+        try await household.settle()
+        try await a.edit(id) { $0.fields[1].value = "from-a" }
+        try await b.edit(id) { $0.fields[1].value = "from-b" }
+        try await a.publish()
+        try await b.publish()
+        let report = try await c.sync()
+        let key = RecordKey(recordID: id, kind: .item)
+        let row = await c.store.record(key)
+        #expect(row?.deviceID == c.deviceID, "C did not store a merge result of its own")
+        #expect(try await c.state().mergeWritten[key] == row.map(RecordSeal.init))
+        #expect(report.bandsWritten.isEmpty && report.uploadedBytes == 0)
+        #expect(try await c.sync().bandsWritten.isEmpty)
+    }
+
     @Test("a permanent deletion erases what its author had seen and keeps a concurrent edit, in the trash (F7.6)")
     func deletion() async throws {
         let household = await H.make(2)
