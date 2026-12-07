@@ -107,16 +107,22 @@ public struct StashShare: Hashable, Sendable {
 /// Counts every element and slot a stash is asked for, while a test counts (`BandStashMeter.counting`): what the cost
 /// test reads to show that keeping one band's entries costs the same whatever else the stash holds (review finding
 /// R5-3), counted rather than timed. Each visit is yielded to a stream the test drains afterwards, so nothing here is
-/// shared and mutable. Everywhere else the task-local is nil and a visit costs its read.
-public enum BandStashMeter {
+/// shared and mutable. Internal, for `@testable` tests only, and compiled out of a release build, so production code
+/// neither offers it nor reads a task-local on every stash access (review Info H); in a debug build outside a count the
+/// task-local is nil and a visit costs its read.
+enum BandStashMeter {
     @TaskLocal static var current: AsyncStream<Int>.Continuation?
 
+    @inline(__always)
     static func note(_ n: Int = 1) {
-        current?.yield(n)
+        #if DEBUG
+            current?.yield(n)
+        #endif
     }
 
-    /// Runs `body`, and returns its result with the number of slots and elements of any stash visited meanwhile.
-    public static func counting<Result>(_ body: () async throws -> Result) async rethrows -> (Result, operations: Int) {
+    /// Runs `body`, and returns its result with the number of slots and elements of any stash visited meanwhile (none
+    /// in a release build).
+    static func counting<Result>(_ body: () async throws -> Result) async rethrows -> (Result, operations: Int) {
         let (visits, continuation) = AsyncStream<Int>.makeStream(bufferingPolicy: .unbounded)
         let result = try await $current.withValue(continuation) { try await body() }
         continuation.finish()
@@ -127,9 +133,9 @@ public enum BandStashMeter {
 }
 
 /// What an own band's fit is made from (ADR 0011, the invariant; review finding R6-2): the limit, the length of the
-/// store's records' entries, and each slot of what the band keeps beyond them, in the order the fit takes them, with its entries'
-/// count and length. The fit is a function of these and `maximumBandLength` alone, so a band whose last write left
-/// something out needs writing again only once they change.
+/// store's records' entries, and each slot of what the band keeps beyond them, in the order the fit takes them, with
+/// its entries' count and length. The fit is a function of these alone, so a band whose last write left something out
+/// needs writing again only once they change.
 public struct BandFitInputs: Hashable, Sendable {
     public var limit: Int
     public var storeLength: Int
