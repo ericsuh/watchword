@@ -136,6 +136,10 @@ public struct BandSyncReport: Sendable {
     /// Passed-over entries the stash had no room for (`maximumStashedPerDevice`, `maximumStashedBytesPerDevice`): not
     /// kept on this device, and still in their carrier's bands.
     public var stashFull = 0
+    /// Bands a full share of the stash left unaccepted that this sync did not fetch again, because their token, the
+    /// refusal epoch and their carrier's room in the stash are as they were when they were refused (review finding
+    /// R7-3): fetched again once any of them moves. What they hold that was not kept stays in their carrier's bands.
+    public var stashFullWaiting: [String] = []
     /// Entries an own band keeps beyond the store's records (versions carried beside them, and what this device hands
     /// on) that the band had no room for beside the store's records (ADR 0011, the invariant; review findings R5-6 and
     /// R6-1): kept in the stash, and the band is written again at the first publish whose fit could differ
@@ -199,6 +203,7 @@ public struct BandSyncReport: Sendable {
         requiresNewerVersion = requiresNewerVersion || other.requiresNewerVersion
         passedOver += other.passedOver
         stashFull += other.stashFull
+        stashFullWaiting += other.stashFullWaiting
         handOnDeferred += other.handOnDeferred
         listingsDeferred += other.listingsDeferred
         ownBandsUnlisted = ownBandsUnlisted ?? other.ownBandsUnlisted
@@ -402,6 +407,7 @@ public actor BandSyncEngine {
         let epoch = await verificationEpoch()
         if state.refusalEpoch != epoch {
             state.refused = [:]
+            state.stashFullHeld = [:]
             state.refusalEpoch = epoch
         }
         // Listed device by device (ADR 0011, "Retired bands"): only devices the registry trusts, and this one, never a
@@ -457,6 +463,16 @@ public actor BandSyncEngine {
             guard location.index < state.bandCount else { return false }
             if retired.contains(location.device) { return false }
             if let token, state.accepted[location.name] == token || state.refused[location.name] == token {
+                return false
+            }
+            return true
+        }.filter { location, token in
+            // A band a full share left unaccepted is fetched again only once reading it could keep more (review
+            // finding R7-3): its token moved, the epoch did (above), or its carrier's share has more room.
+            guard let token, let held = state.stashFullHeld[location.name], held.token == token else { return true }
+            let room = stashRoom(of: location.device, revokedCount: retired.count, state: state)
+            guard room.entries > held.room.entries || room.bytes > held.room.bytes else {
+                report.stashFullWaiting.append(location.name)
                 return false
             }
             return true
@@ -604,6 +620,7 @@ public actor BandSyncEngine {
             state.accepted[name] = nil
             state.refused[name] = nil
         }
+        state.stashFullHeld[name] = nil
     }
 
     /// What became of a name this sync read (review finding 2).
@@ -866,10 +883,13 @@ public actor BandSyncEngine {
             let kept = keep(
                 passedOverRead, replacing: !deferred && fetched.omitted == fetched.oversized,
                 revokedCount: revokedCount, state: &next, report: &report)
-            // A band whose entries the stash had no room for is not accepted: it is fetched again at the next sync, once
-            // a sync, until the stash keeps them (review finding R6-4), as a band refused for a reason of the reader's
-            // own is. Accepted, it was read again only if its carrier wrote it again, never once revoked.
-            if report.stashFull > fullBefore { outcome = .retry }
+            // A band whose entries the stash had no room for is not accepted: it is fetched again until the stash keeps
+            // them (review finding R6-4), as a band refused for a reason of the reader's own is. Accepted, it was read
+            // again only if its carrier wrote it again, never once revoked. Where room was all that kept it, it is
+            // held with its carrier's room, and fetched again only once that grows (review finding R7-3).
+            let full = report.stashFull > fullBefore
+            let heldForRoom = full && outcome != .retry
+            if full { outcome = .retry }
             // Commit this band's join, conditionally on every row it read; a save meanwhile costs this band alone.
             guard try await commit(working, report: &report) else { continue }
             report.joined += joinedCopies
@@ -897,6 +917,11 @@ public actor BandSyncEngine {
             if !deferred {
                 if bandOutOfReach.isEmpty {
                     remember(location.name, token: fetched.token, outcome: outcome, state: &next)
+                    if heldForRoom {
+                        next.stashFullHeld[location.name] = StashFullHold(
+                            token: fetched.token,
+                            room: stashRoom(of: location.device, revokedCount: revokedCount, state: next))
+                    }
                 } else {
                     remember(location.name, token: fetched.token, outcome: .retry, state: &next)
                     awaitingRetry[location.name] = AwaitingRetry(token: fetched.token, outcome: outcome)
@@ -1074,6 +1099,19 @@ public actor BandSyncEngine {
                 throw BandRejectionReason.versionOutOfReach(record.recordID)
             }
         }
+    }
+
+    /// The room `carrier`'s share of the stash has left, in entries and bytes: once for itself and once more for each
+    /// device revoked here (`keep`), less what its entries take now. A bound that overflows leaves room unbounded.
+    private func stashRoom(of carrier: UUID, revokedCount: Int, state: BandSyncState) -> StashShare {
+        let shares = 1 + revokedCount
+        let (entryLimit, entryOverflow) = configuration.maximumStashedPerDevice.multipliedReportingOverflow(by: shares)
+        let (byteLimit, byteOverflow) = configuration.maximumStashedBytesPerDevice.multipliedReportingOverflow(
+            by: shares)
+        let used = state.stash.share(of: carrier)
+        return StashShare(
+            entries: entryOverflow ? .max : entryLimit - used.entries,
+            bytes: byteOverflow ? .max : byteLimit - used.bytes)
     }
 
     /// Keeps what one band's copies passed over with the device whose band carried them (review findings N5 and

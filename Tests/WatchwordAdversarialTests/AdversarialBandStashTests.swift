@@ -335,7 +335,8 @@ extension AdversarialBandSyncTests {
     /// used to be accepted all the same, so what was not kept was never read again: not when room freed up (a
     /// revocation adds a share), and not after its carrier was revoked, when no reader fetches its bands any more and a
     /// later device found one record of two. A band whose read left entries out is now fetched again at the next sync,
-    /// once per sync, until the stash keeps them, and only then accepted.
+    /// until the stash keeps them, and only then accepted; since review finding R7-3, once its carrier's room grew
+    /// (here by a revocation, which also moves the epoch).
     @Test("a band whose entries the stash had no room for is read again until they are kept")
     func stashFullReadAgain() async throws {
         var (household, a, generator) = try await H.passingReader(seed: 0xA604)
@@ -345,9 +346,9 @@ extension AdversarialBandSyncTests {
         let ids = [H.randomID(using: &generator), H.randomID(using: &generator)]
         for (n, id) in ids.enumerated() { try await H.publishStatus([UInt8(n + 1)], id, version: 1, by: c) }
         #expect(try await reader.sync().stashFull == 1)
-        // Fetched again at the next sync, still without room: reported again, never accepted.
+        // Not fetched again while nothing could change what it keeps (review finding R7-3): reported, never accepted.
         let again = try await reader.sync()
-        #expect(again.stashFull == 1 && again.fetched > 0)
+        #expect(again.fetched == 0 && again.stashFullWaiting.count == 1)
         // Room frees: an unrelated device is revoked, and every share doubles.
         let d = await household.device(H.randomID(using: &generator))
         try await d.sync()
@@ -991,6 +992,70 @@ extension AdversarialBandSyncTests {
         await household.keys.retire(device: x.deviceID)
         try await reader.sync()
         #expect(try await reader.currentState().quarantine.contains(kept))
+    }
+
+    /// Review finding R7-3. The threat is decision 3's adversary, or an honest device of a later version, with more
+    /// passed-over entries than this device's share of the stash. A band the stash had no room for is not accepted
+    /// (review finding R6-4), and was fetched again at every sync for as long as the share stayed full: most of every
+    /// such carrier's bands downloaded and verified at each sync, for good. Now it is fetched again only once its
+    /// carrier's room has grown since the refusal, or its token or the reader's epoch moves; meanwhile it is reported.
+    @Test("a carrier past its share is not fetched again at a quiet sync while its room stays the same")
+    func fullShareNotFetchedWhileRoomUnchanged() async throws {
+        var (household, a, generator) = try await H.passingReader(seed: 0xB731)
+        let reader = H.engine(of: a, transport: household.base) { $0.maximumStashedPerDevice = 8 }
+        let g = await household.statusDevice(H.randomID(using: &generator))
+        for n in 0..<64 {
+            try await g.store.commit(
+                StoreChange(upserts: [
+                    try await g.keyring.sealRecord(
+                        [UInt8(n)], recordID: H.randomID(using: &generator), kind: .scanStatus, schemaVersion: 1,
+                        vaultID: H.vault, version: 1)
+                ]))
+        }
+        try await g.engine.publish()
+        let first = try await reader.sync()
+        #expect(first.stashFull > 0)
+        let held = try await reader.currentState().stashFullHeld.keys.sorted()
+        #expect(!held.isEmpty)
+        for _ in 0..<3 {
+            let quiet = try await reader.sync()
+            #expect(quiet.fetched == 0 && quiet.stashFull == 0)
+            #expect(quiet.stashFullWaiting.sorted() == held)
+        }
+    }
+
+    /// Review finding R7-3, the other side: a band held for a full share is fetched again once its carrier's room grows
+    /// with nothing else moving (no token of its own, no epoch). Decision 3's adversary, or an honest device of a later
+    /// version, has two bands' worth of entries beyond this device's share in bytes; it then writes a later version of
+    /// its first band whose entry is smaller, so the share has more room. The held band is fetched again at the next
+    /// sync, and kept.
+    @Test("a band held for a full share is fetched again once its carrier's room grows")
+    func heldBandFetchedOnceRoomGrows() async throws {
+        var (household, a, generator) = try await H.passingReader(seed: 0xB732)
+        let reader = H.engine(of: a, transport: household.base) { $0.maximumStashedBytesPerDevice = 2 << 10 }
+        let c = await household.device(H.randomID(using: &generator))
+        let first = H.randomID(using: &generator)
+        var second = H.randomID(using: &generator)
+        while try await c.band(of: second) == c.band(of: first) { second = H.randomID(using: &generator) }
+        let firstBand = try await household.writeStatusBand(
+            [try await H.status(Array(repeating: 1, count: 1200), first, version: 1, by: c)], by: c, counter: 1)
+        let secondBand = try await household.writeStatusBand(
+            [try await H.status(Array(repeating: 2, count: 1200), second, version: 1, by: c)], by: c, counter: 2)
+        #expect(try await reader.sync().stashFull == 1)
+        // Which of the two the share kept depends on the order the transport lists them in.
+        let held = try await reader.currentState().stashFullHeld.keys.sorted()
+        try #require(held.count == 1)
+        let (keptRecord, heldRecord) = held == [firstBand.name] ? (second, first) : (first, second)
+        #expect(held == [firstBand.name] || held == [secondBand.name])
+        #expect(try await reader.sync().stashFullWaiting == held)
+        try await household.writeStatusBand(
+            [try await H.status([3], keptRecord, version: 2, by: c)], by: c, counter: 3)
+        try await reader.sync()
+        let again = try await reader.sync()
+        #expect(again.stashFull == 0 && again.stashFullWaiting.isEmpty)
+        let state = try await reader.currentState()
+        #expect(H.stashed(heldRecord, from: c.deviceID, in: state) == [1])
+        #expect(state.stashFullHeld.isEmpty)
     }
 }
 

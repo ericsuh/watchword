@@ -132,6 +132,21 @@ enum BandStashMeter {
     }
 }
 
+/// A band its carrier's share of the stash had no room for (`BandSyncReport.stashFull`), read whole otherwise (review
+/// finding R7-3): the token read, and the room the share had left once the band's entries were kept, in entries and
+/// bytes below the share's bounds. Reading it again with the same token and no more room would refuse the same
+/// entries, so it is fetched again only once its token moves, the reader's refusal epoch does, or its carrier's share
+/// has more room in either measure than this.
+public struct StashFullHold: Hashable, Sendable {
+    public var token: BandChangeToken
+    public var room: StashShare
+
+    public init(token: BandChangeToken, room: StashShare) {
+        self.token = token
+        self.room = room
+    }
+}
+
 /// What an own band's fit is made from (ADR 0011, the invariant; review finding R6-2): the limit, the length of the
 /// store's records' entries, and each slot of what the band keeps beyond them, in the order the fit takes them, with
 /// its entries' count and length. The fit is a function of these alone, so a band whose last write left something out
@@ -294,6 +309,9 @@ public struct BandSyncState: Sendable, Hashable {
     /// what that write's fit was made from: a publish writes such a band again once its fit could differ (review finding
     /// R6-2).
     public var handOnWaiting: [Int: BandFitInputs] = [:]
+    /// Bands of another device whose entries its share of the stash had no room for, by name: not fetched again while
+    /// their token, the refusal epoch and their carrier's room stay as they were (review finding R7-3).
+    public var stashFullHeld: [String: StashFullHold] = [:]
 
     public init(vaultID: UUID, bandCount: Int) {
         self.vaultID = vaultID
