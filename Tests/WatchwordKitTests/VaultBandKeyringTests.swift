@@ -4,6 +4,7 @@ import Testing
 import WatchwordCrypto
 import WatchwordEnvelope
 import WatchwordModel
+import WatchwordSharing
 import WatchwordStore
 import WatchwordSync
 import WatchwordTestSupport
@@ -32,11 +33,24 @@ struct BandKeyringPair {
         try await a.createAccount()
         let b = try await a.enrolledDevice(deviceID: deviceB, over: transport)
         try await b.session.unlock(password: TestVault.password)
+        await configureSharing(a.session)
+        await configureSharing(b.session)
         // B publishes its registration at its first sync; A learns of it at its next.
         try await b.session.sync()
         try await a.session.sync()
         let vaultID = try #require(await a.session.personalVaultID)
         return BandKeyringPair(transport: transport, a: a, b: b, vaultID: vaultID)
+    }
+
+    /// Sharing configured over empty stores. The band keyring refuses every vault but the Personal one until the
+    /// session has configured sharing and loaded its state (review K2-2), so every fixture that uses another vault
+    /// configures it, as the engine switch must.
+    static func configureSharing(_ session: VaultSession, state: any SharingStateStore = InMemorySharingStateStore())
+        async
+    {
+        await session.configureSharing(
+            SharingSettings(
+                state: state, contacts: InMemoryVerifiedContactStore(), directory: InMemoryKeyBundleDirectory()))
     }
 
     func location(_ device: UUID, index: Int = 3) -> BandLocation {
@@ -99,8 +113,49 @@ extension VaultSession {
     }
 }
 
+/// A sharing state store that counts its listings (`sharedVaultIDs()`, the read every load of the sharing state starts
+/// with), and can refuse them or run a hook at the next one. The hook stands in for whatever runs on the actor while a
+/// band operation waits on that read; no test sleeps.
+actor ProbedSharingState: SharingStateStore {
+    struct Unreadable: Error {}
+
+    let base = InMemorySharingStateStore()
+    private(set) var listings = 0
+    private var failing = false
+    private var hook: (@Sendable () async -> Void)?
+
+    func setFailing(_ failing: Bool) {
+        self.failing = failing
+    }
+
+    /// Runs `hook` once, at the next listing, before it answers.
+    func onNextListing(_ hook: @escaping @Sendable () async -> Void) {
+        self.hook = hook
+    }
+
+    func sharedVaultIDs() async throws -> [UUID] {
+        listings += 1
+        if let hook {
+            self.hook = nil
+            await hook()
+        }
+        if failing { throw Unreadable() }
+        return await base.sharedVaultIDs()
+    }
+
+    func value(_ key: SharingStateKey, vaultID: UUID) async throws -> [UInt8]? {
+        await base.value(key, vaultID: vaultID)
+    }
+
+    func setValue(_ value: [UInt8]?, for key: SharingStateKey, vaultID: UUID) async throws {
+        await base.setValue(value, for: key, vaultID: vaultID)
+    }
+}
+
 /// An account over a `DirectoryReadStore` with a second vault, "Work", relaunched and unlocked, whose session has not
-/// read the account's markers.
+/// read the account's markers. Its sharing is configured over `sharing` (none: never configured, review K2-2) and its
+/// state loaded unless `loadingState` is false, so that by default the marker read is a band operation's one
+/// suspension.
 struct UnreadMarkers {
     let store: DirectoryReadStore
     let vault: TestVault
@@ -109,15 +164,25 @@ struct UnreadMarkers {
     let personal: UUID
     let deviceID: UUID
 
-    static func make() async throws -> UnreadMarkers {
+    static func make(sharing: (any SharingStateStore)? = InMemorySharingStateStore(), loadingState: Bool = true)
+        async throws -> UnreadMarkers
+    {
         let store = DirectoryReadStore()
         let first = TestVault(store: store)
         try await first.createAccount()
         let work = try await first.session.createVault(name: "Work").id
-        let workKey = try await VaultSyncAdapter(session: first.session).currentKeyID(vaultID: work)
+        let workKey = try #require(
+            await first.session.keys?.vaultKeys.values.first { $0.vaultID == work }?.key.keyID)
         await first.session.lock()
         let vault = first.relaunched()
         try await vault.session.unlock(password: TestVault.password)
+        if let sharing {
+            await BandKeyringPair.configureSharing(vault.session, state: sharing)
+            if loadingState {
+                await vault.session.loadSharedVaultsIfNeeded()
+                #expect(await vault.session.sharing.loaded)
+            }
+        }
         await vault.session.forgetSharedMarkersForTesting()
         return UnreadMarkers(
             store: store, vault: vault, work: work, workKey: workKey,
@@ -391,6 +456,109 @@ struct VaultBandKeyringTests {
             await #expect(throws: SyncKeyringError.locked, "\(name)") { try await operation() }
             #expect(await session.keys == nil, "\(name)")
         }
+    }
+
+    /// Review K2-2: a session that has not configured sharing cannot read the sharing state, so with the markers
+    /// deleted (A8) it could not tell an owner's shared vault that never rotated from a private one. Every vault but
+    /// the Personal one is deferred until sharing is configured and its state loaded, never taken for private.
+    @Test("until sharing is configured, every band operation on a vault but the Personal one is deferred")
+    func sharingNotConfigured() async throws {
+        let fixture = try await UnreadMarkers.make(sharing: nil)
+        for (name, operation) in fixture.operations() {
+            await #expect(throws: SyncKeyringError.trustedKeyUnavailable, "\(name)") { try await operation() }
+        }
+        let location = BandLocation(vaultID: fixture.work, device: fixture.deviceID, index: 0)
+        let message = BandObject.signedMessage(name: location.name, envelope: [1, 2, 3])
+        await #expect(throws: SyncKeyringError.trustedKeyUnavailable) {
+            try await fixture.keyring.verifyBand([0], over: message, author: fixture.deviceID, vaultID: fixture.work)
+        }
+        #expect(await fixture.keyring.trustedAuthors(vaultID: fixture.work).isEmpty)
+        // The markers were read meanwhile: what is missing is the sharing state alone.
+        #expect(await fixture.vault.session.sharing.markersLoaded)
+        // The Personal vault is never shared, configured or not.
+        _ = try await fixture.keyring.currentKeyID(vaultID: fixture.personal)
+        await BandKeyringPair.configureSharing(fixture.vault.session)
+        #expect(try await fixture.keyring.currentKeyID(vaultID: fixture.work) == fixture.workKey)
+        #expect(!(await fixture.keyring.trustedAuthors(vaultID: fixture.work).isEmpty))
+    }
+
+    /// A `lock()` that lands while a keyed operation waits on the sharing state's listing wins as well (§7.6): the load
+    /// it interrupted leaves the state unloaded, and the operation says `locked`, not the `trustedKeyUnavailable` of an
+    /// unloaded state.
+    @Test("a lock that lands while a keyed operation waits on the sharing state wins: the operation throws locked")
+    func lockDuringStateLoad() async throws {
+        for index in 0..<5 {
+            let state = ProbedSharingState()
+            let fixture = try await UnreadMarkers.make(sharing: state, loadingState: false)
+            let (name, operation) = fixture.operations()[index]
+            let session = fixture.vault.session
+            #expect(!(await session.sharing.loaded), "\(name)")
+            let before = await state.listings
+            await state.onNextListing { await session.lock() }
+            await #expect(throws: SyncKeyringError.locked, "\(name)") { try await operation() }
+            #expect(await state.listings == before + 1, "\(name)")
+            #expect(await session.keys == nil, "\(name)")
+        }
+    }
+
+    /// Review K2-3: a sharing state that cannot be read is not read again by every band operation (`bandDigest` is
+    /// asked per record), only once per `bandSharingRetryInterval`. Every answer meanwhile is `trustedKeyUnavailable`,
+    /// as for the read that failed: the vault is never taken for private.
+    @Test("a sharing state that cannot be read is read again at most once per interval, and deferred meanwhile")
+    func failedStateLoadIsRateLimited() async throws {
+        let state = ProbedSharingState()
+        let fixture = try await UnreadMarkers.make(sharing: state, loadingState: false)
+        let (keyring, work, workKey) = (fixture.keyring, fixture.work, fixture.workKey)
+        let digest = { _ = try await keyring.bandDigest(of: UUID(), vaultID: work, keyID: workKey) }
+        await state.setFailing(true)
+        let start = await state.listings
+        for _ in 0..<5 {
+            await #expect(throws: SyncKeyringError.trustedKeyUnavailable) { try await digest() }
+        }
+        #expect(await state.listings == start + 1, "one read for five operations")
+        // Readable again, but within the interval: still deferred, and not read.
+        await state.setFailing(false)
+        await fixture.vault.clock.advance(by: VaultSession.bandSharingRetryInterval - 1)
+        await #expect(throws: SyncKeyringError.trustedKeyUnavailable) { try await digest() }
+        #expect(await state.listings == start + 1)
+        // Once the interval has passed it is read again, and the vault is the account's own.
+        await fixture.vault.clock.advance(by: 1)
+        try await digest()
+        #expect(await state.listings == start + 2)
+    }
+
+    /// Review K2-3: what moves the record of a failed read aside, each of which is read again at once: a lock and an
+    /// unlock, a clock set back, sharing configured again, and a pin made (a new load generation).
+    @Test("a failed sharing-state read is tried again at once after a relock, a clock set back, or a new configuration")
+    func failedStateLoadRetried() async throws {
+        let state = ProbedSharingState()
+        let fixture = try await UnreadMarkers.make(sharing: state, loadingState: false)
+        let (keyring, work, workKey) = (fixture.keyring, fixture.work, fixture.workKey)
+        let session = fixture.vault.session
+        await state.setFailing(true)
+        /// How many times one band operation read the state; it is deferred whether or not it read it.
+        func reads() async -> Int {
+            let before = await state.listings
+            await #expect(throws: SyncKeyringError.trustedKeyUnavailable) {
+                _ = try await keyring.bandDigest(of: UUID(), vaultID: work, keyID: workKey)
+            }
+            return await state.listings - before
+        }
+        #expect(await reads() == 1)
+        #expect(await reads() == 0)
+        await session.lock()
+        try await session.unlock(password: TestVault.password)
+        #expect(await reads() == 1, "a new lock epoch")
+        #expect(await reads() == 0)
+        await fixture.vault.clock.advance(by: -1)
+        #expect(await reads() == 1, "the clock set back")
+        #expect(await reads() == 0)
+        await BandKeyringPair.configureSharing(session, state: state)
+        #expect(await reads() == 1, "sharing configured again")
+        #expect(await reads() == 0)
+        await session.retryUnrestoredVaults()
+        #expect(await reads() == 1, "a new load generation")
+        #expect(await reads() == 0)
     }
 
     /// Review K1-3: the registry is not what moves here; a rotation of a shared vault's key adds a key wrap, and that

@@ -1756,10 +1756,24 @@ engine yet; the engine switch is a later slice. Built and tested on Linux only (
   need ADR 0011's write admission (decision 3) and P4, not built. Whether a vault is shared is asked as the log asks
   it (`isMarkedShared`), after reading both the account's markers and the signed sharing state, as the log's sync does
   before any log (§8.8): the markers are rows A8 can delete, and an owner's vault that never rotated is then shared
-  only by its ledger (review K1-1). Until the markers are read, or while sharing is configured and its state not
-  loaded (locked after a relaunch), a vault other than the Personal one may be shared, so the answer is
-  `trustedKeyUnavailable`, which the engine defers. A8 deleting both the markers and the sharing state remains Z77's
-  residual.
+  only by its ledger (review K1-1). For bands, every vault the sharing state lists is shared, whether or not its
+  ledger restored (`SharingRuntime.listedVaults`, review K2-1): with the markers deleted and the vault's `.owner` row
+  deleted or its `.ledger` row damaged, the listing is all that says so. A row planted there closes a private vault to
+  bands only; it stays on the log, so Z50 is untouched. A8 deleting the markers *and* the vault's `.ledger` row (the
+  row the listing reads) remains Z77's residual.
+- **Not yet known is deferred, never private.** Which vaults are shared is known only once the markers are read and the
+  sharing state loaded, so until then every vault but the Personal one is `trustedKeyUnavailable`, which the engine
+  defers: while sharing is not configured in the session (review K2-2: a keyring that cannot read the state cannot tell
+  an owner's never-rotated shared vault from a private one), while locked after a relaunch (the load needs the keys),
+  and after a read that failed. **The engine switch must therefore configure sharing (`configureSharing` over the App
+  Group's `sharing.sqlite`) before any band pass, on every device of the account**, or every vault but the Personal
+  one waits on the log. A lock that lands during the load is `locked`, not `trustedKeyUnavailable`.
+- **Costs of that** (review K2-3). A band download while locked after a relaunch fetches nothing for the account's
+  other private vaults (Work and the rest) until the first unlock, where the log's `syncVerify` verifies them locked: a
+  known availability cost, accepted for failing closed. A sharing state that cannot be read is read again at most
+  once per `VaultSession.bandSharingRetryInterval` (60 s) at the same lock epoch and load generation, not at every
+  per-record `bandDigest`; a lock, a new configuration, a pin made or a clock set back retries at once, and every
+  answer meanwhile is `trustedKeyUnavailable`.
 - **What the engine does with the answer** (review K1-2). It asks once, with `currentKeyID`, before it lists anything:
   on `notPermitted` the pass stops and the report says so (`BandSyncReport.stoppedBy`), with nothing fetched, refused,
   kept aside or remembered, and no publish; on `trustedKeyUnavailable` or `locked` the pass is left for a later sync.

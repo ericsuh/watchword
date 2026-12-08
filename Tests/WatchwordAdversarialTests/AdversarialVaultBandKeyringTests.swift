@@ -359,6 +359,79 @@ extension AdversarialVaultSyncTests {
         _ = try await keyring.currentKeyID(vaultID: own)
     }
 
+    /// How A8 damages the owner's sharing state for V besides deleting the markers (review K2-1).
+    enum SharingRowDamage: String, CaseIterable, Sendable {
+        case ownerRowDeleted, ledgerRowFlipped
+    }
+
+    /// Threat: A8 (§2), malware with the person's file access on one of the owner's own devices: it deletes the
+    /// account's shared-marker rows from the record store, as in K1-1, and also damages one row of the sharing state
+    /// for V (deletes its `.owner` row, or flips one bit of its `.ledger` row). It cannot reach the Keychain. After a
+    /// relaunch and an unlock the sharing state loads completely, but V's ledger does not restore, so V is in neither
+    /// the markers nor the restored vaults; with one key ID that did not arrive by grant, nothing else marks it. A band
+    /// keyring that asked only those would treat V as private and exchange its state outside §8.10's judge (review
+    /// K2-1). The sharing state still lists V, and for bands that is enough: V is refused by every keyed operation and
+    /// by verification. A row planted in the sharing state closes no vault to the log (Z50); a vault the band keyring
+    /// refuses stays on the log.
+    @Test(
+        "A8 deletes the markers and damages one sharing row: the band keyring still refuses the owner's shared vault",
+        arguments: SharingRowDamage.allCases)
+    func bandsMarkersAndOneSharingRowDamaged(_ damage: SharingRowDamage) async throws {
+        let household = SharedVaultHousehold()
+        let (vaultID, owner, _) = try await household.household(roles: [.readWrite])
+        let deviceID = try #require(await owner.session.account?.deviceID)
+        let store = try #require(owner.vault.store as? InMemoryRecordStore)
+        let markers = await store.records(in: owner.accountID, kind: .vaultDirectory)
+            .filter { $0.envelope.first == VaultSession.sharedMarkerTag }
+        #expect(!markers.isEmpty)
+        try await store.commit(StoreChange(deletions: markers.map(\.key)))
+        switch damage {
+        case .ownerRowDeleted:
+            await owner.state.tamper(.owner, vaultID: vaultID, value: nil)
+        case .ledgerRowFlipped:
+            var bytes = try #require(await owner.state.value(.ledger, vaultID: vaultID))
+            bytes[bytes.count - 1] ^= 1
+            await owner.state.tamper(.ledger, vaultID: vaultID, value: bytes)
+        }
+
+        let relaunched = owner.vault.relaunched()
+        await relaunched.session.configureSharing(
+            SharingSettings(
+                state: owner.state, contacts: owner.contacts, directory: household.directory,
+                shareAccess: owner.shareAccess, board: household.board))
+        try await relaunched.session.unlock(password: TestVault.password)
+        let keyring = VaultSyncAdapter(session: relaunched.session)
+        let keyID = try #require(
+            await relaunched.session.keys?.vaultKeys.values.first { $0.vaultID == vaultID }?.key.keyID)
+        let band = BandLocation(vaultID: vaultID, device: deviceID, index: 0)
+        let context = band.envelopeContext(keyID: keyID, bandCount: 32, counter: 1)
+        let message = BandObject.signedMessage(name: band.name, envelope: [1, 2, 3])
+        let keys = try #require(await relaunched.session.keys)
+        let account = try #require(await relaunched.session.account)
+        let signature = try await relaunched.session.dualSignature(
+            message, domain: .syncBand, keys: keys, account: account)
+
+        let refused = SyncKeyringError.notPermitted(vaultID)
+        await #expect(throws: refused, "\(damage)") { try await keyring.currentKeyID(vaultID: vaultID) }
+        await #expect(throws: refused, "\(damage)") {
+            try await keyring.bandDigest(of: UUID(), vaultID: vaultID, keyID: keyID)
+        }
+        await #expect(throws: refused, "\(damage)") { try await keyring.sealBand([1, 2, 3], context: context) }
+        await #expect(throws: refused, "\(damage)") { try await keyring.openBand([1, 2, 3], context: context) }
+        await #expect(throws: refused, "\(damage)") { try await keyring.signBand(message, author: deviceID) }
+        await #expect(throws: refused, "\(damage)") {
+            try await keyring.verifyBand(signature, over: message, author: deviceID, vaultID: vaultID)
+        }
+        #expect(await keyring.trustedAuthors(vaultID: vaultID).isEmpty, "\(damage)")
+        // The damage is what the test says it is: the state loaded, and V did not restore.
+        #expect(await relaunched.session.sharing.loaded, "\(damage)")
+        #expect(await relaunched.session.sharing.vaults[vaultID] == nil, "\(damage)")
+        #expect(await relaunched.session.sharing.unrestored[vaultID] != nil, "\(damage)")
+        // The account's other vaults are bands' as before.
+        let own = try await relaunched.session.createVault(name: "Own").id
+        _ = try await keyring.currentKeyID(vaultID: own)
+    }
+
     /// Threat: A1, holding no key, forges a band signature of the form that verifies for every message under a
     /// small-order Ed25519 key (R the identity, S = 0; review finding R4), hoping some key it is checked against is
     /// one. No device key can be small-order (`DevicePublicKey` refuses it), so against the keys the registry holds the

@@ -1040,7 +1040,9 @@ reader differed from the devices before republishing.
 **Phase 2 needs:** `VaultSyncAdapter` as a `BandKeyring` (`RecordCipher`, `DualSignature` under a band signature
 domain, the band digest with Python `hmac` known-answer vectors); the engine switch in `VaultSession` and the adapted
 `LongRunningVaultSimulationTests`; scan status and vault metadata in the bands (`KindRoutingMerger` conforming to
-`BandRecordMerger`); the writer of a band entry in its authenticated context (Info G); persistent, signed band
+`BandRecordMerger`); sharing configured (`configureSharing`) before any band pass on every device of the account,
+since until it is the keyring defers every vault but the Personal one (review K2-2, §7.11); the writer of a band entry
+in its authenticated context (Info G); persistent, signed band
 state, quarantine, stash and recorded deletions, and the Keychain counter reservation; the quarantine's screen;
 staging while locked; the write admission of decision 3 and P4; re-banding under a rotated key, handing on by record;
 paging through an own band's copies; a U5 baseline one signer cannot set; what a device does when a band's join passes

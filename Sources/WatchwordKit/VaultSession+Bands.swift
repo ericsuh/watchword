@@ -27,15 +27,23 @@ extension VaultSession {
     /// The label, and so the version, of the verification epoch's encoding (`bandVerificationEpoch`).
     static let bandEpochLabel = Array("WW-sync-band-epoch-v1".utf8)
 
+    /// How long the band keyring waits before it reads a sharing state that did not load again (review K2-3).
+    static let bandSharingRetryInterval: TimeInterval = 60
+
     /// Refuses a vault that is shared, or marked shared (`isMarkedShared`, Z41), with `SyncKeyringError.notPermitted`.
     /// Until the account's markers can be read every vault but the Personal one might be shared, and that is not yet
     /// known: `trustedKeyUnavailable`, which the band engine defers rather than remembers.
     ///
     /// The markers are rows A8 can delete, so the signed sharing state is read as well, as the log's sync reads it
-    /// before any log (`syncSharedVaultsBeforeLogs`; review K1-1): with the markers gone, an owner's shared vault that
-    /// never rotated (one key ID, not arrived by grant) is shared only by its ledger. Loading needs the keys, so while
-    /// sharing is configured and its state not loaded (locked after a relaunch, or a read that failed) every vault but
-    /// the Personal one is `trustedKeyUnavailable` too: the same fail-closed stance as unread markers.
+    /// before any log (`syncSharedVaultsBeforeLogs`; review K1-1). For bands every vault the state lists is shared,
+    /// restored or not (`SharingRuntime.listedVaults`, review K2-1): with the markers deleted and the vault's `.owner`
+    /// or `.ledger` row damaged, an owner's shared vault that never rotated (one key ID, not arrived by grant) is in
+    /// neither the markers nor the restored vaults, and only the listing says it is shared. Which vaults are shared is
+    /// known only once the state has loaded, and loading needs the keys, so every vault but the Personal one is
+    /// `trustedKeyUnavailable` until it has: while sharing is not configured in this session (review K2-2: a keyring
+    /// that cannot read the state cannot tell a shared vault from a private one), while locked after a relaunch, and
+    /// after a read that failed. The last is retried at most once per `bandSharingRetryInterval` (review K2-3), so an
+    /// engine asking per record does not read the state per record.
     ///
     /// `personalVaultID` is the caller's account row, which while locked after a relaunch is the store's (A8's to
     /// edit), as in `syncVerify`: harmless, since verifying applies nothing, opening needs an unlock, and an unlock
@@ -43,19 +51,51 @@ extension VaultSession {
     func refuseSharedBands(_ vaultID: UUID, personalVaultID: UUID) async throws {
         guard vaultID != personalVaultID else { return }
         await loadSharedMarkersIfNeeded()
-        await loadSharedVaultsIfNeeded()
+        await loadSharingStateForBands()
+        // `unrestored` is a subset of `listedVaults` (both are set by the same load), so its test is defence in depth
+        // and dropping it changes no outcome (an equivalent mutant): it names the review's case on its own.
+        if sharing.listedVaults.contains(vaultID) || sharing.unrestored[vaultID] != nil {
+            throw SyncKeyringError.notPermitted(vaultID)
+        }
         if isMarkedShared(vaultID, keys: keys, personalVaultID: personalVaultID) {
             throw sharing.markersLoaded
                 ? SyncKeyringError.notPermitted(vaultID) : SyncKeyringError.trustedKeyUnavailable
         }
-        if sharing.settings != nil, !sharing.loaded { throw SyncKeyringError.trustedKeyUnavailable }
+        guard sharing.settings != nil, sharing.loaded else { throw SyncKeyringError.trustedKeyUnavailable }
+    }
+
+    /// `loadSharedVaultsIfNeeded`, except that after a load that left the state unloaded it is not tried again for
+    /// `bandSharingRetryInterval`, at the same lock epoch and load generation (review K2-3). A clock that moved back
+    /// retries at once. Fail-closed either way: an unloaded state refuses every vault but the Personal one.
+    func loadSharingStateForBands() async {
+        guard !sharing.loaded, sharing.settings != nil, keys != nil else { return }
+        let epoch = lockEpoch
+        let generation = sharing.loadGeneration
+        let now = await clock.now()
+        if let failure = sharing.bandLoadFailure, failure.epoch == epoch, failure.generation == generation,
+            failure.at <= now, now < failure.at + Self.bandSharingRetryInterval
+        {
+            return
+        }
+        await loadSharedVaultsIfNeeded()
+        // Recorded under the epoch and generation the load began at: if either moved meanwhile, the record matches no
+        // later call, and the next one loads again.
+        if !sharing.loaded {
+            sharing.bandLoadFailure = BandSharingLoadFailure(epoch: epoch, generation: generation, at: now)
+        }
     }
 
     /// The keys and the account after the shared-vault check, with no suspension between reading them and the caller's
-    /// use of them.
+    /// use of them. A lock that lands during the check is `locked`, not the `trustedKeyUnavailable` of the state it
+    /// left unloaded.
     private func bandKeys(_ vaultID: UUID) async throws -> (UnlockedKeys, AccountRecord) {
         let (_, account) = try syncKeys()
-        try await refuseSharedBands(vaultID, personalVaultID: account.personalVaultID)
+        do {
+            try await refuseSharedBands(vaultID, personalVaultID: account.personalVaultID)
+        } catch SyncKeyringError.trustedKeyUnavailable {
+            _ = try syncKeys()
+            throw SyncKeyringError.trustedKeyUnavailable
+        }
         return try syncKeys()
     }
 

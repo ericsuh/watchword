@@ -164,6 +164,15 @@ struct SharingRuntime: Sendable {
     /// (`unavailableSharedVaults`, V33): a pin made afterwards loads the saved ledgers again (`retryUnrestoredVaults`).
     /// Kept across a lock, as `loaded` is, and recomputed by every load.
     var unrestored: [UUID: UnrestoredLedger] = [:]
+    /// Every vault but the Personal one that a load this session found listed in the sharing state, restored or not,
+    /// kept across a lock and never narrowed. Read by the band keyring alone (`refuseSharedBands`; review K2-1): for
+    /// bands, listed is shared, since with the markers deleted and a ledger row damaged (A8) nothing else may say so.
+    /// A row planted there closes a vault to bands only, never to the log or to anything else (Z50).
+    var listedVaults: Set<UUID> = []
+    /// The last load the band keyring asked for that left the sharing state unloaded (review K2-3): until the lock
+    /// epoch or the load generation moves, or `VaultSession.bandSharingRetryInterval` passes, the band keyring does not
+    /// read the state again, and answers `trustedKeyUnavailable` as it would after a failed read.
+    var bandLoadFailure: BandSharingLoadFailure?
     /// Other accounts' registries, evaluated from the transport, by the anchor a vault's chain gives them.
     var registries: [MemberRegistryAnchor: DeviceRegistryState] = [:]
     /// What this device has anchored of each of them (Z6); saved with every vault whose chain lists the anchor.
@@ -183,6 +192,14 @@ struct SharingRuntime: Sendable {
     /// The vaults the account's vault directory named, as this session last listed it (any object under a vault's
     /// prefix, fetched or not); `nil` until it has been listed (Z59).
     var directoryVaults: Set<UUID>?
+}
+
+/// A load of the sharing state that the band keyring asked for and that did not complete (`SharingRuntime`; review
+/// K2-3): the lock epoch and load generation it began at, and when.
+struct BandSharingLoadFailure: Sendable, Hashable {
+    var epoch: UInt64
+    var generation: UInt64
+    var at: Date
 }
 
 /// Why a ledger the sharing state lists did not restore at the last load.
@@ -305,6 +322,7 @@ extension VaultSession {
         let epoch = lockEpoch
         sharing.settings = settings
         sharing.loaded = false
+        sharing.bandLoadFailure = nil
         guard keys != nil, var account = try? await loadAccount() else { return }
         if account.migration != nil, epoch == lockEpoch {
             // As at the unlock: the markers first, or every vault but the Personal one is held closed (Z190).
@@ -372,8 +390,9 @@ extension VaultSession {
     /// owner row or the owner's pin is gone, it does not restore, or the read fails) leaves no entry here; whether
     /// the vault is then held closed is not this file's to say but the marker's and the key's
     /// (`isMarkedShared`, review finding Z41), which nothing in the sharing state can add to or take from: rows
-    /// planted there close no private vault (Z50). After a read that failed the load is tried again by the next
-    /// caller.
+    /// planted there close no private vault (Z50), except to the band keyring, which counts every vault listed as
+    /// shared (`listedVaults`, review K2-1; a vault refused bands stays on the log). After a read that failed the load
+    /// is tried again by the next caller.
     func loadSharedVaultsIfNeeded() async {
         await loadSharedMarkersIfNeeded()
         guard !sharing.loaded, let settings = sharing.settings, keys != nil else { return }
@@ -481,6 +500,8 @@ extension VaultSession {
             }
         }
         guard epoch == lockEpoch, !sharing.loaded else { return }
+        // For bands, every vault listed is shared, whether or not it restored (review K2-1).
+        sharing.listedVaults.formUnion(ids.filter { $0 != personalVaultID })
         for (anchor, pin) in pins where sharing.registryPins[anchor] == nil { sharing.registryPins[anchor] = pin }
         for (vaultID, vault) in loaded where sharing.vaults[vaultID] == nil {
             sharing.vaults[vaultID] = vault
