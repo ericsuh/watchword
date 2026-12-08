@@ -828,6 +828,9 @@ public actor BandSyncEngine {
             var next = state
             var working = Working(erasures: state.erasures)
             var deferred = false
+            // A version past the share of unopened versions holds the band (review finding R13-2), but the band was read
+            // whole: unlike `deferred`, a hold leaves no copy unread, so its passed-over entries replace (R14-1).
+            var held = false
             var outcome = Outcome.accepted
             var joinedCopies = 0
             // What the share of this device's unopened versions has left (review finding R13-2), counted from `next` the
@@ -952,7 +955,7 @@ public actor BandSyncEngine {
                         } else if !keepUnopened(
                             record, room: &unopenedRoom, revokedCount: revokedCount, state: &next, report: &report)
                         {
-                            deferred = true
+                            held = true
                             if !report.deferred.contains(location.name) { report.deferred.append(location.name) }
                         }
                     } catch let error where Self.isFatal(error) {
@@ -971,7 +974,7 @@ public actor BandSyncEngine {
                         if !keepUnopened(
                             record, room: &unopenedRoom, revokedCount: revokedCount, state: &next, report: &report)
                         {
-                            deferred = true
+                            held = true
                             if !report.deferred.contains(location.name) { report.deferred.append(location.name) }
                         }
                     } catch {
@@ -992,7 +995,7 @@ public actor BandSyncEngine {
                             } else if !keepUnopened(
                                 record, room: &unopenedRoom, revokedCount: revokedCount, state: &next, report: &report)
                             {
-                                deferred = true
+                                held = true
                                 if !report.deferred.contains(location.name) { report.deferred.append(location.name) }
                             }
                         }
@@ -1046,7 +1049,8 @@ public actor BandSyncEngine {
                 }
             }
             // A read that left a copy unread (deferred, or past the copy bound other than for its size) only adds: the
-            // copy it missed may hold what it would replace (review finding R5-2).
+            // copy it missed may hold what it would replace (review finding R5-2). A band held past the share of unopened
+            // versions was read whole, and replaces (review finding R14-1).
             let fullBefore = report.stashFull
             let kept = keep(
                 passedOverRead, replacing: !deferred && fetched.omitted == fetched.oversized,
@@ -1078,13 +1082,13 @@ public actor BandSyncEngine {
                 // of storage or of the keyring's own stops the sync instead (review findings R13-1 and R13-3). A record
                 // refused for a reason of this device's own is in the stash now, and is carried on from there (ADR 0011,
                 // the invariant), or, unopened past its share, holds the write back (review finding R13-2).
-                if !deferred { next.ownTokens[location.index] = fetched.token }
+                if !deferred, !held { next.ownTokens[location.index] = fetched.token }
                 if fetched.oversized > 0 { report.ownCopiesOversized.append(location) }
-                if !deferred, fetched.omitted == fetched.oversized {
+                if !deferred, !held, fetched.omitted == fetched.oversized {
                     joinedWhole[location.index] = OwnBandRead(token: fetched.token)
                 }
             }
-            if !deferred {
+            if !deferred, !held {
                 if bandOutOfReach.isEmpty {
                     remember(location.name, token: fetched.token, outcome: outcome, state: &next)
                     if heldForRoom {
