@@ -145,10 +145,11 @@ extension BandSyncEngineTests {
     }
 
     /// A lock after a pull's join was committed, while its own writes are placed in their bands, is reported, not
-    /// thrown: the join is in the store, and every band is marked to be written once the vault is unlocked (review
-    /// finding R9-2). Here the join is of another device's version that this device keeps for it, joined into an own
-    /// write not yet published.
-    @Test("a lock while a pull places a joined own write in its band is reported, and every band is written later")
+    /// thrown: the join is in the store (review finding R9-2). Only what must be written is marked (review finding
+    /// R10-3): the key whose placement deferred is kept (`unplacedOwnWrites`) and placed by the next publish's scan, so
+    /// once unlocked the next sync fetches and writes that one band, where it used to fetch and write all 32. Here the
+    /// join is of another device's version that this device keeps for it, joined into an own write not yet published.
+    @Test("a lock while a pull places a joined own write in its band is reported, and only that band is written later")
     func lockWhilePlacingAJoinedOwnWriteIsReported() async throws {
         let household = await H.make(2)
         let (a, b) = (household.devices[0], household.devices[1])
@@ -163,14 +164,16 @@ extension BandSyncEngineTests {
         state.stash[StashKey(recordID: id, rawKind: EnvelopeKind.item.rawValue, carriedBy: b.deviceID)] =
             StashedEntries(counter: 1, records: [OpaqueBandRecord(BandRecord(key: bRow.key, row: bRow, erasure: nil))])
         await a.stateStore.tamper(vaultID: H.vault, state)
+        // The entry is where the join looks for it (an item's, not a scan status's), so the check below can fail.
+        #expect(H.stashed(id, kind: .item, from: b.deviceID, in: try await a.state()) == [bRow.version])
         let (engine, keyring) = Self.lockingEngine(of: a, household: household)
         await keyring.arm(id)
 
         let report = try await engine.sync()
         #expect(report.locked && report.bandsWritten.isEmpty)
         let saved = try await a.state()
-        #expect(saved.dirtyBands == Set(0..<saved.bandCount))
-        #expect(H.stashed(id, from: b.deviceID, in: saved).isEmpty)
+        #expect(saved.dirtyBands.count < saved.bandCount)
+        #expect(H.stashed(id, kind: .item, from: b.deviceID, in: saved).isEmpty)
         let joined = try #require(try await a.store.records(in: H.vault, kind: .item).first { $0.recordID == id })
         #expect(joined != aRow && joined != bRow)
 
@@ -178,6 +181,45 @@ extension BandSyncEngineTests {
         await keyring.arm(nil)
         let unlocked = try await engine.sync()
         let band = try await a.band(of: id)
-        #expect(!unlocked.locked && unlocked.bandsWritten.contains(band))
+        #expect(!unlocked.locked && unlocked.bandsWritten == [band])
+        #expect(unlocked.fetched == 1)
+    }
+
+    /// Review finding R10-3, where the scan alone would find nothing: the own write a join read was replaced by another
+    /// device's later version that contains it (`adoptRemote`), so the stored row is not this device's and no scan
+    /// marks its band; but an own write read by a join has its band written whatever the merge makes of it. A lock
+    /// while placing it keeps the key, the next publish's scan places it, and exactly that band is written. Here A8 on
+    /// the band state makes A's published row read as not yet published.
+    @Test("an own write a merge replaced with another device's row while locked has its band, and only it, written")
+    func unplacedAdoptedWriteIsPlacedByTheScan() async throws {
+        let household = await H.make(2)
+        let (a, b) = (household.devices[0], household.devices[1])
+        try await household.settle()
+        var generator = SeededGenerator(seed: 0x9E05)
+        let id = UUID.random(using: &generator)
+        try await a.save(H.login(id, title: "A's"))
+        try await a.sync()
+        try await b.sync()
+        try await b.edit(id) { $0.title = "B's, over A's" }
+        let bRow = try #require(await b.store.record(RecordKey(recordID: id, kind: .item)))
+        var state = try await a.state()
+        state.published[bRow.key] = nil
+        state.stash[StashKey(recordID: id, rawKind: EnvelopeKind.item.rawValue, carriedBy: b.deviceID)] =
+            StashedEntries(counter: 1, records: [OpaqueBandRecord(BandRecord(key: bRow.key, row: bRow, erasure: nil))])
+        await a.stateStore.tamper(vaultID: H.vault, state)
+        let (engine, keyring) = Self.lockingEngine(of: a, household: household)
+        await keyring.arm(id)
+
+        let report = try await engine.sync()
+        #expect(report.locked && report.bandsWritten.isEmpty)
+        #expect(await a.store.record(bRow.key) == bRow)
+        let saved = try await a.state()
+        #expect(saved.dirtyBands.isEmpty)
+
+        await a.keyring.unlock()
+        await keyring.arm(nil)
+        let unlocked = try await engine.sync()
+        let band = try await a.band(of: id)
+        #expect(!unlocked.locked && unlocked.bandsWritten == [band])
     }
 }

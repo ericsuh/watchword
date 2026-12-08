@@ -59,9 +59,9 @@ struct BandPassedOverTests {
         return location
     }
 
-    /// The entries `engine`'s stash keeps of `recordID` from `carrier`, by version.
-    static func stashed(_ recordID: UUID, from carrier: UUID, in state: BandSyncState) -> [UInt64] {
-        let slot = StashKey(recordID: recordID, rawKind: EnvelopeKind.scanStatus.rawValue, carriedBy: carrier)
+    /// The entries `engine`'s stash keeps of `recordID` of `kind` from `carrier`, by version.
+    static func stashed(_ recordID: UUID, kind: EnvelopeKind, from carrier: UUID, in state: BandSyncState) -> [UInt64] {
+        let slot = StashKey(recordID: recordID, rawKind: kind.rawValue, carriedBy: carrier)
         return (state.stash[slot]?.records.map(\.version) ?? []).sorted()
     }
 
@@ -272,11 +272,11 @@ struct BandPassedOverTests {
         try await Self.write(
             [try await Self.status([2], recordID, version: 1, by: c)], by: c, counter: 5, in: household)
         #expect(try await a.sync().passedOver == 1)
-        #expect(Self.stashed(recordID, from: c.deviceID, in: try await a.state()).count == 2)
+        #expect(Self.stashed(recordID, kind: .scanStatus, from: c.deviceID, in: try await a.state()).count == 2)
         let rolledBack = try await Self.write(
             [try await Self.status([3], recordID, version: 1, by: c)], by: c, counter: 3, in: household)
         #expect(try await a.sync().rollbacks == [rolledBack])
-        #expect(Self.stashed(recordID, from: c.deviceID, in: try await a.state()).count == 2)
+        #expect(Self.stashed(recordID, kind: .scanStatus, from: c.deviceID, in: try await a.state()).count == 2)
         await household.keys.retire(device: c.deviceID)
         #expect(try await a.sync().recordsRefused.isEmpty)
         let late = await household.statusDevice(H.randomID(using: &generator))
@@ -319,7 +319,7 @@ struct BandPassedOverTests {
                 .serialized())
         let report = try await a.sync()
         #expect(report.deferred.contains(location.name))
-        #expect(Self.stashed(recordID, from: c.deviceID, in: try await a.state()) == [1, 2])
+        #expect(Self.stashed(recordID, kind: .scanStatus, from: c.deviceID, in: try await a.state()) == [1, 2])
     }
 
     /// Review finding NEW-6, U5's bound over one pull: a passed-over version within reach raises the bound for the
@@ -340,8 +340,8 @@ struct BandPassedOverTests {
         let report = try await a.sync()
         #expect(report.passedOver == 2 && report.recordsRefused.isEmpty)
         let state = try await a.state()
-        #expect(Self.stashed(first, from: x.deviceID, in: state) == [1 << 20])
-        #expect(Self.stashed(second, from: y.deviceID, in: state) == [1 << 21])
+        #expect(Self.stashed(first, kind: .scanStatus, from: x.deviceID, in: state) == [1 << 20])
+        #expect(Self.stashed(second, kind: .scanStatus, from: y.deviceID, in: state) == [1 << 21])
     }
 
     /// Review finding NEW-6: U5's jump bound is for other carriers' entries; this device's own band holds what it
@@ -367,7 +367,8 @@ struct BandPassedOverTests {
             bandCount: a.bandCount, store: a.store)
         let report = try await restored.pull()
         #expect(report.recordsRefused.isEmpty)
-        #expect(Self.stashed(recordID, from: a.deviceID, in: try await restored.state()) == [1 << 21])
+        #expect(
+            Self.stashed(recordID, kind: .scanStatus, from: a.deviceID, in: try await restored.state()) == [1 << 21])
         try await restored.save(H.login(try await H.id(inBand: index, of: restored, using: &generator)))
         #expect(try await restored.sync().bandsWritten.contains(index))
         let late = await household.statusDevice(H.randomID(using: &generator))
@@ -421,7 +422,10 @@ struct BandPassedOverTests {
             report.recordsRefused.contains(
                 BandRejection(name: "stash/" + c.deviceID.uuidString, reason: .versionOutOfReach(recordID))))
         #expect(await a.store.record(Self.key(recordID)) == lower)
-        #expect(Self.stashed(recordID, from: c.deviceID, in: try await upgraded.currentState()) == [1 << 21])
+        #expect(
+            Self.stashed(recordID, kind: .scanStatus, from: c.deviceID, in: try await upgraded.currentState()) == [
+                1 << 21
+            ])
     }
 
     /// Review finding R5-5, after a loss of the sync state (A8 restoring an older file, or a reinstall that keeps the

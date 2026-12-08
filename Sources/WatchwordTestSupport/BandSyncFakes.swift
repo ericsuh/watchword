@@ -268,7 +268,9 @@ public struct StatusJoinMerger: BandRecordMerger {
         guard record.kind == .scanStatus else { return try await base.admit(record) }
         do {
             _ = try await observations(record)
-        } catch let error where ItemSealerFailure.rowDoesNotOpen(error) {
+        } catch let error where keyring.rowDoesNotOpen(error) {
+            // The row's failures, as production's `openScanStatus` gives them: the envelope, the AEAD, and a key ID
+            // held for another vault (review finding R10-2).
             throw BandAdmissionError.doesNotOpen(record.recordID)
         }
     }

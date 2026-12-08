@@ -68,7 +68,7 @@ extension AdversarialBandSyncTests {
         let switchboard = MergeSwitch(failing: [])
         let engine = Self.admittingEngine(of: a, household: household, switchboard: switchboard)
         try await engine.sync()
-        let x = UUID.random(using: &generator)
+        let x = UUID.seeded(using: &generator)
         try await b.save(H.login(x, title: "B's"))
         try await b.sync()
         let name = BandLocation(vaultID: H.vault, device: b.deviceID, index: try await b.band(of: x)).name
@@ -116,9 +116,11 @@ extension AdversarialBandSyncTests {
         let report = try await engine.sync()
         #expect(!report.bandsWritten.contains(5))
         #expect(report.ownBandsNotJoined.contains(location))
+        // The version holding the band back is named (review finding R10-4), not only the band deferred.
+        #expect(report.recordsRefused.contains(BandRejection(name: location.name, reason: .admissionFailed(y))))
         #expect(await household.base.allObjects[location.name] == copy)
         let state = try await a.state()
-        #expect(H.stashed(y, from: a.deviceID, in: state).isEmpty)
+        #expect(H.stashed(y, kind: .item, from: a.deviceID, in: state).isEmpty)
         #expect(state.quarantine.allSatisfy { $0.record.key.recordID != y })
 
         await switchboard.heal()
@@ -126,5 +128,54 @@ extension AdversarialBandSyncTests {
         #expect(healed.bandsWritten.contains(5))
         #expect(try await a.item(y).title == "the second installation's")
         #expect(try await a.item(z).title == "this installation's")
+    }
+
+    /// Review finding R10-4, the parking loop. The adversary is again the reader's own circumstances, here after A8
+    /// rolled this device's store back: its own band holds a version far above anything the store holds, so the pull
+    /// keeps it aside as out of reach, and the parking loop, which carries such a version on once it opens, finds that
+    /// the merger fails to admit it for a reason of its own. The band is not written over the copy that holds it, and the
+    /// refusal names the version, once in each pass that reads the band, as every refusal does; once the merger works the
+    /// band is written, holding it.
+    @Test("an own band's version out of reach that the merger fails to admit is named once a pass, and its band waits")
+    func ownOutOfReachAdmissionFailureIsNamed() async throws {
+        let household = await H.make(1)
+        let a = household.devices[0]
+        try await household.settle()
+        var generator = SeededGenerator(seed: 0x4B43)
+        let switchboard = MergeSwitch(failing: [])
+        let engine = Self.admittingEngine(of: a, household: household, switchboard: switchboard)
+        let far = UUID.seeded(using: &generator)
+        let index = try await a.band(of: far)
+        let near = try await H.id(inBand: index, of: a, using: &generator)
+        try await a.save(H.login(try await H.id(notIn: [index], of: a, using: &generator), title: "elsewhere"))
+        try await engine.sync()
+        let row = try await a.keyring.sealItem(
+            H.stampedLogin(far, title: "far above", version: 3 << 20, device: a.deviceID))
+        let location = BandLocation(vaultID: H.vault, device: a.deviceID, index: index)
+        let counter = try await a.state().counter + 1
+        await household.base.tamper(
+            location.name,
+            contents: try await a.signedBand(
+                index: index, counter: counter, records: [BandRecord(key: row.key, row: row, erasure: nil)]))
+        let copy = await household.base.allObjects[location.name]
+        await switchboard.fail([far])
+        try await a.save(H.login(near, title: "the edit that dirties the band"))
+
+        let refusal = BandRejection(name: location.name, reason: .admissionFailed(far))
+        let pulled = try await engine.pull()
+        #expect(pulled.recordsRefused.contains { $0.reason == .versionOutOfReach(far) })
+        #expect(pulled.recordsRefused.filter { $0 == refusal }.count == 1)
+        let report = try await engine.sync()
+        #expect(report.recordsRefused.contains(refusal))
+        #expect(!report.bandsWritten.contains(index))
+        #expect(await household.base.allObjects[location.name] == copy)
+
+        await switchboard.heal()
+        let healed = try await engine.sync()
+        #expect(healed.bandsWritten.contains(index))
+        let late = await household.device(H.randomID(using: &generator))
+        try await late.pull()
+        #expect(try await late.item(far).title == "far above")
+        #expect(try await late.item(near).title == "the edit that dirties the band")
     }
 }

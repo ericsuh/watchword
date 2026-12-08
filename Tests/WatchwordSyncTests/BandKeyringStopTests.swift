@@ -459,7 +459,8 @@ struct BandKeyringStopTests {
         #expect(report.fetched == 0 && report.applied == 0 && report.bandsWritten.isEmpty)
         #expect(report.recordsRefused.isEmpty && report.rejected.isEmpty)
         let state = try await upgraded.currentState()
-        #expect(H.stashed(x, from: m.deviceID, in: state) == [1] && H.stashed(y, from: m.deviceID, in: state) == [1])
+        #expect(H.stashed(x, kind: .scanStatus, from: m.deviceID, in: state) == [1])
+        #expect(H.stashed(y, kind: .scanStatus, from: m.deviceID, in: state) == [1])
         #expect(state.quarantine.isEmpty)
         #expect(await a.store.record(H.statusKey(x)) == nil)
         #expect(await a.store.record(H.statusKey(y)) == nil)
@@ -591,7 +592,8 @@ struct BandKeyringStopTests {
         await reader.keyring.arm(nil)
         try await reader.engine.sync()
         let after = try await reader.engine.currentState()
-        #expect(H.stashed(x, from: m.deviceID, in: after) == [1] && after.accepted[location.name] != nil)
+        #expect(H.stashed(x, kind: .scanStatus, from: m.deviceID, in: after) == [1])
+        #expect(after.accepted[location.name] != nil)
     }
 
     /// Review K1-2, publishing: the keyring's answer before the publish lists anything, while it joins the device's

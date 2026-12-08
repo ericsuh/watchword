@@ -191,4 +191,86 @@ extension AdversarialBandSyncTests {
         let over = try await engine.sync()
         #expect(over.bandsWritten.isEmpty && over.ownBandsTooLarge.map(\.index) == [index])
     }
+
+    /// Review finding R10-7 (review PoC P18-4): R9-1's tracking of erasures. The threat is decision 3's adversary M (a
+    /// trusted device; in phase 2 any member, A4) deleting an item in a band that is too large on this device, as an
+    /// honest household deleting there would: the merge removes the row and adds an erasure, and were the remembered
+    /// fingerprint moved by rows alone, each such deletion would cost this device a download of its own copy (up to 64
+    /// MiB). A join this engine commits moves it by the erasure too, so the deletion costs B's band alone.
+    @Test("another device's deletion merged into a too-large band costs no fetch of the own copy")
+    func mergedDeletionInATooLargeBandCostsNoOwnFetch() async throws {
+        let household = await H.make(2)
+        let (a, b) = (household.devices[0], household.devices[1])
+        try await household.settle()
+        var generator = SeededGenerator(seed: 0x1821)
+        let engine = H.engine(of: a, transport: household.base) { $0.maximumBandLength = Self.ownCopyLimit }
+        try await engine.sync()
+        let x = try await H.id(inBand: 5, of: a, using: &generator)
+        try await b.save(H.login(x, title: "b's"))
+        try await b.sync()
+        _ = try await Self.largePair(a, using: &generator)
+        #expect(try await engine.sync().ownBandsTooLarge.map(\.index) == [5])
+        #expect(try await engine.sync().fetched == 0)
+        try await b.delete(x)
+        try await b.sync()
+        let merged = try await engine.sync()
+        #expect(merged.fetched == 1)
+        #expect(merged.ownBandsTooLarge.map(\.index) == [5])
+        await #expect(throws: (any Error).self) { try await a.item(x) }
+        #expect(try await engine.sync().fetched == 0)
+    }
+
+    /// Review finding R10-7 (review PoC P18-5): R9-4's measure where it decides something. The threat is decision 3's
+    /// adversary M, or a household, shrinking an item in a band remembered too large so that its records come to
+    /// exactly the room, with an erasure beside a row. The merge is tracked (`JoinedOwnCopy`), so no fetch measures the
+    /// encoding: the scan's store-only measure alone decides whether the band is written. A measure that counted the
+    /// erasure as an entry of its own (`erasureApart`) skipped a band that fits, at every sync, until something the
+    /// engine did not make changed the band.
+    @Test("a band remembered too large that a merged edit brings to exactly the room is written")
+    func mergedShrinkToTheRoomIsWritten() async throws {
+        let household = await H.make(2)
+        let (a, b) = (household.devices[0], household.devices[1])
+        try await household.settle()
+        var generator = SeededGenerator(seed: 0x1822)
+        let engine = H.engine(of: a, transport: household.base) { $0.maximumBandLength = Self.ownCopyLimit }
+        try await engine.sync()
+        let index = 5
+        let x = try await H.id(inBand: index, of: a, using: &generator)
+        try await b.save(H.login(x, title: String(repeating: "X", count: 20 << 10)))
+        try await b.sync()
+        try await engine.sync()
+        // B shrinks x; its new row's length is known before this device decides anything.
+        try await b.edit(x) { $0.title = "short" }
+        let newX = try #require(await b.store.record(RecordKey(recordID: x, kind: .item)))
+        let keyID = try await a.keyring.currentKeyID(vaultID: H.vault)
+        let e = try await H.id(inBand: index, of: a, using: &generator)
+        let erasure = Erasure(
+            stamp: RecordStamp(version: 1, device: H.deviceIDs[1], deleted: true), summary: [1, 2, 3])
+        var state = try await a.state()
+        state.erasures[RecordKey(recordID: e, kind: .item)] = erasure
+        await a.stateStore.tamper(vaultID: H.vault, state)
+        let room =
+            Self.ownCopyLimit
+            - BandSyncEngine.sealingOverhead(
+                at: BandLocation(vaultID: H.vault, device: a.deviceID, index: index), keyID: keyID,
+                bandCount: a.bandCount)
+        // The room less the header, x's shrunk row, and e's row with its erasure beside it (44 bytes of e's row
+        // without its envelope): what e's envelope may take for the band to fit exactly once x is merged.
+        let eLength =
+            room - BandPayload.headerLength(bandCount: a.bandCount)
+            - (BandPayload.entryPrefixLength + BandPayload.encodedLength(of: newX))
+            - (BandPayload.entryPrefixLength + 44 + BandPayload.encodedLength(of: erasure))
+        try await a.store.commit(
+            StoreChange(upserts: [
+                StoredRecord(
+                    recordID: e, kind: .item, vaultID: H.vault, keyID: keyID, version: 2, deviceID: a.deviceID,
+                    envelope: Array(repeating: 0x5A, count: eLength))
+            ]))
+        let decided = try await engine.sync()
+        #expect(decided.ownBandsTooLarge.map(\.index) == [index] && decided.fetched == 1)
+        #expect(try await engine.sync().fetched == 0)
+        try await b.sync()
+        let merged = try await engine.sync()
+        #expect(merged.bandsWritten == [index] && merged.ownBandsTooLarge.isEmpty)
+    }
 }

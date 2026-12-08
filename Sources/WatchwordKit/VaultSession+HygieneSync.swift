@@ -33,9 +33,8 @@ extension VaultSession {
     /// of itself (item, vault, version) must equal the row: a record moved to another item or vault, or replayed at
     /// another version, does not open.
     func openScanStatus(_ row: StoredRecord, keys: UnlockedKeys) throws -> SyncedScanRecord {
-        guard row.kind == .scanStatus, let vaultKey = keys.vaultKeys[row.keyID], vaultKey.vaultID == row.vaultID else {
-            throw VaultError.unknownVault(row.vaultID)
-        }
+        guard row.kind == .scanStatus else { throw VaultError.unknownVault(row.vaultID) }
+        let vaultKey = try Self.vaultKey(opening: row, keys: keys)
         let plaintext = try RecordCipher.open(
             row.envelope, context: Self.scanStatusContext(row), key: vaultKey.key,
             maximumLength: ScanStatusCodec.maximumPayloadLength + 4096)

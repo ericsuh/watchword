@@ -343,9 +343,10 @@ struct AdversarialVaultSyncTests {
 
     /// Review finding K4-1. Threat: A1 (or a revoked device, A2's residual) puts a version into a band that does not
     /// open: altered ciphertext, a cut envelope, a row moved to another record. The production sealer must say so as
-    /// the bytes' (`BandAdmissionError.doesNotOpen`), and only then: a key this device does not hold for the row's
-    /// vault, or a locked vault, is the reader's own, so that a genuine band is never remembered refused for its bytes
-    /// because of a failure of this device's.
+    /// the bytes' (`BandAdmissionError.doesNotOpen`), and only then: a key this device does not hold at all, or a
+    /// locked vault, is the reader's own, so that a genuine band is never remembered refused for its bytes because of a
+    /// failure of this device's. A key it holds for another vault is the bytes' (review finding R10-2: key IDs are
+    /// unique across a device's vaults, S38).
     @Test("the band merger over the vault's sealer names only the row's own failures as not opening")
     func admitClassifiesOnlyTheRowsFailures() async throws {
         let f = try await Self.fixture()
@@ -365,6 +366,13 @@ struct AdversarialVaultSyncTests {
         var unheld = row
         unheld.keyID = UUID()
         await #expect(throws: VaultError.unknownVault(row.vaultID)) { try await merger.admit(unheld) }
+        // A key this device holds for another vault: no genuine record of this vault names it (S38), so the bytes are
+        // at fault (review finding R10-2).
+        let work = try await f.b.session.createVault(name: "Work")
+        let workKey = try #require(await f.b.session.keys?.vaultKeys.values.first { $0.vaultID == work.id })
+        var elsewhere = row
+        elsewhere.keyID = workKey.key.keyID
+        await #expect(throws: BandAdmissionError.doesNotOpen(row.recordID)) { try await merger.admit(elsewhere) }
         #expect(VaultSyncAdapter.rowDoesNotOpen(VaultError.recordMismatch(row.recordID)))
         #expect(VaultSyncAdapter.rowDoesNotOpen(ItemCodecError.malformedPayload))
         #expect(!VaultSyncAdapter.rowDoesNotOpen(VaultError.unknownVault(row.vaultID)))

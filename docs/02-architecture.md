@@ -1818,14 +1818,21 @@ engine yet; the engine switch is a later slice. Built and tested on Linux only (
   join already committed, a stop) `sync()` publishes nothing, the caller acts on `locked`, and the next sync's first
   question asks about the vault again. A publish reports a lock anywhere in it (R9-2, K4-6) and the stop beside it. A
   stop met while a committed join's own writes are placed in their bands (`settle`) cannot leave that band unjoined any
-  more: as with a lock there, every band is marked to be written, the join's state is saved, the stop is reported, and
-  the pass ends after that band. At a merger call only the merger's verdict on the bytes is the bytes'
+  more: as with a lock there, the key of that own write and of every one not yet placed is kept
+  (`BandSyncState.unplacedOwnWrites`, review finding R10-3; no further keyring call is made), the join's state is
+  saved, the stop is reported, and the pass ends after that band. The next publish places each kept key through the
+  same tag as its other placements (`keyed`), so a stop there is reported and the keys stay saved, and marks that
+  band alone. Of the merge of PR #24's tenth round: a stash entry this device has not opened (review finding R10-1) is
+  admitted, and where its carrier is retired here its band placed, inside the stash join's own catches, so a stop at
+  either leaves it unopened and nothing of that join committed. At a merger call only the merger's verdict on the bytes is the bytes'
   (`BandAdmissionError.doesNotOpen`, review finding K4-1); `notPermitted` reached through the merger ends the pass, as
   at every merger call; a storage failure is thrown; a lock or a key not held defers; and every other failure of the
   merger's, `SyncKeyringError.other` and an error of a type the engine does not know included, is the reader's own
   (`admissionFailed` at `admit`, `mergeFailed` at a merge): the version is kept aside for now and its band fetched
-  again, or, in an own band, the band is not written this sync. The parking of an own band's versions out of reach
-  (review K3-2) asks the merger the same way.
+  again, or, in an own band, the band is not written this sync, named (review finding R10-4). The parking of an own
+  band's versions out of reach (review K3-2) asks the merger the same way. Review finding R10-2 changes what the merger
+  answers, not how the engine reads it: a record naming a key ID the reader holds for another vault is the bytes'
+  (`doesNotOpen`), one naming a key it does not hold at all its own (`admissionFailed`).
 - **Open.** A band entry's `device` (who wrote the record version) is the carrier's claim, not authenticated per entry;
   the carrier itself is bound twice (the context's record ID and the signed name). `verifyBand` evaluates this
   account's registry only and does not ask whether an author's ID commits to the account (Z157, Z162): right for a

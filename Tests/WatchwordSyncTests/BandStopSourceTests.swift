@@ -122,10 +122,12 @@ struct BandStopSourceTests {
     /// The merge (M-R2): `settle`, which the base round made catch a lock after a join was committed (R9-2), meets the
     /// keyring's answer about the vault the same way. The threat is a vault that stops being served (a marker loaded by
     /// a concurrent call) after a stash join was committed: before the merge's rule the answer was thrown out of
-    /// `sync()` with the join in the store and the band state unsaved. Now it is reported (`stoppedBy`), every band is
-    /// marked, the state is saved with the join, nothing is published, and the next sync writes the band.
+    /// `sync()` with the join in the store and the band state unsaved. Now it is reported (`stoppedBy`), the own write's
+    /// key is kept for the next publish's scan (`unplacedOwnWrites`, review finding R10-3, which replaced the old
+    /// every-band fallback in the merge of PR #24's tenth round), the state is saved with the join, nothing is
+    /// published, and the next sync writes that band and no other.
     @Test(
-        "a stop while a pull places a joined own write in its band is reported, and every band is written later",
+        "a stop while a pull places a joined own write in its band is reported, and only that band is written later",
         arguments: 0..<2)
     func stopWhilePlacingAJoinedOwnWrite(_ which: Int) async throws {
         let stop = Self.stops[which]
@@ -151,7 +153,8 @@ struct BandStopSourceTests {
         #expect(report.bandsWritten.isEmpty && report.fetched == 0)
         #expect(await household.base.allObjects == objects)
         let saved = try await a.state()
-        #expect(saved.dirtyBands == Set(0..<saved.bandCount))
+        #expect(saved.unplacedOwnWrites == [RecordKey(recordID: id, kind: .item)])
+        #expect(saved.dirtyBands.count < saved.bandCount)
         #expect(Self.stashedItem(id, from: b.deviceID, in: saved).isEmpty)
         let joined = try #require(try await a.store.records(in: H.vault, kind: .item).first { $0.recordID == id })
         #expect(joined != aRow && joined != bRow)
@@ -159,7 +162,8 @@ struct BandStopSourceTests {
         await keyring.arm(digestOf: nil)
         let again = try await engine.sync()
         let band = try await a.band(of: id)
-        #expect(again.stoppedBy == nil && again.bandsWritten.contains(band))
+        #expect(again.stoppedBy == nil && again.bandsWritten == [band])
+        #expect(try await a.state().unplacedOwnWrites.isEmpty)
     }
 
     /// K4-2's approach, every keyring call of a publish: the keyring's stop met placing an entry in its band, at each
