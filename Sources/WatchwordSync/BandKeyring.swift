@@ -66,8 +66,10 @@ public protocol BandRecordMerger: RecordMerger {
     /// engine has already checked) and decodes it. Throws `BandAdmissionError.doesNotOpen` if, and only if, the bytes
     /// are at fault: they do not open, do not decode, or decode to another record or vault. That is the one answer the
     /// engine takes as the bytes' (kept aside, and the band remembered refused for them). `SyncKeyringError.locked` or
-    /// `unknownKey` where it cannot try now; anything else is the reader's own failure (review finding K4-1): the
-    /// version is kept aside and its band fetched again, as for a merge that failed.
+    /// `unknownKey` where it cannot try now; anything else is the reader's own failure (review finding K4-1). From
+    /// another device's band the version is kept aside and its band fetched again, as for a merge that failed; from
+    /// this device's own band it is kept in the stash under this device, unopened, and the band is written without it
+    /// until it opens (review finding R12-1), within that share of the stash, past which the band is held (R13-2).
     func admit(_ record: StoredRecord) async throws
 }
 

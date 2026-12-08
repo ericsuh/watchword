@@ -21,9 +21,11 @@ public enum SyncKeyringError: Error, Equatable, Sendable {
     /// membership chain and need ADR 0011's decision 3 and P4 before bands can carry it. An engine stops its pass for
     /// the vault: nothing is fetched, refused, kept aside or remembered for it.
     case notPermitted(UUID)
-    /// A failure the port does not name, as an engine reports it (`BandRejectionReason.keyring(.other)`): an error of
-    /// another type that reached the engine through a keyring call. Never the bytes' fault, so never remembered as a
-    /// refusal and never a reason to keep a record aside (review K1-2). No keyring is expected to throw it.
+    /// A failure the port does not name, as an engine reports it (`BandRejectionReason.keyring(.other)`): an error of a
+    /// type the engine does not know, a keyring's or a store's outside their contracts (review finding R13-5). Never the
+    /// bytes' fault, so never remembered as a refusal and never a reason to keep a record aside for its bytes (review
+    /// K1-2). No keyring is expected to throw it. The band engine ends its pass on it, reported (`endsPass`; the merge of
+    /// PR #24's round 13).
     case other
 }
 
