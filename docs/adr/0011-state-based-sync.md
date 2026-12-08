@@ -691,13 +691,16 @@ Exit criteria:
    accepts, the upload per edit and the scanning cost are acceptable, iCloud Drive carries rewritten bands (5), and the
    owner accepts decision 3's late-write semantics; no-go, or go for CloudKit only, if iCloud Drive cannot.
 
-### Phase 1 status (2026-12-08, after eight reviews)
+### Phase 1 status (2026-12-08, after nine reviews)
 Built on Linux, beside `SyncEngine`, which is untouched and passes as before; `WatchwordSync` still imports only
 Foundation and the package's own modules, and reaches keys only through ports. Nothing is wired into `VaultSession`.
 Five reviews found about 56 problems, a sixth four more (R6-1 to R6-4) and six notes (Info F to K), a seventh four
 (R7-1 to R7-4) and notes, and an eighth nothing rated Medium: two Lows (R8-1, R8-2), two Info findings (R8-3, R8-4) and
 notes; each is fixed with a test, or accepted below with its reason (R8-1's loss at a carrier's revocation is accepted,
-reported with the carrier, and its fix recorded for phase 2). R7-1, the one rated Medium, is
+reported with the carrier, and its fix recorded for phase 2). A ninth (this round's review of the engine and of the
+band keyring port) found two Lows, R9-1 (R8-2's store-only decision had stopped a publish from healing a rolled-back
+store) and K4-1 (a merger's failure of its own was taken as a version's bytes), and Info findings R9-2 to R9-5; all are
+fixed with tests but R9-3, which is accepted under departure 8. R7-1, the one rated Medium, is
 older than the seventh round: a publish sealed a band before measuring it at least since the fifth, and only this
 round's claims about the fit made it matter. After the fourth,
 retired-ID clean-up was taken out of the prototype (about 500 lines of `Sources/WatchwordSync/Band*.swift`), and with
@@ -745,9 +748,27 @@ code follows this statement, and nothing else ends a carry).
   once more slots would fit, review finding R7-4). The size is decided on the plaintext, under a bound on what sealing
   adds that is certain to seal (review finding R7-1). Only the store's records can keep a band over
   `maximumBandLength` (`ownBandsTooLarge`): that band is reported and stays dirty, and the publish writes the rest.
-  Whether the store's records alone pass the room is decided from the store before the band's own copy is fetched
-  (review finding R8-2), so a band that stays too large costs no download or encoding at a sync; nothing is written,
+  A band is decided on, written or decided too large, only over its own copy joined into the store as the store is
+  now: the join is skipped only where it can change nothing (review finding R9-1). Joins are idempotent and monotone
+  (`10-sync-correctness.md`), so once this engine has joined the copy the listing names, the store contains it, and
+  the engine's own later joins keep it so; anything else that changed the band's records in the store (the person's
+  edit or deletion, a store rolled back or restored, A8, which looks exactly like an edit not yet published, a new
+  key) may hold less than the copy. So an own band too large for its store's records alone is decided from the store,
+  without a fetch (review finding R8-2: a band that stays too large costs no download or encoding at a quiet sync), only
+  while the listing names the token this engine last joined for it, under the current key, and the band's rows and
+  erasures in the store are as that join and this engine's later commits left them (`JoinedOwnCopy`: a keyed,
+  order-independent fingerprint, kept in memory and moved by every commit the engine makes, so a merge of another
+  device's edit costs no fetch). Anything else fetches and joins the copy first: one download after each change the
+  engine did not make, a new engine, or a listing that names another token or none. The pre-check and the write measure
+  a band with one function (`BandPayload.measuredLength`, review finding R9-4). Nothing is written to a band too large,
   so nothing leaves it.
+- *A lock is a report, never a half-saved state* (review findings R9-2, K4-6). A lock met anywhere in a pull or a
+  publish is reported (`report.locked`) and ends it: every keyring call of a publish (the current key, placing a
+  record in its band in the scan, the waiting bands, the store-only decision and the write, the own copy's join,
+  sealing, signing) reaches one catch, and every save made before it was of a complete state; what the publish marked
+  in memory only (a dirty band, a waiting band's inputs) is worked out again at the next. A lock while placing an own
+  write a committed join produced marks every band dirty, as with no key. Only `erase`, the person's own call, throws
+  it.
 - *What survives a loss of the sync state (A8).* The store's rows, and every entry this device's bands hold on the
   transport: the next read of an own band joins each again, or keeps it in the stash again. What only the stash held
   does not: a hand-on that did not fit, and versions carried beside that the store's records pushed out of the band, or
@@ -778,7 +799,10 @@ code follows this statement, and nothing else ends a carry).
   kind may have several distinct entries (departure 9). Binary and canonical, read by a bounded reader of its own.
 - *Ports:* `BandKeyring` (current key, band digest, sealing, opening, signing and verifying bands, revoked and trusted
   devices, a verification epoch) over `FakeSyncKeyring`; `BandRecordMerger`, a `RecordMerger` that can also open a
-  version alone (`admit`), which `ItemRecordMerger` conforms to. `BandFormat.band(ofDigest:bandCount:)` assigns.
+  version alone (`admit`), which `ItemRecordMerger` conforms to. `admit` names a version's bytes at fault only by
+  throwing `BandAdmissionError.doesNotOpen`; an item sealer says which of its failures are the row's
+  (`ItemSealer.rowDoesNotOpen`: the envelope, the AEAD, the codec, an item that is not the row's), and a key it does not
+  hold or any other failure is the reader's own (review finding K4-1). `BandFormat.band(ofDigest:bandCount:)` assigns.
 - *The engine,* `BandSyncEngine`: `pull`, `publish`, `sync` and `erase`, over `BandSyncState` in memory.
 - *Tests* (Swift Testing). `BandTransportTests`; `BandFormatTests`; `BandSyncEngineTests` (enrolment, lazy writing,
   conflicts, deletion and its order against a stop, rollback, frozen and missing bands, registry lag, lost
@@ -861,7 +885,14 @@ still holds everything it held; that needs a design.
    writes once more. Whether iCloud Drive's date and size do this is exit criterion 5.
 7. *Every record is opened on arrival, U5 is built, and a record's own failure costs that record alone.* The engine
    opens every version it does not already hold byte for byte (`admit`), so a version that does not open is never
-   stored, shown or carried on under the reader's signature. Versions and erasure stamps above `maximumVersion` (2^62),
+   stored, shown or carried on under the reader's signature. Only the merger's verdict on the bytes
+   (`BandAdmissionError.doesNotOpen`) says a version does not open (`recordDoesNotOpen`, refused for its bytes); a
+   failure of `admit` that is the reader's own (`admissionFailed`: a sealer missing a key, a later kind's merger, an
+   error of a type the engine does not know) is a refusal of the reader's own, like a merge that failed: from another
+   device's band the version is kept aside and the band fetched again, and from an own band, where a version that has
+   not opened may not be carried on, the band is not written at that sync, so the version stays in its copy (review
+   finding K4-1: the failure was taken for the bytes, and the band was remembered refused until its writer wrote it
+   again, `foreignAdmissionFailureIsNotTheBytes`, `foreignAdmissionFailureKeepsAnOwnBandUnwritten`). Versions and erasure stamps above `maximumVersion` (2^62),
    or more than `maximumVersionJump` (2^20) above what this device holds, are refused; jumps are tried again, lowest
    first, once the rest of the pull is joined, and a device that holds nothing takes what it reads as its baseline
    (Z25). A record that fails its own checks is kept aside alone (`BandSyncState.quarantine`, capped per carrying
@@ -877,7 +908,11 @@ still holds everything it held; that needs a design.
    R8-4); now it is reported, held by its token, and read once the limit or the token moves. The limit is a format
    constant (`BandFormat.maximumBandLength`, from the envelope cap, the signature allowance and the container): a
    change to it, or to any of its terms, is a version skew, in which a reader below a writer's limit cannot read that
-   writer's largest bands until it upgrades (they stay on the writer's bands meanwhile, reported at each fetch). A refusal of the reader's own (a merge that failed, a version out of reach, the vault locked) is not
+   writer's largest bands until it upgrades (they stay on the writer's bands meanwhile, reported at each fetch). A copy
+   over the limit beside a genuine copy the reader joins keeps the band refused all the same, and reported (review
+   finding R9-3, accepted): accepted, the band would not be read again at a change of the refusal epoch, so the copy
+   over the limit, which may be a later writer's genuine band, would stay unread once the limit rose, until its writer
+   wrote again (never, once it is revoked). It costs a fetch of the band per new token or epoch. A refusal of the reader's own (a merge that failed, a version out of reach, the vault locked) is not
    remembered: the name is fetched again at the next sync, while its author is trusted.
 9. *Records of a kind the reader does not carry are kept, every entry side by side* (review findings N5, NEW-2, NEW-6).
    The reader checks what it can unread (U5's ceiling and jump, the band) and keeps each entry byte for byte with the
@@ -935,7 +970,8 @@ still holds everything it held; that needs a design.
 12. *An own band is written again after a pull only for what it must carry on:* a copy above the counter this device
     last wrote, or one whose join changed what it holds.
 13. *A device never writes a band over `maximumBandLength`,* so a copy of its own band over the limit is not its own and
-    is replaced unread (`ownCopiesOversized`). The store's records come first, whole; what the band keeps beyond them
+    is replaced unread (`ownCopiesOversized`, never a rejection that would remember the band refused,
+    `oversizedOwnCopyIsReplaced`, review finding R9-5). The store's records come first, whole; what the band keeps beyond them
     fills the room that is left, whole slots at a time in the invariant's order: versions carried beside (its own
     band's, then a revoked carrier's), then what its own band handed on before, then what it newly hands on (review
     findings R5-6 and R6-1: a revoked signer filling one of its bands to just under the limit, or entries carried beside
@@ -956,17 +992,24 @@ still holds everything it held; that needs a design.
     first fills the room exactly (`bandAtExactlyTheRoom`, review 8's note: a strict check survived every suite; each
     of the store-only pre-check, the fit's check of every slot it is given and the publish's has a mutant it kills;
     the binary search's inner comparison is not yet pinned by one), and a keyring's signature longer than the bound allows is refused before
-    anything is encoded or uploaded, as a keyring error (`overlongSignatureIsRefused`; one past 65,535 bytes used to
-    trap in the container's length field); a
+    anything is encoded or uploaded, as a keyring error, while one of exactly the bound is written
+    (`overlongSignatureIsRefused`, review finding R9-5; one past 65,535 bytes used to trap in the container's length
+    field); a
     sealer that refuses all the same counts as too large (review finding R7-1: the publish sealed first, so at the
     default limit a band past the envelope cap threw out of `sync()`, and every band after it went unwritten for
     good; the fit never ran). Only a band whose store records alone pass the limit stays dirty and unwritten
     (`ownBandsTooLarge`, open question 2), reported with what it would carry and hand on, and the publish writes the
     others. That is decided from the store's records, measured in the publish's one scan of the store
-    (`BandPayload.headerLength`, `encodedLength`), before the band's own copy is fetched: deciding it after the fetch,
+    (`BandPayload.measuredLength`, the same measure the write's encoding is pinned to), before the band's own copy is
+    fetched where the invariant allows: deciding it after the fetch,
     the join and the fit's search cost a whole band's download and `log2(slots) + 1` encodings of it at every sync,
     quiet or not, for as long as the band stayed too large (review finding R8-2, `tooLargeBandIsNotFetchedAtEverySync`).
-    Skipping that join loses nothing, since nothing is written, and the pull joins an own band whenever its token moved.
+    That decision skips the join of the band's own copy only where the join could change nothing (the invariant,
+    review finding R9-1: the pull joins an own band only when its token moved, so a store rolled back under a token
+    that held still was healed by the publish's join alone, and skipping it whenever the band was too large left the
+    store's older, larger versions in place for good; `rolledBackStoreJoinsItsOwnCopy`,
+    `rollbackWhileTooLargeJoinsItsOwnCopy`, `movedOwnCopyIsJoinedByAPublishAlone`,
+    `mergedEditInATooLargeBandCostsNoOwnFetch`).
     A device enrols once each band is written or too large and at least one is written, and before that writes only
     the bands it has not written, so a device enrolling beside a full band writes each other band once
     (`lateDeviceEnrolsBesideATooLargeBand`); one none of whose bands can be written stays unenrolled and reports them
@@ -1115,7 +1158,8 @@ reader differed from the devices before republishing.
    a reason of the reader's own while its author is trusted (one whose entries the stash had no room for, only once
    its carrier's room grows, R7-3); a change of registry, keys or band limit fetches every band refused for its bytes
    once more. A band over the reader's limit (`overLengthLimit`, R8-4) and an own band too large to write (R8-2) cost
-   no fetch at a quiet sync. Storage grows by N files per retired ID.
+   no fetch at a quiet sync; the latter costs one after each change to its records the engine did not make itself
+   (R9-1), and after the engine starts. Storage grows by N files per retired ID.
 7. *Not yet answerable:* (3) and (5) are open, and the transfer per edit is about twice decision 1's figure.
 
 **Phase 2 needs:** `VaultSyncAdapter` as a `BandKeyring` (`RecordCipher`, `DualSignature` under a band signature
