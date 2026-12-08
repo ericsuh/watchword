@@ -190,6 +190,26 @@ public struct BandPayload: Sendable, Hashable {
         return out
     }
 
+    /// The length of a band's encoding before its entries: magic, format, vault, device, index, count, counter, the
+    /// counters table and the entry count. Every field is fixed-width, so it depends on the band count alone.
+    static func headerLength(bandCount: Int) -> Int {
+        4 + 1 + 16 + 16 + 2 + 2 + 8 + 8 * bandCount + 4
+    }
+
+    /// What a record ID, kind and flags take in a band's encoding, before the live version and the erasure.
+    static let entryPrefixLength = 16 + 1 + 1
+
+    /// What a live version takes in an entry (`entry(_:)`): key ID, version, device, the envelope's length and the
+    /// envelope.
+    static func encodedLength(of row: StoredRecord) -> Int {
+        16 + 8 + 16 + 4 + row.envelope.count
+    }
+
+    /// What an erasure takes in an entry (`entry(_:)`): stamp version, device, the summary's length and the summary.
+    static func encodedLength(of erasure: Erasure) -> Int {
+        8 + 16 + 4 + erasure.summary.count
+    }
+
     /// One record's entry after its kind: the flags, then the live version and the erasure.
     static func entry(_ record: BandRecord) -> [UInt8] {
         var out: [UInt8] = [(record.row == nil ? 0 : 1) | (record.erasure == nil ? 0 : 2)]

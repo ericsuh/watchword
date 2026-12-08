@@ -743,9 +743,13 @@ code follows this statement, and nothing else ends a carry).
   once more slots would fit, review finding R7-4). The size is decided on the plaintext, under a bound on what sealing
   adds that is certain to seal (review finding R7-1). Only the store's records can keep a band over
   `maximumBandLength` (`ownBandsTooLarge`): that band is reported and stays dirty, and the publish writes the rest.
+  Whether the store's records alone pass the room is decided from the store before the band's own copy is fetched
+  (review finding R8-2), so a band that stays too large costs no download or encoding at a sync; nothing is written,
+  so nothing leaves it.
 - *What survives a loss of the sync state (A8).* The store's rows, and every entry this device's bands hold on the
   transport: the next read of an own band joins each again, or keeps it in the stash again. What only the stash held
-  does not: a hand-on that did not fit, and versions carried beside that the store's records pushed out of the band.
+  does not: a hand-on that did not fit, and versions carried beside that the store's records pushed out of the band, or
+  that a band too large to be written at all would carry (review 8's note).
   For a live carrier's entries that costs nothing (with no token remembered, its bands are fetched again); for a
   revoked carrier's it loses them from this device, and from every device if none wrote them. The same holds for this
   device's own band (the seventh review's note): a version it carried beside the store's row that the store's records
@@ -950,9 +954,17 @@ still holds everything it held; that needs a design.
     default limit a band past the envelope cap threw out of `sync()`, and every band after it went unwritten for
     good; the fit never ran). Only a band whose store records alone pass the limit stays dirty and unwritten
     (`ownBandsTooLarge`, open question 2), reported with what it would carry and hand on, and the publish writes the
-    others. A device enrols once each band is written or too large, and before that writes only the bands it has not
-    written, so a device enrolling beside a full band writes each other band once
-    (`lateDeviceEnrolsBesideATooLargeBand`). A band that is never written is reported by every reader as `missing`.
+    others. That is decided from the store's records, measured in the publish's one scan of the store
+    (`BandPayload.headerLength`, `encodedLength`), before the band's own copy is fetched: deciding it after the fetch,
+    the join and the fit's search cost a whole band's download and `log2(slots) + 1` encodings of it at every sync,
+    quiet or not, for as long as the band stayed too large (review finding R8-2, `tooLargeBandIsNotFetchedAtEverySync`).
+    Skipping that join loses nothing, since nothing is written, and the pull joins an own band whenever its token moved.
+    A device enrols once each band is written or too large and at least one is written, and before that writes only
+    the bands it has not written, so a device enrolling beside a full band writes each other band once
+    (`lateDeviceEnrolsBesideATooLargeBand`); one none of whose bands can be written stays unenrolled and reports them
+    at each sync (review finding R8-3: enrolled with none written, it read its own empty listing as a reset and threw
+    `resetSuspected` at every sync, `enrolsOnlyOnceABandIsWritten`). A band that is never written is reported by every
+    reader as `missing`, as a band A1 deleted is; phase 2's screen (open question 5) needs to tell the two apart.
 14. *A permanent deletion is recorded before it commits* (Z28's order), and committed at the next load if the row is
     still the one read; `erase` refuses an erasure whose stamp would pass `maximumVersion`.
 15. *Published versions and merge results are matched on their sealing* (the stamp and the envelope's header through

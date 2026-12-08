@@ -188,6 +188,51 @@ extension AdversarialBandSyncTests {
         }
     }
 
+    /// Review finding R8-2. The threat is decision 3's adversary M (a trusted device; in phase 2 any member, A4) whose
+    /// items, merged here, take this device's store's records in one band past the limit, or an honest household
+    /// whose joined records do; then any edit of this device's there. The band stays dirty and too large, and every
+    /// later sync, quiet or not, fetched its own copy whole (up to 64 MiB at the default limit), joined it and encoded it
+    /// `log2(slots) + 1` times before finding it too large again: M filling k bands cost each device editing in them k
+    /// such downloads at every sync. Now a band whose store records alone pass the room is decided too large from the
+    /// store before anything is fetched: reported at every sync, fetched and uploaded never, and written once the
+    /// store's records shrink.
+    @Test("a band too large for its store's records is reported at every sync and never fetched for it")
+    func tooLargeBandIsNotFetchedAtEverySync() async throws {
+        let household = await H.make(1)
+        let a = household.devices[0]
+        try await household.settle()
+        var generator = SeededGenerator(seed: 0x8E03)
+        let keyID = try await a.keyring.currentKeyID(vaultID: H.vault)
+        let engine = H.engine(of: a, transport: household.base) { $0.maximumBandLength = 64 << 10 }
+        try await engine.sync()
+        let first = try await H.id(inBand: 5, of: a, using: &generator)
+        try await a.save(H.login(first, title: "in band 5"))
+        #expect(try await engine.sync().bandsWritten == [5])
+        // Rows merged from another device push band 5 past the limit; an edit there makes it dirty.
+        var rows: [StoredRecord] = []
+        for _ in 0..<5 {
+            let id = try await H.id(inBand: 5, of: a, using: &generator)
+            rows.append(
+                StoredRecord(
+                    recordID: id, kind: .item, vaultID: H.vault, keyID: keyID, version: 1, deviceID: H.deviceIDs[1],
+                    envelope: Array(repeating: 0x5A, count: 16 << 10)))
+        }
+        try await a.store.commit(StoreChange(upserts: rows))
+        try await a.edit(first) { $0.title = "edited" }
+        for _ in 0..<3 {
+            let report = try await engine.sync()
+            #expect(report.ownBandsTooLarge.map(\.index) == [5])
+            #expect(report.fetched == 0 && report.uploadedBytes == 0 && report.bandsWritten.isEmpty)
+        }
+        #expect(try await engine.currentState().dirtyBands == [5])
+        // Once the store's records fit again, the band is written, the edit with it.
+        try await a.store.commit(StoreChange(deletions: rows.map(\.key)))
+        let written = try await engine.sync()
+        #expect(written.bandsWritten == [5] && written.ownBandsTooLarge.isEmpty)
+        let band = try #require(try await household.publishedBand(of: a, index: 5))
+        #expect(band.records.contains { $0.key.recordID == first && $0.row != nil })
+    }
+
     /// A's band `index` with its hand-on of M's full band part deferred, waiting (`handOnWaiting`), under a band limit
     /// of 16 KiB: decision 3's adversary M, while trusted, fills the band to just under the limit for every older reader
     /// to hand on once it is revoked, and A has an item of its own there.

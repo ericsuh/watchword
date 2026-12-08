@@ -1563,11 +1563,23 @@ public actor BandSyncEngine {
             report.locked = true
             return report
         }
-        // An own write not yet published marks its band.
+        // An own write not yet published marks its band. The same scan measures each band's plaintext with the store's
+        // records alone (`contents(of:)`, no slot), which decides a band too large before anything is fetched for it
+        // (review finding R8-2): measured with no extra pass over the store.
+        var storeOnly = Array(repeating: BandPayload.headerLength(bandCount: state.bandCount), count: state.bandCount)
+        var rowKeys: Set<RecordKey> = []
         for kind in configuration.schemaVersions.keys {
-            for row in try await store.records(in: vaultID, kind: kind) where isUnpublishedOwnWrite(row, state: state) {
-                state.dirtyBands.insert(try await band(of: row.recordID, keyID: keyID))
+            for row in try await store.records(in: vaultID, kind: kind) {
+                let index = try await band(of: row.recordID, keyID: keyID)
+                storeOnly[index] += BandPayload.entryPrefixLength + BandPayload.encodedLength(of: row)
+                rowKeys.insert(row.key)
+                if isUnpublishedOwnWrite(row, state: state) { state.dirtyBands.insert(index) }
             }
+        }
+        for (key, erasure) in state.erasures where configuration.schemaVersions[key.kind] != nil {
+            let index = try await band(of: key.recordID, keyID: keyID)
+            storeOnly[index] +=
+                (rowKeys.contains(key) ? 0 : BandPayload.entryPrefixLength) + BandPayload.encodedLength(of: erasure)
         }
         // Enrolment writes every band once: those not written yet, not every band at every publish while one cannot be
         // written (review finding R7-1).
@@ -1597,8 +1609,27 @@ public actor BandSyncEngine {
             state.dirtyBands.insert(index)
         }
 
+        // Whether a band was decided too large before any save of the loop: its dirty mark is saved once afterwards.
+        var decidedFromTheStore = false
         for index in state.dirtyBands.sorted() {
             let location = BandLocation(vaultID: vaultID, device: deviceID, index: index)
+            let room =
+                configuration.maximumBandLength
+                - Self.sealingOverhead(at: location, keyID: keyID, bandCount: state.bandCount)
+            // A band whose store records alone pass the room is not written (open question 2): the fit puts the
+            // store's records first, whole. It is reported and stays dirty, decided from the store before its own copy
+            // is fetched, joined and encoded, which used to cost a whole band's download and `log2(slots) + 1`
+            // encodings at every sync, quiet or not, for as long as the band stayed too large (review finding R8-2).
+            // Nothing is written, so nothing leaves the band (P3), and nothing is lost by not joining its own copy here:
+            // that join is what a write must contain, and the pull fetches and joins an own band whenever its token
+            // moved from the one accepted (a second installation's write, a loss of the sync state), so a copy that
+            // could shrink the store's records (an erasure this device lacks) is joined there and seen at the next
+            // publish.
+            if storeOnly[index] > room {
+                tooLarge(location, slots: try await handOnSlots(of: index, keyID: keyID, state: state), report: &report)
+                decidedFromTheStore = true
+                continue
+            }
             var attempts = 0
             while attempts < configuration.maximumPutAttempts {
                 attempts += 1
@@ -1620,9 +1651,6 @@ public actor BandSyncEngine {
                 let own = try await contents(of: index, keyID: keyID, state: state)
                 let records = Array(own.values)
                 let slots = try await handOnSlots(of: index, keyID: keyID, state: state)
-                let carriedBeside = slots.filter(\.carriedBeside).compactMap { slot in
-                    EnvelopeKind(rawValue: slot.rawKind).map { RecordKey(recordID: slot.recordID, kind: $0) }
-                }
                 let (counter, overflow) = state.counter.addingReportingOverflow(1)
                 guard !overflow else { throw BandSyncError.counterExhausted }
                 // The counter is reserved before the upload, so a crash never reuses it.
@@ -1645,25 +1673,17 @@ public actor BandSyncEngine {
                 // under a bound on what sealing adds that is certain to seal (review finding R7-1): measuring the
                 // sealed band instead let the sealer refuse a band past the envelope cap first, and its error left the
                 // publish, and every band after this one, unwritten.
-                let room =
-                    configuration.maximumBandLength
-                    - Self.sealingOverhead(at: location, keyID: keyID, bandCount: bandCount)
                 var handedOn = slots.count
                 var plaintext = payload(handedOn).encoded()
                 if plaintext.count > room, !slots.isEmpty {
                     handedOn = Self.fitted(slots.count - 1, room: room) { payload($0).encoded().count }
                     plaintext = payload(handedOn).encoded()
                 }
-                // Only the store's records can pass the limit now (open question 2): the band is not written, and is
-                // reported with everything it keeps beyond them. One band's size never ends the publish; the next is
-                // written. The counter reserved stays used.
-                func tooLarge() {
-                    report.ownBandsTooLarge.append(location)
-                    report.carriedUnjoined += carriedBeside
-                    report.handOnDeferred += slots.reduce(0) { $0 + $1.records.count }
-                }
+                // Only the store's records can pass the limit now (open question 2), as the join grew them: the band
+                // is not written, and is reported with everything it keeps beyond them. One band's size never ends the
+                // publish; the next is written. The counter reserved stays used.
                 guard plaintext.count <= room else {
-                    tooLarge()
+                    tooLarge(location, slots: slots, report: &report)
                     break
                 }
                 let bytes: [UInt8]
@@ -1675,13 +1695,13 @@ public actor BandSyncEngine {
                     return report
                 } catch EnvelopeError.tooLarge {
                     // A sealer that adds more than the bound allows: too large all the same, never a throw (R7-1).
-                    tooLarge()
+                    tooLarge(location, slots: slots, report: &report)
                     break
                 }
                 // Never above the limit, so that a copy of an own band above it is provably not this device's (review
                 // finding N3). The bound makes this hold; it is checked, not assumed.
                 guard bytes.count <= configuration.maximumBandLength else {
-                    tooLarge()
+                    tooLarge(location, slots: slots, report: &report)
                     break
                 }
                 do {
@@ -1696,7 +1716,7 @@ public actor BandSyncEngine {
                     for record in own.values {
                         if let row = record.row { state.published[record.key] = RecordSeal(row) }
                     }
-                    report.carriedUnjoined += carriedBeside
+                    report.carriedUnjoined += Self.carriedBeside(slots)
                     report.handOnDeferred += slots[handedOn...].reduce(0) { $0 + $1.records.count }
                     state.handOnWaiting[index] =
                         handedOn < slots.count
@@ -1716,14 +1736,34 @@ public actor BandSyncEngine {
         }
         // A device has enrolled once each band is written, or is too large to write (open question 2, review finding
         // R7-1): that band stays dirty and reported at every publish, and the device's other bands are written lazily
-        // meanwhile, as any enrolled device's.
+        // meanwhile, as any enrolled device's. At least one band must be written (review finding R8-3): an enrolled
+        // device reads a listing with none of its bands as a reset (`resetSuspected`), so one that enrolled with every
+        // band too large stopped at every later sync. Until one is written it stays unenrolled, reports every band too
+        // large, and tries again at each publish.
+        if decidedFromTheStore { try await stateStore.saveBandState(state) }
         let tooLargeNow = Set(report.ownBandsTooLarge.map(\.index))
-        if !state.enrolled, (0..<state.bandCount).allSatisfy({ state.ownCounters[$0] > 0 || tooLargeNow.contains($0) })
+        if !state.enrolled, state.ownCounters.contains(where: { $0 > 0 }),
+            (0..<state.bandCount).allSatisfy({ state.ownCounters[$0] > 0 || tooLargeNow.contains($0) })
         {
             state.enrolled = true
             try await stateStore.saveBandState(state)
         }
         return report
+    }
+
+    /// Reports an own band too large to write (open question 2), with everything it keeps beyond the store's records:
+    /// the versions carried beside (`carriedUnjoined`) and every entry it would carry or hand on (`handOnDeferred`).
+    private func tooLarge(_ location: BandLocation, slots: [HandOnSlot], report: inout BandSyncReport) {
+        report.ownBandsTooLarge.append(location)
+        report.carriedUnjoined += Self.carriedBeside(slots)
+        report.handOnDeferred += slots.reduce(0) { $0 + $1.records.count }
+    }
+
+    /// The records whose versions an own band carries beside the store's (`HandOnSlot.carriedBeside`).
+    static func carriedBeside(_ slots: [HandOnSlot]) -> [RecordKey] {
+        slots.filter(\.carriedBeside).compactMap { slot in
+            EnvelopeKind(rawValue: slot.rawKind).map { RecordKey(recordID: slot.recordID, kind: $0) }
+        }
     }
 
     /// How many of `slots`, whole and in order, band `index` would take beside `records` if written now, as `publish`

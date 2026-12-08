@@ -797,6 +797,30 @@ struct BandSyncEngineTests {
         #expect(try await engine.currentState().dirtyBands == [location.index])
     }
 
+    /// Review finding R8-3: enrolment counted a band too large as done, so a device none of whose bands could be written
+    /// enrolled having written none, and at its next publish read its listing, which holds none of its bands, as a
+    /// reset (`resetSuspected`), at every sync after. It reaches this at the default limit only with more than 64 MiB of
+    /// records in every band; here a limit below an empty band's size stands in. Now it stays unenrolled, reports every
+    /// band too large at each sync without throwing, and enrols once a band is written.
+    @Test("a device none of whose bands can be written stays unenrolled, and enrols once one is written")
+    func enrolsOnlyOnceABandIsWritten() async throws {
+        let household = await H.make(1)
+        let a = household.devices[0]
+        let engine = { (limit: Int) in
+            H.engine(of: a, transport: household.base) { $0.maximumBandLength = limit }
+        }
+        let small = engine(700)
+        for _ in 0..<2 {
+            let report = try await small.sync()
+            #expect(report.ownBandsTooLarge.count == 32 && report.bandsWritten.isEmpty)
+            #expect(try await !small.currentState().enrolled)
+        }
+        let roomy = engine(BandFormat.maximumBandLength)
+        #expect(try await roomy.sync().bandsWritten.sorted() == Array(0..<32))
+        #expect(try await roomy.currentState().enrolled)
+        #expect(try await roomy.sync().bandsWritten.isEmpty)
+    }
+
     enum OwnBandReplay: String, CaseIterable, Sendable {
         case rolledBack, oldCopyBeside, junkCopyBeside
     }
