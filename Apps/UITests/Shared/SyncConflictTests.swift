@@ -33,10 +33,8 @@ final class SyncConflictTests: XCTestCase {
         row.click()
         XCTAssertTrue(app.buttons["detail.edit"].firstMatch.appears(within: 10), app.debugDescription)
         app.buttons["detail.edit"].firstMatch.click()
-        let title = app.textFields["edit.title"]
-        XCTAssertTrue(title.appears(within: 10))
-        title.click()
-        title.clearAndType("Library here")
+        XCTAssertTrue(app.textFields["edit.title"].appears(within: 10))
+        app.replaceText(in: "edit.title", with: "Library here")
         app.buttons["edit.save"].click()
         XCTAssertTrue(app.staticTexts["detail.title"].appears(within: 10), app.debugDescription)
 
@@ -75,25 +73,19 @@ final class SyncConflictTests: XCTestCase {
 extension XCUIApplication {
     /// Onboarding through to the empty vault, confirming the Emergency Kit.
     func createAccount(password: String) {
-        let field = secureTextFields["onboarding.password"]
-        XCTAssertTrue(field.appears(within: 10))
-        field.click()
-        field.enterText(password)
-        let confirm = secureTextFields["onboarding.confirm"]
-        confirm.click()
-        confirm.enterText(password + "\n")
+        XCTAssertTrue(secureTextFields["onboarding.password"].appears(within: 10))
+        typeText(password, into: "onboarding.password", as: .secureTextField)
+        typeText(password + "\n", into: "onboarding.confirm", as: .secureTextField)
         XCTAssertTrue(staticTexts["kit.secretKey"].appears(within: 30))
-        switches["kit.confirmSaved"].toggleOn()
+        turnOn("kit.confirmSaved")
         buttons["kit.continue"].click()
         XCTAssertTrue(buttons["items.add"].appears(within: 10), debugDescription)
     }
 
     func addItem(title: String) {
         buttons["items.add"].click()
-        let field = textFields["edit.title"]
-        XCTAssertTrue(field.appears(within: 10))
-        field.click()
-        field.enterText(title)
+        XCTAssertTrue(textFields["edit.title"].appears(within: 10))
+        typeText(title, into: "edit.title")
         buttons["edit.save"].click()
         XCTAssertTrue(element("items.row.\(title)").appears(within: 10))
     }

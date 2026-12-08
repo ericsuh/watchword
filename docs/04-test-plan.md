@@ -166,6 +166,29 @@ with password re-entry, import of 1PUX/CSV fixtures.
     test ends there with its `STEP` line and the tree. `app:diagnose` prints the 150 lines of the session log before
     a query's timeout, which is where XCUITest says what it saw while it waited.
 
+  A fourth rule keeps a step from acting before the state it needs exists (`ui-toggle-coordinate-tap-unsettled`,
+  `ui-typing-before-keyboard-focus`, `ui-bare-exists-offscreen-row`): **a step acts on, or asserts, only state it has
+  first checked is there, and checks the outcome of its own action, once.** No step retries its action.
+  - **A switch is turned on by tapping the switch itself, then its value is waited for** (`turnOn`). It is revealed
+    first (on screen, hittable, no keyboard over it); in an iOS form the element with the identifier spans the row and
+    the control is the switch inside it, which is tapped as an element, so XCUITest finds and hit-tests its point;
+    then the value must read on within five seconds, or the step fails with the tree. It was a coordinate tap at 93%
+    of the row's width, unchecked, made while the onboarding's keyboard was going, and the switch stayed off (CI runs
+    43866587923, 44653388266); three such taps did not make up for it.
+  - **Keys go only to a field that holds keyboard focus** (`focus`, and through it `typeText(_:into:as:)`, `enter`,
+    `replaceText`). The field is revealed, tapped once only if it does not hold the focus (a tap on a focused iOS
+    field moves the caret), and the focus is waited for, or the step fails with the tree: no second tap, and no keys
+    sent anyway. `typeText` into `edit.title` tapped as soon as it existed, its sheet still arriving, failed with
+    "Neither element nor any descendant has keyboard focus" (CI run 44314899872). The focus waited for is that
+    condition, the field's or a descendant's `hasKeyboardFocus`: the field's own flag stays false on an iOS
+    simulator for the secure fields of the account screens' forms, whose focus is on an element inside (the helper
+    this replaces re-tapped such a field three times and sent the keys anyway, in nearly every passing iOS leg).
+  - **"Shown" means on screen and hittable, never `exists`** (`expectShown`, which reveals). A grouped form on iOS
+    builds rows only near the visible area: a row below the fold does not exist until scrolled to (the joiner's
+    account check, asked with `exists`, CI run 44387442462), and a row built just past the fold exists unseen.
+    `exists` (`appears`) is for waiting for a screen or a result to arrive before a step that reveals what it acts
+    on, and for absence once the whole screen has changed (a lock).
+
   The long tests
   (the tour, import and export, sharing, devices, the quarantine) print `STEP <time> [<test>] <step>` before each step
   (`XCTestCase.step`), which `app:diagnose` gathers at the end of a failed job's log (below). Sheets the account screens open close by clearing

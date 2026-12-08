@@ -35,12 +35,10 @@ final class ImportExportTests: XCTestCase {
             app.reveal(AccessibilityID.Import.commit, as: .button, mayBeDisabled: true).isEnabled, "imported undecided")
         step("merge: choose")
         app.tap(AccessibilityID.Import.choice("Library") + ".merge")
-        app.reveal(AccessibilityID.Import.host("www.citylibrary.org"))
-        let host = app.switches[AccessibilityID.Import.host("www.citylibrary.org")].firstMatch
+        let host = app.expectShown(AccessibilityID.Import.host("www.citylibrary.org"), as: .switch)
         XCTAssertEqual(host.value.map { "\($0)" }, "0", "a website accepted for the person")
-        XCTAssertTrue(
-            app.reveal(AccessibilityID.Import.reveal("Password"), as: .button).isPresent,
-            "the password shown, not hidden")
+        // Hidden: the row offers Show.
+        app.expectShown(AccessibilityID.Import.reveal("Password"), as: .button)
 
         step("lock: with the review open")
         app.tap(AccessibilityID.Import.reveal("Password"))
@@ -49,8 +47,7 @@ final class ImportExportTests: XCTestCase {
         XCTAssertTrue(unlock.appears(within: 10), app.debugDescription)
         XCTAssertFalse(host.isPresent, "the review is still on screen after the lock")
         step("lock: unlock")
-        unlock.click()
-        unlock.enterText(password + "\n")
+        app.typeText(password + "\n", into: "unlock.password", as: .secureTextField)
         XCTAssertTrue(app.buttons["items.add"].appears(within: 15), app.debugDescription)
         step("import: open again")
         app.openScreen(AccessibilityID.Settings.importItems)
@@ -61,8 +58,7 @@ final class ImportExportTests: XCTestCase {
         step("import: to the end")
         app.tap(AccessibilityID.Import.uiTestSample)
         app.tap(AccessibilityID.Import.choice("Library") + ".merge")
-        app.reveal(AccessibilityID.Import.host("www.citylibrary.org"))
-        app.switches[AccessibilityID.Import.host("www.citylibrary.org")].firstMatch.toggleOn()
+        app.turnOn(AccessibilityID.Import.host("www.citylibrary.org"))
         app.tapWhenEnabled(AccessibilityID.Import.commit)
         app.waitForText("1 added, 1 merged", in: AccessibilityID.Import.summary)
         app.tap(AccessibilityID.Import.done)
@@ -100,8 +96,7 @@ final class ImportExportTests: XCTestCase {
         let unlock = app.secureTextFields["unlock.password"]
         XCTAssertTrue(unlock.appears(within: 10), app.debugDescription)
         step("lock: unlock")
-        unlock.click()
-        unlock.enterText(password + "\n")
+        app.typeText(password + "\n", into: "unlock.password", as: .secureTextField)
         XCTAssertTrue(app.buttons["items.add"].appears(within: 15), app.debugDescription)
         step("export: open again")
         app.openScreen(AccessibilityID.Settings.export)

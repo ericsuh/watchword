@@ -441,18 +441,122 @@ extension XCUIApplication {
     /// left up, it covered the next field or button, and finding that out and dismissing it cost a dozen queries each
     /// time. Not for a field that grows (Return is a line there) or one whose Return submits; on macOS, where Return
     /// would press a sheet's default button, the text is typed alone. The field is looked up as `type`: a text field
-    /// unless the caller says secure (`.secureTextField`).
+    /// unless the caller says secure (`.secureTextField`). The keys go only to a field that holds the focus (`focus`).
     func enter(
         _ text: String, into identifier: String, as type: XCUIElement.ElementType = .textField,
         file: StaticString = #filePath, line: UInt = #line
     ) {
-        let field = reveal(identifier, as: type, file: file, line: line)
-        field.click()
+        let field = focus(identifier, as: type, file: file, line: line)
         #if os(iOS)
-            field.enterText(text + "\n")
+            field.typeText(text + "\n")
         #else
-            field.enterText(text)
+            field.typeText(text)
         #endif
+    }
+
+    /// The field with `identifier`, of `type`, holding keyboard focus, or a failure of the step with the tree attached.
+    /// Keys are sent only to a field that holds the focus (docs/04-test-plan.md §5, "a step acts only on state it has
+    /// checked is there"): typed into a field that had not yet taken it, `typeText` failed with "Neither element nor
+    /// any descendant has keyboard focus" (CI run 44314899872, `edit.title` tapped as soon as it existed, its sheet
+    /// still arriving). So the field is revealed first (on screen, hittable, no keyboard over it), tapped once only if
+    /// the focus is not in it already (a tap on a focused iOS field moves the caret to the tap, and `replaceText`
+    /// deletes from the caret), and the focus is waited for (`keyboardFocusIsIn`). A field the focus never reaches
+    /// fails here, once: no second tap, and no keys sent anyway.
+    @discardableResult
+    func focus(
+        _ identifier: String, as type: XCUIElement.ElementType = .textField,
+        file: StaticString = #filePath, line: UInt = #line
+    ) -> XCUIElement {
+        let field = reveal(identifier, as: type, file: file, line: line)
+        if !keyboardFocusIsIn(identifier, as: type) { field.click() }
+        let deadline = Date().addingTimeInterval(10)
+        while !keyboardFocusIsIn(identifier, as: type) {
+            guard Date() < deadline else {
+                attachTree("focus \(identifier)", target: identifier)
+                XCTFail("\(identifier) did not take the keyboard focus", file: file, line: line)
+                break
+            }
+            _ = XCTWaiter().wait(for: [XCTestExpectation(description: "a quarter of a second")], timeout: 0.25)
+        }
+        return field
+    }
+
+    /// Whether the field with `identifier`, of `type`, or anything inside it holds keyboard focus: the condition
+    /// `typeText` itself checks ("Neither element nor any descendant has keyboard focus"). Not the field's own
+    /// `hasKeyboardFocus` alone: on an iOS simulator the focus of a secure field in an account screen's form is on an
+    /// element inside the one with the identifier, so that flag stayed false through four taps while the keys went in
+    /// (`revoke.current`, `export.password` and the rest of `enter`'s fields, in nearly every passing iOS leg).
+    private func keyboardFocusIsIn(_ identifier: String, as type: XCUIElement.ElementType) -> Bool {
+        let fields = descendants(matching: type).matching(identifier: identifier)
+        let focused = NSPredicate(format: "hasKeyboardFocus == true")
+        return fields.matching(focused).firstMatch.isPresent || fields.containing(focused).firstMatch.isPresent
+    }
+
+    /// Types `text` into the field with `identifier`, once it holds keyboard focus (`focus`), as it is: no Return
+    /// added, so a field whose Return submits is submitted only where the text ends in "\n".
+    func typeText(
+        _ text: String, into identifier: String, as type: XCUIElement.ElementType = .textField,
+        file: StaticString = #filePath, line: UInt = #line
+    ) {
+        focus(identifier, as: type, file: file, line: line).typeText(text)
+    }
+
+    /// Replaces what the field with `identifier` holds by `text`, once it holds keyboard focus (`focus`). On macOS the
+    /// text is selected and deleted; on iOS it is deleted from the caret, which the one tap that gave the focus put at
+    /// the end (an empty field reports its placeholder as its value, so a few deletions too many are harmless).
+    func replaceText(
+        in identifier: String, with text: String, as type: XCUIElement.ElementType = .textField,
+        file: StaticString = #filePath, line: UInt = #line
+    ) {
+        let field = focus(identifier, as: type, file: file, line: line)
+        if let value = field.value as? String, !value.isEmpty {
+            #if os(macOS)
+                field.typeKey("a", modifierFlags: .command)
+                field.typeKey(.delete, modifierFlags: [])
+            #else
+                field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: max(value.count, 20)))
+            #endif
+        }
+        field.typeText(text)
+    }
+
+    /// Turns on the switch (a SwiftUI `Toggle`) with `identifier`, and waits until it reads on, or fails the step with
+    /// the tree attached. The switch is revealed first (on screen, hittable, no keyboard over it); then the switch
+    /// control itself is tapped as an element, so XCUITest finds its hit point and checks that it is the switch's. In
+    /// an iOS form the element with the identifier spans the whole row, and a tap on its centre does nothing; the
+    /// control is the switch inside it (no identifier of its own; a CI tree shows a 370-point row holding a 63-point
+    /// switch at its trailing edge). It was tapped at a coordinate, 93% of the row's width, unchecked, right after the
+    /// onboarding's Return began putting the keyboard away, and the switch stayed off (CI runs 43866587923,
+    /// 44653388266); three such taps two seconds apart did not make up for it. One tap, then the value: no second tap.
+    /// A switch already on is left on.
+    func turnOn(_ identifier: String, file: StaticString = #filePath, line: UInt = #line) {
+        let toggle = reveal(identifier, as: .switch, file: file, line: line)
+        if toggle.isOn { return }
+        #if os(iOS)
+            // Where the row lists no switch inside it (an OS whose form switch is one element), the element's own
+            // tap is made; if that misses, the value below fails the step with the tree, never silently.
+            let control = toggle.switches.firstMatch
+            (control.isPresent ? control : toggle).tap()
+        #else
+            toggle.click()
+        #endif
+        if !toggle.turnsOn(within: 5) {
+            attachTree("turn on \(identifier)", target: identifier)
+            XCTFail("\(identifier) did not turn on", file: file, line: line)
+        }
+    }
+
+    /// The element with `identifier`, asserted shown: on screen and hittable, scrolled to if need be (`reveal`, which
+    /// fails the step otherwise, with the tree attached). "Shown" is never asked with `exists`: a grouped form on iOS
+    /// builds rows only near the visible area, so a row below the fold does not exist until scrolled to (CI run
+    /// 44387442462 asked for the joiner's account check with `exists` and failed), and a row built just past the
+    /// fold exists while nobody can see it.
+    @discardableResult
+    func expectShown(
+        _ identifier: String, as type: XCUIElement.ElementType? = nil, at position: FormPosition = .anywhere,
+        file: StaticString = #filePath, line: UInt = #line
+    ) -> XCUIElement {
+        reveal(identifier, as: type, at: position, file: file, line: line)
     }
 
     /// Clicks a confirmation dialog's button labelled `label`. The button that opened the dialog is labelled
@@ -501,15 +605,11 @@ extension XCUIApplication {
         add.click()
         let field = textFields["edit.title"]
         XCTAssertTrue(field.appears(within: 10), debugDescription)
-        field.click()
-        field.enterText(title)
-        textFields["edit.host"].click()
-        textFields["edit.host"].enterText(host)
-        textFields["edit.username"].click()
-        textFields["edit.username"].enterText(username)
+        typeText(title, into: "edit.title")
+        typeText(host, into: "edit.host")
+        typeText(username, into: "edit.username")
         if let password {
-            secureTextFields["edit.password"].click()
-            secureTextFields["edit.password"].enterText(password)
+            typeText(password, into: "edit.password", as: .secureTextField)
         } else {
             buttons["edit.generate"].click()
         }
@@ -526,8 +626,7 @@ extension XCUIApplication {
         lock.click()
         let unlock = secureTextFields["unlock.password"]
         XCTAssertTrue(unlock.appears(within: 10), debugDescription)
-        unlock.click()
-        unlock.enterText(password + "\n")
+        typeText(password + "\n", into: "unlock.password", as: .secureTextField)
         XCTAssertTrue(buttons["items.add"].appears(within: 15), debugDescription)
     }
 

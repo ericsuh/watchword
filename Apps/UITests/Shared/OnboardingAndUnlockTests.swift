@@ -22,17 +22,12 @@ final class OnboardingAndUnlockTests: XCTestCase {
         // Onboarding: a too-short password is refused, then the account is created.
         let password = app.secureTextFields["onboarding.password"]
         XCTAssertTrue(password.appears(within: 10))
-        password.click()
-        password.enterText("short")
-        let confirm = app.secureTextFields["onboarding.confirm"]
-        confirm.click()
-        confirm.enterText("short\n")
+        app.typeText("short", into: "onboarding.password", as: .secureTextField)
+        app.typeText("short\n", into: "onboarding.confirm", as: .secureTextField)
         XCTAssertTrue(app.staticTexts["error"].appears(within: 10))
 
-        password.click()
-        password.clearAndType(Self.password)
-        confirm.click()
-        confirm.clearAndType(Self.password + "\n")
+        app.replaceText(in: "onboarding.password", with: Self.password, as: .secureTextField)
+        app.replaceText(in: "onboarding.confirm", with: Self.password + "\n", as: .secureTextField)
 
         // Emergency Kit: the Secret Key is shown and Continue needs the confirmation.
         let secretKey = app.staticTexts["kit.secretKey"]
@@ -40,7 +35,7 @@ final class OnboardingAndUnlockTests: XCTestCase {
         let shown = secretKey.displayedText
         XCTAssertTrue(shown.hasPrefix("WW-"), "unexpected Secret Key format: \(shown)")
         XCTAssertFalse(app.buttons["kit.continue"].isEnabled)
-        app.switches["kit.confirmSaved"].toggleOn()
+        app.turnOn("kit.confirmSaved")
         app.buttons["kit.continue"].click()
 
         // Create an item.
@@ -48,12 +43,9 @@ final class OnboardingAndUnlockTests: XCTestCase {
         app.buttons["items.add"].click()
         let title = app.textFields["edit.title"]
         XCTAssertTrue(title.appears(within: 10))
-        title.click()
-        title.enterText("Library")
-        app.textFields["edit.host"].click()
-        app.textFields["edit.host"].enterText("citylibrary.org")
-        app.textFields["edit.username"].click()
-        app.textFields["edit.username"].enterText("pat")
+        app.typeText("Library", into: "edit.title")
+        app.typeText("citylibrary.org", into: "edit.host")
+        app.typeText("pat", into: "edit.username")
         app.buttons["edit.generate"].click()
         app.buttons["edit.save"].click()
         XCTAssertTrue(app.element("items.row.Library").appears(within: 10))
@@ -64,11 +56,9 @@ final class OnboardingAndUnlockTests: XCTestCase {
         let unlock = app.secureTextFields["unlock.password"]
         XCTAssertTrue(unlock.appears(within: 10))
         XCTAssertFalse(app.element("items.row.Library").isPresent, "locked vault still shows items")
-        unlock.click()
-        unlock.enterText("not the password\n")
+        app.typeText("not the password\n", into: "unlock.password", as: .secureTextField)
         XCTAssertTrue(app.staticTexts["error"].appears(within: 30))
-        unlock.click()
-        unlock.enterText(Self.password + "\n")
+        app.typeText(Self.password + "\n", into: "unlock.password", as: .secureTextField)
         let row = app.element("items.row.Library")
         XCTAssertTrue(row.appears(within: 30))
 
@@ -96,42 +86,6 @@ extension XCUIElement {
     /// exposes it as the value.
     var displayedText: String {
         label.isEmpty ? (value as? String ?? "") : label
-    }
-
-    func clearAndType(_ text: String) {
-        if let value = value as? String, !value.isEmpty {
-            #if os(macOS)
-                typeKey("a", modifierFlags: .command)
-                typeKey(.delete, modifierFlags: [])
-            #else
-                enterText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: max(value.count, 20)))
-            #endif
-        }
-        enterText(text)
-    }
-
-    /// Turns a SwiftUI `Toggle` on. In an iOS `Form` the switch element spans the whole row and a tap on its centre
-    /// does nothing, so the tap goes to the knob at the trailing edge.
-    ///
-    /// A coordinate tap is not retried by XCUITest the way an element tap is, and one made while the screen is still
-    /// settling (the keyboard leaving after onboarding) can land beside the knob: the screenshot tour saw the switch
-    /// stay off. So the tap is repeated, up to three times, but only once the switch has stayed off for two seconds,
-    /// so a slow first tap is never undone by a second.
-    func toggleOn() {
-        // iOS reports a switch's value as the string "1"; macOS reports a checkbox's as the number 1.
-        let isOn = NSPredicate { element, _ in
-            (element as? XCUIElement)?.value.map { "\($0)" } == "1"
-        }
-        for _ in 0..<3 {
-            #if os(macOS)
-                click()
-            #else
-                coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
-            #endif
-            let turnedOn = XCTNSPredicateExpectation(predicate: isOn, object: self)
-            if XCTWaiter().wait(for: [turnedOn], timeout: 2) == .completed { return }
-        }
-        XCTAssertEqual(value.map { "\($0)" }, "1", "toggle did not turn on")
     }
 
     #if os(iOS)

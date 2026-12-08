@@ -36,11 +36,9 @@ final class DeviceRevocationTests: XCTestCase {
         app.buttons["items.lock"].firstMatch.click()
         let unlock = app.secureTextFields["unlock.password"]
         XCTAssertTrue(unlock.appears(within: 10), app.debugDescription)
-        unlock.click()
-        unlock.enterText(password + "\n")
+        app.typeText(password + "\n", into: "unlock.password", as: .secureTextField)
         XCTAssertTrue(app.element(AccessibilityID.Unlock.passwordChanged).appears(within: 15))
-        unlock.click()
-        unlock.enterText(password)
+        app.typeText(password, into: "unlock.password", as: .secureTextField)
         app.tapWhenEnabled(AccessibilityID.Unlock.ignoreChange)
         XCTAssertTrue(app.buttons["items.add"].appears(within: 15), app.debugDescription)
 
@@ -50,7 +48,8 @@ final class DeviceRevocationTests: XCTestCase {
         let other = UITestNames.otherDevice
         XCTAssertTrue(
             app.element(AccessibilityID.Devices.row(other)).appears(within: 10), app.debugDescription)
-        XCTAssertTrue(app.element(AccessibilityID.Devices.thisDevice).isPresent, "this device is not marked")
+        // Shown, not merely in the tree: this device's row is marked (`expectShown` fails the step otherwise).
+        app.expectShown(AccessibilityID.Devices.thisDevice)
         app.tap(AccessibilityID.Devices.revoke(other))
         app.enter(password, into: AccessibilityID.Devices.current, as: .secureTextField)
         app.enter(Self.newPassword, into: AccessibilityID.Devices.new, as: .secureTextField)

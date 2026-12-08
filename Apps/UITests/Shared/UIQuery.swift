@@ -65,23 +65,15 @@ extension XCUIElement {
         waitForNonExistence(timeout: timeout)
     }
 
-    /// `typeText`, once the field holds keyboard focus (`focusForTyping`).
-    func enterText(_ text: String) {
-        focusForTyping()
-        typeText(text)
+    /// Whether a switch reads on: iOS reports a switch's value as the string "1", macOS as the number 1.
+    var isOn: Bool {
+        value.map { "\($0)" } == "1"
     }
 
-    /// Waits for the element to hold keyboard focus, tapping it again if focus does not arrive. A tap made while the
-    /// screen is still settling (an editor presenting, the keyboard arriving) can leave focus where it was, and
-    /// `typeText` then fails with "Neither element nor any descendant has keyboard focus" (run 44314899872, an iOS
-    /// simulator). Each attempt waits up to two seconds for the focus before tapping again, three attempts in all; if
-    /// focus never arrives, the keys are sent anyway and `typeText` reports the failure as before.
-    func focusForTyping() {
-        let focused = NSPredicate(format: "hasKeyboardFocus == true")
-        for _ in 0..<3 {
-            let arrived = XCTNSPredicateExpectation(predicate: focused, object: self)
-            if XCTWaiter().wait(for: [arrived], timeout: 2) == .completed { return }
-            click()
-        }
+    /// Waits for a switch to read on (`isOn`).
+    func turnsOn(within timeout: TimeInterval) -> Bool {
+        let on = NSPredicate { element, _ in (element as? XCUIElement)?.isOn == true }
+        return XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: on, object: self)], timeout: timeout)
+            == .completed
     }
 }

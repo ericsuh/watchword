@@ -37,10 +37,8 @@ final class ScreenshotTourTests: XCTestCase {
         XCTAssertTrue(newPassword.appears(within: 10), app.debugDescription)
         newPassword.click()
         Screens.capture("onboarding", in: app, showing: "Creating the account: choosing the account password")
-        newPassword.enterText(password)
-        let confirmation = app.secureTextFields["onboarding.confirm"]
-        confirmation.click()
-        confirmation.enterText(password + "\n")
+        app.typeText(password, into: "onboarding.password", as: .secureTextField)
+        app.typeText(password + "\n", into: "onboarding.confirm", as: .secureTextField)
 
         // The Emergency Kit. The tap on the key does nothing; it waits for the keyboard to have gone.
         let secretKey = app.staticTexts["kit.secretKey"]
@@ -48,7 +46,7 @@ final class ScreenshotTourTests: XCTestCase {
         secretKey.click()
         Screens.capture(
             "emergency-kit", in: app, showing: "The Emergency Kit: the test account's Secret Key, before confirming")
-        app.switches["kit.confirmSaved"].toggleOn()
+        app.turnOn("kit.confirmSaved")
         app.buttons["kit.continue"].click()
 
         // The vault, empty.
@@ -61,12 +59,9 @@ final class ScreenshotTourTests: XCTestCase {
         add.click()
         let title = app.textFields["edit.title"]
         XCTAssertTrue(title.appears(within: 10), app.debugDescription)
-        title.click()
-        title.enterText("Library")
-        app.textFields["edit.host"].click()
-        app.textFields["edit.host"].enterText("citylibrary.org")
-        app.textFields["edit.username"].click()
-        app.textFields["edit.username"].enterText("pat")
+        app.typeText("Library", into: "edit.title")
+        app.typeText("citylibrary.org", into: "edit.host")
+        app.typeText("pat", into: "edit.username")
         app.buttons["edit.generate"].click()
         Screens.capture("item-edit", in: app, showing: "A new item, its password filled in by the generator")
         app.buttons["edit.save"].click()
@@ -76,10 +71,8 @@ final class ScreenshotTourTests: XCTestCase {
         // A second item, so the list has more than one row and there is one to move to the trash.
         add.click()
         XCTAssertTrue(title.appears(within: 10), app.debugDescription)
-        title.click()
-        title.enterText("Garden club")
-        app.textFields["edit.host"].click()
-        app.textFields["edit.host"].enterText("gardenclub.org")
+        app.typeText("Garden club", into: "edit.title")
+        app.typeText("gardenclub.org", into: "edit.host")
         app.buttons["edit.save"].click()
         XCTAssertTrue(app.itemRow("Garden club").appears(within: 10), app.debugDescription)
         XCTAssertTrue(title.disappears(within: 10), "the editor is still open")
@@ -119,11 +112,10 @@ final class ScreenshotTourTests: XCTestCase {
         XCTAssertTrue(unlock.appears(within: 10), app.debugDescription)
         unlock.click()
         Screens.capture("locked", in: app, showing: "The locked app")
-        unlock.enterText("not the password\n")
+        app.typeText("not the password\n", into: "unlock.password", as: .secureTextField)
         XCTAssertTrue(app.staticTexts["error"].appears(within: 15), app.debugDescription)
         Screens.capture("unlock-failed", in: app, showing: "The locked app after a wrong password")
-        unlock.click()
-        unlock.enterText(password + "\n")
+        app.typeText(password + "\n", into: "unlock.password", as: .secureTextField)
         XCTAssertTrue(app.itemRow("Library").appears(within: 15), app.debugDescription)
 
         step("settings and the conflict")
@@ -141,8 +133,7 @@ final class ScreenshotTourTests: XCTestCase {
         XCTAssertTrue(edit.appears(within: 10), app.debugDescription)
         edit.click()
         XCTAssertTrue(title.appears(within: 10), app.debugDescription)
-        title.click()
-        title.clearAndType("Library here")
+        app.replaceText(in: "edit.title", with: "Library here")
         app.buttons["edit.save"].click()
         XCTAssertTrue(title.disappears(within: 10), "the editor is still open")
 
@@ -334,13 +325,11 @@ final class ScreenshotTourTests: XCTestCase {
         app.element(AccessibilityID.Import.duplicate("Library")).click()
         Screens.capture("import-review", in: app, showing: "The import's review: a duplicate waiting for a choice")
         app.tap(AccessibilityID.Import.choice("Library") + ".merge")
-        app.reveal(AccessibilityID.Import.host("www.citylibrary.org"))
-        let host = app.switches[AccessibilityID.Import.host("www.citylibrary.org")].firstMatch
-        XCTAssertTrue(host.appears(within: 15), app.debugDescription)
+        app.reveal(AccessibilityID.Import.host("www.citylibrary.org"), as: .switch)
         Screens.capture(
             "import-merge", in: app,
             showing: "A merge naming the website and sign-in details it would add, none accepted, the password hidden")
-        host.toggleOn()
+        app.turnOn(AccessibilityID.Import.host("www.citylibrary.org"))
         app.tapWhenEnabled(AccessibilityID.Import.commit)
         app.waitForText("merged", in: AccessibilityID.Import.summary)
         Screens.capture("import-done", in: app, showing: "What the import did")
@@ -394,14 +383,13 @@ final class ScreenshotTourTests: XCTestCase {
         app.buttons["items.lock"].firstMatch.click()
         let unlock = app.secureTextFields["unlock.password"]
         XCTAssertTrue(unlock.appears(within: 10), app.debugDescription)
-        unlock.click()
-        unlock.enterText(password + "\n")
+        app.typeText(password + "\n", into: "unlock.password", as: .secureTextField)
         XCTAssertTrue(app.element(AccessibilityID.Unlock.passwordChanged).appears(within: 15))
         unlock.click()
         Screens.capture(
             "unlock-password-changed", in: app, showing: "The old password refused, and the way out if that was not you"
         )
-        unlock.enterText(password)
+        app.typeText(password, into: "unlock.password", as: .secureTextField)
         app.tapWhenEnabled(AccessibilityID.Unlock.ignoreChange)
         XCTAssertTrue(app.buttons["items.add"].appears(within: 15), app.debugDescription)
 

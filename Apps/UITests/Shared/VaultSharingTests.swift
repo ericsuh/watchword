@@ -42,9 +42,7 @@ final class VaultSharingTests: XCTestCase {
         app.tap(AccessibilityID.Vaults.row("Household"))
         if name != "Household" {
             app.tap(AccessibilityID.Vault.rename)
-            let field = app.reveal(AccessibilityID.Vault.renameField, as: .textField)
-            field.click()
-            field.clearAndType(name)
+            app.replaceText(in: AccessibilityID.Vault.renameField, with: name)
             app.tap(AccessibilityID.Vault.renameSave)
             app.waitForText(name, in: AccessibilityID.Vault.name, timeout: 10)
         }
@@ -150,10 +148,9 @@ final class VaultSharingTests: XCTestCase {
             XCTAssertTrue(app.element(AccessibilityID.Accept.scannedAccount).appears(within: 20), app.debugDescription)
             // This device's own account check is the form's last row, under the scan's question and the stand-in's
             // buttons: on an iPhone it is below the fold, and a grouped form on iOS builds rows only as they scroll
-            // into view, so it is scrolled to before it is asked about (CI run 44387442462 asked with `exists`).
-            let ownAccount = app.reveal(
-                AccessibilityID.Accept.ownAccount, as: .staticText, at: .below, mayBeDisabled: true)
-            XCTAssertTrue(ownAccount.appears(within: 5), app.debugDescription)
+            // into view, so "shown" is asked by scrolling to it and finding it on screen and hittable, never with
+            // `exists` (CI run 44387442462 asked with `exists`).
+            app.expectShown(AccessibilityID.Accept.ownAccount, as: .staticText, at: .below)
             app.tap(AccessibilityID.Debug.memberTypes)
             app.tapWhenEnabled(AccessibilityID.Accept.confirmScan)
             XCTAssertTrue(
