@@ -9,10 +9,12 @@ import WatchwordTestSupport
 
 /// `FakeSyncKeyring` with two scripted failures: the band of each of `triggers` answers `digestError` (an engine made
 /// for the test has cached no band, so the first step that places a trigger meets it; `failedDigests` counts the calls
-/// that failed), and `currentKeyID` answers `currentKeyError` from its `failFrom`th call on, counting from 1.
+/// that failed), under `triggerKey` only where one is set, and `currentKeyID` answers `currentKeyError` from its
+/// `failFrom`th call on, counting from 1.
 private actor ScriptedBandKeyring: BandKeyring {
     let base: FakeSyncKeyring
     private var triggers: Set<UUID> = []
+    private var triggerKey: UUID?
     private var digestError: (any Error)?
     private var failFrom: Int?
     private var currentKeyError: (any Error)?
@@ -21,12 +23,13 @@ private actor ScriptedBandKeyring: BandKeyring {
 
     init(base: FakeSyncKeyring) { self.base = base }
 
-    func arm(digestOf id: UUID?, with error: (any Error)? = nil) {
-        arm(digestsOf: id.map { [$0] } ?? [], with: error)
+    func arm(digestOf id: UUID?, underKey keyID: UUID? = nil, with error: (any Error)? = nil) {
+        arm(digestsOf: id.map { [$0] } ?? [], underKey: keyID, with: error)
     }
 
-    func arm(digestsOf ids: Set<UUID>, with error: (any Error)?) {
+    func arm(digestsOf ids: Set<UUID>, underKey keyID: UUID? = nil, with error: (any Error)?) {
         triggers = ids
+        triggerKey = keyID
         digestError = error
         failedDigests = 0
     }
@@ -44,7 +47,7 @@ private actor ScriptedBandKeyring: BandKeyring {
     }
 
     func bandDigest(of recordID: UUID, vaultID: UUID, keyID: UUID) async throws -> UInt64 {
-        if triggers.contains(recordID), let digestError {
+        if triggers.contains(recordID), triggerKey == nil || triggerKey == keyID, let digestError {
             failedDigests += 1
             throw digestError
         }
@@ -118,6 +121,10 @@ struct BandStopSourceTests {
         SyncKeyringError.notPermitted(BandHousehold.vault), ForeignKeyringFailure(),
     ]
 
+    /// The stops of a publish: there the keyring's "cannot say yet whether it serves the vault" stops too, since a
+    /// publish that cannot place cannot write, where a pull defers the band (review K5-4).
+    static let publishStops: [any Error & Sendable] = stops + [SyncKeyringError.trustedKeyUnavailable]
+
     static func expected(_ error: any Error) -> SyncKeyringError {
         (error as? SyncKeyringError) ?? .other
     }
@@ -175,12 +182,15 @@ struct BandStopSourceTests {
     /// step of a publish (the base round's `PublishLockStep`, with a stop instead of a lock), is `stoppedBy`, never
     /// thrown, and nothing is written or half-saved (no band, no counter reserved). Each step asks the keyring to place
     /// an entry this device keeps for its own band 5, and the stop lands there. These pin `keyed` at `handOnSlots` and
-    /// `contents`; the seal's is pinned by `BandKeyringStopTests.unknownErrorWhilePublishing`.
+    /// `contents`; the seal's is pinned by `BandKeyringStopTests.unknownErrorWhilePublishing`. The third stop,
+    /// `trustedKeyUnavailable` (review K5-4), is the one `keyed` adds to `endsPass` (`stopsBeforeListing`): in
+    /// production a `configureSharing` or a pin made during a publish resets the loaded sharing state, and a reload that
+    /// fails answers it at the next placement; it must be reported, never thrown out of `sync()`.
     @Test(
         "a stop at any step of a publish is reported, and nothing is written or half-saved",
-        arguments: PublishLockStep.allCases, 0..<2)
+        arguments: PublishLockStep.allCases, 0..<3)
     func stopInPublishIsReported(step: PublishLockStep, which: Int) async throws {
-        let stop = Self.stops[which]
+        let stop = Self.publishStops[which]
         let household = await H.make(1)
         let a = household.devices[0]
         try await household.settle()
@@ -534,5 +544,121 @@ struct BandStopSourceTests {
         let written = try #require(try await household.publishedBand(of: a, index: band))
         #expect(written.records.contains { $0.key == bRow.key && $0.row == bRow })
         #expect(H.stashed(id, kind: .item, from: b.deviceID, in: try await a.state()).isEmpty)
+    }
+
+    /// Review K5-3 (PoC `settleStopInFetchLoop`; M-R3): a stop met in `settle`, placing the own writes of a band's
+    /// join already committed, ends the fetch loop before the next band. `settle` sets `stoppedBy` itself (the band's
+    /// own `stop` does not see it), so the loop's top check is what ends the loop, and the round-5 plan's G4 (that check
+    /// reduced to `locked`) is not equivalent: the threat is a vault that stops being served part-way through a pull
+    /// (here at the placement of A's own write under the rotated key) and the pull then fetching and joining the
+    /// writer's later band anyway. With the production keyring the placement is a digest-cache hit while the band's key
+    /// is current, so it is reached after a rotation (re-banding in phase 2) and here with a fake.
+    @Test("a stop while settling one band's join ends the fetch loop: the later band is neither fetched nor joined")
+    func settleStopInFetchLoop() async throws {
+        let household = await H.make(2)
+        let (a, b) = (household.devices[0], household.devices[1])
+        try await household.settle()
+        var generator = SeededGenerator(seed: 0x5E0C)
+        let r = try await H.id(inBand: 0, of: b, using: &generator)
+        let s = try await H.id(inBand: 5, of: b, using: &generator)
+        try await b.save(H.login(r, title: "B's R"))
+        try await b.save(H.login(s, title: "B's S"))
+        try await b.sync()
+        let rotated = await household.keys.addVaultKey(vaultID: H.vault)
+        try await a.save(H.login(r, title: "A's R, unpublished"))
+        let (engine, keyring) = Self.scriptedEngine(of: a, household: household)
+        await keyring.arm(digestOf: r, underKey: rotated, with: SyncKeyringError.notPermitted(H.vault))
+
+        let report = try await engine.pull()
+        #expect(report.stoppedBy == .notPermitted(H.vault) && !report.locked)
+        #expect(report.fetched == 1, "band 5 is not fetched after the stop")
+        #expect(await keyring.failedDigests == 1)
+        #expect(await a.store.record(RecordKey(recordID: s, kind: .item)) == nil)
+        #expect(try await a.state().unplacedOwnWrites == [RecordKey(recordID: r, kind: .item)])
+
+        await keyring.arm(digestOf: nil)
+        let again = try await engine.pull()
+        #expect(again.stoppedBy == nil)
+        #expect(await a.store.record(RecordKey(recordID: s, kind: .item)) != nil)
+    }
+
+    /// Review K5-2 (`askCurrentKey`): a lock that lands between two own bands of a publish (here at the second band's
+    /// `currentKeyID`, the publish's third) is reported there, and the second band is neither fetched nor written. The
+    /// threat is the lock taken for "no key to place by": before the fix the publish fetched and joined the band's
+    /// copy, and here wrote it, after the vault had locked.
+    @Test("a lock met asking for the key before an own band's join is reported, and that band is not fetched")
+    func lockBeforeAnOwnBandsJoin() async throws {
+        let household = await H.make(1)
+        let a = household.devices[0]
+        try await household.settle()
+        let ids = try await H.idsInDistinctBands(2, of: a, seed: 0x5E0D)
+        for id in ids { try await a.save(H.login(id, title: "A's own")) }
+        let bands = [try await a.band(of: ids[0]), try await a.band(of: ids[1])].sorted()
+        let (engine, keyring) = Self.scriptedEngine(of: a, household: household)
+        await keyring.failCurrentKey(after: 3, with: SyncKeyringError.locked)
+
+        let report = try await engine.publish()
+        #expect(report.locked && report.stoppedBy == nil)
+        #expect(report.fetched == 1 && report.bandsWritten == [bands[0]])
+        #expect(await keyring.currentKeyCalls == 3)
+
+        await keyring.failCurrentKey(after: 0, with: nil)
+        #expect(try await engine.publish().bandsWritten == [bands[1]])
+    }
+
+    /// Review K5-2 (`askCurrentKey` in the stash join, and the pull after it): a lock met at the stash join's
+    /// `currentKeyID` ends the pull there: reported, nothing of the stash joined, and nothing more asked of the keyring
+    /// (the pull's next call would be the fetch's own `currentKeyID`). Before the fix the lock read as "no key", and the
+    /// stash's version was admitted and joined after the vault had locked.
+    @Test("a lock at the stash join's currentKeyID is reported, joins nothing, and asks the keyring nothing more")
+    func lockAtTheStashJoinsKey() async throws {
+        let household = await H.make(2)
+        let (a, b) = (household.devices[0], household.devices[1])
+        try await household.settle()
+        var generator = SeededGenerator(seed: 0x5E0E)
+        // Something for the pull to fetch, so that a pull that went on would ask for the key again.
+        try await b.save(H.login(UUID.seeded(using: &generator), title: "B's, published"))
+        try await b.sync()
+        let id = UUID.seeded(using: &generator)
+        try await b.save(H.login(id, title: "B's"))
+        let bRow = try #require(try await b.store.records(in: H.vault, kind: .item).first { $0.recordID == id })
+        var state = try await a.state()
+        state.stash[StashKey(recordID: id, rawKind: EnvelopeKind.item.rawValue, carriedBy: b.deviceID)] =
+            StashedEntries(counter: 1, records: [OpaqueBandRecord(BandRecord(key: bRow.key, row: bRow, erasure: nil))])
+        await a.stateStore.tamper(vaultID: H.vault, state)
+        let (engine, keyring) = Self.scriptedEngine(of: a, household: household)
+        await keyring.failCurrentKey(after: 2, with: SyncKeyringError.locked)
+
+        let report = try await engine.pull()
+        #expect(report.locked && report.stoppedBy == nil)
+        #expect(report.applied == 0 && report.fetched == 0)
+        #expect(await keyring.currentKeyCalls == 2, "nothing asked after the lock")
+        #expect(try await a.store.record(RecordKey(recordID: id, kind: .item)) == nil)
+        #expect(H.stashed(id, kind: .item, from: b.deviceID, in: try await a.state()) == [bRow.version])
+
+        await keyring.failCurrentKey(after: 0, with: nil)
+        let again = try await engine.pull()
+        #expect(!again.locked && again.fetched > 0)
+        #expect(try await a.store.record(RecordKey(recordID: id, kind: .item)) == bRow)
+    }
+
+    /// Review K5-6: a stop keeps the keyring's answer wherever it is caught. A `keyed` call inside another (no path
+    /// nests one today; a pull path through `handOn` or `contents` would meet a `PublishStop` the same way) used to
+    /// rewrap `notPermitted` as `.other`, since `stopReason` did not know the type and fell back to `.other`.
+    @Test("a stop keeps the keyring's answer through a keyed call inside another")
+    func nestedKeyedKeepsTheReason() async throws {
+        let reason = SyncKeyringError.trustedKeyUnavailable
+        #expect(BandSyncEngine.stopReason(BandSyncEngine.PublishStop(reason: reason)) == reason)
+        #expect(BandSyncEngine.endsPass(BandSyncEngine.PublishStop(reason: reason)))
+        let household = await H.make(1)
+        let (engine, _) = Self.scriptedEngine(of: household.devices[0], household: household)
+        do {
+            let nested: Int = try await engine.keyed {
+                try await engine.keyed { () async throws -> Int in throw SyncKeyringError.notPermitted(H.vault) }
+            }
+            Issue.record("no stop: \(nested)")
+        } catch let stop as BandSyncEngine.PublishStop {
+            #expect(stop.reason == .notPermitted(H.vault))
+        }
     }
 }

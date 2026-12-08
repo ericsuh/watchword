@@ -110,12 +110,13 @@ extension VaultSession {
 
     /// `BandKeys.digest` under the vault key `keyID` of `vaultID`: any key of the vault this device holds, current or
     /// not, since a band is read under the key it was sealed with. The band key is derived and zeroised within the
-    /// call.
+    /// call. A key this device does not hold is `unknownKey` (it may arrive: the engine defers the band); a key it holds
+    /// for another vault is `authenticationFailed`, the band's bytes' fault (review K5-1, as the record level's R10-2):
+    /// key IDs are unique across vaults on a device (S38), so no grant can make that key this vault's.
     func bandDigest(of recordID: UUID, vaultID: UUID, keyID: UUID) async throws -> UInt64 {
         let (keys, _) = try await bandKeys(vaultID)
-        guard let vaultKey = keys.vaultKeys[keyID], vaultKey.vaultID == vaultID else {
-            throw SyncKeyringError.unknownKey(keyID)
-        }
+        guard let vaultKey = keys.vaultKeys[keyID] else { throw SyncKeyringError.unknownKey(keyID) }
+        guard vaultKey.vaultID == vaultID else { throw SyncKeyringError.authenticationFailed }
         return BandKeys.digest(of: recordID, vaultKey: vaultKey)
     }
 
@@ -131,17 +132,19 @@ extension VaultSession {
         return try RecordCipher.seal(payload, context: context, key: vaultKey.key, using: &random)
     }
 
-    /// Opens a band under the key its context names. Every failure to open, a context of another kind included, is
-    /// `authenticationFailed` (§4: tampering is never told apart from a wrong key).
+    /// Opens a band under the key its context names. Every failure to open but a key this device does not hold, a
+    /// context of another kind and a key held for another vault included, is `authenticationFailed` (§4: tampering is
+    /// never told apart from a wrong key).
     func bandOpen(_ envelope: [UInt8], context: EnvelopeContext) async throws -> [UInt8] {
         let (keys, _) = try await bandKeys(context.vaultID)
         // Defence in depth: the kind is in the envelope's header and its AAD, so `RecordCipher.open` refuses a context
         // of another kind anyway, and dropping this line changes no outcome (review K1-3, an equivalent mutant). It
         // keeps the refusal from depending on the cipher's checks, and refuses before a key is looked up.
         guard context.kind == .syncBand else { throw SyncKeyringError.authenticationFailed }
-        guard let vaultKey = keys.vaultKeys[context.keyID], vaultKey.vaultID == context.vaultID else {
-            throw SyncKeyringError.unknownKey(context.keyID)
-        }
+        // A key not held may arrive (`unknownKey`, deferred); one held for another vault never becomes this vault's
+        // (S38), so the band's bytes name a key that cannot open them: `authenticationFailed` (review K5-1, R10-2).
+        guard let vaultKey = keys.vaultKeys[context.keyID] else { throw SyncKeyringError.unknownKey(context.keyID) }
+        guard vaultKey.vaultID == context.vaultID else { throw SyncKeyringError.authenticationFailed }
         let plaintext: SecureBytes
         do {
             plaintext = try RecordCipher.open(envelope, context: context, key: vaultKey.key)

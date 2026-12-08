@@ -254,14 +254,20 @@ struct VaultBandKeyringTests {
         await #expect(throws: SyncKeyringError.authenticationFailed) {
             try await pair.keyringA.openBand(forged, context: context)
         }
-        // A key the vault does not hold, and a key of another vault, are unknown here.
+        // A key held for no vault is unknown here (the key may yet arrive: a deferral). A key held for another vault is
+        // the bytes' fault (review K5-1, R10-2's rule for records): key IDs are unique across a device's vaults (S38),
+        // so no genuine band of this vault names one. Nothing seals under either.
         let work = try await pair.a.session.createVault(name: "Work").id
         let workKey = try await pair.keyringA.currentKeyID(vaultID: work)
         let unknown = UUID()
         for name in [workKey, unknown] {
             let other = pair.location(BandKeyringPair.deviceB).envelopeContext(keyID: name, bandCount: 32, counter: 1)
-            await #expect(throws: SyncKeyringError.unknownKey(name)) {
+            let refusal = name == workKey ? SyncKeyringError.authenticationFailed : .unknownKey(name)
+            await #expect(throws: refusal) {
                 try await pair.keyringA.openBand(forged, context: other)
+            }
+            await #expect(throws: refusal) {
+                try await pair.keyringA.bandDigest(of: UUID(), vaultID: pair.vaultID, keyID: name)
             }
             await #expect(throws: SyncKeyringError.unknownKey(name)) {
                 try await pair.keyringA.sealBand([1], context: other)

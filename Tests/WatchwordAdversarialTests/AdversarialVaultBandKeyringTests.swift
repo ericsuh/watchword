@@ -184,6 +184,51 @@ extension AdversarialVaultSyncTests {
     }
 
     /// Threat: a device of the account running a modified client (trusted, holding every key of the account; outside
+    /// §2's table, nearest A4) seals a band of the Personal vault under the key of another vault of the account (Work,
+    /// whose key the reader received through the log) and signs it with its real dual signature. The band names a key ID
+    /// the reader holds, for another vault; key IDs are unique across a device's vaults (S38, `keyIDInUse`), so no
+    /// genuine band of this vault names one, and the band is the bytes' fault (review K5-1, R10-2's rule at the band
+    /// level). The keyring refuses it as `authenticationFailed`, the engine remembers it refused under its token, and the
+    /// next sync does not fetch it. Before the fix the keyring answered `unknownKey`, a deferral, and the band, up to
+    /// 64 MiB, was fetched again at every sync.
+    @Test("a band sealed under another vault's key is refused for its bytes, remembered, and not fetched again")
+    func bandUnderAnotherVaultsKey() async throws {
+        let (f, itemID) = try await Self.bandFixture()
+        let work = try await f.b.session.createVault(name: "Work").id
+        try await f.b.session.sync()
+        try await f.a.session.sync()
+        let workKeyID = try #require(await f.a.session.keys?.vaultKeys.values.first { $0.vaultID == work }?.key.keyID)
+        let workKey = try #require(await f.b.session.keys?.vaultKeys[workKeyID])
+        let bandCount = BandFormat.defaultBandCount
+        let location = BandLocation(vaultID: f.vaultID, device: Self.deviceB, index: 3)
+        let counter: UInt64 = 1 << 20
+        var counters = [UInt64](repeating: 0, count: bandCount)
+        counters[location.index] = counter
+        let payload = BandPayload(
+            vaultID: f.vaultID, device: Self.deviceB, index: location.index, bandCount: bandCount, counter: counter,
+            counters: counters, records: [], passedOverRecords: [])
+        let context = location.envelopeContext(keyID: workKeyID, bandCount: bandCount, counter: counter)
+        var generator = SeededGenerator(seed: 0x5151)
+        let envelope = try RecordCipher.seal(payload.encoded(), context: context, key: workKey.key, using: &generator)
+        let message = BandObject.signedMessage(name: location.name, envelope: envelope)
+        let signature = try await f.keyringB.signBand(message, author: Self.deviceB)
+        // The signature is genuine: only the key the band names refuses it.
+        try await f.keyringA.verifyBand(signature, over: message, author: Self.deviceB, vaultID: f.vaultID)
+        await f.bands.tamper(
+            location.name,
+            contents: BandObject(bandCount: bandCount, counter: counter, signature: signature, envelope: envelope)
+                .serialized())
+
+        let first = try await f.engineA.pull()
+        #expect(first.fetched == 1 && first.deferred.isEmpty)
+        #expect(first.rejected == [BandRejection(name: location.name, reason: .keyring(.authenticationFailed))])
+        #expect(try await f.engineA.currentState().refused[location.name] != nil)
+        let second = try await f.engineA.pull()
+        #expect(second.fetched == 0 && second.rejected.isEmpty && second.deferred.isEmpty)
+        #expect(try await f.a.session.item(id: itemID).title == "Bank")
+    }
+
+    /// Threat: a device of the account running a modified client (trusted, holding every key of the account; outside
     /// §2's table, nearest A4, whom this check faces once bands carry shared vaults). It signs, under the band domain
     /// and with its own registered key, a message naming its band of another vault of the account, or another device's
     /// band, and presents it for this vault or as this band. The signature verifies; `verifyBand` refuses it because

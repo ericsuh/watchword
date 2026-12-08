@@ -1727,7 +1727,11 @@ engine yet; the engine switch is a later slice. Built and tested on Linux only (
   (`BandLocation.envelopeContext`: the device as record ID, the counter as record version, format, count and index in
   `schemaVersion`, kind `syncBand`). A band is sealed only under the vault's *current* key: a context naming any
   other is `unknownKey`, and one of another kind `BandKeyringError.notABand`. Opening uses whichever key of the vault
-  the context names, and every failure, a context of another kind included, is `authenticationFailed`.
+  the context names. A key this device does not hold is `unknownKey` (it may yet arrive: the engine defers the band);
+  every other failure, a context of another kind included, is `authenticationFailed`, and so is a key ID this device
+  holds for another vault, at the open and at the band digest (review K5-1, as R10-2 is at the record level): S38 never
+  lets this vault's key in under that ID, so no wait can open the band, and the engine refuses it for its bytes and
+  remembers it rather than fetching it at every sync.
 - **Signatures.** `DualSignature` (the account key's and the device key's) over `name ‖ 0x00 ‖ envelope` under
   `SignatureDomain.syncBand` (raw value 12), a domain of its own: band and segment messages have the same shape, and the
   domain alone keeps a signature for one from verifying as the other. The keyring signs only a band named after its own
@@ -1833,6 +1837,19 @@ engine yet; the engine switch is a later slice. Built and tested on Linux only (
   band's versions out of reach (review K3-2) asks the merger the same way. Review finding R10-2 changes what the merger
   answers, not how the engine reads it: a record naming a key ID the reader holds for another vault is the bytes'
   (`doesNotOpen`), one naming a key it does not hold at all its own (`admissionFailed`).
+- **Where a lock is met, and which answers stop** (review K5). A lock is reported wherever a keyring or merger call of
+  a pass meets it, and no further keyring or merger call is made: at the first question, at a band's verification
+  (which also ends the pull's fetch loop; before, a verification's lock deferred that band and the pull read on), in the
+  parking of an own band's versions out of reach (before, a lock there was named as the band's and the pull went on to
+  the next, publishing in `sync()` as if no lock had come), and at the stash join's or a publish's question for the
+  current key (before, a lock there read as "no current key", and `sync()` reported an own band not joined instead of
+  the lock). A pull ended by a lock or a stop before its fetch loop does not start it, and one ended in it does not go
+  on to the retry of what was out of reach. The one call made after a lock or stop is `settle`'s, finishing a join
+  already committed (above). Which answers stop depends on the call (review K5-5): at a keyring call of a pull
+  `notPermitted` and `other` (`trustedKeyUnavailable` defers that band, and the pull reads on), at a keyring call of a
+  publish all three (a publish that cannot place a record cannot write its band), at a merger call `notPermitted`
+  alone. The report names the keyring's answer as given, also where a publish's tagged call ran inside another
+  (review K5-6).
 - **Open.** A band entry's `device` (who wrote the record version) is the carrier's claim, not authenticated per entry;
   the carrier itself is bound twice (the context's record ID and the signed name). `verifyBand` evaluates this
   account's registry only and does not ask whether an author's ID commits to the account (Z157, Z162): right for a

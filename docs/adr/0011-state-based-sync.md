@@ -791,6 +791,10 @@ code follows this statement, and nothing else ends a carry).
   scan throws before the keys are forgotten. On the band keyring's branch the keyring's stop (`stoppedBy`) is met there
   the same way: the first lock or stop while placing keeps every key not yet placed and asks nothing more, and the
   scan's placement of the kept keys reports a stop rather than throwing it (docs/02-architecture.md §7.11). Only `erase`, the person's own call, throws it.
+  A pull reports a lock wherever a keyring or merger call meets it too, and makes no further call but `settle`'s: at a
+  band's verification (the fetch loop ends), in the parking of an own band's versions out of reach, and at the stash
+  join's or publish's question for the current key, which used to read a lock as "no current key" and so report an own
+  band not joined in its place (review K5-2).
 - *What survives a loss of the sync state (A8).* The store's rows, and every entry this device's bands hold on the
   transport: the next read of an own band joins each again, or keeps it in the stash again. What only the stash held
   does not: a hand-on that did not fit, and versions carried beside that the store's records pushed out of the band, or
@@ -946,7 +950,9 @@ still holds everything it held; that needs a design.
    remembered: the name is fetched again at the next sync, while its author is trusted.
    A keyring's answer about the vault itself (`SyncKeyringError.notPermitted`, asked once before anything is listed,
    or an error the port does not name, `keyring(.other)`) ends the pass with nothing refused, kept aside or remembered
-   (`BandSyncReport.stoppedBy`; review K1-2).
+   (`BandSyncReport.stoppedBy`; review K1-2). A band sealed under a key ID the reader holds for another vault is the
+   bytes' at the production keyring's open and band digest, as R10-2's record is (review K5-1): refused and
+   remembered.
 9. *Records of a kind the reader does not carry are kept, every entry side by side* (review findings N5, NEW-2, NEW-6).
    The reader checks what it can unread (U5's ceiling and jump, the band) and keeps each entry byte for byte with the
    device whose band carried it (`BandSyncState.stash`: every entry of that carrier's latest band for the record and
@@ -1158,8 +1164,9 @@ still holds everything it held; that needs a design.
   remembered, and the band is fetched again each time (one write by a trusted writer, unbounded downloads, the same on
   every reader). A key ID the reader holds for another vault is the bytes' (above). Phase 2 may hold such a band by its
   token and the refusal epoch with the keyring's key set in the epoch, so that it is read again only when a key
-  arrives; the band-level split (a band sealed under another vault's key) waits for the production `BandKeyring`,
-  since `syncOpen` is shared with the log engine.
+  arrives. The band-level split (a band sealed under another vault's key is the bytes', `authenticationFailed`, and
+  remembered) is made in the production `BandKeyring`'s `bandOpen` and `bandDigest`, not in `syncOpen`, which the log
+  engine shares (review K5-1, `bandUnderAnotherVaultsKey`).
 - *What the engine remembers of its own copies lasts as long as the engine* (review finding R10-5): `JoinedOwnCopy` is
   in memory, so a new engine fetches and joins each own band too large for its store's records once before deciding it
   from the store again (one download per such band per launch). Phase 2's rule: one engine per vault per process, kept
@@ -1236,7 +1243,11 @@ once the quarantine is authenticated, its entries of a carried kind joined as th
 staging while locked; the write admission of decision 3 and P4; re-banding under a rotated key, handing on by record;
 paging through an own band's copies; a U5 baseline one signer cannot set; what a device does when a band's join passes
 the size limit; an exhaustive delivery model; decisions on departures 2 and 3 and the accepted items above; drafts of
-the band transport over CloudKit and iCloud Drive (listing per device), and a Mac run for exit criterion 5.
+the band transport over CloudKit and iCloud Drive (listing per device), and a Mac run for exit criterion 5; and a
+device key missing at `signBand` reported, or gated before the publish as the log's `ownDeviceKeyWait` is (Z264, Z265),
+never thrown at every sync: the keyring maps `DeviceKeyError.keyMissing` to `untrustedAuthor`, which a publish throws
+after its pull was saved, and neither `other` (the keyring failed) nor `trustedKeyUnavailable` (the vault's service is
+unknown) would name it to the person, so the answer is the session wiring's (review K5-7).
 
 ## Deferred: retired-ID clean-up
 Decision 1 first let an administrator remove a retired ID's bands: hand on what the cleaner joined from them, rewrite

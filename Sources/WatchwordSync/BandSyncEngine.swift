@@ -174,23 +174,30 @@ public struct BandSyncReport: Sendable {
     public var ownBandsUnlisted: SyncTransportError?
     /// Bands this sync left for later: a key this device does not hold yet, or the vault locked.
     public var deferred: [String] = []
-    /// The vault locked part-way: what was joined so far is kept, nothing more is opened or written.
+    /// The vault locked part-way: reported wherever a keyring or merger call of the pass met it (review K5-2). What was
+    /// committed before is kept, and no further keyring or merger call is made, but for `settle` finishing a join
+    /// already committed, which places its own writes and stops at the first lock or stop it meets (§7.11, "Beside a
+    /// lock"); nothing more is fetched, opened or written.
     public var locked = false
-    /// The keyring's answer about the vault itself that ended this pass (review K1-2; ADR 0011, "Phase 1 status"):
-    /// `notPermitted` (bands do not serve the vault: a shared vault, docs/02-architecture.md §7.11),
-    /// `trustedKeyUnavailable` (not known yet whether they do; asked before anything is listed), or `other` (a failure
-    /// the port does not name). The engine asks once, before it lists anything (`currentKeyID`), and stops wherever a
-    /// later keyring or merger call gives one of these: the band in hand is not joined, nothing of it is kept aside or
-    /// remembered, nothing more is fetched and nothing is written. The next sync asks again. Only what a keyring or
-    /// merger call threw is a stop: a failure of anything else (the state store, the record store) is thrown, in a
-    /// publish as in a pull (review K4-2). `locked` is `locked`, reported beside a stop and never hidden by one: the
-    /// first met ends the pass, and where a report carries both no publish follows (§7.11). Every stop leaves the saved
-    /// state as it was committed before the band in hand, with two exceptions: a stop at the seal leaves the counter
-    /// that write reserved used (`BandSyncState.counter`, as `locked` there does, review K3-6), harmless since readers'
-    /// high water and floors come from written bands and no band names it; and a stop met placing the own writes of a
-    /// join already committed (`settle`) saves that join's state with the key of every own write not yet placed kept
-    /// for the next publish's scan (`BandSyncState.unplacedOwnWrites`), as a lock there does (review findings R9-2,
-    /// R10-3), and ends the pass after it.
+    /// The keyring's answer about the vault itself that ended this pass (review K1-2; ADR 0011, "Phase 1 status"). The
+    /// engine asks once, before it lists anything (`currentKeyID`), where `notPermitted` (bands do not serve the vault:
+    /// a shared vault, docs/02-architecture.md §7.11), `trustedKeyUnavailable` (not known yet whether they do) and
+    /// `other` (a failure the port does not name, or an error of a type it does not know) each stop it. Part-way, what
+    /// stops depends on where it is met (review K5-5): at a keyring call of a pull, `notPermitted` and `other`
+    /// (`trustedKeyUnavailable` there defers the band, and the pull reads on); at a keyring call of a publish, all
+    /// three (`keyed`: a publish that cannot place cannot write); at a merger call, `notPermitted` alone (the merger's
+    /// other failures are the record's, `recordDoesNotOpen`, or the reader's own, `admissionFailed` and `mergeFailed`).
+    /// A stop leaves the band in hand unjoined, nothing of it kept aside or remembered, and nothing more fetched or
+    /// written. The next sync asks again. Only what a keyring or merger call threw is a stop: a failure of anything
+    /// else (the state store, the record store) is thrown, in a publish as in a pull (review K4-2). `locked` is
+    /// reported beside a stop and never hidden by one: the first met ends the pass, and where a report carries both no
+    /// publish follows (§7.11). Every stop leaves the saved state as it was committed before the band in hand, with two
+    /// exceptions: a stop at the seal leaves the counter that write reserved used (`BandSyncState.counter`, as `locked`
+    /// there does, review K3-6), harmless since readers' high water and floors come from written bands and no band
+    /// names it; and a stop met placing the own writes of a join already committed (`settle`) saves that join's state
+    /// with the key of every own write not yet placed kept for the next publish's scan
+    /// (`BandSyncState.unplacedOwnWrites`), as a lock there does (review findings R9-2, R10-3), and ends the pass after
+    /// it.
     public var stoppedBy: SyncKeyringError?
     /// The store changed under a band's join (the person saved meanwhile): nothing of that band was applied, and the
     /// next sync fetches it again. Each band's join is committed alone, so the other bands stand (review finding 15).
@@ -473,16 +480,21 @@ public actor BandSyncEngine {
 
     // MARK: - Pull
 
-    /// The key own writes are placed under, asked again at the start of a join (review K4-4): `.some(nil)` where there
-    /// is none to place by (locked, or no key held yet: `settle` then keeps each own write's key for the next publish,
-    /// `unplacedOwnWrites`, and `joinStashedVersions` leaves an entry whose band it would mark unopened), and `nil`
-    /// where the keyring's answer ends the pass (`endsPass`), reported as `stoppedBy` before anything is joined. A
-    /// storage failure is thrown. It used to be `try?`, which carried on past a stop and swallowed a storage failure.
+    /// The key own writes are placed under, asked again at the start of a join (review K4-4), with three answers: the
+    /// key; `.some(nil)` where there is none to place by (no key held yet, or not known yet whether one is: `settle` then
+    /// keeps each own write's key for the next publish, `unplacedOwnWrites`, and `joinStashedVersions` leaves an entry
+    /// whose band it would mark unopened); and `nil`, which ends the pass before anything is joined or fetched, where the
+    /// keyring's answer ends it (`endsPass`, reported as `stoppedBy`) or the vault is locked (reported as `locked`: review
+    /// K5-2, where a lock read as "no key" and the pass fetched on until a later call met it again). A storage failure is
+    /// thrown. It used to be `try?`, which carried on past a stop and swallowed a storage failure.
     private func askCurrentKey(report: inout BandSyncReport) async throws -> UUID?? {
         do {
             return .some(try await keyring.currentKeyID(vaultID: vaultID))
         } catch let error where Self.isFatal(error) {
             throw error
+        } catch SyncKeyringError.locked {
+            report.locked = true
+            return nil
         } catch let error where Self.endsPass(error) {
             report.stoppedBy = Self.stopReason(error)
             return nil
@@ -568,6 +580,8 @@ public actor BandSyncEngine {
 
         try await joinStashedVersions(state: &state, report: &report)
         if report.stoppedBy != nil { return report }
+        // A lock met joining the stash ends the fetching too (review K5-2): nothing more is asked of the keyring or the
+        // merger, and what the stash join committed is saved below.
 
         let candidates = bands.filter { location, token in
             guard location.index < state.bandCount else { return false }
@@ -587,7 +601,9 @@ public actor BandSyncEngine {
             }
             return true
         }
-        try await fetchAndJoin(candidates, state: &state, report: &report)
+        if !report.locked {
+            try await fetchAndJoin(candidates, state: &state, report: &report)
+        }
         if report.stoppedBy != nil { return report }
         noteWithholding(bands.map(\.0), listedDevices: listed, state: &state, report: &report)
         try await stateStore.saveBandState(state)
@@ -919,6 +935,12 @@ public actor BandSyncEngine {
                 } catch let error where Self.defers(error) {
                     deferred = true
                     report.deferred.append(location.name)
+                    // A lock ends the pass here as anywhere else (review K5-2): production verifies locked, but the
+                    // port allows the answer, and a band whose every copy met it used to be passed over unreported.
+                    if case SyncKeyringError.locked = error {
+                        report.locked = true
+                        break
+                    }
                 } catch let error where Self.isFatal(error) {
                     throw error
                 } catch let error where Self.endsPass(error) {
@@ -934,6 +956,8 @@ public actor BandSyncEngine {
                 report.stoppedBy = Self.stopReason(stop)
                 break
             }
+            // Locked while verifying: nothing of this band is opened or joined, and nothing more is fetched.
+            if report.locked { break }
             // Then, with the vault key, the AEAD and the payload, a copy at a time; then each record alone.
             copyLoop: for (object, context) in verified {
                 let opened: OpenedBand
@@ -1130,7 +1154,10 @@ public actor BandSyncEngine {
         let notJoined = try await retryOutOfReach(
             outOfReach, awaitingRetry: awaitingRetry, highWater: highWater, currentKey: currentKey, state: &state,
             report: &report)
-        if report.stoppedBy != nil { return joinedWhole }
+        // After a lock nothing more is admitted (review K5-2): what an own band held out of reach is in the quarantine
+        // already and its band is fetched again (`awaitingRetry` remembered it to be), and a publish returns on the
+        // lock before it reads `joinedWhole`.
+        if report.locked || report.stoppedBy != nil { return joinedWhole }
         // What an own band held that stays out of reach, or that its retry refused for a reason of this device's own,
         // is kept for the band too, once it opens (decision 7: a version that does not open is never carried on).
         var next = state
@@ -1147,9 +1174,14 @@ public actor BandSyncEngine {
                 } catch let error where Self.defers(error) || Self.admissionFailed(error) {
                     // Not judged now (the vault locked, or the merger failed for a reason of its own, review finding
                     // K4-1): the band is not written over the copy that holds it. A failure of the merger's names the
-                    // version (review finding R10-4), once.
+                    // version (review finding R10-4), once. A lock is reported and ends the parking, as it ends the
+                    // pass anywhere else (review K5-2): no later entry is admitted, and a publish returns on it.
                     joinedWhole[location.index] = nil
                     report.deferred.append(location.name)
+                    if case SyncKeyringError.locked = error {
+                        report.locked = true
+                        break
+                    }
                     let refusal = BandRejection(name: location.name, reason: Self.reason(error))
                     if Self.admissionFailed(error), !report.recordsRefused.contains(refusal) {
                         report.recordsRefused.append(refusal)
@@ -2349,7 +2381,8 @@ public actor BandSyncEngine {
     /// Asked only where a keyring call can be what threw: a pull's catch sites, whose `do` blocks call no transport (the
     /// listing and the fetch have catches of their own), `settle`, and a publish's `keyed`, which encloses one keyring
     /// call and nothing else (review K4-2). So a transport's error met here came through the keyring, and is its failure;
-    /// one from the transport itself keeps its own handling where the transport is called.
+    /// one from the transport itself keeps its own handling where the transport is called. A `PublishStop` (a type
+    /// `reason` does not know) is a stop too, whose answer `stopReason` keeps (review K5-6).
     static func endsPass(_ error: any Error) -> Bool {
         if isFatal(error) || defers(error) { return false }
         switch error as? SyncKeyringError {
@@ -2365,9 +2398,12 @@ public actor BandSyncEngine {
         endsPass(error) || (error as? SyncKeyringError) == .trustedKeyUnavailable
     }
 
-    /// The keyring's answer as `BandSyncReport.stoppedBy` names it.
+    /// The keyring's answer as `BandSyncReport.stoppedBy` names it. A `PublishStop` keeps the answer it carries
+    /// (review K5-6): a `keyed` call inside another, or a pull path that met one, reports the keyring's answer, not
+    /// `.other`.
     static func stopReason(_ error: any Error) -> SyncKeyringError {
-        (error as? SyncKeyringError) ?? .other
+        if let stop = error as? PublishStop { return stop.reason }
+        return (error as? SyncKeyringError) ?? .other
     }
 
     /// Whether the keyring said that bands do not serve this vault. The merger's own failures become the record's

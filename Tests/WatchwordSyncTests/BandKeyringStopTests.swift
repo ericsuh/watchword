@@ -424,6 +424,142 @@ struct BandKeyringStopTests {
         #expect(await reader.store.record(RecordKey(recordID: near, kind: .item)) != nil)
     }
 
+    /// One own band of `reader`'s, planted at `index` as a restore over itself could leave it (`stopWhileParking`'s
+    /// set-up): `near` within the jump bound (8 in these readers), `beyond` and `other` out of reach whatever is joined,
+    /// at a counter above the reader's.
+    struct PlantedOwnBand {
+        let location: BandLocation
+        let bytes: [UInt8]
+        let counter: UInt64
+        let near: UUID
+        let beyond: UUID
+        let other: UUID
+    }
+
+    static func plantOutOfReach(
+        _ household: H, reader: SwitchingReader, index: Int, using generator: inout SeededGenerator
+    ) async throws -> PlantedOwnBand {
+        let high = try #require(await reader.store.records(in: H.vault, kind: .item).map(\.version).max())
+        let twin = await household.device(reader.deviceID)
+        let near = try await H.id(inBand: index, of: twin, using: &generator)
+        let beyond = try await H.id(inBand: index, of: twin, using: &generator)
+        let other = try await H.id(inBand: index, of: twin, using: &generator)
+        var rows: [BandRecord] = []
+        for (id, version) in [(near, high + 6), (beyond, high + 30), (other, high + 31)] {
+            let row = try await twin.keyring.sealItem(
+                H.stampedLogin(id, title: "at \(version)", version: version, device: reader.deviceID))
+            rows.append(BandRecord(key: row.key, row: row, erasure: nil))
+        }
+        let counter = try await reader.engine.currentState().counter + 1
+        let location = BandLocation(vaultID: H.vault, device: reader.deviceID, index: index)
+        let bytes = try await twin.signedBand(index: index, counter: counter, records: rows)
+        await household.base.tamper(location.name, contents: bytes)
+        return PlantedOwnBand(
+            location: location, bytes: bytes, counter: counter, near: near, beyond: beyond, other: other)
+    }
+
+    /// A household of one writer that has published one item, and a reader (jump bound 8) that has read it.
+    static func readerOfOne(seed: UInt64) async throws -> (H, SwitchingReader, SeededGenerator) {
+        let household = await H.make(1)
+        try await household.settle()
+        var generator = SeededGenerator(seed: seed)
+        try await household.devices[0].save(Household.login(H.randomID(using: &generator), title: "known"))
+        try await household.devices[0].sync()
+        let reader = await SwitchingReader.make(household) { $0.maximumVersionJump = 8 }
+        try await reader.engine.sync()
+        return (household, reader, generator)
+    }
+
+    /// Review K5-2 (PoC `parkingLockNotReported`; M-R3, §7.11 "Beside a lock"): a lock met parking an own band's
+    /// version out of reach is reported and ends the pass: no further entry is admitted or parked. The threat is the
+    /// vault locking (here the merger's `admit` of `beyond` answering `locked`) part-way through the parking: before the
+    /// fix a bare pull reported nothing (`locked == false`) and parked `other` after the lock, and a `sync()` went on to
+    /// publish and reported the band as not joined instead of `locked`. Nothing was lost then either: what is not parked
+    /// is in the quarantine, and the band is fetched again.
+    @Test("a lock while parking an own band's version out of reach is reported, and nothing more is parked or written")
+    func lockWhileParking() async throws {
+        let (household, reader, seeded) = try await Self.readerOfOne(seed: 0xAF)
+        var generator = seeded
+        let index = try await household.device(reader.deviceID).band(of: H.randomID(using: &generator))
+        let planted = try await Self.plantOutOfReach(household, reader: reader, index: index, using: &generator)
+        await reader.stop.arm([planted.beyond], with: SyncKeyringError.locked)
+
+        let pulled = try await reader.engine.pull()
+        #expect(pulled.locked && pulled.stoppedBy == nil)
+        #expect(try await reader.engine.currentState().stash.isEmpty, "nothing parked after the lock")
+        let synced = try await reader.engine.sync()
+        #expect(synced.locked && synced.stoppedBy == nil)
+        #expect(synced.ownBandsNotJoined.isEmpty && synced.bandsWritten.isEmpty)
+        #expect(try await reader.engine.currentState().stash.isEmpty)
+        #expect(await household.base.allObjects[planted.location.name] == planted.bytes, "the band is as it was")
+
+        await reader.stop.arm([], with: nil)
+        let again = try await reader.engine.sync()
+        #expect(!again.locked && again.bandsWritten.contains(index))
+        let stashed = Set(try await reader.engine.currentState().stash.keys.map(\.recordID))
+        #expect(stashed.isSuperset(of: [planted.beyond, planted.other]))
+    }
+
+    /// Review K5-2, a publish of two dirty own bands: the lock met in the first band's parking loop ends the publish.
+    /// Before the fix the first band was reported not joined, the second was fetched (`fetched == 2`) and written after
+    /// the vault had locked, and `other` was admitted and parked after the lock.
+    @Test("a lock while parking in the first of two own bands ends the publish: the second is not fetched or written")
+    func lockWhileParkingEndsThePublish() async throws {
+        let (household, reader, seeded) = try await Self.readerOfOne(seed: 0xB0)
+        var generator = seeded
+        let twin = await household.device(reader.deviceID)
+        let ids = try await H.idsInDistinctBands(2, of: twin, seed: 0xB1)
+        let bands = [try await twin.band(of: ids[0]), try await twin.band(of: ids[1])].sorted()
+        let planted = try await Self.plantOutOfReach(household, reader: reader, index: bands[0], using: &generator)
+        for id in ids { try await reader.save(id, title: "the reader's own", version: 1) }
+        await reader.stop.arm([planted.beyond], with: SyncKeyringError.locked)
+        let objects = await household.base.allObjects
+
+        let report = try await reader.engine.publish()
+        #expect(report.locked && report.stoppedBy == nil)
+        #expect(report.fetched == 1, "the second band is not fetched")
+        #expect(report.bandsWritten.isEmpty && report.ownBandsNotJoined.isEmpty)
+        #expect(await household.base.allObjects == objects)
+        #expect(try await reader.engine.currentState().stash.isEmpty, "nothing admitted after the lock")
+
+        await reader.stop.arm([], with: nil)
+        let again = try await reader.engine.publish()
+        #expect(!again.locked && again.bandsWritten.sorted() == bands)
+        let stashed = Set(try await reader.engine.currentState().stash.keys.map(\.recordID))
+        #expect(stashed.isSuperset(of: [planted.beyond, planted.other]))
+    }
+
+    /// Review K5-2, the verify loop and the parking loop's entry: a lock met at a later band's `verifyBand` (the port
+    /// allows it, though production verifies locked) is reported and ends the pull there, and the own band read before it
+    /// has none of its versions out of reach admitted or parked after the lock. Before the fix the verify loop only
+    /// deferred the band, the pull fetched every later band, and the parking loop asked the merger for each own entry.
+    @Test("a lock at a later band's verify ends the pull, and parks nothing of an own band read before it")
+    func lockAtALaterVerify() async throws {
+        let (household, reader, seeded) = try await Self.readerOfOne(seed: 0xB2)
+        var generator = seeded
+        // A third device, whose bands come after the reader's in name order; its first sync writes all of them.
+        let late = await household.device(H.deviceIDs[2])
+        try await late.save(Household.login(H.randomID(using: &generator), title: "C's"))
+        try await late.sync()
+        let index = try await household.device(reader.deviceID).band(of: H.randomID(using: &generator))
+        let planted = try await Self.plantOutOfReach(household, reader: reader, index: index, using: &generator)
+        let lateFirst = BandLocation(vaultID: H.vault, device: H.deviceIDs[2], index: 0)
+        #expect(planted.location.name < lateFirst.name)
+        await reader.keyring.armVerify(of: lateFirst.name, with: SyncKeyringError.locked)
+
+        let report = try await reader.engine.pull()
+        #expect(report.locked && report.stoppedBy == nil)
+        #expect(report.fetched == 2, "the own band and the late device's first, and no more")
+        #expect(await reader.store.record(RecordKey(recordID: planted.near, kind: .item)) != nil)
+        #expect(try await reader.engine.currentState().stash.isEmpty, "nothing admitted after the lock")
+
+        await reader.keyring.armVerify(of: nil)
+        let again = try await reader.engine.pull()
+        #expect(!again.locked)
+        let stashed = Set(try await reader.engine.currentState().stash.keys.map(\.recordID))
+        #expect(stashed.isSuperset(of: [planted.beyond, planted.other]))
+    }
+
     /// Review K1-2, the stash: what a pass joins first is what earlier passes kept aside for a later version (here
     /// `scanStatus` entries an earlier version passed over, joined after an upgrade). The keyring's answer reaching the
     /// engine there, through the merger, ends the pass before anything is fetched: nothing of the join is committed,
