@@ -210,12 +210,13 @@ struct BandPassedOverTests {
         #expect(try await Self.accepted(of: [n1ID, n2ID], by: late.engine).isEmpty)
     }
 
-    /// Review Info K: what a joined stash entry supersedes leaves the quarantine. C, a live device of the later version
-    /// with a buggy client, carries two entries of one record in a band: version 1 that does not open and version 2.
-    /// A, of the earlier version, keeps both unread; upgraded, it refuses version 1 alone (kept aside), joins version 2,
-    /// and then releases version 1, which C's own later version supersedes. Before the fix the quarantine kept it.
-    @Test("a stashed version joined at an upgrade releases what it supersedes from the quarantine")
-    func joinedStashEntryReleasesQuarantine() async throws {
+    /// Review Info K, as review finding R7-2 left it: C, a live device of the later version with a buggy client,
+    /// carries two entries of one record in a band: version 1 that does not open and version 2. A, of the earlier
+    /// version, keeps both unread; upgraded, it refuses version 1 alone (kept aside), joins version 2, and both leave
+    /// the stash. C's later version takes nothing out of the quarantine: only the same bytes joined do, so version 1
+    /// stays there for the person.
+    @Test("a stashed version joined at an upgrade leaves the stash, and takes nothing else out of the quarantine")
+    func joinedStashEntryLeavesQuarantineAlone() async throws {
         let (household, a, generator) = try await Self.reader(seed: 0x9077)
         var ids = generator
         let recordID = H.randomID(using: &ids)
@@ -242,7 +243,12 @@ struct BandPassedOverTests {
         #expect(report.recordsRefused.map(\.name) == ["stash/" + c.deviceID.uuidString])
         #expect(await a.store.record(Self.key(recordID)) == good)
         let state = try await upgraded.currentState()
-        #expect(state.quarantine.isEmpty && state.stash.isEmpty)
+        #expect(state.stash.isEmpty)
+        #expect(
+            state.quarantine == [
+                QuarantinedRecord(
+                    record: BandRecord(key: Self.key(recordID), row: junk, erasure: nil), carriedBy: c.deviceID)
+            ])
     }
 
     /// Review finding NEW-6, how the stash keeps a carrier's bands: a later band replaces what an earlier one held, a

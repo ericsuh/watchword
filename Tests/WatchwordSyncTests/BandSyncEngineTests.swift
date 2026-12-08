@@ -172,11 +172,12 @@ struct BandSyncEngineTests {
         #expect(try await b.item(id).title == "kept")
     }
 
-    /// Review note I1: a version refused for a reason of the reader's own is kept aside, and once the same carrier's
-    /// band holds a later version of the record, joined, the entry leaves: the carrier's later state contains its
-    /// earlier one. Before, only the same bytes took an entry out, so stale entries stayed and filled the carrier's share.
-    @Test("a version kept aside leaves the quarantine once its carrier's later version is joined")
-    func supersededQuarantineEntryLeaves() async throws {
+    /// Review note I1, as review finding R7-2 left it: a version refused for a reason of the reader's own is kept aside,
+    /// and a later version of the record from the same carrier, joined, does not take it out: the carrier's band may
+    /// carry the earlier version beside the later one, unjoined, after its store was rolled back. It stays for the
+    /// person, within the carrier's share; the same bytes joined take it out (`releaseNeedsTheSameBytes`).
+    @Test("a version kept aside stays in the quarantine when its carrier's later version is joined")
+    func supersededQuarantineEntryStays() async throws {
         let household = await H.make(2)
         let (a, b) = (household.devices[0], household.devices[1])
         var generator = SeededGenerator(seed: 0x11_01)
@@ -198,7 +199,7 @@ struct BandSyncEngineTests {
         try await b.sync()
         #expect(try await engine.pull().recordsRefused.isEmpty)
         #expect(try await a.item(x).title == "B's second edit")
-        #expect(try await a.state().quarantine.isEmpty)
+        #expect(try await a.state().quarantine.count == 1)
     }
 
     /// Review note I4: a permanent deletion of a row at U5's ceiling would be stamped above it, and every reader would

@@ -494,7 +494,7 @@ public actor BandSyncEngine {
         let highWater = try await vaultHighWater(state)
         var next = state
         var working = Working(erasures: state.erasures)
-        var joined: [(BandRecord, carriedBy: UUID)] = []
+        var joined: [BandRecord] = []
         for (key, kept) in learned {
             let name = "stash/" + key.carriedBy.uuidString
             guard let kind = carriedKind(key.rawKind),
@@ -509,7 +509,7 @@ public actor BandSyncEngine {
                 }
                 try await join(record, into: &working, state: next)
                 Self.unstash(kept, at: key, in: &next)
-                joined.append((record, carriedBy: key.carriedBy))
+                joined.append(record)
             } catch let error where Self.defers(error) {
                 working = before
                 if case SyncKeyringError.locked = error {
@@ -529,9 +529,9 @@ public actor BandSyncEngine {
         }
         guard try await commit(working, report: &report) else { return }
         try await settle(working, into: &next, currentKey: currentKey)
-        // What a joined entry supersedes in the quarantine leaves it, as after a band's join (review Info K).
-        for (record, carrier) in joined {
-            Self.release(supersededBy: record, carriedBy: carrier, reader: deviceID, in: &next)
+        // The same bytes kept aside in the quarantine leave it, as after a band's join (review Info K, R7-2).
+        for record in joined {
+            Self.release(joined: record, in: &next)
         }
         state = next
         try await stateStore.saveBandState(state)
@@ -877,7 +877,7 @@ public actor BandSyncEngine {
             opaqueHigh = kept.reduce(opaqueHigh) { max($0, $1.version) }
             try await settle(working, into: &next, currentKey: currentKey)
             for record in joinedRecords {
-                Self.release(supersededBy: record, carriedBy: location.device, reader: deviceID, in: &next)
+                Self.release(joined: record, in: &next)
                 // A version kept for this carrier's bands that is joined now is in the store's row: it is carried no
                 // longer.
                 Self.unstash(OpaqueBandRecord(record), at: StashKey(record, carriedBy: location.device), in: &next)
@@ -1020,7 +1020,7 @@ public actor BandSyncEngine {
         guard try await commit(working, report: &report) else { return waiting.map { ($0, intrinsic: false) } }
         try await settle(working, into: &next, currentKey: currentKey)
         for entry in joined {
-            Self.release(supersededBy: entry.record, carriedBy: entry.carriedBy, reader: deviceID, in: &next)
+            Self.release(joined: entry.record, in: &next)
         }
         for (name, awaiting) in awaitingRetry where !unresolved.contains(name) {
             remember(name, token: awaiting.token, outcome: outcomes[name] ?? .retry, state: &next)
@@ -1039,38 +1039,17 @@ public actor BandSyncEngine {
         return highest
     }
 
-    /// Takes out of the quarantine every version of a record that one joined from the same carrier holds (review note
-    /// I1, `holds`). Without this a refused version stayed after its writer moved the record on, and filled the
-    /// carrier's share of the quarantine. A version of another writer's or carrier's is never taken to hold it, whatever
-    /// its number (review finding R5-1), nor this device's own later one (review finding R6-3).
-    static func release(
-        supersededBy record: BandRecord, carriedBy carrier: UUID, reader: UUID, in state: inout BandSyncState
-    ) {
+    /// Takes out of the quarantine every entry that is `record`'s own bytes, now joined into the store's row (ADR 0011,
+    /// the invariant's exit 1: a successful join, or the same bytes). Nothing else takes an entry out but the person
+    /// (exit 3). A later version is not taken to hold an earlier one, whoever wrote or carried it (review finding
+    /// R7-2): not another writer's or carrier's (review finding R5-1), not this device's own (review finding R6-3),
+    /// and not the carrier's own either, whose signed band may carry the earlier version beside the later one, unjoined,
+    /// after its store was rolled back (A8 on the carrier). Stale entries stay until the person discards them, within
+    /// each carrier's share (`maximumQuarantinedPerDevice`, past which `quarantineFull` counts what is not kept): an
+    /// accepted residual (ADR 0011).
+    static func release(joined record: BandRecord, in state: inout BandSyncState) {
         guard !state.quarantine.isEmpty else { return }
-        state.quarantine = state.quarantine.filter {
-            !($0.carriedBy == carrier && $0.record.key == record.key
-                && holds(record, $0.record, carriedBy: carrier, reader: reader))
-        }
-    }
-
-    /// Whether `newer`, read from `carrier`'s band, holds everything `older` did, which the quarantine kept of the same
-    /// carrier: the same bytes; or, for each part `older` has, a later version written by the carrier itself, holding
-    /// the same erasure. A writer's later version contains its earlier one only if it joined it first (P3), so the
-    /// writer's word is taken only where the band's signer is that writer (the entry's writer is otherwise a claim,
-    /// review Info G), and never where the writer is this device (`reader`), whose store may have been rolled back
-    /// since (A8, review finding R6-3). A joined erasure holds nothing by its stamp, since joins carry the latest stamp
-    /// of any writer. Where it cannot tell, it says no, and both are kept.
-    static func holds(_ newer: BandRecord, _ older: BandRecord, carriedBy carrier: UUID, reader: UUID) -> Bool {
-        if newer == older { return true }
-        guard carrier != reader else { return false }
-        if let old = older.row {
-            guard let new = newer.row, new.deviceID == carrier, old.deviceID == carrier, new.version > old.version
-            else { return false }
-        }
-        if let old = older.erasure {
-            guard newer.erasure == old else { return false }
-        }
-        return true
+        state.quarantine = state.quarantine.filter { $0.record != record }
     }
 
     /// The checks a passed-over record can have without being read (review findings N5 and NEW-6): U5's ceiling, its
