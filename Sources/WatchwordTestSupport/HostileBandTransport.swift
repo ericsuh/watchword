@@ -154,7 +154,6 @@ public actor HostileBandTransport: BandTransport {
         unreadablePrefixes.insert(prefix)
     }
 
-    /// Makes every listing of exactly `prefix` throw `objectUnreadable` until healed.
     /// Makes a listing of `prefix` fail with `error` (by default one that does not stop a sync) until `heal`.
     public func makeUnlistable(prefix: String, error: SyncTransportError? = nil) {
         unlistablePrefixes[prefix] = error ?? .objectUnreadable(prefix)

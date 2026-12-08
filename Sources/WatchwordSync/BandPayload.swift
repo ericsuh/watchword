@@ -80,6 +80,16 @@ public struct OpaqueBandRecord: Sendable, Hashable {
     }
 }
 
+extension OpaqueBandRecord {
+    /// A record of a kind this device carries, as a band encodes it: how the stash keeps a version this device could not
+    /// join (review finding R6-1), the same bytes a reader that passes the kind over keeps.
+    public init(_ record: BandRecord) {
+        self.init(
+            recordID: record.key.recordID, rawKind: record.key.kind.rawValue, entry: BandPayload.entry(record),
+            version: max(record.row?.version ?? 0, record.erasure?.stamp.version ?? 0))
+    }
+}
+
 /// The plaintext of a band (ADR 0011, decision 1). It travels sealed under the vault key in an envelope of kind
 /// `.syncBand`, inside a `BandObject`. Prototype phase 1.
 ///

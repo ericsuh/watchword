@@ -727,4 +727,40 @@ extension AdversarialBandSyncTests {
         #expect(try await fresh.item(y).title == "A's edit of R's item")
         #expect(await fresh.store.record(lateRow.key) == nil)
     }
+
+    /// Review Info I. A1 plants enough names under this device's own prefix that the transport refuses to list it
+    /// (`listingTooLarge`). A device writes nothing without its own listing (open question 4), so no edit of its reaches
+    /// anyone for as long as the names stay: a stop A1 can make for good, which used to be reported only as one
+    /// device among `listingsDeferred`. It is reported on its own now (`ownBandsUnlisted`), at every sync, with the
+    /// transport's error, so the person can be told their changes are not leaving the device; nothing is written over
+    /// bands this device could not list.
+    @Test("an own prefix that cannot be listed is reported as such at every sync, and nothing is written")
+    func ownPrefixUnlistedIsReported() async throws {
+        let household = await H.make(2)
+        try await household.settle()
+        let hostile = HostileBandTransport(base: household.base)
+        let a = BandTestClient(
+            deviceID: household.devices[0].deviceID, vaultID: H.vault, keys: household.keys, transport: hostile,
+            store: household.devices[0].store, stateStore: household.devices[0].stateStore)
+        var generator = SeededGenerator(seed: 0xA605)
+        let id = H.randomID(using: &generator)
+        try await a.save(H.login(id, title: "not published while the prefix cannot be listed"))
+        let prefix = BandLocation.prefix(H.vault, device: a.deviceID)
+        await hostile.makeUnlistable(prefix: prefix, error: .listingTooLarge(prefix))
+        #expect(try await a.pull().ownBandsUnlisted == .listingTooLarge(prefix))
+        for _ in 0..<3 {
+            let report = try await a.sync()
+            #expect(report.ownBandsUnlisted == .listingTooLarge(prefix))
+            #expect(report.bandsWritten.isEmpty)
+        }
+        #expect(try await a.publish().ownBandsUnlisted == .listingTooLarge(prefix))
+        try await household.devices[1].pull()
+        #expect(await household.devices[1].store.record(RecordKey(recordID: id, kind: .item)) == nil)
+        // Once the names are gone the edit is published, and nothing is reported.
+        await hostile.heal()
+        let healed = try await a.sync()
+        #expect(healed.ownBandsUnlisted == nil && !healed.bandsWritten.isEmpty)
+        try await household.devices[1].pull()
+        #expect(try await household.devices[1].item(id).title == "not published while the prefix cannot be listed")
+    }
 }

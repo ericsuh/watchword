@@ -10,7 +10,9 @@ import WatchwordSync
 /// merge is the real `ItemMerge`), and the engine. `save` does what `VaultSession.save` does to the store, as
 /// `SyncTestClient.save` does; `delete` is the engine's own permanent deletion. A client of the later version
 /// (`carriesScanStatus`, or after `upgrade()`) also carries `scanStatus` records, joined by `StatusJoinMerger`, and
-/// writes them (`observe`); one of the earlier version passes them over (ADR 0011, departure 9).
+/// writes them (`observe`); one of the earlier version passes them over (ADR 0011, departure 9). With a `switchboard`,
+/// merges of the records it names fail (review Info K: what makes a version be carried beside), and `configure` sets
+/// the engine's bounds (a small band or stash).
 public actor BandTestClient {
     public static let schemaVersions: [EnvelopeKind: UInt64] = [.item: ItemCodec.schemaVersion]
 
@@ -26,6 +28,8 @@ public actor BandTestClient {
     private var generator: SeededGenerator
     /// The engine of the later version, once this client carries `scanStatus`; `engine` until then.
     private var upgradedEngine: BandSyncEngine?
+    private nonisolated let switchboard: MergeSwitch?
+    private nonisolated let configure: @Sendable (inout BandSyncConfiguration) -> Void
 
     /// Whether this client carries `scanStatus` records.
     public var carriesScanStatus: Bool { upgradedEngine != nil }
@@ -36,9 +40,12 @@ public actor BandTestClient {
     public init(
         deviceID: UUID, vaultID: UUID, keys: FakeAccountKeys, transport: any BandTransport, bandCount: Int = 32,
         store: InMemoryRecordStore = InMemoryRecordStore(),
-        stateStore: InMemoryBandStateStore = InMemoryBandStateStore(), carriesScanStatus: Bool = false
+        stateStore: InMemoryBandStateStore = InMemoryBandStateStore(), carriesScanStatus: Bool = false,
+        switchboard: MergeSwitch? = nil, configure: @escaping @Sendable (inout BandSyncConfiguration) -> Void = { _ in }
     ) {
         self.deviceID = deviceID
+        self.switchboard = switchboard
+        self.configure = configure
         self.vaultID = vaultID
         self.store = store
         self.stateStore = stateStore
@@ -50,24 +57,33 @@ public actor BandTestClient {
             carriesScanStatus
             ? Self.laterEngine(
                 vaultID: vaultID, deviceID: deviceID, store: store, stateStore: stateStore, transport: transport,
-                keyring: keyring, bandCount: bandCount) : nil
+                keyring: keyring, bandCount: bandCount, switchboard: switchboard, configure: configure) : nil
+        var configuration = BandSyncConfiguration(schemaVersions: Self.schemaVersions, bandCount: bandCount)
+        configure(&configuration)
+        let base = FakeItemMerger(keyring: keyring)
         engine = BandSyncEngine(
             vaultID: vaultID, deviceID: deviceID, store: store, stateStore: stateStore, transport: transport,
-            keyring: keyring, merger: FakeItemMerger(keyring: keyring),
-            configuration: BandSyncConfiguration(schemaVersions: Self.schemaVersions, bandCount: bandCount))
+            keyring: keyring,
+            merger: switchboard.map { SwitchableBandMerger(base: base, switchboard: $0) as any BandRecordMerger }
+                ?? base,
+            configuration: configuration)
     }
 
     /// The later version's engine over the same store, state and transport: it carries `scanStatus` too.
     private static func laterEngine(
         vaultID: UUID, deviceID: UUID, store: InMemoryRecordStore, stateStore: InMemoryBandStateStore,
-        transport: any BandTransport, keyring: FakeSyncKeyring, bandCount: Int
+        transport: any BandTransport, keyring: FakeSyncKeyring, bandCount: Int, switchboard: MergeSwitch?,
+        configure: (inout BandSyncConfiguration) -> Void
     ) -> BandSyncEngine {
         var schemas = schemaVersions
         schemas[.scanStatus] = 1
+        var configuration = BandSyncConfiguration(schemaVersions: schemas, bandCount: bandCount)
+        configure(&configuration)
         return BandSyncEngine(
             vaultID: vaultID, deviceID: deviceID, store: store, stateStore: stateStore, transport: transport,
-            keyring: keyring, merger: StatusJoinMerger(keyring: keyring),
-            configuration: BandSyncConfiguration(schemaVersions: schemas, bandCount: bandCount))
+            keyring: keyring,
+            merger: SwitchableStatusMerger(base: StatusJoinMerger(keyring: keyring), switchboard: switchboard),
+            configuration: configuration)
     }
 
     /// Upgrades this client to the later version, which carries `scanStatus`: its next sync joins what it kept of the
@@ -76,7 +92,7 @@ public actor BandTestClient {
         if upgradedEngine == nil {
             upgradedEngine = Self.laterEngine(
                 vaultID: vaultID, deviceID: deviceID, store: store, stateStore: stateStore, transport: transport,
-                keyring: keyring, bandCount: bandCount)
+                keyring: keyring, bandCount: bandCount, switchboard: switchboard, configure: configure)
         }
     }
 
@@ -132,6 +148,30 @@ public actor BandTestClient {
             }
         }
         return held
+    }
+
+    /// Every entry of the ignorable kind `rawKind`, which no client carries, that this client keeps for a band (in its
+    /// stash, under any carrier).
+    public func heldPassedOver(rawKind: UInt8) async throws -> Set<OpaqueBandRecord> {
+        var held: Set<OpaqueBandRecord> = []
+        for (key, kept) in try await activeEngine.currentState().stash where key.rawKind == rawKind {
+            held.formUnion(kept.records)
+        }
+        return held
+    }
+
+    /// Every version of an item this client keeps beside its store (in its stash, for its own bands or a retired
+    /// carrier's): versions it could not join, which its bands carry beside the store's row (ADR 0011, the invariant).
+    public func itemsKeptBeside() async throws -> [Item] {
+        var kept: [Item] = []
+        for (key, entries) in try await activeEngine.currentState().stash
+        where key.rawKind == EnvelopeKind.item.rawValue {
+            for entry in entries.records {
+                guard let row = try BandPayload.record(entry, kind: .item, vaultID: vaultID).row else { continue }
+                kept.append(try await keyring.openItem(row))
+            }
+        }
+        return kept
     }
 
     /// Creates or replaces an item, as `VaultSession.save` does: a version above every one held, history kept,
@@ -205,16 +245,18 @@ public actor BandTestClient {
 
     /// A validly sealed and signed band of this device at `index`, holding `records` as given, at `counter`: what a
     /// device of the account (a buggy client, or a member planting junk under its own name) could upload. With
-    /// `counters` it carries that table instead of one naming only this band.
+    /// `counters` it carries that table instead of one naming only this band, and with `passedOver` those entries of
+    /// kinds the band's readers may not carry.
     public func signedBand(
-        index: Int, counter: UInt64, records: [BandRecord], counters: [UInt64]? = nil
+        index: Int, counter: UInt64, records: [BandRecord], counters: [UInt64]? = nil,
+        passedOver: [OpaqueBandRecord] = []
     ) async throws -> [UInt8] {
         let location = BandLocation(vaultID: vaultID, device: deviceID, index: index)
         var table = counters ?? Array(repeating: 0, count: bandCount)
         table[index] = counter
         let payload = BandPayload(
             vaultID: vaultID, device: deviceID, index: index, bandCount: bandCount, counter: counter, counters: table,
-            records: records)
+            records: records, passedOverRecords: passedOver)
         let keyID = try await keyring.currentKeyID(vaultID: vaultID)
         let envelope = try await keyring.sealBand(
             payload.encoded(),

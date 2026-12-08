@@ -143,6 +143,11 @@ public actor MergeSwitch {
         failing = []
     }
 
+    /// Makes merges of exactly `recordIDs` fail from now on.
+    public func fail(_ recordIDs: Set<UUID>) {
+        failing = recordIDs
+    }
+
     public func fails(_ recordID: UUID) -> Bool {
         failing.contains(recordID)
     }

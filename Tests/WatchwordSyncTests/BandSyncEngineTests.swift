@@ -455,9 +455,8 @@ struct BandSyncEngineTests {
 
     /// Review finding NEW-5, for a row of another device's: the store holds B's version, which contains A's published
     /// one; the merge of the two fails, so A's band, written for an edit beside it, carries A's version on beside B's
-    /// row, which it writes too (R5-1, Info C: a row of another device's is no more held back than an own one). When
-    /// the merge succeeds it keeps B's row, which covers nothing of A's by writer, so A's version is still carried: it
-    /// is A's to supersede, and every reader's join of the two keeps B's anyway.
+    /// row, which it writes too (R5-1, Info C: a row of another device's is no more held back than an own one). Once the
+    /// merge succeeds, the join is what ends the carry (ADR 0011, the invariant): A's version leaves the stash.
     @Test("a row of another device beside a version its band's join refused is written at once")
     func rowOfAnotherDeviceWrittenBesideARefusedVersion() async throws {
         let household = await H.make(2)
@@ -492,8 +491,9 @@ struct BandSyncEngineTests {
         #expect(try await early.pull().listingsDeferred == [b.deviceID])
         #expect(try await early.item(x).title == "B on top of C")
         await switchboard.heal()
-        try await engine.sync()
+        #expect(try await engine.sync().carriedUnjoined.isEmpty)
         #expect(try await a.item(x).title == "B on top of C")
+        #expect(try await a.state().stash.isEmpty)
     }
 
     /// Review finding N2, U5's jump bound: A's own band holds a version far above anything A's store holds now (the
@@ -577,8 +577,8 @@ struct BandSyncEngineTests {
     /// Review finding R5-1, "holds" across writers: two copies of an own band hold versions of one record by two other
     /// devices, G's at version 2 and R's at version 1, concurrent edits. The first copy's is joined; this device's merge
     /// of the second with it fails, so the second is carried on beside it. A higher version of another writer was
-    /// taken to hold it, so it was dropped from the carry and left the band; "holds" is now believed only of one
-    /// writer's versions, and a reader that joins the band keeps both edits.
+    /// taken to hold it, so it was dropped from the carry and left the band; now only a join that succeeds here ends a
+    /// carry (ADR 0011, the invariant), and a reader that joins the band keeps both edits.
     @Test("a version carried on is never taken to be held by another writer's higher version")
     func carriedVersionNotHeldByAnotherWriter() async throws {
         let household = await H.make(2, conflicts: .keepBoth)
