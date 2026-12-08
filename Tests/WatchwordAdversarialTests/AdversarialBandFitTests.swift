@@ -253,6 +253,56 @@ extension AdversarialBandSyncTests {
         #expect(after > beside)
     }
 
+    /// Review finding R7-4, at the boundary: a merge that changes the store's records but leaves the fit exactly as the
+    /// write made it writes nothing. Decision 3's adversary M, while trusted, writes six entries into band 5 for every
+    /// older reader to hand on once it is revoked; A's limit leaves room for its own item and four of them, with 40
+    /// bytes short of a fifth. B's small edit in the band changes the store's records by less than a slot: the same four
+    /// fit, and the band is not written again.
+    @Test("a waiting band is not written again for a merge that leaves its fit as it was")
+    func waitingBandNotRewrittenForAnEqualFit() async throws {
+        var (household, a, generator) = try await H.passingReader(seed: 0xB710)
+        let index = 5
+        try await a.save(H.login(try await H.id(inBand: index, of: a, using: &generator), title: "A's own"))
+        try await a.sync()
+        let m = await household.device(H.randomID(using: &generator))
+        let ids = try await Self.fill(index, of: m, limit: 64 << 10, count: 6, household, using: &generator)
+        try await a.sync()
+        let keyID = try await m.keyring.currentKeyID(vaultID: H.vault)
+        let entries = ids.map { id in
+            OpaqueBandRecord(
+                BandRecord(
+                    key: H.statusKey(id),
+                    row: StoredRecord(
+                        recordID: id, kind: .scanStatus, vaultID: H.vault, keyID: keyID, version: 1,
+                        deviceID: m.deviceID, envelope: Array(repeating: 0x5A, count: 1024)),
+                    erasure: nil))
+        }.sorted { $0.recordID.precedes($1.recordID) }
+        var rows: [BandRecord] = []
+        for row in try await a.store.records(in: H.vault, kind: .item) where try await a.band(of: row.recordID) == index
+        {
+            rows.append(BandRecord(key: row.key, row: row, erasure: nil))
+        }
+        let fourth = BandPayload(
+            vaultID: H.vault, device: a.deviceID, index: index, bandCount: a.bandCount, counter: 0,
+            counters: Array(repeating: 0, count: a.bandCount), records: rows,
+            passedOverRecords: Array(entries.prefix(4))
+        ).encoded().count
+        let overhead = BandSyncEngine.sealingOverhead(
+            at: BandLocation(vaultID: H.vault, device: a.deviceID, index: index), keyID: keyID,
+            bandCount: a.bandCount)
+        let limit = fourth + overhead + entries[4].storedLength - 40
+        let reader = H.engine(of: a, transport: household.base) { $0.maximumBandLength = limit }
+        await household.keys.retire(device: m.deviceID)
+        let handOn = try await reader.sync()
+        #expect(handOn.bandsWritten == [index] && handOn.handOnDeferred == 2)
+        #expect(try await reader.currentState().handOnWaiting[index]?.handedOn == 4)
+        let b = await household.device(H.randomID(using: &generator))
+        try await b.save(H.login(try await H.id(inBand: index, of: b, using: &generator), title: "B"))
+        try await b.sync()
+        let merged = try await reader.sync()
+        #expect(merged.applied > 0 && merged.bandsWritten.isEmpty)
+    }
+
     /// The waiting state's end (mutation `N_waiting_never_cleared`): a band whose write takes everything it keeps
     /// stops waiting, and is not written again at the next sync. A's band waits under a 16 KiB limit; the same state
     /// under a limit with room for all of it is written once, whole, and then left alone. Threat as above.

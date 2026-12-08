@@ -214,7 +214,8 @@ struct BandPassedOverTests {
     /// carries two entries of one record in a band: version 1 that does not open and version 2. A, of the earlier
     /// version, keeps both unread; upgraded, it refuses version 1 alone (kept aside), joins version 2, and both leave
     /// the stash. C's later version takes nothing out of the quarantine: only the same bytes joined do, so version 1
-    /// stays there for the person.
+    /// stays there for the person. The same bytes kept aside earlier, as another carrier's (here planted in A's state:
+    /// out of reach when A met them, say), do leave it: they are joined now.
     @Test("a stashed version joined at an upgrade leaves the stash, and takes nothing else out of the quarantine")
     func joinedStashEntryLeavesQuarantineAlone() async throws {
         let (household, a, generator) = try await Self.reader(seed: 0x9077)
@@ -233,6 +234,10 @@ struct BandPassedOverTests {
                 index: index, counter: 50,
                 records: [junk, good].map { BandRecord(key: Self.key(recordID), row: $0, erasure: nil) }))
         #expect(try await a.sync().passedOver == 2)
+        var planted = try #require(try await a.stateStore.loadBandState(vaultID: H.vault))
+        let goodRecord = BandRecord(key: Self.key(recordID), row: good, erasure: nil)
+        planted.quarantine.insert(QuarantinedRecord(record: goodRecord, carriedBy: H.randomID(using: &ids)))
+        await a.stateStore.tamper(vaultID: H.vault, planted)
         var schemas = BandTestClient.schemaVersions
         schemas[.scanStatus] = 1
         let upgraded = BandSyncEngine(
