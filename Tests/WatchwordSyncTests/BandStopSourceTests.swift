@@ -1,0 +1,389 @@
+import Foundation
+import Testing
+import WatchwordEnvelope
+import WatchwordModel
+import WatchwordStore
+import WatchwordTestSupport
+
+@testable import WatchwordSync
+
+/// `FakeSyncKeyring` with two scripted failures: the band of `trigger` answers `digestError` (an engine made for the
+/// test has cached no band, so the first step that places `trigger` meets it), and `currentKeyID` answers
+/// `currentKeyError` from its `failFrom`th call on, counting from 1.
+private actor ScriptedBandKeyring: BandKeyring {
+    let base: FakeSyncKeyring
+    private var trigger: UUID?
+    private var digestError: (any Error)?
+    private var failFrom: Int?
+    private var currentKeyError: (any Error)?
+    private(set) var currentKeyCalls = 0
+
+    init(base: FakeSyncKeyring) { self.base = base }
+
+    func arm(digestOf id: UUID?, with error: (any Error)? = nil) {
+        trigger = id
+        digestError = error
+    }
+
+    /// `currentKeyID` fails from the `n`th call after this one on.
+    func failCurrentKey(after n: Int, with error: (any Error)?) {
+        failFrom = error == nil ? nil : currentKeyCalls + n
+        currentKeyError = error
+    }
+
+    func currentKeyID(vaultID: UUID) async throws -> UUID {
+        currentKeyCalls += 1
+        if let failFrom, currentKeyCalls >= failFrom, let currentKeyError { throw currentKeyError }
+        return try await base.currentKeyID(vaultID: vaultID)
+    }
+
+    func bandDigest(of recordID: UUID, vaultID: UUID, keyID: UUID) async throws -> UInt64 {
+        if recordID == trigger, let digestError { throw digestError }
+        return try await base.bandDigest(of: recordID, vaultID: vaultID, keyID: keyID)
+    }
+
+    func sealBand(_ payload: [UInt8], context: EnvelopeContext) async throws -> [UInt8] {
+        try await base.sealBand(payload, context: context)
+    }
+
+    func openBand(_ envelope: [UInt8], context: EnvelopeContext) async throws -> [UInt8] {
+        try await base.openBand(envelope, context: context)
+    }
+
+    func signBand(_ message: [UInt8], author: UUID) async throws -> [UInt8] {
+        try await base.signBand(message, author: author)
+    }
+
+    func verifyBand(_ signature: [UInt8], over message: [UInt8], author: UUID, vaultID: UUID) async throws {
+        try await base.verifyBand(signature, over: message, author: author, vaultID: vaultID)
+    }
+
+    func retiredAuthors(vaultID: UUID) async -> Set<UUID> { await base.retiredAuthors(vaultID: vaultID) }
+    func trustedAuthors(vaultID: UUID) async -> Set<UUID> { await base.trustedAuthors(vaultID: vaultID) }
+    func verificationEpoch(vaultID: UUID) async -> [UInt8] { await base.verificationEpoch(vaultID: vaultID) }
+}
+
+/// A failure of a type the engine does not know, from a state store: a phase 2 signed store refusing a save (its
+/// entitlement lost after a lock, a migration under way, a codec failure). Not the keyring's (review K4-2).
+struct ForeignStateFailure: Error, Equatable {}
+
+/// A band state store whose saves fail, once armed, with `ForeignStateFailure`.
+actor FailingBandStateStore: BandStateStore {
+    let base = InMemoryBandStateStore()
+    private var failing = false
+
+    func arm(_ on: Bool) { failing = on }
+
+    func loadBandState(vaultID: UUID) async throws -> BandSyncState? {
+        await base.loadBandState(vaultID: vaultID)
+    }
+
+    func saveBandState(_ state: BandSyncState) async throws {
+        if failing { throw ForeignStateFailure() }
+        await base.saveBandState(state)
+    }
+}
+
+/// Where a stop or a failure comes from decides what it is (review K4: the merge of PR #24's R8/R9 rounds, K4-2, K4-3,
+/// K4-4; docs/02-architecture.md §7.11, "What the engine does with the answer"). Only what a keyring or merger call
+/// threw is the keyring's stop (`stoppedBy`); a lock is reported beside it; anything else is thrown, a pull's and a
+/// publish's alike.
+@Suite("Band sync engine: where a stop comes from")
+struct BandStopSourceTests {
+    typealias H = BandHousehold
+
+    private static func scriptedEngine(
+        of client: BandTestClient, household: BandHousehold, limit: Int? = nil
+    ) -> (BandSyncEngine, ScriptedBandKeyring) {
+        let keyring = ScriptedBandKeyring(base: client.keyring)
+        var configuration = BandSyncConfiguration(schemaVersions: BandTestClient.schemaVersions)
+        if let limit { configuration.maximumBandLength = limit }
+        let engine = BandSyncEngine(
+            vaultID: H.vault, deviceID: client.deviceID, store: client.store, stateStore: client.stateStore,
+            transport: household.base, keyring: keyring, merger: FakeItemMerger(keyring: client.keyring),
+            configuration: configuration)
+        return (engine, keyring)
+    }
+
+    static let stops: [any Error & Sendable] = [
+        SyncKeyringError.notPermitted(BandHousehold.vault), ForeignKeyringFailure(),
+    ]
+
+    /// The entries the stash keeps of item `recordID` from `carrier`, by version.
+    static func stashedItem(_ recordID: UUID, from carrier: UUID, in state: BandSyncState) -> [UInt64] {
+        let slot = StashKey(recordID: recordID, rawKind: EnvelopeKind.item.rawValue, carriedBy: carrier)
+        return (state.stash[slot]?.records.map(\.version) ?? []).sorted()
+    }
+
+    static func expected(_ error: any Error) -> SyncKeyringError {
+        (error as? SyncKeyringError) ?? .other
+    }
+
+    /// The merge (M-R2): `settle`, which the base round made catch a lock after a join was committed (R9-2), meets the
+    /// keyring's answer about the vault the same way. The threat is a vault that stops being served (a marker loaded by
+    /// a concurrent call) after a stash join was committed: before the merge's rule the answer was thrown out of
+    /// `sync()` with the join in the store and the band state unsaved. Now it is reported (`stoppedBy`), every band is
+    /// marked, the state is saved with the join, nothing is published, and the next sync writes the band.
+    @Test(
+        "a stop while a pull places a joined own write in its band is reported, and every band is written later",
+        arguments: 0..<2)
+    func stopWhilePlacingAJoinedOwnWrite(_ which: Int) async throws {
+        let stop = Self.stops[which]
+        let household = await H.make(2)
+        let (a, b) = (household.devices[0], household.devices[1])
+        try await household.settle()
+        var generator = SeededGenerator(seed: 0x5E01)
+        let id = UUID.random(using: &generator)
+        try await b.save(H.login(id, title: "B's"))
+        try await a.save(H.login(id, title: "A's"))
+        let bRow = try #require(try await b.store.records(in: H.vault, kind: .item).first { $0.recordID == id })
+        let aRow = try #require(try await a.store.records(in: H.vault, kind: .item).first { $0.recordID == id })
+        var state = try await a.state()
+        state.stash[StashKey(recordID: id, rawKind: EnvelopeKind.item.rawValue, carriedBy: b.deviceID)] =
+            StashedEntries(counter: 1, records: [OpaqueBandRecord(BandRecord(key: bRow.key, row: bRow, erasure: nil))])
+        await a.stateStore.tamper(vaultID: H.vault, state)
+        let objects = await household.base.allObjects
+        let (engine, keyring) = Self.scriptedEngine(of: a, household: household)
+        await keyring.arm(digestOf: id, with: stop)
+
+        let report = try await engine.sync()
+        #expect(report.stoppedBy == Self.expected(stop) && !report.locked)
+        #expect(report.bandsWritten.isEmpty && report.fetched == 0)
+        #expect(await household.base.allObjects == objects)
+        let saved = try await a.state()
+        #expect(saved.dirtyBands == Set(0..<saved.bandCount))
+        #expect(Self.stashedItem(id, from: b.deviceID, in: saved).isEmpty)
+        let joined = try #require(try await a.store.records(in: H.vault, kind: .item).first { $0.recordID == id })
+        #expect(joined != aRow && joined != bRow)
+
+        await keyring.arm(digestOf: nil)
+        let again = try await engine.sync()
+        let band = try await a.band(of: id)
+        #expect(again.stoppedBy == nil && again.bandsWritten.contains(band))
+    }
+
+    /// K4-2's approach, every keyring call of a publish: the keyring's stop met placing an entry in its band, at each
+    /// step of a publish (the base round's `PublishLockStep`, with a stop instead of a lock), is `stoppedBy`, never
+    /// thrown, and nothing is written or half-saved (no band, no counter reserved). Each step asks the keyring to place
+    /// an entry this device keeps for its own band 5, and the stop lands there. These pin `keyed` at `handOnSlots` and
+    /// `contents`; the seal's is pinned by `BandKeyringStopTests.unknownErrorWhilePublishing`.
+    @Test(
+        "a stop at any step of a publish is reported, and nothing is written or half-saved",
+        arguments: PublishLockStep.allCases, 0..<2)
+    func stopInPublishIsReported(step: PublishLockStep, which: Int) async throws {
+        let stop = Self.stops[which]
+        let household = await H.make(1)
+        let a = household.devices[0]
+        try await household.settle()
+        var generator = SeededGenerator(seed: 0x5E02)
+        let limit = step == .tooLargeFromTheStore ? BandSyncEngineTests.lockLimit : nil
+        let (engine, keyring) = Self.scriptedEngine(of: a, household: household, limit: limit)
+        let keyID = try await a.keyring.currentKeyID(vaultID: H.vault)
+        switch step {
+        case .waitingBand:
+            break
+        case .tooLargeFromTheStore:
+            let first = try await H.id(inBand: 5, of: a, using: &generator)
+            try await a.save(H.login(first, title: "in band 5"))
+            #expect(try await engine.sync().bandsWritten == [5])
+            var rows: [StoredRecord] = []
+            for _ in 0..<5 {
+                rows.append(
+                    StoredRecord(
+                        recordID: try await H.id(inBand: 5, of: a, using: &generator), kind: .item, vaultID: H.vault,
+                        keyID: keyID, version: 1, deviceID: H.deviceIDs[1],
+                        envelope: Array(repeating: 0x5A, count: 16 << 10)))
+            }
+            try await a.store.commit(StoreChange(upserts: rows))
+            try await a.edit(first) { $0.title = "edited" }
+            let decided = try await engine.sync()
+            #expect(decided.ownBandsTooLarge.map(\.index) == [5] && decided.fetched == 1)
+        case .bandBeingWritten:
+            try await a.save(H.login(try await H.id(inBand: 5, of: a, using: &generator), title: "in band 5"))
+        }
+        let slotID = try await H.id(inBand: 5, of: a, using: &generator)
+        let status = try await H.status([1, 2], slotID, version: 1, by: a)
+        let entry = OpaqueBandRecord(BandRecord(key: status.key, row: status, erasure: nil))
+        var state = try await a.state()
+        state.stash[StashKey(recordID: slotID, rawKind: entry.rawKind, carriedBy: a.deviceID)] =
+            StashedEntries(counter: 1, records: [entry])
+        if step == .waitingBand {
+            state.handOnWaiting[5] = BandWaiting(
+                inputs: BandFitInputs(limit: 1, storeLength: 0, slots: []), handedOn: 0)
+        }
+        await a.stateStore.tamper(vaultID: H.vault, state)
+        let objects = await household.base.allObjects
+        await keyring.arm(digestOf: slotID, with: stop)
+
+        let report = try await engine.sync()
+        #expect(report.stoppedBy == Self.expected(stop) && !report.locked, "\(step)")
+        #expect(report.bandsWritten.isEmpty, "\(step)")
+        #expect(report.fetched == (step == .bandBeingWritten ? 1 : 0), "\(step)")
+        #expect(await household.base.allObjects == objects, "\(step)")
+        #expect(try await a.state().counter == state.counter, "\(step)")
+
+        await keyring.arm(digestOf: nil)
+        let again = try await engine.sync()
+        #expect(again.stoppedBy == nil, "\(step)")
+        switch step {
+        case .waitingBand, .bandBeingWritten: #expect(again.bandsWritten == [5], "\(step)")
+        case .tooLargeFromTheStore: #expect(again.ownBandsTooLarge.map(\.index) == [5], "\(step)")
+        }
+    }
+
+    /// K4-2 (PoC `stateStoreFailureInPublish`): a failure of the state store, of a type the engine does not know, is no
+    /// answer of the keyring's. The threat is a phase 2 signed state store that refuses a save (entitlement lost, a
+    /// codec error) being reported as `stoppedBy == .other`, which says the keyring failed, while `sync()` returns
+    /// normally and the caller believes the store sound. Before the fix a pull threw it and a publish reported it.
+    @Test("a state store's failure is thrown by a publish as by a pull, never reported as the keyring's stop")
+    func stateStoreFailureInPublishIsThrown() async throws {
+        let household = await H.make(1)
+        var generator = SeededGenerator(seed: 0x5E03)
+        try await household.devices[0].save(H.login(UUID.random(using: &generator), title: "Bank"))
+        try await household.devices[0].sync()
+        let deviceID = H.deviceIDs[1]
+        await household.keys.trust(device: deviceID)
+        let keyring = FakeSyncKeyring(deviceID: deviceID, keys: household.keys)
+        let stateStore = FailingBandStateStore()
+        let engine = BandSyncEngine(
+            vaultID: H.vault, deviceID: deviceID, store: InMemoryRecordStore(), stateStore: stateStore,
+            transport: household.base, keyring: keyring, merger: FakeItemMerger(keyring: keyring),
+            configuration: BandSyncConfiguration(schemaVersions: BandTestClient.schemaVersions))
+        let objects = await household.base.allObjects
+        await stateStore.arm(true)
+        await #expect(throws: ForeignStateFailure()) { try await engine.pull() }
+        await #expect(throws: ForeignStateFailure()) { try await engine.publish() }
+        await #expect(throws: ForeignStateFailure()) { try await engine.sync() }
+        #expect(await household.base.allObjects == objects)
+
+        await stateStore.arm(false)
+        let report = try await engine.sync()
+        #expect(report.stoppedBy == nil && report.applied == 1 && !report.bandsWritten.isEmpty)
+    }
+
+    /// K4-3 (PoC `transportErrorFromKeyring`): a transport's error that reaches the engine through a keyring call (a
+    /// production keyring touches no transport, but nothing in the port forbids it) is the keyring's failure, not the
+    /// band's and not a reason of the reader's own about one record. The threat: it used to fall to the record loop's
+    /// catch-all, refusing a genuine record and keeping it aside in the quarantine. Now it ends the pass, a pull's and a
+    /// publish's: `stoppedBy == .other`, nothing refused or kept aside, and the next sync joins and writes.
+    @Test("a transport error from a keyring call ends the pass and keeps nothing aside, in a pull and a publish")
+    func transportErrorFromKeyringEndsThePass() async throws {
+        #expect(BandSyncEngine.endsPass(SyncTransportError.objectUnreadable("x")))
+        #expect(BandSyncEngine.endsPass(BandTransportError.changedSinceLastRead("x")))
+        let household = await H.make(1)
+        var generator = SeededGenerator(seed: 0x5E04)
+        let id = UUID.random(using: &generator)
+        try await household.devices[0].save(H.login(id, title: "Bank"))
+        try await household.devices[0].sync()
+        let reader = await SwitchingReader.make(household)
+        await reader.keyring.arm(.digest, with: SyncTransportError.objectUnreadable("x"))
+        let report = try await reader.engine.pull()
+        #expect(report.stoppedBy == .other && report.recordsRefused.isEmpty && report.applied == 0)
+        let state = try await reader.engine.currentState()
+        #expect(state.quarantine.isEmpty && state.refused.isEmpty)
+
+        await reader.keyring.arm(nil)
+        #expect(try await reader.engine.pull().applied == 1)
+        try await reader.save(H.randomID(using: &generator), title: "the reader's own", version: 1)
+        await reader.keyring.arm(.seal, with: SyncTransportError.objectUnreadable("x"))
+        let objects = await household.base.allObjects
+        let published = try await reader.engine.publish()
+        #expect(published.stoppedBy == .other && published.bandsWritten.isEmpty)
+        #expect(await household.base.allObjects == objects)
+        await reader.keyring.arm(nil)
+        let healed = try await reader.engine.publish()
+        #expect(healed.stoppedBy == nil && !healed.bandsWritten.isEmpty)
+    }
+
+    /// K4-4: `currentKeyID` asked again by `fetchAndJoin` (a publish's join of an own band's copy is its second call)
+    /// used to be `try?`, so the keyring's stop there carried on unnoticed and a storage failure was swallowed. The
+    /// threat is a vault that stops being served between the publish's first question and the join of its own band's
+    /// copy: the publish wrote the band anyway. Now the stop ends the publish with nothing fetched or written, and a
+    /// storage failure is thrown.
+    @Test("the keyring's stop or a storage failure at a publish's second currentKeyID", arguments: 0..<3)
+    func secondCurrentKeyInPublish(_ which: Int) async throws {
+        let household = await H.make(2)
+        let b = household.devices[1]
+        var generator = SeededGenerator(seed: 0x5E05)
+        try await b.save(H.login(UUID.random(using: &generator), title: "B's own"))
+        let (engine, keyring) = Self.scriptedEngine(of: b, household: household)
+        let error: any Error = which < 2 ? Self.stops[which] : LocalStoreFailure()
+        let objects = await household.base.allObjects
+        await keyring.failCurrentKey(after: 2, with: error)
+        if which < 2 {
+            let report = try await engine.publish()
+            #expect(report.stoppedBy == Self.expected(error))
+            #expect(report.bandsWritten.isEmpty && report.fetched == 0)
+        } else {
+            await #expect(throws: LocalStoreFailure()) { try await engine.publish() }
+        }
+        #expect(await household.base.allObjects == objects)
+        await keyring.failCurrentKey(after: 0, with: nil)
+        #expect(try await engine.publish().bandsWritten.count == b.bandCount)
+    }
+
+    /// K4-4, the stash join: its `currentKeyID` (a pull's second call when the stash holds a version of a carried
+    /// kind) is asked before anything is joined, so the keyring's stop there ends the pass with nothing committed and
+    /// the entry still in the stash, and a storage failure is thrown. Before the fix the stash's version was joined into
+    /// the store and the pass went on.
+    @Test("the keyring's stop or a storage failure at the stash join's currentKeyID", arguments: 0..<3)
+    func stashJoinCurrentKey(_ which: Int) async throws {
+        let household = await H.make(2)
+        let (a, b) = (household.devices[0], household.devices[1])
+        try await household.settle()
+        var generator = SeededGenerator(seed: 0x5E06)
+        let id = UUID.random(using: &generator)
+        try await b.save(H.login(id, title: "B's"))
+        let bRow = try #require(try await b.store.records(in: H.vault, kind: .item).first { $0.recordID == id })
+        var state = try await a.state()
+        state.stash[StashKey(recordID: id, rawKind: EnvelopeKind.item.rawValue, carriedBy: b.deviceID)] =
+            StashedEntries(counter: 1, records: [OpaqueBandRecord(BandRecord(key: bRow.key, row: bRow, erasure: nil))])
+        await a.stateStore.tamper(vaultID: H.vault, state)
+        let (engine, keyring) = Self.scriptedEngine(of: a, household: household)
+        let error: any Error = which < 2 ? Self.stops[which] : LocalStoreFailure()
+        await keyring.failCurrentKey(after: 2, with: error)
+        if which < 2 {
+            let report = try await engine.pull()
+            #expect(report.stoppedBy == Self.expected(error) && report.applied == 0 && report.fetched == 0)
+        } else {
+            await #expect(throws: LocalStoreFailure()) { try await engine.pull() }
+        }
+        #expect(try await a.store.record(RecordKey(recordID: id, kind: .item)) == nil)
+        #expect(!Self.stashedItem(id, from: b.deviceID, in: try await a.state()).isEmpty)
+
+        await keyring.failCurrentKey(after: 0, with: nil)
+        let again = try await engine.pull()
+        #expect(again.stoppedBy == nil)
+        #expect(try await a.store.record(RecordKey(recordID: id, kind: .item)) == bRow)
+    }
+
+    /// The merge (M-R4, the base's K4-1 port rule at this branch's call sites; PoC `foreignErrorAtAdmit`): a failure of
+    /// the merger's own at `admit` (`SyncKeyringError.other`, or an error of a type the engine does not know) is neither
+    /// the bytes' nor the keyring's stop. The threat: a genuine record kept aside and its band remembered refused for
+    /// its bytes, so it stayed unjoined until its carrier wrote the band again. Now it is `admissionFailed`: kept aside
+    /// for now, the band not remembered, fetched again and joined at the next pull. Only `notPermitted` through the
+    /// merger stops the pass (`BandKeyringStopTests`).
+    @Test("a merger's own failure at admit is the reader's own: fetched again and joined next time", arguments: 0..<2)
+    func mergerFailureAtAdmitIsTheReadersOwn(_ which: Int) async throws {
+        let household = await H.make(1)
+        var generator = SeededGenerator(seed: 0x5E07)
+        let id = UUID.random(using: &generator)
+        try await household.devices[0].save(H.login(id, title: "Bank"))
+        try await household.devices[0].sync()
+        let reader = await SwitchingReader.make(household)
+        let error: any Error = which == 0 ? ForeignKeyringFailure() : SyncKeyringError.other
+        await reader.stop.arm([id], with: error)
+        let report = try await reader.engine.pull()
+        #expect(report.stoppedBy == nil)
+        #expect(report.recordsRefused.map(\.reason) == [.admissionFailed(id)])
+        let state = try await reader.engine.currentState()
+        #expect(state.quarantine.contains { $0.record.key.recordID == id })
+        #expect(state.refused.isEmpty)
+
+        await reader.stop.arm([], with: nil)
+        let again = try await reader.engine.pull()
+        #expect(again.fetched >= 1 && again.applied == 1)
+        #expect(await reader.store.record(RecordKey(recordID: id, kind: .item)) != nil)
+        #expect(try await reader.engine.currentState().quarantine.isEmpty)
+    }
+}

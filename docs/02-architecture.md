@@ -1794,12 +1794,24 @@ engine yet; the engine switch is a later slice. Built and tested on Linux only (
   A vault that stops being served part-way (a marker loaded by a concurrent call) ends the pass where it stands: the
   band in hand is neither joined nor remembered, and no record of it is kept aside. An error of a type the port does
   not name is reported as `keyring(.other)`, never as a malformed band, and ends the pass the same way, a pull's or a
-  publish's (review K3-3). Every stop leaves the saved state as it was committed before the band, retry or join in
-  hand, with one exception: a stop at the seal leaves the counter that write reserved used (`BandSyncState.counter`), as
-  `locked` there does (review K3-6). That is harmless: readers' high water and floors come from written bands, and no
-  band names the counter. A local storage failure is not the keyring's: any `StorageFailure` (`SQLiteRecordStore`
-  lets its connection's failure through, and a keyring or merger that reads the store passes it on) ends the sync as
-  a thrown error, as in the log engine, wherever it arrives; a transport's error keeps its own handling.
+  publish's (review K3-3). **Only what a keyring or merger call threw is a stop** (review K4-2): a publish tags the
+  keyring's answer at each keyring call it makes (`keyed`: placing a record in its band, sealing, signing) and reports
+  only that; a failure of anything else in a publish (the state store's save, the record store's read, a codec) is
+  thrown, as in a pull, never taken for the keyring's. A pull's catch sites enclose keyring and merger calls and checks
+  whose errors the engine names; the record store's read inside a join throws `StorageFailure` by its port, and one
+  that threw some other type would read as a stop there: outside the port's contract. At a keyring call any error that
+  is not fatal and does not defer is the keyring's failure, a transport's error included (review K4-3: one used to be
+  refused with the record and kept aside); a transport's own errors keep their handling where the transport is called
+  (listing, fetch, put), and those calls are inside no catch that asks. Every stop leaves the saved state as it was
+  committed before the band, retry or join in hand, with two exceptions: a stop at the seal leaves the counter that
+  write reserved used (`BandSyncState.counter`), as `locked` there does (review K3-6), harmless since readers' high water
+  and floors come from written bands and no band names the counter; and a stop met placing a committed join's own
+  writes (below). A local storage failure is not the keyring's: any `StorageFailure` (`SQLiteRecordStore` lets its
+  connection's failure through, and a keyring or merger that reads the store passes it on) ends the sync as a thrown
+  error, as in the log engine, at every keyring call whose answer the pass uses, the key a join places its own writes
+  under included (review K4-4: that `currentKeyID` was `try?`, and swallowed a stop too). The one keyring call whose
+  failure is not acted on is `noteCommitted`'s placement, a cache's invalidation: any failure forgets every remembered
+  own copy, which costs a download at the next publish and decides nothing.
 - **Beside a lock, and at the merger** (the merge of PR #24's R8 and R9 rounds into this branch). A lock and a stop are
   both reports, never throws, and each error is one or the other (`locked` defers; it never ends a pass as a stop).
   Neither hides the other: the first met ends the pass, and where one report carries both (a lock and then, finishing a

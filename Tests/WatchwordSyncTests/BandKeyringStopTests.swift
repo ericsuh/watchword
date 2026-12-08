@@ -702,12 +702,12 @@ struct BandKeyringStopTests {
     }
 
     /// Review K3-3, publishing: an error of a type the port does not name ends a publish as it ends a pull, reported
-    /// as `stoppedBy == .other` with nothing written, rather than thrown (§7.11). A local storage failure, and a
-    /// transport's error, are not the keyring's: a storage failure is thrown.
+    /// as `stoppedBy == .other` with nothing written, rather than thrown (§7.11). A local storage failure is not the
+    /// keyring's, and is thrown. Only what a keyring call threw is a stop (review K4-2): `endsPass` is asked only where a
+    /// keyring call is what can have thrown, so it holds a transport's error met there for the keyring's failure too
+    /// (review K4-3, `BandStopSourceTests`), while the transport's own errors keep their handling where it is called.
     @Test("an unknown keyring error while publishing ends the publish with a report; a storage failure is thrown")
     func unknownErrorWhilePublishing() async throws {
-        #expect(!BandSyncEngine.endsPass(SyncTransportError.objectUnreadable("x")))
-        #expect(!BandSyncEngine.endsPass(BandTransportError.invalidName("x")))
         let (household, _) = try await Self.written(seed: 0xB2)
         let reader = await SwitchingReader.make(household)
         try await reader.engine.sync()
