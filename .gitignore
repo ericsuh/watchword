@@ -88,9 +88,15 @@ Apps/**/*.entitlements
 __pycache__/
 
 # Task output (`mise run test --coverage`, `mise run app:test --results TestResults`, `mise run app:screenshots`,
-# `mise run fuzz`, `mise run test:mutate`).
+# `mise run fuzz`, `mise run test:mutate`; `test` and `test:adversarial` write xUnit files and a flaky-test list).
 # Anchored to the root, so a committed Fuzz/corpus/ seed set or a nested artifacts/ directory is never hidden.
 /coverage.txt
+/test-output*.xml
+/adversarial*.xml
+/test-output.retry-ids.txt
+/adversarial.retry-ids.txt
+/flaky-tests.txt
+/adversarial-flaky-tests.txt
 /mutation-results.json
 /mutation-results.logs/
 /TestResults/

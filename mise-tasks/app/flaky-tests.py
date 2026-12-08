@@ -40,6 +40,14 @@ BUNDLE_NODES = ("Unit test bundle", "UI test bundle")
 LEGACY = re.compile(r"Test Case '-\[([^\s.\]]+)\.([^\s\]]+) ([^\s\]]+)\]' (passed|failed) \(")
 # `Test case 'OnboardingTests.testUnlock()' failed on 'My Mac - Watchword (123)' (12.3 seconds)`
 CURRENT = re.compile(r"Test [Cc]ase '([^'\s]+)\.([^'\s.]+\([^'\s]*\))' (passed|failed) on '")
+# A hang or a crash writes no result line (Xcode 27, mac-run 47997475827): the test exceeded its allowance, or the
+# runner restarted while it ran, and the next launch goes on with other tests. Either is a failure of the test that
+# was running.
+# `Test Case '-[WatchwordUITests.VaultSharingTests testInvite]' started (Iteration 1 of 3).`
+STARTED = re.compile(r"Test Case '-\[([^\s.\]]+)\.([^\s\]]+) ([^\s\]]+)\]' started")
+# `Test Case '-[WatchwordUITests.VaultSharingTests testInvite]' exceeded execution time allowance of 10 minutes. …`
+EXCEEDED = re.compile(r"Test Case '-\[([^\s.\]]+)\.([^\s\]]+) ([^\s\]]+)\]' exceeded execution time allowance")
+RESTARTED = "Restarting after unexpected exit, crash, or test timeout"
 
 
 def readable(path, limit):
@@ -95,23 +103,39 @@ def from_log(path):
     if not readable(path, MAX_LOG_BYTES):
         return None
     outcomes, order = {}, []
+    running = None  # the test started and not yet ended, in the legacy form
+
+    def record(identifier, outcome):
+        if identifier not in outcomes:
+            outcomes[identifier] = set()
+            order.append(identifier)
+        outcomes[identifier].add(outcome)
+
     try:
         with open(path, encoding="utf-8", errors="replace") as handle:
             for line in handle:
                 match = LEGACY.search(line)
                 if match:
                     module, case, test, outcome = match.groups()
-                    identifier = f"{module}/{case}/{test}()"
-                else:
-                    match = CURRENT.search(line)
-                    if not match:
-                        continue
+                    record(f"{module}/{case}/{test}()", outcome)
+                    running = None
+                    continue
+                match = CURRENT.search(line)
+                if match:
                     case, test, outcome = match.groups()
-                    identifier = f"{case}/{test}"
-                if identifier not in outcomes:
-                    outcomes[identifier] = set()
-                    order.append(identifier)
-                outcomes[identifier].add(outcome)
+                    record(f"{case}/{test}", outcome)
+                    continue
+                match = STARTED.search(line)
+                if match:
+                    running = "{}/{}/{}()".format(*match.groups())
+                    continue
+                match = EXCEEDED.search(line)
+                if match:
+                    record("{}/{}/{}()".format(*match.groups()), "failed")
+                    continue
+                if RESTARTED in line and running:
+                    record(running, "failed")
+                    running = None
     except OSError:
         return None
     if not order:  # no test's result at all: this output says nothing either way

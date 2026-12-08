@@ -1,13 +1,29 @@
 #!/usr/bin/env bash
 #MISE description="Run the adversarial security suite alone and check every area's suite ran"
-#USAGE flag "--log <file>" default="adversarial.log" help="Where to keep a copy of the test output"
+#USAGE flag "--log <file>" default="adversarial.log" help="Where to keep a copy of the test output (the re-run's goes to <stem>.retry.log, the xUnit files beside it)"
+#USAGE flag "--flaky-file <file>" default="adversarial-flaky-tests.txt" help="Where to list the tests that passed only on their re-run (written only if there are any)"
+#USAGE flag "--no-retry" help="Do not re-run the tests that failed: one run, its result"
 #
 # The adversarial-tests CI job (docs/04-test-plan.md §6): the security suite on its own, so a regression shows up as
-# its own red check.
+# its own red check. A test that fails is run once more, alone, as in `test` (rerun.sh): passing then, it is named
+# as flaky and the task passes; a suite with a failure counts as having run only if its re-run passed.
 set -euo pipefail
 
 log="$usage_log"
-swift test --parallel --filter WatchwordAdversarialTests 2>&1 | tee "$log"
+here="$(dirname "${BASH_SOURCE[0]}")"
+# shellcheck source=rerun.sh
+source "$here/rerun.sh"
+
+args=(--parallel)
+status=0
+first_run "$log" "$usage_flaky_file" "${args[@]}" --filter WatchwordAdversarialTests || status=$?
+
+retry_log=
+if [ "$status" -ne 0 ]; then
+  [ "${usage_no_retry:-false}" != true ] || exit "$status"
+  retry_failed_tests "$log" "adversarial tests" "$usage_flaky_file" "${args[@]}" || exit 1
+  retry_log="${log%.log}.retry.log"
+fi
 
 if grep -Eq "Test run with 0 tests|Executed 0 tests" "$log"; then
   echo "::error::No adversarial tests were executed"
@@ -15,8 +31,10 @@ if grep -Eq "Test run with 0 tests|Executed 0 tests" "$log"; then
 fi
 
 # Every adversarial area's @Suite must have run (adversarial-suites.txt says why), and none of its tests may have
-# been skipped: a suite of disabled tests still reports as passed.
+# been skipped: a suite of disabled tests still reports as passed. Both read the first run; a suite that failed there
+# counts only if its re-run passed, and no_skipped_tests reads the re-run too.
 # shellcheck source=adversarial-suites.sh
-source "$(dirname "${BASH_SOURCE[0]}")/adversarial-suites.sh"
-check_adversarial_suites "$log"
+source "$here/adversarial-suites.sh"
+check_adversarial_suites "$log" ${retry_log:+"$retry_log"}
 no_skipped_tests "$log"
+[ -z "$retry_log" ] || no_skipped_tests "$retry_log"

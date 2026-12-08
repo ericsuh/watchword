@@ -73,10 +73,13 @@ jobs:
         run: mise run build -v
 
       # Both the Swift Testing and XCTest suites; the task fails unless the log shows each framework executed tests,
-      # and writes coverage.txt whether or not they passed.
+      # and writes coverage.txt whether or not they passed. A failed test is re-run once, alone, and the job passes if
+      # it passes then, but each such test is reported (a `Flaky test` warning, a section of the job summary,
+      # flaky-tests.txt in the artifact below): a flaky test is a bug to fix at its root cause (CLAUDE.md).
       - name: mise run test --coverage
         run: mise run test --coverage --log test-output.log
 
+      # The first run's log and xUnit files (what the re-run was planned from), the re-run's, and flaky-tests.txt.
       - name: Upload logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -84,6 +87,9 @@ jobs:
           name: test-logs-${{ strategy.job-index }}
           path: |
             test-output.log
+            test-output.retry.log
+            test-output*.xml
+            flaky-tests.txt
             coverage.txt
           if-no-files-found: ignore
 
@@ -104,9 +110,22 @@ jobs:
       - name: Install mise
         run: .github/scripts/install-mise.sh
       # Fails if the suite ran zero tests or any area's suite is missing from the output: a renamed or deleted suite
-      # would otherwise pass silently as "fewer tests ran". The list of areas is in mise-tasks/test/adversarial.
+      # would otherwise pass silently as "fewer tests ran". The areas are in mise-tasks/test/adversarial-suites.txt.
+      # A failed test is re-run once and reported if it passed then, as in package-tests.
       - name: mise run test:adversarial
         run: mise run test:adversarial
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: adversarial-logs
+          path: |
+            adversarial.log
+            adversarial.retry.log
+            adversarial*.xml
+            adversarial-flaky-tests.txt
+          if-no-files-found: ignore
 
   strict-memory-safety:
     # Fails on any construct the compiler classifies as unsafe and that is not marked `unsafe` (ADR 0001, SE-0458).
@@ -253,7 +272,8 @@ jobs:
         continue-on-error: true
         run: mise run app:test ios --only-testing WatchwordUITests/AutoFillSettingsTests
 
-      # TestResults holds each scheme's bundle and xcodebuild log, and flaky-tests.txt.
+      # TestResults holds each scheme's bundle and xcodebuild log, flaky-tests.txt, and the raw test tree it was read
+      # from (<platform>.tests.json) with xcresulttool-version.txt.
       - name: Upload result bundles
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
