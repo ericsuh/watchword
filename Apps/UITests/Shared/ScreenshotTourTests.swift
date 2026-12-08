@@ -114,7 +114,7 @@ final class ScreenshotTourTests: XCTestCase {
         XCTAssertTrue(confirmTrash.appears(within: 10), app.debugDescription)
         Screens.capture("trash-confirmation", in: app, showing: "The confirmation before an item moves to the Trash")
         confirmTrash.click()
-        XCTAssertTrue(app.descendants(matching: .any)["detail.empty"].appears(within: 10))
+        XCTAssertTrue(app.element("detail.empty").appears(within: 10))
         XCTAssertTrue(app.itemRow("Garden club").disappears(within: 10), "the trashed item is still listed")
 
         // Locked, and a wrong password.
@@ -164,13 +164,13 @@ final class ScreenshotTourTests: XCTestCase {
         Screens.capture("item-list-conflict", in: app, showing: "The list marking an item changed on two devices")
         conflicted.click()
         XCTAssertTrue(
-            app.descendants(matching: .any)["detail.conflicts"].firstMatch.appears(within: 10),
+            app.element("detail.conflicts").appears(within: 10),
             app.debugDescription)
         XCTAssertTrue(app.buttons["conflict.Title.1"].firstMatch.appears(within: 10), app.debugDescription)
         Screens.capture("conflict-resolution", in: app, showing: "The item offering both names, one to keep")
         app.buttons["conflict.Title.1"].firstMatch.click()
         XCTAssertTrue(
-            app.descendants(matching: .any)["detail.conflicts"].firstMatch.disappears(within: 10),
+            app.element("detail.conflicts").disappears(within: 10),
             "the conflict is still shown")
 
         // The quarantine before sharing, as in QuarantineTests: the other device then writes into the Personal vault
@@ -202,12 +202,13 @@ final class ScreenshotTourTests: XCTestCase {
         Screens.capture("vault-new", in: app, showing: "Naming a new vault")
         app.tap(AccessibilityID.Vaults.create)
         app.tap(AccessibilityID.Vaults.row("Household"))
-        XCTAssertTrue(app.element(AccessibilityID.Vault.share).appears(within: 10), app.debugDescription)
+        XCTAssertTrue(app.element(AccessibilityID.Vault.share, as: .button).appears(within: 10), app.debugDescription)
         Screens.capture("vault-detail", in: app, showing: "A vault of one's own, not shared yet")
         app.tap(AccessibilityID.Vault.share)
         app.confirm("Share")
         app.tap(AccessibilityID.Vault.invite)
-        XCTAssertTrue(app.element(AccessibilityID.Invite.startSession).appears(within: 10), app.debugDescription)
+        XCTAssertTrue(
+            app.element(AccessibilityID.Invite.startSession, as: .button).appears(within: 10), app.debugDescription)
         Screens.capture("invite-start", in: app, showing: "Inviting: what a vault sharing code session asks of both")
         app.tap(AccessibilityID.Invite.startSession)
         XCTAssertTrue(app.element(AccessibilityID.Invite.number).appears(within: 15), app.debugDescription)
@@ -215,8 +216,9 @@ final class ScreenshotTourTests: XCTestCase {
         Screens.capture(
             "invite-sharing-code", in: app, showing: "The vault sharing code and its QR code, for them to type or scan")
         app.tap(AccessibilityID.Debug.memberJoins)
-        XCTAssertTrue(app.element(AccessibilityID.Invite.typedCode).appears(within: 15), app.debugDescription)
-        app.element(AccessibilityID.Invite.typedCode).click()
+        XCTAssertTrue(
+            app.element(AccessibilityID.Invite.typedCode, as: .textField).appears(within: 15), app.debugDescription)
+        app.element(AccessibilityID.Invite.typedCode, as: .textField).click()
         Screens.capture(
             "invite-their-code", in: app, showing: "Their device answered: type the six digits on their screen")
         app.tap(AccessibilityID.Debug.fillMemberCode)
@@ -264,9 +266,10 @@ final class ScreenshotTourTests: XCTestCase {
         // Joining the other person's vault.
         app.openScreen(AccessibilityID.Settings.vaults)
         app.tap(AccessibilityID.Vaults.accept)
-        XCTAssertTrue(app.element(AccessibilityID.Accept.number).appears(within: 10), app.debugDescription)
+        XCTAssertTrue(
+            app.element(AccessibilityID.Accept.number, as: .textField).appears(within: 10), app.debugDescription)
         app.tap(AccessibilityID.Debug.memberStarts)
-        app.element(AccessibilityID.Accept.number).click()
+        app.element(AccessibilityID.Accept.number, as: .textField).click()
         Screens.capture("accept-number", in: app, showing: "Accepting: their vault sharing code, typed or scanned")
         app.tapWhenEnabled(AccessibilityID.Accept.joinWithNumber)
         XCTAssertTrue(app.element(AccessibilityID.Accept.ownCode).appears(within: 20), app.debugDescription)
@@ -278,8 +281,9 @@ final class ScreenshotTourTests: XCTestCase {
         app.tapWhenEnabled(AccessibilityID.Accept.confirmCode)
         XCTAssertTrue(app.element(AccessibilityID.Accept.awaitingInvitation).appears(within: 15), app.debugDescription)
         app.tap(AccessibilityID.Debug.memberInvites)
-        XCTAssertTrue(app.element(AccessibilityID.Accept.confirmText).appears(within: 20), app.debugDescription)
-        app.element(AccessibilityID.Accept.confirmText).click()
+        XCTAssertTrue(
+            app.element(AccessibilityID.Accept.confirmText, as: .staticText).appears(within: 20), app.debugDescription)
+        app.element(AccessibilityID.Accept.confirmText, as: .staticText).click()
         Screens.capture("accept-confirm", in: app, showing: "Their invitation arrived: join only on a yes")
         app.tap(AccessibilityID.Accept.join)
         XCTAssertTrue(app.element(AccessibilityID.Accept.joined).appears(within: 20), app.debugDescription)
@@ -351,10 +355,10 @@ final class ScreenshotTourTests: XCTestCase {
         XCTAssertTrue(app.element(AccessibilityID.Export.warning).appears(within: 10))
         Screens.capture("export", in: app, showing: "Export and backup, with the standing plaintext warning")
         app.chooseExportKind("applePasswordsCSV")
-        app.enter(OnboardingAndUnlockTests.password, into: AccessibilityID.Export.password)
+        app.enter(OnboardingAndUnlockTests.password, into: AccessibilityID.Export.password, as: .secureTextField)
         app.tap(AccessibilityID.Export.run)
-        app.waitForText("item(s) in the file", in: AccessibilityID.Export.count)
-        app.element(AccessibilityID.Export.count).click()
+        app.waitForText("item(s) in the file", in: AccessibilityID.Export.count, as: .staticText)
+        app.element(AccessibilityID.Export.count, as: .staticText).click()
         Screens.capture(
             "export-report", in: app, showing: "A plaintext export's report, shown before the file is saved")
         // The backup from a fresh export screen, as `ImportExportTests.testBackUpAndRestore` makes it: on iOS, the
@@ -364,15 +368,15 @@ final class ScreenshotTourTests: XCTestCase {
         app.openScreen(AccessibilityID.Settings.export)
         XCTAssertTrue(app.element(AccessibilityID.Export.warning).appears(within: 10))
         app.chooseExportKind("archive")
-        app.enter(OnboardingAndUnlockTests.password, into: AccessibilityID.Export.password)
-        app.enter("garden shed padlock", into: AccessibilityID.Export.passphrase)
-        app.enter("garden shed padlock", into: AccessibilityID.Export.passphraseConfirmation)
+        app.enter(OnboardingAndUnlockTests.password, into: AccessibilityID.Export.password, as: .secureTextField)
+        app.enter("garden shed padlock", into: AccessibilityID.Export.passphrase, as: .secureTextField)
+        app.enter("garden shed padlock", into: AccessibilityID.Export.passphraseConfirmation, as: .secureTextField)
         app.tap(AccessibilityID.Export.run)
-        app.waitForText("item(s) in the file", in: AccessibilityID.Export.count)
+        app.waitForText("item(s) in the file", in: AccessibilityID.Export.count, as: .staticText)
         app.closeScreen()
 
         app.openScreen(AccessibilityID.Settings.restore)
-        app.enter("garden shed padlock", into: AccessibilityID.Import.passphrase)
+        app.enter("garden shed padlock", into: AccessibilityID.Import.passphrase, as: .secureTextField)
         app.tap(AccessibilityID.Import.uiTestArchive)
         XCTAssertTrue(
             app.element(AccessibilityID.Import.archiveDate).appears(within: 20), app.debugDescription)
@@ -412,9 +416,9 @@ final class ScreenshotTourTests: XCTestCase {
             app.element(AccessibilityID.Devices.row(other)).appears(within: 15), app.debugDescription)
         Screens.capture("devices", in: app, showing: "The account's devices, with the other one's password change")
         app.tap(AccessibilityID.Devices.revoke(other))
-        app.enter(password, into: AccessibilityID.Devices.current)
-        app.enter(DeviceRevocationTests.newPassword, into: AccessibilityID.Devices.new)
-        app.enter(DeviceRevocationTests.newPassword, into: AccessibilityID.Devices.confirmation)
+        app.enter(password, into: AccessibilityID.Devices.current, as: .secureTextField)
+        app.enter(DeviceRevocationTests.newPassword, into: AccessibilityID.Devices.new, as: .secureTextField)
+        app.enter(DeviceRevocationTests.newPassword, into: AccessibilityID.Devices.confirmation, as: .secureTextField)
         Screens.capture("device-revoke", in: app, showing: "Removing a device, changing the password in the same step")
         app.tap(AccessibilityID.Devices.confirm)
         app.waitForText("was removed", in: AccessibilityID.Devices.notice)
@@ -424,10 +428,10 @@ final class ScreenshotTourTests: XCTestCase {
 }
 
 extension XCUIApplication {
-    /// The list row of the item with this title. On macOS the identifier lands on each of the row's texts, so
-    /// callers click `firstMatch`.
+    /// The list row of the item with this title, the first element with its identifier (`element(_:as:)`): on macOS
+    /// the identifier lands on each of the row's texts and its icon.
     func itemRow(_ title: String) -> XCUIElement {
-        descendants(matching: .any)["items.row.\(title)"]
+        element("items.row.\(title)")
     }
 
     /// Dismisses Settings and waits until its sheet has gone, so whatever comes next is not pictured or tapped

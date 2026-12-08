@@ -1,94 +1,74 @@
 import XCTest
-import os
 
-/// Reads from the app that survive a stalled accessibility query.
+/// The element types the UI tests have seen their identifiers on, so that a lookup names a type rather than asking for
+/// any element (docs/04-test-plan.md §5, "a lookup names the element type it expects").
 ///
-/// Every read of an element (`exists`, `isHittable`, `frame`, a wait, and the lookup at the start of a tap or of
-/// typing) is a query the app's accessibility runtime answers. On a CI simulator that answer now and then does not
-/// come: XCUITest waits 30 s, asks twice more, and then records "Failed to get matching snapshots: Timed out while
-/// evaluating UI query." as a failure of the test, though nothing the test checks was wrong (the tour failed that way
-/// looking for a Settings row, with the app idle). `tolerating` runs one such read, takes that one message as
-/// expected, and asks again, at most `retries` times. Nothing else is taken: an assertion, a missing element ("No
-/// matches found") and a lost app are recorded as they always were, and a query that is still unanswered after the
-/// retries fails the test, saying so.
+/// Every read of an element is a query the app's accessibility runtime answers. One for `descendants(matching: .any)`
+/// costs about three times what a typed one does on a CI simulator (a median of 1.5 s against 0.5 s over 24 passing
+/// iOS legs), and a tap on an element found that way makes a second, typed lookup before the touch is sent; such
+/// queries were a third of all the time the iOS UI tests spent, and most of the "Timed out while evaluating UI query"
+/// stalls on a slow simulator. The helpers whose target is a button by contract (`tap`, `openScreen`, ...) and `enter`
+/// name their type outright. Any other lookup by identifier (`XCUIApplication.element(_:)`) uses the type the
+/// identifier was first seen with in this test process, learnt from a snapshot the helpers take anyway
+/// (`XCUIApplication.details(of:)`), and asks for any element only for an identifier not seen yet. The first sighting
+/// wins: an identifier's type does not change while the app runs, and the type is the platform's own (a container is
+/// `other` on iOS and `group` on macOS), since the table lives in the test process of one platform.
 @MainActor
-enum UIQuery {
-    /// How many times a stalled read is asked again before the test fails.
-    static let retries = 2
+enum ElementTypes {
+    /// The types worth remembering: an element a test looks for by identifier. Containers that hold a whole screen
+    /// (windows, sheets, scroll views, tables) and the application itself are never what an identifier names here.
+    private static let learnable: Set<XCUIElement.ElementType> = [
+        .button, .staticText, .textField, .secureTextField, .textView, .switch, .toggle, .checkBox, .image, .link,
+        .cell, .other, .group, .popUpButton, .menuButton, .radioButton, .segmentedControl, .slider, .stepper,
+    ]
 
-    /// Runs `body`, one read or one action that begins with a lookup, and returns what it gave. If XCUITest recorded
-    /// a query timeout while it ran, the result is not trusted (a stalled `exists` answers false) and `body` runs
-    /// again. Each retry prints a `UI-test note:` line, so the log shows how often the simulator stalled.
-    ///
-    /// An action is safe to repeat here: XCUITest finds the element before it synthesises the tap or the keys, so a
-    /// lookup that timed out did nothing.
-    @discardableResult
-    static func tolerating<T>(
-        _ what: String, file: StaticString = #filePath, line: UInt = #line, _ body: () -> T
-    ) -> T {
-        // The message of exactly this error, and no other: "Failed to get matching snapshots" alone also begins the
-        // report of an app that has gone away.
-        let timeout = "Timed out while evaluating UI query"
-        var attempt = 0
-        while true {
-            let stalls = OSAllocatedUnfairLock(initialState: 0)
-            let options = XCTExpectedFailure.Options()
-            options.isStrict = false
-            options.issueMatcher = { @Sendable issue in
-                guard issue.compactDescription.contains(timeout) else { return false }
-                stalls.withLock { $0 += 1 }
-                return true
-            }
-            var result: T?
-            XCTExpectFailure("The simulator's accessibility service did not answer a query in time", options: options) {
-                result = body()
-            }
-            let stalled = stalls.withLock { $0 } > 0
-            if let result, !stalled { return result }
-            if attempt == retries {
-                XCTFail(
-                    "\(what): the UI query timed out \(retries + 1) times running; the app or the simulator's "
-                        + "accessibility service is not answering", file: file, line: line)
-                if let result { return result }
-                return body()
-            }
-            attempt += 1
-            print("UI-test note: a UI query timed out (\(what)); retry \(attempt) of \(retries)")
-        }
+    private static var seen: [String: XCUIElement.ElementType] = [:]
+
+    /// The type `identifier` was first seen with, or `nil` if it has not been seen in this test process.
+    static func type(of identifier: String) -> XCUIElement.ElementType? {
+        seen[identifier]
+    }
+
+    /// Remembers the type of the element `snapshot` describes, under its identifier, unless one is remembered already.
+    static func learn(from snapshot: XCUIElementSnapshot) {
+        let identifier = snapshot.identifier
+        guard !identifier.isEmpty, seen[identifier] == nil, learnable.contains(snapshot.elementType) else { return }
+        seen[identifier] = snapshot.elementType
     }
 }
 
+/// Reads of an element under the names the helpers use.
+///
+/// A read that stalls is reported once, where it happens, and ends the test (every UI-test class sets
+/// `continueAfterFailure = false`): XCUITest has already asked three times, 30 s each, before it records "Failed to get
+/// matching snapshots: Timed out while evaluating UI query." These reads once went through a wrapper that took that
+/// failure as expected and asked twice more (`UIQuery.tolerating`), up to nine 30-second attempts for one read: a test
+/// on a stalling simulator ran into its execution-time allowance instead of failing at the step that stalled, and the
+/// runner was killed and restarted, losing the report (docs/04-test-plan.md §5).
 extension XCUIElement {
-    /// `exists`, through `UIQuery.tolerating`.
-    var isPresent: Bool {
-        UIQuery.tolerating("exists") { exists }
-    }
+    /// `exists`.
+    var isPresent: Bool { exists }
 
-    /// `isHittable`, through `UIQuery.tolerating`. As with `isHittable`, only for an element that is there.
-    var canBeHit: Bool {
-        UIQuery.tolerating("isHittable") { isHittable }
-    }
+    /// `isHittable`; as with `isHittable`, only for an element that is there.
+    var canBeHit: Bool { isHittable }
 
-    /// `frame`, through `UIQuery.tolerating`. As with `frame`, only for an element that is there.
-    var frameNow: CGRect {
-        UIQuery.tolerating("frame") { frame }
-    }
+    /// `frame`; as with `frame`, only for an element that is there.
+    var frameNow: CGRect { frame }
 
-    /// `waitForExistence(timeout:)`, through `UIQuery.tolerating`.
+    /// `waitForExistence(timeout:)`.
     func appears(within timeout: TimeInterval) -> Bool {
-        UIQuery.tolerating("waitForExistence") { waitForExistence(timeout: timeout) }
+        waitForExistence(timeout: timeout)
     }
 
-    /// `waitForNonExistence(timeout:)`, through `UIQuery.tolerating`.
+    /// `waitForNonExistence(timeout:)`.
     func disappears(within timeout: TimeInterval) -> Bool {
-        UIQuery.tolerating("waitForNonExistence") { waitForNonExistence(timeout: timeout) }
+        waitForNonExistence(timeout: timeout)
     }
 
-    /// `typeText`, through `UIQuery.tolerating`: the field is looked up before any key is sent, and only once it holds
-    /// keyboard focus (`focusForTyping`).
+    /// `typeText`, once the field holds keyboard focus (`focusForTyping`).
     func enterText(_ text: String) {
         focusForTyping()
-        UIQuery.tolerating("typeText") { typeText(text) }
+        typeText(text)
     }
 
     /// Waits for the element to hold keyboard focus, tapping it again if focus does not arrive. A tap made while the
