@@ -64,6 +64,61 @@ struct VaultBandSyncTests {
         }
     }
 
+    /// Review finding R7-1's bound, through the engine with the real keyring: the band holding an item is written when
+    /// its plaintext exactly fills the room the engine leaves under `maximumBandLength` (the limit less the container,
+    /// the longest signature, the envelope header with the band's context at the highest counter, and the tag), and
+    /// reported too large, unwritten, with one byte less room. The written band is within the limit, verifies on the
+    /// other device and opens to the plaintext measured.
+    @Test("an own band whose plaintext exactly fills the engine's room is written, sealed and signed for real")
+    func ownBandAtTheLimit() async throws {
+        let pair = try await BandKeyringPair.make()
+        let deviceA = try #require(await pair.a.session.account?.deviceID)
+        let measuring = InMemoryBandTransport()
+        let engine = try await BandKeyringPair.bandEngine(pair.a, vaultID: pair.vaultID, transport: measuring)
+        let saved = try await pair.a.session.save(Self.item(pair.vaultID, "Bank"))
+        try await engine.sync()
+        let keyID = try await pair.keyringA.currentKeyID(vaultID: pair.vaultID)
+        let index = BandFormat.band(
+            ofDigest: try await pair.keyringA.bandDigest(of: saved.id, vaultID: pair.vaultID, keyID: keyID),
+            bandCount: BandFormat.defaultBandCount)
+        let location = BandLocation(vaultID: pair.vaultID, device: deviceA, index: index)
+        /// The band at `location` as `transport` holds it, verified by B and opened: its length and its plaintext.
+        func read(_ transport: InMemoryBandTransport) async throws -> (length: Int, plaintext: [UInt8]) {
+            let bytes = try #require(await transport.allObjects[location.name])
+            let object = try BandObject.parse(bytes)
+            try await pair.keyringB.verifyBand(
+                object.signature, over: BandObject.signedMessage(name: location.name, envelope: object.envelope),
+                author: deviceA, vaultID: pair.vaultID)
+            let context = location.envelopeContext(
+                keyID: keyID, bandCount: object.bandCount, counter: object.counter)
+            return (bytes.count, try await pair.keyringB.openBand(object.envelope, context: context))
+        }
+        let measured = try await read(measuring).plaintext
+        let atMax = location.envelopeContext(keyID: keyID, bandCount: BandFormat.defaultBandCount, counter: .max)
+        let overhead =
+            BandObject.containerLength + BandObject.maximumSignatureLength + EnvelopeHeader.fixedPrefixLength
+            + atMax.canonicalAAD().count + Envelope.tagLength
+
+        for limit in [measured.count + overhead, measured.count + overhead - 1] {
+            var configuration = BandSyncConfiguration(schemaVersions: [.item: ItemCodec.schemaVersion])
+            configuration.maximumBandLength = limit
+            let transport = InMemoryBandTransport()
+            let fresh = BandSyncEngine(
+                vaultID: pair.vaultID, deviceID: deviceA, store: pair.a.store, stateStore: InMemoryBandStateStore(),
+                transport: transport, keyring: pair.keyringA,
+                merger: ItemRecordMerger(sealer: pair.keyringA, deviceID: deviceA), configuration: configuration)
+            let report = try await fresh.sync()
+            if limit == measured.count + overhead {
+                #expect(report.bandsWritten.contains(index) && report.ownBandsTooLarge.isEmpty)
+                let written = try await read(transport)
+                #expect(written.length <= limit && written.plaintext.count == measured.count)
+            } else {
+                #expect(!report.bandsWritten.contains(index) && report.ownBandsTooLarge == [location])
+                #expect(await transport.allObjects[location.name] == nil)
+            }
+        }
+    }
+
     @Test("a revoked device's bands are not read: what it writes after the revocation never arrives")
     func revokedDeviceRefused() async throws {
         let pair = try await BandKeyringPair.make()

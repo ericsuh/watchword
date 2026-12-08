@@ -305,6 +305,68 @@ struct VaultBandKeyringTests {
         }
     }
 
+    /// The engine decides an own band's size on its plaintext, under a bound on what sealing, signing and the container
+    /// add (`BandSyncEngine.sealingOverhead`, review finding R7-1), which takes the signature to be at most
+    /// `BandObject.maximumSignatureLength` (512 bytes). The production signature is a `DualSignature`: a version byte,
+    /// the account key's Ed25519 signature and the device key's, 64 bytes for either device algorithm (Ed25519 or
+    /// P-256 in its raw form), so 129 bytes; and nothing longer than `DualSignature.decode` reads can verify at all.
+    @Test("the real band signature is a 129-byte DualSignature, within the bound the engine sizes bands under")
+    func signatureWithinBound() async throws {
+        let pair = try await BandKeyringPair.make()
+        let deviceA = try #require(await pair.a.session.account?.deviceID)
+        let keyID = try await pair.keyringA.currentKeyID(vaultID: pair.vaultID)
+        let bands: [(Int, [UInt8])] = [
+            (0, []), (3, Array("band plaintext".utf8)), (31, Array(repeating: 7, count: 4096)),
+        ]
+        for (index, payload) in bands {
+            let band = try await pair.bandOfB(index: index, counter: UInt64(index) + 1, payload: payload)
+            #expect(band.signature.count == 1 + 64 + 64 && band.signature[0] == DualSignature.version)
+            let location = pair.location(deviceA, index: index)
+            let envelope = try await pair.keyringA.sealBand(
+                payload, context: location.envelopeContext(keyID: keyID, bandCount: 32, counter: .max))
+            let own = try await pair.keyringA.signBand(
+                BandObject.signedMessage(name: location.name, envelope: envelope), author: deviceA)
+            #expect(own.count == 1 + 64 + 64)
+        }
+        // The longest dual signature `DualSignature.decode` accepts, so the longest that can verify.
+        #expect(1 + 64 + 128 <= BandObject.maximumSignatureLength)
+        #expect(DualSignature.decode([DualSignature.version] + [UInt8](repeating: 1, count: 64 + 129)) == nil)
+    }
+
+    /// Review finding R7-1's bound, through the real seal and signature: a plaintext of exactly the room the engine
+    /// leaves (`maximumBandLength` less the container, the longest signature, the envelope header with the band's
+    /// context at the highest counter, and the tag) seals at the default limit to an envelope of exactly
+    /// `Envelope.maximumLength`, and the signed band is within `maximumBandLength`, parses, verifies and opens. One
+    /// byte more is refused by the sealer (`EnvelopeError.tooLarge`), which the engine reports as a band too large.
+    @Test("a band whose plaintext fills the engine's room seals at the envelope cap and fits; one byte more is refused")
+    func bandAtTheLimit() async throws {
+        let pair = try await BandKeyringPair.make()
+        let keyID = try await pair.keyringB.currentKeyID(vaultID: pair.vaultID)
+        let location = pair.location(BandKeyringPair.deviceB, index: 31)
+        let context = location.envelopeContext(keyID: keyID, bandCount: 32, counter: .max)
+        let limit = BandSyncConfiguration(schemaVersions: [.item: ItemCodec.schemaVersion]).maximumBandLength
+        // The engine's bound from its parts, not through the engine.
+        let overhead =
+            BandObject.containerLength + BandObject.maximumSignatureLength + EnvelopeHeader.fixedPrefixLength
+            + context.canonicalAAD().count + Envelope.tagLength
+        var plaintext = [UInt8](repeating: 0x5A, count: limit - overhead)
+        let envelope = try await pair.keyringB.sealBand(plaintext, context: context)
+        #expect(envelope.count == Envelope.maximumLength)
+        let message = BandObject.signedMessage(name: location.name, envelope: envelope)
+        let signature = try await pair.keyringB.signBand(message, author: BandKeyringPair.deviceB)
+        let bytes = BandObject(bandCount: 32, counter: .max, signature: signature, envelope: envelope).serialized()
+        #expect(bytes.count == limit - (BandObject.maximumSignatureLength - signature.count))
+        let object = try BandObject.parse(bytes)
+        #expect(object.envelope == envelope && object.counter == .max)
+        try await pair.keyringA.verifyBand(
+            object.signature, over: message, author: BandKeyringPair.deviceB, vaultID: pair.vaultID)
+        #expect(try await pair.keyringA.openBand(object.envelope, context: context) == plaintext)
+        plaintext.append(0)
+        await #expect(throws: EnvelopeError.tooLarge(Envelope.maximumLength + 1)) {
+            try await pair.keyringB.sealBand(plaintext, context: context)
+        }
+    }
+
     /// Review K1-7: nothing a `String` reading would repair (invalid UTF-8, a combining mark after a slash, lower-case
     /// hex, trailing text) names a band. This pins the combined behaviour of `BandLocation(name:)` and the byte
     /// comparison after it (review K2-4): the parser alone refuses each variant here, so the comparison is defence in
