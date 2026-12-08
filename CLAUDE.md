@@ -776,6 +776,8 @@ An import file is hostile (adversary A7); `docs/02-architecture.md` §14 is the 
 - `lock()` never queues behind interchange work: a plaintext file's parse, an archive's parse, derivation and
   decoding, the bounding of an import's dates (Z132), and an export's password and archive derivations run off the actor (`awayFromSession`, named by
   `AwayWork`) on copied inputs, touching no session state, and the epoch is checked on return (`requireKeys(since:)`).
+  Each step runs on a thread of its own (`AwayThread`), never on Swift's cooperative pool: as many long steps as cores
+  there would leave `lock()` no thread (`lockWinsOverMoreStepsThanCores`); never move one back to `Task.detached`.
   IDs drawn there come from a `ForkedGenerator`, never a copy of `random`; key material, salts and nonces only from
   `random`, on the actor. A new long step goes there too, with a test that holds it (`awayWorkHook`) and locks. So do
   a candidate header's derivation (Z14) and another member's registry replays (Z10), which may run while locked

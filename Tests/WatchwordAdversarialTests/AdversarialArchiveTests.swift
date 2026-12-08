@@ -233,10 +233,11 @@ struct AdversarialArchiveTests {
 /// archive made with an account of their own, handed over with its Emergency Kit), who controls every byte of it;
 /// **A3**, someone holding the device while the app is unlocked, who does not know the account password.
 ///
-/// Serialised: each lock test holds a cooperative-pool thread in a blocking wait (that is what proves the work is off
-/// the actor), and run side by side on a three-core runner they took every thread of the pool, so `lock()` itself
-/// could not be scheduled until their 60-second bounds ran out. One at a time, they hold one thread at most.
-@Suite("Adversarial: interchange through the session", .serialized, .tags(.adversarial))
+/// The lock tests hold a step in a blocking wait (that is what proves the work is off the actor). The step runs on a
+/// thread of its own (`AwayThread`), so tests that hold steps side by side take no thread `lock()` needs; while the
+/// steps ran on the cooperative pool, two or three of them on a three-core runner took every thread of it and each
+/// waited out its 60-second bound (`lockWinsOverMoreStepsThanCores` is that case, made certain).
+@Suite("Adversarial: interchange through the session", .tags(.adversarial))
 struct AdversarialSessionInterchangeTests {
     static let passphrase = "the archive's own passphrase"
 

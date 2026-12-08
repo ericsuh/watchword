@@ -347,10 +347,10 @@ extension VaultSession {
         _ work: @escaping @Sendable () -> T
     ) async -> T? {
         let hook = awayWorkHook
-        let value = await Task.detached(priority: Task.currentPriority) {
+        let value = await AwayThread.run(priority: Task.currentPriority) {
             hook?(step)
             return work()
-        }.value
+        }
         guard epoch == lockEpoch else {
             discarding(value)
             return nil

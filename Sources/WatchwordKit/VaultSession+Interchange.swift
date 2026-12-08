@@ -241,6 +241,32 @@ struct DraftScopes: Sendable {
     }
 }
 
+/// Where `awayFromSession` runs a step: a thread of its own for each, never Swift's cooperative pool. The pool has one
+/// thread per core, and every task of the process shares it, `lock()` and the session's actor included. A step is
+/// long blocking work whose cost someone else may choose (an archive's iteration count, A7; a member's registry or a
+/// candidate header, A4): as many such steps at once as there are cores would hold every thread of the pool, and
+/// `lock()` would wait for one to finish, which is what running them off the actor is for. On threads of their own
+/// they cost one thread start each, against steps of milliseconds to seconds, with the platform's default stack, which
+/// on Apple platforms is the same 512 KiB a cooperative thread has. Nothing is cancelled with the caller, as with
+/// `Task.detached` before: the step runs to its end and its result is dropped.
+enum AwayThread {
+    static func run<R: Sendable>(priority: TaskPriority, _ body: @escaping @Sendable () -> R) async -> R {
+        await withCheckedContinuation { continuation in
+            let thread = Thread { continuation.resume(returning: body()) }
+            thread.qualityOfService = qualityOfService(priority)
+            thread.start()
+        }
+    }
+
+    /// The quality of service `Task.detached(priority:)` would have given the step.
+    static func qualityOfService(_ priority: TaskPriority) -> QualityOfService {
+        if priority >= .high { return .userInitiated }
+        if priority >= .medium { return .default }
+        if priority >= .low { return .utility }
+        return .background
+    }
+}
+
 /// The long steps the session runs off its actor (`awayFromSession`), so that `lock()` never waits for them.
 enum AwayWork: Sendable, Hashable {
     /// A plaintext import file's parse into drafts (CSV, 1PUX, CXF).
@@ -774,16 +800,17 @@ extension VaultSession {
     /// each): on the actor it would hold `lock()`, auto-lock and sync behind it with the vault keys resident; here a
     /// lock zeroises them at once, and what `work` produced is dropped. Whatever key-bearing input `work` is given (a
     /// Secret Key read for the call, a password) is the caller's to zeroise once this returns, whatever it returns.
+    /// `work` runs on a thread of its own (`AwayThread`), never on Swift's cooperative pool.
     func awayFromSession<T: Sendable>(
         _ step: AwayWork, since epoch: UInt64, _ work: @escaping @Sendable () throws -> T
     ) async throws -> T {
         let hook = awayWorkHook
-        let outcome = await Task.detached(priority: Task.currentPriority) {
+        let outcome = await AwayThread.run(priority: Task.currentPriority) {
             Result {
                 hook?(step)
                 return try work()
             }
-        }.value
+        }
         _ = try requireKeys(since: epoch)
         return try outcome.get()
     }

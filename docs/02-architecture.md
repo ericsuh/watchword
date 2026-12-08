@@ -4259,7 +4259,10 @@ SHA-256 over it), its key derivation at the iteration count in its cleartext hea
 seconds on a phone, before anything in the file is authenticated), its decryption and the assembly of its entries,
 and an export's account-password derivation and new archive's derivation, both under this account's parameters
 with every key resident. On the actor each would hold `lock()`, auto-lock and sync behind it with the vault keys
-resident. Each runs on inputs copied for it and touches none of the session's state: the file's bytes, the
+resident. Off the actor is not enough on its own: each step runs on a thread of its own (`AwayThread`), not on Swift's
+cooperative pool, which has one thread per core and is where `lock()` itself runs, so that no number of long steps at
+once (an archive preview beside a sync's candidate derivation and registry replay) leaves `lock()` waiting for a
+thread. Each runs on inputs copied for it and touches none of the session's state: the file's bytes, the
 password or passphrase, a Secret Key read for the call (zeroised by the caller when the step returns, whatever it
 returns), the stored header; what it derives or unwraps is zeroised inside it. A parse draws its item and field IDs
 from a `ForkedGenerator` (HMAC-SHA-256 in counter mode, keyed by four words drawn from the session's generator on

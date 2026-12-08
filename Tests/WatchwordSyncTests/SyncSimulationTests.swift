@@ -38,8 +38,8 @@ struct LongRunningSyncSimulationTests {
 
         // A stray object under the vault's prefix that nobody can verify.
         let stray = UUID.random(using: &generator)
-        await server.plant(
-            SyncObjectLocation.segment(vaultID: Household.vault, author: stray, sequence: 1).name, contents: [1, 2, 3])
+        let strayName = SyncObjectLocation.segment(vaultID: Household.vault, author: stray, sequence: 1).name
+        await server.plant(strayName, contents: [1, 2, 3])
 
         var itemIDs: [UUID] = []
         var secrets: [String] = []
@@ -149,10 +149,13 @@ struct LongRunningSyncSimulationTests {
         for device in devices {
             #expect(await device.state()?.handOnOwed == false, "seed \(seed): a fork was never handed on")
         }
-        // The stray object is the only thing an honest run rejects.
-        #expect(
-            rejections.allSatisfy { $0.reason == .format(.badMagic) || $0.reason == .format(.truncated) },
-            "seed \(seed): an honest run rejected \(rejections)")
+        // The stray object is the only thing an honest run rejects, and it is rejected at every sync that lists it:
+        // name only the others, or the one that matters is lost among hundreds (nightly 43859043257 listed 722 of the
+        // stray's before the one `invalidMergeResult` that failed it, Y28).
+        let unexpected = rejections.filter {
+            $0.name != strayName || ($0.reason != .format(.badMagic) && $0.reason != .format(.truncated))
+        }
+        #expect(unexpected.isEmpty, "seed \(seed): an honest run rejected \(unexpected)")
 
         let reference = try await devices[0].items().mapValues(MergeFixtures.current)
         for device in devices.dropFirst() {
