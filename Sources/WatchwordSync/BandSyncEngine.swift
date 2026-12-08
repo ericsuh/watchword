@@ -29,7 +29,10 @@ public struct BandSyncConfiguration: Sendable {
     /// here, whose entries it may be handing on (review finding R5-5). Past it a band's entries for a record are not
     /// kept on this device (the earlier ones stay), and the report counts them (`stashFull`); they stay in the
     /// carrier's bands, and that band is fetched again at the next sync (review finding R6-4). What this device keeps
-    /// for its own bands has no share: it is what they hold, within `maximumBandLength` each.
+    /// for its own bands has no carrier's share: what they hand on or carry beside is in them, within
+    /// `maximumBandLength` each. The versions its own bands held that it has not opened, which are kept out of them
+    /// (review finding R12-1), have a share of their own, these bounds times `(1 + R)^2` for R devices revoked here, past
+    /// which their band is held instead (review finding R13-2, `BandSyncReport.ownStashFull`).
     public var maximumStashedPerDevice = 4096
     public var maximumStashedBytesPerDevice = 16 << 20
 
@@ -213,6 +216,11 @@ public struct BandSyncReport: Sendable {
     /// signature (decision 7; review finding R10-1). The pull that fails to open one names it in `recordsRefused`; it is
     /// tried again at every pull, and its band is written once it opens.
     public var unopenedHeld: [RecordKey] = []
+    /// Versions of this device's own bands that it has not opened and that the share of such versions had no room for
+    /// (review finding R13-2; `maximumStashedPerDevice`): not kept in the stash. Their band is not written over the copy
+    /// that holds them (K4-1's hold): it is named in `deferred`, and at a publish in `ownBandsNotJoined`, and fetched
+    /// again at every sync until the versions fit or open. This device's own edits in that band wait meanwhile.
+    public var ownStashFull: [RecordKey] = []
     /// Bytes uploaded in bands.
     public var uploadedBytes = 0
     /// Conditional writes that lost the compare-and-swap and were joined and written again.
@@ -250,6 +258,7 @@ public struct BandSyncReport: Sendable {
         ownBandsTooLarge += other.ownBandsTooLarge
         carriedUnjoined += other.carriedUnjoined
         unopenedHeld += other.unopenedHeld
+        ownStashFull += other.ownStashFull.filter { !ownStashFull.contains($0) }
         uploadedBytes += other.uploadedBytes
         lostCompareAndSwap += other.lostCompareAndSwap
     }
@@ -821,6 +830,9 @@ public actor BandSyncEngine {
             var deferred = false
             var outcome = Outcome.accepted
             var joinedCopies = 0
+            // What the share of this device's unopened versions has left (review finding R13-2), counted from `next` the
+            // first time this band needs it.
+            var unopenedRoom: StashShare?
             var joinedRecords: [BandRecord] = []
             var bandHighest: UInt64 = 0
             var bandOutOfReach: [OutOfReach] = []
@@ -937,8 +949,11 @@ public actor BandSyncEngine {
                         report.recordsRefused.append(BandRejection(name: location.name, reason: Self.reason(error)))
                         if recordOpened {
                             Self.park(record, carriedBy: deviceID, in: &next)
-                        } else {
-                            Self.stashUnopened(record, carriedBy: deviceID, in: &next)
+                        } else if !keepUnopened(
+                            record, room: &unopenedRoom, revokedCount: revokedCount, state: &next, report: &report)
+                        {
+                            deferred = true
+                            if !report.deferred.contains(location.name) { report.deferred.append(location.name) }
                         }
                     } catch let error where Self.isFatal(error) {
                         throw error
@@ -952,7 +967,12 @@ public actor BandSyncEngine {
                         // never open kept every later edit in the band on this device.
                         working = before
                         report.recordsRefused.append(BandRejection(name: location.name, reason: .admissionFailed(id)))
-                        Self.stashUnopened(record, carriedBy: deviceID, in: &next)
+                        if !keepUnopened(
+                            record, room: &unopenedRoom, revokedCount: revokedCount, state: &next, report: &report)
+                        {
+                            deferred = true
+                            if !report.deferred.contains(location.name) { report.deferred.append(location.name) }
+                        }
                     } catch {
                         working = before
                         outcome.note(error)
@@ -968,8 +988,11 @@ public actor BandSyncEngine {
                         if location.device == deviceID, !Self.isIntrinsic(error) {
                             if recordOpened {
                                 Self.park(record, carriedBy: deviceID, in: &next)
-                            } else {
-                                Self.stashUnopened(record, carriedBy: deviceID, in: &next)
+                            } else if !keepUnopened(
+                                record, room: &unopenedRoom, revokedCount: revokedCount, state: &next, report: &report)
+                            {
+                                deferred = true
+                                if !report.deferred.contains(location.name) { report.deferred.append(location.name) }
                             }
                         }
                     }
@@ -1081,6 +1104,7 @@ public actor BandSyncEngine {
         // What an own band held that stays out of reach, or that its retry refused for a reason of this device's own,
         // is kept for the band too, once it opens (decision 7: a version that does not open is never carried on).
         var parked = false
+        var unopenedRoom: StashShare?
         for (entry, intrinsic) in notJoined {
             guard !intrinsic, let location = BandLocation(name: entry.name), location.device == deviceID else {
                 continue
@@ -1104,7 +1128,16 @@ public actor BandSyncEngine {
                     // alone (review finding R12-1): the band is written without it until it opens.
                     let refusal = BandRejection(name: location.name, reason: Self.reason(error))
                     if !report.recordsRefused.contains(refusal) { report.recordsRefused.append(refusal) }
-                    Self.stashUnopened(entry.record, carriedBy: deviceID, in: &state)
+                    guard
+                        keepUnopened(
+                            entry.record, room: &unopenedRoom, revokedCount: revokedCount, state: &state,
+                            report: &report)
+                    else {
+                        // Past the share (review finding R13-2): K4-1's hold, the copy keeps the version.
+                        joinedWhole[location.index] = nil
+                        report.deferred.append(location.name)
+                        continue
+                    }
                     parked = true
                     continue
                 } catch {
@@ -1159,6 +1192,55 @@ public actor BandSyncEngine {
         var kept = state.stash[key] ?? StashedEntries(counter: 0, records: [])
         guard kept.records.insert(OpaqueBandRecord(record)).inserted else { return }
         state.stash[key] = kept
+    }
+
+    /// Keeps an own band's version this device has not opened in the stash (`stashUnopened`) while the share of such
+    /// versions has room (review finding R13-2), and returns whether it is kept. One already kept costs nothing. Where it
+    /// is not kept, it is named (`ownStashFull`) and the caller holds the band, K4-1's hold: the band is not written
+    /// over the copy that holds the version, so nothing is lost, nothing unopened is signed, and the version is tried
+    /// again at the band's next join. `room` is what the share has left, counted once (`unopenedRoom(revokedCount:state:)`)
+    /// and then kept here, so that a band of many such versions costs one pass over the stash.
+    private func keepUnopened(
+        _ record: BandRecord, room: inout StashShare?, revokedCount: Int, state: inout BandSyncState,
+        report: inout BandSyncReport
+    ) -> Bool {
+        let entry = OpaqueBandRecord(record)
+        if state.stash[StashKey(record, carriedBy: deviceID)]?.records.contains(entry) == true { return true }
+        var left = room ?? unopenedRoom(revokedCount: revokedCount, state: state)
+        guard left.entries >= 1, left.bytes >= entry.storedLength else {
+            room = left
+            if !report.ownStashFull.contains(record.key) { report.ownStashFull.append(record.key) }
+            return false
+        }
+        left.entries -= 1
+        left.bytes -= entry.storedLength
+        room = left
+        Self.stashUnopened(record, carriedBy: deviceID, in: &state)
+        return true
+    }
+
+    /// What the share of this device's unopened versions has left, in entries and bytes (review finding R13-2): the
+    /// share is `maximumStashedPerDevice` and `maximumStashedBytesPerDevice` times `(1 + R)^2`, R the devices revoked
+    /// here, less the unmarked entries of kinds this device carries that the stash keeps under this device. What a
+    /// revoked carrier's hand-on can bring into it is at most that carrier's own share, `(1 + R)` times the bound
+    /// (`keep`), and there are R of them, so the share holds every one of them and this device's own `(1 + R)` besides
+    /// (a second installation, A8, a failure of the reader's own): a revoked member never reaches the hold. A bound that
+    /// overflows leaves room unbounded.
+    private func unopenedRoom(revokedCount: Int, state: BandSyncState) -> StashShare {
+        let (shares, sharesOverflow) = (1 + revokedCount).multipliedReportingOverflow(by: 1 + revokedCount)
+        let (entryLimit, entryOverflow) = configuration.maximumStashedPerDevice.multipliedReportingOverflow(by: shares)
+        let (byteLimit, byteOverflow) = configuration.maximumStashedBytesPerDevice.multipliedReportingOverflow(
+            by: shares)
+        var used = StashShare()
+        for (key, kept) in state.stash where key.carriedBy == deviceID && carriedKind(key.rawKind) != nil {
+            for entry in kept.records where !kept.opened.contains(entry) {
+                used.entries += 1
+                used.bytes += entry.storedLength
+            }
+        }
+        return StashShare(
+            entries: sharesOverflow || entryOverflow ? .max : entryLimit - used.entries,
+            bytes: sharesOverflow || byteOverflow ? .max : byteLimit - used.bytes)
     }
 
     /// Tries again, lowest version first, what this pull kept aside as beyond the jump bound, now that the rest is

@@ -643,3 +643,86 @@ extension AdversarialBandSyncTests {
         #expect(band.records.contains { $0.row == row } && band.records.contains { $0.key.recordID == near })
     }
 }
+
+/// The thirteenth review of ADR 0011's phase 1, finding R13-2: the versions an own band held that this device has not
+/// opened have a share of the stash of their own. Part of "Adversarial: sync state (prototype)".
+extension AdversarialBandSyncTests {
+    /// Review finding R13-2 (the reviewer's scenario). The threat is a second installation under this device's ID (a
+    /// clone of the device key, or a restore still running beside the original) that keeps writing versions this
+    /// installation cannot open (in production a key it lacks, or a later kind's code). Since R12-1 each such version
+    /// cost itself alone: kept in the stash under this device and the band written without it. But nothing bounded
+    /// that: every edit of the second installation added an entry, kept for good, and each was admitted again at every
+    /// pull. The versions now have a share of their own (`maximumStashedPerDevice`, here 2); one past it is not kept,
+    /// and its band falls back to K4-1's hold: not written over the copy that holds it, reported (`ownStashFull`,
+    /// `deferred`, `ownBandsNotJoined`). So the stash stays within the share, nothing is lost (what is not stashed is in
+    /// the copy, which the hold keeps), the band holds back only past the share, and with the band held neither
+    /// installation writes it again in a quiet round. Healed, this installation joins every version and writes the band
+    /// with its own edits.
+    @Test(
+        "a second installation's unopenable versions fill only their share, and past it the band is held",
+        arguments: [false, true])
+    func secondInstallationFillsOnlyItsShare(deferring: Bool) async throws {
+        let household = await H.make(1)
+        let a = household.devices[0]
+        try await household.settle()
+        var generator = SeededGenerator(seed: deferring ? 0x5322 : 0x5321)
+        let admitting = MergeSwitch(failing: [])
+        let error: any Error & Sendable =
+            deferring
+            ? SyncKeyringError.unknownKey(UUID.seeded(using: &generator)) : ForeignAdmitMerger.ReadersOwnFailure()
+        let merger = ScriptedMerger(
+            base: FakeItemMerger(keyring: a.keyring), admitting: admitting, admitError: error,
+            merging: MergeSwitch(failing: []), mergeError: error)
+        let engine = Self.admittingEngine(of: a, household: household, switchboard: admitting, merger: merger) {
+            $0.maximumStashedPerDevice = 2
+        }
+        try await engine.sync()
+        let second = await household.device(a.deviceID)
+        try await second.pull()
+        let y = try await H.id(inBand: 5, of: a, using: &generator)
+        await admitting.fail([y])
+        let location = BandLocation(vaultID: H.vault, device: a.deviceID, index: 5)
+        let key = RecordKey(recordID: y, kind: .item)
+        let slot = StashKey(recordID: y, rawKind: EnvelopeKind.item.rawValue, carriedBy: a.deviceID)
+        var edits: [UUID] = []
+        for round in 1...5 {
+            try await second.save(H.login(y, title: "the second installation's, \(round)"))
+            try await second.sync()
+            let secondsRow = try #require(await second.store.record(key))
+            let edit = try await H.id(inBand: 5, of: a, using: &generator)
+            try await a.save(H.login(edit, title: "this installation's, \(round)"))
+            edits.append(edit)
+
+            let report = try await engine.sync()
+            let kept = try await engine.currentState().stash[slot]
+            #expect(kept?.records.count == min(round, 2) && kept?.opened.isEmpty == true, "round \(round)")
+            let band = try #require(try await household.publishedBand(of: a, index: 5))
+            if round <= 2 {
+                #expect(report.bandsWritten.contains(5) && report.ownStashFull.isEmpty, "round \(round)")
+                #expect(band.records.contains { $0.key.recordID == edit } && !band.records.contains { $0.key == key })
+            } else {
+                #expect(!report.bandsWritten.contains(5) && report.ownStashFull == [key], "round \(round)")
+                #expect(report.ownBandsNotJoined.contains(location) && report.deferred.contains(location.name))
+                // The version the share had no room for stays in the copy on the transport: the second installation's.
+                #expect(band.records.contains { $0.row == secondsRow }, "round \(round)")
+            }
+        }
+        let quiet = (try await engine.sync(), try await second.sync())
+        #expect(!quiet.0.bandsWritten.contains(5) && !quiet.1.bandsWritten.contains(5))
+        #expect(try await engine.currentState().stash[slot]?.records.count == 2)
+
+        await admitting.heal()
+        for _ in 0..<2 {
+            try await engine.sync()
+            try await second.sync()
+        }
+        #expect(try await engine.currentState().stash[slot] == nil)
+        #expect(try await a.item(y).title == "the second installation's, 5")
+        let band = try #require(try await household.publishedBand(of: a, index: 5))
+        #expect(band.records.contains { $0.key.recordID == y })
+        for edit in edits {
+            #expect(band.records.contains { $0.key.recordID == edit })
+            #expect(try await second.item(edit).title.hasPrefix("this installation's"))
+        }
+    }
+}
