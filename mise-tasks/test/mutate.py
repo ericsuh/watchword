@@ -37,8 +37,9 @@ it is run from, and every mutant starts from HEAD. So:
   dependencies kept) before the slot is given up: a slot's own trouble is an ERROR, never a mutant's BUILD-FAILED.
 - Each slot has a lock (`slot-<n>.lock`, `flock`), held for the whole run and released by the system if the run is
   killed, so two runs never share a slot: a run takes the free warm slots first, then makes new ones.
-- Builds use `-debug-info-format none --disable-index-store` (1.3 GB a slot on Linux instead of 2.4 GB) and
-  `-j <cpus / jobs>`, so concurrent slots do not each claim every core.
+- Builds use `-debug-info-format none` (and `--disable-index-store` on macOS only: on Linux SwiftPM discovers the XCTest
+  tests through the index store, `build_flags`) and `-j <cpus / jobs>`, so concurrent slots do not each claim every
+  core.
 - `--jobs` defaults to cpus / 2 (at least 1, at most 4) and never exceeds the work; new slots are made only while the
   free space on their disk less `--copy-size-gb` a slot stays above `--reserve-gb` (warm slots are already counted in
   the free space), free space is checked again before every build, and a watcher stops the run if it falls below the
@@ -75,6 +76,7 @@ import fcntl
 import hashlib
 import json
 import os
+import platform
 import queue
 import re
 import shutil
@@ -91,7 +93,17 @@ SLOT = re.compile(r"^slot-([1-9][0-9]{0,2})$")
 READY = "ready"  # written into a slot once its copy and its seed are complete
 SEED_STATE = "seed-workspace-state.json"  # the seed's workspace-state.json when the slot was seeded
 SEEDED = ("checkouts", "repositories", "workspace-state.json", "artifacts")
-BUILD_FLAGS = ["-debug-info-format", "none", "--disable-index-store"]
+BUILT_WITH = "built-with.json"  # the build flags of the slot's last warm-up
+
+
+def build_flags(system):
+    """No debug information anywhere; no index store on Darwin only. On Linux, SwiftPM finds the XCTest tests through
+    the index store: without it it prints "Skipping XCTest discovery" and runs none, so a filter of XCTest tests only
+    ran nothing (an ERROR) and a mutant that only an XCTest test kills survived a filter that also ran Swift Testing."""
+    return ["-debug-info-format", "none", *(["--disable-index-store"] if system == "Darwin" else [])]
+
+
+BUILD_FLAGS = build_flags(platform.system())
 NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
 KEYS = {"name", "file", "find", "replace", "filter"}
 GIB = 1 << 30
@@ -460,23 +472,42 @@ class Runner:
         kept); if that fails too the slot cannot be used, and that is the slot's ERROR, not a mutant's verdict."""
         self.prepare(slot, log)
         self.reset(slot.checkout)
+        built_with = os.path.join(slot.home, BUILT_WITH)
+        try:
+            with open(built_with, encoding="utf-8") as handle:
+                flags = json.load(handle)
+        except (OSError, ValueError):
+            flags = None
+        if flags != BUILD_FLAGS:
+            # A build system that is given new flags does not regenerate what it derived under the old ones: a slot
+            # built without the index store kept its test runners without XCTest discovery after the flag was dropped.
+            with open(log, "a", encoding="utf-8") as output:
+                output.write(f"slot {slot.number}: built with {flags}, not {BUILD_FLAGS}: emptying its .build\n")
+            self.empty_build(slot)
         status, seconds = self.build(slot.checkout, log)
         if status != 0:
             with open(log, "a", encoding="utf-8") as output:
                 output.write(f"slot {slot.number}: HEAD did not build; building again from an empty .build\n")
-            build = os.path.join(slot.checkout, ".build")
-            for name in os.listdir(build):
-                if name not in SEEDED:
-                    path = os.path.join(build, name)
-                    if os.path.isdir(path) and not os.path.islink(path):
-                        shutil.rmtree(path)
-                    else:
-                        os.remove(path)
+            self.empty_build(slot)
             status, again = self.build(slot.checkout, log)
             seconds += again
             if status != 0:
                 raise RuntimeError(f"HEAD does not build in slot {slot.number} ({slot.checkout})")
+        with open(built_with, "w", encoding="utf-8") as handle:
+            json.dump(BUILD_FLAGS, handle)
         slot.warm_seconds = round(seconds, 1)
+
+    @staticmethod
+    def empty_build(slot):
+        """Removes everything from the slot's .build but the seeded dependencies."""
+        build = os.path.join(slot.checkout, ".build")
+        for name in os.listdir(build) if os.path.isdir(build) else ():
+            if name not in SEEDED:
+                path = os.path.join(build, name)
+                if os.path.isdir(path) and not os.path.islink(path):
+                    shutil.rmtree(path)
+                else:
+                    os.remove(path)
 
     def differences(self, checkout):
         """Paths whose content or mode differs from HEAD's, and files HEAD lacks (outside .build)."""

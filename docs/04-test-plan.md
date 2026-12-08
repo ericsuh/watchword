@@ -1753,8 +1753,9 @@ run, and its strict build skips with a warning on a compiler older than Swift 6.
   of a failed app test and the report of each test that passed only on it, from a result-bundle tree and from
   xcodebuild's output, with `--no-retry`, `--repeat` and `ci:gate --repeat`); `test:mutate` with a stand-in `swift` in
   a made-up repository (each status, every mutant starting from HEAD in a reused slot, slots kept warm for the next
-  run and never shared by two, a slot that will not build HEAD an ERROR, the checkout unchanged, the slots back at
-  HEAD after a SIGTERM, `--clean-slots`); and `cloud-setup.sh` with stand-ins for `curl` and `gpg`
+  run and never shared by two, a slot that will not build HEAD an ERROR, one built with other flags built again from
+  empty, the checkout unchanged, the slots back at HEAD after a SIGTERM, `--clean-slots`); and `cloud-setup.sh` with
+  stand-ins for `curl` and `gpg`
   (a tarball that does not verify installs nothing and tries nothing else). The job then runs the two audits that
   need no build [`lint`, `test:scripts`, `audit:actions`, `audit:mise-pins`].
 - `app-tests`: `xcodebuild test` for the macOS app and the iOS simulator on `xcode-27`: one leg for macOS, and the

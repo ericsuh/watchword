@@ -16,6 +16,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import platform
 import signal
 import subprocess
 import sys
@@ -237,8 +238,9 @@ class MutateTaskTests(MutateTaskTestCase):
             self.assertTrue(os.path.realpath(call["cwd"]).startswith(temporary), call["cwd"])
             self.assertEqual(os.path.basename(call["cwd"]), "Package", "the package keeps its directory's name")
             self.assertTrue(call["seeded"], "the dependency checkouts are copied from the checkout's .build")
-        for flag in ("-debug-info-format", "--disable-index-store", "-j"):
+        for flag in ("-debug-info-format", "-j"):
             self.assertIn(flag, build["arguments"])
+        self.assertEqual("--disable-index-store" in build["arguments"], platform.system() == "Darwin")
         self.assertEqual(test["arguments"][test["arguments"].index("--filter") + 1], "Lib")
 
     def test_every_mutant_starts_from_head_in_a_reused_copy(self):
@@ -375,6 +377,27 @@ class MutateTaskTests(MutateTaskTestCase):
         self.assertFalse(os.path.exists(os.path.join(build, "out", "poison")))
         self.assertTrue(self.calls()[-1]["seeded"], "the seeded dependencies are kept")
 
+    def test_a_slot_built_with_other_flags_is_built_again_from_an_empty_build(self):
+        """A slot built without the index store kept test runners with no XCTest discovery after the flag was
+        dropped: what a build derived under other flags is thrown away (the seed kept), once."""
+        self.mutate([mutant("first", "return 42  // ANSWER", "return 41  // KILLME")], "--jobs", "1")
+        built_with = os.path.join(self.slots_dir(), "slot-1", "built-with.json")
+        with open(built_with, encoding="utf-8") as handle:
+            self.assertEqual(json.load(handle), load_module().BUILD_FLAGS)
+        with open(built_with, "w", encoding="utf-8") as handle:
+            json.dump(["-debug-info-format", "none", "--disable-index-store", "--something-else"], handle)
+        marker = os.path.join(self.slot_checkout(1), ".build", "out", "built")
+        result = self.mutate([mutant("second", "return 42  // ANSWER", "return 40  // KILLME")], "--jobs", "1")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        with open(marker, encoding="utf-8") as handle:
+            self.assertEqual(handle.read().count("built"), 2, "emptied: only this run's warm-up and mutant built")
+        self.assertTrue(self.calls()[-1]["seeded"], "the seeded dependencies are kept")
+        first = len(self.calls())
+        self.mutate([mutant("third", "return 42  // ANSWER", "return 39  // KILLME")], "--jobs", "1")
+        with open(marker, encoding="utf-8") as handle:
+            self.assertEqual(handle.read().count("built"), 4, "the same flags: kept")
+        self.assertEqual(len(self.calls()) - first, 3)
+
     def test_a_slot_that_will_not_build_head_is_an_error_not_a_build_failure(self):
         with open(os.path.join(self.checkout, THING), "a", encoding="utf-8") as handle:
             handle.write("// BREAK\n")
@@ -482,6 +505,16 @@ class MutantsFileTests(MutateTaskTestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("Removed 1 warm slots", result.stdout)
         self.assertFalse(os.path.exists(slots))
+
+
+class BuildFlagsTests(unittest.TestCase):
+    """On Linux SwiftPM discovers XCTest tests through the index store: a slot built without it ran no XCTest test
+    (`swift test` printed "Skipping XCTest discovery"), so the index store is disabled on macOS only."""
+
+    def test_the_index_store_is_kept_off_darwin(self):
+        flags = load_module().build_flags
+        self.assertEqual(flags("Linux"), ["-debug-info-format", "none"])
+        self.assertEqual(flags("Darwin"), ["-debug-info-format", "none", "--disable-index-store"])
 
 
 class PlanJobsTests(unittest.TestCase):
