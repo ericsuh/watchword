@@ -491,8 +491,9 @@ public actor BandSyncEngine {
     /// the one error `publish` reports as `stoppedBy`; any other leaves unchanged (a lock, which `publish` reports
     /// apart; a storage failure, a key not held, which are thrown). So `stoppedBy` names only what a keyring call threw:
     /// a failure of the state store, the record store or a codec in a publish is thrown, as in a pull, and never taken
-    /// for the keyring's answer.
-    func keyed<T>(_ call: () async throws -> T) async throws -> T {
+    /// for the keyring's answer. `T` is `Sendable` because Swift 6.0 and 6.1 refuse to send a non-`Sendable` result
+    /// from the closure's nonisolated context into the actor (the Xcode 16.4 leg).
+    func keyed<T: Sendable>(_ call: () async throws -> T) async throws -> T {
         do {
             return try await call()
         } catch let error where Self.stopsBeforeListing(error) {
