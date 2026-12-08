@@ -1340,7 +1340,11 @@ write down:
    discards it"), with the existing rule it belongs to (a section of `docs/02-architecture.md`, an ADR, or the
    invariant lists here) or a note that it is new.
 2. **The approach.** What changes, every path that can reach the state the rule governs (all the exits, not the one
-   the finding named), and what the fix deliberately leaves alone.
+   the finding named), and what the fix deliberately leaves alone. For each path, say what consumes its outcome next
+   (the caller, the loop that picks the value up again, what is persisted, written or reported) and follow it until
+   it leaves the system or comes back to the rule. A path list that stops at "it stays there" is where the reviews
+   found the bugs the list missed. State the cost of any fallback (what a conservative "mark everything dirty"
+   makes the next sync do).
 3. **The tests.** Which tests fail before the fix and pass after, and the mutants they must kill. Run the mutants
    with `mise run test:mutate <mutants.json>` (below, "Tests"), never by editing a checkout and restoring it.
 
