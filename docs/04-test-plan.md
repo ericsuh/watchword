@@ -1776,6 +1776,13 @@ run, and its strict build skips with a warning on a compiler older than Swift 6.
   [`app:release macos`, `app:release ios`].
 - `security-nightly.yml`: scheduled fuzzing, long randomised sync simulations and the action
   pinning audit again [`fuzz`, `test:long`, `audit:actions`].
+- Mutation checks are not a CI job: a fix names the mutants its tests must kill (`CLAUDE.md`, "Fixes"), and they are
+  run with `mise run test:mutate <mutants.json>` [`test:mutate`], each in a copy of HEAD outside the checkout, never
+  by editing a checkout (a run interrupted mid-mutant once left a mutant in a real worktree). Results are KILLED,
+  SURVIVED, BUILD-FAILED (the compiler's refusal, not a kill) and ERROR (a `find` that does not match exactly once, a
+  filter that ran no test, a failed `--baseline`); the checkout's `git status` and the mutated files are checked
+  unchanged, and the copies are removed on exit or interruption. Each copy builds in full once and then
+  incrementally, so more jobs help only where tests run longer than a build (`mise-tasks/test/mutate.py`).
 
 - `required` (`Required checks`): needs every job above and fails unless each succeeded. Branch
   protection requires this one check (`08-repository-hardening.md` §5), so every job above blocks a
