@@ -129,6 +129,54 @@ public actor GatedBandKeyring: BandKeyring {
     }
 }
 
+/// `FakeSyncKeyring` whose band envelopes are capped at `cap` bytes, as production's are at `Envelope.maximumLength`
+/// (`Envelope.init` throws `EnvelopeError.tooLarge`, through `RecordCipher.seal` and `FakeCipher.seal` alike): the
+/// default constants scaled down (review finding R7-1). Pair it with `maximumBandLength(forCap:)`, the default limit's
+/// relation to the cap at that scale, so that a test exercises the production pairing of a limit and a sealer that
+/// refuses past the cap, which a fake that seals anything never meets.
+public struct CappedBandKeyring: BandKeyring {
+    public let base: FakeSyncKeyring
+    public let cap: Int
+
+    public init(base: FakeSyncKeyring, cap: Int) {
+        self.base = base
+        self.cap = cap
+    }
+
+    /// The band limit that stands to `cap` as the default `maximumBandLength` stands to `Envelope.maximumLength`.
+    public static func maximumBandLength(forCap cap: Int) -> Int {
+        cap + BandObject.maximumSignatureLength + BandObject.containerLength
+    }
+
+    public func currentKeyID(vaultID: UUID) async throws -> UUID { try await base.currentKeyID(vaultID: vaultID) }
+
+    public func bandDigest(of recordID: UUID, vaultID: UUID, keyID: UUID) async throws -> UInt64 {
+        try await base.bandDigest(of: recordID, vaultID: vaultID, keyID: keyID)
+    }
+
+    public func sealBand(_ payload: [UInt8], context: EnvelopeContext) async throws -> [UInt8] {
+        let sealed = try await base.sealBand(payload, context: context)
+        guard sealed.count <= cap else { throw EnvelopeError.tooLarge(sealed.count) }
+        return sealed
+    }
+
+    public func openBand(_ envelope: [UInt8], context: EnvelopeContext) async throws -> [UInt8] {
+        try await base.openBand(envelope, context: context)
+    }
+
+    public func signBand(_ message: [UInt8], author: UUID) async throws -> [UInt8] {
+        try await base.signBand(message, author: author)
+    }
+
+    public func verifyBand(_ signature: [UInt8], over message: [UInt8], author: UUID, vaultID: UUID) async throws {
+        try await base.verifyBand(signature, over: message, author: author, vaultID: vaultID)
+    }
+
+    public func retiredAuthors(vaultID: UUID) async -> Set<UUID> { await base.retiredAuthors(vaultID: vaultID) }
+    public func trustedAuthors(vaultID: UUID) async -> Set<UUID> { await base.trustedAuthors(vaultID: vaultID) }
+    public func verificationEpoch(vaultID: UUID) async -> [UInt8] { await base.verificationEpoch(vaultID: vaultID) }
+}
+
 /// Which records' merges fail until healed: a merge the reader cannot complete (`ItemMergeError.resultNotSealable`, the
 /// join of two versions over the payload limit, F1.4 and SEC9), which the band engine counts as the reader's own
 /// refusal (`mergeFailed`).

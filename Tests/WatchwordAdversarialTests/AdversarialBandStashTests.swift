@@ -173,12 +173,13 @@ extension AdversarialBandSyncTests {
         #expect(kept.count == records.count)
     }
 
-    /// Review finding R5-1, the quarantine's release. B's version of X is kept aside here (A's merge of it failed). B's
-    /// later version reaches A through C's band while A1 keeps B's folder from listing. A version that another carrier
-    /// brings says nothing of what the carrier of the kept one holds now (its writer's store may have been rolled back,
-    /// A8, so that its later version need not contain the earlier one): the entry stays until B's own band moves on.
-    @Test("a version kept aside leaves the quarantine only for a later version its own carrier brings")
-    func quarantineReleasedByItsCarrierOnly() async throws {
+    /// Review findings R5-1 and R7-2, the quarantine's release. B's version of X is kept aside here (A's merge of it
+    /// failed). B's later version reaches A through C's band while A1 keeps B's folder from listing, and then through
+    /// B's own band. A later version says nothing of what the kept one held, whoever carries it: its writer's store may
+    /// have been rolled back (A8), so that its later version need not contain the earlier one. The entry stays for the
+    /// person (ADR 0011, the invariant's exit 3).
+    @Test("a version kept aside stays in the quarantine when a later version is joined, whoever carries it")
+    func quarantineKeptPastLaterVersions() async throws {
         let household = await H.make(3)
         let (b, c) = (household.devices[1], household.devices[2])
         try await household.settle()
@@ -212,28 +213,29 @@ extension AdversarialBandSyncTests {
         #expect(try await engine.currentState().quarantine == kept)
         await hostile.heal()
         try await engine.pull()
-        #expect(try await engine.currentState().quarantine.isEmpty)
+        #expect(try await engine.currentState().quarantine == kept)
     }
 
-    /// Review finding R5-1 and Info G, the release rule itself. Decision 3's adversary, while trusted, carries in its
-    /// band a version of X that names another device as its writer (the entry's writer is the carrier's claim: it holds
-    /// the vault key and seals what it likes), and the reader's merge of it fails, so it is kept aside. A later version
-    /// that names the same writer, brought by the same carrier, says nothing of what the kept one held; nor does a
-    /// later version that the named writer's own band brings, of an entry another carrier kept. Only the carrier's
-    /// own later version takes the entry out. The end-to-end paths cannot reach these two cases apart from the others
-    /// (the long simulation and the suites left both mutations alive), so the rule is checked where it is made.
+    /// Review findings R5-1, R7-2 and Info G, the release rule itself. Decision 3's adversary, while trusted, carries in
+    /// its band a version of X that names another device as its writer (the entry's writer is the carrier's claim: it
+    /// holds the vault key and seals what it likes), and the reader's merge of it fails, so it is kept aside. No later
+    /// version takes it out: not one naming the same writer brought by the same carrier, not one the named writer's
+    /// own band brings, and not the carrier's own later version, which its band may carry beside the earlier one after
+    /// its store was rolled back (A8 on the carrier). Only the same bytes, joined, do, whoever brings them (ADR 0011,
+    /// the invariant's exit 1). The end-to-end paths cannot reach these cases apart from each other, so the rule is
+    /// checked where it is made.
     @Test(
-        "a kept version leaves the quarantine only for its own carrier's later version, written by that carrier",
+        "a kept version leaves the quarantine only for the same bytes joined",
         arguments: [
             ("same carrier, a writer it names", false),
             ("the named writer's band, another carrier's entry", false),
-            ("the carrier's own later version", true),
+            ("the carrier's own later version", false),
+            ("the same bytes from another carrier", true),
+            ("the same bytes from the carrier", true),
         ])
-    func releaseNeedsTheCarriersOwnWord(_ path: String, released: Bool) throws {
+    func releaseNeedsTheSameBytes(_ path: String, released: Bool) throws {
         var generator = SeededGenerator(seed: 0x9C61)
-        let (reader, carrier, writer) = (
-            H.randomID(using: &generator), H.randomID(using: &generator), H.randomID(using: &generator)
-        )
+        let (carrier, writer) = (H.randomID(using: &generator), H.randomID(using: &generator))
         let x = H.randomID(using: &generator)
         func version(_ number: UInt64, by device: UUID) -> BandRecord {
             let key = RecordKey(recordID: x, kind: .item)
@@ -242,21 +244,18 @@ extension AdversarialBandSyncTests {
                 envelope: [UInt8(number), 0x6B])
             return BandRecord(key: key, row: row, erasure: nil)
         }
-        let (kept, later, bringer): (QuarantinedRecord, BandRecord, UUID) =
+        let (kept, joined): (QuarantinedRecord, BandRecord) =
             switch path {
-            case "same carrier, a writer it names":
-                (QuarantinedRecord(record: version(1, by: writer), carriedBy: carrier), version(2, by: writer), carrier)
-            case "the named writer's band, another carrier's entry":
-                (QuarantinedRecord(record: version(1, by: writer), carriedBy: carrier), version(2, by: writer), writer)
+            case "same carrier, a writer it names", "the named writer's band, another carrier's entry":
+                (QuarantinedRecord(record: version(1, by: writer), carriedBy: carrier), version(2, by: writer))
+            case "the carrier's own later version":
+                (QuarantinedRecord(record: version(1, by: carrier), carriedBy: carrier), version(2, by: carrier))
             default:
-                (
-                    QuarantinedRecord(record: version(1, by: carrier), carriedBy: carrier), version(2, by: carrier),
-                    carrier
-                )
+                (QuarantinedRecord(record: version(1, by: carrier), carriedBy: carrier), version(1, by: carrier))
             }
         var state = BandSyncState(vaultID: H.vault, bandCount: 16)
         state.quarantine = [kept]
-        BandSyncEngine.release(supersededBy: later, carriedBy: bringer, reader: reader, in: &state)
+        BandSyncEngine.release(joined: joined, in: &state)
         #expect(state.quarantine.isEmpty == released, "\(path)")
     }
 
@@ -291,6 +290,10 @@ extension AdversarialBandSyncTests {
         try await household.writeStatusBand(rows, by: c, counter: 2)
         let (report, operations) = try await BandStashMeter.counting { try await a.pull() }
         #expect(report.passedOver == read && report.stashFull == 0)
+        // The meter counts in a debug build only: a release build would count nothing and pass vacuously.
+        #if DEBUG
+            #expect(operations > 0)
+        #endif
         #expect(operations <= 6 * (held + read))
     }
 
@@ -336,7 +339,8 @@ extension AdversarialBandSyncTests {
     /// used to be accepted all the same, so what was not kept was never read again: not when room freed up (a
     /// revocation adds a share), and not after its carrier was revoked, when no reader fetches its bands any more and a
     /// later device found one record of two. A band whose read left entries out is now fetched again at the next sync,
-    /// once per sync, until the stash keeps them, and only then accepted.
+    /// until the stash keeps them, and only then accepted; since review finding R7-3, once its carrier's room grew
+    /// (here by a revocation, which also moves the epoch).
     @Test("a band whose entries the stash had no room for is read again until they are kept")
     func stashFullReadAgain() async throws {
         var (household, a, generator) = try await H.passingReader(seed: 0xA604)
@@ -346,9 +350,9 @@ extension AdversarialBandSyncTests {
         let ids = [H.randomID(using: &generator), H.randomID(using: &generator)]
         for (n, id) in ids.enumerated() { try await H.publishStatus([UInt8(n + 1)], id, version: 1, by: c) }
         #expect(try await reader.sync().stashFull == 1)
-        // Fetched again at the next sync, still without room: reported again, never accepted.
+        // Not fetched again while nothing could change what it keeps (review finding R7-3): reported, never accepted.
         let again = try await reader.sync()
-        #expect(again.stashFull == 1 && again.fetched > 0)
+        #expect(again.fetched == 0 && again.stashFullWaiting.count == 1)
         // Room frees: an unrelated device is revoked, and every share doubles.
         let d = await household.device(H.randomID(using: &generator))
         try await d.sync()
@@ -584,11 +588,12 @@ extension AdversarialBandSyncTests {
         #expect(try await !engine.currentState().quarantine.contains { $0.record.key == key })
     }
 
-    /// Fills `carrier`'s band `index` with `scanStatus` rows of 1 KiB envelopes, each a new record, to just under
-    /// `limit` (or `count` of them): what decision 3's adversary can write while trusted. Returns the records' IDs.
+    /// Fills `carrier`'s band `index` with `scanStatus` rows of `envelopeLength`-byte envelopes (1 KiB by default),
+    /// each a new record, to just under `limit` (or `count` of them): what decision 3's adversary can write while
+    /// trusted. Returns the records' IDs.
     static func fill(
-        _ index: Int, of carrier: BandTestClient, limit: Int, count: Int? = nil, _ household: BandHousehold,
-        using generator: inout SeededGenerator
+        _ index: Int, of carrier: BandTestClient, limit: Int, count: Int? = nil, envelopeLength: Int = 1024,
+        _ household: BandHousehold, using generator: inout SeededGenerator
     ) async throws -> [UUID] {
         let keyID = try await carrier.keyring.currentKeyID(vaultID: H.vault)
         var (ids, records, bytes) = ([UUID](), [BandRecord](), [UInt8]())
@@ -596,7 +601,7 @@ extension AdversarialBandSyncTests {
             let id = try await H.id(inBand: index, of: carrier, using: &generator)
             let row = StoredRecord(
                 recordID: id, kind: .scanStatus, vaultID: H.vault, keyID: keyID, version: 1,
-                deviceID: carrier.deviceID, envelope: Array(repeating: 0x5A, count: 1024))
+                deviceID: carrier.deviceID, envelope: Array(repeating: 0x5A, count: envelopeLength))
             let candidate = records + [BandRecord(key: H.statusKey(id), row: row, erasure: nil)]
             let next = try await carrier.signedBand(index: index, counter: 1, records: candidate)
             if count == nil, next.count > limit - 64 { break }
@@ -738,7 +743,8 @@ extension AdversarialBandSyncTests {
     /// Review finding R6-1, the fit's boundary. The threat is decision 3's adversary filling a band to just under the
     /// limit for every older reader to hand on. The fit fills exactly the room the store's records leave: a band written
     /// with part of a hand-on left out has no room left for the smallest entry it left out, so nothing waits that the
-    /// band could have carried.
+    /// band could have carried. The room is the limit less the bound on what sealing adds (review finding R7-1,
+    /// `sealingOverhead`), which the plaintext is measured against.
     @Test("the fit of a hand-on fills exactly the room the store's records leave")
     func fitFillsTheRoomLeft() async throws {
         var (household, a, generator) = try await H.passingReader(seed: 0x9A04)
@@ -752,14 +758,19 @@ extension AdversarialBandSyncTests {
         try await a.save(H.login(try await H.id(inBand: index, of: a, using: &generator), title: "beside"))
         let report = try await reader.sync()
         #expect(report.bandsWritten.contains(index) && report.handOnDeferred > 0)
-        let name = BandLocation(vaultID: H.vault, device: a.deviceID, index: index).name
-        let length = try #require(await household.base.allObjects[name]).count
-        let written = Set(
-            try #require(try await household.publishedBand(of: a, index: index, kinds: [.item])).passedOverRecords)
+        let location = BandLocation(vaultID: H.vault, device: a.deviceID, index: index)
+        let band = try #require(try await household.publishedBand(of: a, index: index, kinds: [.item]))
+        let room =
+            limit
+            - BandSyncEngine.sealingOverhead(
+                at: location, keyID: try await a.keyring.currentKeyID(vaultID: H.vault), bandCount: band.bandCount)
+        let length = band.encoded().count
+        let written = Set(band.passedOverRecords)
         let left = try await reader.currentState().stash.filter { $0.key.carriedBy == m.deviceID }
             .flatMap(\.value.records).filter { !written.contains($0) }
         let smallest = try #require(left.map(\.storedLength).min())
-        #expect(length <= limit && length + smallest > limit)
+        #expect(length <= room && length + smallest > room)
+        #expect(try #require(await household.base.allObjects[location.name]).count <= limit)
     }
 
     /// Review finding R6-1, the fit's order. The threat is decision 3's adversary M, while trusted, writing one band to
@@ -937,5 +948,244 @@ extension AdversarialBandSyncTests {
         #expect(report.bandsWritten.contains(index) && report.handOnDeferred == 0)
         let after = try #require(try await household.publishedBand(of: a, index: index, kinds: [.item]))
         #expect(Set(after.passedOverRecords) == Set(planted))
+    }
+
+    /// Review finding R7-2. The threat is A8 on a carrier X (its store rolled back, or a second installation of it):
+    /// X's second edit v2 was published, X's store went back to v1, and X's work on that row (v3) does not contain v2.
+    /// X's join of the two fails, so X's band carries both side by side, as the invariant requires: that band is X's
+    /// signed statement that v3 does not hold v2. A's merge of v2 fails too (the same payload limit), so A keeps it
+    /// aside. The quarantine used to release it in the same read because v3 is "a later version by its writer, the
+    /// carrier", so A held v2 nowhere after any sync, and once X was revoked "pw-second" was on no device that reads.
+    /// Now only the same bytes take a version out of the quarantine: v2 stays there for the person (exit 3).
+    @Test("a carrier's later version never takes an earlier one out of the quarantine, though it is the carrier's own")
+    func carriersLaterVersionReleasesNothing() async throws {
+        let household = await H.make(2)
+        let (a, x) = (household.devices[0], household.devices[1])
+        try await household.settle()
+        var generator = SeededGenerator(seed: 0xB721)
+        let r = H.randomID(using: &generator)
+        let key = RecordKey(recordID: r, kind: .item)
+        try await x.save(H.login(r, title: "first"))
+        try await x.sync()
+        let reader = BandSyncEngine(
+            vaultID: H.vault, deviceID: a.deviceID, store: a.store, stateStore: a.stateStore,
+            transport: household.base, keyring: a.keyring,
+            merger: VersionFailingMerger(base: FakeItemMerger(keyring: a.keyring), failing: 2),
+            configuration: BandSyncConfiguration(schemaVersions: BandTestClient.schemaVersions))
+        try await reader.sync()
+        let v1 = try #require(await x.store.record(key))
+        try await x.edit(r) { $0.fields[1].value = "pw-second" }
+        let v2 = try #require(await x.store.record(key))
+        await x.store.tamper(v1)
+        try await x.edit(r) { $0.title = "third, on X's restored row" }
+        try await x.edit(r) { $0.title = "fourth, on X's restored row" }
+        let v3 = try #require(await x.store.record(key))
+        #expect(v2.version == 2 && v3.version == 3)
+        let index = try await x.band(of: r)
+        let counter = try await x.state().counter + 10
+        await household.base.tamper(
+            BandLocation(vaultID: H.vault, device: x.deviceID, index: index).name,
+            contents: try await x.signedBand(
+                index: index, counter: counter,
+                records: [BandRecord(key: key, row: v2, erasure: nil), BandRecord(key: key, row: v3, erasure: nil)]))
+        let kept = QuarantinedRecord(record: BandRecord(key: key, row: v2, erasure: nil), carriedBy: x.deviceID)
+        for _ in 0..<2 {
+            let report = try await reader.sync()
+            #expect(report.recordsRefused.contains { $0.reason == .mergeFailed(r) })
+            #expect(try await reader.currentState().quarantine.contains(kept))
+        }
+        await household.keys.retire(device: x.deviceID)
+        try await reader.sync()
+        #expect(try await reader.currentState().quarantine.contains(kept))
+    }
+
+    /// Review finding R7-3. The threat is decision 3's adversary, or an honest device of a later version, with more
+    /// passed-over entries than this device's share of the stash. A band the stash had no room for is not accepted
+    /// (review finding R6-4), and was fetched again at every sync for as long as the share stayed full: most of every
+    /// such carrier's bands downloaded and verified at each sync, for good. Now it is fetched again only once its
+    /// carrier's room has grown since the refusal, or its token or the reader's epoch moves; meanwhile it is reported.
+    @Test("a carrier past its share is not fetched again at a quiet sync while its room stays the same")
+    func fullShareNotFetchedWhileRoomUnchanged() async throws {
+        var (household, a, generator) = try await H.passingReader(seed: 0xB731)
+        let reader = H.engine(of: a, transport: household.base) { $0.maximumStashedPerDevice = 8 }
+        let g = await household.statusDevice(H.randomID(using: &generator))
+        for n in 0..<64 {
+            try await g.store.commit(
+                StoreChange(upserts: [
+                    try await g.keyring.sealRecord(
+                        [UInt8(n)], recordID: H.randomID(using: &generator), kind: .scanStatus, schemaVersion: 1,
+                        vaultID: H.vault, version: 1)
+                ]))
+        }
+        try await g.engine.publish()
+        let first = try await reader.sync()
+        #expect(first.stashFull > 0)
+        let held = try await reader.currentState().stashFullHeld.keys.sorted()
+        #expect(!held.isEmpty)
+        for _ in 0..<3 {
+            let quiet = try await reader.sync()
+            #expect(quiet.fetched == 0 && quiet.stashFull == 0)
+            #expect(quiet.stashFullWaiting.sorted() == held)
+        }
+    }
+
+    /// Review finding R7-3, room in entries: a share full in entries has room again when a later band of the carrier
+    /// holds fewer entries, though more bytes. Decision 3's adversary, or an honest device of a later version, fills
+    /// this device's share with two versions of one record side by side in one band; a third entry, in another band,
+    /// is held. That record's band is then rewritten with one larger version: the share has room for one more entry
+    /// and less in bytes, and the held band is fetched again and kept.
+    @Test("a held band is fetched again once its carrier's share has room for more entries, though fewer bytes")
+    func heldBandFetchedOnceEntriesFree() async throws {
+        var (household, a, generator) = try await H.passingReader(seed: 0xB733)
+        let reader = H.engine(of: a, transport: household.base) { $0.maximumStashedPerDevice = 2 }
+        let c = await household.device(H.randomID(using: &generator))
+        let (low, high) = (2, 6)
+        let side = try await H.id(inBand: low, of: c, using: &generator)
+        let held = try await H.id(inBand: high, of: c, using: &generator)
+        try await household.writeStatusBand(
+            [try await H.status([1], side, version: 1, by: c), try await H.status([4], side, version: 1, by: c)], by: c,
+            counter: 1)
+        let heldBand = try await household.writeStatusBand(
+            [try await H.status([2], held, version: 1, by: c)], by: c, counter: 2)
+        #expect(try await reader.sync().stashFull == 1)
+        #expect(try await reader.sync().stashFullWaiting == [heldBand.name])
+        try await household.writeStatusBand(
+            [try await H.status(Array(repeating: 3, count: 200), side, version: 2, by: c)], by: c, counter: 3)
+        try await reader.sync()
+        let again = try await reader.sync()
+        #expect(again.stashFull == 0 && again.stashFullWaiting.isEmpty)
+        #expect(H.stashed(held, from: c.deviceID, in: try await reader.currentState()) == [1])
+    }
+
+    /// Review finding R7-3, the refusal epoch: a held band is fetched again once the reader's epoch moves, though its
+    /// carrier's room does not. Decision 3's adversary, or an honest device of a later version, fills this device's
+    /// share with an entry of a kind nobody carries (raw value 77), and a `scanStatus` observation in another band is
+    /// held. This device then upgrades and carries `scanStatus`: the entry of kind 77 still fills the share, but the
+    /// held band's observation needs no room now. It is fetched again and joined.
+    @Test("a held band is fetched again once the reader's refusal epoch moves")
+    func heldBandFetchedAtANewEpoch() async throws {
+        var (household, a, generator) = try await H.passingReader(seed: 0xB734)
+        let configure: (inout BandSyncConfiguration) -> Void = { $0.maximumStashedPerDevice = 1 }
+        let reader = H.engine(of: a, transport: household.base, configure: configure)
+        let c = await household.device(H.randomID(using: &generator))
+        let (low, high) = (2, 6)
+        let plantedID = try await H.id(inBand: low, of: c, using: &generator)
+        let row = try await H.status([0x4D], plantedID, version: 1, by: c)
+        let opaque = OpaqueBandRecord(BandRecord(key: row.key, row: row, erasure: nil))
+        let planted = OpaqueBandRecord(recordID: plantedID, rawKind: 77, entry: opaque.entry, version: opaque.version)
+        await household.base.tamper(
+            BandLocation(vaultID: H.vault, device: c.deviceID, index: low).name,
+            contents: try await c.signedBand(index: low, counter: 1, records: [], passedOver: [planted]))
+        let observed = try await H.id(inBand: high, of: c, using: &generator)
+        let heldBand = try await household.writeStatusBand(
+            [try await H.status([2], observed, version: 1, by: c)], by: c, counter: 2)
+        #expect(try await reader.sync().stashFull == 1)
+        #expect(try await reader.sync().stashFullWaiting == [heldBand.name])
+        let upgraded = H.engine(of: a, transport: household.base, carrying: true, configure: configure)
+        let report = try await upgraded.sync()
+        #expect(report.fetched > 0 && report.stashFullWaiting.isEmpty)
+        #expect(await a.store.record(H.statusKey(observed)) != nil)
+    }
+
+    /// Review finding R7-3, the hold's scope: a band left unaccepted for a reason of the reader's own as well as for a
+    /// full share is not held, so it is fetched again at the next sync (departure 8). Decision 3's adversary, or an
+    /// honest device of a later version, fills this device's share with one `scanStatus` entry, and writes, in
+    /// another band, an observation beside a later version of an item this device holds, whose merge fails here (in
+    /// production a join over the payload limit). Once the merge can succeed, the next sync fetches the band and joins
+    /// the item.
+    @Test("a band unaccepted for a failed merge as well as a full share is fetched again at the next sync")
+    func failedMergeBandNotHeldForRoom() async throws {
+        var (household, a, generator) = try await H.passingReader(seed: 0xB735)
+        let (low, high) = (2, 6)
+        let itemID = try await H.id(inBand: high, of: a, using: &generator)
+        try await a.save(H.login(itemID, title: "A's"))
+        try await a.sync()
+        let switchboard = MergeSwitch(failing: [itemID])
+        let reader = H.engine(of: a, transport: household.base, switchboard: switchboard) {
+            $0.maximumStashedPerDevice = 1
+        }
+        let c = await household.device(H.randomID(using: &generator))
+        try await household.writeStatusBand(
+            [try await H.status([1], try await H.id(inBand: low, of: c, using: &generator), version: 1, by: c)], by: c,
+            counter: 1)
+        let row = try await c.keyring.sealItem(H.stampedLogin(itemID, title: "C's", version: 2, device: c.deviceID))
+        let status = try await H.status([2], try await H.id(inBand: high, of: c, using: &generator), version: 1, by: c)
+        await household.base.tamper(
+            BandLocation(vaultID: H.vault, device: c.deviceID, index: high).name,
+            contents: try await c.signedBand(
+                index: high, counter: 2,
+                records: [
+                    BandRecord(key: row.key, row: row, erasure: nil),
+                    BandRecord(key: H.statusKey(status.recordID), row: status, erasure: nil),
+                ]))
+        let first = try await reader.sync()
+        #expect(first.stashFull == 1 && !first.recordsRefused.isEmpty)
+        #expect(try await reader.currentState().stashFullHeld.isEmpty)
+        await switchboard.heal()
+        let second = try await reader.sync()
+        #expect(second.fetched > 0 && second.stashFullWaiting.isEmpty)
+        #expect(second.applied > 0 && second.recordsRefused.isEmpty)
+    }
+
+    /// Review finding R7-3, the other side: a band held for a full share is fetched again once its carrier's room grows
+    /// with nothing else moving (no token of its own, no epoch). Decision 3's adversary, or an honest device of a later
+    /// version, has two bands' worth of entries beyond this device's share in bytes; it then writes a later version of
+    /// its first band whose entry is smaller, so the share has more room. The held band is fetched again at the next
+    /// sync, and kept.
+    @Test("a band held for a full share is fetched again once its carrier's room grows")
+    func heldBandFetchedOnceRoomGrows() async throws {
+        var (household, a, generator) = try await H.passingReader(seed: 0xB732)
+        let reader = H.engine(of: a, transport: household.base) { $0.maximumStashedBytesPerDevice = 2 << 10 }
+        let c = await household.device(H.randomID(using: &generator))
+        let first = H.randomID(using: &generator)
+        var second = H.randomID(using: &generator)
+        while try await c.band(of: second) == c.band(of: first) { second = H.randomID(using: &generator) }
+        let firstBand = try await household.writeStatusBand(
+            [try await H.status(Array(repeating: 1, count: 1200), first, version: 1, by: c)], by: c, counter: 1)
+        let secondBand = try await household.writeStatusBand(
+            [try await H.status(Array(repeating: 2, count: 1200), second, version: 1, by: c)], by: c, counter: 2)
+        #expect(try await reader.sync().stashFull == 1)
+        // Which of the two the share kept depends on the order the transport lists them in.
+        let held = try await reader.currentState().stashFullHeld.keys.sorted()
+        try #require(held.count == 1)
+        let (keptRecord, heldRecord) = held == [firstBand.name] ? (second, first) : (first, second)
+        #expect(held == [firstBand.name] || held == [secondBand.name])
+        #expect(try await reader.sync().stashFullWaiting == held)
+        try await household.writeStatusBand(
+            [try await H.status([3], keptRecord, version: 2, by: c)], by: c, counter: 3)
+        try await reader.sync()
+        let again = try await reader.sync()
+        #expect(again.stashFull == 0 && again.stashFullWaiting.isEmpty)
+        let state = try await reader.currentState()
+        #expect(H.stashed(heldRecord, from: c.deviceID, in: state) == [1])
+        #expect(state.stashFullHeld.isEmpty)
+    }
+}
+
+/// `FakeItemMerger` whose merges fail whenever either side is at version `failing` (a join over the payload limit,
+/// Y37): the reader's own refusal for one version of a record and not for the next.
+private struct VersionFailingMerger: BandRecordMerger {
+    let base: FakeItemMerger
+    let failing: UInt64
+
+    func merge(local: StoredRecord, remote: StoredRecord) async throws -> MergeDecision {
+        if local.version == failing || remote.version == failing {
+            throw ItemMergeError.resultNotSealable(local.recordID)
+        }
+        return try await base.merge(local: local, remote: remote)
+    }
+
+    func admit(_ record: StoredRecord) async throws { try await base.admit(record) }
+
+    func erasureSummary(of record: StoredRecord) async throws -> [UInt8] { try await base.erasureSummary(of: record) }
+
+    func resolveErasure(_ summary: [UInt8], of record: StoredRecord, above version: UInt64) async throws
+        -> ErasureDecision
+    {
+        try await base.resolveErasure(summary, of: record, above: version)
+    }
+
+    func joinErasureSummaries(_ first: [UInt8], _ second: [UInt8], kind: EnvelopeKind) async throws -> [UInt8] {
+        try await base.joinErasureSummaries(first, second, kind: kind)
     }
 }
