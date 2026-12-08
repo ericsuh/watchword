@@ -588,11 +588,12 @@ extension AdversarialBandSyncTests {
         #expect(try await !engine.currentState().quarantine.contains { $0.record.key == key })
     }
 
-    /// Fills `carrier`'s band `index` with `scanStatus` rows of 1 KiB envelopes, each a new record, to just under
-    /// `limit` (or `count` of them): what decision 3's adversary can write while trusted. Returns the records' IDs.
+    /// Fills `carrier`'s band `index` with `scanStatus` rows of `envelopeLength`-byte envelopes (1 KiB by default),
+    /// each a new record, to just under `limit` (or `count` of them): what decision 3's adversary can write while
+    /// trusted. Returns the records' IDs.
     static func fill(
-        _ index: Int, of carrier: BandTestClient, limit: Int, count: Int? = nil, _ household: BandHousehold,
-        using generator: inout SeededGenerator
+        _ index: Int, of carrier: BandTestClient, limit: Int, count: Int? = nil, envelopeLength: Int = 1024,
+        _ household: BandHousehold, using generator: inout SeededGenerator
     ) async throws -> [UUID] {
         let keyID = try await carrier.keyring.currentKeyID(vaultID: H.vault)
         var (ids, records, bytes) = ([UUID](), [BandRecord](), [UInt8]())
@@ -600,7 +601,7 @@ extension AdversarialBandSyncTests {
             let id = try await H.id(inBand: index, of: carrier, using: &generator)
             let row = StoredRecord(
                 recordID: id, kind: .scanStatus, vaultID: H.vault, keyID: keyID, version: 1,
-                deviceID: carrier.deviceID, envelope: Array(repeating: 0x5A, count: 1024))
+                deviceID: carrier.deviceID, envelope: Array(repeating: 0x5A, count: envelopeLength))
             let candidate = records + [BandRecord(key: H.statusKey(id), row: row, erasure: nil)]
             let next = try await carrier.signedBand(index: index, counter: 1, records: candidate)
             if count == nil, next.count > limit - 64 { break }
