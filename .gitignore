@@ -88,9 +88,11 @@ Apps/**/*.entitlements
 __pycache__/
 
 # Task output (`mise run test --coverage`, `mise run app:test --results TestResults`, `mise run app:screenshots`,
-# `mise run fuzz`).
+# `mise run fuzz`, `mise run test:mutate`).
 # Anchored to the root, so a committed Fuzz/corpus/ seed set or a nested artifacts/ directory is never hidden.
 /coverage.txt
+/mutation-results.json
+/mutation-results.logs/
 /TestResults/
 /Screenshots/
 /corpus/

@@ -226,7 +226,10 @@ jobs:
         run: mise install xcodegen
 
       # The task regenerates the project from Apps/project.yml first. See mise-tasks/app/test for the signing settings.
-      # An iOS leg passes its group as `--only-testing` or `--skip-testing` (comma-separated identifiers).
+      # An iOS leg passes its group as `--only-testing` or `--skip-testing` (comma-separated identifiers). A failed test
+      # is retried once and the leg passes if the retry does, but each test that passed only on its retry is reported
+      # (a `Flaky test` warning, a section of the job summary, TestResults/flaky-tests.txt in the artifact below): a
+      # flaky test is a bug to fix at its root cause (CLAUDE.md, "Flaky tests are bugs").
       - name: mise run app:test ${{ matrix.platform }}
         env:
           PLATFORM: ${{ matrix.platform }}
@@ -250,6 +253,7 @@ jobs:
         continue-on-error: true
         run: mise run app:test ios --only-testing WatchwordUITests/AutoFillSettingsTests
 
+      # TestResults holds each scheme's bundle and xcodebuild log, and flaky-tests.txt.
       - name: Upload result bundles
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

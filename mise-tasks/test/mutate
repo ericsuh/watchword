@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+#MISE description="Mutation check: each mutant of a mutants file in its own copy of HEAD, outside the checkout, N at a time"
+#USAGE arg "<mutants>" help="JSON: {\"mutants\": [{\"name\", \"file\", \"find\", \"replace\", \"filter\"}]}; `find` must match exactly once in HEAD's file, `filter` is the `swift test --filter` regex that should kill it"
+#USAGE flag "--jobs <n>" help="Mutants at once, each in its own copy, each paying one full build first; default cpus / 8 (1 to 4), lowered to what the free disk holds"
+#USAGE flag "--baseline" help="First run each filter unmutated; a mutant whose baseline failed is an ERROR, not a kill"
+#USAGE flag "--report-only" help="Exit 0 even if a mutant survived (still non-zero for a bad request or a changed checkout)"
+#USAGE flag "--results <file>" default="mutation-results.json" help="Where to write the JSON results; the logs go to <file without .json>.logs/"
+#USAGE flag "--seed-build <dir>" help="A .build to copy the dependency checkouts from (default: this checkout's own)"
+#USAGE flag "--timeout <seconds>" default="1800" help="Per mutant's test run; a run that takes longer is killed and counts as KILLED"
+#USAGE flag "--reserve-gb <gb>" default="3" help="Free space to leave on the temporary directory's disk"
+#USAGE flag "--copy-size-gb <gb>" default="2" help="What one copy is assumed to take once built (1.3 GB measured on Linux)"
+#USAGE flag "--dry-run" help="Check the mutants file and every find against HEAD; build nothing"
+#
+# Replaces mutating by hand. Agents and people do not edit a checkout to check that tests kill a mutant: a run that
+# is interrupted (a container restart did this once) leaves the mutant in a real worktree. This task never writes to
+# the checkout: every mutant is applied in a copy of HEAD under $TMPDIR, the checkout's `git status` and the mutated
+# files' hashes are checked unchanged afterwards, and the copies are removed on exit, Ctrl-C or kill. mutate.py's
+# comment has the rest: what is copied and why (a .build moved to another path is a full rebuild), the statuses
+# (KILLED, SURVIVED, BUILD-FAILED, ERROR) and the exit codes. Linux and macOS, python3 3.9 or later.
+set -euo pipefail
+
+arguments=("$usage_mutants" --results "$usage_results" --timeout "$usage_timeout" --reserve-gb "$usage_reserve_gb"
+  --copy-size-gb "$usage_copy_size_gb")
+[ -n "${usage_jobs:-}" ] && arguments+=(--jobs "$usage_jobs")
+[ -n "${usage_seed_build:-}" ] && arguments+=(--seed-build "$usage_seed_build")
+[ "${usage_baseline:-false}" = true ] && arguments+=(--baseline)
+[ "${usage_report_only:-false}" = true ] && arguments+=(--report-only)
+[ "${usage_dry_run:-false}" = true ] && arguments+=(--dry-run)
+# exec, so Ctrl-C and SIGTERM reach mutate.py itself, which stops its builds and removes its copies.
+PYTHONDONTWRITEBYTECODE=1 exec python3 -I "$(dirname "${BASH_SOURCE[0]}")/mutate.py" "${arguments[@]}"

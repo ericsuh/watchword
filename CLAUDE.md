@@ -40,6 +40,7 @@ mise run test --coverage                               # also writes an llvm-cov
 mise run test:adversarial                              # security suite only (its own CI job)
 mise run test:long --seed 1234                         # the nightly long randomised run; replay a nightly's seed
 mise run test:scripts                                  # the repository's own scripts (workflow steps, app tasks, audits, cloud-setup.sh), against stand-in tools
+mise run test:mutate mutants.json --baseline           # each mutant in its own copy of HEAD outside the checkout: KILLED/SURVIVED/BUILD-FAILED/ERROR
 mise run fuzz --max-total-time 60                      # libFuzzer over every target in Fuzz/ (--target <name>, --list)
 
 mise run lint                                          # swift format lint --strict (alias fmt:check)
@@ -52,12 +53,14 @@ mise run build:strict                                  # -strict-memory-safety, 
 mise run app:generate                                  # xcodegen; refuses an XcodeGen other than mise.toml's
 mise run app:build [ios|macos]                         # both by default; --configuration Release
 mise run app:test [ios|macos]                          # both by default; --only-testing/--skip-testing <ids,…> (need a platform), --results, --simulator
+                                                       # a failed test is retried once and reported if the retry passed; --no-retry, --repeat <n>
 mise run app:release [ios|macos]                       # Release builds, read for the Debug-only UI-test switch (the release-build CI job)
 mise run app:diagnose [TestResults]                    # a failed run's summary, runner logs, crash reports; ends in STEP lines and "UI-test summary"
 mise run app:screenshots [ios|macos]                   # the screenshot tour: Screenshots/<set>/*.png, index and a one-PNG contact sheet; --appearance dark, --device ipad
 mise run app:test-keychain --team <ID>                 # real Keychain round trip, signed with your team (local only)
 mise run clean                                         # .build, generated project, logs, result bundles
 mise run ci:gate <gate> [--filter=…] [--platform …]   # one gate as its ci.yml job runs it, plus a failure summary: what mac-run.yml runs (app:screenshots too)
+                                                       # app:test --repeat=<n>: n runs, no retry (checking a flaky test's fix on a Mac runner)
 ```
 
 The root `Package.resolved` does not govern an Xcode build, and Xcode writes none of its own for this project. So every
@@ -1323,8 +1326,45 @@ directions are tested; keep both when adjusting constants.
 - swift-format with `.swift-format` is a CI gate: 120-column lines, 4 spaces, ordered imports,
   no block comments, no semicolons.
 
+## Fixes: write the rule and the approach down first
+
+Any nontrivial fix starts as text, not code (`docs/03-implementation-plan.md`, working agreements). Nontrivial means
+anything beyond a typo or a change whose correctness is evident from the diff alone: every fix to sync, crypto,
+sharing, the Keychain or the vault session, every fix for a review finding, and every flaky-test fix. Before editing,
+write down:
+
+1. **The rule.** The invariant the fix restores or establishes, stated so a reviewer can check code against it ("a
+   version leaves the bands only when the store's row contains it, a deletion that saw it erases it, or the person
+   discards it"), with the existing rule it belongs to (a section of `docs/02-architecture.md`, an ADR, or the
+   invariant lists here) or a note that it is new.
+2. **The approach.** What changes, every path that can reach the state the rule governs (all the exits, not the one
+   the finding named), and what the fix deliberately leaves alone.
+3. **The tests.** Which tests fail before the fix and pass after, and the mutants they must kill. Run the mutants
+   with `mise run test:mutate <mutants.json>` (below, "Tests"), never by editing a checkout and restoring it.
+
+The rule goes into the doc that owns it in the same pull request; the rule and the approach go into the commit message.
+A review checks the code against the written rule and re-audits every path the approach lists. Rounds of fixes that
+skipped this step kept adding bugs to the mechanisms they introduced; rounds that started from the rule converged.
+
 ## Tests
 
+- **Flaky tests are bugs.** A test that fails and then passes with nothing changed points at a test that is poorly
+  abstracted, misses a checkpoint (it acts before the state it needs exists), leaves asynchronous work unawaited or
+  undetected, or sits on unreliable test infrastructure. CI retries a failed app test once (`mise run app:test`), but a
+  retry is a safety net: a test that passed only on a retry is reported (the job summary and a `::warning::`), and is
+  fixed at its root cause on its own branch and worktree, following the rule-first policy above, so that it never needs
+  the retry. Never fix a flake with a longer timeout, a sleep, or a skip. Check a fix by repetition with no retry
+  (`mise run app:test <platform> --only-testing <id> --repeat 30`, or `mac-run.yml`'s `repeat` input from a cloud
+  session). The package tests (`mise run test`) have no retry and must not get one: they are deterministic by design
+  (seeded randomness, an injected clock, no sleeps), so a failure there is a failure.
+- **Mutation checks** run with `mise run test:mutate <mutants.json>`, never by editing a checkout: an agent that
+  mutated a worktree in place and was interrupted (a container restart) left the mutant there. The file lists each
+  mutant's `name`, `file`, exact `find` (it must match exactly once in HEAD's file, or the mutant is an ERROR), `replace`
+  and the `filter` (a `swift test --filter` regex) that should kill it. Each runs in a copy of HEAD under `$TMPDIR`,
+  `--jobs N` at a time; `--baseline` runs each filter unmutated first. Results: KILLED, SURVIVED, BUILD-FAILED (the
+  compiler's refusal is not a kill) and ERROR, as a table and `mutation-results.json`; exit 1 if any survived
+  (`--report-only` reports), 3 if the checkout changed. A copy builds in full once, then incrementally (a `.build`
+  moved to another path rebuilds everything), so each job costs one full build: on four cores one job beat two.
 - **Swift Testing** for new suites: `@Suite("display name")`, `@Test("behaviour sentence", arguments:)`.
   Parameterised tests over two sequences use `zip(a, b)`, not two `arguments:` labels.
 - **XCTest** survives in `WatchwordMatchingTests` only. Both frameworks must keep executing tests —
@@ -1367,7 +1407,8 @@ directions are tested; keep both when adjusting constants.
   `screenshots.yml` and `ci.yml`'s `Required checks`, and the supply-chain gates themselves (`audit:actions`, the adversarial-suite check,
   `audit:mise-pins`, `assert-no-dependencies.sh` with its `Apps/project.yml` allowlist, `assert-unsafe-confined.sh`'s
   test-hook check, the app tasks' resolved-package
-  check and `app:release`, `cloud-setup.sh`), each run
+  check, `app:release` and `app:test`'s retry and flaky-test report, `ci:gate`'s `--repeat`, `test:mutate`,
+  `cloud-setup.sh`), each run
   as it is against stand-ins for `gh`, `curl`, `mise`, `xcrun`, `sips`, `swift`, `xcodebuild` and `gpg`. Standard library
   only, Python 3.9 syntax (Xcode's `python3`), and bash that macOS's 3.2 runs. A change to one of those scripts needs
   its test here; a gate nobody tests is how a `grep` came to stand for a parser.
@@ -1395,7 +1436,9 @@ runs, the libFuzzer harness in `Fuzz/` (`mise run fuzz`), and the audit that eve
 commit SHA, which also gates pull requests in `lint`. `mac-run.yml` — dispatch-only, one gate on one branch on a macOS runner (`mise run ci:gate`), so a cloud
 session can run Mac-only gates before opening a pull request; it gates nothing. A dispatch runs the workflow and
 `ci:gate` as they are on that branch (one cut before mac-run.yml merged needs a rebase first), so `ci:gate`'s refusals
-catch mistyped requests, not attackers: write access, no secrets and the read-only token are the controls.
+catch mistyped requests, not attackers: write access, no secrets and the read-only token are the controls. Its
+`repeat` input (`app:test` only) runs the selected tests n times with no retry, to show a flaky test failing or its fix
+holding (`docs/09-cloud-sessions.md` §5).
 `claude-pr.yml` — Claude reviews a PR an admin opens ready for review or marks ready, and answers an admin's `@claude`
 in a PR comment, review or review comment (in the thread, or on the whole PR for a re-review). It is the one workflow
 with a secret and a write-scoped token (`pull-requests: write`, never `contents: write`); its Claude job alone runs in

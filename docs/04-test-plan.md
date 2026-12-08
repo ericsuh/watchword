@@ -1768,7 +1768,11 @@ run, and its strict build skips with a warning on a compiler older than Swift 6.
   `audit:mise-pins`; the dependency tripwire with a stand-in `swift` (the `Apps/project.yml` allowlist over each
   planted bypass, and a manifest that reads its environment or leaves Swift 6 mode); the app tasks with a stand-in
   `xcodebuild` that checks packages out with real git (no build unless the checkouts are the pinned commits,
-  unchanged; every call given the source-packages directory; a Release product holding a Debug-only marker); and `cloud-setup.sh` with stand-ins for `curl` and `gpg`
+  unchanged; every call given the source-packages directory; a Release product holding a Debug-only marker; the retry
+  of a failed app test and the report of each test that passed only on it, from a result-bundle tree and from
+  xcodebuild's output, with `--no-retry`, `--repeat` and `ci:gate --repeat`); `test:mutate` with a stand-in `swift` in
+  a made-up repository (each status, every mutant starting from HEAD in a reused copy, the checkout unchanged, the
+  copies gone after a SIGTERM); and `cloud-setup.sh` with stand-ins for `curl` and `gpg`
   (a tarball that does not verify installs nothing and tries nothing else). The job then runs the two audits that
   need no build [`lint`, `test:scripts`, `audit:actions`, `audit:mise-pins`].
 - `app-tests`: `xcodebuild test` for the macOS app and the iOS simulator on `xcode-27`: one leg for macOS, and the
@@ -1782,7 +1786,13 @@ run, and its strict build skips with a warning on a compiler older than Swift 6.
   result bundle's summary, runner logs and crash reports into the job log, and last of all each failed test's
   failure messages and last 30 `STEP` lines (from `app:test`'s copy of xcodebuild's output and the runner's own) and
   one line, `UI-test summary: N passed, N failed: <names>` (`diagnose-summary.py`, tested by `test:scripts` over
-  made-up summaries and logs). It no longer skips: a
+  made-up summaries and logs). A failed test is retried once (`-retry-tests-on-failure -test-iterations 2`) and the
+  leg passes if the retry does, but every test that needed it is reported: a `::warning title=Flaky test::` line, a
+  "Flaky tests (passed only on retry)" section in the job summary, and `TestResults/flaky-tests.txt` in the leg's
+  uploaded artifact (`flaky-tests.py`). A flaky test is a bug, fixed at its root cause and checked by repetition with
+  no retry (`app:test --repeat`, or `mac-run.yml`'s `repeat`). A retry can double a failing test's time within the
+  leg's limit. The package jobs have no retry: those tests are deterministic by design (seeded randomness, an
+  injected clock, no sleeps), so a failure there is a failure. The job no longer skips: a
   missing `Apps/project.yml` fails `app:generate` [`app:test macos`, `app:test ios`]. The macOS scheme includes the app-hosted
   `WatchwordKeychainTests` bundle, unentitled, so it compiles and its round trip skips; the signed
   run is local only (`app:test-keychain`, §6.2), because CI has no provisioning profile.
@@ -1795,6 +1805,13 @@ run, and its strict build skips with a warning on a compiler older than Swift 6.
   [`app:release macos`, `app:release ios`].
 - `security-nightly.yml`: scheduled fuzzing, long randomised sync simulations and the action
   pinning audit again [`fuzz`, `test:long`, `audit:actions`].
+- Mutation checks are not a CI job: a fix names the mutants its tests must kill (`CLAUDE.md`, "Fixes"), and they are
+  run with `mise run test:mutate <mutants.json>` [`test:mutate`], each in a copy of HEAD outside the checkout, never
+  by editing a checkout (a run interrupted mid-mutant once left a mutant in a real worktree). Results are KILLED,
+  SURVIVED, BUILD-FAILED (the compiler's refusal, not a kill) and ERROR (a `find` that does not match exactly once, a
+  filter that ran no test, a failed `--baseline`); the checkout's `git status` and the mutated files are checked
+  unchanged, and the copies are removed on exit or interruption. Each copy builds in full once and then
+  incrementally, so more jobs help only where tests run longer than a build (`mise-tasks/test/mutate.py`).
 
 - `required` (`Required checks`): needs every job above and fails unless each succeeded. Branch
   protection requires this one check (`08-repository-hardening.md` §5), so every job above blocks a
