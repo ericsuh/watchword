@@ -512,6 +512,59 @@ struct BandKeyringStopTests {
         #expect(await reader.store.record(RecordKey(recordID: far, kind: .item)) != nil)
     }
 
+    /// Review K3-4: a version out of reach in an earlier band waits for the retry, which runs once the rest of the
+    /// pull is joined. A later band meeting the keyring's answer ends the pass before that retry: nothing more is
+    /// joined after the answer, so the earlier band's out-of-reach version stays unjoined. Two guards keep this (the
+    /// return before the retry and the retry's own `stoppedBy` guard), each redundant with the other; without both, the
+    /// retry joined and committed the version after the stop.
+    @Test("a later band's stop leaves an earlier band's out-of-reach version unjoined until the next sync")
+    func noRetryAfterStop() async throws {
+        let household = await H.make(1)
+        let w = household.devices[0]
+        try await household.settle()
+        var generator = SeededGenerator(seed: 0xB5)
+        let known = H.randomID(using: &generator)
+        try await w.save(Household.login(known, title: "known"))
+        try await w.sync()
+        let reader = await SwitchingReader.make(household) { $0.maximumVersionJump = 8 }
+        try await reader.engine.sync()
+        let high = try #require(await reader.store.records(in: H.vault, kind: .item).map(\.version).max())
+
+        // Bands are read in name order: an earlier band holding `far` and `near`, and a later band W writes again.
+        let knownBand = try await w.band(of: known)
+        let name = { (i: Int) in BandLocation(vaultID: H.vault, device: w.deviceID, index: i).name }
+        let candidates = (0..<w.bandCount).filter { $0 != knownBand }.sorted { name($0) < name($1) }
+        let (first, last) = (candidates[0], candidates[candidates.count - 1])
+        let later = try await H.id(inBand: last, of: w, using: &generator)
+        try await w.save(Household.login(later, title: "later"))
+        try await w.sync()
+        // `far` is beyond the jump bound until `near` is joined.
+        let far = try await H.id(inBand: first, of: w, using: &generator)
+        let near = try await H.id(inBand: first, of: w, using: &generator)
+        var rows: [BandRecord] = []
+        for (id, version) in [(far, high + 12), (near, high + 6)] {
+            let row = try await w.keyring.sealItem(
+                H.stampedLogin(id, title: "at \(version)", version: version, device: w.deviceID))
+            rows.append(BandRecord(key: row.key, row: row, erasure: nil))
+        }
+        let counter = try await w.state().counter + 1
+        await household.base.tamper(
+            name(first), contents: try await w.signedBand(index: first, counter: counter, records: rows))
+
+        await reader.keyring.armVerify(of: name(last), with: SyncKeyringError.notPermitted(H.vault))
+        let report = try await reader.engine.sync()
+        #expect(report.stoppedBy == .notPermitted(H.vault))
+        #expect(await reader.store.record(RecordKey(recordID: near, kind: .item)) != nil)
+        #expect(await reader.store.record(RecordKey(recordID: far, kind: .item)) == nil, "no retry after the answer")
+        #expect(await reader.store.record(RecordKey(recordID: later, kind: .item)) == nil)
+
+        await reader.keyring.armVerify(of: nil)
+        let again = try await reader.engine.sync()
+        #expect(again.stoppedBy == nil)
+        #expect(await reader.store.record(RecordKey(recordID: far, kind: .item)) != nil)
+        #expect(await reader.store.record(RecordKey(recordID: later, kind: .item)) != nil)
+    }
+
     /// Review K1-2, passed-over entries: a reader of the earlier version checks each entry it passes over (its band,
     /// through the keyring's digest). The keyring's answer there ends the pass: nothing is kept for the carrier,
     /// nothing is refused, and the band is not remembered, so the next sync reads it again.
