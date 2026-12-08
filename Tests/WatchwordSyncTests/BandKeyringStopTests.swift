@@ -374,13 +374,15 @@ struct BandKeyringStopTests {
         try await reader.engine.sync()
         let high = try #require(await reader.store.records(in: H.vault, kind: .item).map(\.version).max())
 
-        // One own band of the reader's: `near` within the jump bound, `beyond` out of reach whatever is joined.
+        // One own band of the reader's: `near` within the jump bound, `beyond` and `other` out of reach whatever is
+        // joined. Only `beyond`'s admit meets the answer; whichever is parked first, nothing is.
         let twin = await household.device(reader.deviceID)
         let index = try await twin.band(of: H.randomID(using: &generator))
         let near = try await H.id(inBand: index, of: twin, using: &generator)
         let beyond = try await H.id(inBand: index, of: twin, using: &generator)
+        let other = try await H.id(inBand: index, of: twin, using: &generator)
         var rows: [BandRecord] = []
-        for (id, version) in [(near, high + 6), (beyond, high + 30)] {
+        for (id, version) in [(near, high + 6), (beyond, high + 30), (other, high + 31)] {
             let row = try await twin.keyring.sealItem(
                 H.stampedLogin(id, title: "at \(version)", version: version, device: reader.deviceID))
             rows.append(BandRecord(key: row.key, row: row, erasure: nil))
@@ -389,7 +391,7 @@ struct BandKeyringStopTests {
         let location = BandLocation(vaultID: H.vault, device: reader.deviceID, index: index)
         let planted = try await twin.signedBand(index: index, counter: counter, records: rows)
         await household.base.tamper(location.name, contents: planted)
-        /// Whether the band on the transport carries `beyond`, and its counter.
+        /// Whether the band on the transport carries `beyond` and `other`, and its counter.
         func onTransport() async throws -> (carries: Bool, counter: UInt64) {
             let bytes = try #require(await household.base.allObjects[location.name])
             let object = try BandObject.parse(bytes)
@@ -398,24 +400,25 @@ struct BandKeyringStopTests {
                 keyID: header.keyID, bandCount: object.bandCount, counter: object.counter)
             let payload = try BandPayload.parse(
                 try await reader.keyring.base.openBand(object.envelope, context: context), allowedKinds: [.item])
-            let carries =
-                payload.records.contains { $0.key.recordID == beyond }
-                || payload.passedOverRecords.contains { $0.recordID == beyond }
-            return (carries, object.counter)
+            let carried = Set(payload.records.map(\.key.recordID) + payload.passedOverRecords.map(\.recordID))
+            return (carried.isSuperset(of: [beyond, other]), object.counter)
         }
 
         await reader.stop.arm([beyond], with: SyncKeyringError.notPermitted(H.vault))
         let report = try await reader.engine.sync()
         #expect(report.stoppedBy == .notPermitted(H.vault))
         #expect(report.bandsWritten.isEmpty)
-        #expect(report.recordsRefused.map(\.reason) == [.versionOutOfReach(beyond)], "reported, as before the answer")
+        let refused = report.recordsRefused.map(\.reason)
+        #expect(refused.count == 2, "reported, as before the answer")
+        #expect(refused.contains(.versionOutOfReach(beyond)) && refused.contains(.versionOutOfReach(other)))
         #expect(try await reader.engine.currentState().stash.isEmpty, "nothing parked")
         #expect(await household.base.allObjects[location.name] == planted, "the band is as it was")
 
         await reader.stop.arm([], with: nil)
         let again = try await reader.engine.sync()
         #expect(again.stoppedBy == nil && again.bandsWritten.contains(index))
-        #expect(try await reader.engine.currentState().stash.keys.contains { $0.recordID == beyond })
+        let stashed = Set(try await reader.engine.currentState().stash.keys.map(\.recordID))
+        #expect(stashed.isSuperset(of: [beyond, other]))
         let written = try await onTransport()
         #expect(written.carries && written.counter > counter, "the band is written again, carrying the version")
         #expect(await reader.store.record(RecordKey(recordID: near, kind: .item)) != nil)
