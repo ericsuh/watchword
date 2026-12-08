@@ -96,4 +96,34 @@ struct VaultBandSyncTests {
             }
         }
     }
+
+    /// Review K1-2: the band engine ran on a vault, which was then shared. A reader with fresh band state used to fetch
+    /// every one of its own bands, have each refused as a "malformed entry", remember nothing and fetch them all again
+    /// at every pull, and its publish threw. The keyring now says, before anything is listed, that bands do not serve
+    /// the vault (`SyncKeyringError.notPermitted`): one stop, nothing fetched, refused, kept aside or remembered.
+    @Test("a vault shared after its bands were written stops the pass: nothing fetched, refused or kept aside")
+    func sharedVaultStopsThePass() async throws {
+        let household = SharedVaultHousehold()
+        let owner = try await household.account(seed: 300)
+        let vaultID = try await owner.session.createVault(name: "Work").id
+        let bands = InMemoryBandTransport()
+        let first = try await BandKeyringPair.bandEngine(owner.vault, vaultID: vaultID, transport: bands)
+        try await owner.session.save(Self.item(vaultID, "Payroll"))
+        let written = try await first.sync()
+        #expect(written.bandsWritten.count == BandFormat.defaultBandCount)
+        try await owner.session.shareVault(vaultID)
+
+        let fresh = try await BandKeyringPair.bandEngine(owner.vault, vaultID: vaultID, transport: bands)
+        for pull in 0..<2 {
+            let report = try await fresh.pull()
+            #expect(report.stoppedBy == .notPermitted(vaultID), "pull \(pull)")
+            #expect(report.listed == 0 && report.fetched == 0, "pull \(pull): nothing listed or fetched")
+            #expect(report.rejected.isEmpty && report.recordsRefused.isEmpty, "pull \(pull)")
+        }
+        let state = try await fresh.currentState()
+        #expect(state.quarantine.isEmpty && state.accepted.isEmpty && state.refused.isEmpty)
+        let synced = try await fresh.sync()
+        #expect(synced.stoppedBy == .notPermitted(vaultID) && synced.bandsWritten.isEmpty)
+        #expect(try await first.sync().stoppedBy == .notPermitted(vaultID), "the engine that wrote the bands too")
+    }
 }

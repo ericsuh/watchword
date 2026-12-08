@@ -343,7 +343,7 @@ extension AdversarialVaultSyncTests {
         let keyID = try #require(
             await relaunched.session.keys?.vaultKeys.values.first { $0.vaultID == vaultID }?.key.keyID)
         let context = band.envelopeContext(keyID: keyID, bandCount: 32, counter: 1)
-        let refused = BandKeyringError.sharedVault(vaultID)
+        let refused = SyncKeyringError.notPermitted(vaultID)
         await #expect(throws: refused) { try await keyring.currentKeyID(vaultID: vaultID) }
         await #expect(throws: refused) { try await keyring.bandDigest(of: UUID(), vaultID: vaultID, keyID: keyID) }
         await #expect(throws: refused) { try await keyring.sealBand([1, 2, 3], context: context) }

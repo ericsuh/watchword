@@ -1751,8 +1751,8 @@ engine yet; the engine switch is a later slice. Built and tested on Linux only (
   followed, the heads, each registered device's ID and key, the revoked IDs) and the IDs of the vault's key wraps in
   the local store. All public: the epoch is the same locked and unlocked and on every device with the same registry,
   moves with every registry entry applied and every key wrap added, and carries no key material.
-- **Shared vaults are refused** (`BandKeyringError.sharedVault`) by every keyed operation and by `verifyBand`, and list
-  no trusted authors: a shared vault's objects are judged write by write against its chain (§8.10), and bands there
+- **Shared vaults are refused** (`SyncKeyringError.notPermitted`, the port's own word for a vault it does not serve)
+  by every keyed operation and by `verifyBand`, and list no trusted authors: a shared vault's objects are judged write by write against its chain (§8.10), and bands there
   need ADR 0011's write admission (decision 3) and P4, not built. Whether a vault is shared is asked as the log asks
   it (`isMarkedShared`), after reading both the account's markers and the signed sharing state, as the log's sync does
   before any log (§8.8): the markers are rows A8 can delete, and an owner's vault that never rotated is then shared
@@ -1760,6 +1760,12 @@ engine yet; the engine switch is a later slice. Built and tested on Linux only (
   loaded (locked after a relaunch), a vault other than the Personal one may be shared, so the answer is
   `trustedKeyUnavailable`, which the engine defers. A8 deleting both the markers and the sharing state remains Z77's
   residual.
+- **What the engine does with the answer** (review K1-2). It asks once, with `currentKeyID`, before it lists anything:
+  on `notPermitted` the pass stops and the report says so (`BandSyncReport.stoppedBy`), with nothing fetched, refused,
+  kept aside or remembered, and no publish; on `trustedKeyUnavailable` or `locked` the pass is left for a later sync.
+  A vault that stops being served part-way (a marker loaded by a concurrent call) ends the pass where it stands: the
+  band in hand is neither joined nor remembered, and no record of it is kept aside. An error of a type the port does
+  not name is reported as `keyring(.other)`, never as a malformed band, and ends the pass the same way.
 - **Open.** A band entry's `device` (who wrote the record version) is the carrier's claim, not authenticated per entry;
   the carrier itself is bound twice (the context's record ID and the signed name). `verifyBand` evaluates this
   account's registry only and does not ask whether an author's ID commits to the account (Z157, Z162): right for a

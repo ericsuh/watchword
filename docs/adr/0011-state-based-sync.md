@@ -848,6 +848,9 @@ still holds everything it held; that needs a design.
    its token or the reader's refusal epoch moves (the keyring's verification epoch, the band format and the kinds
    carried). A refusal of the reader's own (a merge that failed, a version out of reach, the vault locked) is not
    remembered: the name is fetched again at the next sync, while its author is trusted.
+   A keyring's answer about the vault itself (`SyncKeyringError.notPermitted`, asked once before anything is listed,
+   or an error the port does not name, `keyring(.other)`) ends the pass with nothing refused, kept aside or remembered
+   (`BandSyncReport.stoppedBy`; review K1-2).
 9. *Records of a kind the reader does not carry are kept, every entry side by side* (review findings N5, NEW-2, NEW-6).
    The reader checks what it can unread (U5's ceiling and jump, the band) and keeps each entry byte for byte with the
    device whose band carried it (`BandSyncState.stash`: every entry of that carrier's latest band for the record and

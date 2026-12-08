@@ -365,7 +365,7 @@ struct VaultBandKeyringTests {
 
     /// Each keyed operation is asked separately (review K1-3): dropping the check from any one of them fails here.
     /// Review K1-3: with the markers unread, whether a vault other than the Personal one is shared is not known, and
-    /// the answer is `trustedKeyUnavailable` (deferred by the engine), never `sharedVault` (a fact) or a key.
+    /// the answer is `trustedKeyUnavailable` (deferred by the engine), never `notPermitted` (a fact) or a key.
     @Test("until the account's markers can be read, every keyed operation on a vault but the Personal one is deferred")
     func markersUnread() async throws {
         let fixture = try await UnreadMarkers.make()
@@ -448,27 +448,27 @@ struct VaultBandKeyringTests {
         let household = SharedVaultHousehold()
         let (vaultID, owner, _) = try await household.household(roles: [.readWrite])
         let keyring = VaultSyncAdapter(session: owner.session)
-        await #expect(throws: BandKeyringError.sharedVault(vaultID)) {
+        await #expect(throws: SyncKeyringError.notPermitted(vaultID)) {
             try await keyring.currentKeyID(vaultID: vaultID)
         }
         let deviceID = try #require(await owner.session.account?.deviceID)
         let location = BandLocation(vaultID: vaultID, device: deviceID, index: 0)
         let keyID = try #require(await owner.session.keys?.vaultKeys.values.first { $0.vaultID == vaultID }?.key.keyID)
         let context = location.envelopeContext(keyID: keyID, bandCount: 32, counter: 1)
-        await #expect(throws: BandKeyringError.sharedVault(vaultID)) {
+        await #expect(throws: SyncKeyringError.notPermitted(vaultID)) {
             try await keyring.bandDigest(of: UUID(), vaultID: vaultID, keyID: keyID)
         }
-        await #expect(throws: BandKeyringError.sharedVault(vaultID)) {
+        await #expect(throws: SyncKeyringError.notPermitted(vaultID)) {
             try await keyring.sealBand([1, 2, 3], context: context)
         }
-        await #expect(throws: BandKeyringError.sharedVault(vaultID)) {
+        await #expect(throws: SyncKeyringError.notPermitted(vaultID)) {
             try await keyring.openBand([1, 2, 3], context: context)
         }
         let message = BandObject.signedMessage(name: location.name, envelope: [1, 2, 3])
-        await #expect(throws: BandKeyringError.sharedVault(vaultID)) {
+        await #expect(throws: SyncKeyringError.notPermitted(vaultID)) {
             try await keyring.signBand(message, author: deviceID)
         }
-        await #expect(throws: BandKeyringError.sharedVault(vaultID)) {
+        await #expect(throws: SyncKeyringError.notPermitted(vaultID)) {
             try await keyring.verifyBand([0], over: message, author: deviceID, vaultID: vaultID)
         }
         #expect(await keyring.trustedAuthors(vaultID: vaultID).isEmpty)

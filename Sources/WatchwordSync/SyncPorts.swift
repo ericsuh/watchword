@@ -16,6 +16,15 @@ public enum SyncKeyringError: Error, Equatable, Sendable {
     /// unlocked since enrolment, or the Keychain could not be read or written). Nothing verifies until the next unlock
     /// refreshes the copy; the object stays on the transport.
     case trustedKeyUnavailable
+    /// This keyring does not serve the vault at all: a fact about the vault, not about one object (review K1-2). The
+    /// band keyring answers it for a shared vault (docs/02-architecture.md §7.11), whose writes are judged against its
+    /// membership chain and need ADR 0011's decision 3 and P4 before bands can carry it. An engine stops its pass for
+    /// the vault: nothing is fetched, refused, kept aside or remembered for it.
+    case notPermitted(UUID)
+    /// A failure the port does not name, as an engine reports it (`BandRejectionReason.keyring(.other)`): an error of
+    /// another type that reached the engine through a keyring call. Never the bytes' fault, so never remembered as a
+    /// refusal and never a reason to keep a record aside (review K1-2). No keyring is expected to throw it.
+    case other
 }
 
 /// The sync layer's only access to keys (docs/02-architecture.md §7.1, §15). Keeping sealing, opening, signing and

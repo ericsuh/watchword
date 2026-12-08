@@ -8,12 +8,14 @@ import WatchwordSync
 
 /// Why the production band keyring refuses something no other keyring error names (docs/adr/0011-state-based-sync.md,
 /// phase 2; docs/02-architecture.md §7.11).
+///
+/// A shared vault is refused with the port's own `SyncKeyringError.notPermitted` (review K1-2), which the band engine
+/// knows: bands are for the account's own vaults in this slice of phase 2. A shared vault's objects are judged write by
+/// write against its membership chain (§8.10), and bands there need decision 3's write admission and P4, which are not
+/// built: every key operation and every verification for a vault that is shared, or marked shared, is refused with
+/// it, so that no band engine run against one can seal, sign or accept anything there, and the engine stops its pass
+/// for the vault rather than refusing each band.
 public enum BandKeyringError: Error, Equatable, Sendable {
-    /// Bands are for the account's own vaults in this slice of phase 2. A shared vault's objects are judged write by
-    /// write against its membership chain (§8.10), and bands there need decision 3's write admission and P4, which are
-    /// not built: every key operation and every verification for a vault that is shared, or marked shared, is refused
-    /// with this, so that no band engine run against one can seal, sign or accept anything there.
-    case sharedVault(UUID)
     /// The keyring seals only bands: a context of another kind is refused before any key is touched.
     case notABand(EnvelopeKind)
 }
@@ -25,7 +27,7 @@ extension VaultSession {
     /// The label, and so the version, of the verification epoch's encoding (`bandVerificationEpoch`).
     static let bandEpochLabel = Array("WW-sync-band-epoch-v1".utf8)
 
-    /// Refuses a vault that is shared, or marked shared (`isMarkedShared`, Z41), with `BandKeyringError.sharedVault`.
+    /// Refuses a vault that is shared, or marked shared (`isMarkedShared`, Z41), with `SyncKeyringError.notPermitted`.
     /// Until the account's markers can be read every vault but the Personal one might be shared, and that is not yet
     /// known: `trustedKeyUnavailable`, which the band engine defers rather than remembers.
     ///
@@ -43,7 +45,8 @@ extension VaultSession {
         await loadSharedMarkersIfNeeded()
         await loadSharedVaultsIfNeeded()
         if isMarkedShared(vaultID, keys: keys, personalVaultID: personalVaultID) {
-            throw sharing.markersLoaded ? BandKeyringError.sharedVault(vaultID) : SyncKeyringError.trustedKeyUnavailable
+            throw sharing.markersLoaded
+                ? SyncKeyringError.notPermitted(vaultID) : SyncKeyringError.trustedKeyUnavailable
         }
         if sharing.settings != nil, !sharing.loaded { throw SyncKeyringError.trustedKeyUnavailable }
     }
@@ -144,7 +147,7 @@ extension VaultSession {
     /// checked against the keyset's own key while unlocked and the Keychain's copy while locked, and with no registry or
     /// account key to trust nothing verifies (`trustedKeyUnavailable`). The message must name a band of `author` in
     /// `vaultID`, so a signature can be checked only for the band it was made for. A shared vault is refused
-    /// (`BandKeyringError.sharedVault`): `sharedVerify` has no band counterpart in this slice.
+    /// (`SyncKeyringError.notPermitted`): `sharedVerify` has no band counterpart in this slice.
     func bandVerify(_ signature: [UInt8], over message: [UInt8], author: UUID, vaultID: UUID) async throws {
         guard let account = try await loadAccount() else { throw SyncKeyringError.untrustedAuthor(author) }
         guard let view = try? await registry(account) else { throw SyncKeyringError.trustedKeyUnavailable }
