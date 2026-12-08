@@ -1770,7 +1770,9 @@ run, and its strict build skips with a warning on a compiler older than Swift 6.
   made-up summaries and logs). A failed test is retried once (`-retry-tests-on-failure -test-iterations 2`) and the
   leg passes if the retry does, but every test that needed it is reported: a `::warning title=Flaky test::` line, a
   "Flaky tests (passed only on retry)" section in the job summary, and `TestResults/flaky-tests.txt` in the leg's
-  uploaded artifact (`flaky-tests.py`). A flaky test is a bug, fixed at its root cause and checked by repetition with
+  uploaded artifact (`flaky-tests.py`), beside the raw tree it was read from (`<platform>.tests.json`, as
+  `xcresulttool get test-results tests --compact` printed it) and `xcresulttool-version.txt`, so the parser can be
+  checked against a real run's output on any machine. A flaky test is a bug, fixed at its root cause and checked by repetition with
   no retry (`app:test --repeat`, or `mac-run.yml`'s `repeat`). A retry can double a failing test's time within the
   leg's limit. The package jobs have no retry: those tests are deterministic by design (seeded randomness, an
   injected clock, no sleeps), so a failure there is a failure. The job no longer skips: a

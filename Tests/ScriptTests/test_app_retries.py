@@ -29,6 +29,9 @@ import json, os, sys
 arguments = sys.argv[1:]
 with open(os.environ["STUB_XCRUN_LOG"], "a", encoding="utf-8") as log:
     log.write(json.dumps(arguments) + "\n")
+if arguments == ["xcresulttool", "version"]:
+    print("xcresulttool version 24051, format version 3.53 (current)")
+    sys.exit(0)
 if arguments[:3] == ["xcresulttool", "get", "test-results"]:
     assert arguments[3] == "tests" and "--path" in arguments and "--compact" in arguments, arguments
     if not os.environ.get("STUB_TESTS_JSON"):
@@ -90,6 +93,26 @@ Test case 'OnboardingTests.testUnlock()' failed on 'My Mac - Watchword (4242)' (
 Test case 'OnboardingTests.testWrongPassword()' failed on 'My Mac - Watchword (4242)' (1.0 seconds)
 Test case 'OnboardingTests.testUnlock()' passed on 'My Mac - Watchword (4242)' (3.0 seconds)
 Test case 'OnboardingTests.testWrongPassword()' failed on 'My Mac - Watchword (4242)' (1.0 seconds)
+"""
+
+# Xcode 27's output for a test that hung (mac-run 47997475827, trimmed): no result line for the hung test, the runner
+# restarted, and the retry passed. Then a test that crashed, with no allowance line at all, and passed on its retry.
+HUNG_LOG = """Test Case '-[WatchwordUITests.VaultSharingTests testCreateAndInvite]' started (Iteration 1 of 2).
+    t =   598.75s Checking existence of `"invite.confirmCode" Any`
+Test Case '-[WatchwordUITests.VaultSharingTests testCreateAndInvite]' exceeded execution time allowance of 10 minutes. \
+The test may have hung; check Xcode's test report for additional diagnostics.
+Restarting after unexpected exit, crash, or test timeout; summary will include totals from previous launches.
+Test Suite 'Selected tests' started at 2026-12-08 06:23:38.367.
+Test Case '-[WatchwordUITests.VaultSharingTests testCreateAndInvite]' started (Iteration 2 of 2).
+Test Case '-[WatchwordUITests.VaultSharingTests testCreateAndInvite]' passed (294.937 seconds).
+Test Case '-[WatchwordUITests.VaultSharingTests testJoin]' started (Iteration 1 of 2).
+Restarting after unexpected exit, crash, or test timeout; summary will include totals from previous launches.
+Test Case '-[WatchwordUITests.VaultSharingTests testJoin]' started (Iteration 2 of 2).
+Test Case '-[WatchwordUITests.VaultSharingTests testJoin]' passed (200.359 seconds).
+Test Case '-[WatchwordUITests.VaultSharingTests testScan]' started (Iteration 1 of 2).
+Test Case '-[WatchwordUITests.VaultSharingTests testScan]' passed (172.730 seconds).
+\t Executed 3 tests, with 0 failures (0 unexpected) in 667.0 (667.1) seconds
+** TEST SUCCEEDED **
 """
 
 
@@ -175,6 +198,15 @@ class AppTestRetryTests(AppTaskTestCase):
         self.assertNotIn("testWrongPassword", self.flaky_file())
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_the_fallback_counts_a_hang_or_a_crash_as_a_failure(self):
+        """Neither writes a result line: a passed retry after one is still a test that passed only on retry."""
+        self.write("output.txt", HUNG_LOG)
+        result = self.run_tests(tests=None)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.flaky_file(), "macOS: WatchwordUITests/VaultSharingTests/testCreateAndInvite()\n"
+                         "macOS: WatchwordUITests/VaultSharingTests/testJoin()\n")
+        self.assertNotIn("testScan", self.flaky_file())
+
     def test_nothing_readable_is_a_warning_not_a_clean_bill(self):
         """No tree from the bundle, and an xcodebuild output with no test's result in it: nobody can say that no
         test needed its retry, so the task says it cannot tell."""
@@ -196,14 +228,37 @@ class AppTestRetryTests(AppTaskTestCase):
         self.assertFalse(os.path.exists(os.path.dirname(bundle)), "the task's own directory is removed")
         self.assertFalse(os.path.exists(self.path("TestResults")))
 
-    def test_no_retry_runs_once_and_reads_nothing(self):
+    def test_no_retry_runs_once_and_reports_no_flaky_test(self):
         result = self.run_tests(usage_no_retry="true")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         (call,) = self.xcodebuild_test_calls()
         self.assertNotIn("-retry-tests-on-failure", call)
         self.assertNotIn("-test-iterations", call)
         self.assertNotIn("Flaky test", result.stdout)
-        self.assertEqual(self.read("xcrun.log"), "")
+        self.assertNotIn("passed only on retry", result.stdout)
+        self.assertFalse(os.path.exists(self.path("TestResults", "flaky-tests.txt")))
+
+    def test_the_raw_test_tree_and_the_tool_s_version_are_kept_beside_the_list(self):
+        """Unaltered, so flaky-tests.py can be checked against real Xcode output from the uploaded artifact; with a
+        retry, with --no-retry and with --repeat alike."""
+        raw = json.dumps(THREE, indent=1) + "\n"
+        for options in ({}, {"usage_no_retry": "true"}, {"usage_repeat": "3"}):
+            with self.subTest(options=options):
+                self.write("tests.json", raw)
+                result = self.task("test", usage_platform="macos", usage_results="TestResults",
+                                   STUB_OUTPUT=self.path("output.txt"), STUB_XCRUN_LOG=self.path("xcrun.log"),
+                                   STUB_TESTS_JSON=self.path("tests.json"), GITHUB_STEP_SUMMARY=self.path("summary.md"),
+                                   **options)  # fmt: skip
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(self.read("TestResults", "macOS.tests.json"), raw)
+                self.assertEqual(self.read("TestResults", "xcresulttool-version.txt"),
+                                 "xcresulttool version 24051, format version 3.53 (current)\n")
+                self.assertFalse(os.path.exists(self.path("TestResults", "macOS.tests.err")))
+
+    def test_a_tree_the_tool_could_not_print_leaves_its_error(self):
+        self.run_tests(tests=None)
+        self.assertFalse(os.path.exists(self.path("TestResults", "macOS.tests.json")))
+        self.assertEqual(self.read("TestResults", "macOS.tests.err"), "Error: this bundle cannot be read\n")
 
     def test_repeat_runs_until_the_first_failure_without_a_retry(self):
         result = self.run_tests(usage_repeat="25")

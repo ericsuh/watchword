@@ -22,7 +22,8 @@
 # and then passed is reported by flaky-tests.py, from the result bundle (`xcresulttool get test-results tests`) or,
 # where that cannot be read, from xcodebuild's output: a `::warning title=Flaky test::` line each, a "Flaky tests
 # (passed only on retry)" section in $GITHUB_STEP_SUMMARY when it is set, and <results>/flaky-tests.txt, which CI
-# uploads with the result bundles. `--no-retry` runs once; `--repeat <n>` runs n times until the first failure
+# uploads with the result bundles, beside the raw tree it was read from (<results>/<platform>.tests.json, kept with
+# --results whether retrying or not) and xcresulttool-version.txt. `--no-retry` runs once; `--repeat <n>` runs n times until the first failure
 # (`-test-iterations n -run-tests-until-failure`), for showing a flake and its fix on a Mac runner (`mise run ci:gate
 # app:test --repeat`). The package tests have no retry: they are deterministic by design (seeded randomness, an
 # injected clock, no sleeps), so a failure there is a failure.
@@ -89,19 +90,31 @@ run_tests() { # run_tests <action> <scheme> <destination> <result bundle name> <
   else
     xcodebuild "$action" "${args[@]}" "${package_arguments[@]}" "$@" || status=$?
   fi
+  if [ -n "$results" ]; then save_test_tree "$name"; fi
   # Whether or not the run passed: a run that failed for one test can hold another that passed only on its retry.
   if [ "$retrying" = true ]; then report_flaky "$name"; fi
   return "$status"
 }
 
+# save_test_tree <name>: the bundle's test tree as xcresulttool prints it, unaltered, in <results>/<name>.tests.json,
+# and the tool's version in <results>/xcresulttool-version.txt, next to flaky-tests.txt in the uploaded artifact: the
+# raw output flaky-tests.py reads, so its parser can be checked against real Xcode output on any machine. A tool that
+# fails leaves its error in <results>/<name>.tests.err instead.
+save_test_tree() {
+  local name="$1"
+  rm -f "$results/$name.tests.json" "$results/$name.tests.err"
+  xcrun xcresulttool version > "$results/xcresulttool-version.txt" 2>&1 || true
+  if ! xcrun xcresulttool get test-results tests --path "$results/$name.xcresult" --compact \
+    > "$results/$name.tests.json" 2> "$results/$name.tests.err"; then
+    rm -f "$results/$name.tests.json"
+  elif [ ! -s "$results/$name.tests.err" ]; then
+    rm -f "$results/$name.tests.err"
+  fi
+}
+
 report_flaky() { # report_flaky <name>: the tests of <results>/<name>.xcresult that failed, then passed on the retry
   local name="$1" tests=()
-  if xcrun xcresulttool get test-results tests --path "$results/$name.xcresult" --compact \
-    > "$results/$name.tests.json" 2> /dev/null; then
-    tests=(--tests "$results/$name.tests.json")
-  else
-    rm -f "$results/$name.tests.json"
-  fi
+  if [ -s "$results/$name.tests.json" ]; then tests=(--tests "$results/$name.tests.json"); fi
   python3 -I "$(dirname "${BASH_SOURCE[0]}")/flaky-tests.py" --platform "$name" --log "$results/$name.log" \
     --out "$results/flaky-tests.txt" ${tests[@]+"${tests[@]}"} || echo "::warning::flaky-tests.py failed for $name"
 }
