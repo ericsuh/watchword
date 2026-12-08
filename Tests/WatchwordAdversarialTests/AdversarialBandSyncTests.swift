@@ -186,7 +186,8 @@ struct AdversarialBandSyncTests {
     /// beside it. No reader can ever read it, and nothing but the owner's own `put` removes it. The owner never writes a
     /// band that large, so the copy is not its own: it is reported and replaced by the band's next write, which still
     /// joins every copy it can read first (here a second installation's genuine version), so nothing genuine is lost,
-    /// the owner's edit reaches the other device, and no band is left dirty.
+    /// the owner's edit reaches the other device, and no band is left dirty. An own band's copy over the limit is
+    /// reported apart and never as a rejection, which would remember the band refused (review finding R9-5).
     @Test("an oversized copy planted beside an own band is replaced, after every readable copy is joined")
     func oversizedOwnCopyIsReplaced() async throws {
         let household = await H.make(2, conflicts: .keepBoth)
@@ -208,6 +209,7 @@ struct AdversarialBandSyncTests {
         try await a.save(H.login(z, title: "A's edit"))
         let report = try await a.sync()
         #expect(Set(report.ownCopiesOversized) == [location])
+        #expect(report.rejected.isEmpty)
         #expect(report.bandsWritten.contains(index) && report.ownBandsNotJoined.isEmpty)
         #expect(await household.base.copies(of: location.name).isEmpty)
         #expect(try await a.state().dirtyBands.isEmpty)

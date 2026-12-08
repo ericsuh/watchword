@@ -825,8 +825,11 @@ struct BandSyncEngineTests {
     /// `BandObject.maximumSignatureLength` made a band every reader, the writer included, refuses
     /// (`signatureTooLong`), and one past 65,535 bytes trapped in the container's length field. The production
     /// signature is far shorter (`DualSignature`, at most 193 bytes), so this is defence in depth: the writer refuses it
-    /// as a keyring error before anything is uploaded.
-    @Test("a keyring's signature too long for a band is refused before any upload", arguments: [513, 70_000])
+    /// as a keyring error before anything is uploaded. A signature of exactly the bound is written (review finding
+    /// R9-5: the boundary was not pinned).
+    @Test(
+        "a keyring's signature too long for a band is refused before any upload, and one at the bound is written",
+        arguments: [512, 513, 70_000])
     func overlongSignatureIsRefused(_ length: Int) async throws {
         let household = await H.make(1)
         let a = household.devices[0]
@@ -837,6 +840,13 @@ struct BandSyncEngineTests {
             transport: household.base, keyring: LongSignatureKeyring(base: a.keyring, length: length),
             merger: FakeItemMerger(keyring: a.keyring),
             configuration: BandSyncConfiguration(schemaVersions: BandTestClient.schemaVersions))
+        guard length > BandObject.maximumSignatureLength else {
+            #expect(try await engine.sync().bandsWritten.count == 32)
+            let objects = await household.base.allObjects.values
+            #expect(objects.count == 32)
+            #expect(try objects.allSatisfy { try BandObject.parse($0).signature.count == length })
+            return
+        }
         await #expect(throws: BandFormatError.signatureTooLong(length)) { try await engine.sync() }
         #expect(await household.base.allObjects.isEmpty)
     }
