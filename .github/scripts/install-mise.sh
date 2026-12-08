@@ -16,13 +16,17 @@
 #   MISE_TRUSTED_CONFIG_PATHS      trust this checkout's mise.toml without a prompt
 # Nothing here runs `mise --version`: it checks mise.jdx.dev for a newer release, a fetch the job does not need.
 #
-# The download is retried, boundedly, when it fails in a way that says nothing about the release: no HTTP answer at all
-# (DNS, connect, TLS, a reset or a timeout: code 000), a curl transport error, or an answer of 408, 429 or 5xx. Any
-# other answer (a 404, a 403) fails at once, and so does a checksum mismatch, which is a wrong pin or a tampered asset
-# and is never retried. Only the pinned URL is fetched, and every archive is checked before it is unpacked
-# (docs/07-supply-chain.md §3.3). The decision reads the HTTP status, not curl's exit status: a 504 is exit 22 from
-# Linux curl and exit 56 from macOS curl (nightly 42471666123 had both), and curl's own `--retry` retries only the
-# first. A retry is reported (`::warning::` and a job-summary line), so a green job that needed one still says so.
+# The download is retried, boundedly, when it fails in a way that says nothing about the release, and only then
+# (docs/07-supply-chain.md §3.3): curl finished with no answer (code 000) or an answer of 408, 429 or 5xx; or curl
+# stopped on a transport error (exit 5, 6, 7, 16, 18, 28, 35, 52, 55, 56 or 92: proxy or host not resolved, no
+# connection, HTTP/2 framing, a partial file, a stall, TLS connect, an empty reply, send or receive failed) with no
+# answer or one that is not a refusal. Any other answer (a 404, a 403) and any other curl exit (1, a redirect off HTTPS;
+# 23, a write error; 60, a certificate that does not verify) fail at once: the same command would fail the same way
+# again. So does a checksum mismatch, a wrong pin or a tampered asset, never retried. Only the pinned URL is fetched,
+# and every archive is checked before it is unpacked. No --fail, so the HTTP status decides, not an exit status that
+# depends on the platform: a 504 is exit 22 from Linux curl under --fail and exit 56 from macOS curl over HTTP/2
+# (nightly 42471666123 had both), and curl's own `--retry` retries only the first. A retry is reported (`::warning::`
+# and a job-summary line), so a green job that needed one still says so.
 #
 # Usage: .github/scripts/install-mise.sh   (puts mise on PATH for later steps through $GITHUB_PATH)
 set -euo pipefail
@@ -44,8 +48,11 @@ dest="${RUNNER_TEMP:?install-mise.sh is for CI runners}"
 archive="$dest/mise.tar.gz"
 url="https://github.com/jdx/mise/releases/download/v${MISE_VERSION}/mise-v${MISE_VERSION}-${platform}.tar.gz"
 
-# At most four attempts, each bounded (15 s to connect, 60 s in all; the archive takes about a second), with 5, 10 and
-# 20 s between them: a download that keeps failing fails the step within 275 s, inside the shortest job's limit.
+# At most four attempts, 5, 10 and 20 s apart. An attempt ends when it stops making progress, not when it is slow: 15 s
+# to connect, then under 10 KB/s for 30 s is a stall (curl exit 28, retried). The archive is about 40 MB, so a cap on
+# the whole transfer would fail a slow download that was working, and a retry only starts it again from nothing; a slow
+# one runs on, bounded by the job's timeout-minutes. Stalls and refusals fail the step within 4 × 45 + 35 = 215 s,
+# inside the shortest job's limit.
 readonly ATTEMPTS=4
 delays=(5 10 20)
 attempt=1
@@ -53,18 +60,23 @@ while :; do
   rm -f "$archive"
   status=0
   # No --fail: the status code below decides, the same way on every platform. `--proto '=https'` also binds redirects.
-  code=$(curl --silent --show-error --location --proto '=https' --tlsv1.2 --connect-timeout 15 --max-time 60 \
-    --write-out '%{http_code}' --output "$archive" "$url") || status=$?
+  code=$(curl --silent --show-error --location --proto '=https' --tlsv1.2 --connect-timeout 15 \
+    --speed-limit 10240 --speed-time 30 --write-out '%{http_code}' --output "$archive" "$url") || status=$?
   if [ "$status" -eq 0 ] && [ "$code" = 200 ]; then
     break
   fi
-  case "$status:$code" in
-    0:000 | 0:408 | 0:429 | 0:5[0-9][0-9]) transient=1 ;;
-    0:*) transient=0 ;;
-    *) transient=1 ;;
+  transient=0
+  case "$status" in
+    0)
+      case "$code" in 000 | 408 | 429 | 5[0-9][0-9]) transient=1 ;; esac
+      ;;
+    5 | 6 | 7 | 16 | 18 | 28 | 35 | 52 | 55 | 56 | 92)
+      # A transport error: retried unless the server had already refused (a 404 cut off is still a 404).
+      case "$code" in 000 | 2[0-9][0-9] | 3[0-9][0-9] | 408 | 429 | 5[0-9][0-9]) transient=1 ;; esac
+      ;;
   esac
   if [ "$transient" -ne 1 ]; then
-    echo "::error::mise ${MISE_VERSION} download answered HTTP ${code} from ${url}; not retried"
+    echo "::error::mise ${MISE_VERSION} download answered HTTP ${code} (curl exit ${status}) from ${url}; not retried"
     exit 1
   fi
   if [ "$attempt" -ge "$ATTEMPTS" ]; then

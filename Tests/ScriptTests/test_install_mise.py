@@ -124,15 +124,26 @@ class InstallMiseTests(support.ScriptTestCase):
         self.assertNotIn("::warning", result.stdout)
         self.assertEqual(self.read("summary"), "")
 
-    def test_every_call_fetches_the_pinned_url_over_https_only_with_a_bound(self):
+    def test_every_call_fetches_the_pinned_url_over_https_only_and_ends_on_a_stall_not_on_slowness(self):
+        """An attempt is bounded by a connect timeout and a low-speed limit, never by a total time: the archive is about
+        40 MB, and a total cap fails a slow download that was working, which a retry only starts again."""
         _, calls, _ = self.run_script(("504", 0, None), ("200", 0, "good"))
         url = f"https://github.com/jdx/mise/releases/download/v{self.version}/mise-v{self.version}-linux-x64.tar.gz"
         self.assertEqual(len(calls), 2)
         for arguments in calls:
             self.assertEqual(arguments[-1], url)
             self.assertEqual(arguments[arguments.index("--proto") + 1], "=https")
-            self.assertIn("--max-time", arguments)
             self.assertIn("--connect-timeout", arguments)
+            self.assertGreater(int(arguments[arguments.index("--speed-limit") + 1]), 0)
+            self.assertGreater(int(arguments[arguments.index("--speed-time") + 1]), 0)
+            self.assertNotIn("--max-time", arguments)
+            self.assertFalse(any(a.startswith(("--max-time=", "-m")) for a in arguments), arguments)
+
+    def test_a_stalled_transfer_is_retried(self):
+        """The low-speed limit ends a stalled attempt with exit 28, a transport error."""
+        result, calls, sleeps = self.run_script(("200", 28, None), ("200", 0, "good"))
+        self.assertInstalled(result)
+        self.assertEqual((len(calls), sleeps), (2, [5]))
 
     def test_a_504_then_success_installs_and_reports_the_retry(self):
         """Nightly 42471666123's Linux job: the CDN answered 504 once."""
@@ -156,6 +167,39 @@ class InstallMiseTests(support.ScriptTestCase):
                 result, calls, sleeps = self.run_script(first, ("200", 0, "good"))
                 self.assertInstalled(result)
                 self.assertEqual((len(calls), sleeps), (2, [5]))
+
+    def test_every_transport_exit_is_retried(self):
+        for status in (5, 6, 7, 16, 18, 28, 35, 52, 55, 56, 92):
+            with self.subTest(status=status):
+                for name in ("path", "env", "summary", "calls.jsonl", "sleeps"):
+                    self.write(name, "")
+                result, calls, sleeps = self.run_script(("000", status, None), ("200", 0, "good"))
+                self.assertInstalled(result)
+                self.assertEqual((len(calls), sleeps), (2, [5]))
+
+    def test_a_curl_exit_that_is_not_a_transport_error_fails_at_once(self):
+        """Retrying every non-zero exit retries what the same command would do again: a redirect off HTTPS refused
+        by --proto (1), a malformed URL (3), a write error (23), too many redirects (47), a certificate that does not
+        verify (60). Kills the first version of the retry, which retried every curl exit."""
+        for status in (1, 3, 22, 23, 47, 60, 77):
+            with self.subTest(status=status):
+                for name in ("path", "env", "summary", "calls.jsonl", "sleeps"):
+                    self.write(name, "")
+                result, calls, sleeps = self.run_script(("000", status, None), ("200", 0, "good"))
+                self.assertNotInstalled(result)
+                self.assertEqual((len(calls), sleeps), (1, []))
+                self.assertIn(f"(curl exit {status})", result.stdout)
+                self.assertIn("not retried", result.stdout)
+
+    def test_a_refusal_cut_off_by_a_transport_error_is_still_a_refusal(self):
+        """A 404 whose body was cut off (exit 56) is the server's answer, not weather."""
+        for status, code in ((56, "404"), (18, "403"), (52, "410")):
+            with self.subTest(status=status, code=code):
+                for name in ("path", "env", "summary", "calls.jsonl", "sleeps"):
+                    self.write(name, "")
+                result, calls, sleeps = self.run_script((code, status, None), ("200", 0, "good"))
+                self.assertNotInstalled(result)
+                self.assertEqual((len(calls), sleeps), (1, []))
 
     def test_an_answer_that_is_not_weather_fails_at_once(self):
         for code in ("404", "403", "410", "301"):

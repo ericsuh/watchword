@@ -1451,9 +1451,11 @@ Supply-chain rules that apply to edits in `.github/`:
 - Xcode selection goes through `.github/scripts/select-xcode.sh`, not a third-party action.
 - A step that only uploads diagnostics never decides a job's result: `continue-on-error: true`, an `id`, and right
   after it a step `if: always() && steps.<id>.outcome == 'failure'` that runs `report-upload-failure.sh` with the
-  artifact's name (a warning and a job-summary line). An upload another job reads stays fatal. A pinned download
-  retries only a transport failure or a 000/408/429/5xx answer, a bounded number of times, reported, by HTTP status
-  rather than curl's exit status, and never a checksum mismatch (`docs/07-supply-chain.md` §3.3).
+  artifact's name (a warning and a job-summary line), and its artifact name is unique per job and matrix leg. An
+  upload another job reads stays fatal. A pinned download retries only weather, a bounded number of times, reported:
+  an answer of 000, 408, 429 or 5xx, or a curl transport exit (5, 6, 7, 16, 18, 28, 35, 52, 55, 56, 92) with no
+  refusal; never another exit or answer, never a checksum mismatch. An attempt ends on a stall (low-speed limit),
+  never on a total time a slow working download could exceed (`docs/07-supply-chain.md` §3.3).
 - Build tools reach CI only through mise with `MISE_LOCKED=1`, so every tool needs a `mise.lock` entry
   (URL and SHA-256). Bump a tool by editing `mise.toml` and running
   `mise lock --platform macos-arm64,linux-x64`; commit both files. mise itself is pinned by version and

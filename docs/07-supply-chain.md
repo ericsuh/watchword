@@ -481,14 +481,23 @@ at run time, so that download is trusted the way the runner image is (§3.3).
     the job keeps its tests' result, red or green. `Required checks` reads job conclusions, so it is green exactly when
     the tests are. The cost is that run's artifact; the log keeps the test output and `app:diagnose`'s summary. An
     upload another job consumes is a deliverable, not diagnostics, and stays fatal: `screenshots.yml`'s set and
-    contact sheet, which `comment` links. `test_artifact_uploads.py` holds every `upload-artifact` step in every
-    workflow to one of the two.
+    contact sheet, which `comment` links. A diagnostic artifact's name is unique in its run, per job and per matrix
+    leg (a `matrix.<key>` that differs between the legs, or `strategy.job-index`): two legs uploading one name would
+    make the second upload fail, and that leg's evidence would be missing behind a warning on exactly the run that
+    needed it. `test_artifact_uploads.py` holds every `upload-artifact` step in every workflow to one of the two, and
+    expands each job's matrix to check the names.
   - *A pinned download retries weather and nothing else, and verifies every byte as before.* `install-mise.sh` makes at
-    most four attempts of the one pinned URL (15 s to connect, 60 s each, 5, 10 and 20 s apart, so at most 275 s), and
-    retries only a transport failure or an answer of 000, 408, 429 or 5xx. It reads the HTTP status, not curl's exit
-    status, because the same 504 was exit 22 on Linux and 56 on macOS, and curl's own `--retry` retries only the first.
-    Any other answer fails at once, and the SHA-256 check is unchanged: a mismatch fails at once and is never retried,
-    since it is a wrong pin or a tampered asset. Each retry is a `::warning::`, and a download that needed one adds a
+    most four attempts of the one pinned URL, 5, 10 and 20 s apart. It retries an attempt only when curl finished with
+    no answer (000) or an answer of 408, 429 or 5xx, or stopped on a transport error (exit 5, 6, 7, 16, 18, 28, 35, 52,
+    55, 56 or 92) without the server having refused. Any other answer (404, 403) and any other curl exit (1, a redirect
+    off HTTPS; 23, a write error; 60, a certificate that does not verify) fail at once, since the same command would
+    fail the same way again. Without `--fail` the HTTP status decides, not an exit status that differs by platform:
+    the same 504 was exit 22 on Linux (under `--fail`) and 56 on macOS, and curl's own `--retry` retries only the
+    first. An attempt ends when it stops making progress, not when it is slow: 15 s to connect, then under 10 KB/s for
+    30 s is a stall (exit 28, retried), so stalls and refusals fail the step within 215 s. There is no cap on the whole
+    transfer: the archive is about 40 MB, a cap fails a slow download that was working, and a retry only starts it
+    again, so a slow download runs on, bounded by the job's `timeout-minutes` as before. The SHA-256 check is
+    unchanged: a mismatch fails at once and is never retried, since it is a wrong pin or a tampered asset. Each retry is a `::warning::`, and a download that needed one adds a
     line to the job summary, as a test that passed only on a retry is reported. `test_install_mise.py` runs the script
     against a stand-in `curl`. `cloud-setup.sh` keeps its own retries (Linux curl's `--retry` covers a 504 there, it
     has a second URL, and its mise is best effort), and `mise install` retries through mise's own `http_retries`
