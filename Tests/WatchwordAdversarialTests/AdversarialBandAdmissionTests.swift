@@ -68,7 +68,7 @@ extension AdversarialBandSyncTests {
         let switchboard = MergeSwitch(failing: [])
         let engine = Self.admittingEngine(of: a, household: household, switchboard: switchboard)
         try await engine.sync()
-        let x = UUID.random(using: &generator)
+        let x = UUID.seeded(using: &generator)
         try await b.save(H.login(x, title: "B's"))
         try await b.sync()
         let name = BandLocation(vaultID: H.vault, device: b.deviceID, index: try await b.band(of: x)).name
