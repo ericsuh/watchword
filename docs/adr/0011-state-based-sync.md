@@ -705,7 +705,12 @@ device had not opened was written under its signature by the hand-on), and Info 
 R10-4 and R10-7 are fixed with tests, and R10-5 and R10-6 are recorded below for phase 2. An eleventh found one Low,
 R11-1 (an entry this device carries itself, held at a write while unopened, was on no band once it opened until an
 unrelated edit), and Info findings R11-2 to R11-6: R11-1, R11-2, R11-4 and R11-5 are fixed with tests, R11-3 corrects
-R10-2's premise and names its residual (accepted below), and R11-6 is recorded for phase 2. R7-1, the one rated Medium, is
+R10-2's premise and names its residual (accepted below), and R11-6 is recorded for phase 2. A twelfth found one Medium,
+R12-1 (an own band whose copy held a version that never opened here was never written again, so a member revoked
+after planting such versions could keep every later edit of a device from leaving it), one Low, R12-2 (a failure of
+local storage that is not a `RecordStoreError` was taken for a record's refusal), and Info findings R12-3 (an error the
+keyring's port does not name was classified per caller, and labelled a malformed entry) and R12-4 (wording); all are
+fixed, the first three with tests. R7-1, the earlier Medium, is
 older than the seventh round: a publish sealed a band before measuring it at least since the fifth, and only this
 round's claims about the fit made it matter. After the fourth,
 retired-ID clean-up was taken out of the prototype (about 500 lines of `Sources/WatchwordSync/Band*.swift`), and with
@@ -751,24 +756,37 @@ code follows this statement, and nothing else ends a carry).
   others; carried by this device or by a device revoked here) is written only once `admit` has succeeded for its bytes
   here (`StashedEntries.opened`, marked by the join that admitted it: `park`, and `joinStashedVersions`, which admits an
   unmarked entry before U5's reach check). A mark records that admission ran for that version: the record loop of an
-  own band's copy parks a version only once `admitted` returned for it (or it has no row to open), and one whose
-  placement then failed for a reason of the reader's own before admission, the band digest included, is neither parked
-  nor marked but holds its band back, as any refusal of the reader's own does there (K4-1; review finding R11-2,
-  `unclassifiedPlacementFailureMarksNothing`, `lockWhilePlacingAnOpenedEntryLeavesItUnmarked`). An entry with no live version has nothing to open; one of a kind this device
-  does not carry is handed on unread (departure 9). Every path from the stash into a band reads it through one function
-  (`handOn`), which holds back each entry not opened and names its record at every write of the band and at a band
-  decided too large (`unopenedHeld`). A held entry is admitted again at every pull: one whose admission fails for a
-  reason of this device's own is named there (`recordsRefused`, `admissionFailed`) and stays, for as long as that
+  own band's copy parks a version marked only once its join recorded it opened (`admitted` returned, the store's own
+  row byte for byte, or an erasure alone), and a refusal of the reader's own after that (a merge that failed, an
+  invalid merge result, a merge waiting for a key) parks it marked, carried beside. One not opened (its admission
+  failed or waited for a key, or something before admission failed for a reason of the reader's own) is neither parked
+  nor marked: it is kept in the stash under this device, unmarked, and the band is written without it (review findings
+  R11-2 and R12-1, `unclassifiedStoreFailureMarksNothing`). The band digest is not among those failures: an error the
+  keyring's port does not name stops the sync (R12-3, `unclassifiedPlacementFailureMarksNothing`; on the band
+  keyring's branch it ends the pass with a report, `stoppedBy == .other`, as does a store read throwing an error of no
+  type the engine knows, so there the catch-all's unopened branch is defence in depth). An entry with no
+  live version has nothing to open; one of a kind this device does not carry is handed on unread (departure 9). Every
+  path from the stash into a band reads it through one function (`handOn`), which holds back each entry not opened
+  and names its record at every write of the band and at a band decided too large (`unopenedHeld`). A held entry is
+  admitted again at every pull: one whose admission fails for a reason of this device's own is named there
+  (`recordsRefused`, `admissionFailed`) and stays, for as long as that
   lasts; one that opens is marked and, whoever carried it (this device or a device revoked here: every carrier whose
-  entries `handOn` reads), its band is marked dirty, since the write that held it spent the band's dirty mark and
-  forgot it was waiting (review findings R10-1 and R11-1, `ownEntryHeldThenOpenedIsWrittenAgain`; a placement that defers leaves it unmarked, for the next
-  pull); one refused for its bytes is kept aside and leaves the stash. The cost is at most one write per band whose
-  held entries open, typically once per upgrade, and no new state: the dirty mark is saved with the opened mark, in one
-  state, so nothing remembers which band held which entry. Holding never takes a version out of an own band that
-  holds it: before each write the band's copy is joined, which admits every version the copy holds or, on a failure of
-  the reader's own, leaves the band unwritten (K4-1), so an own entry held at a write was not in the band. A held entry
-  whose carrier is revoked here is on that carrier's bands, which nobody reads any more, and in this device's stash; if
-  no device that read the carrier's bands could open it, no band a reader fetches has it (accepted below).
+  entries `handOn` reads), its band is marked dirty, whether or not a write held it: an entry handed on unread before
+  an upgrade was never held, and a write that held one spent the band's dirty mark and forgot it was waiting (review
+  findings R10-1 and R11-1, `ownEntryHeldThenOpenedIsWrittenAgain`). Its band is placed before it is marked, so a
+  placement that defers leaves neither mark, for the next pull (`lockWhilePlacingAnOpenedEntryLeavesItUnmarked`). One
+  refused for its bytes is kept aside and leaves the stash. The cost is at most one write per band per pull in which
+  such entries open, typically once per upgrade, and no new state: the dirty mark is saved with the opened mark, in one
+  state, so nothing remembers which band held which entry. Holding takes a version out of an own band only when this
+  device has not opened it: before each write the band's copy is joined, which admits every version the copy holds,
+  and one that does not open here for a reason of the reader's own is kept in the stash under this device, unmarked,
+  named, and left out of the write (review finding R12-1, `unopenableHandOnFreezesNoBand`,
+  `foreignAdmissionFailureCostsTheVersionAlone`). Until round 12 such a version left the band unwritten instead (K4-1),
+  for as long as it did not open: a member who planted versions this device can never open, before its revocation and
+  their hand-on, kept every later edit of this device's in every band that held one from leaving it. A lock still
+  leaves the band unwritten (the pass ends), as does a copy not read whole (P3). A held entry whose carrier is revoked
+  here is on that carrier's bands, which nobody reads any more, and in this device's stash; if no device that read the
+  carrier's bands could open it, no band a reader fetches has it (accepted below).
 - *What goes into the fit.* The store's records, whole; then, whole slots at a time, the versions carried beside (its
   own band's first, then a revoked carrier's), then what its own band handed on before, then what it newly hands on
   of a revoked carrier. Whatever does not fit stays in the stash, reported (`handOnDeferred`), and the band is written
@@ -934,11 +952,21 @@ still holds everything it held; that needs a design.
    (`BandAdmissionError.doesNotOpen`) says a version does not open (`recordDoesNotOpen`, refused for its bytes); a
    failure of `admit` that is the reader's own (`admissionFailed`: a sealer missing a key, a later kind's merger, an
    error of a type the engine does not know) is a refusal of the reader's own, like a merge that failed: from another
-   device's band the version is kept aside and the band fetched again, and from an own band, where a version that has
-   not opened may not be carried on, the band is not written at that sync, so the version stays in its copy (review
-   finding K4-1: the failure was taken for the bytes, and the band was remembered refused until its writer wrote it
-   again, `foreignAdmissionFailureIsNotTheBytes`, `foreignAdmissionFailureKeepsAnOwnBandUnwritten`); an own band held
-   back that way names the version holding it (`recordsRefused`, review finding R10-4). A record naming a key ID the
+   device's band the version is kept aside and the band fetched again (review finding K4-1: the failure was taken for
+   the bytes, and the band was remembered refused until its writer wrote it again,
+   `foreignAdmissionFailureIsNotTheBytes`); from an own band, where a version that has not opened may not be carried on,
+   it costs that version alone: kept in the stash under this device, unmarked and named (`recordsRefused`, review
+   finding R10-4; `unopenedHeld`), and the band is written without it until it opens (review finding R12-1,
+   `foreignAdmissionFailureCostsTheVersionAlone`; K4-1 had left the band unwritten, so the version stayed in its copy,
+   and a version that never opened here kept the band from being written again). A failure of local storage (any
+   `StorageFailure`, as in the log engine) stops the sync and is never a record's refusal (review finding R12-2,
+   `storageFailureInAnotherDevicesBandStopsTheSync`); a keyring answering for a record's band with an error its port
+   does not name stops it too (`BandSyncError.keyringFailure`, classified once where the keyring is asked, review
+   finding R12-3), and an error of a type the engine does not know is named as the reader's own (`.keyring(.other)`),
+   never as a malformed entry. On the band keyring's branch that stop is reported, never thrown: the digest's answer
+   passes through `band(of:)` unclassified and the catch that meets it classifies it once (`endsPass`, or `keyed` in a
+   publish; review K1-2, K4-3), so `notPermitted` and K5-1's `authenticationFailed` at the digest keep their meaning
+   and `keyringFailure` does not exist there (the merge of round 12). A record naming a key ID the
    reader holds for another vault is refused for its bytes, since no retry here can open it (review findings R10-2 and
    R11-3: it may be genuine under a squatted key ID, so it is kept aside); one naming a key it holds for no
    vault is its own refusal, retried at every sync (accepted below). Versions and erasure stamps above `maximumVersion` (2^62),
@@ -1166,14 +1194,18 @@ still holds everything it held; that needs a design.
   hand-ons through several older devices, each revoked in turn, is bounded by each one's band size alone.
 - *The hand-on maps a retired device's band index to the same index here,* which holds only under one key: re-banding at
   a rotation (phase 2) must hand on by record.
-- *A version no reader can open is held for as long as that lasts* (review finding R10-1's cost). An entry of a kind
-  this device carries whose admission keeps failing for a reason of its own (in production, a key this installation
-  never receives) stays in the stash, unmarked, named at every pull and at every write of its band, and is never
-  written: there is no rule that ends it but its opening, its refusal for its bytes, the person's discard (phase 2's
-  screen), or a loss of the stash (A8). It is bounded by its carrier's share of the stash (this device's own entries,
-  by its band size). If its carrier is revoked here and no device that read the carrier's bands could open it, it is
-  on no band a reader fetches, as R8-1's loss is: carrying it on under this device's signature unopened is what
-  decision 7 forbids.
+- *A version no reader can open is held for as long as that lasts* (review findings R10-1's and R12-1's cost). An entry
+  of a kind this device carries whose admission keeps failing for a reason of its own (in production, a key this
+  installation never receives) stays in the stash, unmarked, named at every pull and at every write of its band, and
+  is never written: there is no rule that ends it but its opening, its refusal for its bytes, the person's discard
+  (phase 2's screen), or a loss of the stash (A8). That includes a version an own band's copy held (written by another
+  installation of this device, or handed on before an upgrade): since R12-1 it is kept here under this device and its
+  band is written without it, so it costs itself alone and never the band's other records. It is bounded by its
+  carrier's share of the stash (this device's own entries, by its band size). If its carrier is revoked here and no
+  device that read the carrier's bands could open it, it is on no band a reader fetches, as R8-1's loss is: carrying
+  it on under this device's signature unopened is what decision 7 forbids. A member who is later revoked can so put
+  one version per band beyond every reader that cannot open it (M, with write access while trusted); before R12-1 that
+  also kept this device's own later edits in those bands from leaving it.
 - *A record naming a key ID no reader holds costs a fetch at every sync while it stands* (review finding R10-2, and the
   same for a band sealed under such a key, P18-1b): the key may yet arrive, so the refusal is the reader's own and not
   remembered, and the band is fetched again each time (one write by a trusted writer, unbounded downloads, the same on

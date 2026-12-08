@@ -1833,7 +1833,9 @@ engine yet; the engine switch is a later slice. Built and tested on Linux only (
   at every merger call; a storage failure is thrown; a lock or a key not held defers; and every other failure of the
   merger's, `SyncKeyringError.other` and an error of a type the engine does not know included, is the reader's own
   (`admissionFailed` at `admit`, `mergeFailed` at a merge): the version is kept aside for now and its band fetched
-  again, or, in an own band, the band is not written this sync, named (review finding R10-4). The parking of an own
+  again, or, in an own band, it is kept in the stash under this device, unmarked and named (review finding R10-4),
+  and the band is written without it until it opens (review finding R12-1; until PR #24's round 12 the band was not
+  written while the version did not open). The parking of an own
   band's versions out of reach (review K3-2) asks the merger the same way. Review finding R10-2 changes what the merger
   answers, not how the engine reads it: a record naming a key ID the reader holds for another vault is the bytes'
   (`doesNotOpen`), one naming a key it does not hold at all its own (`admissionFailed`).
@@ -1855,7 +1857,17 @@ engine yet; the engine switch is a later slice. Built and tested on Linux only (
   error the engine does not know at the band digest ends the pass as a stop (`.other`, review K4-3) and the hold-back
   is defence in depth. An entry that opens in the stash join marks its band dirty whoever of `handOn`'s carriers
   carried it (R11-1); placing it asks the current key's band digest, where a lock defers the placement and, now, ends
-  the pull (K5-2).
+  the pull (K5-2). Of the merge of PR #24's twelfth round: an own band's version this device has not opened (its
+  admission failed, or it or the band digest waited for a key that is not a lock) costs that version alone (review
+  finding R12-1): it is stashed under this device, unmarked and named, and the band is written without it; only a lock
+  (reported, the pass ends) and a copy not read whole still hold an own band back, and a stop holds nothing because
+  it ends the pass before any write, with what the band in hand stashed dropped with it. The base classifies an error
+  the port does not name at the band digest itself, as a thrown `BandSyncError.keyringFailure` (R12-3); here the
+  reported stop wins: `band(of:)` passes the keyring's answer through, every catch that meets it classifies it once
+  (`endsPass`, `keyed`), and `keyringFailure` is not taken. That matters most where R12-1 adds keyring calls: the
+  stashed version's placement at every write (`handOn`, through `keyed`) and at the pull where it opens (the stash
+  join's catches) report a stop and keep the version unmarked; a lock in the parking loop keeps K5-2's report and
+  `break`, with what was parked or stashed before it saved.
 - **Open.** A band entry's `device` (who wrote the record version) is the carrier's claim, not authenticated per entry;
   the carrier itself is bound twice (the context's record ID and the signed name). `verifyBand` evaluates this
   account's registry only and does not ask whether an author's ID commits to the account (Z157, Z162): right for a
