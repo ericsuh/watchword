@@ -29,10 +29,12 @@ public struct BandSyncConfiguration: Sendable {
     /// here, whose entries it may be handing on (review finding R5-5). Past it a band's entries for a record are not
     /// kept on this device (the earlier ones stay), and the report counts them (`stashFull`); they stay in the
     /// carrier's bands, and that band is fetched again at the next sync (review finding R6-4). What this device keeps
-    /// for its own bands has no carrier's share: what they hand on or carry beside is in them, within
-    /// `maximumBandLength` each. The versions its own bands held that it has not opened, which are kept out of them
-    /// (review finding R12-1), have a share of their own, these bounds times `(1 + R)^2` for R devices revoked here, past
-    /// which their band is held instead (review finding R13-2, `BandSyncReport.ownStashFull`).
+    /// for its own bands has no carrier's share. What they hand on is replaced by each later copy read whole; what they
+    /// carry beside (versions opened here whose join failed) is written into them as far as `maximumBandLength` allows,
+    /// and stays in the stash until its join succeeds, bounded by nothing else (review finding R14-2). The versions its
+    /// own bands held that it has not opened, which are kept out of them (review finding R12-1), have a share of their
+    /// own, these bounds times `(1 + R)^2` for R devices revoked here, past which their band is held instead (review
+    /// finding R13-2, `BandSyncReport.ownStashFull`).
     public var maximumStashedPerDevice = 4096
     public var maximumStashedBytesPerDevice = 16 << 20
 
@@ -179,7 +181,8 @@ public struct BandSyncReport: Sendable {
     /// Bands this sync left for later because a copy could not be read now: a fetch that failed, a key this device does
     /// not hold yet, the vault locked; and another device's band holding a version that waits for a key. An own band's
     /// version this device has not opened is not here: it costs that version alone (review finding R12-1), named in
-    /// `recordsRefused` and `unopenedHeld`, and its band is written without it.
+    /// `recordsRefused` and `unopenedHeld`, and its band is written without it; only past the share of such versions is
+    /// its band held, and named here (`ownStashFull`, review finding R13-2).
     public var deferred: [String] = []
     /// The vault locked part-way: reported wherever a keyring or merger call of the pass met it (review K5-2). What was
     /// committed before is kept, and no further keyring or merger call is made, but for `settle` finishing a join
@@ -927,6 +930,9 @@ public actor BandSyncEngine {
             var next = state
             var working = Working(erasures: state.erasures)
             var deferred = false
+            // A version past the share of unopened versions holds the band (review finding R13-2), but the band was read
+            // whole: unlike `deferred`, a hold leaves no copy unread, so its passed-over entries replace (R14-1).
+            var held = false
             var outcome = Outcome.accepted
             var joinedCopies = 0
             // What the share of this device's unopened versions has left (review finding R13-2), counted from `next` the
@@ -1076,7 +1082,7 @@ public actor BandSyncEngine {
                         } else if !keepUnopened(
                             record, room: &unopenedRoom, revokedCount: revokedCount, state: &next, report: &report)
                         {
-                            deferred = true
+                            held = true
                             if !report.deferred.contains(location.name) { report.deferred.append(location.name) }
                         }
                     } catch BandRejectionReason.admissionFailed(let id) where location.device == deviceID {
@@ -1093,7 +1099,7 @@ public actor BandSyncEngine {
                         if !keepUnopened(
                             record, room: &unopenedRoom, revokedCount: revokedCount, state: &next, report: &report)
                         {
-                            deferred = true
+                            held = true
                             if !report.deferred.contains(location.name) { report.deferred.append(location.name) }
                         }
                     } catch {
@@ -1116,7 +1122,7 @@ public actor BandSyncEngine {
                             } else if !keepUnopened(
                                 record, room: &unopenedRoom, revokedCount: revokedCount, state: &next, report: &report)
                             {
-                                deferred = true
+                                held = true
                                 if !report.deferred.contains(location.name) { report.deferred.append(location.name) }
                             }
                         }
@@ -1177,7 +1183,8 @@ public actor BandSyncEngine {
                 break
             }
             // A read that left a copy unread (deferred, or past the copy bound other than for its size) only adds: the
-            // copy it missed may hold what it would replace (review finding R5-2).
+            // copy it missed may hold what it would replace (review finding R5-2). A band held past the share of unopened
+            // versions was read whole, and replaces (review finding R14-1).
             let fullBefore = report.stashFull
             let kept = keep(
                 passedOverRead, replacing: !deferred && fetched.omitted == fetched.oversized,
@@ -1209,13 +1216,13 @@ public actor BandSyncEngine {
                 // of storage or of the keyring's own stops the sync instead (review findings R13-1 and R13-3). A record
                 // refused for a reason of this device's own is in the stash now, and is carried on from there (ADR 0011,
                 // the invariant), or, unopened past its share, holds the write back (review finding R13-2).
-                if !deferred { next.ownTokens[location.index] = fetched.token }
+                if !deferred, !held { next.ownTokens[location.index] = fetched.token }
                 if fetched.oversized > 0 { report.ownCopiesOversized.append(location) }
-                if !deferred, fetched.omitted == fetched.oversized {
+                if !deferred, !held, fetched.omitted == fetched.oversized {
                     joinedWhole[location.index] = OwnBandRead(token: fetched.token)
                 }
             }
-            if !deferred {
+            if !deferred, !held {
                 if bandOutOfReach.isEmpty {
                     remember(location.name, token: fetched.token, outcome: outcome, state: &next)
                     if heldForRoom {
@@ -1314,8 +1321,9 @@ public actor BandSyncEngine {
     /// for its own band), in the stash beside every other version kept of the record (review findings R6-1 to R6-3):
     /// none is taken to hold another, since only a join that succeeds here shows that a version contains one (ADR 0011,
     /// the invariant), and a version kept here is one whose join did not. It leaves only when its join succeeds
-    /// (`joinStashedVersions`, or a band's join of the same bytes). This device's own entries have no carrier's share of
-    /// the stash: they are what its own band held (those it has not opened have a share of their own, `keepUnopened`).
+    /// (`joinStashedVersions`, or a band's join of the same bytes). This device's own parked entries have no carrier's
+    /// share of the stash: they are what its own band held, and the band bounds what is written of them, not what is
+    /// kept here (review finding R14-2); those it has not opened have a share of their own (`keepUnopened`).
     ///
     /// What is parked is marked opened (`StashedEntries.opened`, review finding R10-1), and every caller parks only a
     /// version it has seen open (review finding R11-2): the record loop parks only where its join recorded that the
@@ -1378,7 +1386,9 @@ public actor BandSyncEngine {
     /// revoked carrier's hand-on can bring into it is at most that carrier's own share, `(1 + R)` times the bound
     /// (`keep`), and there are R of them, so the share holds every one of them and this device's own `(1 + R)` besides
     /// (a second installation, A8, a failure of the reader's own): a revoked member never reaches the hold. A bound that
-    /// overflows leaves room unbounded.
+    /// overflows leaves room unbounded. Counting passes over the whole stash, once per band that needs room: a band
+    /// held past the share needs it at every fetch, so it costs a pass per sync while the hold lasts (review finding
+    /// R14-5).
     private func unopenedRoom(revokedCount: Int, state: BandSyncState) -> StashShare {
         let (shares, sharesOverflow) = (1 + revokedCount).multipliedReportingOverflow(by: 1 + revokedCount)
         let (entryLimit, entryOverflow) = configuration.maximumStashedPerDevice.multipliedReportingOverflow(by: shares)
@@ -1546,8 +1556,9 @@ public actor BandSyncEngine {
     /// NEW-6), by record and kind (`StashedEntries`): a later band of the carrier replaces what an earlier one held,
     /// copies of the same counter add to it, and an earlier band (a replay, or a rollback) changes nothing. A read
     /// that left a copy unread (`replacing` false: a copy deferred, or past the copy bound for anything but its size,
-    /// review finding R5-2) only adds, since the copy it missed may hold what it would replace. Entries are never
-    /// chosen between: every one is kept and written on. Past the carrier's share of the stash, in entries or bytes
+    /// review finding R5-2) only adds, since the copy it missed may hold what it would replace; a band held past the
+    /// share of unopened versions was read whole, and replaces (review finding R14-1). Entries are never chosen
+    /// between: every one is kept and written on. Past the carrier's share of the stash, in entries or bytes
     /// (`maximumStashedPerDevice`, `maximumStashedBytesPerDevice`, once for the carrier and once for each device
     /// revoked here, whose entries it may hand on: review findings R5-5 and Info E), what the band held of a record is
     /// not kept (what was kept of it stays), and the report counts it. This device's own band has no share: it holds

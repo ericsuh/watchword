@@ -1878,7 +1878,13 @@ engine yet; the engine switch is a later slice. Built and tested on Linux only (
   unasked, and one met after it in the same pass keeps its own outcome: a stop drops the band's join (with the
   share's count, which is the band's), a lock commits what joined before it without the version, and in either case
   the band is not written (`BandUnopenedShareStopTests`). The parking loop keeps the version within the share in the
-  state it saves (`next`), not in the one it then overwrites.
+  state it saves (`next`), not in the one it then overwrites. Of the merge of PR #24's fourteenth round: a band held
+  past the share was read whole, so its passed-over entries replace what the own slot held, and it is still not
+  joined whole, its token not recorded and the band not remembered (a flag of its own, `held`, beside the `deferred` of
+  a copy left unread, review finding R14-1). Here a lock in the same band also sets `deferred`, so the band, part
+  unread, only adds; a stop in it is reported before anything of the band is kept, so the flag is never read; and a
+  lock or a stop in a later band of the pass leaves the held band's join as it was committed: replaced, not
+  remembered, not written, and fetched again at the next pull, alone or not.
 - **Open.** A band entry's `device` (who wrote the record version) is the carrier's claim, not authenticated per entry;
   the carrier itself is bound twice (the context's record ID and the signed name). `verifyBand` evaluates this
   account's registry only and does not ask whether an author's ID commits to the account (Z157, Z162): right for a

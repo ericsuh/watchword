@@ -716,7 +716,11 @@ the copy, so an own band was written over it unread), R13-2 (the versions an own
 opened, kept in the stash since R12-1, had no bound: a second installation under the device's ID could grow them
 without end) and R13-3 (R12-3's rule at `verifyBand` and `openBand`), and Info findings R13-4 (the note for the merge with
 PR #25), R13-5 (wording) and R13-6 (four branches no test reached); R13-1 to R13-3, R13-5 and R13-6 are fixed, with
-tests, and R13-4 is in R13-3's commit message. R7-1, the earlier Medium, is
+tests, and R13-4 is in R13-3's commit message. A fourteenth found one Low, R14-1 (a band held past that share borrowed
+the flag of a copy left unread, so its passed-over entries were added to the own slot at every write instead of
+replacing them), and Info findings R14-2 (the claim that the band bounds marked own entries), R14-3 (the share's
+sizing), R14-4 (four mutants no test killed) and R14-5 (wording and costs): R14-1 and R14-4 are fixed, with tests, and
+R14-2, R14-3 and R14-5 are recorded below. R7-1, the earlier Medium, is
 older than the seventh round: a publish sealed a band before measuring it at least since the fifth, and only this
 round's claims about the fit made it matter. After the fourth,
 retired-ID clean-up was taken out of the prototype (about 500 lines of `Sources/WatchwordSync/Band*.swift`), and with
@@ -775,11 +779,14 @@ code follows this statement, and nothing else ends a carry).
   nor marked: it is kept in the stash under this device, unmarked, and the band is written without it (review findings
   R11-2 and R12-1, `unclassifiedStoreFailureMarksNothing`). The keyring's own failures are not among them: an error its
   port does not name, from the band digest, `verifyBand` or `openBand`, stops the sync (R12-3 and R13-3,
-  `unclassifiedPlacementFailureMarksNothing`, `unclassifiedKeyringFailureLeavesTheOwnCopy`), as a failure of local
-  storage does, while a copy is verified too (R13-1, `storageFailureVerifyingAnOwnCopyStopsTheSync`). On the band
-  keyring's branch that stop ends the pass with a report, `stoppedBy == .other`, at all three calls, as does a store
-  read throwing an error of no type the engine knows, so there the catch-all's unopened branch is defence in depth
-  (the merges of rounds 12 and 13). An entry with no
+  `unclassifiedPlacementFailureMarksNothing`, `unclassifiedKeyringFailureLeavesTheOwnCopy`), on another device's band
+  as on an own one: a keyring outside its contract stops the whole sync, this device's publish included, where another
+  device's band was once rejected for a retry and the sync went on (review finding R14-5; PR #25's `endsPass` has the
+  same reach), as a failure of local storage does, while a copy is verified too (R13-1,
+  `storageFailureVerifyingAnOwnCopyStopsTheSync`). On the band keyring's branch that stop ends the pass with a report,
+  `stoppedBy == .other`, at all three calls, as does a store read throwing an error of no type the engine knows, and
+  `sync()` publishes nothing after it, so its reach is the same; there the catch-all's unopened branch is defence in
+  depth (the merges of rounds 12 to 14). An entry with no
   live version has nothing to open; one of a kind this device does not carry is handed on unread (departure 9). Every
   path from the stash into a band reads it through one function (`handOn`), which holds back each entry not opened
   and names its record at every write of the band and at a band decided too large (`unopenedHeld`). A held entry is
@@ -1211,11 +1218,25 @@ still holds everything it held; that needs a design.
   changed what this device holds.
 - *Two decoders accept rows of kind 128* (`SQLiteRecordStore.storedRecord`, `EncodedState.Stamp.decoded`); no code
   writes one and every reader queries by the kinds it carries. The log engine refuses kind 128 either way.
-- *The stash only grows,* bounded per carrier in entries and bytes, the bound multiplied by the devices revoked here and
-  not applied to this device's own entries, which are what its own bands hold, but for the versions it has not opened,
-  which are held out of them and have a share of their own, `(1 + R)^2` times the bound (review finding R13-2): the
-  bands written on need the entries of revoked carriers. A chain of
-  hand-ons through several older devices, each revoked in turn, is bounded by each one's band size alone.
+- *The stash only grows,* bounded per carrier in entries and bytes, the bound multiplied by the devices revoked here
+  (the bands written on need the entries of revoked carriers) and not applied to this device's own entries. Of those,
+  what it passes over is replaced by each later copy of its band read whole, a band held past the share below included
+  (review finding R14-1, `heldBandReplacesItsPassedOverEntries`); what it opened and could not join is carried beside in
+  its bands as far as their size allows and kept here until a join succeeds, and nothing else bounds it: the band bounds
+  what is written, not what is stashed (review finding R14-2), so a second installation whose versions open here and
+  whose merges keep failing adds one per edit. Counting those in the share below too, so that past it a failed merge
+  holds the band as an unopened version does, is a phase-2 option. The versions it has not opened are held out of its
+  bands and have a share of their own, `(1 + R)^2` times the bound in entries and in bytes, counting only those (review
+  finding R13-2; R14-4, `unopenedShareCountsBytes`, `unopenedShareCountsOnlyUnopenedVersionsOfCarriedKinds`). R only
+  grows (a revoked ID never returns), so that share does too, and its byte half, `(1 + R)^2` times 16 MiB (64 MiB after
+  one revocation, 256 MiB after three, 1 GiB after seven), bounds nothing a phone holds after a few revocations; the
+  stash as a whole is O((T + R)(1 + R)S) for T trusted carriers and a bound S (review finding R14-3). The sizing is
+  sufficient, not tight: an exact one, `(1 + R)` times the bound plus what the revoked carriers' slots hold now
+  (`BandStash.shares`, O(R) a count), is a phase-2 option, once it is checked against every way a revoked slot can
+  shrink. A band held past that share costs one pass over the whole stash at every sync (`unopenedRoom` counts every
+  slot the first time a band needs room, and a held band needs it at each fetch): not the common path, but it lasts as
+  long as the hold, and an incremental count beside `BandStash.shares` removes it (phase 2; review finding R14-5). A
+  chain of hand-ons through several older devices, each revoked in turn, is bounded by each one's band size alone.
 - *The hand-on maps a retired device's band index to the same index here,* which holds only under one key: re-banding at
   a rotation (phase 2) must hand on by record.
 - *A version no reader can open is held for as long as that lasts* (review findings R10-1's and R12-1's cost). An entry
@@ -1236,12 +1257,13 @@ still holds everything it held; that needs a design.
   (review finding R13-2): past it the band is held as before R12-1, the version stays in the copy, and the report names
   it (`ownStashFull`), so a second installation under this device's ID (a clone, or a restore still running beside the
   original) that keeps writing versions this one cannot open fills the share and then holds that band, which neither
-  installation writes again while the hold lasts. Two such installations rewrite every other band they share at every
-  sync of either, unopenable versions or not (each finds a copy above the counter it last wrote): measured in round 13
-  and accepted, since two installations under one ID arise only from a key copied off its hardware or a restore over
-  a device still running (§2 of the design). Phase 2's screen words `unopenedHeld` as "kept on this device, not in its
-  bands, until it opens", and `ownStashFull` as "not written: waiting until it opens or you discard others", each
-  with the discard action. If its carrier is revoked here and no
+  installation writes again in a round without the second's edits in that band (each edit of the second's there writes
+  it again, and this installation reads it whole and holds it again, review finding R14-5). Two such installations
+  rewrite every other band they share at every sync of either, unopenable versions or not (each finds a copy above the
+  counter it last wrote): measured in round 13 and accepted, since two installations under one ID arise only from a key
+  copied off its hardware or a restore over a device still running (§2 of the design). Phase 2's screen words
+  `unopenedHeld` as "kept on this device, not in its bands, until it opens", and `ownStashFull` as "not written: waiting
+  until it opens or you discard others", each with the discard action. If its carrier is revoked here and no
   device that read the carrier's bands could open it, it is on no band a reader fetches, as R8-1's loss is: carrying
   it on under this device's signature unopened is what decision 7 forbids. A member who is later revoked can so put
   one version per band beyond every reader that cannot open it (M, with write access while trusted); before R12-1 that

@@ -718,6 +718,10 @@ extension AdversarialBandSyncTests {
         #expect(try await engine.currentState().stash[slot]?.records.count == 2)
 
         await admitting.heal()
+        // A held band is never remembered (review finding R14-1): a pull alone, with no publish to read the band, fetches
+        // it again and joins the copy's latest version, not only the earlier ones the stash kept.
+        try await engine.pull()
+        #expect(try await a.item(y).title == "the second installation's, 5")
         for _ in 0..<2 {
             try await engine.sync()
             try await second.sync()
@@ -769,7 +773,7 @@ extension AdversarialBandSyncTests {
 
         let report = try await engine.sync()
         #expect(!report.bandsWritten.contains(index) && report.ownStashFull == [row.key])
-        #expect(report.ownBandsNotJoined.contains(location))
+        #expect(report.ownBandsNotJoined.contains(location) && report.deferred.contains(location.name))
         #expect(await household.base.allObjects[location.name] == copy)
         #expect(
             try await engine.currentState().stash[
@@ -806,5 +810,152 @@ extension AdversarialBandSyncTests {
         #expect(healed.bandsWritten.contains(location.index) && healed.ownStashFull.isEmpty)
         let band = try #require(try await household.publishedBand(of: household.devices[0], index: location.index))
         #expect(band.records.contains { $0.key.recordID == y })
+    }
+}
+
+/// The fourteenth review of ADR 0011's phase 1: finding R14-1 (a band held past the share of unopened versions is not a
+/// copy left unread) and R14-4 (what pins the share). Part of "Adversarial: sync state (prototype)".
+extension AdversarialBandSyncTests {
+    /// Review finding R14-1. The threat is a second installation under this device's ID (a clone of the device key, or
+    /// a restore still running beside the original) of the later version, which carries scan status that this
+    /// installation passes over. It fills the share of unopened versions with Y, so band 5 is held, and then edits K, a
+    /// scan status record in band 5, at each sync. A band held for the share was read whole, so its passed-over entries
+    /// replace what the own slot held, as for any band read whole: the slot keeps the latest copy's entry of K. Until
+    /// round 14 the hold borrowed the flag of a copy left unread, which only adds, so the own slot gained an entry of K
+    /// at every write of the second installation's, without bound while the hold lasted.
+    @Test("a band held past the share of unopened versions replaces its passed-over entries, as any band read whole")
+    func heldBandReplacesItsPassedOverEntries() async throws {
+        let household = await H.make(1)
+        let a = household.devices[0]
+        try await household.settle()
+        var generator = SeededGenerator(seed: 0x5401)
+        let admitting = MergeSwitch(failing: [])
+        let merger = ScriptedMerger(
+            base: FakeItemMerger(keyring: a.keyring), admitting: admitting,
+            admitError: ForeignAdmitMerger.ReadersOwnFailure(), merging: MergeSwitch(failing: []),
+            mergeError: ForeignAdmitMerger.ReadersOwnFailure())
+        let engine = Self.admittingEngine(of: a, household: household, switchboard: admitting, merger: merger) {
+            $0.maximumStashedPerDevice = 1
+        }
+        try await engine.sync()
+        let second = await household.device(a.deviceID)
+        await second.upgrade()
+        try await second.pull()
+        let y = try await H.id(inBand: 5, of: a, using: &generator)
+        let k = try await H.id(inBand: 5, of: a, using: &generator)
+        await admitting.fail([y])
+        let key = RecordKey(recordID: y, kind: .item)
+        // Y's first version fills the share of one; its second passes it, and band 5 is held.
+        for round in 1...2 {
+            try await second.save(H.login(y, title: "the second installation's, \(round)"))
+            try await second.sync()
+            let report = try await engine.sync()
+            #expect(report.ownStashFull == (round == 1 ? [] : [key]), "round \(round)")
+        }
+        let statusSlot = StashKey(recordID: k, rawKind: EnvelopeKind.scanStatus.rawValue, carriedBy: a.deviceID)
+        for observation in UInt8(1)...3 {
+            try await second.observe(observation, of: k)
+            #expect(try await second.sync().bandsWritten.contains(5))
+            let report = try await engine.sync()
+            #expect(!report.bandsWritten.contains(5) && report.ownStashFull == [key], "observation \(observation)")
+            // The slot holds the entry of the copy on the transport, the second installation's latest, alone.
+            let copy = try #require(try await household.publishedBand(of: a, index: 5, kinds: [.item]))
+            let kept = try await engine.currentState().stash[statusSlot]
+            #expect(kept?.records.count == 1, "observation \(observation)")
+            #expect(kept?.records == Set(copy.passedOverRecords.filter { $0.recordID == k }))
+        }
+    }
+
+    /// Review finding R14-4, the share's byte bound. The threat is R13-2's: a second installation under this device's ID
+    /// writing versions this installation cannot open. The share is counted in bytes as well as entries, so a few large
+    /// versions cannot pass it while the entry count stays low: here the entries are left at their default and the bytes
+    /// are one and a half times the stored length of the second installation's first version of Y. That version is
+    /// kept; the second, larger (it carries the first in its history), does not fit, and its band is held, named.
+    @Test("the share of unopened versions is counted in bytes too: a version past its bytes holds the band")
+    func unopenedShareCountsBytes() async throws {
+        let household = await H.make(1)
+        let a = household.devices[0]
+        try await household.settle()
+        var generator = SeededGenerator(seed: 0x5402)
+        let second = await household.device(a.deviceID)
+        try await second.pull()
+        let y = try await H.id(inBand: 5, of: a, using: &generator)
+        let key = RecordKey(recordID: y, kind: .item)
+        try await second.save(H.login(y, title: "the second installation's, 1"))
+        try await second.sync()
+        let first = try #require(await second.store.record(key))
+        let length = OpaqueBandRecord(BandRecord(key: key, row: first, erasure: nil)).storedLength
+        let admitting = MergeSwitch(failing: [y])
+        let merger = ScriptedMerger(
+            base: FakeItemMerger(keyring: a.keyring), admitting: admitting,
+            admitError: ForeignAdmitMerger.ReadersOwnFailure(), merging: MergeSwitch(failing: []),
+            mergeError: ForeignAdmitMerger.ReadersOwnFailure())
+        let engine = Self.admittingEngine(of: a, household: household, switchboard: admitting, merger: merger) {
+            $0.maximumStashedBytesPerDevice = length + length / 2
+        }
+        let slot = StashKey(recordID: y, rawKind: EnvelopeKind.item.rawValue, carriedBy: a.deviceID)
+
+        let kept = try await engine.sync()
+        #expect(kept.bandsWritten.contains(5) && kept.ownStashFull.isEmpty)
+        #expect(try await engine.currentState().stash[slot]?.records.count == 1)
+
+        try await second.save(H.login(y, title: "the second installation's, 2"))
+        try await second.sync()
+        let held = try await engine.sync()
+        #expect(!held.bandsWritten.contains(5) && held.ownStashFull == [key])
+        #expect(try await engine.currentState().stash[slot]?.records.count == 1)
+    }
+
+    /// Review finding R14-4, what the share counts: the versions of this device's own bands that it has not opened, of a
+    /// kind it carries, and nothing else under this device. The threat is R13-2's second installation, here of the later
+    /// version. First it leaves two other entries in this device's own slot: its version of M, an item both hold, which
+    /// opens here and whose merge waits for a key (kept marked, carried beside), and its scan status of K, which this
+    /// installation passes over (handed on). Neither is an unopened version, so with a share of one, Y, which this
+    /// installation cannot open, is still kept and its band written without it.
+    @Test("the share of unopened versions counts neither opened versions nor kinds this device passes over")
+    func unopenedShareCountsOnlyUnopenedVersionsOfCarriedKinds() async throws {
+        let household = await H.make(1)
+        let a = household.devices[0]
+        try await household.settle()
+        var generator = SeededGenerator(seed: 0x5403)
+        let admitting = MergeSwitch(failing: [])
+        let merging = MergeSwitch(failing: [])
+        let merger = ScriptedMerger(
+            base: FakeItemMerger(keyring: a.keyring), admitting: admitting,
+            admitError: ForeignAdmitMerger.ReadersOwnFailure(), merging: merging,
+            mergeError: SyncKeyringError.unknownKey(UUID.seeded(using: &generator)))
+        let engine = Self.admittingEngine(of: a, household: household, switchboard: admitting, merger: merger) {
+            $0.maximumStashedPerDevice = 1
+        }
+        let m = try await H.id(inBand: 5, of: a, using: &generator)
+        try await a.save(H.login(m, title: "this installation's"))
+        try await engine.sync()
+        let second = await household.device(a.deviceID)
+        await second.upgrade()
+        try await second.pull()
+        try await second.save(H.login(m, title: "the second installation's"))
+        let k = try await H.id(inBand: 5, of: a, using: &generator)
+        try await second.observe(1, of: k)
+        try await second.sync()
+        await merging.fail([m])
+        try await engine.sync()
+        let before = try await engine.currentState()
+        let marked = try #require(
+            before.stash[StashKey(recordID: m, rawKind: EnvelopeKind.item.rawValue, carriedBy: a.deviceID)])
+        #expect(!marked.records.isEmpty && marked.opened == marked.records)
+        #expect(
+            before.stash[StashKey(recordID: k, rawKind: EnvelopeKind.scanStatus.rawValue, carriedBy: a.deviceID)]?
+                .records.isEmpty == false)
+
+        let y = try await H.id(inBand: 6, of: a, using: &generator)
+        await admitting.fail([y])
+        try await second.save(H.login(y, title: "the second installation's"))
+        try await second.sync()
+        let report = try await engine.sync()
+        #expect(report.bandsWritten.contains(6) && report.ownStashFull.isEmpty)
+        let slot = try #require(
+            try await engine.currentState().stash[
+                StashKey(recordID: y, rawKind: EnvelopeKind.item.rawValue, carriedBy: a.deviceID)])
+        #expect(slot.records.count == 1 && slot.opened.isEmpty)
     }
 }
