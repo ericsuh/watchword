@@ -61,7 +61,8 @@ public enum BandSyncError: Error, Equatable, Sendable {
     case resetSuspected
     /// The keyring failed with an error the port does not name (`SyncKeyringError.other`): neither a deferral, nor the
     /// bytes' fault, nor storage. The sync stops where it stands, as PR #25's engine stops its pass (review finding
-    /// R12-3): nothing is refused, kept aside or remembered for it, and the next sync asks again.
+    /// R12-3): nothing is refused, kept aside or remembered for it, and the next sync asks again. Thrown for the band
+    /// digest (`band(of:)`) and for `verifyBand` and `openBand` (review finding R13-3).
     case keyringFailure
 }
 
@@ -858,6 +859,10 @@ public actor BandSyncEngine {
                     report.deferred.append(location.name)
                 } catch let error where Self.isFatal(error) {
                     throw error
+                } catch let error where Self.reason(error) == .keyring(.other) {
+                    // An error the port does not name is the keyring's failure, never the copy's (review finding R13-3,
+                    // R12-3's rule): refused, an own band's copy would count as read and be written over unread.
+                    throw BandSyncError.keyringFailure
                 } catch {
                     outcome.note(error)
                     report.rejected.append(BandRejection(name: location.name, reason: Self.reason(error)))
@@ -879,6 +884,8 @@ public actor BandSyncEngine {
                     continue copyLoop
                 } catch let error where Self.isFatal(error) {
                     throw error
+                } catch let error where Self.reason(error) == .keyring(.other) {
+                    throw BandSyncError.keyringFailure
                 } catch {
                     outcome.note(error)
                     report.rejected.append(BandRejection(name: location.name, reason: Self.reason(error)))

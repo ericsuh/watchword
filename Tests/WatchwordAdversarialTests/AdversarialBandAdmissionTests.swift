@@ -446,4 +446,35 @@ extension AdversarialBandSyncTests {
         let band = try #require(try await household.publishedBand(of: a, index: location.index))
         #expect(band.records.contains { $0.key.recordID == y } && band.records.contains { $0.key.recordID == z })
     }
+
+    /// Review finding R13-3. Threat: none; a keyring outside its contract, whose `verifyBand` or `openBand` fails with an
+    /// error its port does not name while a publish joins this device's own band. R12-3 made such an error stop the sync
+    /// at the band digest only: from these two calls it refused the copy, which then counted as read, and the publish
+    /// wrote the band over it unread (P3). The keyring's failure now stops the sync, as at the digest: the copies on the
+    /// transport are as they were, nothing is refused or remembered, and the next sync writes the band with both
+    /// installations' items.
+    @Test(
+        "an error the keyring's port does not name, verifying or opening an own copy, stops the sync",
+        arguments: [true, false])
+    func unclassifiedKeyringFailureLeavesTheOwnCopy(verifying: Bool) async throws {
+        let household = await H.make(1)
+        try await household.settle()
+        let a = household.devices[0]
+        let keyring = CallTripKeyring(base: a.keyring)
+        let (engine, y, z, location) = try await Self.secondInstallation(
+            household, keyring: keyring, seed: verifying ? 0x5331 : 0x5332)
+        try await engine.pull()
+        let copies = await Self.ownCopies(of: a, in: household)
+        await keyring.arm(verifying ? .verify : .open, CallTripKeyring.Unnamed())
+
+        await #expect(throws: BandSyncError.keyringFailure) { try await engine.publish() }
+        #expect(await Self.ownCopies(of: a, in: household) == copies)
+        let state = try await engine.currentState()
+        #expect(state.refused.isEmpty && state.quarantine.isEmpty)
+
+        let healed = try await engine.sync()
+        #expect(healed.bandsWritten.contains(location.index) && healed.rejected.isEmpty)
+        let band = try #require(try await household.publishedBand(of: a, index: location.index))
+        #expect(band.records.contains { $0.key.recordID == y } && band.records.contains { $0.key.recordID == z })
+    }
 }
