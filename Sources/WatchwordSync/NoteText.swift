@@ -48,6 +48,16 @@ public enum NoteText {
     /// in one at a time, which for thousands of copies with different texts re-split and re-sorted the text so far at
     /// every step (review finding Y32).
     public static func ordered(_ lines: [NoteLine]) -> [NoteLine] {
+        var work = MergeWork()
+        return ordered(lines, work: &work)
+    }
+
+    /// `ordered(_:)`, counting its work in `work.lineSteps` (`MergeWork`): each line given, each line placed and
+    /// each line popped from the stack (once from its anchor's children, once more if it roots a cycle), each line
+    /// checked for a cycle, what `join` reads, and `MergeWork.sorting` for each sort. At most `n·(2⌈log2 n⌉ + 4)` for
+    /// `n` lines, plus what `join` charges for their copies and texts.
+    static func ordered(_ lines: [NoteLine], work: inout MergeWork) -> [NoteLine] {
+        var steps = lines.count
         var byID: [NoteLine.ID: NoteLine] = [:]
         byID.reserveCapacity(lines.count)
         var copies: [NoteLine.ID: [NoteLine]] = [:]
@@ -60,14 +70,17 @@ public enum NoteText {
         }
         for (id, others) in copies {
             guard let first = byID[id] else { continue }
-            byID[id] = join([first] + others)
+            byID[id] = join([first] + others, work: &work)
         }
         var children: [NoteLine.ID?: [NoteLine]] = [:]
         for line in byID.values {
             let parent = line.after.flatMap { byID[$0] == nil ? nil : $0 }
             children[parent, default: []].append(line)
         }
-        for key in children.keys { children[key]!.sort { $0.id > $1.id } }
+        for key in children.keys {
+            children[key]!.sort { $0.id > $1.id }
+            steps += MergeWork.sorting(children[key]!.count)
+        }
         var result: [NoteLine] = []
         result.reserveCapacity(byID.count)
         var visited: Set<NoteLine.ID> = []
@@ -75,6 +88,7 @@ public enum NoteText {
         func place(_ roots: [NoteLine]) {
             var stack: [NoteLine] = roots.reversed()
             while let line = stack.popLast() {
+                steps += 1
                 guard visited.insert(line.id).inserted else { continue }
                 result.append(line)
                 stack.append(contentsOf: (children[line.id] ?? []).reversed())
@@ -85,16 +99,24 @@ public enum NoteText {
             // What no path from the start reaches sits in a cycle of anchors, or hangs off one. Each such group is
             // laid out as the rest is, depth first, from its least ID — so a line inserted after one of them still
             // follows it, and an edit of such notes saves what the person typed, in the order they typed it.
-            for root in byID.values.filter({ !visited.contains($0.id) }).sorted(by: { $0.id < $1.id }) {
+            let unvisited = byID.values.filter { !visited.contains($0.id) }
+            steps += byID.count + MergeWork.sorting(unvisited.count)
+            for root in unvisited.sorted(by: { $0.id < $1.id }) {
                 place([root])
             }
         }
+        work.lineSteps += steps
         return result
     }
 
     /// The union of two versions' lines, in document order. A line removed in either is removed.
     public static func merge(_ a: [NoteLine], _ b: [NoteLine]) -> [NoteLine] {
         ordered(a + b)
+    }
+
+    /// `merge(_:_:)`, counting its work (`ordered(_:work:)`).
+    static func merge(_ a: [NoteLine], _ b: [NoteLine], work: inout MergeWork) -> [NoteLine] {
+        ordered(a + b, work: &work)
     }
 
     /// `lines` as read from a record written at version `limit`: no line may claim a newer revision than the record
@@ -193,7 +215,15 @@ public enum NoteText {
     /// The join of any number of copies of one line, in one pass: what folding `join(_:_:)` over them gives, in any
     /// order. The text is the one text if they all agree, otherwise every distinct line of any of them in byte order.
     static func join(_ copies: [NoteLine]) -> NoteLine {
+        var work = MergeWork()
+        return join(copies, work: &work)
+    }
+
+    /// `join(_:)`, counting its work in `work.lineSteps`: each copy, each piece of text it splits off, and
+    /// `MergeWork.sorting` for the distinct pieces. Linear in the copies and their text, up to that sort.
+    static func join(_ copies: [NoteLine], work: inout MergeWork) -> NoteLine {
         guard var line = copies.first else { preconditionFailure("joining no lines") }
+        work.lineSteps += copies.count
         var isRemoved = false
         var differ = false
         var removals: Set<Revision> = []
@@ -212,8 +242,10 @@ public enum NoteText {
             for copy in copies {
                 for piece in copy.text.utf8.split(separator: lineBreak, omittingEmptySubsequences: false) {
                     pieces.insert(Array(piece))
+                    work.lineSteps += 1
                 }
             }
+            work.lineSteps += MergeWork.sorting(pieces.count)
             line.text = pieces.sorted { $0.lexicographicallyPrecedes($1) }
                 .map { String(decoding: $0, as: UTF8.self) }.joined(separator: "\n")
         }

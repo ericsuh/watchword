@@ -182,8 +182,19 @@ public enum ItemMerge {
     ///
     /// Traps on versions of different items: a caller checks identity first, as `ItemRecordMerger` does.
     public static func merge(_ a: Item, origin originA: Revision, _ b: Item, origin originB: Revision) -> Item {
+        var work = MergeWork()
+        return merge(a, origin: originA, b, origin: originB, work: &work)
+    }
+
+    /// `merge`, counting the work of reading both versions and joining them (`MergeWork`), for the adversarial
+    /// suite's bounds on what a crafted record can cost.
+    static func merge(
+        _ a: Item, origin originA: Revision, _ b: Item, origin originB: Revision, work: inout MergeWork
+    ) -> Item {
         precondition(a.id == b.id && a.vaultID == b.vaultID, "merging versions of different items")
-        return ItemState(a, origin: originA).joined(ItemState(b, origin: originB)).item
+        let stateA = ItemState(a, origin: originA, work: &work)
+        let stateB = ItemState(b, origin: originB, work: &work)
+        return stateA.joined(stateB, work: &work).item
     }
 
     /// `item` as the merge reads it from a row written as `origin`, in the one form the merge writes: what `merge`

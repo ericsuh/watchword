@@ -19,6 +19,34 @@ import WatchwordModel
 /// the identity on anything this code wrote. Reading is also where a record's metadata is first interpreted, so it is
 /// where the bounds are applied (§6 of that document): counts are clamped to the record's own version, values filed
 /// under a group they do not belong to are not read, and repeated identifiers are joined rather than picked from.
+/// The work a merge does where crafted metadata decides how much there is, counted (docs/10-sync-correctness.md §6).
+///
+/// The adversarial suite asserts the merge's cost with these counts against stated functions of the input and against
+/// the counts on a doubled input, never with a clock: a clock measures the machine as much as the code, so a time
+/// limit failed a correct merge on a loaded machine and passed a regressed one on an idle one. Every count is a
+/// function of the input alone, the same on every machine and run; a sort is charged `sorting(n)`, not its comparator
+/// calls, whose number depends on the order hashing lays the input out in. Production passes a counter it discards:
+/// the cost is an integer add per step.
+struct MergeWork: Hashable, Sendable {
+    /// Note lines handled while ordering and joining them (`NoteText.ordered(_:work:)`, `NoteText.join(_:work:)`).
+    var lineSteps = 0
+    /// Checks of whether one stamp vector strictly covers another while reading an item: the one step of a merge that
+    /// is not linear in the size of the item, at most once per pair of distinct vectors of a group (`ItemState.maximal`).
+    var readComparisons = 0
+    /// The same checks while joining two read items: at most once per pair of distinct vectors of a group, one from
+    /// each, since only the lighter of two can be covered (`ItemState.joined(_:_:work:)`).
+    var joinComparisons = 0
+    /// Vector entries laid out for those checks, each distinct vector once per read or join (`ItemState.Packing`).
+    var packedEntries = 0
+
+    init() {}
+
+    /// What a sort of `count` elements is charged: `count·⌈log2 count⌉`.
+    static func sorting(_ count: Int) -> Int {
+        count < 2 ? 0 : count * (Int.bitWidth - (count - 1).leadingZeroBitCount)
+    }
+}
+
 struct ItemState {
     /// The latest arrangement of the fields and who made it (a last-writer-wins register).
     struct FieldOrder: Hashable {
@@ -63,6 +91,12 @@ struct ItemState {
 
     /// The state `item` holds, read from a record written as `origin` (its version and device).
     init(_ item: Item, origin: Revision) {
+        var work = MergeWork()
+        self.init(item, origin: origin, work: &work)
+    }
+
+    /// `init(_:origin:)`, counting the work of reading the conflicts and the note lines (`MergeWork`).
+    init(_ item: Item, origin: Revision, work: inout MergeWork) {
         let limit = origin.version
         // An item from before sync has no clock; the row it was read from stands in for its one write.
         let legacy = item.clock.isEmpty
@@ -94,7 +128,7 @@ struct ItemState {
             for conflict in values where ItemMerge.belongs(conflict.value, to: group) {
                 candidates.insert(conflict.clamped(to: limit))
             }
-            if !candidates.isEmpty { registers[group] = Self.maximal(candidates) }
+            if !candidates.isEmpty { registers[group] = Self.maximal(candidates, work: &work) }
         }
         self.registers = registers
 
@@ -135,7 +169,8 @@ struct ItemState {
 
         lines = NoteText.ordered(
             item.noteLines.isEmpty
-                ? NoteText.initial(item.notes, revision: origin) : NoteText.read(item.noteLines, origin: origin))
+                ? NoteText.initial(item.notes, revision: origin) : NoteText.read(item.noteLines, origin: origin),
+            work: &work)
         var history: [ItemHistoryEntry: Set<Revision>] = [:]
         for entry in item.history {
             let writers = entry.writtenBy.isEmpty ? [origin] : entry.writtenBy.map { $0.clamped(to: limit) }
@@ -149,6 +184,12 @@ struct ItemState {
 
     /// The least state that contains both.
     func joined(_ other: ItemState) -> ItemState {
+        var work = MergeWork()
+        return joined(other, work: &work)
+    }
+
+    /// `joined(_:)`, counting the work of joining the registers and the note lines (`MergeWork`).
+    func joined(_ other: ItemState, work: inout MergeWork) -> ItemState {
         var result = self
         for (group, values) in other.registers {
             guard let mine = registers[group] else {
@@ -157,11 +198,11 @@ struct ItemState {
             }
             // Most groups are the same on both sides.
             if mine.count == 1, mine == values { continue }
-            result.registers[group] = Self.joined(mine, values)
+            result.registers[group] = Self.joined(mine, values, work: &work)
         }
         result.order = FieldOrder.later(order, other.order)
         result.clock = clock.merging(other.clock)
-        if lines != other.lines { result.lines = NoteText.merge(lines, other.lines) }
+        if lines != other.lines { result.lines = NoteText.merge(lines, other.lines, work: &work) }
         // Both histories, whole: merging never shortens a history (PRD F1.4, F7.7), and every write that recorded an
         // entry is kept with it.
         if history != other.history { result.history = history.merging(other.history) { $0.union($1) } }
@@ -181,7 +222,10 @@ struct ItemState {
     /// The values no other value supersedes. `supersedes` is a strict partial order on the stamps' vectors, so this
     /// is the set of maximal elements, and taking it of a union is a join. Values with the same vector are compared
     /// once; a vector can only be covered by a heavier one, and only the uncovered ones need checking against.
-    static func maximal(_ candidates: Set<ConflictingValue>) -> [ConflictingValue] {
+    ///
+    /// Counted in `work`: each coverage check (`readComparisons`), at most one per pair of distinct vectors, and each
+    /// entry laid out for checking (`packedEntries`), each distinct vector once.
+    static func maximal(_ candidates: Set<ConflictingValue>, work: inout MergeWork) -> [ConflictingValue] {
         guard candidates.count > 1 else { return Array(candidates) }
         let vectors = Set(candidates.map(\.stamp.seen))
         guard vectors.count > 1 else { return Array(candidates) }
@@ -189,30 +233,47 @@ struct ItemState {
         let byWeight = vectors.map { packing.pack($0) }.sorted { $1.weight < $0.weight }
         var uncovered: [Packed] = []
         var covered: Set<VersionVector> = []
+        var comparisons = 0
         for vector in byWeight {
-            if uncovered.contains(where: { vector.isStrictlyCovered(by: $0) }) {
+            let isCovered = uncovered.contains { other in
+                comparisons += 1
+                return vector.isStrictlyCovered(by: other)
+            }
+            if isCovered {
                 covered.insert(vector.vector)
             } else {
                 uncovered.append(vector)
             }
         }
+        work.readComparisons += comparisons
+        work.packedEntries += packing.entries
         return candidates.filter { !covered.contains($0.stamp.seen) }
+    }
+
+    static func maximal(_ candidates: Set<ConflictingValue>) -> [ConflictingValue] {
+        var work = MergeWork()
+        return maximal(candidates, work: &work)
     }
 
     /// `maximal` of the union of two sets that are each already maximal: a value can then only be superseded by one
     /// from the other set, and two equal sets need no comparing at all.
-    static func joined(_ a: [ConflictingValue], _ b: [ConflictingValue]) -> [ConflictingValue] {
+    ///
+    /// Counted in `work` as `maximal` is (`joinComparisons`): a pair of vectors, one from each side, is checked at most
+    /// once (only the lighter can be covered).
+    static func joined(_ a: [ConflictingValue], _ b: [ConflictingValue], work: inout MergeWork) -> [ConflictingValue] {
         let (setA, setB) = (Set(a), Set(b))
         if setA == setB { return a }
         var packing = Packing()
         let vectorsA = Set(a.map(\.stamp.seen)).map { packing.pack($0) }.sorted { $1.weight < $0.weight }
         let vectorsB = Set(b.map(\.stamp.seen)).map { packing.pack($0) }.sorted { $1.weight < $0.weight }
+        work.packedEntries += packing.entries
         func covered(_ vectors: [Packed], by others: [Packed]) -> Set<VersionVector> {
             var result: Set<VersionVector> = []
             for vector in vectors {
                 // `others` is heaviest first, and only a heavier vector can cover.
                 for other in others {
                     guard vector.weight < other.weight else { break }
+                    work.joinComparisons += 1
                     if vector.isStrictlyCovered(by: other) {
                         result.insert(vector.vector)
                         break
@@ -251,8 +312,11 @@ struct ItemState {
     /// Numbers devices as they are first met, so that vectors packed by one `Packing` are comparable.
     struct Packing {
         private var numbers: [UUID: Int] = [:]
+        /// The entries packed so far (`MergeWork.packedEntries`).
+        private(set) var entries = 0
 
         mutating func pack(_ vector: VersionVector) -> Packed {
+            self.entries += vector.entries.count
             var entries: [(device: Int, count: UInt64)] = []
             entries.reserveCapacity(vector.entries.count)
             for (device, count) in vector.entries {

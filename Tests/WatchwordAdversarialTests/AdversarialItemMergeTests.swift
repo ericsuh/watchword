@@ -81,6 +81,86 @@ struct AdversarialItemMergeTests {
         return values
     }
 
+    // MARK: - Counted work
+
+    /// `merge`, and the work it did (`MergeWork`). The cost of a merge is asserted with these counts, never with a
+    /// clock: a time limit measured how busy the machine was as much as the merge, failing a correct merge under load
+    /// and passing a regressed one on an idle machine. Each cost test checks the counts against a stated function of
+    /// the input and against the counts on an input twice the size, so a step that grows faster than it may fails on
+    /// every machine, every run.
+    static func countedMerge(_ a: Item, _ b: Item) -> (merged: Item, work: MergeWork) {
+        var work = MergeWork()
+        let merged = ItemMerge.merge(a, origin: origin(a), b, origin: origin(b), work: &work)
+        return (merged, work)
+    }
+
+    /// Whether a count grew as a linear or `n log n` step may when its input doubled: at most two and a half times.
+    static func growsLinearly(_ count: Int, doubled: Int) -> Bool {
+        count > 0 && 2 * doubled <= 5 * count
+    }
+
+    /// Whether a count grew as a pairwise step may when its input doubled: at most four and a half times.
+    static func growsPairwise(_ count: Int, doubled: Int) -> Bool {
+        count > 0 && 2 * doubled <= 9 * count
+    }
+
+    /// What ordering and joining the note lines of a merge of `a` and `b` may cost (`NoteText.ordered(_:work:)`): it
+    /// runs three times (each read, then the join), each time on at most the `n` lines of both items, costing at most
+    /// `n·(2⌈log2 n⌉ + 4)` for ordering, and for joining copies of one ID at most a step per copy and per piece of text
+    /// and the sort of the `p` pieces. So `3·(n·(2⌈log2 n⌉ + 5) + p + p·⌈log2 p⌉)`: `n log n`, never pairwise.
+    static func lineBound(_ a: Item, _ b: Item) -> Int {
+        let lines = a.noteLines + b.noteLines
+        let n = lines.count
+        let p = lines.reduce(0) { $0 + $1.text.utf8.reduce(1) { $0 + ($1 == UInt8(ascii: "\n") ? 1 : 0) } }
+        return 3 * (2 * MergeWork.sorting(n) + 5 * n + p + MergeWork.sorting(p))
+    }
+
+    /// Per group, the distinct vectors of an item's stamps, at most the record's version: what the merge compares.
+    static func vectors(_ item: Item) -> [ItemGroup: Set<VersionVector>] {
+        var result: [ItemGroup: Set<VersionVector>] = [:]
+        for (group, stamp) in item.revisions { result[group, default: []].insert(stamp.clamped(to: item.version).seen) }
+        for (group, values) in item.conflicts {
+            for value in values { result[group, default: []].insert(value.stamp.clamped(to: item.version).seen) }
+        }
+        return result
+    }
+
+    /// Reading checks each pair of distinct vectors of a group at most once (`ItemState.maximal`): `x·(x−1)/2` for a
+    /// group of `x`. Pairwise by design (the values nothing supersedes, in three or more dimensions); the payload limit
+    /// (SEC9) bounds the number of values.
+    static func readComparisonBound(_ a: Item, _ b: Item) -> Int {
+        (vectors(a).values.map(\.count) + vectors(b).values.map(\.count)).reduce(0) { $0 + $1 * ($1 - 1) / 2 }
+    }
+
+    /// Joining checks each pair of distinct vectors of a group, one from each read, at most once, the lighter against
+    /// the heavier (`ItemState.joined`): at most `x·y` for groups of `x` and `y` distinct vectors.
+    static func joinComparisonBound(_ a: Item, _ b: Item) -> Int {
+        let (inA, inB) = (vectors(a), vectors(b))
+        return inA.reduce(0) { $0 + $1.value.count * (inB[$1.key]?.count ?? 0) }
+    }
+
+    /// Checks a merge's counted comparisons and layout against their bounds.
+    static func expectWithinBounds(
+        _ work: MergeWork, _ a: Item, _ b: Item, _ comment: String, sourceLocation: SourceLocation = #_sourceLocation
+    ) {
+        #expect(
+            work.readComparisons <= readComparisonBound(a, b), "\(comment): \(work.readComparisons) read comparisons",
+            sourceLocation: sourceLocation)
+        #expect(
+            work.joinComparisons <= joinComparisonBound(a, b), "\(comment): \(work.joinComparisons) join comparisons",
+            sourceLocation: sourceLocation)
+        #expect(
+            work.packedEntries <= packingBound(a, b), "\(comment): \(work.packedEntries) entries packed",
+            sourceLocation: sourceLocation)
+    }
+
+    /// Each distinct vector laid out once when its item is read and once when the two are joined: twice the entries of
+    /// both items' distinct vectors.
+    static func packingBound(_ a: Item, _ b: Item) -> Int {
+        let distinct = [a, b].flatMap { vectors($0).values.flatMap { $0 } }
+        return 2 * distinct.reduce(0) { $0 + $1.entries.count }
+    }
+
     // MARK: - Counters
 
     /// Threat: the insider writes stamps, a clock and line IDs whose counts are far above the record's own version —
@@ -185,12 +265,48 @@ struct AdversarialItemMergeTests {
     /// Threat: the insider writes note lines that no honest edit could: anchors that form a cycle or point at
     /// nothing, a line anchored on itself, one ID given several times with different texts and anchors, and a chain
     /// thousands deep — to make ordering loop or recurse without end, to make two devices order the same lines
-    /// differently, or to have an honest line dropped as a "duplicate".
-    @Test(
-        "cyclic, dangling and repeated note lines are ordered the same everywhere, and none is dropped",
-        .timeLimit(.minutes(2)))
+    /// differently, or to have an honest line dropped as a "duplicate". Ordering stays `n log n` in the lines: the
+    /// work is counted against a stated bound and against a chain twice as deep, not timed.
+    @Test("cyclic, dangling and repeated note lines are ordered the same everywhere, and none is dropped")
     func noteLineStructure() {
         let base = Self.base()
+        let lines = Self.structuredLines(base, depth: 5_000)
+        var hostile = Self.edit(base, by: Self.insider, at: 2) { $0.archived = true }
+        hostile.noteLines = lines
+
+        let forwards = NoteText.ordered(lines)
+        #expect(NoteText.ordered(lines.reversed()) == forwards && NoteText.ordered(forwards) == forwards)
+        #expect(Set(forwards.map(\.id)).count == forwards.count && forwards.count == Set(lines.map(\.id)).count)
+        let honest = Self.edit(base, by: Self.honest, at: 2) { $0.notes += "\nfourth" }
+        let (merged, work) = Self.countedMerge(honest, hostile)
+        #expect(merged == Self.merge(hostile, honest))
+        #expect(Self.merge(merged, hostile) == merged && Self.merge(merged, honest) == merged)
+        let text = NoteText.lines(of: merged.notes)
+        for expected in [
+            "first", "second", "third", "fourth", "cycle a", "cycle b", "anchored on itself", "anchored on nothing",
+            "one ID, first text", "one ID, second text", "not what was written", "deep 5009",
+        ] {
+            #expect(text.contains(expected), "\(expected) is missing")
+        }
+        // The item is still editable, and the edit keeps everything else.
+        let edited = Self.edit(merged, by: Self.honest, at: 4) {
+            $0.notes = $0.notes.replacingOccurrences(of: "fourth", with: "4th")
+        }
+        #expect(NoteText.lines(of: edited.notes).count == text.count && edited.notes.contains("4th"))
+
+        // What ordering cost, against the bound and against a chain twice as deep.
+        var deeper = hostile
+        deeper.noteLines = Self.structuredLines(base, depth: 10_000)
+        let doubled = Self.countedMerge(honest, deeper).work
+        #expect(work.lineSteps <= Self.lineBound(honest, hostile), "\(work.lineSteps) line steps")
+        #expect(doubled.lineSteps <= Self.lineBound(honest, deeper), "\(doubled.lineSteps) line steps, doubled")
+        #expect(
+            Self.growsLinearly(work.lineSteps, doubled: doubled.lineSteps),
+            "\(work.lineSteps) line steps, then \(doubled.lineSteps) for twice the depth")
+    }
+
+    /// The hostile note lines of `noteLineStructure`, with a chain `depth` lines deep.
+    static func structuredLines(_ base: Item, depth: UInt32) -> [NoteLine] {
         func id(_ version: UInt64, _ index: UInt32) -> NoteLine.ID {
             NoteLine.ID(revision: Revision(version: version, device: Self.insider), index: index)
         }
@@ -206,32 +322,11 @@ struct AdversarialItemMergeTests {
             NoteLine(id: base.noteLines[1].id, after: base.noteLines[2].id, text: "not what was written"),
         ]
         var previous = id(2, 4)
-        for index in UInt32(10)..<5_010 {
+        for index in UInt32(10)..<(10 + depth) {
             lines.append(NoteLine(id: id(2, index), after: previous, text: "deep \(index)"))
             previous = id(2, index)
         }
-        var hostile = Self.edit(base, by: Self.insider, at: 2) { $0.archived = true }
-        hostile.noteLines = lines
-
-        let forwards = NoteText.ordered(lines)
-        #expect(NoteText.ordered(lines.reversed()) == forwards && NoteText.ordered(forwards) == forwards)
-        #expect(Set(forwards.map(\.id)).count == forwards.count && forwards.count == Set(lines.map(\.id)).count)
-        let honest = Self.edit(base, by: Self.honest, at: 2) { $0.notes += "\nfourth" }
-        let merged = Self.merge(honest, hostile)
-        #expect(merged == Self.merge(hostile, honest))
-        #expect(Self.merge(merged, hostile) == merged && Self.merge(merged, honest) == merged)
-        let text = NoteText.lines(of: merged.notes)
-        for expected in [
-            "first", "second", "third", "fourth", "cycle a", "cycle b", "anchored on itself", "anchored on nothing",
-            "one ID, first text", "one ID, second text", "not what was written", "deep 5009",
-        ] {
-            #expect(text.contains(expected), "\(expected) is missing")
-        }
-        // The item is still editable, and the edit keeps everything else.
-        let edited = Self.edit(merged, by: Self.honest, at: 4) {
-            $0.notes = $0.notes.replacingOccurrences(of: "fourth", with: "4th")
-        }
-        #expect(NoteText.lines(of: edited.notes).count == text.count && edited.notes.contains("4th"))
+        return lines
     }
 
     /// Threat: the insider files values where they do not belong — a title among the conflicts of a group it made up,
@@ -323,40 +418,23 @@ struct AdversarialItemMergeTests {
     /// group, none of which supersedes another, then thousands whose vectors are each as long as the limit allows — so
     /// that finding the values nothing supersedes, which compares values pairwise, takes minutes on every device at
     /// every sync. The payload limit (SEC9) is the bound; within it a merge must stay quick (in an optimised build,
-    /// about what decoding the payload costs: docs/10-sync-correctness.md §6. This build is not optimised, hence the
-    /// generous limit).
-    @Test(
-        "a record full of conflicting values merges quickly, and loses none of an honest device's",
-        .timeLimit(.minutes(3)))
+    /// about what decoding the payload costs: docs/10-sync-correctness.md §6). Quick is asserted as counted work, not
+    /// time: at most one check per pair of distinct vectors of a group (values sharing a vector, as thousands may, are
+    /// one vector), each vector laid out once per read and join, and on a record with twice the values (or twice the
+    /// devices per vector) the checks grow as pairs do, the join's and the layout as the payload does.
+    @Test("a record full of conflicting values merges quickly, and loses none of an honest device's")
     func enormousMetadata() throws {
         let base = Self.base()
         let honest = Self.edit(base, by: Self.honest, at: 2) { $0.fields[1].value = "changed-meanwhile" }
-        func device(_ n: Int) -> UUID {
-            UUID(
-                uuid: (
-                    0xDD, 0, 0, 0, 0, 0, 0x40, 0, 0x80, 0, 0, 0, 0, UInt8(n >> 16 & 0xFF), UInt8(n >> 8 & 0xFF),
-                    UInt8(n & 0xFF)
-                ))
-        }
-        // Thousands of values of one group whose vectors differ in weight and none of which covers another, so that
-        // each must be checked against all the heavier ones.
-        var wide = Self.edit(base, by: Self.insider, at: 9_000) { $0.archived = true }
-        wide.conflicts[.tags] = (0..<3_600).map { n in
-            ConflictingValue(
-                stamp: Self.stamp(2, device(n), seen: [device(0): UInt64(n + 1), device(1): UInt64(2 * (3_600 - n))]),
-                value: .tags(["t\(n)"]))
-        }
-        // A few hundred values whose vectors name thousands of devices each, every one incomparable with the rest.
-        var deep = Self.edit(base, by: Self.insider, at: 9_000) { $0.archived = true }
-        deep.conflicts[.title] = (0..<24).map { n in
-            var seen: [UUID: UInt64] = [:]
-            for other in 0..<900 { seen[device(other)] = other % 24 == n ? 2 : 1 }
-            return ConflictingValue(stamp: Self.stamp(2, device(n), seen: seen), value: .title("t\(n)"))
-        }
-        for hostile in [wide, deep] {
+        let (wide, deep) = (Self.wide(base, values: 3_600), Self.deep(base, devices: 900))
+        let shared = Self.sharingOneVector(base, values: 2_800)
+        var counted: [String: MergeWork] = [:]
+        for (hostile, name) in [(wide, "wide"), (deep, "deep"), (shared, "one vector")] {
             let size = try ItemCodec.encode(hostile).count
             #expect(size > 700_000, "close to the payload limit (\(size) bytes)")
-            let merged = Self.merge(honest, hostile)
+            let (merged, work) = Self.countedMerge(honest, hostile)
+            Self.expectWithinBounds(work, honest, hostile, name)
+            counted[name] = work
             #expect(merged == Self.merge(hostile, honest))
             #expect(Self.merge(merged, hostile) == merged && Self.merge(merged, merged) == merged)
             #expect(merged.field(.password)?.value == "changed-meanwhile")
@@ -369,29 +447,98 @@ struct AdversarialItemMergeTests {
             #expect(!resolved.hasConflicts)
             #expect(Self.merge(resolved, hostile) == resolved, "resolved for good")
         }
+
+        // Twice the values: reading checks grow as pairs do, no faster; the join's checks and the layout as the
+        // payload does.
+        let (wideWork, wider) = (counted["wide"] ?? MergeWork(), Self.wide(base, values: 7_200))
+        let widerWork = Self.countedMerge(honest, wider).work
+        Self.expectWithinBounds(widerWork, honest, wider, "wide, doubled")
+        #expect(
+            Self.growsPairwise(wideWork.readComparisons, doubled: widerWork.readComparisons),
+            "\(wideWork.readComparisons) read comparisons, then \(widerWork.readComparisons) for twice the values")
+        #expect(
+            Self.growsLinearly(wideWork.joinComparisons, doubled: widerWork.joinComparisons),
+            "\(wideWork.joinComparisons) join comparisons, then \(widerWork.joinComparisons) for twice the values")
+        #expect(
+            Self.growsLinearly(wideWork.packedEntries, doubled: widerWork.packedEntries),
+            "\(wideWork.packedEntries) entries packed, then \(widerWork.packedEntries) for twice the values")
+        // Twice the devices in every vector: the same checks, and the layout grows with the vectors.
+        let (deepWork, deeper) = (counted["deep"] ?? MergeWork(), Self.deep(base, devices: 1_800))
+        let deeperWork = Self.countedMerge(honest, deeper).work
+        Self.expectWithinBounds(deeperWork, honest, deeper, "deep, doubled")
+        #expect(deeperWork.readComparisons == deepWork.readComparisons)
+        #expect(deeperWork.joinComparisons == deepWork.joinComparisons)
+        #expect(
+            Self.growsLinearly(deepWork.packedEntries, doubled: deeperWork.packedEntries),
+            "\(deepWork.packedEntries) entries packed, then \(deeperWork.packedEntries) for twice the devices")
+        // Twice the values under one vector: no more checks, and the layout as before (one vector is one vector).
+        let sharedWork = counted["one vector"] ?? MergeWork()
+        let doubledShared = Self.countedMerge(honest, Self.sharingOneVector(base, values: 5_600)).work
+        #expect(doubledShared == sharedWork, "\(sharedWork), then \(doubledShared) for twice the values")
+    }
+
+    static func device(_ n: Int) -> UUID {
+        UUID(
+            uuid: (
+                0xDD, 0, 0, 0, 0, 0, 0x40, 0, 0x80, 0, 0, 0, 0, UInt8(n >> 16 & 0xFF), UInt8(n >> 8 & 0xFF),
+                UInt8(n & 0xFF)
+            ))
+    }
+
+    /// Thousands of values of one group whose vectors differ in weight and none of which covers another, so that
+    /// each must be checked against all the heavier ones.
+    static func wide(_ base: Item, values count: Int) -> Item {
+        var wide = Self.edit(base, by: Self.insider, at: 9_000) { $0.archived = true }
+        wide.conflicts[.tags] = (0..<count).map { n in
+            ConflictingValue(
+                stamp: Self.stamp(2, device(n), seen: [device(0): UInt64(n + 1), device(1): UInt64(2 * (count - n))]),
+                value: .tags(["t\(n)"]))
+        }
+        return wide
+    }
+
+    /// Thousands of values of one group under one stamp, as one write that set them all would claim: one vector, so
+    /// nothing to compare however many there are.
+    static func sharingOneVector(_ base: Item, values count: Int) -> Item {
+        var shared = Self.edit(base, by: Self.insider, at: 9_000) { $0.archived = true }
+        let stamp = Self.stamp(2, Self.other, seen: [device(0): 1, device(1): 1, device(2): 1])
+        shared.conflicts[.tags] = (0..<count).map { ConflictingValue(stamp: stamp, value: .tags(["t\($0)"])) }
+        return shared
+    }
+
+    /// A few dozen values whose vectors name `devices` devices each, every one incomparable with the rest.
+    static func deep(_ base: Item, devices: Int) -> Item {
+        var deep = Self.edit(base, by: Self.insider, at: 9_000) { $0.archived = true }
+        deep.conflicts[.title] = (0..<24).map { n in
+            var seen: [UUID: UInt64] = [:]
+            for other in 0..<devices { seen[device(other)] = other % 24 == n ? 2 : 1 }
+            return ConflictingValue(stamp: Self.stamp(2, device(n), seen: seen), value: .title("t\(n)"))
+        }
+        return deep
     }
 
     /// Threat: the insider fills a record to the payload limit with note lines that all carry one ID, or a handful
     /// of IDs, each copy with a different text. Copies of one ID are joined, keeping every text; joining them one at
     /// a time re-split and re-sorted everything joined so far at each step, so one such record cost each honest
     /// device ten to twenty seconds of CPU *every time it read the item* (optimised; minutes in this build), and a
-    /// few hundred of them kept sync busy for an hour (review finding Y32). Reading must stay linear in the payload.
-    @Test(
-        "a record full of note lines under one ID, or a few, is read in linear time and loses no honest line",
-        .timeLimit(.minutes(2)))
+    /// few hundred of them kept sync busy for an hour (review finding Y32). Reading must stay linear in the payload,
+    /// up to a sort: counted, against a stated bound and against a record with twice the copies, not timed.
+    @Test("a record full of note lines under one ID, or a few, is read in linear time and loses no honest line")
     func linesUnderOneID() throws {
         let base = Self.base()
         let honest = Self.edit(base, by: Self.honest, at: 2) { $0.notes += "\nfourth" }
         for ids in [1, 5] {
-            var hostile = Self.edit(base, by: Self.insider, at: 2) { $0.archived = true }
-            hostile.noteLines += (0..<6_000).map { n in
-                NoteLine(
-                    id: NoteLine.ID(revision: Revision(version: 2, device: Self.insider), index: UInt32(n % ids)),
-                    after: n < 50 ? base.noteLines[n % base.noteLines.count].id : nil, text: "t\(n)")
-            }
+            let hostile = Self.copiesOfIDs(base, ids: ids, lines: 6_000)
             let size = try ItemCodec.encode(hostile).count
             #expect(size > 700_000, "close to the payload limit (\(size) bytes)")
-            let merged = Self.merge(honest, hostile)
+            let (merged, work) = Self.countedMerge(honest, hostile)
+            let doubled = Self.copiesOfIDs(base, ids: ids, lines: 12_000)
+            let doubledWork = Self.countedMerge(honest, doubled).work
+            #expect(work.lineSteps <= Self.lineBound(honest, hostile), "\(work.lineSteps) line steps")
+            #expect(doubledWork.lineSteps <= Self.lineBound(honest, doubled), "\(doubledWork.lineSteps), doubled")
+            #expect(
+                Self.growsLinearly(work.lineSteps, doubled: doubledWork.lineSteps),
+                "\(work.lineSteps) line steps, then \(doubledWork.lineSteps) for twice the copies")
             #expect(merged == Self.merge(hostile, honest))
             #expect(Self.merge(merged, hostile) == merged && Self.merge(merged, merged) == merged)
             let lines = Set(NoteText.lines(of: merged.notes))
@@ -403,6 +550,17 @@ struct AdversarialItemMergeTests {
             }
             #expect(NoteText.lines(of: edited.notes).contains("4th"))
         }
+    }
+
+    /// `lines` note lines under `ids` IDs of the insider's, each copy with its own text.
+    static func copiesOfIDs(_ base: Item, ids: Int, lines: Int) -> Item {
+        var hostile = Self.edit(base, by: Self.insider, at: 2) { $0.archived = true }
+        hostile.noteLines += (0..<lines).map { n in
+            NoteLine(
+                id: NoteLine.ID(revision: Revision(version: 2, device: Self.insider), index: UInt32(n % ids)),
+                after: n < 50 ? base.noteLines[n % base.noteLines.count].id : nil, text: "t\(n)")
+        }
+        return hostile
     }
 
     /// Threat: the insider writes stamps that no `GroupStamp.init` produces — a vector that does not contain the

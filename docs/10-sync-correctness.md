@@ -339,7 +339,12 @@ group, none superseding another and no two of equal weight (the worst case for t
 of a second — less than encoding and decoding the same payload as JSON takes. Copies of one note-line ID are joined
 in one pass, gathering every distinct text piece once and sorting once: folding them in one at a time re-split and
 re-sorted the text so far at each step, so a record holding 8,000 copies of one ID cost about 13 s of CPU every time
-it was read (Y32). The adversarial suite merges both kinds of record under a time limit. The laws forbid truncating instead: "keep the first *k*" is not associative.
+it was read (Y32). The adversarial suite asserts this cost as counted work (`MergeWork`: line steps, coverage checks
+while reading and while joining, vector entries laid out), never as time, which measured the machine's load as much as
+the merge: each pair of distinct vectors of a group is checked at most once, ordering and joining lines stay within
+*n* log *n* of the lines and text pieces, and on a record twice the size the line steps, the join's checks and the layout
+grow at most 2.5 times and the read's checks at most 4.5 times (pairwise, no worse). The laws forbid truncating instead:
+"keep the first *k*" is not associative.
 
 ## 7. How this is checked
 
