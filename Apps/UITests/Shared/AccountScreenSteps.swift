@@ -25,6 +25,18 @@ extension XCUIApplication {
         case anywhere
     }
 
+    /// What `reveal` requires of the element before it returns it.
+    enum Reach {
+        /// On screen and hittable: what a step that clicks, touches or types into it needs.
+        case hittable
+        /// There, and hittable if it comes to be within a moment: a control that may be disabled, which is not
+        /// hittable while it is, and whose caller waits for it to be enabled (`tapWhenEnabled`) or asks whether it is.
+        case present
+        /// On screen: its middle inside the visible area and, on iOS, not under the keyboard. What "shown" means for
+        /// an element nobody acts on: a label or an image is never hittable, and is not asked to be.
+        case onScreen
+    }
+
     /// The element with `identifier`, scrolled to if it is not on screen yet. A form's rows out of view are either not
     /// in the hierarchy or in it with a frame outside the visible area (iOS), and asking such an element whether it is
     /// hittable can itself fail ("activation point invalid"); so the frame decides first. An element above the visible
@@ -39,6 +51,9 @@ extension XCUIApplication {
     /// lookup names `type` (or the type learnt for the identifier, `element(_:as:)`), and an element first seen here
     /// is looked up by its type from then on.
     ///
+    /// `reach` says what the element must be before it is returned (`Reach`); `.onScreen` asks nothing of whether it can
+    /// be hit, and fails the step unless it is on screen and clear of the keyboard.
+    ///
     /// An element not there at first is waited for, two seconds, only where `position` is `.anywhere`: a target that
     /// may be on a screen still arriving. Where the caller says the target is above or below the fold of a screen
     /// already shown (`.top`, `.below`: Settings' rows), absence means out of view, so the scrolling starts at once:
@@ -47,7 +62,7 @@ extension XCUIApplication {
     @discardableResult
     func reveal(
         _ identifier: String, as type: XCUIElement.ElementType? = nil, at position: FormPosition = .anywhere,
-        mayBeDisabled: Bool = false, file: StaticString = #filePath, line: UInt = #line
+        reach: Reach = .hittable, file: StaticString = #filePath, line: UInt = #line
     ) -> XCUIElement {
         var kind = type ?? ElementTypes.type(of: identifier)
         var target = element(identifier, as: kind)
@@ -62,7 +77,9 @@ extension XCUIApplication {
         // Not there yet (the screen it is on is still arriving) is waited for once, before anything is scrolled.
         if frame == nil, position == .anywhere, target.appears(within: 2) { frame = presentFrame(of: target) }
         if frame != nil { typeOnceFound() }
-        if let frame, isVisible(frame, of: target), target.canBeHit { return target }
+        if let frame, isVisible(frame, of: target) {
+            if reach == .onScreen ? !isUnderKeyboard(frame) : target.canBeHit { return target }
+        }
         #if os(iOS)
             // A field typed into outside `enter` leaves the keyboard up over the foot of the form, which the window's
             // frame does not show: a row under it passes as on screen and is not hittable.
@@ -81,21 +98,37 @@ extension XCUIApplication {
             }
             typeOnceFound()
             if isVisible(frame, of: target) {
+                if reach == .onScreen {
+                    // Shown unless the keyboard is over it; then the keyboard is put away and the frame read again.
+                    if !isUnderKeyboard(frame) { return target }
+                    #if os(iOS)
+                        dismissKeyboard(ifCovering: frame)
+                    #endif
+                    continue
+                }
                 if target.canBeHit { return target }
                 #if os(iOS)
                     dismissKeyboard(ifCovering: frame)
                 #endif
-                if waitUntilHittable(target, timeout: 2) || mayBeDisabled { return target }
+                if waitUntilHittable(target, timeout: 2) || reach == .present { return target }
                 scroll(towardsEnd: towardsEnd, to: identifier, as: kind)
             } else {
                 scroll(towardsEnd: direction(toward: target, at: frame) ?? towardsEnd, to: identifier, as: kind)
             }
         }
+        if reach == .onScreen {
+            if let frame = presentFrame(of: target), isVisible(frame, of: target), !isUnderKeyboard(frame) {
+                return target
+            }
+            attachTree("reveal \(identifier)", target: identifier)
+            XCTFail("\(identifier) is not on screen", file: file, line: line)
+            return target
+        }
         if isReachable(target) { return target }
         if !target.appears(within: 2) {
             attachTree("reveal \(identifier)", target: identifier)
             XCTFail("\(identifier) was not found", file: file, line: line)
-        } else if !mayBeDisabled, !waitUntilHittable(target, timeout: 2) {
+        } else if reach != .present, !waitUntilHittable(target, timeout: 2) {
             // In the hierarchy but not reachable: off the screen, or under a sheet that is still there.
             attachTree("reveal \(identifier)", target: identifier)
             XCTFail("\(identifier) is not hittable", file: file, line: line)
@@ -103,27 +136,27 @@ extension XCUIApplication {
         return target
     }
 
-    /// `element`'s frame if it is in the hierarchy, `nil` if it is not. Whether it is there is asked first: that is
-    /// the cheapest query there is, and a snapshot of an element that is not there is looked for three times over
-    /// before it gives up. On iOS the frame then comes from a snapshot (`details(of:)`), which also teaches
-    /// `ElementTypes` the element's type.
+    /// `element`'s frame if it is in the hierarchy, `nil` if it is not, or has gone by the time it is read. Whether it
+    /// is there is asked first: that is the cheapest query there is, and a snapshot of an element that is not there is
+    /// looked for three times over before it gives up. The frame then comes from a snapshot (`details(of:)`), which is
+    /// `nil` for an element that went in between: a read of `frame` there would fail the step on an element that
+    /// is simply no longer there (a keyboard put away, a sheet closing). Every frame a step decides on or reports is
+    /// read here (docs/04-test-plan.md §5). On iOS the snapshot also teaches `ElementTypes` the element's type.
     func presentFrame(of element: XCUIElement) -> CGRect? {
         guard element.isPresent else { return nil }
-        #if os(iOS)
-            return details(of: element)?.frame
-        #else
-            return element.frameNow
-        #endif
+        return details(of: element)?.frame
     }
 
-    /// The frame and state of `element`, from one snapshot; `nil` if it has gone. The snapshot's type is remembered
-    /// for its identifier (`ElementTypes`), so that later lookups of it name the type. A snapshot that cannot be had
-    /// of an element still there is a query that stalled after XCUITest's own three attempts: it fails the test here,
-    /// once, rather than being asked for again (docs/04-test-plan.md §5).
+    /// The frame and state of `element`, from one snapshot; `nil` if it has gone. On iOS the snapshot's type is
+    /// remembered for its identifier (`ElementTypes`), so that later lookups of it name the type; macOS lookups are left
+    /// as they were. A snapshot that cannot be had of an element still there is a query that stalled after XCUITest's
+    /// own three attempts: it fails the test here, once, rather than being asked for again (docs/04-test-plan.md §5).
     func details(of element: XCUIElement) -> (frame: CGRect, isEnabled: Bool)? {
         do {
             let snapshot = try element.snapshot()
-            ElementTypes.learn(from: snapshot)
+            #if os(iOS)
+                ElementTypes.learn(from: snapshot)
+            #endif
             return (snapshot.frame, snapshot.isEnabled)
         } catch {
             // Gone between the check and the snapshot: a screen on its way out.
@@ -155,7 +188,10 @@ extension XCUIApplication {
 
     /// The window's frame, joined with the frontmost sheet's on macOS (a sheet may reach past its window's edge). On
     /// iOS the app fills the screen, so its own frame is the window's, at one query rather than two (an existence
-    /// check and a frame): this is asked before every click, and each query is a snapshot of the whole tree.
+    /// check and a frame): this is asked before every click, and each query is a snapshot of the whole tree. For the
+    /// same reason the macOS frames are read with `frame`, not by snapshot (`presentFrame`), which would take the
+    /// whole window's tree before every click: a sheet that closes between its existence check and its frame fails
+    /// the step on that read. Not seen to happen; recorded in docs/04-test-plan.md §5 as left open.
     private var windowFrame: CGRect {
         #if os(iOS)
             return frameNow
@@ -219,6 +255,17 @@ extension XCUIApplication {
         return nil
     }
 
+    /// Whether the keyboard is up over the foot of `frame` (iOS; never on macOS). The keyboard is read once, by
+    /// `presentFrame`, so a keyboard that goes while it is asked about is simply not there.
+    private func isUnderKeyboard(_ frame: CGRect) -> Bool {
+        #if os(iOS)
+            guard let keyboard = presentFrame(of: keyboards.firstMatch) else { return false }
+            return frame.maxY > keyboard.minY
+        #else
+            return false
+        #endif
+    }
+
     #if os(iOS)
         /// Puts the keyboard away if it is up and the target, whose frame is `frame`, is under it or not there yet
         /// (`nil`: a row below the fold, which the form will scroll up into the keyboard's place). Asked only once the
@@ -227,8 +274,7 @@ extension XCUIApplication {
         /// dismisses its keyboard on scrolling honours.
         func dismissKeyboard(ifCovering frame: CGRect?) {
             let keyboard = keyboards.firstMatch
-            guard keyboard.isPresent else { return }
-            let covered = keyboard.frameNow
+            guard let covered = presentFrame(of: keyboard) else { return }
             if let frame, !frame.isEmpty, frame.maxY <= covered.minY { return }
             for label in ["Return", "return", "Done", "done", "Go", "go"] {
                 let key = keyboard.buttons[label]
@@ -255,6 +301,9 @@ extension XCUIApplication {
     /// On macOS a scroll-wheel event, which needs a scroll view the pointer can reach: the one holding the target if it
     /// is in the hierarchy, else the frontmost sheet's (sheets nest, so the last one listed is on top), never one a
     /// sheet covers. Nothing is scrolled when there is no such view, so the caller's own check reports what is missing.
+    /// The view chosen is scrolled only once it is at rest and hittable (`settledFrame`, which fails the step with the
+    /// tree if it does not come to be): a scroll event is synthesised at the view's middle, and sent while a sheet was
+    /// still arriving over it, it found an element being torn down there and failed the tour (task #38).
     /// The target is looked up as `type` when the caller knows it, else as `element(_:as:)` does.
     private func scroll(towardsEnd: Bool, to identifier: String, as type: XCUIElement.ElementType? = nil) {
         #if os(iOS)
@@ -264,16 +313,18 @@ extension XCUIApplication {
             let holding = scrollViews.containing(kind, identifier: identifier).allElementsBoundByIndex.last
             let frontmost = sheets.allElementsBoundByIndex.last?.scrollViews.firstMatch
             let target = element(identifier, as: kind)
-            let before = target.exists ? target.frame.midY : nil
+            let before = presentFrame(of: target)?.midY
             // The window's own list only when no sheet covers it.
             let window = frontmost == nil ? windows.firstMatch.scrollViews.firstMatch : nil
             for candidate in [holding, frontmost, window].compactMap({ $0 })
-            where candidate.exists && isOnScreen(candidate) {
+            where candidate.isPresent && isOnScreen(candidate) {
+                let name = "the scroll view to reach \(identifier) in"
+                guard settledFrame(of: candidate, identifier: identifier, name: name) != nil else { return }
                 candidate.scroll(byDeltaX: 0, deltaY: (towardsEnd ? -240 : 240) * macScrollSign)
                 // Which sign of deltaY moves a form on is learnt from the first scroll that moved the target: had
                 // it moved the wrong way, the sign is turned round for every scroll after.
-                if let before, target.exists {
-                    let moved = target.frame.midY - before
+                if let before, let after = presentFrame(of: target)?.midY {
+                    let moved = after - before
                     if moved != 0, (moved > 0) == towardsEnd { macScrollSign = -macScrollSign }
                 }
                 return
@@ -409,7 +460,7 @@ extension XCUIApplication {
     /// Clicks the button with `identifier` once it is enabled: one that waits for something the app does first.
     func tapWhenEnabled(_ identifier: String, file: StaticString = #filePath, line: UInt = #line) {
         // A disabled control may not count as hittable, so it is only required to be there until it is enabled.
-        let target = reveal(identifier, as: .button, mayBeDisabled: true, file: file, line: line)
+        let target = reveal(identifier, as: .button, reach: .present, file: file, line: line)
         XCTAssertTrue(waitUntilEnabled(target, timeout: 15), "\(identifier) stayed disabled", file: file, line: line)
         if !waitUntilHittable(target, timeout: 3) {
             attachTree("tap \(identifier)", target: identifier)
@@ -524,17 +575,20 @@ extension XCUIApplication {
     /// the tree attached. The switch is revealed first (on screen, hittable, no keyboard over it). On iOS the element
     /// with the identifier spans the whole form row, and a touch on its centre does nothing; the control is the switch
     /// inside it (no identifier of its own; a CI tree shows a 370-point row holding a 63-point switch at its trailing
-    /// edge). Before it is touched the control must be at rest (`settledFrame`): its frame and the keyboard's (or the
-    /// keyboard's absence) the same in two snapshots a quarter of a second apart, so the touch lands where the switch
-    /// is and not where it was. Then one touch at the middle of the control's own frame, and the value.
+    /// edge). Before it is touched the control must be at rest (`settledFrame`: its frame and the keyboard's, or the
+    /// keyboard's absence, the same in two snapshots a quarter of a second apart), and wholly inside the area kept clear
+    /// of the window's edges (`visibleArea`: the home indicator's band at the foot), scrolled there once if it is not.
+    /// Then one touch on the track at 85% of the control's width, in the half the knob moves to, and the value.
     ///
-    /// Why each part. A coordinate at 93% of the row's width, unchecked, made while the onboarding's keyboard was going,
-    /// left the switch off (CI runs 43866587923, 44653388266), and three such touches two seconds apart did not make up
-    /// for it; otherwise that touch on the switch took the first time in 73 of the 74 onboardings of 24 passing iOS
-    /// legs. A tap on the inner switch *element*, at the hit point XCUITest chose for it, did not take at all (run 48027662761:
-    /// the app was idle a third of a second later, as it never is after a switch changes, and the value stayed "0"),
-    /// so the touch goes to the switch's frame, not to that hit point. One touch, then the value: no second touch.
-    /// A switch already on is left on.
+    /// Why each part (docs/04-test-plan.md §5). Touches made while the onboarding's keyboard was still going, within a
+    /// second of the screen arriving, left the switch off (CI runs 43866587923, 44653388266): hence at rest. At rest, a
+    /// touch at the middle of the control missed twice in about 36 onboardings (runs 48027662761, 48045993369), the
+    /// app idle a second after it as it is only when nothing changed; the 97 touches of the older helper, at the
+    /// trailing part of the track, all took (by the same sign: the app busy re-rendering for 2.3 to 2.6 s after each),
+    /// in frames identical to the misses'. An off switch's middle is the trailing edge of its knob and the line between
+    /// its halves; the likely mechanism (not shown by the logs) is that a switch decides a touch it reads as a drag by
+    /// the half the touch ends in, and a touch in the "on" half turns it on read either way. One touch, then the value:
+    /// no second touch. A switch already on is left on.
     func turnOn(_ identifier: String, file: StaticString = #filePath, line: UInt = #line) {
         let toggle = reveal(identifier, as: .switch, file: file, line: line)
         if toggle.isOn { return }
@@ -544,62 +598,84 @@ extension XCUIApplication {
             let control = toggle.switches.firstMatch
             let inner = control.isPresent
             let touched = inner ? control : toggle
-            guard let rest = settledFrame(of: touched, identifier: identifier, file: file, line: line) else { return }
-            touched.coordinate(withNormalizedOffset: CGVector(dx: inner ? 0.5 : 0.93, dy: 0.5)).tap()
+            guard var rest = settledFrame(of: touched, identifier: identifier, file: file, line: line) else { return }
+            if !visibleArea(for: touched).contains(rest) {
+                // Not wholly clear of the window's edges: scrolled once towards it, then it must be at rest and clear.
+                scroll(towardsEnd: rest.midY > visibleArea(for: touched).midY, to: identifier, as: .switch)
+                guard let moved = settledFrame(of: touched, identifier: identifier, file: file, line: line) else {
+                    return
+                }
+                rest = moved
+                guard visibleArea(for: touched).contains(rest) else {
+                    attachTree("turn on \(identifier)", target: identifier)
+                    XCTFail("\(identifier) is not clear of the window's edges at \(rest)", file: file, line: line)
+                    return
+                }
+            }
+            touched.coordinate(withNormalizedOffset: CGVector(dx: inner ? 0.85 : 0.93, dy: 0.5)).tap()
         #else
-            let rest = toggle.frameNow
+            let rest = presentFrame(of: toggle) ?? .null
             toggle.click()
         #endif
         if !toggle.turnsOn(within: 5) {
-            let now = toggle.isPresent ? "\(toggle.frameNow)" : "gone"
+            let now = presentFrame(of: toggle).map { "\($0)" } ?? "gone"
             print("UI-test note: \(identifier) touched at rest at \(rest); its row is now at \(now)")
             attachTree("turn on \(identifier)", target: identifier)
             XCTFail("\(identifier) did not turn on", file: file, line: line)
         }
     }
 
-    #if os(iOS)
-        /// The frame of `element` once it is at rest: the same, and the keyboard's frame (or its absence) the same, in
-        /// two snapshots a quarter of a second apart, and the element hittable. A form whose keyboard is still leaving,
-        /// or which is still scrolling after a swipe, moves its rows under a touch, and a touch on a scrolling form only
-        /// stops it. Bounded at ten seconds; then the step fails with the tree attached and `nil` is returned.
-        func settledFrame(
-            of element: XCUIElement, identifier: String, file: StaticString = #filePath, line: UInt = #line
-        ) -> CGRect? {
-            func observe() -> (frame: CGRect, keyboard: CGRect?)? {
-                guard let frame = details(of: element)?.frame else { return nil }
-                let keyboard = keyboards.firstMatch
-                return (frame, keyboard.isPresent ? keyboard.frameNow : nil)
-            }
-            let deadline = Date().addingTimeInterval(10)
-            var last = observe()
-            while Date() < deadline {
-                _ = XCTWaiter().wait(for: [XCTestExpectation(description: "a quarter of a second")], timeout: 0.25)
-                let next = observe()
-                if let next, let previous = last, next.frame == previous.frame, next.keyboard == previous.keyboard,
-                    element.canBeHit
-                {
-                    return next.frame
-                }
-                last = next
-            }
-            attachTree("settle \(identifier)", target: identifier)
-            XCTFail("\(identifier) did not come to rest", file: file, line: line)
-            return nil
+    /// The frame of `element` once it is at rest: the same in two snapshots a quarter of a second apart, as is, on
+    /// iOS, the keyboard's frame (or its absence) and, on macOS, the number of sheets, and the element hittable. A form
+    /// whose keyboard is still leaving, or which is still scrolling after a swipe, moves its rows under a touch, and a
+    /// touch on a scrolling form only stops it; a scroll view under a sheet still arriving or leaving is not what a
+    /// scroll event at its middle reaches (task #38: "Failed to hit test ScrollView", two sheets listed). Every read is
+    /// one that cannot fail on an element that has just gone (`presentFrame`). Bounded at ten seconds; then the step
+    /// fails with the tree attached (around `identifier`, the target the step is for) and `nil` is returned. `name` is
+    /// what the failure calls `element`, by default `identifier`.
+    func settledFrame(
+        of element: XCUIElement, identifier: String, name: String? = nil, file: StaticString = #filePath,
+        line: UInt = #line
+    ) -> CGRect? {
+        func observe() -> (frame: CGRect, around: String)? {
+            guard let frame = presentFrame(of: element) else { return nil }
+            #if os(iOS)
+                return (frame, presentFrame(of: keyboards.firstMatch).map { "keyboard \($0)" } ?? "no keyboard")
+            #else
+                return (frame, "\(sheets.count) sheets")
+            #endif
         }
-    #endif
+        let deadline = Date().addingTimeInterval(10)
+        var last = observe()
+        while Date() < deadline {
+            _ = XCTWaiter().wait(for: [XCTestExpectation(description: "a quarter of a second")], timeout: 0.25)
+            let next = observe()
+            if let next, let previous = last, next.frame == previous.frame, next.around == previous.around,
+                element.canBeHit
+            {
+                return next.frame
+            }
+            last = next
+        }
+        attachTree("settle \(identifier)", target: identifier)
+        XCTFail("\(name ?? identifier) did not come to rest", file: file, line: line)
+        return nil
+    }
 
-    /// The element with `identifier`, asserted shown: on screen and hittable, scrolled to if need be (`reveal`, which
-    /// fails the step otherwise, with the tree attached). "Shown" is never asked with `exists`: a grouped form on iOS
-    /// builds rows only near the visible area, so a row below the fold does not exist until scrolled to (CI run
-    /// 44387442462 asked for the joiner's account check with `exists` and failed), and a row built just past the
-    /// fold exists while nobody can see it.
+    /// The element with `identifier`, asserted shown: on screen, its middle inside the visible area and, on iOS, not
+    /// under the keyboard, scrolled to if need be (`reveal` with `.onScreen`, which fails the step otherwise, with the
+    /// tree attached). "Shown" is never asked with `exists`: a grouped form on iOS builds rows only near the visible
+    /// area, so a row below the fold does not exist until scrolled to (CI run 44387442462 asked for the joiner's account
+    /// check with `exists` and failed), and a row built just past the fold exists while nobody can see it. Nor with
+    /// `isHittable`, which a label or an image never is (this device's mark in Devices is an 18-point image, and asking
+    /// it to be hittable failed DeviceRevocationTests every time). What is shown is not thereby proved clear of
+    /// everything else on screen: the step that next acts on that screen asks for hittable, and fails there if not.
     @discardableResult
     func expectShown(
         _ identifier: String, as type: XCUIElement.ElementType? = nil, at position: FormPosition = .anywhere,
         file: StaticString = #filePath, line: UInt = #line
     ) -> XCUIElement {
-        reveal(identifier, as: type, at: position, file: file, line: line)
+        reveal(identifier, as: type, at: position, reach: .onScreen, file: file, line: line)
     }
 
     /// Clicks a confirmation dialog's button labelled `label`. The button that opened the dialog is labelled

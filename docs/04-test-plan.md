@@ -168,18 +168,28 @@ with password re-entry, import of 1PUX/CSV fixtures.
 
   A fourth rule keeps a step from acting before the state it needs exists (`ui-toggle-coordinate-tap-unsettled`,
   `ui-typing-before-keyboard-focus`, `ui-bare-exists-offscreen-row`): **a step acts on, or asserts, only state it has
-  first checked is there, and checks the outcome of its own action, once.** No step retries its action.
-  - **A switch is turned on by one touch on the switch itself, at rest, then its value is waited for** (`turnOn`). It
-    is revealed first (on screen, hittable, no keyboard over it); in an iOS form the element with the identifier spans
-    the row and the control is the switch inside it. Before the touch the control must be at rest (`settledFrame`):
-    its frame, and the keyboard's frame or absence, the same in two snapshots a quarter of a second apart, so a form
-    whose keyboard is still leaving or which is still scrolling is not touched. The touch goes to the middle of the
-    control's own frame; then the value must read on within five seconds, or the step fails with the tree and both
-    frames printed. It was a coordinate tap at 93% of the row's width, unchecked, made while the onboarding's keyboard
-    was going, and the switch stayed off (CI runs 43866587923, 44653388266); three such taps did not make up for it.
-    A tap on the inner switch *element*, at the hit point XCUITest chose, did not take at all where nothing was moving
-    (run 48027662761: the app idle a third of a second later, the value still "0"), while a touch on the switch's frame
-    took at the first try in 73 of the 74 onboardings of 24 passing iOS legs: so the frame, not that hit point.
+  first checked is there, and checks the outcome of its own action, once.** The steps below make one action and
+  read its outcome; three older helpers still click once more when the first click's effect did not appear
+  (`openScreen`, `closeScreen`, `chooseExportKind`), and are listed as open below.
+  - **A switch is turned on by one touch on the switch itself, at rest, clear of the window's edges, in the half its
+    knob moves to, then its value is waited for** (`turnOn`). It is revealed first (on screen, hittable, no keyboard
+    over it); in an iOS form the element with the identifier spans the row and the control is the switch inside it.
+    Before the touch the control must be at rest (`settledFrame`): its frame, and the keyboard's frame or absence, the
+    same in two snapshots a quarter of a second apart, so a form whose keyboard is still leaving or which is still
+    scrolling is not touched; and its whole frame inside the window kept clear of its edges (the home indicator's band),
+    scrolled there once if not, or the step fails. The touch goes to the track at 85% of the control's width; then the
+    value must read on within five seconds, or the step fails with the tree and both frames printed. Evidence: touches
+    made within a second of the onboarding's keyboard going left the switch off (CI runs 43866587923, 44653388266). At
+    rest, a touch at the middle of the control (where an off switch's knob ends, on the line between its halves)
+    missed twice in about 36 onboardings (runs 48027662761 and 48045993369, the latter by coordinate, five seconds
+    after the screen arrived), while the 97 touches of the older helper at the trailing part of the track in 24
+    passing legs all took, in the same frames. A touch that takes leaves the app re-rendering for 2.3 to 2.6 s and one
+    that misses idle after about a second, which is how each was counted. The switch's place near the window's foot
+    is the same in every hit and miss, so it does not explain the misses by itself; the frame check is a precondition,
+    not the cause. The likely mechanism, which the logs cannot show: a switch that reads a touch as a drag decides by
+    the half it ends in, so a touch on the line between the halves can leave it off, and one in the "on" half turns
+    it on either way. Two misses in 36 against none in 97 is weak evidence (p about 0.07); the repeat runs that check
+    this helper are the rest of it.
   - **Keys go only to a field that holds keyboard focus** (`focus`, and through it `typeText(_:into:as:)`, `enter`,
     `replaceText`). The field is revealed, tapped once only if it does not hold the focus (a tap on a focused iOS
     field moves the caret), and the focus is waited for, or the step fails with the tree: no second tap, and no keys
@@ -188,11 +198,31 @@ with password re-entry, import of 1PUX/CSV fixtures.
     condition, the field's or a descendant's `hasKeyboardFocus`: the field's own flag stays false on an iOS
     simulator for the secure fields of the account screens' forms, whose focus is on an element inside (the helper
     this replaces re-tapped such a field three times and sent the keys anyway, in nearly every passing iOS leg).
-  - **"Shown" means on screen and hittable, never `exists`** (`expectShown`, which reveals). A grouped form on iOS
-    builds rows only near the visible area: a row below the fold does not exist until scrolled to (the joiner's
-    account check, asked with `exists`, CI run 44387442462), and a row built just past the fold exists unseen.
-    `exists` (`appears`) is for waiting for a screen or a result to arrive before a step that reveals what it acts
-    on, and for absence once the whole screen has changed (a lock).
+  - **"Shown" means on screen, never `exists`, and hittable only for what a step acts on** (`expectShown`, which
+    reveals with `.onScreen`: the element's middle inside the visible area and, on iOS, not under the keyboard). A
+    grouped form on iOS builds rows only near the visible area: a row below the fold does not exist until scrolled to
+    (the joiner's account check, asked with `exists`, CI run 44387442462), and a row built just past the fold exists
+    unseen. A label or an image is never hittable, so asking one to be (this device's 18-point mark in Devices)
+    failed DeviceRevocationTests at every run; what is shown is not thereby proved clear of everything else on
+    screen, and the step that next acts on that screen asks for hittable. `exists` (`appears`) is for waiting for a
+    screen or a result to arrive before a step that reveals what it acts on, and for absence once the whole screen
+    has changed (a lock).
+  - **An element that may go is read once, by snapshot** (`presentFrame`, `details(of:)`: `nil` once it has gone),
+    never by an existence check and then a separate read of its frame, which fails the step on an element that went
+    in between (a keyboard put away, a sheet closing). The one exception is the macOS window and frontmost sheet in
+    `windowFrame`, read before every click, where a snapshot would take the whole window's tree each time (open,
+    below).
+  - **A scroll event goes only to a scroll view at rest and hittable** (macOS `scroll`, through `settledFrame`: its
+    frame and the number of sheets the same in two snapshots a quarter of a second apart). A scroll synthesised at
+    the middle of a view a sheet was still arriving over found an element being torn down there and failed the tour
+    ("Failed to hit test ScrollView ... cannot be mapped", two sheets listed).
+
+  Open (each a follow-up of its own): the three re-clicking helpers above; absence asserted of rows that may be
+  below the fold, which passes for a row never built (`Devices.revoke(other)` after a revocation, `Invite.send`,
+  `Export.count`, ImportExportTests' duplicate after the merge), and QuarantineTests' item name asked with
+  `isPresent`; `windowFrame`'s and `attachTree`'s plain reads (the latter only on a failing path). The tour cannot be
+  repeated in one test process (`Screens.captured` is static, so a second pass finds its names taken): `--repeat`
+  checks it once per process.
 
   The long tests
   (the tour, import and export, sharing, devices, the quarantine) print `STEP <time> [<test>] <step>` before each step

@@ -32,7 +32,7 @@ final class ImportExportTests: XCTestCase {
         XCTAssertTrue(app.element(AccessibilityID.Import.duplicate("Library")).appears(within: 15))
         step("review: the duplicate needs a choice")
         XCTAssertFalse(
-            app.reveal(AccessibilityID.Import.commit, as: .button, mayBeDisabled: true).isEnabled, "imported undecided")
+            app.reveal(AccessibilityID.Import.commit, as: .button, reach: .present).isEnabled, "imported undecided")
         step("merge: choose")
         app.tap(AccessibilityID.Import.choice("Library") + ".merge")
         let host = app.expectShown(AccessibilityID.Import.host("www.citylibrary.org"), as: .switch)
