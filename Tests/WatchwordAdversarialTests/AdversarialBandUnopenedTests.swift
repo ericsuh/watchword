@@ -118,7 +118,7 @@ extension AdversarialBandSyncTests {
         #expect(held.unopenedHeld == [row.key])
         let band = try #require(try await household.publishedBand(of: a, index: index))
         #expect(!band.records.contains { $0.key == row.key })
-        #expect(H.stashed(recordID, from: c.deviceID, in: try await a.state()) == [1])
+        #expect(H.stashed(recordID, kind: .scanStatus, from: c.deviceID, in: try await a.state()) == [1])
 
         // Still unopened: refused at every pull, and no band is written for it alone.
         let again = try await engine.sync()
@@ -130,7 +130,7 @@ extension AdversarialBandSyncTests {
         #expect(healed.bandsWritten == [index] && healed.unopenedHeld.isEmpty)
         let written = try #require(try await household.publishedBand(of: a, index: index))
         #expect(written.records.contains { $0.key == row.key && $0.row == row })
-        #expect(H.stashed(recordID, from: c.deviceID, in: try await a.state()).isEmpty)
+        #expect(H.stashed(recordID, kind: .scanStatus, from: c.deviceID, in: try await a.state()).isEmpty)
     }
 
     /// Review finding R10-1, a slot of several entries. The threat is M twice: revoked devices C and D each wrote a

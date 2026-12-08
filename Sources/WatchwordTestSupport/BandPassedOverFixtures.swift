@@ -73,9 +73,13 @@ extension BandHousehold {
         return try BandPayload.parse(plaintext, allowedKinds: kinds)
     }
 
-    /// The entries a stash keeps of `recordID` from `carrier`, by version.
-    public static func stashed(_ recordID: UUID, from carrier: UUID, in state: BandSyncState) -> [UInt64] {
-        let slot = StashKey(recordID: recordID, rawKind: EnvelopeKind.scanStatus.rawValue, carriedBy: carrier)
+    /// The entries a stash keeps of `recordID` of `kind` from `carrier`, by version. The kind is named at every call:
+    /// a stash is keyed by kind, and a lookup under the wrong one finds nothing, so an emptiness check made through it
+    /// passes whatever the stash holds.
+    public static func stashed(
+        _ recordID: UUID, kind: EnvelopeKind, from carrier: UUID, in state: BandSyncState
+    ) -> [UInt64] {
+        let slot = StashKey(recordID: recordID, rawKind: kind.rawValue, carriedBy: carrier)
         return (state.stash[slot]?.records.map(\.version) ?? []).sorted()
     }
 

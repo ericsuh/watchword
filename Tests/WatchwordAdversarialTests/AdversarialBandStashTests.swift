@@ -87,7 +87,7 @@ extension AdversarialBandSyncTests {
         for n in 0..<15 { await household.base.plantCopy(location.name, contents: [0xBA, 0xD0, UInt8(n)]) }
         await household.base.plantCopy(location.name, contents: ten)
         try await a.sync()
-        #expect(H.stashed(recordID, from: c.deviceID, in: try await a.state()).count == 2)
+        #expect(H.stashed(recordID, kind: .scanStatus, from: c.deviceID, in: try await a.state()).count == 2)
         await household.keys.retire(device: c.deviceID)
         try await a.sync()
         let late = await household.statusDevice(H.randomID(using: &generator))
@@ -326,7 +326,7 @@ extension AdversarialBandSyncTests {
             refused = try await reader.sync().stashFull
         }
         let state = try await reader.currentState()
-        let kept = ids.filter { !H.stashed($0, from: c.deviceID, in: state).isEmpty }
+        let kept = ids.filter { !H.stashed($0, kind: .scanStatus, from: c.deviceID, in: state).isEmpty }
         #expect(state.stash.share(of: c.deviceID).bytes <= limit)
         #expect(refused > 0 && kept.count + refused == ids.count)
         let carrier = await household.statusDevice(H.randomID(using: &generator))
@@ -361,7 +361,7 @@ extension AdversarialBandSyncTests {
         let freed = try await reader.sync()
         #expect(freed.stashFull == 0)
         let state = try await reader.currentState()
-        #expect(ids.allSatisfy { !H.stashed($0, from: cID, in: state).isEmpty })
+        #expect(ids.allSatisfy { !H.stashed($0, kind: .scanStatus, from: cID, in: state).isEmpty })
         // Kept now, so the band is accepted and not fetched again.
         #expect(try await reader.sync().fetched == 0)
         await household.keys.retire(device: cID)
@@ -414,7 +414,7 @@ extension AdversarialBandSyncTests {
         let late = await household.device(H.randomID(using: &generator))
         try await late.pull()
         let state = try await late.state()
-        for id in first { #expect(!H.stashed(id, from: a.deviceID, in: state).isEmpty) }
+        for id in first { #expect(!H.stashed(id, kind: .scanStatus, from: a.deviceID, in: state).isEmpty) }
     }
 
     /// Review Info A. The threat is a signer of the vault (decision 3's adversary) that chains passed-over entries in
@@ -437,7 +437,7 @@ extension AdversarialBandSyncTests {
         }
         let location = try await household.writeStatusBand(rows, by: c, counter: 1)
         let report = try await a.sync()
-        #expect(H.stashed(ids[0], from: c.deviceID, in: try await a.state()) == [1 + jump])
+        #expect(H.stashed(ids[0], kind: .scanStatus, from: c.deviceID, in: try await a.state()) == [1 + jump])
         #expect(
             report.recordsRefused
                 == ids.dropFirst().map { BandRejection(name: location.name, reason: .versionOutOfReach($0)) })
@@ -471,7 +471,7 @@ extension AdversarialBandSyncTests {
         let report = try await reader.sync()
         #expect(report.stashFull == 1)
         #expect(report.recordsRefused.contains(BandRejection(name: location.name, reason: .versionOutOfReach(far))))
-        #expect(H.stashed(far, from: d.deviceID, in: try await reader.currentState()).isEmpty)
+        #expect(H.stashed(far, kind: .scanStatus, from: d.deviceID, in: try await reader.currentState()).isEmpty)
     }
 
     /// Review Info B: the per-device listing's own filter. A1 controls the listing, and serves a trusted device's
@@ -878,7 +878,7 @@ extension AdversarialBandSyncTests {
         for gone in [m.deviceID, g, r] { await household.keys.retire(device: gone) }
         let handOn = try await reader.sync()
         #expect(handOn.handOnDeferred > 0)
-        #expect(H.stashed(x, from: a.deviceID, in: try await reader.currentState()).isEmpty)
+        #expect(H.stashed(x, kind: .scanStatus, from: a.deviceID, in: try await reader.currentState()).isEmpty)
         let upgraded = H.engine(
             of: a, transport: household.base, carrying: true, switchboard: MergeSwitch(failing: [x])
         ) { $0.maximumBandLength = limit }
@@ -1054,7 +1054,7 @@ extension AdversarialBandSyncTests {
         try await reader.sync()
         let again = try await reader.sync()
         #expect(again.stashFull == 0 && again.stashFullWaiting.isEmpty)
-        #expect(H.stashed(held, from: c.deviceID, in: try await reader.currentState()) == [1])
+        #expect(H.stashed(held, kind: .scanStatus, from: c.deviceID, in: try await reader.currentState()) == [1])
     }
 
     /// Review finding R7-3, the refusal epoch: a held band is fetched again once the reader's epoch moves, though its
@@ -1157,7 +1157,7 @@ extension AdversarialBandSyncTests {
         let again = try await reader.sync()
         #expect(again.stashFull == 0 && again.stashFullWaiting.isEmpty)
         let state = try await reader.currentState()
-        #expect(H.stashed(heldRecord, from: c.deviceID, in: state) == [1])
+        #expect(H.stashed(heldRecord, kind: .scanStatus, from: c.deviceID, in: state) == [1])
         #expect(state.stashFullHeld.isEmpty)
     }
 }

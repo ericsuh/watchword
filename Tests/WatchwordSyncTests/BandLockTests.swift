@@ -164,6 +164,8 @@ extension BandSyncEngineTests {
         state.stash[StashKey(recordID: id, rawKind: EnvelopeKind.item.rawValue, carriedBy: b.deviceID)] =
             StashedEntries(counter: 1, records: [OpaqueBandRecord(BandRecord(key: bRow.key, row: bRow, erasure: nil))])
         await a.stateStore.tamper(vaultID: H.vault, state)
+        // The entry is where the join looks for it (an item's, not a scan status's), so the check below can fail.
+        #expect(H.stashed(id, kind: .item, from: b.deviceID, in: try await a.state()) == [bRow.version])
         let (engine, keyring) = Self.lockingEngine(of: a, household: household)
         await keyring.arm(id)
 
@@ -171,7 +173,7 @@ extension BandSyncEngineTests {
         #expect(report.locked && report.bandsWritten.isEmpty)
         let saved = try await a.state()
         #expect(saved.dirtyBands.count < saved.bandCount)
-        #expect(H.stashed(id, from: b.deviceID, in: saved).isEmpty)
+        #expect(H.stashed(id, kind: .item, from: b.deviceID, in: saved).isEmpty)
         let joined = try #require(try await a.store.records(in: H.vault, kind: .item).first { $0.recordID == id })
         #expect(joined != aRow && joined != bRow)
 
