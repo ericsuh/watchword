@@ -691,11 +691,13 @@ Exit criteria:
    accepts, the upload per edit and the scanning cost are acceptable, iCloud Drive carries rewritten bands (5), and the
    owner accepts decision 3's late-write semantics; no-go, or go for CloudKit only, if iCloud Drive cannot.
 
-### Phase 1 status (2026-12-08, after seven reviews)
+### Phase 1 status (2026-12-08, after eight reviews)
 Built on Linux, beside `SyncEngine`, which is untouched and passes as before; `WatchwordSync` still imports only
 Foundation and the package's own modules, and reaches keys only through ports. Nothing is wired into `VaultSession`.
-Five reviews found about 56 problems, a sixth four more (R6-1 to R6-4) and six notes (Info F to K), and a seventh four
-(R7-1 to R7-4) and notes; each is fixed with a test, or accepted below with its reason. R7-1, the one rated Medium, is
+Five reviews found about 56 problems, a sixth four more (R6-1 to R6-4) and six notes (Info F to K), a seventh four
+(R7-1 to R7-4) and notes, and an eighth nothing rated Medium: two Lows (R8-1, R8-2), two Info findings (R8-3, R8-4) and
+notes; each is fixed with a test, or accepted below with its reason (R8-1's loss at a carrier's revocation is accepted,
+reported with the carrier, and its fix recorded for phase 2). R7-1, the one rated Medium, is
 older than the seventh round: a publish sealed a band before measuring it at least since the fifth, and only this
 round's claims about the fit made it matter. After the fourth,
 retired-ID clean-up was taken out of the prototype (about 500 lines of `Sources/WatchwordSync/Band*.swift`), and with
@@ -1108,8 +1110,10 @@ reader differed from the devices before republishing.
 6. *Met:* with 0, 10 and 50 retired IDs, a sync after one edit lists three times (the two live devices, and its own
    bands for the publish), 96 names, and fetches and verifies one band; a quiet sync fetches nothing; a new device
    lists and fetches the live devices' bands only (`flatCost`). What still costs a fetch per sync is a band refused for
-   a reason of the reader's own, or whose entries the stash had no room for, while its author is trusted; a change of
-   registry or keys fetches every band refused for its bytes once more. Storage grows by N files per retired ID.
+   a reason of the reader's own while its author is trusted (one whose entries the stash had no room for, only once
+   its carrier's room grows, R7-3); a change of registry, keys or band limit fetches every band refused for its bytes
+   once more. A band over the reader's limit (`overLengthLimit`, R8-4) and an own band too large to write (R8-2) cost
+   no fetch at a quiet sync. Storage grows by N files per retired ID.
 7. *Not yet answerable:* (3) and (5) are open, and the transfer per edit is about twice decision 1's figure.
 
 **Phase 2 needs:** `VaultSyncAdapter` as a `BandKeyring` (`RecordCipher`, `DualSignature` under a band signature
@@ -1169,10 +1173,16 @@ own registry shows the revocation, the reviews say it must guarantee, before any
    envelope, 1 MiB an item, so about 64 items at the payload limit fill a band, where today a snapshot holds the whole
    vault) and what a device does when a band's join would pass it (the prototype keeps the store's records whole and
    defers what a hand-on cannot fit, departure 13; a band whose store records alone pass the limit stays dirty and
-   unwritten while the others are written, which at the default limit takes more than 64 MiB of records in one band,
-   and readers report it missing; a revoked signer can fill one band's hand-on to the limit, so whether a
-   band splits is open); and record tombstones,
-   which stay in their bands for good, as they do in snapshots now.
+   unwritten while the others are written, reported, at no download per sync, and readers report it missing; a revoked
+   signer can fill one band's hand-on to the limit, so whether a band splits is open); and record tombstones,
+   which stay in their bands for good, as they do in snapshots now. The 64 MiB of records in one band that the
+   default limit takes is not only a size an honest household reaches (the eighth review's note): **one trusted
+   device can arrange it for any band it chooses**. Decision 3's adversary M (A4 in phase 2) fills band k with items
+   to just under the limit (`lateDeviceEnrolsBesideATooLargeBand` does exactly that); every other device then holds
+   M's items in its store, so its own band k is too large once it edits there, and its edits in that band reach
+   nobody (reported, `ownBandsTooLarge`). It also blocks every device's hand-on of band k, P7 for M's items. This
+   outlasts M's revocation, because M's items stay in every store as ordinary merged rows: only deleting those items
+   or splitting the band (phase 2) ends it.
 3. **A new device's first sync**: whether to fetch less than every band of every device (a device's newest set first is
    the minimum), which needs more than names.
 4. **Self-healing against resets.** A device rewrites an own band A1 deleted; a store that lists none of its bands is a
