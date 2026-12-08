@@ -147,6 +147,19 @@ public struct StashFullHold: Hashable, Sendable {
     }
 }
 
+/// An own band whose last write left part of what it keeps beyond the store's records out
+/// (`BandSyncState.handOnWaiting`): what the fit is made from now, and how many slots, whole and in order, the band
+/// holds (review finding R7-4).
+public struct BandWaiting: Hashable, Sendable {
+    public var inputs: BandFitInputs
+    public var handedOn: Int
+
+    public init(inputs: BandFitInputs, handedOn: Int) {
+        self.inputs = inputs
+        self.handedOn = handedOn
+    }
+}
+
 /// What an own band's fit is made from (ADR 0011, the invariant; review finding R6-2): the limit, the length of the
 /// store's records' entries, and each slot of what the band keeps beyond them, in the order the fit takes them, with
 /// its entries' count and length. The fit is a function of these alone, so a band whose last write left something out
@@ -306,9 +319,10 @@ public struct BandSyncState: Sendable, Hashable {
     /// decision 3, "The hand-on").
     public var handedOn: Set<UUID> = []
     /// Own bands whose last write left part of what they keep beyond the store's records out (`handOnDeferred`), with
-    /// what that write's fit was made from: a publish writes such a band again once its fit could differ (review finding
-    /// R6-2).
-    public var handOnWaiting: [Int: BandFitInputs] = [:]
+    /// what that write's fit was made from and how many slots it took: a publish writes such a band again once its fit
+    /// could differ (review finding R6-2), and where only the store's records changed, once more slots would fit than
+    /// it took (review finding R7-4).
+    public var handOnWaiting: [Int: BandWaiting] = [:]
     /// Bands of another device whose entries its share of the stash had no room for, by name: not fetched again while
     /// their token, the refusal epoch and their carrier's room stay as they were (review finding R7-3).
     public var stashFullHeld: [String: StashFullHold] = [:]

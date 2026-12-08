@@ -1534,16 +1534,26 @@ public actor BandSyncEngine {
             state.dirtyBands.formUnion((0..<state.bandCount).filter { state.ownCounters[$0] == 0 })
         }
         // A band whose last write left something out is written again once its fit could differ (review finding R6-2):
-        // the store's records shrank, the limit grew, or what it keeps beyond them changed (an entry joined at last,
-        // another carried beside it).
+        // the limit changed, or what it keeps beyond the store's records did (an entry joined at last, another carried
+        // beside it). Where only the store's records changed (a merge of another device's edit), it is written again
+        // only if more slots would fit now than it holds (review finding R7-4): a merge into a full band would
+        // otherwise cost a whole band's upload with no edit of this device's, and those are the fullest bands.
         for (index, waiting) in state.handOnWaiting where !state.dirtyBands.contains(index) {
             guard index < state.bandCount else {
                 state.handOnWaiting[index] = nil
                 continue
             }
-            let own = try await contents(of: index, keyID: keyID, state: state)
+            let records = Array(try await contents(of: index, keyID: keyID, state: state).values)
             let slots = try await handOnSlots(of: index, keyID: keyID, state: state)
-            if fitInputs(Array(own.values), slots) != waiting { state.dirtyBands.insert(index) }
+            let inputs = fitInputs(records, slots)
+            guard inputs != waiting.inputs else { continue }
+            if inputs.limit == waiting.inputs.limit, inputs.slots == waiting.inputs.slots,
+                fittedSlots(records, slots, index: index, keyID: keyID, bandCount: state.bandCount) <= waiting.handedOn
+            {
+                state.handOnWaiting[index]?.inputs = inputs
+                continue
+            }
+            state.dirtyBands.insert(index)
         }
 
         for index in state.dirtyBands.sorted() {
@@ -1647,7 +1657,9 @@ public actor BandSyncEngine {
                     }
                     report.carriedUnjoined += carriedBeside
                     report.handOnDeferred += slots[handedOn...].reduce(0) { $0 + $1.records.count }
-                    state.handOnWaiting[index] = handedOn < slots.count ? fitInputs(records, slots) : nil
+                    state.handOnWaiting[index] =
+                        handedOn < slots.count
+                        ? BandWaiting(inputs: fitInputs(records, slots), handedOn: handedOn) : nil
                     state.dirtyBands.remove(index)
                     report.bandsWritten.append(index)
                     report.uploadedBytes += bytes.count
@@ -1671,6 +1683,24 @@ public actor BandSyncEngine {
             try await stateStore.saveBandState(state)
         }
         return report
+    }
+
+    /// How many of `slots`, whole and in order, band `index` would take beside `records` if written now, as `publish`
+    /// decides it (review finding R7-4). A band's encoding has fixed-width counters, so its length does not depend on the
+    /// counter a write would use.
+    private func fittedSlots(_ records: [BandRecord], _ slots: [HandOnSlot], index: Int, keyID: UUID, bandCount: Int)
+        -> Int
+    {
+        let location = BandLocation(vaultID: vaultID, device: deviceID, index: index)
+        let room =
+            configuration.maximumBandLength - Self.sealingOverhead(at: location, keyID: keyID, bandCount: bandCount)
+        return Self.fitted(slots.count, room: room) { handedOn in
+            BandPayload(
+                vaultID: self.vaultID, device: self.deviceID, index: index, bandCount: bandCount, counter: 0,
+                counters: Array(repeating: 0, count: bandCount), records: records,
+                passedOverRecords: slots[..<handedOn].flatMap(\.records)
+            ).encoded().count
+        }
     }
 
     /// What a band's fit is made from (`BandFitInputs`): the store's records' lengths and each slot's, in order.

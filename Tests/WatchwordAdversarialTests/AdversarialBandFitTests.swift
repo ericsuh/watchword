@@ -155,4 +155,83 @@ extension AdversarialBandSyncTests {
             #expect(quiet.bandsWritten.isEmpty && quiet.ownBandsTooLarge.map(\.index) == [5])
         }
     }
+
+    /// A's band `index` with its hand-on of M's full band part deferred, waiting (`handOnWaiting`), under a band limit
+    /// of 16 KiB: decision 3's adversary M, while trusted, fills the band to just under the limit for every older reader
+    /// to hand on once it is revoked, and A has an item of its own there.
+    static func waitingBand(
+        _ index: Int, seed: UInt64
+    ) async throws -> (BandHousehold, BandTestClient, BandSyncEngine, SeededGenerator) {
+        var (household, a, generator) = try await H.passingReader(seed: seed)
+        let limit = 16 << 10
+        let reader = H.engine(of: a, transport: household.base) { $0.maximumBandLength = limit }
+        let m = await household.device(H.randomID(using: &generator))
+        _ = try await Self.fill(index, of: m, limit: limit, household, using: &generator)
+        try await reader.sync()
+        await household.keys.retire(device: m.deviceID)
+        try await a.save(H.login(try await H.id(inBand: index, of: a, using: &generator), title: "A's own"))
+        #expect(try await reader.sync().handOnDeferred > 0)
+        #expect(try await reader.currentState().handOnWaiting[index] != nil)
+        #expect(try await reader.sync().bandsWritten.isEmpty)
+        return (household, a, reader, generator)
+    }
+
+    /// Review finding R7-4. The threat is decision 3's adversary M, while trusted, filling one band to just under the
+    /// limit for every older reader to hand on once it is revoked; A's hand-on of it waits, part deferred. A waiting
+    /// band was written again whenever its store's records changed, a merge of another device's edit included, so each
+    /// such merge cost A a whole band's upload with no edit of its own: departure 12's lazy writing undone for exactly
+    /// the fullest bands. A store that grew cannot make more of what waits fit, so now the band is written again only
+    /// when more of it would fit than the band holds.
+    @Test("a waiting band is not written again for a merge that leaves no more room")
+    func waitingBandNotRewrittenForMerges() async throws {
+        let index = 5
+        var (household, _, reader, generator) = try await Self.waitingBand(index, seed: 0xB704)
+        let b = await household.device(H.randomID(using: &generator))
+        for n in 0..<3 {
+            let id = try await H.id(inBand: index, of: b, using: &generator)
+            try await b.save(H.login(id, title: "B \(n)"))
+            try await b.sync()
+            let report = try await reader.sync()
+            #expect(report.applied > 0 && report.bandsWritten.isEmpty)
+        }
+    }
+
+    /// Review finding R7-4, the other side: a merge that leaves more room writes the waiting band again, with no edit of
+    /// A's. B writes a large item into the band, which A merges (no write: the store grew); A's next edit there writes
+    /// the band beside it, deferring more. B then deletes the item, and A's merge of the deletion shrinks the store's
+    /// records below what that write measured, so more of what waits fits. Threat as above.
+    @Test("a waiting band is written again once a merge leaves room for more of it")
+    func waitingBandWrittenOnceAMergeLeavesRoom() async throws {
+        let index = 5
+        var (household, a, reader, generator) = try await Self.waitingBand(index, seed: 0xB705)
+        let b = await household.device(H.randomID(using: &generator))
+        let large = try await H.id(inBand: index, of: b, using: &generator)
+        try await b.save(H.login(large, title: String(repeating: "B", count: 4 << 10)))
+        try await b.sync()
+        let grown = try await reader.sync()
+        #expect(grown.applied > 0 && grown.bandsWritten.isEmpty)
+        try await a.save(H.login(try await H.id(inBand: index, of: a, using: &generator), title: "A beside"))
+        #expect(try await reader.sync().bandsWritten == [index])
+        let beside = try #require(try await reader.currentState().handOnWaiting[index]?.handedOn)
+        try await b.delete(large)
+        try await b.sync()
+        let shrunk = try await reader.sync()
+        #expect(shrunk.applied > 0 && shrunk.bandsWritten == [index])
+        let after = try await reader.currentState().handOnWaiting[index]?.handedOn ?? .max
+        #expect(after > beside)
+    }
+
+    /// The waiting state's end (mutation `N_waiting_never_cleared`): a band whose write takes everything it keeps
+    /// stops waiting, and is not written again at the next sync. A's band waits under a 16 KiB limit; the same state
+    /// under a limit with room for all of it is written once, whole, and then left alone. Threat as above.
+    @Test("a waiting band written whole stops waiting")
+    func waitingBandWrittenWholeStopsWaiting() async throws {
+        let index = 5
+        let (household, a, _, _) = try await Self.waitingBand(index, seed: 0xB706)
+        let roomy = H.engine(of: a, transport: household.base) { $0.maximumBandLength = 64 << 10 }
+        let whole = try await roomy.sync()
+        #expect(whole.bandsWritten == [index] && whole.handOnDeferred == 0)
+        #expect(try await roomy.currentState().handOnWaiting.isEmpty)
+        #expect(try await roomy.sync().bandsWritten.isEmpty)
+    }
 }
