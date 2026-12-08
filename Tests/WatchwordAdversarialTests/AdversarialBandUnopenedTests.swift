@@ -7,11 +7,17 @@ import WatchwordTestSupport
 
 @testable import WatchwordSync
 
-/// Which writers' versions `admit` fails for, for a reason of the reader's own, until healed.
+/// Which writers' versions `admit` fails for, for a reason of the reader's own, until healed: with an error of a type
+/// the engine does not know, or, `deferring`, as a keyring that does not hold the version's key
+/// (`SyncKeyringError.unknownKey`, a deferral).
 private actor AdmitSwitch {
     private(set) var failing: Set<UUID>
+    nonisolated let deferring: Bool
 
-    init(failing: Set<UUID>) { self.failing = failing }
+    init(failing: Set<UUID>, deferring: Bool = false) {
+        self.failing = failing
+        self.deferring = deferring
+    }
 
     func heal() { failing = [] }
 
@@ -32,7 +38,10 @@ private struct UnopenedStatusMerger: BandRecordMerger {
     }
 
     func admit(_ record: StoredRecord) async throws {
-        if await admission.fails(record.deviceID) { throw ReadersOwn() }
+        if await admission.fails(record.deviceID) {
+            if admission.deferring { throw SyncKeyringError.unknownKey(record.keyID) }
+            throw ReadersOwn()
+        }
         try await base.admit(record)
     }
 
@@ -346,9 +355,9 @@ extension AdversarialBandSyncTests {
     /// into A's band, unopened, under A's signature; in round 11 the band was held back instead. The error is classified
     /// once, where the keyring is asked (`band(of:)`), as PR #25's rule has it: the keyring's failure stops the sync,
     /// nothing is marked or written, and the copy on the transport is as it was. At the next sync the keyring answers,
-    /// X still does not open, and the band is held back over its copy as for any version whose admission failed
-    /// (K4-1); once X opens, the band is written, holding it and A's edit.
-    @Test("a version whose placement fails for an unknown reason stops the sync, and is not marked")
+    /// X still does not open, and it costs X alone (review finding R12-1): A's band is written with A's edit and without
+    /// X, which waits in the stash, named; once X opens, the band is written again, holding it.
+    @Test("a version whose placement fails for an unknown reason stops the sync, is not marked, and then waits alone")
     func unclassifiedPlacementFailureMarksNothing() async throws {
         let household = await H.make(1)
         let a = household.devices[0]
@@ -377,13 +386,14 @@ extension AdversarialBandSyncTests {
         #expect(await household.base.allObjects[name] == copy)
         #expect(try await engine.currentState().stash[Self.statusSlot(recordID, carriedBy: a.deviceID)] == nil)
 
-        // The keyring answers now; X still does not open here: the band stays unwritten over its copy (K4-1).
         let second = try await engine.sync()
         #expect(second.recordsRefused.map(\.reason).contains(.admissionFailed(recordID)))
-        #expect(!second.bandsWritten.contains(index) && second.ownBandsNotJoined.map(\.index) == [index])
-        let kept = try #require(try await household.publishedBand(of: a, index: index))
-        #expect(kept.records.contains { $0.row == row })
-        #expect(!kept.records.contains { $0.key.recordID == edit })
+        #expect(second.bandsWritten.contains(index) && Set(second.unopenedHeld) == [row.key])
+        let without = try #require(try await household.publishedBand(of: a, index: index))
+        #expect(without.records.contains { $0.key.recordID == edit })
+        #expect(!without.records.contains { $0.key == row.key })
+        let state = try await engine.currentState()
+        #expect(state.stash.allSatisfy { $0.key.recordID != recordID || $0.value.opened.isEmpty })
 
         await admission.heal()
         let healed = try await engine.sync()
@@ -502,5 +512,73 @@ extension AdversarialBandSyncTests {
         let fromTheStore = try await engine.sync()
         #expect(fromTheStore.ownBandsTooLarge.map(\.index) == [index] && fromTheStore.fetched == 0)
         #expect(fromTheStore.unopenedHeld == [row.key])
+    }
+}
+
+/// The twelfth review of ADR 0011's phase 1, finding R12-1: a version that never opens here costs that version alone,
+/// never this device's own edits. Part of "Adversarial: sync state (prototype)".
+extension AdversarialBandSyncTests {
+    /// Review finding R12-1 (the reviewer's probe, ported). The threat is M, a member of the account who is later
+    /// revoked, with write access to the vault's folder while trusted: before its revocation M writes one `scanStatus`
+    /// version into a band of its own for each of this device's 32 bands, versions this device, on the earlier version,
+    /// passes over and, once M is revoked, hands on into its own bands unread. Upgraded, this device cannot open them (in
+    /// production a key it does not hold, or a later kind's code failing for want of something local; `deferring`, the
+    /// keyring names the key unknown). Until round 12 an own band holding an unopened version was left unwritten for as
+    /// long as the version did not open, so M froze every band of this device: no edit made after the upgrade left it.
+    /// Now each version costs itself alone: within two syncs every edit is on the transport, in a band written without
+    /// the unopened version, which stays in the stash (never dropped) and is named at every write; once it opens, its
+    /// band is written again holding it.
+    @Test(
+        "versions that never open here, handed on into every own band, freeze none of them", arguments: [false, true])
+    func unopenableHandOnFreezesNoBand(deferring: Bool) async throws {
+        let household = await H.make(1)
+        let a = household.devices[0]
+        try await household.settle()
+        var generator = SeededGenerator(seed: deferring ? 0x1207 : 0x1206)
+        try await a.save(H.login(H.randomID(using: &generator)))
+        try await a.sync()
+        let m = await household.device(H.randomID(using: &generator))
+        var planted: [StoredRecord] = []
+        for index in 0..<a.bandCount {
+            let recordID = try await H.id(inBand: index, of: a, using: &generator)
+            let row = try await H.status([UInt8(truncatingIfNeeded: index)], recordID, version: 1, by: m)
+            try await Self.plant([row], by: m, household: household)
+            planted.append(row)
+        }
+        #expect(try await a.sync().passedOver == a.bandCount)
+        await household.keys.retire(device: m.deviceID)
+        #expect(try await a.sync().bandsWritten.count == a.bandCount)
+        let admission = AdmitSwitch(failing: [m.deviceID], deferring: deferring)
+        let engine = Self.upgraded(a, household: household, admission: admission)
+        var named = Set(try await engine.sync().unopenedHeld)
+
+        var edits: [Int: UUID] = [:]
+        for index in 0..<a.bandCount {
+            let id = try await H.id(inBand: index, of: a, using: &generator)
+            try await a.save(H.login(id, title: "edit \(index)"))
+            edits[index] = id
+        }
+        for _ in 0..<2 { named.formUnion(try await engine.sync().unopenedHeld) }
+
+        for (index, id) in edits {
+            let band = try #require(try await household.publishedBand(of: a, index: index))
+            #expect(band.records.contains { $0.key.recordID == id }, "band \(index) does not hold its edit")
+            #expect(!band.records.contains { $0.key == planted[index].key })
+        }
+        #expect(named == Set(planted.map(\.key)))
+        let state = try await engine.currentState()
+        for row in planted {
+            let kept = Set(H.stashed(row.recordID, kind: .scanStatus, from: m.deviceID, in: state))
+                .union(H.stashed(row.recordID, kind: .scanStatus, from: a.deviceID, in: state))
+            #expect(kept == [1], "M's version of \(row.recordID) is not kept")
+        }
+
+        await admission.heal()
+        for _ in 0..<2 { try await engine.sync() }
+        for (index, row) in planted.enumerated() {
+            let band = try #require(try await household.publishedBand(of: a, index: index))
+            #expect(band.records.contains { $0.row == row })
+            #expect(band.records.contains { $0.key.recordID == edits[index] })
+        }
     }
 }

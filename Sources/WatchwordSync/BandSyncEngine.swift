@@ -83,8 +83,9 @@ public enum BandRejectionReason: Sendable, Equatable {
     case recordDoesNotOpen(UUID)
     /// The merger could not say whether a record version opens: `admit` failed for a reason of the reader's own (review
     /// finding K4-1). From another device's band the record alone is kept aside, and its band is fetched again next
-    /// sync; from an own band the band is not written this sync, so that the version stays in its copy (a version that
-    /// has not opened is never carried on, decision 7).
+    /// sync; from an own band the version is kept for the band in the stash, unopened, and the band is written without
+    /// it until it opens (a version that has not opened is never carried on, decision 7; and it costs that version
+    /// alone, review finding R12-1).
     case admissionFailed(UUID)
     /// A record version or erasure stamp above `maximumVersion` (U5). The record alone is kept aside.
     case versionAboveCeiling(UUID)
@@ -176,7 +177,10 @@ public struct BandSyncReport: Sendable {
     /// device publishing: A1 can cause it for good by planting names under the prefix (`listingTooLarge`), and the
     /// person must be told that their changes are not leaving the device. The listing error, as the transport gave it.
     public var ownBandsUnlisted: SyncTransportError?
-    /// Bands this sync left for later: a key this device does not hold yet, or the vault locked.
+    /// Bands this sync left for later because a copy could not be read now: a fetch that failed, a key this device does
+    /// not hold yet, the vault locked; and another device's band holding a version that waits for a key. An own band's
+    /// version this device has not opened is not here: it costs that version alone (review finding R12-1), named in
+    /// `recordsRefused` and `unopenedHeld`, and its band is written without it.
     public var deferred: [String] = []
     /// The vault locked part-way: what was joined so far is kept, nothing more is opened or written.
     public var locked = false
@@ -552,6 +556,10 @@ public actor BandSyncEngine {
     /// and is written with it (or with the store's row it joins into) at the next publish (review finding R11-1). That
     /// costs a redundant write of a band whose copy already held an entry, once, at the upgrade that teaches its kind.
     /// Placing it needs the key: if that defers, the entry is not marked, and the next pull tries again.
+    ///
+    /// An own band's version that did not open when its band was joined (its admission failed or waited for a key, or
+    /// something before admission failed for a reason of this device's own) is here too, kept under this device,
+    /// unmarked (`stashUnopened`, review finding R12-1): the band was written without it, and this is where it rejoins.
     private func joinStashedVersions(state: inout BandSyncState, report: inout BandSyncReport) async throws {
         let learned = state.stash.filter { key, _ in carriedKind(key.rawKind) != nil }
             .flatMap { key, kept in kept.records.map { (key: key, kept: $0) } }
@@ -902,23 +910,40 @@ public actor BandSyncEngine {
                         bandHighest = max(bandHighest, version)
                     } catch let error where Self.defers(error) {
                         working = before
-                        deferred = true
-                        report.deferred.append(location.name)
                         if case SyncKeyringError.locked = error {
+                            deferred = true
+                            report.deferred.append(location.name)
                             report.locked = true
                             break copyLoop
+                        }
+                        guard location.device == deviceID else {
+                            deferred = true
+                            report.deferred.append(location.name)
+                            continue
+                        }
+                        // An own band's version waiting for a key costs that version alone (review finding R12-1): it
+                        // is kept for the band in the stash, named, and the band is written without it until it opens,
+                        // never held back for it. One that opened here and then waited (a merge asking for a key) is
+                        // kept marked, as a merge that failed is.
+                        report.recordsRefused.append(BandRejection(name: location.name, reason: Self.reason(error)))
+                        if recordOpened {
+                            Self.park(record, carriedBy: deviceID, in: &next)
+                        } else {
+                            Self.stashUnopened(record, carriedBy: deviceID, in: &next)
                         }
                     } catch let error where Self.isFatal(error) {
                         throw error
                     } catch BandRejectionReason.admissionFailed(let id) where location.device == deviceID {
                         // An own band's version whose opening the merger could not judge is neither parked nor
-                        // carried on (decision 7) nor dropped: the band is left unwritten this sync, so the version
-                        // stays in its copy, and is read again next sync (review finding K4-1). The version holding it
-                        // back is named, as every refusal is (review finding R10-4).
+                        // carried on (decision 7) nor dropped, and costs that version alone (departure 7, review
+                        // finding R12-1): it is kept for the band in the stash, unopened, and named (review finding
+                        // R10-4); the band is written without it (`handOn` holds it, `unopenedHeld`) until it opens at a
+                        // pull (`joinStashedVersions`), which marks its band to be written again with it (R11-1).
+                        // Until round 12 the band was left unwritten instead (K4-1), so a version this device can
+                        // never open kept every later edit in the band on this device.
                         working = before
-                        deferred = true
-                        report.deferred.append(location.name)
                         report.recordsRefused.append(BandRejection(name: location.name, reason: .admissionFailed(id)))
+                        Self.stashUnopened(record, carriedBy: deviceID, in: &next)
                     } catch {
                         working = before
                         outcome.note(error)
@@ -928,16 +953,14 @@ public actor BandSyncEngine {
                         // An own band's record this device opened and then refused for a reason of its own (a merge
                         // that failed, an invalid merge result) is kept for the band in the stash, marked opened, to be
                         // carried on beside the store's version (N2, R5-1, R6-1). One it refused before it could judge
-                        // it (placing it in its band failed for a reason of its own) is not opened: as for a version
-                        // whose admission failed (K4-1), it is neither parked nor carried on, and the band is left
-                        // unwritten this sync, so the version stays in its copy (review finding R11-2). Parked, its
-                        // band would be asked of the keyring at every write of every band (`handOn`).
+                        // it (an error outside its port's contract, a store's, before admission) is not opened: as for
+                        // a version whose admission failed, it is kept for the band in the stash unmarked, never carried
+                        // on (review finding R11-2), and costs that version alone (review finding R12-1).
                         if location.device == deviceID, !Self.isIntrinsic(error) {
                             if recordOpened {
                                 Self.park(record, carriedBy: deviceID, in: &next)
                             } else {
-                                deferred = true
-                                report.deferred.append(location.name)
+                                Self.stashUnopened(record, carriedBy: deviceID, in: &next)
                             }
                         }
                     }
@@ -1058,16 +1081,19 @@ public actor BandSyncEngine {
                     try await admitted(row)
                 } catch let error where Self.isFatal(error) {
                     throw error
-                } catch let error where Self.defers(error) || Self.admissionFailed(error) {
-                    // Not judged now (the vault locked, or the merger failed for a reason of its own, review finding
-                    // K4-1): the band is not written over the copy that holds it. A failure of the merger's names the
-                    // version (review finding R10-4), once.
+                } catch SyncKeyringError.locked {
+                    // Locked: the pass ends, and the band is not written over the copy that holds the version.
                     joinedWhole[location.index] = nil
                     report.deferred.append(location.name)
+                    continue
+                } catch let error where Self.defers(error) || Self.admissionFailed(error) {
+                    // Not judged now (a key not held, or the merger failed for a reason of its own): the version is
+                    // kept for the band in the stash unopened and named once (review finding R10-4), and costs itself
+                    // alone (review finding R12-1): the band is written without it until it opens.
                     let refusal = BandRejection(name: location.name, reason: Self.reason(error))
-                    if Self.admissionFailed(error), !report.recordsRefused.contains(refusal) {
-                        report.recordsRefused.append(refusal)
-                    }
+                    if !report.recordsRefused.contains(refusal) { report.recordsRefused.append(refusal) }
+                    Self.stashUnopened(entry.record, carriedBy: deviceID, in: &state)
+                    parked = true
                     continue
                 } catch {
                     continue
@@ -1106,6 +1132,20 @@ public actor BandSyncEngine {
         let inserted = kept.records.insert(entry).inserted
         let marked = kept.opened.insert(entry).inserted
         guard inserted || marked else { return }
+        state.stash[key] = kept
+    }
+
+    /// Keeps an own band's version this device has not opened (its admission failed or waits for a key, or something
+    /// before admission failed for a reason of this device's own) in the stash under `carrier`, this device, unmarked
+    /// (review finding R12-1): byte for byte, never dropped and never in the quarantine, where versions another device
+    /// planted would count against this device's own share. `handOn` holds it from every write of its band and names it
+    /// (`unopenedHeld`, decision 7), so the band is written without it; `joinStashedVersions` admits it again at every
+    /// pull, and once it opens marks it and its band dirty (R11-1), so the band is written again with it. A mark it
+    /// already has is kept. Its erasure, if it carries one this device has not joined, waits with it.
+    static func stashUnopened(_ record: BandRecord, carriedBy carrier: UUID, in state: inout BandSyncState) {
+        let key = StashKey(record, carriedBy: carrier)
+        var kept = state.stash[key] ?? StashedEntries(counter: 0, records: [])
+        guard kept.records.insert(OpaqueBandRecord(record)).inserted else { return }
         state.stash[key] = kept
     }
 
