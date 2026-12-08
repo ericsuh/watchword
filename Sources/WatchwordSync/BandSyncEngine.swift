@@ -39,12 +39,14 @@ public struct BandSyncConfiguration: Sendable {
         self.bandCount = bandCount
     }
 
-    /// The most one band object may be: by default a full envelope, a signature and the container (SEC9: an envelope is
-    /// at most `Envelope.maximumLength`). A device never writes a band above it (`BandSyncReport.ownBandsTooLarge`), so
-    /// a copy of an own band above it is not this device's and may be replaced unread (review finding N3). Open question
-    /// 2 is what a device does when its join of a band would pass it. Settable for tests; every device of a vault must
-    /// use the same value.
-    public var maximumBandLength = Envelope.maximumLength + BandObject.maximumSignatureLength + 17
+    /// The most one band object may be: by default `BandFormat.maximumBandLength`, a full envelope, a signature and the
+    /// container (SEC9: an envelope is at most `Envelope.maximumLength`). A device never writes a band above it
+    /// (`BandSyncReport.ownBandsTooLarge`), so a copy of an own band above it is not this device's and may be replaced
+    /// unread (review finding N3), and a copy of another device's band above it is refused unread (`overLengthLimit`,
+    /// review finding R8-4). Open question 2 is what a device does when its join of a band would pass it. Settable for
+    /// tests; every device of a vault must use the same value, and it is part of the refusal epoch, so a reader whose
+    /// limit changes reads again what it refused for it.
+    public var maximumBandLength = BandFormat.maximumBandLength
 }
 
 public enum BandSyncError: Error, Equatable, Sendable {
@@ -86,6 +88,12 @@ public enum BandRejectionReason: Sendable, Equatable {
     /// The merger returned a result the engine must not store. The record alone is kept aside, and its band is fetched
     /// again next sync.
     case invalidMergeResult(UUID)
+    /// A copy of another device's band over this reader's `maximumBandLength`, not read (review finding R8-4): a writer
+    /// whose limit is higher (a later version, a version skew) or A1's junk. The band is not accepted: it is held by its
+    /// token, as a refusal for its bytes is, and read again once the token moves or the reader's refusal epoch does,
+    /// which includes the limit. An own band's copy over the limit is not this device's and is reported apart
+    /// (`ownCopiesOversized`).
+    case overLengthLimit
 }
 
 public struct BandRejection: Sendable, Equatable {
@@ -120,6 +128,11 @@ public struct BandSyncReport: Sendable {
     public var recordsRefused: [BandRejection] = []
     /// Records refused that the quarantine had no room for (`maximumQuarantinedPerDevice`): not kept on this device.
     public var quarantineFull = 0
+    /// The carriers whose share of the quarantine was full (`quarantineFull`), as the log engine's `quarantineDropped`
+    /// names them (Z38), so that phase 2's screen can say whose versions were not kept (review finding R8-1). Once such
+    /// a carrier is revoked, what it carried and this device did not keep is on no band a reader fetches: the accepted
+    /// residual of ADR 0011's invariant.
+    public var quarantineFullCarriers: Set<UUID> = []
     /// Bands joined although below the high-water mark for their device and band: a rollback, reported.
     public var rollbacks: [BandLocation] = []
     /// Bands held below the counter a later band of their device says they reached: frozen, reported.
@@ -197,6 +210,7 @@ public struct BandSyncReport: Sendable {
         rejected += other.rejected
         recordsRefused += other.recordsRefused
         quarantineFull += other.quarantineFull
+        quarantineFullCarriers.formUnion(other.quarantineFullCarriers)
         rollbacks += other.rollbacks
         frozen += other.frozen
         missing += other.missing
@@ -594,13 +608,16 @@ public actor BandSyncEngine {
     }
 
     /// What a band is checked against (`BandSyncState.refusalEpoch`): the keyring's verification epoch, the band
-    /// format, and each kind this device carries with its schema version.
+    /// format, each kind this device carries with its schema version, and the band limit.
     private func verificationEpoch() async -> [UInt8] {
         var epoch = await keyring.verificationEpoch(vaultID: vaultID)
         epoch += [0xFE, BandFormat.version]
         for (kind, version) in configuration.schemaVersions.sorted(by: { $0.key.rawValue < $1.key.rawValue }) {
             epoch += [kind.rawValue] + SyncPayload.littleEndian(version)
         }
+        // The limit a copy is read under (review finding R8-4): a reader whose limit rises reads again the bands it
+        // refused as over it.
+        epoch += [0xFD] + SyncPayload.littleEndian(UInt64(clamping: configuration.maximumBandLength))
         return epoch
     }
 
@@ -737,6 +754,16 @@ public actor BandSyncEngine {
             var verified: [(BandObject, EnvelopeContext)] = []
             // What the copies read pass over, by record, kind and carrier, kept once the band's join commits.
             var passedOverRead: [StashKey: StashedEntries] = [:]
+            // A copy of another device's band over this reader's limit is not read, and the band is not accepted
+            // unread (review finding R8-4): it is refused for it, reported, and held by its token, so a quiet sync
+            // fetches it no more, and a reader whose limit rises (the refusal epoch) or a writer who writes again (the
+            // token) has it read.
+            if location.device != deviceID, fetched.oversized > 0 {
+                for _ in 0..<fetched.oversized {
+                    report.rejected.append(BandRejection(name: location.name, reason: .overLengthLimit))
+                }
+                outcome.note(BandRejectionReason.overLengthLimit)
+            }
             // Signatures and everything that needs no key first, for every copy (§7.4).
             for copy in Self.distinct(fetched.copies) {
                 do {
@@ -1103,6 +1130,12 @@ public actor BandSyncEngine {
 
     /// The room `carrier`'s share of the stash has left, in entries and bytes: once for itself and once more for each
     /// device revoked here (`keep`), less what its entries take now. A bound that overflows leaves room unbounded.
+    ///
+    /// A hold (`stashFullHeld`) compares this room with what it was when the band was refused, and a revocation changes
+    /// the number of shares; that comparison is sound only because a revocation also moves the refusal epoch, which
+    /// clears every hold (`pull`; the fake keyring's epoch lists retired devices, and the production keyring's the
+    /// registry's revoked IDs). A keyring whose epoch did not move with a revocation would compare rooms under two
+    /// share counts (review 8's note on the equivalent mutant `R73_room_ignores_revoked`).
     private func stashRoom(of carrier: UUID, revokedCount: Int, state: BandSyncState) -> StashShare {
         let shares = 1 + revokedCount
         let (entryLimit, entryOverflow) = configuration.maximumStashedPerDevice.multipliedReportingOverflow(by: shares)
@@ -1248,6 +1281,7 @@ public actor BandSyncEngine {
         guard state.quarantine.filter({ $0.carriedBy == device }).count < configuration.maximumQuarantinedPerDevice
         else {
             report.quarantineFull += 1
+            report.quarantineFullCarriers.insert(device)
             return
         }
         state.quarantine.insert(entry)
@@ -1816,7 +1850,8 @@ public actor BandSyncEngine {
         default: break
         }
         switch error as? BandRejectionReason {
-        case .locationMismatch?, .recordContextMismatch?, .wrongBand?, .recordDoesNotOpen?, .versionAboveCeiling?:
+        case .locationMismatch?, .recordContextMismatch?, .wrongBand?, .recordDoesNotOpen?, .versionAboveCeiling?,
+            .overLengthLimit?:
             return true
         default: return false
         }

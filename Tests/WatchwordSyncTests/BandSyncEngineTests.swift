@@ -202,6 +202,70 @@ struct BandSyncEngineTests {
         #expect(try await a.state().quarantine.count == 1)
     }
 
+    /// Review finding R8-1: past a carrier's share of the quarantine (`maximumQuarantinedPerDevice`) a version refused
+    /// from its bands is not kept here, and once that carrier is revoked it is on no band a reader fetches (the accepted
+    /// residual, ADR 0011). The count alone (`quarantineFull`) could not say whose; the report names the carrier, as the
+    /// log engine's `quarantineDropped` does (Z38), so that phase 2's screen can.
+    @Test("a version the quarantine has no room for is reported with the carrier whose share is full")
+    func quarantineFullNamesTheCarrier() async throws {
+        let household = await H.make(2)
+        let (a, b) = (household.devices[0], household.devices[1])
+        var generator = SeededGenerator(seed: 0x8E01)
+        let x = UUID.random(using: &generator)
+        try await b.save(Household.login(x, title: "x first"))
+        try await household.settle()
+        let switchboard = MergeSwitch(failing: [x])
+        var configuration = BandSyncConfiguration(schemaVersions: BandTestClient.schemaVersions)
+        configuration.maximumQuarantinedPerDevice = 1
+        let engine = BandSyncEngine(
+            vaultID: H.vault, deviceID: a.deviceID, store: a.store, stateStore: a.stateStore,
+            transport: household.base, keyring: a.keyring,
+            merger: SwitchableBandMerger(base: FakeItemMerger(keyring: a.keyring), switchboard: switchboard),
+            configuration: configuration)
+        try await b.edit(x) { $0.title = "x edit 1" }
+        try await b.sync()
+        let kept = try await engine.pull()
+        #expect(kept.recordsRefused.map(\.reason) == [.mergeFailed(x)])
+        #expect(kept.quarantineFull == 0 && kept.quarantineFullCarriers.isEmpty)
+        try await b.edit(x) { $0.title = "x edit 2" }
+        try await b.sync()
+        let full = try await engine.pull()
+        #expect(full.recordsRefused.map(\.reason) == [.mergeFailed(x)])
+        #expect(full.quarantineFull == 1 && full.quarantineFullCarriers == [b.deviceID])
+        #expect(try await engine.currentState().quarantine.count == 1)
+    }
+
+    /// Review finding R8-1's honest trigger, as phase 1 leaves it (ADR 0011, accepted: phase 2 joins the quarantine's
+    /// entries once it is authenticated). B writes items under a schema version A does not read yet, so A refuses each
+    /// version for its bytes (`recordContextMismatch`) and keeps it aside, one entry per version. Once A reads that
+    /// schema, the refusal epoch moves, B's band is read again and its current version joins and leaves the quarantine;
+    /// the versions it superseded stay, since only the same bytes joined take an entry out (R7-2), and they count
+    /// against B's share. Pinned so that the ADR's statement is checked, and so that phase 2's change shows here.
+    @Test("a schema skew leaves the superseded versions in the quarantine after the reader upgrades")
+    func schemaSkewLeavesSupersededVersions() async throws {
+        let household = await H.make(2)
+        let (a, b) = (household.devices[0], household.devices[1])
+        var generator = SeededGenerator(seed: 0x8E02)
+        let x = UUID.random(using: &generator)
+        try await b.save(Household.login(x, title: "x first"))
+        try await household.settle()
+        var other = BandTestClient.schemaVersions
+        other[.item] = (other[.item] ?? 1) + 1
+        let skewed = BandSyncEngine(
+            vaultID: H.vault, deviceID: a.deviceID, store: a.store, stateStore: a.stateStore,
+            transport: household.base, keyring: a.keyring, merger: FakeItemMerger(keyring: a.keyring),
+            configuration: BandSyncConfiguration(schemaVersions: other))
+        for step in 1...4 {
+            try await b.edit(x) { $0.title = "x edit \(step)" }
+            try await b.sync()
+            #expect(try await skewed.pull().recordsRefused.map(\.reason) == [.recordContextMismatch(x)])
+        }
+        #expect(try await skewed.currentState().quarantine.count == 4)
+        try await a.pull()
+        #expect(try await a.item(x).title == "x edit 4")
+        #expect(try await a.state().quarantine.count == 3)
+    }
+
     /// Review note I4: a permanent deletion of a row at U5's ceiling would be stamped above it, and every reader would
     /// refuse that erasure for good. It is refused here instead, recording nothing and deleting nothing.
     @Test("a deletion that would be stamped above the version ceiling is refused, and nothing is recorded")

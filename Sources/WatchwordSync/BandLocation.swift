@@ -10,6 +10,16 @@ public enum BandFormat {
     public static let defaultBandCount = 32
     /// The band counts the prototype accepts: powers of two, so that `digest mod N` has no bias.
     public static let bandCounts: Set<Int> = [1, 2, 4, 8, 16, 32, 64, 128, 256]
+    /// The most one band object may be (SEC9): a full envelope (`Envelope.maximumLength`), the longest signature a
+    /// container holds (`BandObject.maximumSignatureLength`) and the container (`BandObject.containerLength`). Every
+    /// device of a vault must use the same value: a writer never writes a band above it (`ownBandsTooLarge`), and a
+    /// reader reads nothing above its own (review finding R8-4: a copy over it is refused unread, `overLengthLimit`,
+    /// held by its token and read again once the token or the reader's refusal epoch moves, which includes the limit).
+    /// So it is part of the format: a change to it, or to any of its three terms, is a version skew, and a reader whose
+    /// limit is lower than a writer's cannot read that writer's largest bands until it upgrades. A released format bumps
+    /// `version` with it (ADR 0011, open question 2).
+    public static let maximumBandLength =
+        Envelope.maximumLength + BandObject.maximumSignatureLength + BandObject.containerLength
 
     /// A record's band: its keyed digest (the first 8 bytes of `HMAC-SHA256(K_band, recordID)`, big-endian, which only
     /// the keyring can compute) modulo the band count, a power of two.

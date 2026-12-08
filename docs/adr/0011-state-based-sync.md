@@ -714,7 +714,13 @@ code follows this statement, and nothing else ends a carry).
   place a version waits for this device's bands. A version this device could not join from the band of a carrier that
   is neither this device nor revoked here is not this device's to carry: it stays on that carrier's band, which is
   fetched again at each sync (departure 8), and in this device's quarantine, which keeps it after the carrier is
-  revoked, until exit 1's same bytes or exit 3.
+  revoked, until exit 1's same bytes or exit 3, within that carrier's share of the quarantine
+  (`maximumQuarantinedPerDevice`). Past the share it is not kept here, and the report names the carrier
+  (`quarantineFull`, `quarantineFullCarriers`); once that carrier is revoked, such a version is on no band a reader
+  fetches and in no quarantine of this device's, so it is lost from this device, and from every device that did not
+  join it (review finding R8-1, accepted below). A share fills without any failure lasting: during a schema skew (a
+  writer whose items this device cannot read yet) every version written meanwhile is kept aside, and after the upgrade
+  only the current one is joined and leaves.
 - *When a version may leave.* A version this device's bands held, or that it keeps for them, leaves them only when
   one of these holds, and anything else stays:
   1. the store's row contains it, because its join into that row succeeded here (the row is what is written), or
@@ -857,9 +863,15 @@ still holds everything it held; that needs a design.
    vouch for the band, and a refused record adds nothing to the join and removes nothing from it. A check of the band
    itself refuses the copy whole.
 8. *What is remembered of a refusal.* A name is remembered as accepted, or as refused for its bytes (container, kind,
-   context, payload, signature, AEAD, a record's context, band, opening or ceiling), until
-   its token or the reader's refusal epoch moves (the keyring's verification epoch, the band format and the kinds
-   carried). A refusal of the reader's own (a merge that failed, a version out of reach, the vault locked) is not
+   context, payload, signature, AEAD, a record's context, band, opening or ceiling, or a copy of another device's band
+   over the reader's `maximumBandLength`, `overLengthLimit`), until
+   its token or the reader's refusal epoch moves (the keyring's verification epoch, the band format, the kinds
+   carried and the band limit). A band whose copies were over the limit used to be accepted unread under its token,
+   silently, and not read again until its writer wrote it again, even once the reader's limit rose (review finding
+   R8-4); now it is reported, held by its token, and read once the limit or the token moves. The limit is a format
+   constant (`BandFormat.maximumBandLength`, from the envelope cap, the signature allowance and the container): a
+   change to it, or to any of its terms, is a version skew, in which a reader below a writer's limit cannot read that
+   writer's largest bands until it upgrades (they stay on the writer's bands meanwhile, reported at each fetch). A refusal of the reader's own (a merge that failed, a version out of reach, the vault locked) is not
    remembered: the name is fetched again at the next sync, while its author is trusted.
 9. *Records of a kind the reader does not carry are kept, every entry side by side* (review findings N5, NEW-2, NEW-6).
    The reader checks what it can unread (U5's ceiling and jump, the band) and keeps each entry byte for byte with the
@@ -1005,12 +1017,22 @@ still holds everything it held; that needs a design.
   since the band is signed. Nothing believes it any more: only a join ends a carry, and only the same bytes take a
   version out of the quarantine (departure 17, review finding R7-2). Phase 2 binds the writer into the entry's
   authenticated context.
-- *Stale quarantine entries stay until the person discards them* (review finding R7-2's cost): a version that a later
-  one of its writer supersedes is no longer released by it, so it waits for its own bytes or the quarantine's screen.
-  For this device's own band that costs nothing (a parked version is in the stash too). For another carrier, its stale
-  entries count against that carrier's share of the quarantine (`maximumQuarantinedPerDevice`, 256), and once that is
-  full a later version refused from its bands is not kept here (`quarantineFull`, reported); it stays on the
-  carrier's bands, which are read again while the carrier is trusted.
+- *Stale quarantine entries stay until the person discards them* (review finding R7-2's cost, and R8-1): a version
+  that a later one of its writer supersedes is no longer released by it, so it waits for its own bytes or the
+  quarantine's screen. For this device's own band that costs nothing (a parked version is in the stash too). For
+  another carrier, its stale entries count against that carrier's share of the quarantine
+  (`maximumQuarantinedPerDevice`, 256), and once that is full a later version refused from its bands is not kept here
+  (`quarantineFull`, reported with the carrier, `quarantineFullCarriers`); it stays on the carrier's bands, which are
+  read again while the carrier is trusted, and **once the carrier is revoked it is lost** from every device that did not
+  join it: R7-2's outcome, reached through the share. Stale entries need no lasting failure. The common trigger is an
+  honest schema-version skew: a device whose items this device cannot read yet (`recordContextMismatch`) has every
+  version it writes meanwhile kept aside, one entry each, and after this device upgrades only the current version is
+  joined; the superseded ones stay for good (`schemaSkewLeavesSupersededVersions`). A few days' skew can fill a
+  carrier's share; the loss then needs one merge of that carrier's later version to fail here, and the carrier's
+  revocation before it heals. Phase 2 joins the quarantine's entries of a kind this device carries as
+  `joinStashedVersions` joins the stash (a superseded version joins into a row that descends from it and leaves by exit
+  1), at each pull or at least when the refusal epoch moves; that merges from the quarantine, a local file, so it waits
+  for the quarantine to be persisted and authenticated (departure 18), as the log engine never merges from its own.
 - *A1 can keep this device from publishing for good* by planting names under its own prefix until the transport
   refuses to list it (`listingTooLarge`, review Info I): nothing is written without the listing (open question 4), and
   every sync reports `ownBandsUnlisted`. Phase 2's screen must say that this device's changes are not leaving it.
@@ -1078,7 +1100,8 @@ reader differed from the devices before republishing.
 domain, the band digest with Python `hmac` known-answer vectors); the engine switch in `VaultSession` and the adapted
 `LongRunningVaultSimulationTests`; scan status and vault metadata in the bands (`KindRoutingMerger` conforming to
 `BandRecordMerger`); the writer of a band entry in its authenticated context (Info G); persistent, signed band
-state, quarantine, stash and recorded deletions, and the Keychain counter reservation; the quarantine's screen;
+state, quarantine, stash and recorded deletions, and the Keychain counter reservation; the quarantine's screen, and,
+once the quarantine is authenticated, its entries of a carried kind joined as the stash's are (review finding R8-1);
 staging while locked; the write admission of decision 3 and P4; re-banding under a rotated key, handing on by record;
 paging through an own band's copies; a U5 baseline one signer cannot set; what a device does when a band's join passes
 the size limit; an exhaustive delivery model; decisions on departures 2 and 3 and the accepted items above; drafts of
