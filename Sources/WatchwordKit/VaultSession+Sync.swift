@@ -1314,8 +1314,9 @@ struct VaultSyncAdapter: SyncKeyring, ItemSealer {
     }
 
     /// The failures of `openItem` that are the row's (review finding K4-1): those of the envelope, the AEAD
-    /// (`RecordCipher.open`), the codec, and an item that is not the one its row names. `VaultError.unknownVault`, a key
-    /// this device does not hold for the row's vault, and a locked vault are the reader's own.
+    /// (`RecordCipher.open`), the codec, an item that is not the one its row names, and a key ID this device holds for
+    /// another vault (`VaultError.recordMismatch`, review finding R10-2). `VaultError.unknownVault`, a key this device
+    /// does not hold at all, and a locked vault are the reader's own.
     func rowDoesNotOpen(_ error: any Error) -> Bool {
         Self.rowDoesNotOpen(error)
     }

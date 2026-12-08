@@ -1679,9 +1679,7 @@ public actor VaultSession: SharesExecutor {
     }
 
     func openItem(_ row: StoredRecord, keys: UnlockedKeys) throws -> Item {
-        guard let vaultKey = keys.vaultKeys[row.keyID], vaultKey.vaultID == row.vaultID else {
-            throw VaultError.unknownVault(row.vaultID)
-        }
+        let vaultKey = try Self.vaultKey(opening: row, keys: keys)
         let plaintext = try RecordCipher.open(
             row.envelope, context: Self.itemContext(row), key: vaultKey.key,
             maximumLength: ItemCodec.maximumPayloadLength + 4096)
@@ -1695,6 +1693,17 @@ public actor VaultSession: SharesExecutor {
         // Sync metadata is a writer's claim (Y30): every reader, the UI included, gets the one reading every device
         // makes of it, never counts above the row's version or values under a group they do not belong to.
         return ItemMerge.canonical(item, origin: Self.origin(row))
+    }
+
+    /// The key that opens `row`, by the key ID it names, for the vault it was found in. A key this device does not hold
+    /// is its own failure (`VaultError.unknownVault`: the key may yet arrive). A key it holds for another vault is the
+    /// row's (`VaultError.recordMismatch`): key IDs are unique across this device's vaults (S38, `keyIDInUse`), so no
+    /// genuine record of this vault names it (ADR 0011, review finding R10-2), and a band merger classes the record as
+    /// not opening (`VaultSyncAdapter.rowDoesNotOpen`) rather than fetching its band again at every sync.
+    static func vaultKey(opening row: StoredRecord, keys: UnlockedKeys) throws -> VaultKey {
+        guard let vaultKey = keys.vaultKeys[row.keyID] else { throw VaultError.unknownVault(row.vaultID) }
+        guard vaultKey.vaultID == row.vaultID else { throw VaultError.recordMismatch(row.recordID) }
+        return vaultKey
     }
 
     /// The context an item record must carry, built from its row: where it was found, never what it says.

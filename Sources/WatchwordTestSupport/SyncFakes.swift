@@ -134,6 +134,11 @@ public actor FakeAccountKeys {
         vaultKeys[vaultID]?[keyID]
     }
 
+    /// Whether `keyID` is a key of some vault this device holds.
+    func holds(keyID: UUID) -> Bool {
+        vaultKeys.values.contains { $0[keyID] != nil }
+    }
+
     func current(vaultID: UUID) -> (UUID, [UInt8])? {
         guard let keyID = currentKey[vaultID], let key = vaultKeys[vaultID]?[keyID] else { return nil }
         return (keyID, key)
@@ -262,9 +267,23 @@ public actor FakeSyncKeyring: SyncKeyring {
         return row
     }
 
-    /// Opens a row sealed by `sealRecord`.
+    /// Opens a row sealed by `sealRecord`, with `VaultSession`'s classification of the key it names (`rowKey`).
     public func openRecord(_ row: StoredRecord, schemaVersion: UInt64) async throws -> [UInt8] {
-        try await open(row.envelope, context: Self.recordContext(row, schemaVersion: schemaVersion))
+        guard !isLocked else { throw SyncKeyringError.locked }
+        let key = try await rowKey(row)
+        return try FakeCipher.open(
+            row.envelope, context: Self.recordContext(row, schemaVersion: schemaVersion), key: key,
+            maximumLength: Envelope.maximumLength)
+    }
+
+    /// The key that opens a stored row, failing as `VaultSession.vaultKey(opening:keys:)` fails, so that the engine
+    /// suites run production's path (review finding R10-2): a key this device does not hold at all is the reader's
+    /// own (`VaultError.unknownVault`), a key it holds for another vault is the row's (`VaultError.recordMismatch`).
+    /// Never `SyncKeyringError.unknownKey`, a deferral production gives for a band, not for a record.
+    func rowKey(_ row: StoredRecord) async throws -> [UInt8] {
+        if let key = await keys.key(vaultID: row.vaultID, keyID: row.keyID) { return key }
+        if await keys.holds(keyID: row.keyID) { throw VaultError.recordMismatch(row.recordID) }
+        throw VaultError.unknownVault(row.vaultID)
     }
 
     public static func recordContext(_ row: StoredRecord, schemaVersion: UInt64) -> EnvelopeContext {
@@ -276,15 +295,13 @@ public actor FakeSyncKeyring: SyncKeyring {
     /// Opens an item row, with `VaultSession`'s identity check against the row.
     public func openItem(_ row: StoredRecord) async throws -> Item {
         guard !isLocked else { throw SyncKeyringError.locked }
-        guard let key = await keys.key(vaultID: row.vaultID, keyID: row.keyID) else {
-            throw SyncKeyringError.unknownKey(row.keyID)
-        }
+        let key = try await rowKey(row)
         let plaintext = try FakeCipher.open(
             row.envelope, context: Self.itemContext(row), key: key, maximumLength: ItemCodec.maximumPayloadLength + 4096
         )
         let item = try ItemCodec.decode(plaintext)
         guard item.id == row.recordID, item.vaultID == row.vaultID, item.version == row.version else {
-            throw SyncKeyringError.authenticationFailed
+            throw VaultError.recordMismatch(row.recordID)
         }
         return item
     }
@@ -325,9 +342,12 @@ public struct FakeItemMerger: BandRecordMerger {
 
 extension FakeSyncKeyring: ItemSealer {
     /// What `VaultSession`'s adapter names the row's, as far as the fake reaches: the envelope, the AEAD, the codec's
-    /// refusal of a payload that opened, and an item that is not the row's (review finding K4-1).
+    /// refusal of a payload that opened, an item that is not the row's (review finding K4-1), and a key ID held for
+    /// another vault (`VaultError.recordMismatch`, review finding R10-2).
     public nonisolated func rowDoesNotOpen(_ error: any Error) -> Bool {
-        ItemSealerFailure.rowDoesNotOpen(error) || error is ItemCodecError
+        if ItemSealerFailure.rowDoesNotOpen(error) || error is ItemCodecError { return true }
+        if case VaultError.recordMismatch = error { return true }
+        return false
     }
 }
 
