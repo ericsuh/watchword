@@ -70,6 +70,61 @@ private actor TrippingRecordStore: RecordStore {
 /// `StorageFailure`s.
 private struct UnknownStoreFailure: Error {}
 
+/// `FakeSyncKeyring` whose next `verifyBand` or `openBand`, once armed, throws `error` instead of answering: a production
+/// keyring reading the store under a failing database (`DiskFailure`, a `StorageFailure`), or failing for a reason its
+/// port does not name (an error of a type the engine does not know). Armed between a pull and a publish, it trips the
+/// publish's join of the first own band it writes.
+private actor CallTripKeyring: BandKeyring {
+    enum Call: Sendable {
+        case verify
+        case open
+    }
+
+    /// An error of a type no part of the engine knows, from the keyring.
+    struct Unnamed: Error {}
+
+    let base: FakeSyncKeyring
+    private var armed: (call: Call, error: any Error & Sendable)?
+
+    init(base: FakeSyncKeyring) { self.base = base }
+
+    func arm(_ call: Call, _ error: any Error & Sendable) { armed = (call, error) }
+
+    private func trip(_ call: Call) throws {
+        guard let armed, armed.call == call else { return }
+        self.armed = nil
+        throw armed.error
+    }
+
+    func currentKeyID(vaultID: UUID) async throws -> UUID { try await base.currentKeyID(vaultID: vaultID) }
+
+    func bandDigest(of recordID: UUID, vaultID: UUID, keyID: UUID) async throws -> UInt64 {
+        try await base.bandDigest(of: recordID, vaultID: vaultID, keyID: keyID)
+    }
+
+    func sealBand(_ payload: [UInt8], context: EnvelopeContext) async throws -> [UInt8] {
+        try await base.sealBand(payload, context: context)
+    }
+
+    func openBand(_ envelope: [UInt8], context: EnvelopeContext) async throws -> [UInt8] {
+        try trip(.open)
+        return try await base.openBand(envelope, context: context)
+    }
+
+    func signBand(_ message: [UInt8], author: UUID) async throws -> [UInt8] {
+        try await base.signBand(message, author: author)
+    }
+
+    func verifyBand(_ signature: [UInt8], over message: [UInt8], author: UUID, vaultID: UUID) async throws {
+        try trip(.verify)
+        try await base.verifyBand(signature, over: message, author: author, vaultID: vaultID)
+    }
+
+    func retiredAuthors(vaultID: UUID) async -> Set<UUID> { await base.retiredAuthors(vaultID: vaultID) }
+    func trustedAuthors(vaultID: UUID) async -> Set<UUID> { await base.trustedAuthors(vaultID: vaultID) }
+    func verificationEpoch(vaultID: UUID) async -> [UInt8] { await base.verificationEpoch(vaultID: vaultID) }
+}
+
 /// The ninth review of ADR 0011's phase 1, finding K4-1: only the merger's verdict on a version's bytes
 /// (`BandAdmissionError.doesNotOpen`) refuses a band for its bytes. Part of "Adversarial: sync state (prototype)".
 ///
@@ -80,13 +135,17 @@ private struct UnknownStoreFailure: Error {}
 extension AdversarialBandSyncTests {
     private static func admittingEngine(
         of client: BandTestClient, household: BandHousehold, switchboard: MergeSwitch,
-        store: (any RecordStore)? = nil
+        store: (any RecordStore)? = nil, keyring: (any BandKeyring)? = nil, merger: (any BandRecordMerger)? = nil,
+        configure: (inout BandSyncConfiguration) -> Void = { _ in }
     ) -> BandSyncEngine {
-        BandSyncEngine(
+        var configuration = BandSyncConfiguration(schemaVersions: BandTestClient.schemaVersions)
+        configure(&configuration)
+        return BandSyncEngine(
             vaultID: H.vault, deviceID: client.deviceID, store: store ?? client.store, stateStore: client.stateStore,
-            transport: household.base, keyring: client.keyring,
-            merger: ForeignAdmitMerger(base: FakeItemMerger(keyring: client.keyring), switchboard: switchboard),
-            configuration: BandSyncConfiguration(schemaVersions: BandTestClient.schemaVersions))
+            transport: household.base, keyring: keyring ?? client.keyring,
+            merger: merger
+                ?? ForeignAdmitMerger(base: FakeItemMerger(keyring: client.keyring), switchboard: switchboard),
+            configuration: configuration)
     }
 
     /// Review finding K4-1, another device's band. Trusted device B writes a genuine edit; this reader's merger fails
@@ -237,12 +296,12 @@ extension AdversarialBandSyncTests {
     /// Y, a second installation's item in this device's band 5, and Z, this installation's own edit there, with the
     /// engine reading `store` (over `a`'s): what the own-band tests below start from.
     private static func secondInstallation(
-        _ household: BandHousehold, store: TrippingRecordStore, seed: UInt64
+        _ household: BandHousehold, store: TrippingRecordStore? = nil, keyring: (any BandKeyring)? = nil, seed: UInt64
     ) async throws -> (engine: BandSyncEngine, y: UUID, z: UUID, location: BandLocation) {
         let a = household.devices[0]
         var generator = SeededGenerator(seed: seed)
         let engine = Self.admittingEngine(
-            of: a, household: household, switchboard: MergeSwitch(failing: []), store: store)
+            of: a, household: household, switchboard: MergeSwitch(failing: []), store: store, keyring: keyring)
         try await engine.sync()
         let second = await household.device(a.deviceID)
         try await second.pull()
@@ -346,5 +405,45 @@ extension AdversarialBandSyncTests {
         let again = try #require(try await household.publishedBand(of: household.devices[0], index: 5))
         #expect(again.records.contains { $0.key.recordID == y } && again.records.contains { $0.key.recordID == z })
         #expect(try await engine.currentState().quarantine.allSatisfy { $0.record.key.recordID != y })
+    }
+}
+
+/// The thirteenth review of ADR 0011's phase 1: findings R13-1 (a failure of local storage while a copy is verified stops
+/// the sync) and R13-3 (an error the keyring's port does not name, from `verifyBand` or `openBand`, is the keyring's
+/// failure). Part of "Adversarial: sync state (prototype)".
+extension AdversarialBandSyncTests {
+    /// The objects of this device's own bands on the transport, by name.
+    private static func ownCopies(of a: BandTestClient, in household: BandHousehold) async -> [String: [UInt8]] {
+        let prefix = BandLocation.prefix(H.vault, device: a.deviceID)
+        return await household.base.allObjects.filter { $0.key.hasPrefix(prefix) }
+    }
+
+    /// Review finding R13-1. Threat: none; a database that fails (a full disk, a damaged file) under the read the
+    /// production keyring makes while verifying a band (`loadAccount`, the vault directory), during a publish's join of
+    /// this device's own band. R12-2 made such a failure stop the sync everywhere but the verification loop, which took
+    /// it for a refused copy: the copy counted as read, and the publish wrote the band over it unread, losing from the
+    /// transport whatever it held beyond the store and the stash (a second installation's versions, a hand-on, after
+    /// A8). The failure now stops the sync: nothing is refused or remembered, the copies on the transport are as they
+    /// were, and the next sync writes the band with both installations' items.
+    @Test("a storage failure while verifying an own band's copy stops the sync, and no copy is written over")
+    func storageFailureVerifyingAnOwnCopyStopsTheSync() async throws {
+        let household = await H.make(1)
+        try await household.settle()
+        let a = household.devices[0]
+        let keyring = CallTripKeyring(base: a.keyring)
+        let (engine, y, z, location) = try await Self.secondInstallation(household, keyring: keyring, seed: 0x5311)
+        try await engine.pull()
+        let copies = await Self.ownCopies(of: a, in: household)
+        await keyring.arm(.verify, DiskFailure())
+
+        await #expect(throws: DiskFailure.self) { try await engine.publish() }
+        #expect(await Self.ownCopies(of: a, in: household) == copies)
+        let state = try await engine.currentState()
+        #expect(state.refused.isEmpty && state.quarantine.isEmpty)
+
+        let healed = try await engine.sync()
+        #expect(healed.bandsWritten.contains(location.index))
+        let band = try #require(try await household.publishedBand(of: a, index: location.index))
+        #expect(band.records.contains { $0.key.recordID == y } && band.records.contains { $0.key.recordID == z })
     }
 }

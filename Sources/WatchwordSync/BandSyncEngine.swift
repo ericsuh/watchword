@@ -856,6 +856,8 @@ public actor BandSyncEngine {
                 } catch let error where Self.defers(error) {
                     deferred = true
                     report.deferred.append(location.name)
+                } catch let error where Self.isFatal(error) {
+                    throw error
                 } catch {
                     outcome.note(error)
                     report.rejected.append(BandRejection(name: location.name, reason: Self.reason(error)))
