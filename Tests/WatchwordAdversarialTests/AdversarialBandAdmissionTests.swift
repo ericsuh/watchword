@@ -43,7 +43,7 @@ private struct ForeignAdmitMerger: BandRecordMerger {
 /// `armReads` and `armCommits` do the same at every read of a kind's rows (`records(in:kind:)`) and every commit
 /// (review K6-2: the record store calls other than a join's read); `armReadsAfterCommit` arms the reads once the next
 /// commit has landed (review K7-3: `contents`, the first read a publish makes after its own band's join commits).
-private actor TrippingRecordStore: RecordStore {
+actor TrippingRecordStore: RecordStore {
     let base: InMemoryRecordStore
     private var armed: (key: RecordKey, error: any Error)?
     private var reads: (any Error)?

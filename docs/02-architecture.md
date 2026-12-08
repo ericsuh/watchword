@@ -1940,12 +1940,22 @@ engine yet; the engine switch is a later slice. Built and tested on Linux only (
   `knownKeyringErrorBeforeAdmissionStashesTheVersion`, since the store's would be a stop), and with room in the share
   costs that version alone, without holding the band (review K8-1). Of the merge of PR #24's
   seventeenth round: the stash's marks are settled at every load (`settleMarks` in `loadSettledState`, saved before
-  anything else, beside this branch's `stored` settling of pending deletions) and checked before every `put` in debug
-  builds (`marksSettled`); on this branch every write into an own slot of a carried kind is `park` or `stashUnopened`,
-  which mark what they insert, and every stop it adds (`endsPass`, `PublishStop`, `StoreStop`, `placedBand`'s) discards
-  the state it would have saved, except `settle`'s, which saves the committed join with the unplaced keys, and every
-  insert in that join is `park` or `stashUnopened`, which mark: so it needed no marking of its own (review K8-3 found
-  the exception left out). A held band costs two fetches, joins and passes over the stash per `sync()`, and
+  anything else, beside this branch's `stored` settling of pending deletions) and, since the eighteenth, settled again
+  before every band's counter reservation in every configuration (a debug build traps there) and checked before every
+  `put` in debug builds (`marksSettled`); on this branch every write into an own slot of a carried kind is `park` or
+  `stashUnopened`, which mark what they insert, and every stop it adds (`endsPass`, `PublishStop`, `StoreStop`,
+  `placedBand`'s) discards the state it would have saved, except `settle`'s, which saves the committed join with the
+  unplaced keys, and every insert in that join is `park` or `stashUnopened`, which mark: so it needed no marking of its
+  own (review K8-3 found the exception left out). Of the merge of PR #24's eighteenth round: an entry refused for its
+  own bytes (`refusesTheEntry`: `isIntrinsic` less `wrongBand`) leaves the own slot with its mark, in the record loop
+  and the retry, from their catch-all arms, which on this branch follow the stop arms (`isFatal`, `endsPass`), so no
+  stop (the keyring's `.other` or `notPermitted`, an error of no known type, a `StoreStop`, a `StorageFailure`) takes an
+  entry out, and a stop met later in the same copy or retry discards the unstash with the state; `settle`'s saving stop
+  saves only a refusal's eviction, beside its keep-aside (`refusedEntryStaysThroughAStop`). The stash join refuses an
+  entry that does not parse, a step that calls no port, and a stop later in that join discards the refusal
+  (`knownStoreErrorInTheStashJoinKeepsTheEntry`); only an own slot keeps marks (R17-4); and the repairing settle sits
+  after this branch's `contents` and `handOn` reads, with no stash write between the reservation's save and the `put`.
+  A held band costs two fetches, joins and passes over the stash per `sync()`, and
   is named twice in `deferred`, which lists occasions (R15-2), only where the pull neither locks nor stops: after one
   that does, `sync()` publishes nothing, so the band is fetched once.
 - **Open.** A band entry's `device` (who wrote the record version) is the carrier's claim, not authenticated per entry;
