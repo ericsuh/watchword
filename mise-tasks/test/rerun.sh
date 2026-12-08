@@ -17,7 +17,14 @@ first_run() {
   # framework ran, and the flaky-test list is this run's alone.
   rm -f "$stem.xunit.xml" "$stem.xunit-swift-testing.xml" "$stem.retry.log" "$stem.retry.xunit.xml" \
     "$stem.retry.xunit-swift-testing.xml" "$stem.retry-ids.txt" "$flaky"
-  swift test "$@" --xunit-output "$stem.xunit.xml" 2>&1 | tee "$log"
+  local status=0 file
+  swift test "$@" --xunit-output "$stem.xunit.xml" 2>&1 | tee "$log" || status=$?
+  # Say which xUnit files this toolchain wrote: the re-run depends on them, and a toolchain that writes no Swift
+  # Testing file would otherwise only show up the day a Swift Testing test fails.
+  for file in "$stem.xunit.xml" "$stem.xunit-swift-testing.xml"; do
+    if [ -f "$file" ]; then echo "xUnit file written: $file"; else echo "xUnit file not written: $file"; fi
+  done
+  return "$status"
 }
 
 retry_failed_tests() {
