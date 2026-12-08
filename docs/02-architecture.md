@@ -1849,7 +1849,13 @@ engine yet; the engine switch is a later slice. Built and tested on Linux only (
   `notPermitted` and `other` (`trustedKeyUnavailable` defers that band, and the pull reads on), at a keyring call of a
   publish all three (a publish that cannot place a record cannot write its band), at a merger call `notPermitted`
   alone. The report names the keyring's answer as given, also where a publish's tagged call ran inside another
-  (review K5-6).
+  (review K5-6). Of the merge of PR #24's eleventh round: the record loop parks an own band's version only where its
+  join saw it open (review finding R11-2) and otherwise holds the band back; on this branch every failure before that
+  point is classified above it (a deferral, a lock, a stop, the bytes', `admissionFailed`, a storage failure), so an
+  error the engine does not know at the band digest ends the pass as a stop (`.other`, review K4-3) and the hold-back
+  is defence in depth. An entry that opens in the stash join marks its band dirty whoever of `handOn`'s carriers
+  carried it (R11-1); placing it asks the current key's band digest, where a lock defers the placement and, now, ends
+  the pull (K5-2).
 - **Open.** A band entry's `device` (who wrote the record version) is the carrier's claim, not authenticated per entry;
   the carrier itself is bound twice (the context's record ID and the signed name). `verifyBand` evaluates this
   account's registry only and does not ask whether an author's ID commits to the account (Z157, Z162): right for a
