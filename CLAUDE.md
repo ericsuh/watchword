@@ -37,6 +37,7 @@ mise run test                                          # Swift Testing + XCTest;
 mise run test --filter WatchwordGeneratorTests.PasswordGeneratorTests   # one Swift Testing suite, by type name
 mise run test --filter WatchwordMatchingTests.ItemRankerTests   # one XCTest class; a filter matching no test fails
 mise run test --coverage                               # also writes an llvm-cov report to coverage.txt
+                                                       # a failed test is re-run once, alone, and reported if it passed then; --no-retry
 mise run test:adversarial                              # security suite only (its own CI job)
 mise run test:long --seed 1234                         # the nightly long randomised run; replay a nightly's seed
 mise run test:scripts                                  # the repository's own scripts (workflow steps, app tasks, audits, cloud-setup.sh), against stand-in tools
@@ -1351,13 +1352,21 @@ skipped this step kept adding bugs to the mechanisms they introduced; rounds tha
 
 - **Flaky tests are bugs.** A test that fails and then passes with nothing changed points at a test that is poorly
   abstracted, misses a checkpoint (it acts before the state it needs exists), leaves asynchronous work unawaited or
-  undetected, or sits on unreliable test infrastructure. CI retries a failed app test once (`mise run app:test`), but a
-  retry is a safety net: a test that passed only on a retry is reported (the job summary and a `::warning::`), and is
-  fixed at its root cause on its own branch and worktree, following the rule-first policy above, so that it never needs
-  the retry. Never fix a flake with a longer timeout, a sleep, or a skip. Check a fix by repetition with no retry
+  undetected, or sits on unreliable test infrastructure. CI retries a failed app test once (`mise run app:test`), and
+  re-runs a failed package test once, alone (`mise run test`, `test:adversarial`), but a retry is a safety net: a test
+  that passed only on a retry is reported (the job summary, a `::warning::` and a `flaky-tests.txt`), and is fixed at
+  its root cause on its own branch and worktree, following the rule-first policy above, so that it never needs the
+  retry. Never fix a flake with a longer timeout, a sleep, or a skip. Check a fix by repetition with no retry
   (`mise run app:test <platform> --only-testing <id> --repeat 30`, or `mac-run.yml`'s `repeat` input from a cloud
-  session). The package tests (`mise run test`) have no retry and must not get one: they are deterministic by design
-  (seeded randomness, an injected clock, no sleeps), so a failure there is a failure.
+  session; for a package test, `mise run test --no-retry --filter <id>` in a loop). The package tests aim to be
+  deterministic (seeded randomness, an injected clock, no sleeps), but they flake too: a month of runs found four
+  (`AdversarialSharedVaultAttributionTests.lateRenameStoredAgain`, `ItemMergeLawTests`' random histories,
+  `AdversarialArchiveTests.lockWinsDuringArchiveDerivation`, `SyncSimulationTests`). Their re-run
+  (`mise-tasks/test/rerun.py`) selects exactly the failed tests, from the xUnit files `swift test --xunit-output`
+  writes, and runs nothing when it cannot account for the whole failure (a crash, a target that reported failures
+  with no failed test named, more than 20 failures). The gates that both frameworks and every adversarial suite ran
+  read the first run; a suite that failed there counts only if its re-run passed, and a re-run never makes present a
+  suite the first run did not run to its end.
 - **Mutation checks** run with `mise run test:mutate <mutants.json>`, never by editing a checkout: an agent that
   mutated a worktree in place and was interrupted (a container restart) left the mutant there. The file lists each
   mutant's `name`, `file`, exact `find` (it must match exactly once in HEAD's file, or the mutant is an ERROR), `replace`
@@ -1412,7 +1421,8 @@ skipped this step kept adding bugs to the mechanisms they introduced; rounds tha
   `screenshots.yml` and `ci.yml`'s `Required checks`, and the supply-chain gates themselves (`audit:actions`, the adversarial-suite check,
   `audit:mise-pins`, `assert-no-dependencies.sh` with its `Apps/project.yml` allowlist, `assert-unsafe-confined.sh`'s
   test-hook check, the app tasks' resolved-package
-  check, `app:release` and `app:test`'s retry and flaky-test report, `ci:gate`'s `--repeat`, `test:mutate`,
+  check, `app:release` and `app:test`'s retry and flaky-test report, `ci:gate`'s `--repeat`, the package tests' re-run
+  of failed tests (`rerun.sh`, `rerun.py`) and the suite check across it, `test:mutate`,
   `cloud-setup.sh`), each run
   as it is against stand-ins for `gh`, `curl`, `mise`, `xcrun`, `sips`, `swift`, `xcodebuild` and `gpg`. Standard library
   only, Python 3.9 syntax (Xcode's `python3`), and bash that macOS's 3.2 runs. A change to one of those scripts needs

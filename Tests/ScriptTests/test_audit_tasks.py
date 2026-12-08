@@ -83,7 +83,7 @@ class AdversarialSuitesTests(support.ScriptTestCase):
             ('➜ Suite "Adversarial: crypto core" skipped.', "skipped or failed"),
             ('➜ Suite "Adversarial: crypto core" skipped: "not today"', "skipped or failed"),
             ('◇ Suite "Adversarial: crypto core" started.', "missing"),
-            ('✘ Suite "Adversarial: crypto core" failed after 0.2 seconds with 1 issue.', "skipped or failed"),
+            ('✘ Suite "Adversarial: crypto core" failed after 0.2 seconds with 1 issue.', "failed"),
         ):
             with self.subTest(line=line):
                 result = self.check(self.full_log(without=("crypto core",)) + [line])
@@ -113,6 +113,51 @@ class AdversarialSuitesTests(support.ScriptTestCase):
                 result = self.check(self.full_log(without=("crypto core",)) + lines)
                 self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
                 self.assertIn("::error::Adversarial suite skipped or failed: crypto core\n", result.stdout)
+
+    def check_with_retry(self, lines, retry_lines):
+        """check_adversarial_suites with the log of the re-run of the failed tests (mise-tasks/test/rerun.sh)."""
+        self.install("uname", "#!/bin/sh\necho Linux\n")
+        log = self.write("test.log", "\n".join(lines) + "\n")
+        retry = self.write("test.retry.log", "\n".join(retry_lines) + "\n")
+        command = ["bash", "-c", 'source "$1" && check_adversarial_suites "$2" "$3"', "check", SUITES, log, retry]
+        return self.run_process(command)
+
+    FAILED = '✘ Suite "Adversarial: crypto core" failed after 0.2 seconds with 1 issue.'
+
+    def test_a_failed_suite_counts_only_if_its_re_run_passed(self):
+        base = self.full_log(without=("crypto core",), darwin=False) + [self.FAILED]
+        result = self.check_with_retry(base, ["◇ Test run started.", passed("crypto core")])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Adversarial suite failed, then passed when its failed tests were re-run: crypto core\n",
+                      result.stdout)
+        for name, retry in (
+            ("no pass", ["◇ Test run started."]),
+            ("failed again", [self.FAILED]),
+            ("passed twice", [passed("crypto core"), passed("crypto core")]),
+            ("a pass inside a title", [f'✔ Test "{passed("crypto core")}" passed after 1 seconds.']),
+        ):
+            with self.subTest(case=name):
+                result = self.check_with_retry(base, retry)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("::error::Adversarial suite failed: crypto core\n", result.stdout)
+
+    def test_a_re_run_never_makes_present_a_suite_that_did_not_run_to_its_end(self):
+        """The re-run selects only failed tests, so the suite's pass there says nothing about a suite the first run
+        did not finish, skipped, or reported in two ways."""
+        retry = [passed("crypto core")]
+        for name, lines, expected in (
+            ("missing", [], "missing"),
+            ("started only", ['◇ Suite "Adversarial: crypto core" started.'], "missing"),
+            ("skipped", ['➜ Suite "Adversarial: crypto core" skipped.'], "skipped or failed"),
+            ("failed and skipped", [self.FAILED, '➜ Suite "Adversarial: crypto core" skipped.'], "skipped or failed"),
+            ("failed beside a pass", [self.FAILED, passed("crypto core")], "skipped or failed"),
+            ("failed twice", [self.FAILED, self.FAILED], "skipped or failed"),
+            ("a failure inside a title", [f'✘ Test "{self.FAILED}" failed after 1 seconds.'], "skipped or failed"),
+        ):
+            with self.subTest(case=name):
+                result = self.check_with_retry(self.full_log(without=("crypto core",), darwin=False) + lines, retry)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn(f"::error::Adversarial suite {expected}: crypto core\n", result.stdout)
 
     def test_a_suite_reported_passed_twice_is_not_trusted(self):
         """One of the two lines is not Swift Testing's, and the check cannot tell which."""
@@ -199,7 +244,8 @@ class AdversarialSuitesTests(support.ScriptTestCase):
     def test_the_adversarial_task_checks_for_skipped_tests(self):
         with open(os.path.join(support.ROOT, "mise-tasks", "test", "adversarial"), encoding="utf-8") as handle:
             text = handle.read()
-        self.assertIn('\ncheck_adversarial_suites "$log"\nno_skipped_tests "$log"\n', text)
+        self.assertIn('\ncheck_adversarial_suites "$log" ${retry_log:+"$retry_log"}\nno_skipped_tests "$log"\n'
+                      '[ -z "$retry_log" ] || no_skipped_tests "$retry_log"\n', text)
 
     def test_the_name_in_a_test_s_title_or_output_is_not_the_suite(self):
         for line in (
