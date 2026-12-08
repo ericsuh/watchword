@@ -443,6 +443,44 @@ extension AdversarialVaultSyncTests {
         _ = try await keyring.currentKeyID(vaultID: own)
     }
 
+    /// Threat: A8 (§2), malware with the person's file access on one of the owner's own devices, deletes the account's
+    /// shared-marker rows as in K1-1, so that after a relaunch only the signed sharing state says the never-rotated
+    /// vault V is shared. The session is then configured for sharing twice, the second time while a load of the first
+    /// configuration's store (here an empty one: a store not yet moved into place, or another container) is in flight
+    /// (review K3-1). Before the fix that load, finishing after the second configuration, marked the state loaded from
+    /// the store that does not list V, and the band keyring served V as private for the session, outside §8.10's judge.
+    /// Now the earlier load settles nothing: V is deferred while the new store is unread, and refused once it is read.
+    @Test("A8 deletes the markers and sharing is configured again during a load: the band keyring still refuses V")
+    func bandsReconfiguredDuringLoad() async throws {
+        let household = SharedVaultHousehold()
+        let (vaultID, owner, _) = try await household.household(roles: [.readWrite])
+        let store = try #require(owner.vault.store as? InMemoryRecordStore)
+        let markers = await store.records(in: owner.accountID, kind: .vaultDirectory)
+            .filter { $0.envelope.first == VaultSession.sharedMarkerTag }
+        #expect(!markers.isEmpty)
+        try await store.commit(StoreChange(deletions: markers.map(\.key)))
+
+        let relaunched = owner.vault.relaunched()
+        try await relaunched.session.unlock(password: TestVault.password)
+        let session = relaunched.session
+        let real = SharingSettings(
+            state: owner.state, contacts: owner.contacts, directory: household.directory,
+            shareAccess: owner.shareAccess, board: household.board)
+        let earlier = ListingHookSharingState(base: InMemorySharingStateStore())
+        await earlier.onNextListing { await session.configureSharing(real) }
+        await session.configureSharing(
+            SharingSettings(state: earlier, contacts: owner.contacts, directory: household.directory))
+        let keyring = VaultSyncAdapter(session: session)
+        await #expect(throws: SyncKeyringError.trustedKeyUnavailable) {
+            try await keyring.currentKeyID(vaultID: vaultID)
+        }
+        let refused = SyncKeyringError.notPermitted(vaultID)
+        await #expect(throws: refused) { try await keyring.currentKeyID(vaultID: vaultID) }
+        let keyID = try #require(await session.keys?.vaultKeys.values.first { $0.vaultID == vaultID }?.key.keyID)
+        await #expect(throws: refused) { try await keyring.bandDigest(of: UUID(), vaultID: vaultID, keyID: keyID) }
+        #expect(await keyring.trustedAuthors(vaultID: vaultID).isEmpty)
+    }
+
     /// Threat: A1, holding no key, forges a band signature of the form that verifies for every message under a
     /// small-order Ed25519 key (R the identity, S = 0; review finding R4), hoping some key it is checked against is
     /// one. No device key can be small-order (`DevicePublicKey` refuses it), so against the keys the registry holds the
@@ -492,5 +530,36 @@ extension AdversarialVaultSyncTests {
                 }
             }
         }
+    }
+}
+
+/// A sharing state store whose next listing (`sharedVaultIDs()`, the read every load of the sharing state starts with)
+/// runs a hook before it answers: what runs on the session while a load waits on that read. No test sleeps.
+actor ListingHookSharingState: SharingStateStore {
+    let base: any SharingStateStore
+    private var hook: (@Sendable () async -> Void)?
+
+    init(base: any SharingStateStore) {
+        self.base = base
+    }
+
+    func onNextListing(_ hook: @escaping @Sendable () async -> Void) {
+        self.hook = hook
+    }
+
+    func sharedVaultIDs() async throws -> [UUID] {
+        if let hook {
+            self.hook = nil
+            await hook()
+        }
+        return try await base.sharedVaultIDs()
+    }
+
+    func value(_ key: SharingStateKey, vaultID: UUID) async throws -> [UInt8]? {
+        try await base.value(key, vaultID: vaultID)
+    }
+
+    func setValue(_ value: [UInt8]?, for key: SharingStateKey, vaultID: UUID) async throws {
+        try await base.setValue(value, for: key, vaultID: vaultID)
     }
 }
