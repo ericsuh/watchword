@@ -454,10 +454,12 @@ public actor BandSyncEngine {
     /// `stashUnopened` mark what they insert, `keep` writes only slots of kinds this build passes over, and `unstash`
     /// takes the mark with the entry.
     ///
-    /// Any other slot keeps only marks on entries it holds (review findings R16-2 and R16-3): a mark naming an entry the
-    /// slot lacks (planted, A8, or left by a faulty build on an entry that joined or was refused for its bytes) is
-    /// dropped before any read could carry that entry into the slot, so a mark keeps an entry but never adds one, and an
-    /// entry taken out for its bytes is never brought back to be signed and handed on (departure 7).
+    /// An own slot of a kind this build passes over keeps only marks on entries it holds (review findings R16-2 and
+    /// R16-3): a mark naming an entry the slot lacks (planted, A8, or left by a faulty build on an entry that joined or
+    /// was refused for its bytes) is dropped before any read could carry that entry into the slot, so a mark keeps an
+    /// entry but never adds one, and an entry taken out for its bytes is never brought back to be signed and handed on
+    /// (departure 7). Another carrier's slot keeps none (review finding R17-4): no write here marks one, and a mark
+    /// planted there (A8) would keep its entry against every later band of that carrier, which replaces the slot.
     ///
     /// One pass over the stash per load; a slot is written only where its marks change.
     private func settleMarks(_ state: inout BandSyncState) -> Bool {
@@ -471,10 +473,11 @@ public actor BandSyncEngine {
         return changed
     }
 
-    /// What `settleMarks` makes `kept.unjoined`.
+    /// What `settleMarks` makes `kept.unjoined`: every entry of an own slot of a carried kind (R16-1), the marks an own
+    /// slot of a kind passed over holds on its own entries (R16-2), and none on another carrier's slot (R17-4).
     private func settledMarks(_ key: StashKey, _ kept: StashedEntries) -> Set<OpaqueBandRecord> {
-        key.carriedBy == deviceID && carriedKind(key.rawKind) != nil
-            ? kept.records : kept.unjoined.intersection(kept.records)
+        guard key.carriedBy == deviceID else { return [] }
+        return carriedKind(key.rawKind) != nil ? kept.records : kept.unjoined.intersection(kept.records)
     }
 
     /// Whether `settleMarks` would change nothing: what every write of a band may assume (review finding R16-1).
@@ -614,9 +617,10 @@ public actor BandSyncEngine {
     /// fetching its bands again.
     ///
     /// An entry with a live version not yet opened here (`StashedEntries.opened`) is admitted first, before U5's reach
-    /// check, and marked once it opens: only a marked entry goes into this device's bands (decision 7; review finding
-    /// R10-1). One whose admission fails for a reason of this device's own (`admissionFailed`) stays unmarked, named in
-    /// `recordsRefused`, held from every write of its band (`unopenedHeld`), and admitted again at the next pull. A write
+    /// check, and marked opened once it opens: only an entry marked opened goes into this device's bands (decision 7;
+    /// review finding R10-1). One whose admission fails for a reason of this device's own (`admissionFailed`) stays, not
+    /// marked opened, named in `recordsRefused`, held from every write of its band (`unopenedHeld`), and admitted again
+    /// at the next pull. A write
     /// that holds an entry leaves it out without a mark that brings it back (its dirty mark is spent, and its fit no
     /// longer counts the entry, so `handOnWaiting` may be cleared), so wherever `handOn` takes the entry (its carrier is
     /// this device or a device retired here, `handsOn`), its band under the current key is marked dirty when it opens,
@@ -625,11 +629,19 @@ public actor BandSyncEngine {
     /// Placing it needs the key: if that defers, the entry is not marked, and the next pull tries again.
     ///
     /// An own band's version that did not open when its band was joined (its admission failed or waited for a key, or
-    /// something before admission failed for a reason of this device's own) is here too, kept under this device,
-    /// unmarked (`stashUnopened`, review finding R12-1): the band was written without it, and this is where it rejoins.
+    /// something before admission failed for a reason of this device's own) is here too, kept under this device, not
+    /// marked opened (`stashUnopened`, review finding R12-1): the band was written without it, and this is where it
+    /// rejoins.
     ///
     /// Every entry of an own slot of a kind this device carries is marked as a version it keeps for its band
     /// (`StashedEntries.unjoined`) before this join runs: at the load (`settleMarks`, review findings K6-1 and R16-1).
+    ///
+    /// An entry that does not parse as a record of its slot's kind is refused for its bytes (review finding R17-3):
+    /// named, and taken out with its marks, never skipped, where it stayed for good, marked for every downgrade, counted
+    /// in the share of unopened versions and held from every write of its band. It cannot be kept aside (the quarantine
+    /// keeps records), so it is dropped, which loses no version: every entry the stash takes from a band was read by the
+    /// same entry reader (`BandPayload.parse` reads passed-over entries through it too), so only a planted one (A8)
+    /// fails here.
     private func joinStashedVersions(state: inout BandSyncState, report: inout BandSyncReport) async throws {
         let learned = state.stash.filter { key, _ in carriedKind(key.rawKind) != nil }
             .flatMap { key, kept in kept.records.map { (key: key, kept: $0) } }
@@ -650,9 +662,15 @@ public actor BandSyncEngine {
         var joined: [BandRecord] = []
         for (key, kept) in learned {
             let name = "stash/" + key.carriedBy.uuidString
-            guard let kind = carriedKind(key.rawKind),
-                let record = try? BandPayload.record(kept, kind: kind, vaultID: vaultID)
-            else { continue }
+            guard let kind = carriedKind(key.rawKind) else { continue }
+            let record: BandRecord
+            do {
+                record = try BandPayload.record(kept, kind: kind, vaultID: vaultID)
+            } catch {
+                report.recordsRefused.append(BandRejection(name: name, reason: Self.reason(error)))
+                Self.unstash(kept, at: key, in: &next)
+                continue
+            }
             let before = working
             do {
                 let version = try checkRecord(record)
@@ -1048,8 +1066,14 @@ public actor BandSyncEngine {
                         // that failed, an invalid merge result) is kept for the band in the stash, marked opened, to be
                         // carried on beside the store's version (N2, R5-1, R6-1). One it refused before it could judge
                         // it (an error outside its port's contract, a store's, before admission) is not opened: as for
-                        // a version whose admission failed, it is kept for the band in the stash unmarked, never carried
-                        // on (review finding R11-2), and costs that version alone (review finding R12-1).
+                        // a version whose admission failed, it is kept for the band in the stash, not marked opened,
+                        // never carried on (review finding R11-2), and costs that version alone (review finding R12-1).
+                        // One refused for its own bytes leaves the own slot with its marks, as the stash join's refusal
+                        // takes it out (review finding R17-3): kept there, marked, a downgraded build before the next
+                        // pull would sign it and hand it on (departure 7).
+                        if location.device == deviceID, Self.refusesTheEntry(error) {
+                            Self.unstash(OpaqueBandRecord(record), at: StashKey(record, carriedBy: deviceID), in: &next)
+                        }
                         if location.device == deviceID, !Self.isIntrinsic(error) {
                             if recordOpened {
                                 Self.park(record, carriedBy: deviceID, in: &next)
@@ -1254,13 +1278,13 @@ public actor BandSyncEngine {
     }
 
     /// Keeps an own band's version this device has not opened (its admission failed or waits for a key, or something
-    /// before admission failed for a reason of this device's own) in the stash under `carrier`, this device, unmarked
-    /// (review finding R12-1): byte for byte, never dropped and never in the quarantine, where versions another device
-    /// planted would count against this device's own share. Called only through `keepUnopened`, within the share of such
-    /// versions (review finding R13-2). `handOn` holds it from every write of its band and names it
+    /// before admission failed for a reason of this device's own) in the stash under `carrier`, this device, not marked
+    /// opened (review finding R12-1): byte for byte, never dropped and never in the quarantine, where versions another
+    /// device planted would count against this device's own share. Called only through `keepUnopened`, within the
+    /// share of such versions (review finding R13-2). `handOn` holds it from every write of its band and names it
     /// (`unopenedHeld`, decision 7), so the band is written without it; `joinStashedVersions` admits it again at every
-    /// pull, and once it opens marks it and its band dirty (R11-1), so the band is written again with it. A mark it
-    /// already has is kept. Its erasure, if it carries one this device has not joined, waits with it.
+    /// pull, and once it opens marks it opened and its band dirty (R11-1), so the band is written again with it. A mark
+    /// it already has is kept. Its erasure, if it carries one this device has not joined, waits with it.
     ///
     /// It is kept as a version this device could not join (`StashedEntries.unjoined`, review finding K6-1): the band is
     /// written without it, so the stash is the only copy this device holds, and a later copy of the band read whole, even
@@ -1304,8 +1328,8 @@ public actor BandSyncEngine {
 
     /// What the share of this device's unopened versions has left, in entries and bytes (review finding R13-2): the
     /// share is `maximumStashedPerDevice` and `maximumStashedBytesPerDevice` times `(1 + R)^2`, R the devices revoked
-    /// here, less the unmarked entries of kinds this device carries that the stash keeps under this device. What a
-    /// revoked carrier's hand-on can bring into it is at most that carrier's own share, `(1 + R)` times the bound
+    /// here, less the entries not marked opened, of kinds this device carries, that the stash keeps under this device.
+    /// What a revoked carrier's hand-on can bring into it is at most that carrier's own share, `(1 + R)` times the bound
     /// (`keep`), and there are R of them, so the share holds every one of them and this device's own `(1 + R)` besides
     /// (a second installation, A8, a failure of the reader's own): a revoked member never reaches the hold. A bound that
     /// overflows leaves room unbounded. Counting passes over the whole stash, once per band that needs room: a band
@@ -1388,6 +1412,12 @@ public actor BandSyncEngine {
                 working = before
                 outcomes[entry.name, default: .accepted].note(error)
                 refuse(entry.record, carriedBy: entry.carriedBy, name: entry.name, error, state: &next, report: &report)
+                // As in the record loop: an own band's version refused for its own bytes leaves the own slot with its
+                // marks (review finding R17-3); the publish's join of its copy runs this retry too.
+                if entry.carriedBy == deviceID, Self.refusesTheEntry(error) {
+                    Self.unstash(
+                        OpaqueBandRecord(entry.record), at: StashKey(entry.record, carriedBy: deviceID), in: &next)
+                }
                 notJoined.append((entry, intrinsic: Self.isIntrinsic(error)))
             }
         }
@@ -1516,7 +1546,9 @@ public actor BandSyncEngine {
                 // What the slot kept as versions this device could not join stays, read whole or not (review finding
                 // K6-1): such a slot exists only after a downgrade, and the band may lack them because this device left
                 // them out, so the copy is no evidence that anything holds them. Each mark names an entry the slot
-                // holds (`settleMarks`, at the load: review finding R16-2), so this keeps entries and adds none.
+                // holds (`settleMarks`, at the load: review finding R16-2), so this keeps entries and adds none, and
+                // only an own slot has marks (the same load, review finding R17-4), so another carrier's later band
+                // replaces its slot whatever was planted there.
                 next.records.formUnion(before.unjoined)
                 next.unjoined = before.unjoined
             }
@@ -2078,9 +2110,21 @@ public actor BandSyncEngine {
                 let records = Array(own.values)
                 let handOn = try await handOn(of: index, keyID: keyID, state: state)
                 let slots = handOn.slots
+                // The rule every write keeps (review finding R16-1): each entry kept for an own band, of a carried
+                // kind, is marked, and no mark names an entry its slot lacks or lies on another carrier's slot. Settled
+                // at the load and kept by every write into the stash since, so this changes nothing on any path known;
+                // it is here for one that breaks the rule (review finding R17-2). A debug build traps; a release build,
+                // where an assertion is compiled out, settles the marks here instead, and the counter reservation's save
+                // below stores them before the `put`. `settleMarks` is the condition, never an assertion's argument, so
+                // it runs in every configuration. Nothing between here and the save writes the stash.
+                if settleMarks(&state) {
+                    assertionFailure("a band about to be written with the stash's marks unsettled")
+                }
                 let (counter, overflow) = state.counter.addingReportingOverflow(1)
                 guard !overflow else { throw BandSyncError.counterExhausted }
-                // The counter is reserved before the upload, so a crash never reuses it.
+                // The counter is reserved before the upload, so a crash never reuses it. This save also stores the marks
+                // just settled: the tripwire before the `put` vouches for the stored row as well as the state in memory
+                // only because nothing writes the stash between this save and the `put` (review finding R17-2).
                 state.counter = counter
                 try await stateStore.saveBandState(state)
                 var counters = state.ownCounters
@@ -2132,9 +2176,8 @@ public actor BandSyncEngine {
                     tooLarge(location, handOn: handOn, report: &report)
                     break
                 }
-                // The rule every write keeps (review finding R16-1): each entry kept for an own band, of a carried
-                // kind, is marked, and no mark names an entry its slot lacks. Settled at the load and kept by every
-                // write into the stash since; a tripwire for a path that breaks it, in debug builds only.
+                // The marks settled before the counter reservation, unchanged since (R16-1, R17-2): a debug tripwire for
+                // a stash write between that save and this `put`.
                 assert(marksSettled(state), "a band written with the stash's marks unsettled")
                 do {
                     let token = try await transport.put(location.name, contents: bytes, expecting: read.token)
@@ -2443,6 +2486,15 @@ public actor BandSyncEngine {
             return true
         default: return false
         }
+    }
+
+    /// Whether a record's refusal takes an entry of the same bytes out of this device's own slot (review finding R17-3):
+    /// a refusal for its bytes (`isIntrinsic`) by a check of the entry itself, which the stash join would make too, never
+    /// `wrongBand`, which says where a copy put the record, not what it is: the same bytes in their own band are a
+    /// version like any other, and a second installation's misfiled copy must take nothing out of the slot.
+    static func refusesTheEntry(_ error: any Error) -> Bool {
+        if case .wrongBand? = error as? BandRejectionReason { return false }
+        return isIntrinsic(error)
     }
 
     static func admissionFailed(_ error: any Error) -> Bool {

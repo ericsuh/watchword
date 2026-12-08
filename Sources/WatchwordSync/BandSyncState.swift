@@ -95,11 +95,13 @@ public struct StashedEntries: Hashable, Sendable {
     /// device left them out (held unopened, or past the room), so a later copy of the band that lacks them says nothing
     /// about them, and `keep` never replaces them, even once a build that no longer carries the kind reads the band whole
     /// (a downgrade). They leave only by the invariant's exits (`unstash`: a join, or a refusal for their bytes, which
-    /// takes the mark with the entry). Always a subset of `records` (review findings R16-2 and R16-3): the load drops a
-    /// mark on an entry the slot lacks, so a mark keeps an entry and never adds one. Only an own slot has them; a build
-    /// that does not carry the kind hands them on unread, as every entry of such a kind (departure 9), and an upgrade
-    /// joins those that open (the rest stay, review finding R13-5). Phase 2 persists them in the signed band state's
-    /// first released format (ADR 0011, "Phase 2 needs").
+    /// takes the mark with the entry in the run that refuses it, whichever loop does: review finding R17-3). Always a
+    /// subset of `records` (review findings R16-2 and R16-3): the load drops a mark on an entry the slot lacks, so a
+    /// mark keeps an entry and never adds one. Only an own slot has them: the load drops any on another carrier's slot,
+    /// where a planted one would keep its entry against that carrier's later bands (review finding R17-4). A build that
+    /// does not carry the kind hands them on unread, as every entry of such a kind (departure 9), and an upgrade joins
+    /// those that open (the rest stay, review finding R13-5). Phase 2 persists them in the signed band state's first
+    /// released format (ADR 0011, "Phase 2 needs").
     public var unjoined: Set<OpaqueBandRecord>
 
     public init(
