@@ -341,6 +341,38 @@ struct AdversarialVaultSyncTests {
         await #expect(throws: SyncKeyringError.locked) { try await adapter.sign([1, 2, 3], at: location) }
     }
 
+    /// Review finding K4-1. Threat: A1 (or a revoked device, A2's residual) puts a version into a band that does not
+    /// open: altered ciphertext, a cut envelope, a row moved to another record. The production sealer must say so as
+    /// the bytes' (`BandAdmissionError.doesNotOpen`), and only then: a key this device does not hold for the row's
+    /// vault, or a locked vault, is the reader's own, so that a genuine band is never remembered refused for its bytes
+    /// because of a failure of this device's.
+    @Test("the band merger over the vault's sealer names only the row's own failures as not opening")
+    func admitClassifiesOnlyTheRowsFailures() async throws {
+        let f = try await Self.fixture()
+        let adapter = VaultSyncAdapter(session: f.b.session)
+        let merger = ItemRecordMerger(sealer: adapter, deviceID: Self.deviceB)
+        let row = try #require(try await f.b.store.records(in: f.vaultID, kind: .item).first)
+        try await merger.admit(row)
+        var altered = row
+        altered.envelope[altered.envelope.count - 1] ^= 0x01
+        var cut = row
+        cut.envelope = Array(row.envelope.prefix(20))
+        var moved = row
+        moved.recordID = UUID()
+        for bad in [altered, cut, moved] {
+            await #expect(throws: BandAdmissionError.doesNotOpen(bad.recordID)) { try await merger.admit(bad) }
+        }
+        var unheld = row
+        unheld.keyID = UUID()
+        await #expect(throws: VaultError.unknownVault(row.vaultID)) { try await merger.admit(unheld) }
+        #expect(VaultSyncAdapter.rowDoesNotOpen(VaultError.recordMismatch(row.recordID)))
+        #expect(VaultSyncAdapter.rowDoesNotOpen(ItemCodecError.malformedPayload))
+        #expect(!VaultSyncAdapter.rowDoesNotOpen(VaultError.unknownVault(row.vaultID)))
+        #expect(!VaultSyncAdapter.rowDoesNotOpen(CryptoError.nonceReuseDetected))
+        await f.b.session.lock()
+        await #expect(throws: SyncKeyringError.locked) { try await merger.admit(row) }
+    }
+
     /// Threat: an insider device signs an object in another device's stream. The keyring refuses to sign as anyone
     /// but this device; `insiderCannotWriteAsAnotherDevice` shows a device that signs anyway is refused by the
     /// others, because each device's signature is checked against its own key in the registry (D9).

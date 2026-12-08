@@ -1800,6 +1800,20 @@ engine yet; the engine switch is a later slice. Built and tested on Linux only (
   band names the counter. A local storage failure is not the keyring's: any `StorageFailure` (`SQLiteRecordStore`
   lets its connection's failure through, and a keyring or merger that reads the store passes it on) ends the sync as
   a thrown error, as in the log engine, wherever it arrives; a transport's error keeps its own handling.
+- **Beside a lock, and at the merger** (the merge of PR #24's R8 and R9 rounds into this branch). A lock and a stop are
+  both reports, never throws, and each error is one or the other (`locked` defers; it never ends a pass as a stop).
+  Neither hides the other: the first met ends the pass, and where one report carries both (a lock and then, finishing a
+  join already committed, a stop) `sync()` publishes nothing, the caller acts on `locked`, and the next sync's first
+  question asks about the vault again. A publish reports a lock anywhere in it (R9-2, K4-6) and the stop beside it. A
+  stop met while a committed join's own writes are placed in their bands (`settle`) cannot leave that band unjoined any
+  more: as with a lock there, every band is marked to be written, the join's state is saved, the stop is reported, and
+  the pass ends after that band. At a merger call only the merger's verdict on the bytes is the bytes'
+  (`BandAdmissionError.doesNotOpen`, review finding K4-1); `notPermitted` reached through the merger ends the pass, as
+  at every merger call; a storage failure is thrown; a lock or a key not held defers; and every other failure of the
+  merger's, `SyncKeyringError.other` and an error of a type the engine does not know included, is the reader's own
+  (`admissionFailed` at `admit`, `mergeFailed` at a merge): the version is kept aside for now and its band fetched
+  again, or, in an own band, the band is not written this sync. The parking of an own band's versions out of reach
+  (review K3-2) asks the merger the same way.
 - **Open.** A band entry's `device` (who wrote the record version) is the carrier's claim, not authenticated per entry;
   the carrier itself is bound twice (the context's record ID and the signed name). `verifyBand` evaluates this
   account's registry only and does not ask whether an author's ID commits to the account (Z157, Z162): right for a

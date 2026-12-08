@@ -190,6 +190,41 @@ public struct BandPayload: Sendable, Hashable {
         return out
     }
 
+    /// The length of a band's encoding before its entries: magic, format, vault, device, index, count, counter, the
+    /// counters table and the entry count. Every field is fixed-width, so it depends on the band count alone.
+    static func headerLength(bandCount: Int) -> Int {
+        4 + 1 + 16 + 16 + 2 + 2 + 8 + 8 * bandCount + 4
+    }
+
+    /// What a record ID, kind and flags take in a band's encoding, before the live version and the erasure.
+    static let entryPrefixLength = 16 + 1 + 1
+
+    /// The length of `encoded()` for a band holding `records` and nothing passed over, without encoding it (review
+    /// finding R8-2): the header, then each record's entry. The one measure of a band's length, used by the engine's
+    /// store-only decision and pinned against `encoded()` by `BandFormatTests` (review finding R9-4: the engine used
+    /// to sum the lengths itself, a second copy no test pinned). Exact for records of distinct keys, which `encoded()`
+    /// never deduplicates; a record's row and erasure are one entry, so a caller groups them into one `BandRecord`.
+    static func measuredLength(of records: some Sequence<BandRecord>, bandCount: Int) -> Int {
+        records.reduce(headerLength(bandCount: bandCount)) { $0 + entryLength(of: $1) }
+    }
+
+    /// What one record's entry takes in a band's encoding: its record ID, kind and flags, then the live version and the
+    /// erasure, each where it has one.
+    static func entryLength(of record: BandRecord) -> Int {
+        entryPrefixLength + (record.row.map(encodedLength(of:)) ?? 0) + (record.erasure.map(encodedLength(of:)) ?? 0)
+    }
+
+    /// What a live version takes in an entry (`entry(_:)`): key ID, version, device, the envelope's length and the
+    /// envelope.
+    static func encodedLength(of row: StoredRecord) -> Int {
+        16 + 8 + 16 + 4 + row.envelope.count
+    }
+
+    /// What an erasure takes in an entry (`entry(_:)`): stamp version, device, the summary's length and the summary.
+    static func encodedLength(of erasure: Erasure) -> Int {
+        8 + 16 + 4 + erasure.summary.count
+    }
+
     /// One record's entry after its kind: the flags, then the live version and the erasure.
     static func entry(_ record: BandRecord) -> [UInt8] {
         var out: [UInt8] = [(record.row == nil ? 0 : 1) | (record.erasure == nil ? 0 : 2)]
@@ -349,6 +384,8 @@ public struct BandObject: Sendable, Hashable {
         self.envelope = envelope
     }
 
+    /// The container's bytes. The signature must be at most `maximumSignatureLength`, as the band engine checks before
+    /// it builds one (`BandSyncEngine.sealed`); `parse` refuses a longer one.
     public func serialized() -> [UInt8] {
         Self.magic + [BandFormat.version] + SyncPayload.littleEndian(UInt16(bandCount))
             + SyncPayload.littleEndian(counter) + SyncPayload.littleEndian(UInt16(signature.count)) + signature

@@ -202,6 +202,70 @@ struct BandSyncEngineTests {
         #expect(try await a.state().quarantine.count == 1)
     }
 
+    /// Review finding R8-1: past a carrier's share of the quarantine (`maximumQuarantinedPerDevice`) a version refused
+    /// from its bands is not kept here, and once that carrier is revoked it is on no band a reader fetches (the accepted
+    /// residual, ADR 0011). The count alone (`quarantineFull`) could not say whose; the report names the carrier, as the
+    /// log engine's `quarantineDropped` does (Z38), so that phase 2's screen can.
+    @Test("a version the quarantine has no room for is reported with the carrier whose share is full")
+    func quarantineFullNamesTheCarrier() async throws {
+        let household = await H.make(2)
+        let (a, b) = (household.devices[0], household.devices[1])
+        var generator = SeededGenerator(seed: 0x8E01)
+        let x = UUID.random(using: &generator)
+        try await b.save(Household.login(x, title: "x first"))
+        try await household.settle()
+        let switchboard = MergeSwitch(failing: [x])
+        var configuration = BandSyncConfiguration(schemaVersions: BandTestClient.schemaVersions)
+        configuration.maximumQuarantinedPerDevice = 1
+        let engine = BandSyncEngine(
+            vaultID: H.vault, deviceID: a.deviceID, store: a.store, stateStore: a.stateStore,
+            transport: household.base, keyring: a.keyring,
+            merger: SwitchableBandMerger(base: FakeItemMerger(keyring: a.keyring), switchboard: switchboard),
+            configuration: configuration)
+        try await b.edit(x) { $0.title = "x edit 1" }
+        try await b.sync()
+        let kept = try await engine.pull()
+        #expect(kept.recordsRefused.map(\.reason) == [.mergeFailed(x)])
+        #expect(kept.quarantineFull == 0 && kept.quarantineFullCarriers.isEmpty)
+        try await b.edit(x) { $0.title = "x edit 2" }
+        try await b.sync()
+        let full = try await engine.pull()
+        #expect(full.recordsRefused.map(\.reason) == [.mergeFailed(x)])
+        #expect(full.quarantineFull == 1 && full.quarantineFullCarriers == [b.deviceID])
+        #expect(try await engine.currentState().quarantine.count == 1)
+    }
+
+    /// Review finding R8-1's honest trigger, as phase 1 leaves it (ADR 0011, accepted: phase 2 joins the quarantine's
+    /// entries once it is authenticated). B writes items under a schema version A does not read yet, so A refuses each
+    /// version for its bytes (`recordContextMismatch`) and keeps it aside, one entry per version. Once A reads that
+    /// schema, the refusal epoch moves, B's band is read again and its current version joins and leaves the quarantine;
+    /// the versions it superseded stay, since only the same bytes joined take an entry out (R7-2), and they count
+    /// against B's share. Pinned so that the ADR's statement is checked, and so that phase 2's change shows here.
+    @Test("a schema skew leaves the superseded versions in the quarantine after the reader upgrades")
+    func schemaSkewLeavesSupersededVersions() async throws {
+        let household = await H.make(2)
+        let (a, b) = (household.devices[0], household.devices[1])
+        var generator = SeededGenerator(seed: 0x8E02)
+        let x = UUID.random(using: &generator)
+        try await b.save(Household.login(x, title: "x first"))
+        try await household.settle()
+        var other = BandTestClient.schemaVersions
+        other[.item] = (other[.item] ?? 1) + 1
+        let skewed = BandSyncEngine(
+            vaultID: H.vault, deviceID: a.deviceID, store: a.store, stateStore: a.stateStore,
+            transport: household.base, keyring: a.keyring, merger: FakeItemMerger(keyring: a.keyring),
+            configuration: BandSyncConfiguration(schemaVersions: other))
+        for step in 1...4 {
+            try await b.edit(x) { $0.title = "x edit \(step)" }
+            try await b.sync()
+            #expect(try await skewed.pull().recordsRefused.map(\.reason) == [.recordContextMismatch(x)])
+        }
+        #expect(try await skewed.currentState().quarantine.count == 4)
+        try await a.pull()
+        #expect(try await a.item(x).title == "x edit 4")
+        #expect(try await a.state().quarantine.count == 3)
+    }
+
     /// Review note I4: a permanent deletion of a row at U5's ceiling would be stamped above it, and every reader would
     /// refuse that erasure for good. It is refused here instead, recording nothing and deleting nothing.
     @Test("a deletion that would be stamped above the version ceiling is refused, and nothing is recorded")
@@ -733,6 +797,60 @@ struct BandSyncEngineTests {
         #expect(try await engine.currentState().dirtyBands == [location.index])
     }
 
+    /// Review finding R8-3: enrolment counted a band too large as done, so a device none of whose bands could be written
+    /// enrolled having written none, and at its next publish read its listing, which holds none of its bands, as a
+    /// reset (`resetSuspected`), at every sync after. It reaches this at the default limit only with more than 64 MiB of
+    /// records in every band; here a limit below an empty band's size stands in. Now it stays unenrolled, reports every
+    /// band too large at each sync without throwing, and enrols once a band is written.
+    @Test("a device none of whose bands can be written stays unenrolled, and enrols once one is written")
+    func enrolsOnlyOnceABandIsWritten() async throws {
+        let household = await H.make(1)
+        let a = household.devices[0]
+        let engine = { (limit: Int) in
+            H.engine(of: a, transport: household.base) { $0.maximumBandLength = limit }
+        }
+        let small = engine(700)
+        for _ in 0..<2 {
+            let report = try await small.sync()
+            #expect(report.ownBandsTooLarge.count == 32 && report.bandsWritten.isEmpty)
+            #expect(try await !small.currentState().enrolled)
+        }
+        let roomy = engine(BandFormat.maximumBandLength)
+        #expect(try await roomy.sync().bandsWritten.sorted() == Array(0..<32))
+        #expect(try await roomy.currentState().enrolled)
+        #expect(try await roomy.sync().bandsWritten.isEmpty)
+    }
+
+    /// Review 8's note: the writer put whatever its keyring signed into the container. A signature longer than
+    /// `BandObject.maximumSignatureLength` made a band every reader, the writer included, refuses
+    /// (`signatureTooLong`), and one past 65,535 bytes trapped in the container's length field. The production
+    /// signature is far shorter (`DualSignature`, at most 193 bytes), so this is defence in depth: the writer refuses it
+    /// as a keyring error before anything is uploaded. A signature of exactly the bound is written (review finding
+    /// R9-5: the boundary was not pinned).
+    @Test(
+        "a keyring's signature too long for a band is refused before any upload, and one at the bound is written",
+        arguments: [512, 513, 70_000])
+    func overlongSignatureIsRefused(_ length: Int) async throws {
+        let household = await H.make(1)
+        let a = household.devices[0]
+        var generator = SeededGenerator(seed: 0x8E06)
+        try await a.save(Household.login(UUID.random(using: &generator), title: "Bank"))
+        let engine = BandSyncEngine(
+            vaultID: H.vault, deviceID: a.deviceID, store: a.store, stateStore: a.stateStore,
+            transport: household.base, keyring: LongSignatureKeyring(base: a.keyring, length: length),
+            merger: FakeItemMerger(keyring: a.keyring),
+            configuration: BandSyncConfiguration(schemaVersions: BandTestClient.schemaVersions))
+        guard length > BandObject.maximumSignatureLength else {
+            #expect(try await engine.sync().bandsWritten.count == 32)
+            let objects = await household.base.allObjects.values
+            #expect(objects.count == 32)
+            #expect(try objects.allSatisfy { try BandObject.parse($0).signature.count == length })
+            return
+        }
+        await #expect(throws: BandFormatError.signatureTooLong(length)) { try await engine.sync() }
+        #expect(await household.base.allObjects.isEmpty)
+    }
+
     enum OwnBandReplay: String, CaseIterable, Sendable {
         case rolledBack, oldCopyBeside, junkCopyBeside
     }
@@ -1060,4 +1178,38 @@ actor DeletionWatchingStore: RecordStore {
     }
 
     func eraseAll() async throws { await base.eraseAll() }
+}
+
+/// `FakeSyncKeyring` whose band signatures are padded to `length` bytes: a keyring that signs longer than a band's
+/// container holds (review 8's note).
+private struct LongSignatureKeyring: BandKeyring {
+    let base: FakeSyncKeyring
+    let length: Int
+
+    func currentKeyID(vaultID: UUID) async throws -> UUID { try await base.currentKeyID(vaultID: vaultID) }
+
+    func bandDigest(of recordID: UUID, vaultID: UUID, keyID: UUID) async throws -> UInt64 {
+        try await base.bandDigest(of: recordID, vaultID: vaultID, keyID: keyID)
+    }
+
+    func sealBand(_ payload: [UInt8], context: EnvelopeContext) async throws -> [UInt8] {
+        try await base.sealBand(payload, context: context)
+    }
+
+    func openBand(_ envelope: [UInt8], context: EnvelopeContext) async throws -> [UInt8] {
+        try await base.openBand(envelope, context: context)
+    }
+
+    func signBand(_ message: [UInt8], author: UUID) async throws -> [UInt8] {
+        let signature = try await base.signBand(message, author: author)
+        return signature + Array(repeating: 0, count: max(0, length - signature.count))
+    }
+
+    func verifyBand(_ signature: [UInt8], over message: [UInt8], author: UUID, vaultID: UUID) async throws {
+        try await base.verifyBand(signature, over: message, author: author, vaultID: vaultID)
+    }
+
+    func retiredAuthors(vaultID: UUID) async -> Set<UUID> { await base.retiredAuthors(vaultID: vaultID) }
+    func trustedAuthors(vaultID: UUID) async -> Set<UUID> { await base.trustedAuthors(vaultID: vaultID) }
+    func verificationEpoch(vaultID: UUID) async -> [UInt8] { await base.verificationEpoch(vaultID: vaultID) }
 }

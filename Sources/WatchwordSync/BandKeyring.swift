@@ -63,16 +63,33 @@ public protocol BandKeyring: Sendable {
 /// untouched; phase 2's `KindRoutingMerger` conforms by routing to the kind's merger.
 public protocol BandRecordMerger: RecordMerger {
     /// Opens `record` as the record its storage location names (its ID, kind and vault, under the envelope context the
-    /// engine has already checked) and decodes it. Throws if it does not open, does not decode, or decodes to another
-    /// record or vault; `SyncKeyringError.locked` or `unknownKey` where it cannot try now.
+    /// engine has already checked) and decodes it. Throws `BandAdmissionError.doesNotOpen` if, and only if, the bytes
+    /// are at fault: they do not open, do not decode, or decode to another record or vault. That is the one answer the
+    /// engine takes as the bytes' (kept aside, and the band remembered refused for them). `SyncKeyringError.locked` or
+    /// `unknownKey` where it cannot try now; anything else is the reader's own failure (review finding K4-1): the
+    /// version is kept aside and its band fetched again, as for a merge that failed.
     func admit(_ record: StoredRecord) async throws
 }
 
+/// The one failure of `BandRecordMerger.admit` that is the bytes' (review finding K4-1).
+public enum BandAdmissionError: Error, Equatable, Sendable {
+    /// The version of this record does not open, does not decode, or decodes to another record or vault.
+    case doesNotOpen(UUID)
+}
+
 extension ItemRecordMerger: BandRecordMerger {
+    /// Only a failure the sealer says is the row's (`ItemSealer.rowDoesNotOpen`), or an item that is not the one its row
+    /// names, is `doesNotOpen`; everything else passes through as the reader's own (review finding K4-1).
     public func admit(_ record: StoredRecord) async throws {
-        let item = try await sealer.openItem(record)
-        guard item.id == record.recordID, item.vaultID == record.vaultID else {
-            throw ItemMergeError.identityMismatch(record.recordID)
+        let opened: (id: UUID, vaultID: UUID)
+        do {
+            let item = try await sealer.openItem(record)
+            opened = (item.id, item.vaultID)
+        } catch let error where sealer.rowDoesNotOpen(error) {
+            throw BandAdmissionError.doesNotOpen(record.recordID)
+        }
+        guard opened.id == record.recordID, opened.vaultID == record.vaultID else {
+            throw BandAdmissionError.doesNotOpen(record.recordID)
         }
     }
 }

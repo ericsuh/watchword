@@ -188,6 +188,122 @@ extension AdversarialBandSyncTests {
         }
     }
 
+    /// Review finding R8-2. The threat is decision 3's adversary M (a trusted device; in phase 2 any member, A4) whose
+    /// items, merged here, take this device's store's records in one band past the limit, or an honest household
+    /// whose joined records do; then any edit of this device's there. The band stays dirty and too large, and every
+    /// later sync, quiet or not, fetched its own copy whole (up to 64 MiB at the default limit), joined it and encoded it
+    /// `log2(slots) + 1` times before finding it too large again: M filling k bands cost each device editing in them k
+    /// such downloads at every sync. Now a band whose store records alone pass the room is decided too large from the
+    /// store, once its own copy has been joined over the store's records as they are (review finding R9-1): reported
+    /// at every sync, its own copy fetched once after the store changed and never at a quiet sync, uploaded never, and
+    /// written once the store's records shrink.
+    @Test("a band too large for its store's records is reported at every sync and not fetched at a quiet one")
+    func tooLargeBandIsNotFetchedAtEverySync() async throws {
+        let household = await H.make(1)
+        let a = household.devices[0]
+        try await household.settle()
+        var generator = SeededGenerator(seed: 0x8E03)
+        let keyID = try await a.keyring.currentKeyID(vaultID: H.vault)
+        let engine = H.engine(of: a, transport: household.base) { $0.maximumBandLength = 64 << 10 }
+        try await engine.sync()
+        let first = try await H.id(inBand: 5, of: a, using: &generator)
+        try await a.save(H.login(first, title: "in band 5"))
+        #expect(try await engine.sync().bandsWritten == [5])
+        // Rows merged from another device push band 5 past the limit; an edit there makes it dirty.
+        var rows: [StoredRecord] = []
+        for _ in 0..<5 {
+            let id = try await H.id(inBand: 5, of: a, using: &generator)
+            rows.append(
+                StoredRecord(
+                    recordID: id, kind: .item, vaultID: H.vault, keyID: keyID, version: 1, deviceID: H.deviceIDs[1],
+                    envelope: Array(repeating: 0x5A, count: 16 << 10)))
+        }
+        try await a.store.commit(StoreChange(upserts: rows))
+        try await a.edit(first) { $0.title = "edited" }
+        for round in 0..<3 {
+            let report = try await engine.sync()
+            #expect(report.ownBandsTooLarge.map(\.index) == [5])
+            // The first publish after the store changed joins the band's own copy over it; a quiet one fetches nothing.
+            #expect(report.fetched == (round == 0 ? 1 : 0), "round \(round)")
+            #expect(report.uploadedBytes == 0 && report.bandsWritten.isEmpty)
+        }
+        #expect(try await engine.currentState().dirtyBands == [5])
+        // Once the store's records fit again, the band is written, the edit with it.
+        try await a.store.commit(StoreChange(deletions: rows.map(\.key)))
+        let written = try await engine.sync()
+        #expect(written.bandsWritten == [5] && written.ownBandsTooLarge.isEmpty)
+        let band = try #require(try await household.publishedBand(of: a, index: 5))
+        #expect(band.records.contains { $0.key.recordID == first && $0.row != nil })
+    }
+
+    /// Review 8's note on R7-1's boundary: a mutant that made the publish's size check and the fit's search strict
+    /// (`<` for `<=`) survived every band suite. The threat is decision 3's adversary M (a trusted device; in phase 2
+    /// any member, A4), or a household, whose items bring a band's plaintext to exactly the room `maximumBandLength`
+    /// leaves after sealing's overhead: a strict check would leave a band that fits unwritten (this device's edits
+    /// there reaching nobody) or defer a hand-on that fits, and a check one byte loose would write a band past the cap.
+    /// Under a sealer capped as production's is, a plaintext of exactly the room is written whole, with its slot where
+    /// it has one; one byte more is too large without a slot, and defers the slot with one. With two slots, the store's
+    /// records and the first slot fill the room exactly: the fit takes that slot and defers the second, which reaches
+    /// the fit's own boundary (`fitted`'s whole-count check over the slots less one) as well as the publish's.
+    @Test(
+        "a band whose plaintext is exactly the room is written whole, and one byte more is not",
+        arguments: [0, 1, 2])
+    func bandAtExactlyTheRoom(slotCount: Int) async throws {
+        let household = await H.make(1)
+        let a = household.devices[0]
+        try await household.settle()
+        var generator = SeededGenerator(seed: 0xB801 + UInt64(slotCount))
+        let engine = Self.cappedEngine(a, household)
+        let index = 5
+        let keyID = try await a.keyring.currentKeyID(vaultID: H.vault)
+        let room =
+            CappedBandKeyring.maximumBandLength(forCap: Self.scaledCap)
+            - BandSyncEngine.sealingOverhead(
+                at: BandLocation(vaultID: H.vault, device: a.deviceID, index: index), keyID: keyID,
+                bandCount: a.bandCount)
+        var slotLengths: [Int] = []
+        if slotCount > 0 {
+            // Entries of a kind this device does not carry that its own band keeps: slots the fit takes or defers.
+            var state = try await a.state()
+            for _ in 0..<slotCount {
+                let slotID = try await H.id(inBand: index, of: a, using: &generator)
+                let status = try await H.status([3, 4, 5], slotID, version: 1, by: a)
+                let entry = OpaqueBandRecord(BandRecord(key: status.key, row: status, erasure: nil))
+                state.stash[StashKey(recordID: slotID, rawKind: entry.rawKind, carriedBy: a.deviceID)] =
+                    StashedEntries(counter: 1, records: [entry])
+                slotLengths.append(entry.storedLength)
+            }
+            await a.stateStore.tamper(vaultID: H.vault, state)
+        }
+        // The store's records and the first slot (the slots are alike, so whichever comes first) fill the room.
+        let takenLength = slotLengths.first ?? 0
+        #expect(Set(slotLengths).count <= 1)
+        let id = try await H.id(inBand: index, of: a, using: &generator)
+        let probe = StoredRecord(
+            recordID: id, kind: .item, vaultID: H.vault, keyID: keyID, version: 1, deviceID: a.deviceID, envelope: [0])
+        let exactEnvelope =
+            room - BandPayload.headerLength(bandCount: a.bandCount) - takenLength - BandPayload.entryPrefixLength
+            - (BandPayload.encodedLength(of: probe) - 1)
+        func row(version: UInt64, envelope: Int) -> StoredRecord {
+            StoredRecord(
+                recordID: id, kind: .item, vaultID: H.vault, keyID: keyID, version: version, deviceID: a.deviceID,
+                envelope: Array(repeating: 0x5A, count: envelope))
+        }
+        try await a.store.commit(StoreChange(upserts: [row(version: 1, envelope: exactEnvelope)]))
+        let exact = try await engine.sync()
+        #expect(exact.bandsWritten == [index] && exact.ownBandsTooLarge.isEmpty)
+        #expect(exact.handOnDeferred == max(slotCount - 1, 0))
+        let band = try #require(try await household.publishedBand(of: a, index: index, kinds: [.item]))
+        #expect(band.passedOverRecords.count == min(slotCount, 1))
+        try await a.store.commit(StoreChange(upserts: [row(version: 2, envelope: exactEnvelope + 1)]))
+        let over = try await engine.sync()
+        if slotCount > 0 {
+            #expect(over.bandsWritten == [index] && over.ownBandsTooLarge.isEmpty && over.handOnDeferred == slotCount)
+        } else {
+            #expect(over.bandsWritten.isEmpty && over.ownBandsTooLarge.map(\.index) == [index])
+        }
+    }
+
     /// A's band `index` with its hand-on of M's full band part deferred, waiting (`handOnWaiting`), under a band limit
     /// of 16 KiB: decision 3's adversary M, while trusted, fills the band to just under the limit for every older reader
     /// to hand on once it is revoked, and A has an item of its own there.

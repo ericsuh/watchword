@@ -186,7 +186,8 @@ struct AdversarialBandSyncTests {
     /// beside it. No reader can ever read it, and nothing but the owner's own `put` removes it. The owner never writes a
     /// band that large, so the copy is not its own: it is reported and replaced by the band's next write, which still
     /// joins every copy it can read first (here a second installation's genuine version), so nothing genuine is lost,
-    /// the owner's edit reaches the other device, and no band is left dirty.
+    /// the owner's edit reaches the other device, and no band is left dirty. An own band's copy over the limit is
+    /// reported apart and never as a rejection, which would remember the band refused (review finding R9-5).
     @Test("an oversized copy planted beside an own band is replaced, after every readable copy is joined")
     func oversizedOwnCopyIsReplaced() async throws {
         let household = await H.make(2, conflicts: .keepBoth)
@@ -208,12 +209,56 @@ struct AdversarialBandSyncTests {
         try await a.save(H.login(z, title: "A's edit"))
         let report = try await a.sync()
         #expect(Set(report.ownCopiesOversized) == [location])
+        #expect(report.rejected.isEmpty)
         #expect(report.bandsWritten.contains(index) && report.ownBandsNotJoined.isEmpty)
         #expect(await household.base.copies(of: location.name).isEmpty)
         #expect(try await a.state().dirtyBands.isEmpty)
         try await b.sync()
         #expect(try await b.item(z).title == "A's edit")
         #expect(try await b.item(other).title == "second installation")
+    }
+
+    /// Review finding R8-4. Two sources of a band over a reader's `maximumBandLength`: a writer whose limit is higher
+    /// (a later version that raised it, or changed the signature allowance or the container it is derived from: a
+    /// version skew among the account's own devices), and A1, the sync store, which can put a copy that large under any
+    /// name. The reader cannot read it, and used to accept the band unread under its token, silently: nothing rejected
+    /// or reported, the writer's items absent, and the band not fetched again until its writer wrote it again, so an
+    /// upgrade of the reader did not read it either. Now the copy is refused (`overLengthLimit`) and the band is held by
+    /// its token as a refusal for its bytes is: a quiet sync does not fetch it again, and a reader whose limit rises
+    /// (part of the refusal epoch) reads it and joins what it holds.
+    @Test("a band over the reader's limit is refused and reported, never fetched again, and read once the limit rises")
+    func bandOverTheReadersLimitIsRefusedAndHeld() async throws {
+        let household = await H.make(2)
+        let (a, b) = (household.devices[0], household.devices[1])
+        try await household.settle()
+        var generator = SeededGenerator(seed: 0x8E04)
+        let engine = { (client: BandTestClient, limit: Int) in
+            H.engine(of: client, transport: household.base) { $0.maximumBandLength = limit }
+        }
+        let writer = engine(b, 64 << 10)
+        var ids: [UUID] = []
+        for n in 0..<3 {
+            let id = try await H.id(inBand: 7, of: b, using: &generator)
+            try await b.save(H.login(id, title: String(repeating: "T", count: 8 << 10) + "\(n)"))
+            ids.append(id)
+        }
+        #expect(try await writer.sync().bandsWritten.contains(7))
+        let name = BandLocation(vaultID: H.vault, device: b.deviceID, index: 7).name
+        let reader = engine(a, 16 << 10)
+        let first = try await reader.pull()
+        #expect(first.fetched == 1)
+        #expect(first.rejected.map(\.reason) == [.overLengthLimit] && first.rejected.map(\.name) == [name])
+        let state = try await reader.currentState()
+        #expect(state.accepted[name] == nil && state.refused[name] != nil)
+        #expect(await a.store.record(RecordKey(recordID: ids[0], kind: .item)) == nil)
+        // No fetch at every sync while nothing changed.
+        let quiet = try await reader.pull()
+        #expect(quiet.fetched == 0 && quiet.rejected.isEmpty)
+        // The reader upgrades to the writer's limit: the refusal epoch moves, and the band is read and joined.
+        let upgraded = try await engine(a, 64 << 10).pull()
+        #expect(upgraded.fetched >= 1 && upgraded.rejected.isEmpty)
+        for id in ids { #expect(await a.store.record(RecordKey(recordID: id, kind: .item)) != nil) }
+        #expect(try await a.state().accepted[name] != nil)
     }
 
     /// The review's PoC7 (finding 8). A device of the account (a buggy client) signs a band holding a record entry for

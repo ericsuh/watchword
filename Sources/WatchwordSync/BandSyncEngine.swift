@@ -39,12 +39,14 @@ public struct BandSyncConfiguration: Sendable {
         self.bandCount = bandCount
     }
 
-    /// The most one band object may be: by default a full envelope, a signature and the container (SEC9: an envelope is
-    /// at most `Envelope.maximumLength`). A device never writes a band above it (`BandSyncReport.ownBandsTooLarge`), so
-    /// a copy of an own band above it is not this device's and may be replaced unread (review finding N3). Open question
-    /// 2 is what a device does when its join of a band would pass it. Settable for tests; every device of a vault must
-    /// use the same value.
-    public var maximumBandLength = Envelope.maximumLength + BandObject.maximumSignatureLength + 17
+    /// The most one band object may be: by default `BandFormat.maximumBandLength`, a full envelope, a signature and the
+    /// container (SEC9: an envelope is at most `Envelope.maximumLength`). A device never writes a band above it
+    /// (`BandSyncReport.ownBandsTooLarge`), so a copy of an own band above it is not this device's and may be replaced
+    /// unread (review finding N3), and a copy of another device's band above it is refused unread (`overLengthLimit`,
+    /// review finding R8-4). Open question 2 is what a device does when its join of a band would pass it. Settable for
+    /// tests; every device of a vault must use the same value, and it is part of the refusal epoch, so a reader whose
+    /// limit changes reads again what it refused for it.
+    public var maximumBandLength = BandFormat.maximumBandLength
 }
 
 public enum BandSyncError: Error, Equatable, Sendable {
@@ -72,9 +74,14 @@ public enum BandRejectionReason: Sendable, Equatable {
     case recordContextMismatch(UUID)
     /// A record whose keyed digest maps to another band than the one it was found in. The record alone is kept aside.
     case wrongBand(UUID)
-    /// A record version that does not open, does not decode, or decodes to another record (`BandRecordMerger.admit`).
-    /// The record alone is kept aside.
+    /// A record version that does not open, does not decode, or decodes to another record (`BandRecordMerger.admit`
+    /// threw `BandAdmissionError.doesNotOpen`). The record alone is kept aside.
     case recordDoesNotOpen(UUID)
+    /// The merger could not say whether a record version opens: `admit` failed for a reason of the reader's own (review
+    /// finding K4-1). From another device's band the record alone is kept aside, and its band is fetched again next
+    /// sync; from an own band the band is not written this sync, so that the version stays in its copy (a version that
+    /// has not opened is never carried on, decision 7).
+    case admissionFailed(UUID)
     /// A record version or erasure stamp above `maximumVersion` (U5). The record alone is kept aside.
     case versionAboveCeiling(UUID)
     /// A record version or erasure stamp more than `maximumVersionJump` above what this device holds (U5), after the
@@ -86,6 +93,12 @@ public enum BandRejectionReason: Sendable, Equatable {
     /// The merger returned a result the engine must not store. The record alone is kept aside, and its band is fetched
     /// again next sync.
     case invalidMergeResult(UUID)
+    /// A copy of another device's band over this reader's `maximumBandLength`, not read (review finding R8-4): a writer
+    /// whose limit is higher (a later version, a version skew) or A1's junk. The band is not accepted: it is held by its
+    /// token, as a refusal for its bytes is, and read again once the token moves or the reader's refusal epoch does,
+    /// which includes the limit. An own band's copy over the limit is not this device's and is reported apart
+    /// (`ownCopiesOversized`).
+    case overLengthLimit
 }
 
 public struct BandRejection: Sendable, Equatable {
@@ -120,6 +133,11 @@ public struct BandSyncReport: Sendable {
     public var recordsRefused: [BandRejection] = []
     /// Records refused that the quarantine had no room for (`maximumQuarantinedPerDevice`): not kept on this device.
     public var quarantineFull = 0
+    /// The carriers whose share of the quarantine was full (`quarantineFull`), as the log engine's `quarantineDropped`
+    /// names them (Z38), so that phase 2's screen can say whose versions were not kept (review finding R8-1). Once such
+    /// a carrier is revoked, what it carried and this device did not keep is on no band a reader fetches: the accepted
+    /// residual of ADR 0011's invariant.
+    public var quarantineFullCarriers: Set<UUID> = []
     /// Bands joined although below the high-water mark for their device and band: a rollback, reported.
     public var rollbacks: [BandLocation] = []
     /// Bands held below the counter a later band of their device says they reached: frozen, reported.
@@ -207,6 +225,7 @@ public struct BandSyncReport: Sendable {
         rejected += other.rejected
         recordsRefused += other.recordsRefused
         quarantineFull += other.quarantineFull
+        quarantineFullCarriers.formUnion(other.quarantineFullCarriers)
         rollbacks += other.rollbacks
         frozen += other.frozen
         missing += other.missing
@@ -265,6 +284,10 @@ public actor BandSyncEngine {
         var keyID: UUID
     }
     private var digests: [DigestKey: UInt64] = [:]
+    /// What this engine last joined of each own band that it then decided too large (review finding R9-1), by index:
+    /// what lets a later publish decide the band too large from the store alone, without fetching its own copy again.
+    /// In memory only: a new engine fetches each such band once.
+    private var joinedOwnCopies: [Int: JoinedOwnCopy] = [:]
 
     public init(
         vaultID: UUID, deviceID: UUID, store: any RecordStore, stateStore: any BandStateStore,
@@ -584,7 +607,7 @@ public actor BandSyncEngine {
             return
         }
         guard try await commit(working, report: &report) else { return }
-        try await settle(working, into: &next, currentKey: currentKey)
+        try await settle(working, into: &next, currentKey: currentKey, report: &report)
         // The same bytes kept aside in the quarantine leave it, as after a band's join (review Info K, R7-2).
         for record in joined {
             Self.release(joined: record, in: &next)
@@ -634,13 +657,16 @@ public actor BandSyncEngine {
     }
 
     /// What a band is checked against (`BandSyncState.refusalEpoch`): the keyring's verification epoch, the band
-    /// format, and each kind this device carries with its schema version.
+    /// format, each kind this device carries with its schema version, and the band limit.
     private func verificationEpoch() async -> [UInt8] {
         var epoch = await keyring.verificationEpoch(vaultID: vaultID)
         epoch += [0xFE, BandFormat.version]
         for (kind, version) in configuration.schemaVersions.sorted(by: { $0.key.rawValue < $1.key.rawValue }) {
             epoch += [kind.rawValue] + SyncPayload.littleEndian(version)
         }
+        // The limit a copy is read under (review finding R8-4): a reader whose limit rises reads again the bands it
+        // refused as over it.
+        epoch += [0xFD] + SyncPayload.littleEndian(UInt64(clamping: configuration.maximumBandLength))
         return epoch
     }
 
@@ -692,12 +718,19 @@ public actor BandSyncEngine {
     private struct Working {
         var original: [RecordKey: StoredRecord?] = [:]
         var rows: [RecordKey: StoredRecord?] = [:]
+        /// The erasures the join started from, and the erasures as it makes them.
+        let originalErasures: [RecordKey: Erasure]
         var erasures: [RecordKey: Erasure]
         var ownWrites: Set<RecordKey> = []
         var mergeWrites: Set<RecordKey> = []
         var changed: Set<RecordKey> = []
         /// How many joins changed a row or an erasure: what tells a copy that added something from one that did not.
         var joinsThatChanged = 0
+
+        init(erasures: [RecordKey: Erasure]) {
+            originalErasures = erasures
+            self.erasures = erasures
+        }
     }
 
     /// A record kept aside for now as beyond the jump bound, tried again once the rest of the pull is joined.
@@ -750,7 +783,7 @@ public actor BandSyncEngine {
         var outOfReach: [OutOfReach] = []
         var awaitingRetry: [String: AwaitingRetry] = [:]
         for (location, _) in bands {
-            if report.locked { break }
+            if report.locked || report.stoppedBy != nil { break }
             let fetched: BandFetch?
             do {
                 fetched = try await transport.fetch(
@@ -780,6 +813,16 @@ public actor BandSyncEngine {
             // A keyring answer about the vault itself (review K1-2): this band is not joined, nothing of it is kept
             // aside or remembered, and the pass ends here.
             var stop: (any Error)?
+            // A copy of another device's band over this reader's limit is not read, and the band is not accepted
+            // unread (review finding R8-4): it is refused for it, reported, and held by its token, so a quiet sync
+            // fetches it no more, and a reader whose limit rises (the refusal epoch) or a writer who writes again (the
+            // token) has it read.
+            if location.device != deviceID, fetched.oversized > 0 {
+                for _ in 0..<fetched.oversized {
+                    report.rejected.append(BandRejection(name: location.name, reason: .overLengthLimit))
+                }
+                outcome.note(BandRejectionReason.overLengthLimit)
+            }
             // Signatures and everything that needs no key first, for every copy (§7.4).
             for copy in Self.distinct(fetched.copies) {
                 do {
@@ -877,6 +920,13 @@ public actor BandSyncEngine {
                         working = before
                         stop = error
                         break copyLoop
+                    } catch BandRejectionReason.admissionFailed where location.device == deviceID {
+                        // An own band's version whose opening the merger could not judge is neither parked nor
+                        // carried on (decision 7) nor dropped: the band is left unwritten this sync, so the version
+                        // stays in its copy, and is read again next sync (review finding K4-1).
+                        working = before
+                        deferred = true
+                        report.deferred.append(location.name)
                     } catch {
                         working = before
                         outcome.note(error)
@@ -962,7 +1012,7 @@ public actor BandSyncEngine {
             report.joined += joinedCopies
             highWater = max(highWater, bandHighest)
             opaqueHigh = kept.reduce(opaqueHigh) { max($0, $1.version) }
-            try await settle(working, into: &next, currentKey: currentKey)
+            try await settle(working, into: &next, currentKey: currentKey, report: &report)
             for record in joinedRecords {
                 Self.release(joined: record, in: &next)
                 // A version kept for this carrier's bands that is joined now is in the store's row: it is carried no
@@ -1013,10 +1063,12 @@ public actor BandSyncEngine {
             }
             if let row = entry.record.row {
                 do {
-                    try await merger.admit(row)
+                    try await admitted(row)
                 } catch let error where Self.isFatal(error) {
                     throw error
-                } catch let error where Self.defers(error) {
+                } catch let error where Self.defers(error) || Self.admissionFailed(error) {
+                    // Not judged now (the vault locked, or the merger failed for a reason of its own, review finding
+                    // K4-1): the band is not written over the copy that holds it.
                     joinedWhole[location.index] = nil
                     report.deferred.append(location.name)
                     continue
@@ -1128,7 +1180,7 @@ public actor BandSyncEngine {
             }
         }
         guard try await commit(working, report: &report) else { return waiting.map { ($0, intrinsic: false) } }
-        try await settle(working, into: &next, currentKey: currentKey)
+        try await settle(working, into: &next, currentKey: currentKey, report: &report)
         for entry in joined {
             Self.release(joined: entry.record, in: &next)
         }
@@ -1188,6 +1240,12 @@ public actor BandSyncEngine {
 
     /// The room `carrier`'s share of the stash has left, in entries and bytes: once for itself and once more for each
     /// device revoked here (`keep`), less what its entries take now. A bound that overflows leaves room unbounded.
+    ///
+    /// A hold (`stashFullHeld`) compares this room with what it was when the band was refused, and a revocation changes
+    /// the number of shares; that comparison is sound only because a revocation also moves the refusal epoch, which
+    /// clears every hold (`pull`; the fake keyring's epoch lists retired devices, and the production keyring's the
+    /// registry's revoked IDs). A keyring whose epoch did not move with a revocation would compare rooms under two
+    /// share counts (review 8's note on the equivalent mutant `R73_room_ignores_revoked`).
     private func stashRoom(of carrier: UUID, revokedCount: Int, state: BandSyncState) -> StashShare {
         let shares = 1 + revokedCount
         let (entryLimit, entryOverflow) = configuration.maximumStashedPerDevice.multipliedReportingOverflow(by: shares)
@@ -1333,6 +1391,7 @@ public actor BandSyncEngine {
         guard state.quarantine.filter({ $0.carriedBy == device }).count < configuration.maximumQuarantinedPerDevice
         else {
             report.quarantineFull += 1
+            report.quarantineFullCarriers.insert(device)
             return
         }
         state.quarantine.insert(entry)
@@ -1370,19 +1429,37 @@ public actor BandSyncEngine {
             }
         }
         report.applied += working.changed.count
+        await noteCommitted(working)
         return true
     }
 
     /// What a committed join leaves in the state: its erasures, the bands its own writes mark, and the merge results
-    /// it stored, which alone are no reason to write.
-    private func settle(_ working: Working, into next: inout BandSyncState, currentKey: UUID?) async throws {
+    /// it stored, which alone are no reason to write. Never throws the keyring's answer: the join is already in the
+    /// store, so a lock or a stop met while placing its own writes marks every band and is reported, and the caller saves
+    /// the state and ends the pass (review finding R9-2; review K1-2's stop, composed with it).
+    private func settle(
+        _ working: Working, into next: inout BandSyncState, currentKey: UUID?, report: inout BandSyncReport
+    ) async throws {
         next.erasures = working.erasures
         for key in working.ownWrites {
-            if let currentKey {
-                next.dirtyBands.insert(try await band(of: key.recordID, keyID: currentKey))
-            } else {
+            guard let currentKey else {
                 // No key to place it with: every band is written once one is resident.
                 next.dirtyBands.formUnion(0..<next.bandCount)
+                continue
+            }
+            do {
+                next.dirtyBands.insert(try await band(of: key.recordID, keyID: currentKey))
+            } catch let error where Self.defers(error) || Self.endsPass(error) {
+                // The vault locked (or the key went) after the join was committed: as with no key, every band is
+                // written once one is resident. A lock is reported, as anywhere else in a pull or publish, so nothing
+                // more is opened; it is never thrown from here, where the join is already in the store (review finding
+                // R9-2). The keyring's answer about the vault (review K1-2) is handled the same way: it cannot leave
+                // the band in hand unjoined any more, so the join's state is saved with every band marked, the stop is
+                // reported, and the pass ends after this band.
+                next.dirtyBands.formUnion(0..<next.bandCount)
+                if case SyncKeyringError.locked = error { report.locked = true }
+                if Self.endsPass(error), report.stoppedBy == nil { report.stoppedBy = Self.stopReason(error) }
+                break
             }
         }
         for key in working.mergeWrites.subtracting(working.ownWrites) {
@@ -1433,6 +1510,23 @@ public actor BandSyncEngine {
         }
     }
 
+    /// Asks the merger whether a version opens (`BandRecordMerger.admit`). Only its verdict on the bytes
+    /// (`BandAdmissionError.doesNotOpen`) is the bytes' (`recordDoesNotOpen`, intrinsic); the keyring's answer that bands
+    /// do not serve the vault, reached through the merger, ends the pass as at every merger call (`refusesVault`, review
+    /// K1-2); any other failure that is not fatal and does not defer is the reader's own (`admissionFailed`), never a
+    /// reason to refuse the band for its bytes (review finding K4-1).
+    private func admitted(_ row: StoredRecord) async throws {
+        do {
+            try await merger.admit(row)
+        } catch let error where Self.isFatal(error) || Self.defers(error) || Self.refusesVault(error) {
+            throw error
+        } catch BandAdmissionError.doesNotOpen {
+            throw BandRejectionReason.recordDoesNotOpen(row.recordID)
+        } catch {
+            throw BandRejectionReason.admissionFailed(row.recordID)
+        }
+    }
+
     /// Joins one record's state from a band into the join in progress (ADR 0011, "Deletions"; docs/10 §5): the
     /// erasures join first; the band's version is settled against them; the local version is settled again if they
     /// grew; then the two versions merge.
@@ -1452,13 +1546,7 @@ public actor BandSyncEngine {
         // Every version is opened on arrival unless this device holds exactly those bytes, so that one which does not
         // open is never stored and never carried on in a band of this device's (review finding 3).
         if let row = record.row, row != local {
-            do {
-                try await merger.admit(row)
-            } catch let error where Self.isFatal(error) || Self.defers(error) || Self.refusesVault(error) {
-                throw error
-            } catch {
-                throw BandRejectionReason.recordDoesNotOpen(key.recordID)
-            }
+            try await admitted(row)
         }
         var erasure = working.erasures[key]
         var erasureGrew = false
@@ -1590,10 +1678,16 @@ public actor BandSyncEngine {
 
     // MARK: - Publish
 
-    /// Asks the keyring first, before anything is listed (review K1-2): a vault the keyring does not serve, or cannot
-    /// yet say it does, writes nothing and lists nothing (`stoppedBy`); one that turns out not to be served part-way,
-    /// or a keyring failure the port does not name (`.other`, review K3-3), stops there, reported, rather than failing
-    /// the sync. A local storage failure fails it (`isFatal`).
+    /// Writes the bands an own write changed (`publishBands`), after asking the keyring first, before anything is listed
+    /// (review K1-2): a vault the keyring does not serve, or cannot yet say it does, writes nothing and lists nothing
+    /// (`stoppedBy`); one that turns out not to be served part-way, or a keyring failure the port does not name
+    /// (`.other`, review K3-3), stops there, reported, rather than failing the sync. A local storage failure fails it
+    /// (`isFatal`). A lock anywhere in it is reported, never thrown (review findings R9-2 and K4-6), as in a pull: the
+    /// keyring answers `locked` at whichever call it reaches first (the question before the listing, placing a record in
+    /// its band in the scan, the waiting bands, the pre-check or the loop, sealing, signing, or the join of an own band's
+    /// copy), and every save the publish made before it was of a complete state. `state` is the caller's local, which
+    /// `sync()` does not save after the publish, and what the publish marked or measured in memory alone (dirty bands, a
+    /// waiting band's inputs) is worked out again at the next publish.
     private func publish(state: inout BandSyncState) async throws -> BandSyncReport {
         var report = BandSyncReport()
         let keyID: UUID
@@ -1608,6 +1702,8 @@ public actor BandSyncEngine {
         }
         do {
             try await publishBands(keyID: keyID, state: &state, report: &report)
+        } catch SyncKeyringError.locked {
+            report.locked = true
         } catch let error where Self.stopsBeforeListing(error) {
             // As in a pull (§7.11): the keyring's answer, or an error of a type the port does not name, ends the
             // publish with a report. A storage failure, or a transport's error, is thrown.
@@ -1617,6 +1713,9 @@ public actor BandSyncEngine {
     }
 
     private func publishBands(keyID: UUID, state: inout BandSyncState, report: inout BandSyncReport) async throws {
+        // Each own band's token as listed now, where a listing was read (an enrolled device's): what a band decided too
+        // large from the store is checked against (`JoinedOwnCopy`). A name listed with two tokens has none.
+        var listedTokens: [String: BandChangeToken?] = [:]
         if state.enrolled {
             // Nothing is written without the listing that tells a reset from a deleted band (open question 4): one
             // that fails without stopping the sync leaves every band for the next (review finding R5-4).
@@ -1631,13 +1730,17 @@ public actor BandSyncEngine {
             if !own.contains(where: { BandLocation(name: $0.name)?.device == deviceID }) {
                 throw BandSyncError.resetSuspected
             }
-        }
-        // An own write not yet published marks its band.
-        for kind in configuration.schemaVersions.keys {
-            for row in try await store.records(in: vaultID, kind: kind) where isUnpublishedOwnWrite(row, state: state) {
-                state.dirtyBands.insert(try await band(of: row.recordID, keyID: keyID))
+            for entry in own where BandLocation(name: entry.name)?.device == deviceID {
+                if let listed = listedTokens[entry.name], listed != entry.token {
+                    listedTokens[entry.name] = .some(nil)
+                } else {
+                    listedTokens[entry.name] = .some(entry.token)
+                }
             }
         }
+        // An own write not yet published marks its band, and the same scan measures each band with the store's records
+        // alone (review finding R8-2).
+        let storeOnly = try await markOwnWritesAndMeasure(keyID: keyID, state: &state)
         // Enrolment writes every band once: those not written yet, not every band at every publish while one cannot be
         // written (review finding R7-1).
         if !state.enrolled {
@@ -1666,8 +1769,30 @@ public actor BandSyncEngine {
             state.dirtyBands.insert(index)
         }
 
+        // Whether a band was decided too large before any save of the loop: its dirty mark is saved once afterwards.
+        var decidedFromTheStore = false
         for index in state.dirtyBands.sorted() {
             let location = BandLocation(vaultID: vaultID, device: deviceID, index: index)
+            let room =
+                configuration.maximumBandLength
+                - Self.sealingOverhead(at: location, keyID: keyID, bandCount: state.bandCount)
+            // A band whose store records alone pass the room is not written (open question 2): the fit puts the
+            // store's records first, whole. It is reported and stays dirty, and is decided from the store, without
+            // fetching, joining and encoding its own copy again (which cost a whole band's download and
+            // `log2(slots) + 1` encodings at every sync, quiet or not, review finding R8-2), only where that join
+            // could change nothing (`JoinedOwnCopy`): this engine joined the copy the listing names and decided the
+            // band too large, and the band's records in the store are as that join and this engine's later joins left
+            // them. Anything else, a store rolled back on its own (A8) above all, which the pull does not heal while
+            // the token holds still, has the copy fetched and joined first, below (review finding R9-1). Nothing is
+            // written either way, so nothing leaves the band (P3).
+            if storeOnly[index].length > room, let copy = joinedOwnCopies[index], copy.keyID == keyID,
+                copy.fingerprint == storeOnly[index].fingerprint,
+                let listed = listedTokens[location.name] ?? nil, listed == copy.token
+            {
+                tooLarge(location, slots: try await handOnSlots(of: index, keyID: keyID, state: state), report: &report)
+                decidedFromTheStore = true
+                continue
+            }
             var attempts = 0
             while attempts < configuration.maximumPutAttempts {
                 attempts += 1
@@ -1689,9 +1814,6 @@ public actor BandSyncEngine {
                 let own = try await contents(of: index, keyID: keyID, state: state)
                 let records = Array(own.values)
                 let slots = try await handOnSlots(of: index, keyID: keyID, state: state)
-                let carriedBeside = slots.filter(\.carriedBeside).compactMap { slot in
-                    EnvelopeKind(rawValue: slot.rawKind).map { RecordKey(recordID: slot.recordID, kind: $0) }
-                }
                 let (counter, overflow) = state.counter.addingReportingOverflow(1)
                 guard !overflow else { throw BandSyncError.counterExhausted }
                 // The counter is reserved before the upload, so a crash never reuses it.
@@ -1714,43 +1836,36 @@ public actor BandSyncEngine {
                 // under a bound on what sealing adds that is certain to seal (review finding R7-1): measuring the
                 // sealed band instead let the sealer refuse a band past the envelope cap first, and its error left the
                 // publish, and every band after this one, unwritten.
-                let room =
-                    configuration.maximumBandLength
-                    - Self.sealingOverhead(at: location, keyID: keyID, bandCount: bandCount)
                 var handedOn = slots.count
                 var plaintext = payload(handedOn).encoded()
                 if plaintext.count > room, !slots.isEmpty {
                     handedOn = Self.fitted(slots.count - 1, room: room) { payload($0).encoded().count }
                     plaintext = payload(handedOn).encoded()
                 }
-                // Only the store's records can pass the limit now (open question 2): the band is not written, and is
-                // reported with everything it keeps beyond them. One band's size never ends the publish; the next is
-                // written. The counter reserved stays used.
-                func tooLarge() {
-                    report.ownBandsTooLarge.append(location)
-                    report.carriedUnjoined += carriedBeside
-                    report.handOnDeferred += slots.reduce(0) { $0 + $1.records.count }
-                }
+                // Only the store's records can pass the limit now (open question 2), as the join grew them: the band
+                // is not written, and is reported with everything it keeps beyond them. One band's size never ends the
+                // publish; the next is written. The counter reserved stays used.
                 guard plaintext.count <= room else {
-                    tooLarge()
+                    tooLarge(location, slots: slots, report: &report)
+                    // What this attempt joined, and the band's records in the store as it read them after the join:
+                    // a later publish decides the band from the store alone while both hold (review finding R9-1).
+                    joinedOwnCopies[index] = JoinedOwnCopy(
+                        token: read.token, keyID: keyID, fingerprint: Self.fingerprint(of: own.values))
                     break
                 }
                 let bytes: [UInt8]
                 do {
                     bytes = try await sealed(
                         plaintext, at: location, context: context, bandCount: bandCount, counter: counter)
-                } catch SyncKeyringError.locked {
-                    report.locked = true
-                    return
                 } catch EnvelopeError.tooLarge {
                     // A sealer that adds more than the bound allows: too large all the same, never a throw (R7-1).
-                    tooLarge()
+                    tooLarge(location, slots: slots, report: &report)
                     break
                 }
                 // Never above the limit, so that a copy of an own band above it is provably not this device's (review
                 // finding N3). The bound makes this hold; it is checked, not assumed.
                 guard bytes.count <= configuration.maximumBandLength else {
-                    tooLarge()
+                    tooLarge(location, slots: slots, report: &report)
                     break
                 }
                 do {
@@ -1765,7 +1880,7 @@ public actor BandSyncEngine {
                     for record in own.values {
                         if let row = record.row { state.published[record.key] = RecordSeal(row) }
                     }
-                    report.carriedUnjoined += carriedBeside
+                    report.carriedUnjoined += Self.carriedBeside(slots)
                     report.handOnDeferred += slots[handedOn...].reduce(0) { $0 + $1.records.count }
                     state.handOnWaiting[index] =
                         handedOn < slots.count
@@ -1785,12 +1900,129 @@ public actor BandSyncEngine {
         }
         // A device has enrolled once each band is written, or is too large to write (open question 2, review finding
         // R7-1): that band stays dirty and reported at every publish, and the device's other bands are written lazily
-        // meanwhile, as any enrolled device's.
+        // meanwhile, as any enrolled device's. At least one band must be written (review finding R8-3): an enrolled
+        // device reads a listing with none of its bands as a reset (`resetSuspected`), so one that enrolled with every
+        // band too large stopped at every later sync. Until one is written it stays unenrolled, reports every band too
+        // large, and tries again at each publish.
+        if decidedFromTheStore { try await stateStore.saveBandState(state) }
         let tooLargeNow = Set(report.ownBandsTooLarge.map(\.index))
-        if !state.enrolled, (0..<state.bandCount).allSatisfy({ state.ownCounters[$0] > 0 || tooLargeNow.contains($0) })
+        if !state.enrolled, state.ownCounters.contains(where: { $0 > 0 }),
+            (0..<state.bandCount).allSatisfy({ state.ownCounters[$0] > 0 || tooLargeNow.contains($0) })
         {
             state.enrolled = true
             try await stateStore.saveBandState(state)
+        }
+    }
+
+    /// Marks the band of every own write not yet published, and measures each band's plaintext with the store's records
+    /// alone (`contents(of:)`, no slot), from one scan of the store: what decides a band too large before anything is
+    /// fetched for it (review finding R8-2), measured with no extra pass over the store. Each band's rows and erasures
+    /// are grouped as `contents(of:)` groups them, measured by `BandPayload.measuredLength`, the encoder's own measure
+    /// (review finding R9-4), and fingerprinted as `JoinedOwnCopy` remembers them (review finding R9-1). By index.
+    private func markOwnWritesAndMeasure(keyID: UUID, state: inout BandSyncState) async throws -> [StoreMeasure] {
+        var bands = Array(repeating: [RecordKey: BandRecord](), count: state.bandCount)
+        for kind in configuration.schemaVersions.keys {
+            for row in try await store.records(in: vaultID, kind: kind) {
+                let index = try await band(of: row.recordID, keyID: keyID)
+                bands[index][row.key] = BandRecord(key: row.key, row: row, erasure: nil)
+                if isUnpublishedOwnWrite(row, state: state) { state.dirtyBands.insert(index) }
+            }
+        }
+        for (key, erasure) in state.erasures where configuration.schemaVersions[key.kind] != nil {
+            let index = try await band(of: key.recordID, keyID: keyID)
+            bands[index][key, default: BandRecord(key: key, row: nil, erasure: nil)].erasure = erasure
+        }
+        return bands.map {
+            StoreMeasure(
+                length: BandPayload.measuredLength(of: $0.values, bandCount: state.bandCount),
+                fingerprint: Self.fingerprint(of: $0.values))
+        }
+    }
+
+    /// One band's records in the store as the publish's scan measures them: their plaintext alone, and their
+    /// fingerprint.
+    struct StoreMeasure {
+        var length: Int
+        var fingerprint: UInt64
+    }
+
+    /// An own band's copy as this engine last joined it, before deciding the band too large (review finding R9-1): the
+    /// token the join read, the key the band was placed under, and the fingerprint of the band's records in the store
+    /// (its rows and erasures) as the join left them, moved since by every join this engine committed
+    /// (`noteCommitted`). While the listing names that token and the store's records still have that fingerprint,
+    /// joining the copy again changes nothing: a join is idempotent and only ever adds (docs/10-sync-correctness.md),
+    /// so after it the store holds everything the copy does, and this engine's own joins keep that so. Anything else
+    /// that changes the band's records (the person's edit or deletion, a store or band state rolled back, A8) changes
+    /// the fingerprint, and the copy is fetched and joined again: the heal of a rolled-back store the publish's join is
+    /// for, which the pull does not do while the token holds still.
+    struct JoinedOwnCopy {
+        var token: BandChangeToken?
+        var keyID: UUID
+        var fingerprint: UInt64
+    }
+
+    /// The fingerprint of a band's records: the wrapping sum of a 64-bit hash of each row's record key and sealing
+    /// (`RecordSeal`, unique to each sealing) and of each erasure, so it does not depend on order and moves by
+    /// differences (`noteCommitted`). The hash is Swift's `Hasher`, keyed afresh in each process, so neither A8 nor
+    /// anyone else can aim at a collision; a collision would only delay a heal, since a band decided too large is not
+    /// written. Kept in this engine's memory alone, never stored.
+    static func fingerprint(of records: some Sequence<BandRecord>) -> UInt64 {
+        records.reduce(0) { $0 &+ fingerprint($1.key, row: $1.row, erasure: $1.erasure) }
+    }
+
+    static func fingerprint(_ key: RecordKey, row: StoredRecord?, erasure: Erasure?) -> UInt64 {
+        var total: UInt64 = 0
+        if let row {
+            var hasher = Hasher()
+            hasher.combine(0 as UInt8)
+            hasher.combine(key)
+            hasher.combine(RecordSeal(row))
+            total &+= UInt64(UInt(bitPattern: hasher.finalize()))
+        }
+        if let erasure {
+            var hasher = Hasher()
+            hasher.combine(1 as UInt8)
+            hasher.combine(key)
+            hasher.combine(erasure)
+            total &+= UInt64(UInt(bitPattern: hasher.finalize()))
+        }
+        return total
+    }
+
+    /// Moves every remembered own copy's fingerprint (`JoinedOwnCopy`) by what a join this engine committed changed in
+    /// that band: a join only adds, so the store still holds everything the copy does. A record that cannot be placed
+    /// now (the vault locked meanwhile) forgets every copy: the next publish fetches them again, which costs a download
+    /// and loses nothing.
+    private func noteCommitted(_ working: Working) async {
+        guard !joinedOwnCopies.isEmpty else { return }
+        let remembered = joinedOwnCopies
+        for key in working.changed {
+            let before = Self.fingerprint(
+                key, row: working.original[key] ?? nil, erasure: working.originalErasures[key])
+            let after = Self.fingerprint(key, row: working.rows[key] ?? nil, erasure: working.erasures[key])
+            guard before != after else { continue }
+            for (index, copy) in remembered {
+                guard let band = try? await band(of: key.recordID, keyID: copy.keyID) else {
+                    joinedOwnCopies = [:]
+                    return
+                }
+                if band == index { joinedOwnCopies[index]?.fingerprint &+= after &- before }
+            }
+        }
+    }
+
+    /// Reports an own band too large to write (open question 2), with everything it keeps beyond the store's records:
+    /// the versions carried beside (`carriedUnjoined`) and every entry it would carry or hand on (`handOnDeferred`).
+    private func tooLarge(_ location: BandLocation, slots: [HandOnSlot], report: inout BandSyncReport) {
+        report.ownBandsTooLarge.append(location)
+        report.carriedUnjoined += Self.carriedBeside(slots)
+        report.handOnDeferred += slots.reduce(0) { $0 + $1.records.count }
+    }
+
+    /// The records whose versions an own band carries beside the store's (`HandOnSlot.carriedBeside`).
+    static func carriedBeside(_ slots: [HandOnSlot]) -> [RecordKey] {
+        slots.filter(\.carriedBeside).compactMap { slot in
+            EnvelopeKind(rawValue: slot.rawKind).map { RecordKey(recordID: slot.recordID, kind: $0) }
         }
     }
 
@@ -1854,6 +2086,14 @@ public actor BandSyncEngine {
         let envelope = try await keyring.sealBand(plaintext, context: context)
         let signature = try await keyring.signBand(
             BandObject.signedMessage(name: location.name, envelope: envelope), author: deviceID)
+        // A signature longer than a container holds is refused by every reader, this device included
+        // (`signatureTooLong`), and one past 65,535 bytes does not fit the container's length field. Refused here,
+        // before anything is encoded or uploaded, as the engine's own check, not an answer the keyring gave: it is
+        // thrown out of the publish, as any error that is neither the keyring's stop nor a lock is (review 8's note;
+        // `sealingOverhead` allows `maximumSignatureLength` and no more).
+        guard signature.count <= BandObject.maximumSignatureLength else {
+            throw BandFormatError.signatureTooLong(signature.count)
+        }
         return BandObject(bandCount: bandCount, counter: counter, signature: signature, envelope: envelope)
             .serialized()
     }
@@ -1921,10 +2161,16 @@ public actor BandSyncEngine {
         default: break
         }
         switch error as? BandRejectionReason {
-        case .locationMismatch?, .recordContextMismatch?, .wrongBand?, .recordDoesNotOpen?, .versionAboveCeiling?:
+        case .locationMismatch?, .recordContextMismatch?, .wrongBand?, .recordDoesNotOpen?, .versionAboveCeiling?,
+            .overLengthLimit?:
             return true
         default: return false
         }
+    }
+
+    static func admissionFailed(_ error: any Error) -> Bool {
+        if case .admissionFailed? = error as? BandRejectionReason { return true }
+        return false
     }
 
     static func isLaterFormat(_ error: any Error) -> Bool {

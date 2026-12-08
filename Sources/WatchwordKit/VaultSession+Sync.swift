@@ -1313,6 +1313,21 @@ struct VaultSyncAdapter: SyncKeyring, ItemSealer {
         try await session.syncOpenItem(row)
     }
 
+    /// The failures of `openItem` that are the row's (review finding K4-1): those of the envelope, the AEAD
+    /// (`RecordCipher.open`), the codec, and an item that is not the one its row names. `VaultError.unknownVault`, a key
+    /// this device does not hold for the row's vault, and a locked vault are the reader's own.
+    func rowDoesNotOpen(_ error: any Error) -> Bool {
+        Self.rowDoesNotOpen(error)
+    }
+
+    static func rowDoesNotOpen(_ error: any Error) -> Bool {
+        if ItemSealerFailure.rowDoesNotOpen(error) || error is ItemCodecError { return true }
+        switch error {
+        case CryptoError.authenticationFailed, VaultError.recordMismatch: return true
+        default: return false
+        }
+    }
+
     func openMetadata(_ row: StoredRecord) async throws -> VaultMetadata {
         try await session.syncOpenMetadata(row)
     }
