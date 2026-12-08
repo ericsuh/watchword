@@ -1752,8 +1752,9 @@ run, and its strict build skips with a warning on a compiler older than Swift 6.
   unchanged; every call given the source-packages directory; a Release product holding a Debug-only marker; the retry
   of a failed app test and the report of each test that passed only on it, from a result-bundle tree and from
   xcodebuild's output, with `--no-retry`, `--repeat` and `ci:gate --repeat`); `test:mutate` with a stand-in `swift` in
-  a made-up repository (each status, every mutant starting from HEAD in a reused copy, the checkout unchanged, the
-  copies gone after a SIGTERM); and `cloud-setup.sh` with stand-ins for `curl` and `gpg`
+  a made-up repository (each status, every mutant starting from HEAD in a reused slot, slots kept warm for the next
+  run and never shared by two, a slot that will not build HEAD an ERROR, the checkout unchanged, the slots back at
+  HEAD after a SIGTERM, `--clean-slots`); and `cloud-setup.sh` with stand-ins for `curl` and `gpg`
   (a tarball that does not verify installs nothing and tries nothing else). The job then runs the two audits that
   need no build [`lint`, `test:scripts`, `audit:actions`, `audit:mise-pins`].
 - `app-tests`: `xcodebuild test` for the macOS app and the iOS simulator on `xcode-27`: one leg for macOS, and the
@@ -1793,8 +1794,9 @@ run, and its strict build skips with a warning on a compiler older than Swift 6.
   by editing a checkout (a run interrupted mid-mutant once left a mutant in a real worktree). Results are KILLED,
   SURVIVED, BUILD-FAILED (the compiler's refusal, not a kill) and ERROR (a `find` that does not match exactly once, a
   filter that ran no test, a failed `--baseline`); the checkout's `git status` and the mutated files are checked
-  unchanged, and the copies are removed on exit or interruption. Each copy builds in full once and then
-  incrementally, so more jobs help only where tests run longer than a build (`mise-tasks/test/mutate.py`).
+  unchanged, and the copies (slots) are put back to HEAD on exit or interruption and kept warm for the next run, so
+  after a slot's first full build a mutant costs an incremental build and its tests; `--clean-slots` removes them
+  (`mise-tasks/test/mutate.py` has the measurements behind the default of half the cores).
 
 - `required` (`Required checks`): needs every job above and fails unless each succeeded. Branch
   protection requires this one check (`08-repository-hardening.md` §5), so every job above blocks a

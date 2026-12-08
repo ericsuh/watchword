@@ -40,7 +40,8 @@ mise run test --coverage                               # also writes an llvm-cov
 mise run test:adversarial                              # security suite only (its own CI job)
 mise run test:long --seed 1234                         # the nightly long randomised run; replay a nightly's seed
 mise run test:scripts                                  # the repository's own scripts (workflow steps, app tasks, audits, cloud-setup.sh), against stand-in tools
-mise run test:mutate mutants.json --baseline           # each mutant in its own copy of HEAD outside the checkout: KILLED/SURVIVED/BUILD-FAILED/ERROR
+mise run test:mutate mutants.json --baseline           # each mutant in a warm copy of HEAD outside the checkout: KILLED/SURVIVED/BUILD-FAILED/ERROR
+mise run test:mutate --clean-slots                     # remove those copies (about 1.2 GB each; `mise run clean` does too)
 mise run fuzz --max-total-time 60                      # libFuzzer over every target in Fuzz/ (--target <name>, --list)
 
 mise run lint                                          # swift format lint --strict (alias fmt:check)
@@ -1360,11 +1361,15 @@ skipped this step kept adding bugs to the mechanisms they introduced; rounds tha
 - **Mutation checks** run with `mise run test:mutate <mutants.json>`, never by editing a checkout: an agent that
   mutated a worktree in place and was interrupted (a container restart) left the mutant there. The file lists each
   mutant's `name`, `file`, exact `find` (it must match exactly once in HEAD's file, or the mutant is an ERROR), `replace`
-  and the `filter` (a `swift test --filter` regex) that should kill it. Each runs in a copy of HEAD under `$TMPDIR`,
-  `--jobs N` at a time; `--baseline` runs each filter unmutated first. Results: KILLED, SURVIVED, BUILD-FAILED (the
-  compiler's refusal is not a kill) and ERROR, as a table and `mutation-results.json`; exit 1 if any survived
-  (`--report-only` reports), 3 if the checkout changed. A copy builds in full once, then incrementally (a `.build`
-  moved to another path rebuilds everything), so each job costs one full build: on four cores one job beat two.
+  and the `filter` (a `swift test --filter` regex) that should kill it. Each runs in a slot, a copy of HEAD under
+  `$TMPDIR/watchword-mutate-slots/`, `--jobs N` at a time (default half the cores, at most 4); `--baseline` runs each
+  filter unmutated first. Results: KILLED, SURVIVED, BUILD-FAILED (the compiler's refusal is not a kill) and ERROR, as
+  a table and `mutation-results.json`; exit 1 if any survived (`--report-only` reports), 3 if the checkout changed.
+  Slots are kept warm between runs and locked while one uses them: a `.build` moved to another path rebuilds
+  everything, so a new slot pays one full build (4 to 5 minutes on four cores) and a warm one only the incremental
+  build of the mutated module and its dependents (6 to 20 s a mutant in `WatchwordSync`); on four cores two warm slots
+  ran nine mutants 1.4 to 1.7 times as fast as one. Each slot is put back to HEAD before and after each mutant and after
+  an interruption. `mise run test:mutate --clean-slots` reclaims the disk.
 - **Swift Testing** for new suites: `@Suite("display name")`, `@Test("behaviour sentence", arguments:)`.
   Parameterised tests over two sequences use `zip(a, b)`, not two `arguments:` labels.
 - **XCTest** survives in `WatchwordMatchingTests` only. Both frameworks must keep executing tests —
