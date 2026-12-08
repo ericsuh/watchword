@@ -1751,7 +1751,7 @@ run, and its strict build skips with a warning on a compiler older than Swift 6.
   `xcodebuild` that checks packages out with real git (no build unless the checkouts are the pinned commits,
   unchanged; every call given the source-packages directory; a Release product holding a Debug-only marker; the retry
   of a failed app test and the report of each test that passed only on it, from a result-bundle tree and from
-  xcodebuild's output, with `--no-retry` and `--repeat`); `test:mutate` with a stand-in `swift` in
+  xcodebuild's output, with `--no-retry`, `--repeat` and `ci:gate --repeat`); `test:mutate` with a stand-in `swift` in
   a made-up repository (each status, every mutant starting from HEAD in a reused copy, the checkout unchanged, the
   copies gone after a SIGTERM); and `cloud-setup.sh` with stand-ins for `curl` and `gpg`
   (a tarball that does not verify installs nothing and tries nothing else). The job then runs the two audits that
@@ -1771,7 +1771,7 @@ run, and its strict build skips with a warning on a compiler older than Swift 6.
   leg passes if the retry does, but every test that needed it is reported: a `::warning title=Flaky test::` line, a
   "Flaky tests (passed only on retry)" section in the job summary, and `TestResults/flaky-tests.txt` in the leg's
   uploaded artifact (`flaky-tests.py`). A flaky test is a bug, fixed at its root cause and checked by repetition with
-  no retry (`app:test --repeat`). A retry can double a failing test's time within the
+  no retry (`app:test --repeat`, or `mac-run.yml`'s `repeat`). A retry can double a failing test's time within the
   leg's limit. The package jobs have no retry: those tests are deterministic by design (seeded randomness, an
   injected clock, no sleeps), so a failure there is a failure. The job no longer skips: a
   missing `Apps/project.yml` fails `app:generate` [`app:test macos`, `app:test ios`]. The macOS scheme includes the app-hosted

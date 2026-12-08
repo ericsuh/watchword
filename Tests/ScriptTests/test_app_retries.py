@@ -1,5 +1,5 @@
 """app:test's retry of a failed test, and the report of every test that passed only on it (mise-tasks/app/test,
-mise-tasks/app/flaky-tests.py), with `--no-retry` and `--repeat`.
+mise-tasks/app/flaky-tests.py), with `--no-retry` and `--repeat`, and their way through `ci:gate` and mac-run.yml.
 
 The policy (CLAUDE.md, "Flaky tests are bugs"): a retry is a safety net, so a test that needed it must be impossible to
 miss. These tests run the task as it is, with a stand-in `xcodebuild` that prints a run's output and a stand-in `xcrun`
@@ -17,6 +17,8 @@ import support  # noqa: E402
 from test_app_tasks import AppTaskTestCase  # noqa: E402
 
 FLAKY_HELPER = os.path.join(support.ROOT, "mise-tasks", "app", "flaky-tests.py")
+GATE = os.path.join(support.ROOT, "mise-tasks", "ci", "gate")
+MAC_RUN = os.path.join(support.ROOT, ".github", "workflows", "mac-run.yml")
 UNLOCK = "WatchwordMacUITests/OnboardingTests/testUnlock()"
 
 # `xcrun xcresulttool get test-results tests --path <bundle> --compact`: prints $STUB_TESTS_JSON's file, or fails when
@@ -295,6 +297,69 @@ class FlakyHelperTests(support.ScriptTestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("::warning title=Flaky test::", result.stdout)
         self.assertEqual(self.read("summary.md"), "")
+
+
+class GateRepeatTests(support.ScriptTestCase):
+    """`mise run ci:gate app:test --repeat=<n>`: what mac-run.yml dispatches to verify a flake's fix on a Mac."""
+
+    def setUp(self):
+        super().setUp()
+        self.write("mise.log", "")
+        self.install("mise", "#!/bin/sh\necho \"$*\" >> \"$MISE_LOG\"\n")
+
+    def gate(self, gate="app:test", repeat="", filter="", platform="macos", xcode="27.0"):
+        return self.run_process(
+            ["bash", GATE], usage_gate=gate, usage_filter=filter, usage_platform=platform, usage_appearance="light",
+            usage_device="iphone", usage_xcode=xcode, usage_log=self.path("gate.log"), usage_repeat=repeat,
+            MISE_LOG=self.path("mise.log"),
+        )  # fmt: skip
+
+    def mise_calls(self):
+        return self.read("mise.log").splitlines()
+
+    def test_a_repeat_reaches_app_test(self):
+        result = self.gate(repeat="20")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.mise_calls(), ["run app:test macos --results TestResults --repeat=20"])
+
+    def test_a_repeat_goes_with_a_filter(self):
+        result = self.gate(repeat="5", filter="WatchwordMacUITests/OnboardingTests")
+        self.assertEqual(self.mise_calls()[0], "run app:test macos --results TestResults "
+                         "--only-testing=WatchwordMacUITests/OnboardingTests --repeat=5")
+        del result
+
+    def test_no_repeat_is_app_test_as_ci_runs_it(self):
+        result = self.gate()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.mise_calls(), ["run app:test macos --results TestResults"])
+
+    def test_a_repeat_out_of_range_or_not_a_number_is_refused(self):
+        for value in ("1", "101", "0", "07", "x", "--help", "5 6"):
+            with self.subTest(value=value):
+                result = self.gate(repeat=value)
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertIn("::error::--repeat takes a whole number from 2 to 100", result.stdout)
+                self.assertEqual(self.mise_calls(), [])
+
+    def test_a_repeat_is_refused_for_every_other_gate(self):
+        for gate in ("test", "build", "app:release", "app:screenshots", "lint"):
+            with self.subTest(gate=gate):
+                result = self.gate(gate=gate, repeat="3")
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertIn(f"::error::--repeat applies only to app:test, not {gate}", result.stdout)
+                self.assertEqual(self.mise_calls(), [])
+
+    def test_mac_run_passes_the_input_through_env_as_one_word(self):
+        with open(MAC_RUN, encoding="utf-8") as handle:
+            text = handle.read()
+        self.assertIn("      repeat:\n", text)
+        self.assertIn("          REPEAT: ${{ inputs.repeat }}\n", text)
+        self.assertIn('"--repeat=$REPEAT"', text)
+        run = text[text.index("- name: mise run ci:gate"):text.index("- name: Upload logs")]
+        self.assertNotIn("${{ inputs.repeat }}\"", run)
+        self.assertEqual(run.count("inputs.repeat"), 1, "the input reaches the shell only through env")
+        group = text[text.index("concurrency:"):text.index("cancel-in-progress")]
+        self.assertIn("${{ inputs.repeat }}", group, "a repeat is a request of its own: it cancels no other")
 
 
 if __name__ == "__main__":

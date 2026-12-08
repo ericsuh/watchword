@@ -60,6 +60,7 @@ mise run app:screenshots [ios|macos]                   # the screenshot tour: Sc
 mise run app:test-keychain --team <ID>                 # real Keychain round trip, signed with your team (local only)
 mise run clean                                         # .build, generated project, logs, result bundles
 mise run ci:gate <gate> [--filter=…] [--platform …]   # one gate as its ci.yml job runs it, plus a failure summary: what mac-run.yml runs (app:screenshots too)
+                                                       # app:test --repeat=<n>: n runs, no retry (checking a flaky test's fix on a Mac runner)
 ```
 
 The root `Package.resolved` does not govern an Xcode build, and Xcode writes none of its own for this project. So every
@@ -1353,9 +1354,9 @@ skipped this step kept adding bugs to the mechanisms they introduced; rounds tha
   retry is a safety net: a test that passed only on a retry is reported (the job summary and a `::warning::`), and is
   fixed at its root cause on its own branch and worktree, following the rule-first policy above, so that it never needs
   the retry. Never fix a flake with a longer timeout, a sleep, or a skip. Check a fix by repetition with no retry
-  (`mise run app:test <platform> --only-testing <id> --repeat 30`). The package tests (`mise run test`) have no retry
-  and must not get one: they are deterministic by design (seeded randomness, an injected clock, no sleeps), so a
-  failure there is a failure.
+  (`mise run app:test <platform> --only-testing <id> --repeat 30`, or `mac-run.yml`'s `repeat` input from a cloud
+  session). The package tests (`mise run test`) have no retry and must not get one: they are deterministic by design
+  (seeded randomness, an injected clock, no sleeps), so a failure there is a failure.
 - **Mutation checks** run with `mise run test:mutate <mutants.json>`, never by editing a checkout: an agent that
   mutated a worktree in place and was interrupted (a container restart) left the mutant there. The file lists each
   mutant's `name`, `file`, exact `find` (it must match exactly once in HEAD's file, or the mutant is an ERROR), `replace`
@@ -1406,7 +1407,7 @@ skipped this step kept adding bugs to the mechanisms they introduced; rounds tha
   `screenshots.yml` and `ci.yml`'s `Required checks`, and the supply-chain gates themselves (`audit:actions`, the adversarial-suite check,
   `audit:mise-pins`, `assert-no-dependencies.sh` with its `Apps/project.yml` allowlist, `assert-unsafe-confined.sh`'s
   test-hook check, the app tasks' resolved-package
-  check, `app:release` and `app:test`'s retry and flaky-test report, `test:mutate`,
+  check, `app:release` and `app:test`'s retry and flaky-test report, `ci:gate`'s `--repeat`, `test:mutate`,
   `cloud-setup.sh`), each run
   as it is against stand-ins for `gh`, `curl`, `mise`, `xcrun`, `sips`, `swift`, `xcodebuild` and `gpg`. Standard library
   only, Python 3.9 syntax (Xcode's `python3`), and bash that macOS's 3.2 runs. A change to one of those scripts needs
@@ -1435,7 +1436,9 @@ runs, the libFuzzer harness in `Fuzz/` (`mise run fuzz`), and the audit that eve
 commit SHA, which also gates pull requests in `lint`. `mac-run.yml` — dispatch-only, one gate on one branch on a macOS runner (`mise run ci:gate`), so a cloud
 session can run Mac-only gates before opening a pull request; it gates nothing. A dispatch runs the workflow and
 `ci:gate` as they are on that branch (one cut before mac-run.yml merged needs a rebase first), so `ci:gate`'s refusals
-catch mistyped requests, not attackers: write access, no secrets and the read-only token are the controls.
+catch mistyped requests, not attackers: write access, no secrets and the read-only token are the controls. Its
+`repeat` input (`app:test` only) runs the selected tests n times with no retry, to show a flaky test failing or its fix
+holding (`docs/09-cloud-sessions.md` §5).
 `claude-pr.yml` — Claude reviews a PR an admin opens ready for review or marks ready, and answers an admin's `@claude`
 in a PR comment, review or review comment (in the thread, or on the whole PR for a re-review). It is the one workflow
 with a secret and a write-scoped token (`pull-requests: write`, never `contents: write`); its Claude job alone runs in

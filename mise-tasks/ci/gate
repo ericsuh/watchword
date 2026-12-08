@@ -16,6 +16,7 @@
 #USAGE flag "--xcode <version>" help="The Xcode the runner selected, which mac-run.yml passes. With 16.4 only `build` and `test`, the gates ci.yml's Xcode 16.4 leg runs, are accepted" {
 #USAGE   choices "27.0" "16.4"
 #USAGE }
+#USAGE flag "--repeat <n>" help="For `app:test`: run the selected tests n times (2 to 100), failing on the first failure, with no retry (`app:test --repeat`), to show a flaky test failing or its fix holding. Empty means once, with app:test's one retry. Write it as `--repeat=<n>`"
 #USAGE flag "--log <file>" default="gate.log" help="Where to keep a copy of the output"
 #
 # `.github/workflows/mac-run.yml` dispatches this so a session without Xcode (a Linux cloud session,
@@ -31,6 +32,7 @@ platform="$usage_platform"
 appearance="$usage_appearance"
 device="$usage_device"
 log="$usage_log"
+repeat="${usage_repeat:-}"
 
 refuse() {
   echo "::error::$*"
@@ -54,6 +56,14 @@ if [ -n "$filter" ]; then
       ;;
     *) refuse "--filter applies only to test and app:test, not $gate" ;;
   esac
+fi
+
+# A repeat count is for app:test only: elsewhere it would be ignored, a green run that did not repeat anything.
+if [ -n "$repeat" ]; then
+  if ! [[ "$repeat" =~ ^[1-9][0-9]{0,2}$ ]] || [ "$repeat" -lt 2 ] || [ "$repeat" -gt 100 ]; then
+    refuse "--repeat takes a whole number from 2 to 100 (got '$repeat')"
+  fi
+  [ "$gate" = app:test ] || refuse "--repeat applies only to app:test, not $gate"
 fi
 
 # The screenshot options change nothing in any other gate, so asking for one there is a request that does not mean what
@@ -83,7 +93,8 @@ fi
 #   test:adversarial  adversarial-tests
 #   build:strict      strict-memory-safety: `build:strict --require --verbose`, then audit:unsafe
 #   lint              lint: `lint`, then `test:scripts`, `audit:actions` and `audit:mise-pins`
-#   app:test          app-tests: `app:test <platform> --results TestResults`, then `app:diagnose` if it failed, without
+#   app:test          app-tests: `app:test <platform> --results TestResults` (with `--repeat=<n>` if given: n runs and
+#                     no retry, where ci.yml retries a failed test once), then `app:diagnose` if it failed, without
 #                     the best-effort AutoFill step. `all` runs both schemes in one job, and ios every iOS UI test in
 #                     one, where ci.yml runs macOS as one leg and the iOS tests as four; a filter of comma-separated
 #                     identifiers runs one of those groups
@@ -124,11 +135,10 @@ case "$gate" in
     step audit:mise-pins
     ;;
   app:test)
-    if [ -n "$filter" ]; then
-      step app:test "$platform" --results TestResults "--only-testing=$filter"
-    else
-      step app:test "$platform" --results TestResults
-    fi
+    options=()
+    if [ -n "$filter" ]; then options+=("--only-testing=$filter"); fi
+    if [ -n "$repeat" ]; then options+=("--repeat=$repeat"); fi
+    step app:test "$platform" --results TestResults ${options[@]+"${options[@]}"}
     if [ -n "$failed" ]; then
       # What ci.yml's diagnose step prints, ending in each failed test's last STEP lines and the "UI-test summary" line.
       mise run app:diagnose TestResults 2>&1 | tee -a "$log" || true
