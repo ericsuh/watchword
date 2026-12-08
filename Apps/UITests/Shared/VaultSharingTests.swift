@@ -42,7 +42,7 @@ final class VaultSharingTests: XCTestCase {
         app.tap(AccessibilityID.Vaults.row("Household"))
         if name != "Household" {
             app.tap(AccessibilityID.Vault.rename)
-            let field = app.reveal(AccessibilityID.Vault.renameField)
+            let field = app.reveal(AccessibilityID.Vault.renameField, as: .textField)
             field.click()
             field.clearAndType(name)
             app.tap(AccessibilityID.Vault.renameSave)
@@ -70,13 +70,15 @@ final class VaultSharingTests: XCTestCase {
         step("invite: show the code")
         app.tap(AccessibilityID.Invite.startSession)
         XCTAssertTrue(app.element(AccessibilityID.Invite.number).appears(within: 15), app.debugDescription)
-        XCTAssertFalse(app.element(AccessibilityID.Invite.send).isPresent, "a role offered before the check")
+        XCTAssertFalse(
+            app.element(AccessibilityID.Invite.send, as: .button).isPresent, "a role offered before the check")
         app.tap(AccessibilityID.Debug.memberJoins)
         step("invite: type their code, one wrong first")
-        XCTAssertTrue(app.element(AccessibilityID.Invite.typedCode).appears(within: 15), app.debugDescription)
+        XCTAssertTrue(
+            app.element(AccessibilityID.Invite.typedCode, as: .textField).appears(within: 15), app.debugDescription)
         app.enter("000000", into: AccessibilityID.Invite.typedCode)
         app.tap(AccessibilityID.Invite.confirmCode)
-        app.waitForText("tries left", in: "error", timeout: 10)
+        app.waitForText("tries left", in: "error", as: .staticText, timeout: 10)
         app.tap(AccessibilityID.Debug.fillMemberCode)
         app.tapWhenEnabled(AccessibilityID.Invite.confirmCode)
         step("invite: their code matched; they type this one")
@@ -87,7 +89,7 @@ final class VaultSharingTests: XCTestCase {
         XCTAssertTrue(app.element(AccessibilityID.Invite.sent).appears(within: 15), app.debugDescription)
         step("the other person joins")
         app.tap(AccessibilityID.Debug.memberAcceptsSession)
-        app.waitForText("accepted the invitation", in: "debug.peerStatus", timeout: 20)
+        app.waitForText("accepted the invitation", in: "debug.peerStatus", as: .staticText, timeout: 20)
         app.closeScreen()
 
         expectMember(in: app, vault: "Family", role: "Can edit")
@@ -109,14 +111,15 @@ final class VaultSharingTests: XCTestCase {
             XCTAssertTrue(app.element(AccessibilityID.Invite.qr).appears(within: 15), app.debugDescription)
             app.tap(AccessibilityID.Debug.memberJoins)
             step("scan their screen")
-            XCTAssertTrue(app.element(AccessibilityID.Debug.scanMember).appears(within: 15), app.debugDescription)
+            XCTAssertTrue(
+                app.element(AccessibilityID.Debug.scanMember, as: .button).appears(within: 15), app.debugDescription)
             app.tap(AccessibilityID.Debug.scanMember)
             XCTAssertTrue(app.element(AccessibilityID.Invite.ownCode).appears(within: 15), app.debugDescription)
             app.tap(AccessibilityID.Debug.memberTypes)
             app.tap(AccessibilityID.Invite.send)
             XCTAssertTrue(app.element(AccessibilityID.Invite.sent).appears(within: 15), app.debugDescription)
             app.tap(AccessibilityID.Debug.memberAcceptsSession)
-            app.waitForText("accepted the invitation", in: "debug.peerStatus", timeout: 20)
+            app.waitForText("accepted the invitation", in: "debug.peerStatus", as: .staticText, timeout: 20)
             app.closeScreen()
 
             expectMember(in: app, vault: "Household", role: "Can edit")
@@ -137,16 +140,19 @@ final class VaultSharingTests: XCTestCase {
             app.tap(AccessibilityID.Vaults.accept)
 
             step("scan their screen")
-            XCTAssertTrue(app.element(AccessibilityID.Accept.number).appears(within: 10), app.debugDescription)
+            XCTAssertTrue(
+                app.element(AccessibilityID.Accept.number, as: .textField).appears(within: 10), app.debugDescription)
             app.tap(AccessibilityID.Debug.memberStarts)
-            XCTAssertTrue(app.element(AccessibilityID.Debug.scanMember).appears(within: 10), app.debugDescription)
+            XCTAssertTrue(
+                app.element(AccessibilityID.Debug.scanMember, as: .button).appears(within: 10), app.debugDescription)
             app.tap(AccessibilityID.Debug.scanMember)
             step("the scan names their account check; they type this device's code; say it is theirs")
             XCTAssertTrue(app.element(AccessibilityID.Accept.scannedAccount).appears(within: 20), app.debugDescription)
             // This device's own account check is the form's last row, under the scan's question and the stand-in's
             // buttons: on an iPhone it is below the fold, and a grouped form on iOS builds rows only as they scroll
             // into view, so it is scrolled to before it is asked about (CI run 44387442462 asked with `exists`).
-            let ownAccount = app.reveal(AccessibilityID.Accept.ownAccount, at: .below, mayBeDisabled: true)
+            let ownAccount = app.reveal(
+                AccessibilityID.Accept.ownAccount, as: .staticText, at: .below, mayBeDisabled: true)
             XCTAssertTrue(ownAccount.appears(within: 5), app.debugDescription)
             app.tap(AccessibilityID.Debug.memberTypes)
             app.tapWhenEnabled(AccessibilityID.Accept.confirmScan)
@@ -154,7 +160,9 @@ final class VaultSharingTests: XCTestCase {
                 app.element(AccessibilityID.Accept.awaitingInvitation).appears(within: 15), app.debugDescription)
             step("their invitation arrives; join")
             app.tap(AccessibilityID.Debug.memberInvites)
-            XCTAssertTrue(app.element(AccessibilityID.Accept.confirmText).appears(within: 20), app.debugDescription)
+            XCTAssertTrue(
+                app.element(AccessibilityID.Accept.confirmText, as: .staticText).appears(within: 20),
+                app.debugDescription)
             app.tap(AccessibilityID.Accept.join)
             XCTAssertTrue(app.element(AccessibilityID.Accept.joined).appears(within: 20), app.debugDescription)
             app.closeScreen()
@@ -173,7 +181,8 @@ final class VaultSharingTests: XCTestCase {
         app.tap(AccessibilityID.Vaults.accept)
 
         step("their code, typed")
-        XCTAssertTrue(app.element(AccessibilityID.Accept.number).appears(within: 10), app.debugDescription)
+        XCTAssertTrue(
+            app.element(AccessibilityID.Accept.number, as: .textField).appears(within: 10), app.debugDescription)
         app.tap(AccessibilityID.Debug.memberStarts)
         app.tapWhenEnabled(AccessibilityID.Accept.joinWithNumber)
         step("their device reveals; each types the other's code")
@@ -184,7 +193,8 @@ final class VaultSharingTests: XCTestCase {
         XCTAssertTrue(app.element(AccessibilityID.Accept.awaitingInvitation).appears(within: 15), app.debugDescription)
         step("their invitation arrives; join")
         app.tap(AccessibilityID.Debug.memberInvites)
-        XCTAssertTrue(app.element(AccessibilityID.Accept.confirmText).appears(within: 20), app.debugDescription)
+        XCTAssertTrue(
+            app.element(AccessibilityID.Accept.confirmText, as: .staticText).appears(within: 20), app.debugDescription)
         app.tap(AccessibilityID.Accept.join)
         XCTAssertTrue(app.element(AccessibilityID.Accept.joined).appears(within: 20), app.debugDescription)
         app.closeScreen()
