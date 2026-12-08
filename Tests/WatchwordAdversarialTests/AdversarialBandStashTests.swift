@@ -290,6 +290,10 @@ extension AdversarialBandSyncTests {
         try await household.writeStatusBand(rows, by: c, counter: 2)
         let (report, operations) = try await BandStashMeter.counting { try await a.pull() }
         #expect(report.passedOver == read && report.stashFull == 0)
+        // The meter counts in a debug build only: a release build would count nothing and pass vacuously.
+        #if DEBUG
+            #expect(operations > 0)
+        #endif
         #expect(operations <= 6 * (held + read))
     }
 

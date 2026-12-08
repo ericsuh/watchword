@@ -1475,6 +1475,13 @@ public actor BandSyncEngine {
 
     /// The join of two erasures of one record (`RecordMerger.joinErasureSummaries`), stamped with the later stamp; a
     /// join too large for a band keeps the later erasure, which erases no more than the join would.
+    ///
+    /// The failure is not reported, by choice (review of round 7): it can only err towards keeping. What the earlier
+    /// erasure had seen and the later one had not is erased by neither here, so a version only the earlier one covered
+    /// stays (kept after a deletion, F7.6), and a deletion of this device's own that loses to a later-stamped erasure
+    /// is undone at the next merge of a copy it would have erased, which the person sees as an item back in the vault,
+    /// never as data gone. A join fails short of a storage or locking error only for summaries past the merger's
+    /// limits. Phase 2 decides whether the report counts these.
     private func joined(_ first: Erasure?, _ second: Erasure, kind: EnvelopeKind) async throws -> Erasure {
         guard let first else { return second }
         if first == second { return first }
