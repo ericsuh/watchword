@@ -268,6 +268,15 @@ is why this job, alone in `ci.yml`, has `actions: read` (`07-supply-chain.md` §
 attempt's listing, which in that run's attempt 2 listed every job, the ones carried over included; GitHub's REST
 description does not say so, and if a later attempt ever listed less, the gate would fail, not pass.
 
+A job that never got a runner tested nothing, so it fails the gate like any other, but the gate names it apart: a job
+listed as `completed`, `cancelled`, with no `runner_name` and no steps "never ran", and when such jobs are the only ones
+that did not succeed (every other job passed and the listing is whole) the last error says so and says to re-run the
+failed jobs. A job that had a runner or ran a step is never put there. From 2026-11-06 to 12-07, 23 macOS jobs
+(17 in `ci.yml`, 11 of those the `macos-15` floor leg) waited 16 to 70 minutes and were cancelled with the annotation
+"The job was not acquired by Runner of type hosted even after multiple attempts", and eight of the 21 re-runs in that
+time were for that alone. Nothing in the repository can give a job a runner: the words are there so that such a run is
+re-run at once and nobody looks for a flaky test in it. The wording changes nothing about what passes.
+
 The
 individual jobs still show as their own checks on a pull request; they are not listed here because
 their names carry the runner and Xcode (`Package tests (Xcode 27 / macOS 27)`), and a required

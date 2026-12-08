@@ -1387,7 +1387,9 @@ never strands `main` waiting on a check that no longer reports. It needs every o
 `needs.*.result`, which reads `success` for a matrix job whose leg was cancelled before it ran (run 44175108735,
 `docs/06-adversarial-review.md` Z119): its inline `gh api` step (`actions: read`, no checkout) lists every job of the
 run attempt and fails unless each but itself (recognised by its name, `SELF`) is completed and successful and the names
-are exactly `EXPECTED`. A job or matrix leg added, renamed or removed in `ci.yml` is added to `EXPECTED` and `needs:` in
+are exactly `EXPECTED`. A job cancelled with no runner and no step (GitHub-hosted macOS capacity: "not acquired by
+Runner of type hosted") fails it too, named as one that never ran, and when only such jobs did not succeed the gate
+says to re-run the failed jobs: that is runner supply, not a flaky test (`docs/08-repository-hardening.md` §5). A job or matrix leg added, renamed or removed in `ci.yml` is added to `EXPECTED` and `needs:` in
 the same change; `test_required_checks.py` fails until it is. Everything Xcode-, AppKit- or
 screen-dependent runs on `xcode-27`; only the Xcode 16.4 floor leg stays on `macos-15`. Each step after checkout and Xcode selection is
 `mise run <task>`; put new CI logic in a task, not inline in a workflow. `security-nightly.yml` — long randomised

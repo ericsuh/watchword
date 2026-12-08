@@ -379,11 +379,15 @@ jobs:
             exit 1
           fi
           # A failed request fails the step here (`set -e`): no listing is not a pass. Up to 100 jobs a page, and
-          # every page: a run with more jobs than one page holds must not be judged by its first.
+          # every page: a run with more jobs than one page holds must not be judged by its first. The fourth field is
+          # `no-runner` for a job that had no runner and ran no step, and `runner` otherwise (a word, never empty:
+          # `read` with a tab IFS merges empty fields).
           jobs=$(gh api --paginate "repos/$REPO/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT/jobs?per_page=100" \
-            --jq '(.jobs // [])[] | [.name, .status, (.conclusion // "none")] | @tsv')
-          failed=0 selves=0 seen=""
-          while IFS=$'\t' read -r name status conclusion; do
+            --jq '(.jobs // [])[] | [.name, .status, (.conclusion // "none"),
+              (if (.runner_name // "") == "" and ((.steps // []) | length) == 0 then "no-runner" else "runner" end)]
+              | @tsv')
+          failed=0 selves=0 seen="" unrun=0 broken=0 other=0
+          while IFS=$'\t' read -r name status conclusion ran; do
             [ -n "$name" ] || continue
             if [ "$name" = "$SELF" ]; then
               selves=$((selves + 1))
@@ -392,28 +396,40 @@ jobs:
             seen+="$name"$'\n'
             if ! grep -Fxq -- "$name" <<<"$EXPECTED"; then
               echo "::error::Job \"$name\" is not one this gate expects: add it to EXPECTED and to needs in ci.yml"
-              failed=1
+              failed=1 other=1
             fi
             # Not waited for: every job above is in `needs:`, so one still queued or running here is one that `needs:`
             # missed (or a listing out of date), and a gate that passed without it would be the hole this step closes.
             if [ "$status" != completed ] || [ "$conclusion" != success ]; then
               echo "::error::Job \"$name\" did not succeed: status $status, conclusion $conclusion"
               failed=1
+              # Cancelled with no runner and no step: it tested nothing, and it is no test's failure. Most often
+              # GitHub-hosted macOS capacity (the job's page says "not acquired by Runner of type hosted"); a person
+              # cancelling it while it queued looks the same. Named apart so that nobody hunts for a flaky test.
+              if [ "$status" = completed ] && [ "$conclusion" = cancelled ] && [ "$ran" = no-runner ]; then
+                echo "::error::Job \"$name\" never ran: it was cancelled with no runner and no step, so it tested nothing and no test failed in it"
+                unrun=$((unrun + 1))
+              else
+                broken=$((broken + 1))
+              fi
             fi
           done <<<"$jobs"
           if [ "$selves" -ne 1 ]; then
             echo "::error::Expected this job (\"$SELF\") once among the run's jobs and found it $selves times: the listing is empty or is not this run's"
-            failed=1
+            failed=1 other=1
           fi
           while IFS= read -r name; do
             [ -n "$name" ] || continue
             count=$(grep -Fxc -- "$name" <<<"$seen" || true)
             if [ "$count" -ne 1 ]; then
               echo "::error::Expected job \"$name\" once among the run's jobs and found it $count times: a leg that was never created has not passed"
-              failed=1
+              failed=1 other=1
             fi
           done <<<"$EXPECTED"
           if [ "$failed" -ne 0 ]; then
+            if [ "$unrun" -gt 0 ] && [ "$broken" -eq 0 ] && [ "$other" -eq 0 ]; then
+              echo "::error::Every job that ran succeeded, but $unrun never got a runner (most often GitHub-hosted macOS capacity, not this change): re-run the failed jobs"
+            fi
             echo "::error::Not every job of this run succeeded; a job that was cancelled before it ran is not a job that passed"
             exit 1
           fi

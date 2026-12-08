@@ -56,17 +56,26 @@ class RequiredChecksTests(support.ScriptTestCase):
 
     def jobs(self, **changes):
         """The run's jobs as the API lists them when all is well: every expected job completed and successful, and
-        this one still running. changes: {name: (status, conclusion)}, or None to leave a job out."""
-        listed = {name: ("completed", "success") for name in self.expected}
-        listed[self.own] = ("in_progress", None)
+        this one still running, each on a runner with steps. changes: {name: (status, conclusion)}, or
+        (status, conclusion, ran) where ran=False lists the job as run 44175108735 listed its leg that never got a
+        runner (`runner_name` "", `runner_id` 0, no steps), or None to leave a job out."""
+        listed = {name: ("completed", "success", True) for name in self.expected}
+        listed[self.own] = ("in_progress", None, True)
         for name, state in changes.items():
             if state is None:
                 del listed[name]
             else:
-                listed[name] = state
-        return [
-            {"name": name, "status": status, "conclusion": conclusion} for name, (status, conclusion) in listed.items()
-        ]
+                listed[name] = state if len(state) == 3 else (*state, True)
+        return [self.listed_job(name, *state) for name, state in listed.items()]
+
+    @staticmethod
+    def listed_job(name, status, conclusion, ran):
+        if not ran:
+            return {"name": name, "status": status, "conclusion": conclusion, "runner_id": 0, "runner_name": "",
+                    "steps": []}
+        steps = [{"name": "Set up job", "status": "completed", "conclusion": "success", "number": 1}]
+        return {"name": name, "status": status, "conclusion": conclusion, "runner_id": 1000002457,
+                "runner_name": "GitHub Actions 1000002457", "steps": steps}
 
     def page(self, jobs):
         return {"total_count": len(jobs), "jobs": jobs}
@@ -101,13 +110,95 @@ class RequiredChecksTests(support.ScriptTestCase):
     def test_a_leg_cancelled_before_it_ran_fails_the_gate(self):
         """What happened: the leg's own conclusion is `cancelled`, whatever `needs.package-tests.result` says. The
         step does not read `needs` at all."""
-        result = self.check(self.jobs(**{CANCELLED_LEG: ("completed", "cancelled")}))
+        result = self.check(self.jobs(**{CANCELLED_LEG: ("completed", "cancelled", False)}))
         expected = f'::error::Job "{CANCELLED_LEG}" did not succeed: status completed, conclusion cancelled'
         self.assert_fails(result, expected)
         self.assertEqual(result.stdout.count("did not succeed"), 1)
         with open(self.script, encoding="utf-8") as handle:
             self.assertNotIn("needs.", handle.read())
         self.assertEqual(self.step["if"], "always()")
+
+    # A job GitHub never gave a runner (23 jobs from 2026-11-06 to 12-07, "The job was not acquired by Runner of type
+    # hosted even after multiple attempts") tested nothing. The gate still fails, and says so in those words, so that
+    # the remedy is a re-run of the failed jobs, not a hunt for a flaky test (CLAUDE.md, "Flaky tests are bugs").
+    NEVER_RAN = "never ran: it was cancelled with no runner and no step"
+    HEADLINE = "Every job that ran succeeded, but"
+
+    def test_a_job_that_never_got_a_runner_is_named_as_such(self):
+        result = self.check(self.jobs(**{CANCELLED_LEG: ("completed", "cancelled", False)}))
+        self.assert_fails(
+            result,
+            f'::error::Job "{CANCELLED_LEG}" {self.NEVER_RAN}',
+            f"::error::{self.HEADLINE} 1 never got a runner",
+            "re-run the failed jobs",
+            "is not a job that passed",
+        )
+
+    def test_several_jobs_that_never_got_a_runner_are_counted(self):
+        changes = {
+            CANCELLED_LEG: ("completed", "cancelled", False),
+            "Strict memory safety": ("completed", "cancelled", False),
+        }
+        result = self.check(self.jobs(**changes))
+        self.assert_fails(result, f"{self.HEADLINE} 2 never got a runner")
+        self.assertEqual(result.stdout.count(self.NEVER_RAN), 2)
+
+    def test_a_null_runner_name_counts_as_none(self):
+        jobs = self.jobs(**{CANCELLED_LEG: ("completed", "cancelled", False)})
+        for job in jobs:
+            if job["name"] == CANCELLED_LEG:
+                job["runner_name"] = None
+                del job["steps"]
+        self.assert_fails(self.check(jobs), f'Job "{CANCELLED_LEG}" {self.NEVER_RAN}', self.HEADLINE)
+
+    def test_a_job_that_ran_is_never_said_not_to_have(self):
+        """Cancelled on a runner (a timeout's cancel, a person's), or with a step run, or failed or still queued
+        without a runner: each is a job that did not succeed, never one that "never ran", and no headline blames
+        runner supply."""
+        cases = {
+            "cancelled on a runner": ("completed", "cancelled", True),
+            "failed": ("completed", "failure", True),
+            "failed without a runner": ("completed", "failure", False),
+            "queued without a runner": ("queued", None, False),
+            # Not a listing the API gives, but a classification must not rest on the conclusion alone.
+            "unfinished without a runner, conclusion cancelled": ("in_progress", "cancelled", False),
+        }
+        for label, state in cases.items():
+            with self.subTest(case=label):
+                result = self.check(self.jobs(**{CANCELLED_LEG: state}))
+                self.assert_fails(result, f'Job "{CANCELLED_LEG}" did not succeed')
+                self.assertNotIn(self.NEVER_RAN, result.stdout)
+                self.assertNotIn(self.HEADLINE, result.stdout)
+        jobs = self.jobs(**{CANCELLED_LEG: ("completed", "cancelled", False)})
+        for job in jobs:
+            if job["name"] == CANCELLED_LEG:
+                job["steps"] = [{"name": "Set up job", "status": "completed", "conclusion": "cancelled", "number": 1}]
+        result = self.check(jobs)
+        self.assert_fails(result, f'Job "{CANCELLED_LEG}" did not succeed')
+        self.assertNotIn(self.NEVER_RAN, result.stdout)
+        # A runner was assigned, and the job was cancelled before its first step.
+        for job in jobs:
+            if job["name"] == CANCELLED_LEG:
+                job["steps"], job["runner_name"], job["runner_id"] = [], "GitHub Actions 1000002457", 1000002457
+        result = self.check(jobs)
+        self.assert_fails(result, f'Job "{CANCELLED_LEG}" did not succeed')
+        self.assertNotIn(self.NEVER_RAN, result.stdout)
+
+    def test_the_headline_needs_every_other_job_to_have_passed(self):
+        """A job that never ran beside one that failed, or beside a listing the gate cannot vouch for, is named, but
+        the run is not called sound apart from runner supply."""
+        unrun = (CANCELLED_LEG, ("completed", "cancelled", False))
+        cases = {
+            "another job failed": self.jobs(**dict([unrun, ("App tests (macOS)", ("completed", "failure"))])),
+            "a leg is missing": self.jobs(**dict([unrun, ("Release build (macOS)", None)])),
+            "an unknown job": self.jobs(**dict([unrun, ("A new job", ("completed", "success"))])),
+            "this job is missing": self.jobs(**dict([unrun, (self.own, None)])),
+        }
+        for label, jobs in cases.items():
+            with self.subTest(case=label):
+                result = self.check(jobs)
+                self.assert_fails(result, f'Job "{CANCELLED_LEG}" {self.NEVER_RAN}')
+                self.assertNotIn(self.HEADLINE, result.stdout)
 
     def test_a_job_that_failed_or_was_skipped_fails_the_gate(self):
         for conclusion in ("failure", "skipped", "timed_out", "neutral", "action_required", "startup_failure"):
