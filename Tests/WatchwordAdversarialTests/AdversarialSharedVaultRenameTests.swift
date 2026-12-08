@@ -170,12 +170,14 @@ extension AdversarialSharedVaultTests {
     func lateRenameLaunderedThroughAMember() async throws {
         let household = SharedVaultHousehold()
         let owner = try await household.account(seed: 2_200)
-        let (member, memberView) = try await household.withheldAccount(seed: 2_234)
+        let memberSeed: UInt64 = 2_234
+        let (member, memberView) = try await household.withheldAccount(seed: memberSeed)
         // Device IDs follow from the devices' keys (Z157), so whose device orders after the owner's is a matter of the
-        // seed: the first account whose device does is the former administrator.
+        // seed, which WATCHWORD_TEST_SEED changes every night: the first account whose device does is the former
+        // administrator. Never the member's seed, which would make the member's own account again.
         let ownersDevice = try #require(await owner.session.deviceIDForTest())
         var later: (account: SharingAccount, view: WithholdingTransport)?
-        for seed in stride(from: UInt64(2_217), to: 3_217, by: 17) where later == nil {
+        for seed in stride(from: UInt64(2_217), to: 3_217, by: 17) where later == nil && seed != memberSeed {
             let candidate = try await household.withheldAccount(seed: seed)
             if ownersDevice.precedes(try #require(await candidate.account.session.deviceIDForTest())) {
                 later = candidate
