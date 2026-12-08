@@ -1884,7 +1884,8 @@ engine yet; the engine switch is a later slice. Built and tested on Linux only (
   a copy left unread, review finding R14-1). Here a lock in the same band also sets `deferred`, so the band, part
   unread, only adds; a stop in it is reported before anything of the band is kept, so the flag is never read; and a
   lock or a stop in a later band of the pass leaves the held band's join as it was committed: replaced, not
-  remembered, not written, and fetched again at the next pull, alone or not.
+  remembered, not written, and fetched again at the next pull, alone or not (`heldBandThenLaterBand`, and
+  `pastTheShareThenStopInTheBand`'s pull alone).
 - **Open.** A band entry's `device` (who wrote the record version) is the carrier's claim, not authenticated per entry;
   the carrier itself is bound twice (the context's record ID and the signed name). `verifyBand` evaluates this
   account's registry only and does not ask whether an author's ID commits to the account (Z157, Z162): right for a

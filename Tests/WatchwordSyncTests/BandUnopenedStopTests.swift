@@ -339,6 +339,15 @@ struct BandUnopenedShareStopTests {
         #expect(!first && !second)
         #expect(try await t.f.a.state().quarantine.isEmpty)
 
+        // A held band is never remembered under a stop (the merge of PR #24's round 14, review finding R14-1): with the
+        // stop lifted and `first` still past the share, a pull alone, with no publish to read the band, fetches it
+        // again, holds it again and joins `second`.
+        await t.f.stop.arm(each: [t.first: ForeignKeyringFailure()])
+        let pulled = try await engine.pull()
+        #expect(pulled.stoppedBy == nil && pulled.ownStashFull == [RecordKey(recordID: t.first, kind: .item)])
+        let items = try await t.f.a.items()
+        #expect(items[t.second] != nil && items[t.first] == nil)
+
         await t.f.stop.arm([], with: nil)
         let lifted = try await engine.sync()
         #expect(lifted.stoppedBy == nil && lifted.bandsWritten.contains(5))
@@ -410,5 +419,81 @@ struct BandUnopenedShareStopTests {
         #expect(lifted.stoppedBy == nil && lifted.bandsWritten.contains(index))
         let stashed = Set(try await reader.engine.currentState().stash.keys.map(\.recordID))
         #expect(stashed.isSuperset(of: [planted.beyond, planted.other]))
+    }
+
+    /// Paths 4 and 5 of the merge of PR #24's round 14 (followups/band-keyring-fix10-plan.md): a band held past the share
+    /// of unopened versions, then a lock (`locking`) or a stop in a later band of the same pass. The threat is a second
+    /// installation under this device's ID, of the later version, writing Y (which this installation cannot open) and
+    /// scan status K (which it passes over) in band 5, and Q in band 6, whose admission meets the vault locking or the
+    /// keyring answering that bands no longer serve the vault (`notPermitted`). Band 5's join is committed before band 6
+    /// is fetched, so it stands as review finding R14-1 makes it: read whole, its passed-over entry of K replaces the
+    /// earlier one, and it is not written, not joined whole and not remembered; the lock or stop is reported and the
+    /// sync publishes nothing. With the lock or stop lifted and Y still past the share, a pull alone fetches band 5 again
+    /// and joins Q; healed, band 5 is written with Y.
+    @Test(
+        "a band held past the share, then a lock or a stop in a later band: replaced, not remembered, not written",
+        arguments: [true, false])
+    func heldBandThenLaterBand(locking: Bool) async throws {
+        let household = await H.make(1)
+        let a = household.devices[0]
+        try await household.settle()
+        var generator = SeededGenerator(seed: locking ? 0x9E01 : 0x9E02)
+        try await a.sync()
+        let second = await household.device(a.deviceID)
+        await second.upgrade()
+        try await second.pull()
+        let y = try await H.id(inBand: 5, of: a, using: &generator)
+        let k = try await H.id(inBand: 5, of: a, using: &generator)
+        let q = try await H.id(inBand: 6, of: a, using: &generator)
+        let location = BandLocation(vaultID: H.vault, device: a.deviceID, index: 5)
+        let f = BandUnopenedStopTests.Fixture(
+            household: household, a: a, stop: MergerStop(), y: y, z: k, location: location, generator: generator)
+        let engine = f.engine(keyring: a.keyring, configure: Self.noShare)
+        let keyOfY = RecordKey(recordID: y, kind: .item)
+        let slotOfK = StashKey(recordID: k, rawKind: EnvelopeKind.scanStatus.rawValue, carriedBy: a.deviceID)
+        await f.stop.arm(each: [y: ForeignKeyringFailure()])
+
+        try await second.save(H.login(y, title: "the second installation's Y"))
+        try await second.observe(1, of: k)
+        try await second.sync()
+        let first = try await engine.sync()
+        #expect(first.ownStashFull == [keyOfY] && !first.bandsWritten.contains(5))
+        #expect(try await a.state().stash[slotOfK]?.records.count == 1)
+
+        try await second.observe(2, of: k)
+        try await second.save(H.login(q, title: "the second installation's Q"))
+        #expect(Set(try await second.sync().bandsWritten).isSuperset(of: [5, 6]))
+        let copy = await household.base.allObjects[location.name]
+        let failure: any Error = locking ? SyncKeyringError.locked : SyncKeyringError.notPermitted(H.vault)
+        await f.stop.arm(each: [y: ForeignKeyringFailure(), q: failure])
+
+        let met = try await engine.sync()
+        if locking {
+            #expect(met.locked && met.stoppedBy == nil)
+        } else {
+            #expect(met.stoppedBy == .notPermitted(H.vault) && !met.locked)
+        }
+        #expect(met.ownStashFull == [keyOfY] && met.deferred.contains(location.name))
+        #expect(met.bandsWritten.isEmpty)
+        #expect(await household.base.allObjects[location.name] == copy)
+        // Replaced, not added: the slot holds the entry of the copy on the transport, the second installation's latest.
+        let published = try #require(try await household.publishedBand(of: a, index: 5, kinds: [.item]))
+        let state = try await a.state()
+        #expect(state.stash[slotOfK]?.records == Set(published.passedOverRecords.filter { $0.recordID == k }))
+        #expect(state.stash[slotOfK]?.records.count == 1)
+        #expect(state.stash.keys.allSatisfy { $0.recordID != y })
+        #expect(try await a.items()[q] == nil)
+
+        await f.stop.arm(each: [y: ForeignKeyringFailure()])
+        let pulled = try await engine.pull()
+        #expect(!pulled.locked && pulled.stoppedBy == nil)
+        #expect(pulled.ownStashFull == [keyOfY] && pulled.deferred.contains(location.name))
+        #expect(try await a.item(q).title == "the second installation's Q")
+
+        await f.stop.arm([], with: nil)
+        let healed = try await engine.sync()
+        #expect(healed.bandsWritten.contains(5) && healed.ownStashFull.isEmpty)
+        let band = try #require(try await household.publishedBand(of: a, index: 5, kinds: [.item]))
+        #expect(band.records.contains { $0.key.recordID == y })
     }
 }
