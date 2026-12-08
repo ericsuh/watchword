@@ -84,6 +84,38 @@ extension AdversarialBandSyncTests {
         #expect(try await late.item(edit).title == "edit in band 9")
     }
 
+    /// Review finding R7-1, the sealer's own refusal: the bound on what sealing adds is exact for this format, but a
+    /// sealer may refuse below the limit the engine was given (a limit configured above the cap, or a later envelope
+    /// whose header is longer). The threat is the same as above, a band filled past what the sealer seals; the sealer's
+    /// `EnvelopeError.tooLarge` counts as a band too large, never a throw, and the publish writes the other bands.
+    @Test("a sealer's refusal for size is a band too large, and the other bands are written")
+    func sealerRefusalIsTooLarge() async throws {
+        let household = await H.make(1)
+        let a = household.devices[0]
+        try await household.settle()
+        var generator = SeededGenerator(seed: 0xB708)
+        var configuration = BandSyncConfiguration(schemaVersions: BandTestClient.schemaVersions)
+        configuration.maximumBandLength = CappedBandKeyring.maximumBandLength(forCap: Self.scaledCap) + (64 << 10)
+        let engine = BandSyncEngine(
+            vaultID: H.vault, deviceID: a.deviceID, store: a.store, stateStore: a.stateStore,
+            transport: household.base, keyring: CappedBandKeyring(base: a.keyring, cap: Self.scaledCap),
+            merger: FakeItemMerger(keyring: a.keyring), configuration: configuration)
+        try await engine.sync()
+        let keyID = try await a.keyring.currentKeyID(vaultID: H.vault)
+        let id = try await H.id(inBand: 5, of: a, using: &generator)
+        try await a.store.commit(
+            StoreChange(upserts: [
+                StoredRecord(
+                    recordID: id, kind: .item, vaultID: H.vault, keyID: keyID, version: 1, deviceID: a.deviceID,
+                    envelope: Array(repeating: 0x5A, count: Self.scaledCap + (16 << 10)))
+            ]))
+        let edit = try await H.id(inBand: 9, of: a, using: &generator)
+        try await a.save(H.login(edit, title: "edit in band 9"))
+        let report = try await engine.sync()
+        #expect(report.ownBandsTooLarge.map(\.index) == [5])
+        #expect(report.bandsWritten == [9])
+    }
+
     /// Review finding R7-1, scaled, as decision 3's adversary reaches it: a trusted device M writes its band 5 full of
     /// genuine items to just under the limit, and two readers join them. Each then saves an ordinary item in band 5
     /// and one in band 9. Under a sealer that refuses past the cap, as production's does, every sync of both readers
@@ -284,5 +316,28 @@ extension AdversarialBandSyncTests {
         let band = try #require(try await household.publishedBand(of: a, index: index))
         #expect(band.records.contains { $0.key == carriedRow.key && $0.row == carriedRow })
         #expect(band.passedOverRecords.isEmpty)
+    }
+
+    /// Review finding R7-1, enrolment, the other way to stay unenrolled: A1 (the sync store) fails every fetch of one
+    /// name under a new device's prefix, so that band is never joined and never written (`ownBandsNotJoined`) and the
+    /// device does not enrol. Before enrolment a publish marked every band dirty, so each sync wrote the 31 bands it
+    /// had written already; now it marks only the bands not written yet, and the device enrols once the store serves
+    /// the last one.
+    @Test("a device that cannot enrol yet does not write its written bands again")
+    func unenrolledDeviceWritesOnlyUnwrittenBands() async throws {
+        var (household, _, generator) = try await H.passingReader(seed: 0xB709)
+        let fresh = await household.device(H.randomID(using: &generator))
+        let hostile = HostileBandTransport(base: household.base)
+        let unread = BandLocation(vaultID: H.vault, device: fresh.deviceID, index: 3)
+        await hostile.makeUnreadable(prefix: unread.name)
+        let engine = H.engine(of: fresh, transport: hostile)
+        let first = try await engine.sync()
+        #expect(first.bandsWritten.count == fresh.bandCount - 1 && first.ownBandsNotJoined == [unread])
+        #expect(try await !engine.currentState().enrolled)
+        let second = try await engine.sync()
+        #expect(second.bandsWritten.isEmpty && second.ownBandsNotJoined == [unread])
+        await hostile.heal()
+        #expect(try await engine.sync().bandsWritten == [3])
+        #expect(try await engine.currentState().enrolled)
     }
 }
