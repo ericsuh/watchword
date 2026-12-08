@@ -1877,8 +1877,8 @@ engine yet; the engine switch is a later slice. Built and tested on Linux only (
   stashed, after every lock and stop arm, and makes no keyring call, so a lock or a stop met before it leaves it
   unasked, and one met after it in the same pass keeps its own outcome: a stop drops the band's join (with the
   share's count, which is the band's), a lock commits what joined before it without the version, and in either case
-  the band is not written. The parking loop keeps the version within the share in the state it saves (`next`), not
-  in the one it then overwrites.
+  the band is not written (`BandUnopenedShareStopTests`). The parking loop keeps the version within the share in the
+  state it saves (`next`), not in the one it then overwrites.
 - **Open.** A band entry's `device` (who wrote the record version) is the carrier's claim, not authenticated per entry;
   the carrier itself is bound twice (the context's record ID and the signed name). `verifyBand` evaluates this
   account's registry only and does not ask whether an author's ID commits to the account (Z157, Z162): right for a

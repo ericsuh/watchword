@@ -469,13 +469,18 @@ struct BandKeyringStopTests {
     }
 
     /// A household of one writer that has published one item, and a reader (jump bound 8) that has read it.
-    static func readerOfOne(seed: UInt64) async throws -> (H, SwitchingReader, SeededGenerator) {
+    static func readerOfOne(
+        seed: UInt64, configure: (inout BandSyncConfiguration) -> Void = { _ in }
+    ) async throws -> (H, SwitchingReader, SeededGenerator) {
         let household = await H.make(1)
         try await household.settle()
         var generator = SeededGenerator(seed: seed)
         try await household.devices[0].save(Household.login(H.randomID(using: &generator), title: "known"))
         try await household.devices[0].sync()
-        let reader = await SwitchingReader.make(household) { $0.maximumVersionJump = 8 }
+        let reader = await SwitchingReader.make(household) {
+            $0.maximumVersionJump = 8
+            configure(&$0)
+        }
         try await reader.engine.sync()
         return (household, reader, generator)
     }
