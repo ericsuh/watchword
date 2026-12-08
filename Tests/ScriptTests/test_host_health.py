@@ -140,6 +140,21 @@ class HostHealthTests(support.ScriptTestCase):
         self.assertIn("## testmanagerd: no process", stall)
         self.assertNotIn("Binary Images:", stall)
         self.assertTrue(any("WatchwordUITests-Runner" in line for line in stall))
+        # Found first, sampled together, the app first: a later test's process cannot stand in for the stalled one's.
+        self.assertTrue(any(line.startswith("## samples started at the stall, finished at ") for line in stall))
+        self.assertLess(stall.index("## Watchword: no process"), stall.index("## sample of runner [123], 2 s"))
+
+    def test_the_samples_are_taken_together(self):
+        """Each `sample` here takes four seconds: one after another, the two would take eight."""
+        self.install("sample", SAMPLE.replace("import sys\n", "import sys, time\ntime.sleep(4)\n", 1))
+        script = ('source "$RECORDER"; mkdir -p results; host_health_directory=results; host_health_name=iOS; '
+                  "host_health_snapshot 1 100; cat results/iOS.stall-1.txt")
+        started = time.monotonic()
+        result = self.run_process(["bash", "-c", script], RECORDER=RECORDER)
+        elapsed = time.monotonic() - started
+        self.assertIn("Call graph of 123:", result.stdout)
+        self.assertIn("Call graph of 456:", result.stdout)
+        self.assertLess(elapsed, 7, elapsed)
 
     def test_a_census_names_whole_command_lines_once_the_tests_run(self):
         lines = self.record()

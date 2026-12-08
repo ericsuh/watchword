@@ -100,35 +100,49 @@ host_health_line() { # host_health_line <previous vm counters> <seconds since th
 }
 
 host_health_snapshot() { # host_health_snapshot <n> <seconds without output>
-  local file="$host_health_directory/$host_health_name.stall-$1.txt" name pid pids sampled
+  local file="$host_health_directory/$host_health_name.stall-$1.txt" name pid pids targets="" sampled
+  # Every process is found first and sampled at once, each `sample` in the background: on a starved host one sample
+  # took five minutes (mac-run 48031249064), and sampled one after another, the app's was of a later test's process.
+  for name in Watchword runner SpringBoard backboardd testmanagerd; do
+    if [ "$name" = runner ]; then
+      pids=$(pgrep -f 'WatchwordUITests-Runner.app/WatchwordUITests-Runner' 2> /dev/null)
+    else
+      pids=$(pgrep -x "$name" 2> /dev/null)
+    fi
+    if [ -z "$pids" ]; then targets="$targets $name:none"; fi
+    for pid in $pids; do
+      targets="$targets $name:$pid"
+      sampled="$host_health_directory/.$host_health_name.sample-$pid"
+      rm -f "$sampled"
+      { sudo -n sample "$pid" 2 -mayDie -file "$sampled" > /dev/null 2>&1 \
+        || sample "$pid" 2 -mayDie -file "$sampled" > /dev/null 2>&1; } &
+    done
+  done
   {
     echo "# stall $1 at $(date -u +%H:%M:%S): xcodebuild's output had not grown for $2 s"
     echo "## every process by CPU"
     ps -Ao pid=,ppid=,pcpu=,rss=,state=,etime=,ucomm= -r 2> /dev/null | head -n 40
     echo "## vm_stat"
     vm_stat 2> /dev/null
-    for name in runner Watchword SpringBoard backboardd testmanagerd; do
-      if [ "$name" = runner ]; then
-        pids=$(pgrep -f 'WatchwordUITests-Runner.app/WatchwordUITests-Runner' 2> /dev/null)
-      else
-        pids=$(pgrep -x "$name" 2> /dev/null)
-      fi
-      [ -n "$pids" ] || { echo "## $name: no process"; continue; }
-      for pid in $pids; do
-        echo "## sample of $name [$pid], 2 s"
-        sampled="$host_health_directory/.$host_health_name.sample"
-        rm -f "$sampled"
-        if sudo -n sample "$pid" 2 -mayDie -file "$sampled" > /dev/null 2>&1 \
-          || sample "$pid" 2 -mayDie -file "$sampled" > /dev/null 2>&1; then
-          # The call graph, without the binary images list that ends every sample.
-          sed '/^Binary Images:/,$d' "$sampled" 2> /dev/null | head -n 250
-        else
-          echo "sample of $pid failed"
-        fi
-        rm -f "$sampled"
-      done
-    done
   } > "$file" 2>&1
+  wait
+  {
+    echo "## samples started at the stall, finished at $(date -u +%H:%M:%S)"
+    for target in $targets; do
+      name=${target%%:*}
+      pid=${target#*:}
+      if [ "$pid" = none ]; then echo "## $name: no process"; continue; fi
+      echo "## sample of $name [$pid], 2 s"
+      sampled="$host_health_directory/.$host_health_name.sample-$pid"
+      if [ -s "$sampled" ]; then
+        # The call graph, without the binary images list that ends every sample.
+        sed '/^Binary Images:/,$d' "$sampled" 2> /dev/null | head -n 250
+      else
+        echo "sample of $pid failed"
+      fi
+      rm -f "$sampled"
+    done
+  } >> "$file" 2>&1
 }
 
 host_health_census() { # host_health_census: who is using the host once the tests run, with whole command lines
