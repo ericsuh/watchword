@@ -104,17 +104,27 @@ struct ForeignKeyringFailure: Error {}
 /// answer of the keyring's, and fatal to the sync, as in the log engine (review K3-3).
 struct LocalStoreFailure: StorageFailure, Equatable {}
 
-/// Which records' `admit` fails, and with what error.
+/// Which records' `admit` fails, and with what error: one error for a set of records, or one per record.
 actor MergerStop {
     private var ids: Set<UUID> = []
     private var error: (any Error)?
+    private var each: [UUID: any Error] = [:]
 
     func arm(_ ids: Set<UUID>, with error: (any Error)?) {
         self.ids = ids
         self.error = error
+        each = [:]
+    }
+
+    /// Each record its own error, so that records met in one pass fail differently (the merge of PR #24's round 12).
+    func arm(each errors: [UUID: any Error]) {
+        ids = []
+        error = nil
+        each = errors
     }
 
     func check(_ recordID: UUID) throws {
+        if let error = each[recordID] { throw error }
         if ids.contains(recordID), let error { throw error }
     }
 }

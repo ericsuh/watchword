@@ -1867,7 +1867,7 @@ engine yet; the engine switch is a later slice. Built and tested on Linux only (
   (`endsPass`, `keyed`), and `keyringFailure` is not taken. That matters most where R12-1 adds keyring calls: the
   stashed version's placement at every write (`handOn`, through `keyed`) and at the pull where it opens (the stash
   join's catches) report a stop and keep the version unmarked; a lock in the parking loop keeps K5-2's report and
-  `break`, with what was parked or stashed before it saved.
+  `break`, with what was parked or stashed before it saved (`BandUnopenedStopTests`).
 - **Open.** A band entry's `device` (who wrote the record version) is the carrier's claim, not authenticated per entry;
   the carrier itself is bound twice (the context's record ID and the signed name). `verifyBand` evaluates this
   account's registry only and does not ask whether an author's ID commits to the account (Z157, Z162): right for a

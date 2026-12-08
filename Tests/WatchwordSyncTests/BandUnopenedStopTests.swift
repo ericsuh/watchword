@@ -1,0 +1,237 @@
+import Foundation
+import Testing
+import WatchwordEnvelope
+import WatchwordModel
+import WatchwordStore
+import WatchwordTestSupport
+
+@testable import WatchwordSync
+
+/// Where PR #24's round 12 meets this branch's stop and lock reporting (the merge of round 12; docs/02-architecture.md
+/// §7.11, "Where a lock is met, and which answers stop"). Review finding R12-1 keeps an own band's version this device
+/// has not opened in the stash under this device, unmarked, and writes the band without it; review finding R12-3
+/// classified an error the keyring's port does not name where the band digest is asked, as a thrown
+/// `BandSyncError.keyringFailure`. On this branch such an error is a stop, reported (`stoppedBy == .other`) at the
+/// catch that meets it, and a lock is reported wherever it is met (review K5-2). R12-1 adds keyring calls this branch
+/// never made for such a version (its placement at every write, to hold it out, and at the pull where it opens), and
+/// new outcomes beside a lock (a version stashed, then the pass locked): each is pinned here.
+@Suite("Band sync engine: an own band's unopened version beside a stop or a lock")
+struct BandUnopenedStopTests {
+    typealias H = BandHousehold
+
+    /// This device (`a`) holds Y, which a second installation of it wrote into its band 5, and Z, its own edit there,
+    /// not yet published; `stop` decides what Y's `admit` answers.
+    struct Fixture {
+        let household: H
+        let a: BandTestClient
+        let stop: MergerStop
+        let y: UUID
+        let z: UUID
+        let location: BandLocation
+        var generator: SeededGenerator
+
+        var slotOfY: StashKey { StashKey(recordID: y, rawKind: EnvelopeKind.item.rawValue, carriedBy: a.deviceID) }
+
+        /// An engine over `a`'s stores, as a relaunch makes one: no band digest cached.
+        func engine(keyring: any BandKeyring) -> BandSyncEngine {
+            BandSyncEngine(
+                vaultID: H.vault, deviceID: a.deviceID, store: a.store, stateStore: a.stateStore,
+                transport: household.base, keyring: keyring,
+                merger: StoppingMerger(base: FakeItemMerger(keyring: a.keyring), stop: stop),
+                configuration: BandSyncConfiguration(schemaVersions: BandTestClient.schemaVersions))
+        }
+
+        func band() async throws -> BandPayload {
+            try #require(try await household.publishedBand(of: a, index: location.index))
+        }
+    }
+
+    static func secondInstallation(seed: UInt64) async throws -> Fixture {
+        let household = await H.make(1)
+        let a = household.devices[0]
+        try await household.settle()
+        var generator = SeededGenerator(seed: seed)
+        try await a.sync()
+        let second = await household.device(a.deviceID)
+        try await second.pull()
+        let y = try await H.id(inBand: 5, of: a, using: &generator)
+        try await second.save(H.login(y, title: "the second installation's"))
+        #expect(try await second.sync().bandsWritten.contains(5))
+        let z = try await H.id(inBand: 5, of: a, using: &generator)
+        try await a.save(H.login(z, title: "this installation's"))
+        return Fixture(
+            household: household, a: a, stop: MergerStop(), y: y, z: z,
+            location: BandLocation(vaultID: H.vault, device: a.deviceID, index: 5), generator: generator)
+    }
+
+    /// Y does not open here (its `admit` fails for a reason of this device's own), so the first sync stashes it unmarked
+    /// and writes band 5 with Z and without it (review finding R12-1).
+    static func stashedUnopened(seed: UInt64) async throws -> Fixture {
+        let f = try await secondInstallation(seed: seed)
+        await f.stop.arm([f.y], with: ForeignKeyringFailure())
+        let first = try await f.engine(keyring: f.a.keyring).sync()
+        #expect(first.bandsWritten.contains(5) && first.unopenedHeld == [RecordKey(recordID: f.y, kind: .item)])
+        let slot = try #require(try await f.a.state().stash[f.slotOfY])
+        #expect(slot.records.count == 1 && slot.opened.isEmpty)
+        #expect(!(try await f.band()).records.contains { $0.key.recordID == f.y })
+        return f
+    }
+
+    /// M8-R1 and M8-R4: the write's placement of a stashed unopened version (`handOn`, through `keyed`). The threat is a
+    /// phase 2 keyring failing outside its port's contract (a Keychain read, a store's error passed on) when asked for
+    /// the band of a version this device keeps unopened, which it asks at every write to hold the version out. Merged
+    /// as text, round 12's `band(of:)` made that a thrown `keyringFailure` out of `sync()`, after the pull was saved,
+    /// at every sync while the keyring fails; this branch's rule makes it the keyring's stop: reported, nothing written,
+    /// nothing reserved or lost, and the version still kept, unmarked.
+    @Test("an unknown keyring error placing a stashed unopened version at the write is a reported stop")
+    func stopPlacingAStashedUnopenedVersionAtTheWrite() async throws {
+        var f = try await Self.stashedUnopened(seed: 0x8C01)
+        let keyring = DigestTripKeyring(base: f.a.keyring)
+        await keyring.arm(f.y, .unclassified)
+        let relaunched = f.engine(keyring: keyring)
+        let later = try await H.id(inBand: 5, of: f.a, using: &f.generator)
+        try await f.a.save(H.login(later, title: "later"))
+        let objects = await f.household.base.allObjects
+
+        let stopped = try await relaunched.sync()
+        #expect(stopped.stoppedBy == .other && !stopped.locked)
+        #expect(stopped.bandsWritten.isEmpty)
+        #expect(await f.household.base.allObjects == objects)
+        let slot = try #require(try await f.a.state().stash[f.slotOfY])
+        #expect(slot.records.count == 1 && slot.opened.isEmpty)
+
+        let again = try await relaunched.sync()
+        #expect(again.stoppedBy == nil && again.bandsWritten.contains(5))
+        #expect(again.unopenedHeld == [RecordKey(recordID: f.y, kind: .item)])
+        let band = try await f.band()
+        #expect(band.records.contains { $0.key.recordID == later } && band.records.contains { $0.key.recordID == f.z })
+        #expect(!band.records.contains { $0.key.recordID == f.y })
+    }
+
+    /// M8-R4: the stash join's placement of a stashed version that opens now (review finding R11-1's dirty-on-open,
+    /// reached by R12-1's own entries). The threat is the same keyring failure, met as the version opens after a
+    /// relaunch. Merged as text it was thrown out of the pull; here it ends the pull with a report and nothing of the
+    /// stash join committed: the version stays unmarked and its band is not marked, so the next pull opens and places
+    /// it again, and the band is written holding it.
+    @Test("an unknown keyring error placing a stashed version as it opens ends the pull, reported, nothing marked")
+    func stopPlacingAStashedVersionThatOpened() async throws {
+        let f = try await Self.stashedUnopened(seed: 0x8C02)
+        await f.stop.arm([], with: nil)
+        let keyring = DigestTripKeyring(base: f.a.keyring)
+        await keyring.arm(f.y, .unclassified)
+        let relaunched = f.engine(keyring: keyring)
+        let dirty = try await f.a.state().dirtyBands
+
+        let pulled = try await relaunched.pull()
+        #expect(pulled.stoppedBy == .other && pulled.applied == 0)
+        let state = try await f.a.state()
+        let slot = try #require(state.stash[f.slotOfY])
+        #expect(slot.records.count == 1 && slot.opened.isEmpty)
+        #expect(state.dirtyBands == dirty)
+        #expect(await f.a.store.record(RecordKey(recordID: f.y, kind: .item)) == nil)
+
+        let again = try await relaunched.sync()
+        #expect(again.stoppedBy == nil && again.bandsWritten.contains(5))
+        #expect(try await f.a.item(f.y).title == "the second installation's")
+        let band = try await f.band()
+        #expect(band.records.contains { $0.key.recordID == f.y } && band.records.contains { $0.key.recordID == f.z })
+        #expect(try await f.a.state().stash[f.slotOfY] == nil)
+    }
+
+    /// M8-R3, path 8: a lock at the write that leaves the version out. The threat is the vault locking as the band
+    /// written without Y is sealed. R12-1 frees the band from Y, not from the lock: the lock is reported, nothing is
+    /// written (the copy on the transport still holds Y, and not Z), and Y stays in the stash, saved with the join that
+    /// put it there. Unlocked, the band is written with Z and without Y; once Y opens, with both.
+    @Test("a lock writing an own band without its unopened version is reported, and the band waits whole")
+    func lockWritingTheBandWithoutTheVersion() async throws {
+        let f = try await Self.secondInstallation(seed: 0x8C03)
+        await f.stop.arm([f.y], with: ForeignKeyringFailure())
+        let keyring = SwitchingBandKeyring(base: f.a.keyring)
+        await keyring.arm(.seal, with: SyncKeyringError.locked)
+        let engine = f.engine(keyring: keyring)
+        let copy = await f.household.base.allObjects[f.location.name]
+
+        let locked = try await engine.sync()
+        #expect(locked.locked && locked.stoppedBy == nil)
+        #expect(locked.bandsWritten.isEmpty)
+        #expect(locked.recordsRefused.contains(BandRejection(name: f.location.name, reason: .admissionFailed(f.y))))
+        #expect(await f.household.base.allObjects[f.location.name] == copy)
+        let slot = try #require(try await f.a.state().stash[f.slotOfY])
+        #expect(slot.records.count == 1 && slot.opened.isEmpty)
+
+        await keyring.arm(nil)
+        let unlocked = try await engine.sync()
+        #expect(!unlocked.locked && unlocked.bandsWritten.contains(5))
+        #expect(unlocked.unopenedHeld == [RecordKey(recordID: f.y, kind: .item)])
+        let without = try await f.band()
+        #expect(without.records.contains { $0.key.recordID == f.z })
+        #expect(!without.records.contains { $0.key.recordID == f.y })
+
+        await f.stop.arm([], with: nil)
+        #expect(try await engine.sync().bandsWritten.contains(5))
+        let both = try await f.band()
+        #expect(both.records.contains { $0.key.recordID == f.y } && both.records.contains { $0.key.recordID == f.z })
+    }
+
+    /// M8-R3, the record loop's lock arm: only a lock still holds an own band back. The threat is the vault locking as
+    /// Y, in this device's own band, is admitted (the merger opens it through the session). Unlike a failure of the
+    /// merger's own (R12-1), a lock ends the pass: the band is not joined or written, Y is not stashed (the copy holds
+    /// it), and the lock is reported. Unlocked, band 5 is written with both.
+    @Test("a lock admitting an own band's version holds the band, reported, and stashes nothing")
+    func lockAtAnOwnVersionsAdmissionHoldsTheBand() async throws {
+        let f = try await Self.secondInstallation(seed: 0x8C04)
+        await f.stop.arm([f.y], with: SyncKeyringError.locked)
+        let engine = f.engine(keyring: f.a.keyring)
+        let copy = await f.household.base.allObjects[f.location.name]
+
+        let locked = try await engine.sync()
+        #expect(locked.locked && locked.stoppedBy == nil)
+        #expect(locked.bandsWritten.isEmpty && locked.unopenedHeld.isEmpty)
+        #expect(await f.household.base.allObjects[f.location.name] == copy)
+        #expect(try await f.a.state().stash[f.slotOfY] == nil)
+
+        await f.stop.arm([], with: nil)
+        #expect(try await engine.sync().bandsWritten.contains(5))
+        let both = try await f.band()
+        #expect(both.records.contains { $0.key.recordID == f.y } && both.records.contains { $0.key.recordID == f.z })
+    }
+
+    /// M8-R3 with review K5-2, paths 4 and 5: the parking of an own band's versions out of reach, where R12-1 stashes a
+    /// version that does not open and K5-2 ends the parking at a lock. The threat is A8 rolling this device's store
+    /// back (its own band holds versions far above the store), with `beyond`'s admission failing for a reason of the
+    /// reader's own and the vault locking at `other`'s. `beyond` is stashed under the reader, unmarked, and saved with
+    /// the pass (merged as text it was written into a state the loop then overwrote, and lost); the lock is reported and
+    /// `other` is neither parked nor stashed. Lifted, both are carried in the band.
+    @Test("parking stashes a version that does not open, then a lock ends it: the stashed version is kept")
+    func parkingStashesThenLocks() async throws {
+        let (household, reader, seeded) = try await BandKeyringStopTests.readerOfOne(seed: 0x8C05)
+        var generator = seeded
+        let index = try await household.device(reader.deviceID).band(of: H.randomID(using: &generator))
+        let planted = try await BandKeyringStopTests.plantOutOfReach(
+            household, reader: reader, index: index, using: &generator)
+        await reader.stop.arm(each: [planted.beyond: ForeignKeyringFailure(), planted.other: SyncKeyringError.locked])
+
+        let pulled = try await reader.engine.pull()
+        #expect(pulled.locked && pulled.stoppedBy == nil)
+        #expect(
+            pulled.recordsRefused.contains(
+                BandRejection(name: planted.location.name, reason: .admissionFailed(planted.beyond))))
+        let state = try await reader.engine.currentState()
+        let slot = try #require(
+            state.stash[
+                StashKey(recordID: planted.beyond, rawKind: EnvelopeKind.item.rawValue, carriedBy: reader.deviceID)])
+        #expect(slot.records.count == 1 && slot.opened.isEmpty)
+        #expect(state.stash.keys.allSatisfy { $0.recordID != planted.other })
+        #expect(await household.base.allObjects[planted.location.name] == planted.bytes)
+
+        await reader.stop.arm([], with: nil)
+        let again = try await reader.engine.sync()
+        #expect(!again.locked && again.bandsWritten.contains(index))
+        let stash = try await reader.engine.currentState().stash
+        for id in [planted.beyond, planted.other] {
+            let kept = try #require(
+                stash[StashKey(recordID: id, rawKind: EnvelopeKind.item.rawValue, carriedBy: reader.deviceID)])
+            #expect(kept.records.count == 1 && kept.opened == kept.records)
+        }
+    }
+}
