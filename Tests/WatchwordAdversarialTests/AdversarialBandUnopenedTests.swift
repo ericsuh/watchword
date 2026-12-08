@@ -21,6 +21,8 @@ private actor AdmitSwitch {
 
     func heal() { failing = [] }
 
+    func heal(_ writer: UUID) { failing.remove(writer) }
+
     func fails(_ writer: UUID) -> Bool { failing.contains(writer) }
 }
 
@@ -604,14 +606,39 @@ extension AdversarialBandSyncTests {
 /// error the engine takes for the bytes', from the stash join's placement) and K6-4 (`roomCountsAllCarriers`). Part of
 /// "Adversarial: sync state (prototype)".
 extension AdversarialBandSyncTests {
-    /// The two paths by which a version handed on unread before an upgrade comes to be held from the band.
+    /// The ways a version handed on unread before an upgrade comes to be held from the band. In every one the upgraded
+    /// build marks it when it loads the state (`settleMarks`, review finding R16-1), before it reads or writes anything.
     enum LearntPath: String, CaseIterable, Sendable {
         /// The copy holds the version: the upgraded build only publishes, and its join of the copy before the write
         /// meets the version, kept already, and holds it (`keepUnopened`'s "already kept" return).
         case inTheCopy
-        /// The earlier build's write left the version's slot out for room, so the copy lacks it: the upgraded build's
-        /// pull finds it in the own slot (`joinStashedVersions`).
+        /// The earlier build's write left the version's slot out for room, so the copy lacks it, and the upgraded build
+        /// syncs: the version is in the own slot alone.
         case waitingForRoom
+        /// As `waitingForRoom`, but the upgraded build only publishes (review finding R16-1, the reviewer's PoC): no
+        /// pull runs before the write, and no copy holds the version, so only the load's marking keeps it.
+        case waitingForRoomPublishAlone
+
+        /// Whether the earlier build's write left the version's slot out for room.
+        var leftOutForRoom: Bool { self != .inTheCopy }
+        /// Whether the upgraded build publishes without pulling first.
+        var publishesAlone: Bool { self != .waitingForRoom }
+    }
+
+    /// Every slot's marks name entries the slot holds (review findings R16-2 and R16-3), and an own slot of a kind
+    /// `carried` names is marked whole where `whole` (review finding R16-1).
+    fileprivate static func expectMarksHeld(
+        _ state: BandSyncState, ownedBy device: UUID, carried: Set<EnvelopeKind> = [], whole: Bool = false,
+        sourceLocation: SourceLocation = #_sourceLocation
+    ) {
+        for (key, kept) in state.stash {
+            #expect(
+                kept.unjoined.isSubset(of: kept.records), "a mark without its entry", sourceLocation: sourceLocation)
+            let carriedHere = EnvelopeKind(rawValue: key.rawKind).map(carried.contains) ?? false
+            if whole, key.carriedBy == device, carriedHere {
+                #expect(kept.unjoined == kept.records, "an own entry unmarked", sourceLocation: sourceLocation)
+            }
+        }
     }
 
     /// The earlier build of `a`, which passes `scanStatus` over, with the band limit `limit`.
@@ -662,6 +689,7 @@ extension AdversarialBandSyncTests {
         #expect(H.stashed(r, kind: .scanStatus, from: a.deviceID, in: try await a.state()) == [2])
         let written = try #require(try await household.publishedBand(of: a, index: 5))
         #expect(written.records.filter { $0.key.recordID == r }.map { $0.row?.version } == [1])
+        Self.expectMarksHeld(try await a.state(), ownedBy: a.deviceID, carried: [.scanStatus], whole: true)
 
         // Downgraded: the earlier build edits an item in band 5, and reads the band whole before writing it.
         let earlier = Self.earlier(a, household: household)
@@ -678,6 +706,7 @@ extension AdversarialBandSyncTests {
         try await household.writeStatusBand([v1], by: a, counter: try await a.state().counter + 1)
         #expect(try await earlier.sync().fetched >= 1)
         #expect(H.stashed(r, kind: .scanStatus, from: a.deviceID, in: try await a.state()) == [1, 2])
+        Self.expectMarksHeld(try await a.state(), ownedBy: a.deviceID)
 
         // Upgraded again, with the version opening: it joins, and leaves the stash.
         await admission.heal()
@@ -691,8 +720,9 @@ extension AdversarialBandSyncTests {
     /// scan status, v1, before this device carries the kind: the earlier build passes it over and hands it on. Upgraded,
     /// this device cannot open v1, writes its own r, v2, and writes band 5 without v1; downgraded, it reads the band
     /// whole, which carries r (v2, passed over now). The slot v1 lives in has the band's counter, not the 0 a version
-    /// stashed by the upgraded build gets, so a fix keyed on that counter would still lose it. Both paths that hold it
-    /// from the band (`LearntPath`) keep it as a version this device could not join, and the downgrade keeps it.
+    /// stashed by the upgraded build gets, so a fix keyed on that counter would still lose it. Every way it comes to be
+    /// held from the band (`LearntPath`) keeps it as a version this device could not join, the upgraded build publishing
+    /// before any pull included (review finding R16-1), and the downgrade keeps it.
     @Test(
         "a version handed on before an upgrade and held after it survives a downgrade",
         arguments: LearntPath.allCases)
@@ -709,29 +739,33 @@ extension AdversarialBandSyncTests {
         let counter = try await a.state().counter
         try await household.writeStatusBand(
             [try await H.status(observations, r, version: 1, by: a)], by: a, counter: counter + 1)
-        if path == .waitingForRoom {
+        if path.leftOutForRoom {
             let big = try await H.id(inBand: 5, of: a, using: &generator)
             try await a.save(H.login(big, title: String(repeating: "A", count: 11_500)))
         }
         let passing = try await Self.earlier(a, household: household, limit: limit).sync()
         #expect(passing.passedOver >= 1 && passing.bandsWritten.contains(5))
-        #expect(passing.handOnDeferred == (path == .waitingForRoom ? 1 : 0))
+        #expect(passing.handOnDeferred == (path.leftOutForRoom ? 1 : 0))
         #expect(H.stashed(r, kind: .scanStatus, from: a.deviceID, in: try await a.state()) == [1])
 
         // Upgraded: v1 does not open here; this device writes its own r, v2, and band 5 without v1.
         let upgraded = Self.upgraded(
             a, household: household, admission: AdmitSwitch(failing: [a.deviceID]), limit: limit)
         try await a.store.commit(StoreChange(upserts: [try await H.status([9], r, version: 2, by: a)]))
-        let held = path == .inTheCopy ? try await upgraded.publish() : try await upgraded.sync()
+        let held = path.publishesAlone ? try await upgraded.publish() : try await upgraded.sync()
         #expect(held.bandsWritten.contains(5) && held.unopenedHeld == [H.statusKey(r)])
         let written = try #require(try await household.publishedBand(of: a, index: 5))
         #expect(written.records.filter { $0.key.recordID == r }.map { $0.row?.version } == [2])
+        let slot = try #require(try await a.state().stash[Self.statusSlot(r, carriedBy: a.deviceID)])
+        #expect(slot.records.map(\.version) == [1] && slot.unjoined == slot.records)
+        Self.expectMarksHeld(try await a.state(), ownedBy: a.deviceID, carried: [.scanStatus], whole: true)
 
         // Downgraded: the earlier build reads band 5 whole before writing it, and it carries r (v2, passed over now).
         try await a.save(H.login(try await H.id(inBand: 5, of: a, using: &generator), title: "after the downgrade"))
         let after = try await Self.earlier(a, household: household, limit: limit).sync()
         #expect(after.fetched >= 1)
         #expect(H.stashed(r, kind: .scanStatus, from: a.deviceID, in: try await a.state()) == [1, 2])
+        Self.expectMarksHeld(try await a.state(), ownedBy: a.deviceID)
     }
 
     /// Review finding K6-1, a parked version. The threat is R13-2's second installation, whose version v2 of r opens here
@@ -773,6 +807,7 @@ extension AdversarialBandSyncTests {
         let after = try await Self.earlier(a, household: household, limit: limit).sync()
         #expect(after.fetched >= 1)
         #expect(H.stashed(r, kind: .scanStatus, from: a.deviceID, in: try await a.state()) == [1, 2])
+        Self.expectMarksHeld(try await a.state(), ownedBy: a.deviceID)
     }
 
     /// Review K6-3, on this branch. The threat is M, as in `lockWhilePlacingAnOpenedEntryLeavesItUnmarked`: a revoked
@@ -837,7 +872,8 @@ extension AdversarialBandSyncTests {
             a, household: household, admission: AdmitSwitch(failing: [c.deviceID, a.deviceID]), share: 1)
         try await engine.sync()
         let others = try #require(try await engine.currentState().stash[Self.statusSlot(x, carriedBy: c.deviceID)])
-        #expect(others.records.count == 1 && others.opened.isEmpty)
+        // Not marked either: only an own slot keeps versions this device could not join (review finding K6-1).
+        #expect(others.records.count == 1 && others.opened.isEmpty && others.unjoined.isEmpty)
 
         let second = await household.device(a.deviceID)
         try await second.pull()
@@ -849,6 +885,89 @@ extension AdversarialBandSyncTests {
         let slot = try #require(
             try await engine.currentState().stash[
                 StashKey(recordID: y, rawKind: EnvelopeKind.item.rawValue, carriedBy: a.deviceID)])
-        #expect(slot.records.count == 1 && slot.opened.isEmpty)
+        #expect(slot.records.count == 1 && slot.opened.isEmpty && slot.unjoined == slot.records)
+    }
+}
+
+/// Review R16 of round 16's fix (69191c4): findings R16-1 (a version learnt before the upgrade, left out of the band
+/// for room, lost when the upgraded build published before it pulled: `LearntPath.waitingForRoomPublishAlone`, above),
+/// R16-2 (a planted mark added its entry to the slot) and R16-3 (a mark left on an entry that left the slot). Part of
+/// "Adversarial: sync state (prototype)".
+extension AdversarialBandSyncTests {
+    /// Review finding R16-2. The threat is A8 on the band state, which phase 1 keeps unsigned: a mark planted in this
+    /// device's own slot, naming an entry the slot does not hold (here a version of r with observations nobody wrote).
+    /// `keep` adds every mark's entry to the slot it writes, so before this round the next read of the band brought the
+    /// planted entry into the slot, and the write after it handed that entry on under this device's signature. A mark
+    /// names only an entry its slot holds now, settled at the load: it can keep an entry, never add one.
+    @Test("a mark naming an entry its slot lacks adds nothing to the slot or the band")
+    func plantedMarkAddsNoEntry() async throws {
+        let household = await H.make(1)
+        let a = household.devices[0]
+        try await household.settle()
+        var generator = SeededGenerator(seed: 0x6C01)
+        try await a.save(H.login(H.randomID(using: &generator)))
+        try await a.sync()
+        let r = try await H.id(inBand: 5, of: a, using: &generator)
+        let counter = try await a.state().counter
+        try await household.writeStatusBand(
+            [try await H.status([1], r, version: 1, by: a)], by: a, counter: counter + 1)
+        let earlier = Self.earlier(a, household: household)
+        #expect(try await earlier.sync().passedOver >= 1)
+        #expect(H.stashed(r, kind: .scanStatus, from: a.deviceID, in: try await a.state()) == [1])
+
+        let planted = try await H.status([6, 6, 6], r, version: 2, by: a)
+        var state = try await a.state()
+        state.stash[Self.statusSlot(r, carriedBy: a.deviceID)]?.unjoined = [
+            OpaqueBandRecord(BandRecord(key: planted.key, row: planted, erasure: nil))
+        ]
+        await a.stateStore.tamper(vaultID: H.vault, state)
+
+        try await a.save(H.login(try await H.id(inBand: 5, of: a, using: &generator), title: "after the plant"))
+        let after = try await earlier.sync()
+        #expect(after.bandsWritten.contains(5))
+        let slot = try #require(try await a.state().stash[Self.statusSlot(r, carriedBy: a.deviceID)])
+        #expect(slot.records.map(\.version) == [1] && slot.unjoined.isEmpty)
+        let band = try #require(try await household.publishedBand(of: a, index: 5, kinds: [.item]))
+        #expect(band.passedOverRecords.filter { $0.recordID == r }.map(\.version) == [1])
+    }
+
+    /// Review finding R16-3. The threat is R13-2's second installation beside another writer C: two versions of r in
+    /// this device's own band that this installation cannot open, v2 (the second installation's) and v3 (C's, which the
+    /// second installation joined), each kept unopened and marked. The admission heals for this device's writer alone, so
+    /// a pull joins v2 and keeps v3. The mark must leave with the entry that leaves: one left behind would name an entry
+    /// the slot lacks, and a later read by a build that does not carry the kind would bring that entry back into the
+    /// slot and hand it on, a version joined already or one refused for its bytes alike (departure 7). A pull alone, so
+    /// that nothing is written and the slot as saved is what is checked.
+    @Test("an entry that joins out of an own slot takes its mark with it, and the entry left keeps its own")
+    func joinedEntryTakesItsMarkWithIt() async throws {
+        let household = await H.make(1)
+        let a = household.devices[0]
+        try await household.settle()
+        var generator = SeededGenerator(seed: 0x6C02)
+        try await a.sync()
+        let c = await household.device(H.randomID(using: &generator))
+        let r = try await H.id(inBand: 5, of: a, using: &generator)
+        let admission = AdmitSwitch(failing: [a.deviceID, c.deviceID])
+        let carrying = Self.upgraded(a, household: household, admission: admission)
+        try await a.store.commit(StoreChange(upserts: [try await H.status([1], r, version: 1, by: a)]))
+        #expect(try await carrying.sync().bandsWritten.contains(5))
+
+        for (writer, version) in [(a, UInt64(2)), (c, UInt64(3))] {
+            let observations = (1...UInt8(version)).map { $0 }
+            try await household.writeStatusBand(
+                [try await H.status(observations, r, version: version, by: writer)], by: a,
+                counter: try await a.state().counter + 1)
+            #expect(try await carrying.sync().unopenedHeld == [H.statusKey(r)])
+        }
+        let both = try #require(try await a.state().stash[Self.statusSlot(r, carriedBy: a.deviceID)])
+        #expect(both.records.map(\.version).sorted() == [2, 3] && both.unjoined == both.records)
+
+        await admission.heal(a.deviceID)
+        try await carrying.pull()
+        let left = try #require(try await a.state().stash[Self.statusSlot(r, carriedBy: a.deviceID)])
+        #expect(left.records.map(\.version) == [3])
+        #expect(left.unjoined == left.records)
+        #expect(try await Self.observations(r, of: a) == [1, 2])
+        Self.expectMarksHeld(try await a.state(), ownedBy: a.deviceID, carried: [.scanStatus], whole: true)
     }
 }

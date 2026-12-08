@@ -75,8 +75,10 @@ public struct StashKey: Hashable, Sendable {
 /// What one carrier's bands held, unread, of one record of a kind this device does not carry (review finding NEW-6):
 /// every entry its latest band held for the record and kind (one, unless it carried on versions it could not join
 /// either), and the counter of that band. A later band of the carrier replaces them, since it contains the earlier
-/// (P3: a writer joins its own band before writing it); copies of one counter add to them; an earlier band changes
-/// nothing. No rule here chooses between two entries: a device that cannot read them cannot tell which holds the other.
+/// (P3: a writer joins its own band before writing it), except, in this device's own slot, the entries it keeps as
+/// versions it could not join (`unjoined`, review finding K6-1), which no copy replaces; copies of one counter add to
+/// them; an earlier band changes nothing. No rule here chooses between two entries: a device that cannot read them
+/// cannot tell which holds the other.
 public struct StashedEntries: Hashable, Sendable {
     public var counter: UInt64
     public var records: Set<OpaqueBandRecord>
@@ -88,12 +90,16 @@ public struct StashedEntries: Hashable, Sendable {
     public var opened: Set<OpaqueBandRecord>
     /// The entries of `records` this device keeps for its own band as versions of a kind it carries that it could not
     /// join (review finding K6-1): parked (`BandSyncEngine.park`), stashed unopened (`stashUnopened`), or found in an own
-    /// slot by a build that carries the kind (`joinStashedVersions`). The stash is their copy of record: the band may lack
-    /// them because this device left them out (held unopened, or past the room), so a later copy of the band that lacks
-    /// them says nothing about them, and `keep` never replaces them, even once a build that no longer carries the kind
-    /// reads the band whole (a downgrade). They leave only by the invariant's exits (`unstash`: a join, or a refusal for
-    /// their bytes). Only an own slot has them; a build that does not carry the kind hands them on unread, as every
-    /// entry of such a kind (departure 9).
+    /// slot by a build that carries the kind, which marks every such entry when it loads the state, before any write
+    /// (`settleMarks`, review finding R16-1). The stash is their copy of record: the band may lack them because this
+    /// device left them out (held unopened, or past the room), so a later copy of the band that lacks them says nothing
+    /// about them, and `keep` never replaces them, even once a build that no longer carries the kind reads the band whole
+    /// (a downgrade). They leave only by the invariant's exits (`unstash`: a join, or a refusal for their bytes, which
+    /// takes the mark with the entry). Always a subset of `records` (review findings R16-2 and R16-3): the load drops a
+    /// mark on an entry the slot lacks, so a mark keeps an entry and never adds one. Only an own slot has them; a build
+    /// that does not carry the kind hands them on unread, as every entry of such a kind (departure 9), and an upgrade
+    /// joins those that open (the rest stay, review finding R13-5). Phase 2 persists them in the signed band state's
+    /// first released format (ADR 0011, "Phase 2 needs").
     public var unjoined: Set<OpaqueBandRecord>
 
     public init(

@@ -731,12 +731,23 @@ one of a kind it carries that it could not join, unopened since R12-1 or parked,
 read of the band after a downgrade to a build that does not carry the kind, so it was in neither the stash nor the
 transport, unreported), and Info findings K6-3 (an error taken for the bytes' from the stash join's placement) and K6-4
 (four mutants no test killed). K6-1 is fixed here (`StashedEntries.unjoined`, below;
-`unopenedOwnVersionSurvivesADowngrade`, `versionLearntBeforeTheUpgradeSurvivesADowngrade`); K6-3 does not arise here, since `band(of:)` maps every answer but a
+`unopenedOwnVersionSurvivesADowngrade`, `versionLearntBeforeTheUpgradeSurvivesADowngrade`,
+`parkedVersionLeftOutForRoomSurvivesADowngrade`); K6-3 does not arise here, since `band(of:)` maps every answer but a
 deferral or a storage failure to the keyring's failure, which stops the sync with nothing saved, and a test pins it
 (`intrinsicPlacementErrorKeepsTheEntryStashed`) for PR #25, whose `band(of:)` passes errors through; K6-4's gaps are
 closed with tests where they exist here (`catchAllStashIntoState` was already killed here, where an unknown store error
-reaches that arm). K6-2, K6-5's test name and K6-6 concern PR #25's stop reporting and are its own. R7-1, the earlier
-Medium, is
+reaches that arm). K6-2, K6-5's test name and K6-6 concern PR #25's stop reporting and are its own. A sixteenth review
+(R16, of that fix) found one Low, R16-1 (the fix marked an entry the earlier build took from a copy of its own band only
+in a pull or when a copy met it, so an upgraded build that published before it pulled wrote the band without such an
+entry left out for room, unmarked, and a downgrade lost it), and Info findings R16-2 (a planted mark added its entry to
+the slot; and the mark protects only a downgrade to a build that persists it), R16-3 (a mark left on an entry that left
+the slot could bring back one refused for its bytes), R16-4 (the cost of the marks set at an upgrade was understated)
+and R16-5 (wording). R16-1 is fixed by settling the marks when an entry point loads the state, saved before anything
+else, so that no path writes a band before every own entry of a carried kind is marked (`settleMarks`; the PoC is
+`versionLearntBeforeTheUpgradeSurvivesADowngrade(waitingForRoomPublishAlone)`); R16-2 and R16-3 by keeping a mark only
+on an entry its slot holds, settled at the same load (`plantedMarkAddsNoEntry`, `joinedEntryTakesItsMarkWithIt`), with
+R16-2's phase-2 requirements recorded below ("Phase 2 needs"); R16-4's cost is stated below (the stash residual), with
+no new bound, since any bound would lose a version; R16-5's texts are corrected. R7-1, the earlier Medium, is
 older than the seventh round: a publish sealed a band before measuring it at least since the fifth, and only this
 round's claims about the fit made it matter. After the fourth,
 retired-ID clean-up was taken out of the prototype (about 500 lines of `Sources/WatchwordSync/Band*.swift`), and with
@@ -786,8 +797,14 @@ code follows this statement, and nothing else ends a carry).
   room), so the copy says nothing about it. `keep` replaces only what the slot took from copies of the band, and never
   these, even when a build that no longer carries the kind reads the band whole after a downgrade (review finding
   K6-1, `unopenedOwnVersionSurvivesADowngrade`, `versionLearntBeforeTheUpgradeSurvivesADowngrade`,
-  `parkedVersionLeftOutForRoomSurvivesADowngrade`); such a build hands
-  them on unread, as every entry of a kind it does not carry (departure 9), and an upgrade joins them.
+  `parkedVersionLeftOutForRoomSurvivesADowngrade`). That holds because no path writes a band of this device's before
+  every entry of an own slot of a kind the build carries is marked and the mark saved: the marks are settled when an
+  entry point loads the state, before it reads or writes anything (`settleMarks`), which covers an entry an earlier
+  build took from a copy of the band, unmarked until the upgrade (review finding R16-1); within a run every write into
+  such a slot marks what it inserts. A mark names only an entry its slot holds (the same load drops any other), so a
+  mark keeps an entry and never adds one, and one refused for its bytes is never brought back (review findings R16-2
+  and R16-3). A build that does not carry the kind hands them on unread, as every entry of a kind it does not carry
+  (departure 9), and an upgrade joins those that open; the rest stay, as below ("A version no reader can open").
 
   A record that does not open, or whose envelope names another place, is not a version: it was never written under
   this device's signature (departure 7) and is kept in the quarantine.
@@ -1230,8 +1247,22 @@ still holds everything it held; that needs a design.
   carries keeps its entries, which may be waiting for room), a band held past the share below included, whichever of
   the record loop's three arms held it (review findings R14-1 and R15-1, `heldBandReplacesItsPassedOverEntries`, run
   once per arm), but never a version it kept as one of a kind it carries that it could not join, after a downgrade
-  (review finding K6-1): such a version stays in a build that cannot join it until an upgrade joins it or the person
-  discards it, and a second installation's later copies that lack it do not take it out; what it opened and could not
+  (review finding K6-1): such a version stays in a build that cannot join it until an upgrade in which it opens joins
+  it, or the person discards it, and a second installation's later copies that lack it do not take it out. What is
+  marked so includes what an upgrade finds in its own slots at its first load (review finding R16-4), and no share
+  bounds that: those that open join at the first pull (a stale version superseded by a later copy included: its join
+  is a merge into the newer row); those that do not (a second installation's, a key this installation lacks, a revoked
+  device's version this device handed on and read back) count in the share of unopened versions below while a build
+  that carries the kind runs, but are not limited by it (past it, the next unopened own version holds its band: a held
+  band, never a lost version), and across a downgrade they are kept and handed on, where before K6-1 the next whole
+  read trimmed them. Each upgrade adds at most what the own slots held at its load, which in a build that does not
+  carry the kind is what the latest whole copy of the band carried of the record, plus what reads that left a copy
+  unread added since, plus the marks: over k upgrade-and-downgrade cycles, k such sets, unbounded in the number of
+  cycles. Nothing outside this device's signature starts it (A1 cannot sign its band, M's versions come in only
+  through its own hand-on, and A8 can plant entries outright). A bound was not taken because it would lose a version:
+  an entry the bound left unmarked is replaced by the downgrade's whole read, and a hold protects nothing, since the
+  band is written without an unopened entry either way. Its exits are the invariant's: a join, an erasure that saw it,
+  the person (phase 2's screen). What it opened and could not
   join is carried beside in
   its bands as far as their size allows and kept here until a join succeeds, and nothing else bounds it: the band bounds
   what is written, not what is stashed (review finding R14-2), so a second installation whose versions open here and
@@ -1368,7 +1399,13 @@ domain, the band digest with Python `hmac` known-answer vectors); the engine swi
 state, quarantine, stash and recorded deletions, and the Keychain counter reservation, whose signed bytes include the
 stash's opened marks (`StashedEntries.opened`) and `unplacedOwnWrites` (review finding R11-6): a row that does not verify
 reads as no state, so as no marks (every entry admitted again before it is written: failing closed, as losing the marks
-does now), never as all marked, and losing `unplacedOwnWrites` costs no version, since the publish's scan finds every
+does now), never as all marked; the stash's `unjoined` marks are in those bytes from the first released format, a
+build without them being a build that, after a downgrade, replaces the versions they keep (review findings K6-1 and
+R16-2); a build never starts the stash over on a row of a later format it cannot read, but refuses to sync and keeps
+the row, as a band of a later format is reported (`requiresNewerVersion`), while a row that does not verify still reads
+as no state (A8, R13-5's residual), and a decoder that drops fields it does not know counts as one that cannot read the
+row; the loader keeps a mark only on an entry its slot holds (`settleMarks`, done here); and losing `unplacedOwnWrites`
+costs no version, since the publish's scan finds every
 row this device wrote and has not published (`isUnpublishedOwnWrite`) and the set places only keys whose row is now
 another device's later version containing the own write (on that writer's band) or erased by an erasure that had seen
 it (on its author's band), so at most that band's rewrite; metadata and scan status in bands go through
