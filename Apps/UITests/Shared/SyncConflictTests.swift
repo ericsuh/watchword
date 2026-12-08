@@ -23,8 +23,7 @@ final class SyncConflictTests: XCTestCase {
         app.addItem(title: "Library")
         app.openSettings()
         app.syncNow()
-        app.buttons["debug.peerRename"].click()
-        XCTAssertTrue(app.staticTexts["debug.peerStatus"].appears(within: 30), app.debugDescription)
+        app.runPeerHook(AccessibilityID.Debug.peerRename, expecting: "Renamed")
         app.closeSettings()
 
         // Meanwhile it is renamed here too, before this device has seen the other rename.

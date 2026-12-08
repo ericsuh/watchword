@@ -163,9 +163,29 @@ with password re-entry, import of 1PUX/CSV fixtures.
   helper failure also prints a compact account to the log (the target's frame and state, the window's and sheets'
   frames, the area judged by, the buttons on screen, the start of the tree), and `mise run app:diagnose` prints the
   failed tests' text attachments (`xcresulttool export attachments --only-failures`, capped), so a failure can be
-  read from the job log alone. On iOS a row is judged against the window alone, with no query for its container:
+  read from the job log alone. On iOS a row is judged against the window, with no query for its container:
   those queries, made on every check, made each step of an iOS run several seconds long, and the window is the app's
-  own frame there (one query, not two). The keyboard is not part of that frame, so a row under it passed as on
+  own frame there (one query, not two). The window alone is not enough at the top, though: a form in a sheet runs
+  under the sheet's navigation bar, and XCUITest calls a row there hittable while a tap on it lands on the bar. So a
+  form row (`reveal(_:at: .top)` or `.below`) whose middle is in the top quarter of the window is in view only if its
+  middle is below the frontmost navigation bar (one more query, made only for a row that high); one above it is
+  scrolled back, and one still under the bar after the scrolls fails as that, never as tapped. The tour's tap on
+  "Change the password on the other device" missed this way (run 48025582954: the row's middle at y 39, the sheet's
+  top at 62, the app idle at once after the tap, the status line unchanged), after a swipe at the hygiene row had
+  left Settings scrolled up by a distance that depends on the swipe's momentum, which is to say on host load. A
+  control found `.anywhere` (a toolbar item, a screen's own button) is judged by the window alone, as before.
+- **A tap that starts work is followed through the app's report of it.** The UI-test hooks (Settings' "UI test:
+  another device" buttons, the sharing screens' "(UI test)" buttons that act for the other person) change the app's
+  state some time after the tap, so a test that waited for a text to change could not tell a tap that missed from a
+  hook still running or one that failed, and failed the same way, late, for all three. Each hook button's
+  accessibility value is the number of runs begun so far, and the status line (`AccessibilityID.Debug.peerStatus`)
+  carries a machine-readable report of the latest run as its value (`AccessibilityID.Debug.HookReport`:
+  `<run> <hook> started|succeeded|failed`), set to `started` before the hook's first await and to `succeeded` or
+  `failed` (with the error's wording and value in the label) when it ends; a guard that used to return without a word
+  (no peer, no invitation) is a failure now. `runHook` (and `runPeerHook`, from any screen) waits for the button to be
+  enabled, reads the count, taps, and then waits for a report of a later run: none within 10 s is "the tap did not
+  start it", a report of `failed` fails with the app's own words, and `started` that never ends fails as a hook that
+  had not finished. Each timeout is only a bound on a hang; the test proceeds the moment the app reports. The keyboard is not part of that frame, so a row under it passed as on
   screen and was not hittable (the export report's Save File… after the password was typed): once the quick check
   fails, `reveal` puts away a keyboard that covers the target or that a row below the fold would scroll under
   (Return, else a downward swipe), and the password screens (export, restore, a device's removal) end editing when
@@ -228,7 +248,10 @@ job, runs it with the other UI tests, and a flow that breaks fails it there.
 - **The picture.** On macOS it is the app's window, not the screen, so nothing else on the machine is in it; on
   iOS it is the whole screen, so the keyboard and system dialogs are. Attachments are kept whether or not the test
   passes (`XCTAttachment.lifetime = .keepAlways`), and the tour ends by attaching `screens-index`, the list of what
-  it captured. A capture of a rotated device (the iPad set) is redrawn before it is attached, because the screen's
+  it captured. That list is the run's, not the test process's: `Screens.begin()` in the tour's `setUp` empties it and
+  `Screens.end()` in `tearDown` closes it, and a capture outside the two fails. Every iteration of a test runs in one
+  process (`app:test`'s retry, `--repeat`), and a list kept for the process failed the retried tour on its first
+  screen, "already captured" by the run before (run 48025582954). A capture of a rotated device (the iPad set) is redrawn before it is attached, because the screen's
   pixels arrive in portrait with the rotation as metadata a PNG does not keep. Two things a reader of the pictures
   should expect: iOS leaves the keyboard out of a capture while a
   password field has the focus, so `onboarding` and `locked` show an empty band where it is on a device; and where

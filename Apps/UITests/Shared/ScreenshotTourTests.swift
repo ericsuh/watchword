@@ -20,6 +20,13 @@ final class ScreenshotTourTests: XCTestCase {
         // A hang fails with a report rather than eating the job (`app:test` turns the allowances on). The tour
         // is every flow at once.
         executionTimeAllowance = 1800
+        // Each iteration of the test (a retry, a repeat) runs in this one process: the list of captures is the run's.
+        MainActor.assumeIsolated { Screens.begin() }
+    }
+
+    override func tearDown() {
+        MainActor.assumeIsolated { Screens.end() }
+        super.tearDown()
     }
 
     @MainActor
@@ -133,8 +140,7 @@ final class ScreenshotTourTests: XCTestCase {
 
         // The item is published, renamed on the other device, and renamed here before this device has seen that.
         app.syncNow()
-        app.buttons["debug.peerRename"].click()
-        XCTAssertTrue(app.staticTexts["debug.peerStatus"].appears(within: 15), app.debugDescription)
+        app.runPeerHook(AccessibilityID.Debug.peerRename, expecting: "Renamed")
         app.closeSettings()
         app.itemRow("Library").firstMatch.click()
         let edit = app.buttons["detail.edit"].firstMatch
@@ -224,8 +230,7 @@ final class ScreenshotTourTests: XCTestCase {
         XCTAssertTrue(app.element(AccessibilityID.Invite.sent).appears(within: 15), app.debugDescription)
         app.element(AccessibilityID.Invite.sent).click()
         Screens.capture("invite-sent", in: app, showing: "The invitation went to their device inside the session")
-        app.tap(AccessibilityID.Debug.memberAcceptsSession)
-        app.waitForText("accepted the invitation", in: "debug.peerStatus", timeout: 20)
+        app.runHook(AccessibilityID.Debug.memberAcceptsSession, expecting: "accepted the invitation")
         // Done closes the whole screen from here; the invitation screen's own Done only goes back a step.
         app.closeScreen()
 

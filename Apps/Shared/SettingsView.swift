@@ -196,7 +196,9 @@ struct SyncNoticeActionButton: View {
 
 #if DEBUG
     /// The section that drives the rest of the UI-test household (`UITestPeer`). A `--uitest` launch only; a release
-    /// build has none.
+    /// build has none. Each hook button's accessibility value is the number of hook runs started so far, and the
+    /// status line's is where the last run has got to (`AccessibilityID.Debug.HookReport`), so that a test follows its
+    /// own run from the tap to the outcome (docs/04-test-plan.md §5).
     struct UITestSection: View {
         @Environment(AppModel.self) private var model
 
@@ -204,28 +206,34 @@ struct SyncNoticeActionButton: View {
             Section("UI test: another device") {
                 Button("Rename items on the other device") { Task { await model.renameOnOtherDevice() } }
                     .disabled(model.isWorking)
-                    .accessibilityIdentifier("debug.peerRename")
+                    .accessibilityIdentifier(AccessibilityID.Debug.peerRename)
+                    .accessibilityValue("\(model.uiTestHookRuns)")
                 Button("Add the other device") { Task { await model.joinOtherDevice() } }
                     .disabled(model.isWorking)
                     .accessibilityIdentifier(AccessibilityID.Debug.peerJoin)
+                    .accessibilityValue("\(model.uiTestHookRuns)")
                 Button("Change the password on the other device") {
                     Task { await model.changePasswordOnOtherDevice() }
                 }
                 .disabled(model.isWorking)
                 .accessibilityIdentifier(AccessibilityID.Debug.peerPassword)
+                .accessibilityValue("\(model.uiTestHookRuns)")
                 Button("Make an implausible edit on the other device") {
                     Task { await model.makeImplausibleEditOnOtherDevice() }
                 }
                 .disabled(model.isWorking)
                 .accessibilityIdentifier(AccessibilityID.Debug.peerImplausible)
+                .accessibilityValue("\(model.uiTestHookRuns)")
                 Button("The other person accepts the invitation") {
                     Task { await model.householdAcceptsInvitation() }
                 }
                 .disabled(model.isWorking || model.uiTestInvitation == nil)
                 .accessibilityIdentifier(AccessibilityID.Debug.householdAccept)
+                .accessibilityValue("\(model.uiTestHookRuns)")
                 if let status = model.uiTestPeerStatus {
                     Text(status).font(.footnote).foregroundStyle(.secondary)
-                        .accessibilityIdentifier("debug.peerStatus")
+                        .accessibilityIdentifier(AccessibilityID.Debug.peerStatus)
+                        .accessibilityValue(model.uiTestHookReport?.value ?? "")
                 }
             }
         }

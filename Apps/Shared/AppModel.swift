@@ -54,7 +54,13 @@ final class AppModel {
     let staging: StagingSweeper
     #if DEBUG
         private(set) var uiTestPeer: UITestPeer?
+        /// What the last UI-test hook did, in words, for the status line under the hooks (`AccessibilityID.Debug`).
         private(set) var uiTestPeerStatus: String?
+        /// The number of UI-test hook runs started in this launch: every hook button's accessibility value, so that a
+        /// test knows which run its tap begins.
+        private(set) var uiTestHookRuns = 0
+        /// Where the last hook run has got to: the status line's accessibility value (`AccessibilityID.Debug.HookReport`).
+        private(set) var uiTestHookReport: AccessibilityID.Debug.HookReport?
         private var uiTestSharing: SharingSettings?
         /// The last invitation the app issued, for the hook that has the other person accept it.
         var uiTestInvitation: Invitation?
@@ -403,40 +409,74 @@ final class AppModel {
 
         /// The simulated other device renames every item, as if edited there.
         func renameOnOtherDevice() async {
-            await onOtherDevice("Renamed on the other device.") { peer, kit in
+            await onOtherDevice(AccessibilityID.Debug.peerRename, "Renamed on the other device.") { peer, kit in
                 try await peer.renameItems(appending: " elsewhere", kit: kit)
             }
         }
 
         /// The other device joins the account, so the Devices screen has one to remove.
         func joinOtherDevice() async {
-            await onOtherDevice("The other device joined.") { peer, kit in try await peer.join(kit: kit) }
+            await onOtherDevice(AccessibilityID.Debug.peerJoin, "The other device joined.") { peer, kit in
+                try await peer.join(kit: kit)
+            }
         }
 
         /// The other device changes the account password to `UITestPeer.changedPassword`.
         func changePasswordOnOtherDevice() async {
-            await onOtherDevice("The password was changed on the other device.") { peer, kit in
+            let done = "The password was changed on the other device."
+            await onOtherDevice(AccessibilityID.Debug.peerPassword, done) { peer, kit in
                 try await peer.changePassword(kit: kit)
             }
         }
 
         /// The other device writes a version this one holds aside.
         func makeImplausibleEditOnOtherDevice() async {
-            await onOtherDevice("The other device made an implausible edit.") { peer, kit in
+            let done = "The other device made an implausible edit."
+            await onOtherDevice(AccessibilityID.Debug.peerImplausible, done) { peer, kit in
                 try await peer.makeImplausibleEdit(kit: kit)
             }
         }
 
         private func onOtherDevice(
-            _ done: String, _ body: @escaping @Sendable (UITestPeer, EmergencyKit) async throws -> Void
+            _ hook: String, _ done: String,
+            _ body: @escaping @Sendable (UITestPeer, EmergencyKit) async throws -> Void
         ) async {
-            guard let uiTestPeer, let session else { return }
-            uiTestPeerStatus = nil
-            await perform {
+            await runHook(hook, done: done) {
+                guard let uiTestPeer = self.uiTestPeer, let session = self.session else { throw UITestHookError.noPeer }
                 let kit = try await self.uiTestKit(session)
                 try await body(uiTestPeer, kit)
-                self.uiTestPeerStatus = done
             }
+        }
+
+        /// Runs one UI-test hook, the action of the button whose identifier is `hook`, and reports each phase of it
+        /// (docs/04-test-plan.md §5): `started`, from its first statement and before anything is awaited, so a test
+        /// can tell a tap that began nothing from a hook still at work; then `succeeded` with `done`, or `failed`
+        /// with the error, which `perform` also shows as ever. A hook that cannot run at all fails the same way,
+        /// never silently.
+        private func runHook(_ hook: String, done: String, _ body: @MainActor () async throws -> Void) async {
+            uiTestHookRuns += 1
+            let run = uiTestHookRuns
+            uiTestPeerStatus = "Started; not finished yet."
+            uiTestHookReport = .init(run: run, hook: hook, phase: .started)
+            await perform {
+                do {
+                    try await body()
+                    self.uiTestPeerStatus = done
+                    self.uiTestHookReport = .init(run: run, hook: hook, phase: .succeeded)
+                } catch {
+                    self.uiTestPeerStatus = "Failed: \(ErrorWording.message(for: error)) [\(error)]"
+                    self.uiTestHookReport = .init(run: run, hook: hook, phase: .failed)
+                    throw error
+                }
+            }
+        }
+
+        /// Why a UI-test hook could not run at all.
+        private enum UITestHookError: Error {
+            /// No `UITestPeer` or no session: not a `--uitest` launch with a vault.
+            case noPeer
+            /// The household's acceptance with no invitation issued as text yet.
+            case noInvitation
         }
 
         /// The kit for the other device, opened with the password the test launched with, or the one the other device
@@ -463,11 +503,10 @@ final class AppModel {
 
         /// The other person accepts the last invitation the app issued as text.
         func householdAcceptsInvitation() async {
-            guard let uiTestPeer, let session, let invitation = uiTestInvitation else { return }
-            uiTestPeerStatus = nil
-            await perform {
+            await runHook(AccessibilityID.Debug.householdAccept, done: "The other person accepted the invitation.") {
+                guard let uiTestPeer = self.uiTestPeer, let session = self.session else { throw UITestHookError.noPeer }
+                guard let invitation = self.uiTestInvitation else { throw UITestHookError.noInvitation }
                 try await uiTestPeer.acceptInvitation(invitation, appBundle: session.publicKeyBundle())
-                self.uiTestPeerStatus = "The other person accepted the invitation."
             }
         }
 
@@ -504,11 +543,10 @@ final class AppModel {
         }
 
         func uiTestMemberAcceptsSessionInvitation() async {
-            guard let uiTestPeer else { return }
-            uiTestPeerStatus = nil
-            await perform {
+            let done = "The other person accepted the invitation."
+            await runHook(AccessibilityID.Debug.memberAcceptsSession, done: done) {
+                guard let uiTestPeer = self.uiTestPeer else { throw UITestHookError.noPeer }
                 try await uiTestPeer.memberAcceptsSessionInvitation()
-                self.uiTestPeerStatus = "The other person accepted the invitation."
             }
         }
 

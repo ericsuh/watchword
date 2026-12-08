@@ -86,8 +86,7 @@ final class VaultSharingTests: XCTestCase {
         app.tap(AccessibilityID.Invite.send)
         XCTAssertTrue(app.element(AccessibilityID.Invite.sent).appears(within: 15), app.debugDescription)
         step("the other person joins")
-        app.tap(AccessibilityID.Debug.memberAcceptsSession)
-        app.waitForText("accepted the invitation", in: "debug.peerStatus", timeout: 20)
+        app.runHook(AccessibilityID.Debug.memberAcceptsSession, expecting: "accepted the invitation")
         app.closeScreen()
 
         expectMember(in: app, vault: "Family", role: "Can edit")
@@ -115,8 +114,7 @@ final class VaultSharingTests: XCTestCase {
             app.tap(AccessibilityID.Debug.memberTypes)
             app.tap(AccessibilityID.Invite.send)
             XCTAssertTrue(app.element(AccessibilityID.Invite.sent).appears(within: 15), app.debugDescription)
-            app.tap(AccessibilityID.Debug.memberAcceptsSession)
-            app.waitForText("accepted the invitation", in: "debug.peerStatus", timeout: 20)
+            app.runHook(AccessibilityID.Debug.memberAcceptsSession, expecting: "accepted the invitation")
             app.closeScreen()
 
             expectMember(in: app, vault: "Household", role: "Can edit")

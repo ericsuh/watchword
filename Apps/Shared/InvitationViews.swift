@@ -319,9 +319,11 @@ struct InviteView: View {
                             Task { await app.uiTestMemberAcceptsSessionInvitation() }
                         }
                         .accessibilityIdentifier(AccessibilityID.Debug.memberAcceptsSession)
+                        .accessibilityValue("\(app.uiTestHookRuns)")
                         if let status = app.uiTestPeerStatus {
                             Text(status).font(.footnote).foregroundStyle(.secondary)
-                                .accessibilityIdentifier("debug.peerStatus")
+                                .accessibilityIdentifier(AccessibilityID.Debug.peerStatus)
+                                .accessibilityValue(app.uiTestHookReport?.value ?? "")
                         }
                     }
                 #endif
