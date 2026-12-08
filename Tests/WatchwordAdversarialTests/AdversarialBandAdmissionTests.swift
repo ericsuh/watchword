@@ -714,6 +714,10 @@ extension AdversarialBandSyncTests {
         #expect(try await engine.currentState().stash[slot]?.records.count == 2)
 
         await admitting.heal()
+        // A held band is never remembered (review finding R14-1): a pull alone, with no publish to read the band, fetches
+        // it again and joins the copy's latest version, not only the earlier ones the stash kept.
+        try await engine.pull()
+        #expect(try await a.item(y).title == "the second installation's, 5")
         for _ in 0..<2 {
             try await engine.sync()
             try await second.sync()
