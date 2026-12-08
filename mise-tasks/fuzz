@@ -5,7 +5,7 @@
 #USAGE flag "--list" help="Print the target names and exit"
 #USAGE flag "--corpus <dir>" default="corpus" help="Working corpus directory, one subdirectory per target, created if missing and grown by the run. The committed seeds in Fuzz/Corpus are read as well and never written"
 #USAGE flag "--require" help="Fail when the toolchain has no libFuzzer runtime, instead of falling back to replaying the seeds and mutating them blindly"
-#USAGE flag "--seed <number>" default="1" help="Seed for the fallback's mutations (the libFuzzer run chooses its own and prints it)"
+#USAGE flag "--seed <number>" default="1" help="Seed for the fallback's mutations (the libFuzzer run chooses its own and prints it). The sequence is fixed by the seed, the number tried by the time budget"
 #USAGE flag "--max-len <bytes>" default="65536" help="Longest input libFuzzer generates. The default keeps a run in the parsers; raise it (with --target) to look for cost that only shows on large files"
 #
 # docs/04-test-plan.md §6.8. The harness is the package in Fuzz/ (its manifest says why it is a package of its own).
@@ -13,6 +13,9 @@
 #
 #   swift build --package-path Fuzz -c release --product WatchwordFuzz
 #   Fuzz/.build/release/WatchwordFuzz replay <target> artifacts/<file>
+#
+# The fallback's mutations are a sequence fixed by --seed; a trap there is reproduced by running the same seed for a
+# count of mutations instead of a time (`WatchwordFuzz mutate <target> 10000000 <seed> Fuzz/Corpus/<target>`).
 set -euo pipefail
 
 if [ ! -d Fuzz ]; then
@@ -76,11 +79,15 @@ else
     exit 1
   fi
   echo "::warning::$message; replaying the seed corpus and mutating it blindly instead. That is a regression check, not fuzzing."
-  # No clock in the fallback: a fixed number of mutations per second of budget.
-  runs=$((per_target * 2000))
+  # Each target stops at its share by the clock, as under libFuzzer, never after a count of inputs: one input of
+  # `amplify` costs a thousand times one of `csv`, and the count this once passed (2000 a second of budget) ran
+  # `amplify` alone for 86 minutes, into the nightly job's 90-minute timeout on any runner a little slower. The clock is
+  # read before every input; an input past libFuzzer's -timeout is a finding written to artifacts/, and one that never
+  # returns is ended by the tool's deadline (share + timeout + 10 s), so the run's length does not depend on the runner.
   for name in "${targets[@]}"; do
-    echo "===== replay and mutate $name ($runs mutations) ====="
-    "$replay" mutate "$name" "$runs" "$usage_seed" "Fuzz/Corpus/$name" || failed+=("$name")
+    echo "===== replay and mutate $name (${per_target}s) ====="
+    "$replay" mutate "$name" "${per_target}s" "$usage_seed" --timeout 30 --artifact-prefix "artifacts/$name-" \
+      "Fuzz/Corpus/$name" || failed+=("$name")
   done
 fi
 

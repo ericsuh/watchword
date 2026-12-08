@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #MISE description="Run one CI gate as its ci.yml job does and end the log with a failure summary (the Mac run workflow's only step)"
 #USAGE arg "<gate>" help="The gate to run, as its mise task name" {
-#USAGE   choices "build" "test" "test:adversarial" "build:strict" "lint" "app:test" "app:release" "app:screenshots" "check"
+#USAGE   choices "build" "test" "test:adversarial" "build:strict" "lint" "app:test" "app:release" "app:screenshots" "fuzz" "check"
 #USAGE }
 #USAGE flag "--filter <pattern>" help="For `test`: a `swift test --filter` regex. For `app:test` (with ios or macos): xcodebuild `-only-testing` identifiers, comma-separated, such as `WatchwordMacUITests/OnboardingAndUnlockTests`. Other gates take none. It must match at least one test and must not start with `-`; write it as `--filter=<pattern>`"
 #USAGE flag "--platform <platform>" default="macos" help="For `app:test`, `app:release` and `app:screenshots`: which app's scheme to test, build or tour" {
@@ -72,6 +72,7 @@ if [ "${usage_xcode:-}" = 16.4 ]; then
     build | test) ;;
     build:strict) refuse "build:strict needs Swift 6.2 (Xcode 26) and fails on Xcode 16.4; ci.yml runs it on 27.0" ;;
     app:screenshots) refuse "screenshots.yml runs app:screenshots on Xcode 27.0 (xcode-27) only" ;;
+    fuzz) refuse "security-nightly.yml runs fuzz on Xcode 27.0 (xcode-27) only" ;;
     *) refuse "ci.yml runs $gate on Xcode 27.0 (xcode-27) only; on 16.4 it runs build and test" ;;
   esac
 fi
@@ -91,6 +92,8 @@ fi
 #                     UI-test facilities. `all` builds both apps in one job, where ci.yml gives each its own
 #   app:screenshots   screenshots.yml's capture job: `app:screenshots <platform>`, with text previews of each screen in
 #                     the log, and `app:diagnose` on each result bundle if the tour fails. `all` runs both in one job
+#   fuzz              security-nightly.yml's fuzz job: `fuzz --max-total-time 1800`, the parsers fuzzed for the
+#                     nightly's 30 minutes (with no libFuzzer runtime in the toolchain, the clock-bounded fallback)
 #   check             no ci.yml job: mise.toml's local aggregate of lint, audit and test
 failed="" status=0
 step() { # step <task> [args...]: one `mise run`, appended to the log; skipped once a step has failed
@@ -146,6 +149,7 @@ case "$gate" in
       done
     fi
     ;;
+  fuzz) step fuzz --max-total-time 1800 ;;
   check) step check ;;
 esac
 

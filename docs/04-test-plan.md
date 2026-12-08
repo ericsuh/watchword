@@ -1458,7 +1458,20 @@ finding. `mise run fuzz` builds it with `-sanitize=fuzzer`, splits its time budg
 reads the committed seeds in `Fuzz/Corpus/<target>` and writes findings to `artifacts/`. Built without the
 sanitiser the same executable replays inputs (`WatchwordFuzz replay <target> <file>`), which reproduces a
 finding on any toolchain, and mutates a corpus blindly; the task falls back to that, with a warning, where
-the toolchain has no libFuzzer runtime (`--require` fails instead). Item payloads are JSON decoded by
+the toolchain has no libFuzzer runtime (`--require` fails instead).
+
+The time budget is a bound on the run, in both modes: `mise run fuzz --max-total-time <T>` ends within `T` plus the
+builds plus at most 40 seconds a target, whatever the runner's speed. Each target stops at its share of `T` by a
+monotonic clock, read before every input, never after a count of inputs: an input of `amplify` costs a thousand times
+one of `csv`, and the count the fallback once derived from the budget (2,000 a second) ran `amplify` alone for 86
+minutes, so the nightly job finished at 82 to 90 minutes and was cancelled at its 90-minute limit on nine nights of
+the same commit. An input that runs past the per-input timeout (30 seconds, libFuzzer's `-timeout`) is a finding in
+the fallback as under libFuzzer, written to `artifacts/<target>-timeout-…`, and a target that has not returned by its
+share plus the timeout plus 10 seconds is ended and reported, so a hang is a finding and never a job timeout. The
+fallback's mutations are a sequence fixed by `--seed`; the budget decides only how far along it a run gets, so a trap
+there replays by running that seed for a count (`WatchwordFuzz mutate <target> <count> <seed> <corpus>`).
+
+Item payloads are JSON decoded by
 Foundation after authentication (§5), so there is no CBOR item decoder to fuzz; the canonical CBOR encoder
 has no decoder at all.
 

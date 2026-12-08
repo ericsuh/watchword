@@ -48,6 +48,9 @@ jobs:
     # host, otpauth and passkey parsers (docs/04-test-plan.md §6.8). The Fuzz/ package is built
     # with -sanitize=fuzzer and each target run for its share of the time. Where the toolchain
     # has no libFuzzer runtime the task says so and replays and mutates the seed corpus instead.
+    # Either way each target stops at its share of the 1800 s by the clock and a hung input is a
+    # finding (docs/04-test-plan.md §6.8), so the job takes about 30 minutes plus the builds; the
+    # timeout is for a runner that never comes back, not a budget the run is expected to approach.
     name: Fuzz parsers
     runs-on: xcode-27
     timeout-minutes: 90

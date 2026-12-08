@@ -19,7 +19,7 @@ on:
       gate:
         description: The gate to run (a mise task)
         type: choice
-        options: [test, "test:adversarial", build, "build:strict", lint, "app:test", "app:release", "app:screenshots", check]
+        options: [test, "test:adversarial", build, "build:strict", lint, "app:test", "app:release", "app:screenshots", fuzz, check]
         default: test
       filter:
         description: "test: a swift test --filter regex. app:test (ios/macos): an -only-testing identifier. Empty for all"
@@ -133,4 +133,5 @@ jobs:
             adversarial.log
             TestResults
             Screenshots
+            artifacts
           if-no-files-found: ignore
