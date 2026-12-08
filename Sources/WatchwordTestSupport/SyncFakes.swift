@@ -323,7 +323,13 @@ public struct FakeItemMerger: BandRecordMerger {
     }
 }
 
-extension FakeSyncKeyring: ItemSealer {}
+extension FakeSyncKeyring: ItemSealer {
+    /// What `VaultSession`'s adapter names the row's, as far as the fake reaches: the envelope, the AEAD, the codec's
+    /// refusal of a payload that opened, and an item that is not the row's (review finding K4-1).
+    public nonisolated func rowDoesNotOpen(_ error: any Error) -> Bool {
+        ItemSealerFailure.rowDoesNotOpen(error) || error is ItemCodecError
+    }
+}
 
 /// A merger for records the fakes do not read (`FakeSyncKeyring.sealRecord`): the remote version must open, and the
 /// higher (version, device) stamp stands, a last-writer-wins register. A deletion erases a version at or below its

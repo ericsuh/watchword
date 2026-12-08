@@ -11,6 +11,25 @@ import WatchwordStore
 public protocol ItemSealer: Sendable {
     func openItem(_ row: StoredRecord) async throws -> Item
     func sealItem(_ item: Item) async throws -> StoredRecord
+    /// Whether `error`, thrown by `openItem`, says the row itself does not open: its envelope, its AEAD, its payload's
+    /// decoding, or the identity it decodes to. Anything else (a key not held, the vault locked, a failure of the
+    /// reader's own) is not the row's, so a band reader neither keeps the version aside for its bytes nor remembers its
+    /// band refused for them (review finding K4-1). Defaults to `ItemSealerFailure.rowDoesNotOpen`.
+    func rowDoesNotOpen(_ error: any Error) -> Bool
+}
+
+extension ItemSealer {
+    public func rowDoesNotOpen(_ error: any Error) -> Bool { ItemSealerFailure.rowDoesNotOpen(error) }
+}
+
+/// The failures of `ItemSealer.openItem` that every sealer of this module's types names the row's.
+public enum ItemSealerFailure {
+    /// An envelope that does not parse or match its context, or an AEAD that does not verify.
+    public static func rowDoesNotOpen(_ error: any Error) -> Bool {
+        if error is EnvelopeError { return true }
+        if case SyncKeyringError.authenticationFailed? = error as? SyncKeyringError { return true }
+        return false
+    }
 }
 
 /// Why `ItemRecordMerger` refused to merge. The engine reports any of them as a rejected object and keeps the local

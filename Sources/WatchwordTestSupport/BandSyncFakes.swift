@@ -266,7 +266,11 @@ public struct StatusJoinMerger: BandRecordMerger {
 
     public func admit(_ record: StoredRecord) async throws {
         guard record.kind == .scanStatus else { return try await base.admit(record) }
-        _ = try await observations(record)
+        do {
+            _ = try await observations(record)
+        } catch let error where ItemSealerFailure.rowDoesNotOpen(error) {
+            throw BandAdmissionError.doesNotOpen(record.recordID)
+        }
     }
 
     public func erasureSummary(of record: StoredRecord) async throws -> [UInt8] {

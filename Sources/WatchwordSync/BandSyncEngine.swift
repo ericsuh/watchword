@@ -74,9 +74,14 @@ public enum BandRejectionReason: Sendable, Equatable {
     case recordContextMismatch(UUID)
     /// A record whose keyed digest maps to another band than the one it was found in. The record alone is kept aside.
     case wrongBand(UUID)
-    /// A record version that does not open, does not decode, or decodes to another record (`BandRecordMerger.admit`).
-    /// The record alone is kept aside.
+    /// A record version that does not open, does not decode, or decodes to another record (`BandRecordMerger.admit`
+    /// threw `BandAdmissionError.doesNotOpen`). The record alone is kept aside.
     case recordDoesNotOpen(UUID)
+    /// The merger could not say whether a record version opens: `admit` failed for a reason of the reader's own (review
+    /// finding K4-1). From another device's band the record alone is kept aside, and its band is fetched again next
+    /// sync; from an own band the band is not written this sync, so that the version stays in its copy (a version that
+    /// has not opened is never carried on, decision 7).
+    case admissionFailed(UUID)
     /// A record version or erasure stamp above `maximumVersion` (U5). The record alone is kept aside.
     case versionAboveCeiling(UUID)
     /// A record version or erasure stamp more than `maximumVersionJump` above what this device holds (U5), after the
@@ -855,6 +860,13 @@ public actor BandSyncEngine {
                         }
                     } catch let error where Self.isFatal(error) {
                         throw error
+                    } catch BandRejectionReason.admissionFailed where location.device == deviceID {
+                        // An own band's version whose opening the merger could not judge is neither parked nor
+                        // carried on (decision 7) nor dropped: the band is left unwritten this sync, so the version
+                        // stays in its copy, and is read again next sync (review finding K4-1).
+                        working = before
+                        deferred = true
+                        report.deferred.append(location.name)
                     } catch {
                         working = before
                         outcome.note(error)
@@ -981,10 +993,12 @@ public actor BandSyncEngine {
             }
             if let row = entry.record.row {
                 do {
-                    try await merger.admit(row)
+                    try await admitted(row)
                 } catch let error where Self.isFatal(error) {
                     throw error
-                } catch let error where Self.defers(error) {
+                } catch let error where Self.defers(error) || Self.admissionFailed(error) {
+                    // Not judged now (the vault locked, or the merger failed for a reason of its own, review finding
+                    // K4-1): the band is not written over the copy that holds it.
                     joinedWhole[location.index] = nil
                     report.deferred.append(location.name)
                     continue
@@ -1405,6 +1419,22 @@ public actor BandSyncEngine {
         }
     }
 
+    /// Asks the merger whether a version opens (`BandRecordMerger.admit`). Only its verdict on the bytes
+    /// (`BandAdmissionError.doesNotOpen`) is the bytes' (`recordDoesNotOpen`, intrinsic); any other failure that is not
+    /// fatal and does not defer is the reader's own (`admissionFailed`), never a reason to refuse the band for its bytes
+    /// (review finding K4-1).
+    private func admitted(_ row: StoredRecord) async throws {
+        do {
+            try await merger.admit(row)
+        } catch let error where Self.isFatal(error) || Self.defers(error) {
+            throw error
+        } catch BandAdmissionError.doesNotOpen {
+            throw BandRejectionReason.recordDoesNotOpen(row.recordID)
+        } catch {
+            throw BandRejectionReason.admissionFailed(row.recordID)
+        }
+    }
+
     /// Joins one record's state from a band into the join in progress (ADR 0011, "Deletions"; docs/10 §5): the
     /// erasures join first; the band's version is settled against them; the local version is settled again if they
     /// grew; then the two versions merge.
@@ -1424,13 +1454,7 @@ public actor BandSyncEngine {
         // Every version is opened on arrival unless this device holds exactly those bytes, so that one which does not
         // open is never stored and never carried on in a band of this device's (review finding 3).
         if let row = record.row, row != local {
-            do {
-                try await merger.admit(row)
-            } catch let error where Self.isFatal(error) || Self.defers(error) {
-                throw error
-            } catch {
-                throw BandRejectionReason.recordDoesNotOpen(key.recordID)
-            }
+            try await admitted(row)
         }
         var erasure = working.erasures[key]
         var erasureGrew = false
@@ -2029,6 +2053,11 @@ public actor BandSyncEngine {
             return true
         default: return false
         }
+    }
+
+    static func admissionFailed(_ error: any Error) -> Bool {
+        if case .admissionFailed? = error as? BandRejectionReason { return true }
+        return false
     }
 
     static func isLaterFormat(_ error: any Error) -> Bool {
