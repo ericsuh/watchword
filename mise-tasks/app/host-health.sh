@@ -146,6 +146,9 @@ host_health_snapshot() { # host_health_snapshot <n> <seconds without output>
     ps -Ao pid=,ppid=,pcpu=,rss=,state=,etime=,ucomm= -r 2> /dev/null | head -n 40
     echo "## vm_stat"
     vm_stat 2> /dev/null
+    # If nothing follows, the tests ended first: on a starved host a two-second `sample` (symbolication included) can
+    # take minutes (mac-run 48062484444), and host_health_stop ends them with the recorder.
+    echo "## sampling, from the stall:$targets"
   } > "$file" 2>&1
   wait
   {

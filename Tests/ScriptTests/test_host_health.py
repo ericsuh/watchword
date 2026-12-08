@@ -142,6 +142,8 @@ class HostHealthTests(support.ScriptTestCase):
         self.assertTrue(any("WatchwordUITests-Runner" in line for line in stall))
         # Found first, sampled together, the app first: a later test's process cannot stand in for the stalled one's.
         self.assertTrue(any(line.startswith("## samples started at the stall, finished at ") for line in stall))
+        self.assertIn("## sampling, from the stall: Watchword:none runner:123 SpringBoard:456 backboardd:none"
+                      " testmanagerd:none", stall)  # fmt: skip
         self.assertLess(stall.index("## Watchword: no process"), stall.index("## sample of runner [123], 2 s"))
 
     def test_the_samples_are_taken_together(self):
