@@ -333,6 +333,9 @@ extension BandPayload {
 public struct BandObject: Sendable, Hashable {
     static let magic: [UInt8] = Array("WWBO".utf8)
     public static let maximumSignatureLength = 512
+    /// What the container adds besides the signature and the envelope: magic, format, count, counter and the
+    /// signature's length.
+    public static let containerLength = 4 + 1 + 2 + 8 + 2
 
     public var bandCount: Int
     public var counter: UInt64

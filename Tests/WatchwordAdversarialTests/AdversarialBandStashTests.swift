@@ -738,7 +738,8 @@ extension AdversarialBandSyncTests {
     /// Review finding R6-1, the fit's boundary. The threat is decision 3's adversary filling a band to just under the
     /// limit for every older reader to hand on. The fit fills exactly the room the store's records leave: a band written
     /// with part of a hand-on left out has no room left for the smallest entry it left out, so nothing waits that the
-    /// band could have carried.
+    /// band could have carried. The room is the limit less the bound on what sealing adds (review finding R7-1,
+    /// `sealingOverhead`), which the plaintext is measured against.
     @Test("the fit of a hand-on fills exactly the room the store's records leave")
     func fitFillsTheRoomLeft() async throws {
         var (household, a, generator) = try await H.passingReader(seed: 0x9A04)
@@ -752,14 +753,19 @@ extension AdversarialBandSyncTests {
         try await a.save(H.login(try await H.id(inBand: index, of: a, using: &generator), title: "beside"))
         let report = try await reader.sync()
         #expect(report.bandsWritten.contains(index) && report.handOnDeferred > 0)
-        let name = BandLocation(vaultID: H.vault, device: a.deviceID, index: index).name
-        let length = try #require(await household.base.allObjects[name]).count
-        let written = Set(
-            try #require(try await household.publishedBand(of: a, index: index, kinds: [.item])).passedOverRecords)
+        let location = BandLocation(vaultID: H.vault, device: a.deviceID, index: index)
+        let band = try #require(try await household.publishedBand(of: a, index: index, kinds: [.item]))
+        let room =
+            limit
+            - BandSyncEngine.sealingOverhead(
+                at: location, keyID: try await a.keyring.currentKeyID(vaultID: H.vault), bandCount: band.bandCount)
+        let length = band.encoded().count
+        let written = Set(band.passedOverRecords)
         let left = try await reader.currentState().stash.filter { $0.key.carriedBy == m.deviceID }
             .flatMap(\.value.records).filter { !written.contains($0) }
         let smallest = try #require(left.map(\.storedLength).min())
-        #expect(length <= limit && length + smallest > limit)
+        #expect(length <= room && length + smallest > room)
+        #expect(try #require(await household.base.allObjects[location.name]).count <= limit)
     }
 
     /// Review finding R6-1, the fit's order. The threat is decision 3's adversary M, while trusted, writing one band to

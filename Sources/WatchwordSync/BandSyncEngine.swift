@@ -1511,7 +1511,11 @@ public actor BandSyncEngine {
                 state.dirtyBands.insert(try await band(of: row.recordID, keyID: keyID))
             }
         }
-        if !state.enrolled { state.dirtyBands = Set(0..<state.bandCount) }
+        // Enrolment writes every band once: those not written yet, not every band at every publish while one cannot be
+        // written (review finding R7-1).
+        if !state.enrolled {
+            state.dirtyBands.formUnion((0..<state.bandCount).filter { state.ownCounters[$0] == 0 })
+        }
         // A band whose last write left something out is written again once its fit could differ (review finding R6-2):
         // the store's records shrank, the limit grew, or what it keeps beyond them changed (an entry joined at last,
         // another carried beside it).
@@ -1566,43 +1570,50 @@ public actor BandSyncEngine {
                         passedOverRecords: slots[..<handedOn].flatMap(\.records))
                 }
                 let context = location.envelopeContext(keyID: keyID, bandCount: bandCount, counter: counter)
+                // The store's records come first, and what the band keeps beyond them fills the room left, whole slots
+                // in `handOnSlots`' order (review findings R5-6, R6-1): nothing kept beside them keeps this device's
+                // own edits from being written. What does not fit stays in the stash, reported, and the band is written
+                // again once more of it would fit (`handOnWaiting`, R6-2, R7-4). The size is decided on the plaintext,
+                // under a bound on what sealing adds that is certain to seal (review finding R7-1): measuring the
+                // sealed band instead let the sealer refuse a band past the envelope cap first, and its error left the
+                // publish, and every band after this one, unwritten.
+                let room =
+                    configuration.maximumBandLength
+                    - Self.sealingOverhead(at: location, keyID: keyID, bandCount: bandCount)
                 var handedOn = slots.count
                 var plaintext = payload(handedOn).encoded()
-                var bytes: [UInt8]
-                do {
-                    bytes = try await sealed(
-                        plaintext, at: location, context: context, bandCount: bandCount, counter: counter)
-                    // The store's records come first, and what the band keeps beyond them fills the room left, whole
-                    // slots in `handOnSlots`' order (review findings R5-6, R6-1): nothing kept beside them keeps this
-                    // device's own edits from being written. What does not fit stays in the stash, reported, and the
-                    // band is written again once its fit could differ (`handOnWaiting`, R6-2).
-                    if bytes.count > configuration.maximumBandLength, !slots.isEmpty {
-                        let overhead = bytes.count - plaintext.count
-                        var (low, high) = (0, slots.count - 1)
-                        while low < high {
-                            let middle = (low + high + 1) / 2
-                            if payload(middle).encoded().count + overhead <= configuration.maximumBandLength {
-                                low = middle
-                            } else {
-                                high = middle - 1
-                            }
-                        }
-                        handedOn = low
-                        plaintext = payload(handedOn).encoded()
-                        bytes = try await sealed(
-                            plaintext, at: location, context: context, bandCount: bandCount, counter: counter)
-                    }
-                } catch SyncKeyringError.locked {
-                    report.locked = true
-                    return report
+                if plaintext.count > room, !slots.isEmpty {
+                    handedOn = Self.fitted(slots.count - 1, room: room) { payload($0).encoded().count }
+                    plaintext = payload(handedOn).encoded()
                 }
-                // Never above the limit, so that a copy of an own band above it is provably not this device's (review
-                // finding N3). The counter reserved stays used. Only this device's own records can pass it now (open
-                // question 2).
-                guard bytes.count <= configuration.maximumBandLength else {
+                // Only the store's records can pass the limit now (open question 2): the band is not written, and is
+                // reported with everything it keeps beyond them. One band's size never ends the publish; the next is
+                // written. The counter reserved stays used.
+                func tooLarge() {
                     report.ownBandsTooLarge.append(location)
                     report.carriedUnjoined += carriedBeside
                     report.handOnDeferred += slots.reduce(0) { $0 + $1.records.count }
+                }
+                guard plaintext.count <= room else {
+                    tooLarge()
+                    break
+                }
+                let bytes: [UInt8]
+                do {
+                    bytes = try await sealed(
+                        plaintext, at: location, context: context, bandCount: bandCount, counter: counter)
+                } catch SyncKeyringError.locked {
+                    report.locked = true
+                    return report
+                } catch EnvelopeError.tooLarge {
+                    // A sealer that adds more than the bound allows: too large all the same, never a throw (R7-1).
+                    tooLarge()
+                    break
+                }
+                // Never above the limit, so that a copy of an own band above it is provably not this device's (review
+                // finding N3). The bound makes this hold; it is checked, not assumed.
+                guard bytes.count <= configuration.maximumBandLength else {
+                    tooLarge()
                     break
                 }
                 do {
@@ -1633,7 +1644,12 @@ public actor BandSyncEngine {
                 }
             }
         }
-        if !state.enrolled, state.ownCounters.allSatisfy({ $0 > 0 }) {
+        // A device has enrolled once each band is written, or is too large to write (open question 2, review finding
+        // R7-1): that band stays dirty and reported at every publish, and the device's other bands are written lazily
+        // meanwhile, as any enrolled device's.
+        let tooLargeNow = Set(report.ownBandsTooLarge.map(\.index))
+        if !state.enrolled, (0..<state.bandCount).allSatisfy({ state.ownCounters[$0] > 0 || tooLargeNow.contains($0) })
+        {
             state.enrolled = true
             try await stateStore.saveBandState(state)
         }
@@ -1645,6 +1661,34 @@ public actor BandSyncEngine {
         BandFitInputs(
             limit: configuration.maximumBandLength,
             storeLength: records.reduce(0) { $0 + OpaqueBandRecord($1).storedLength }, slots: slots.map(\.fitInput))
+    }
+
+    /// The most sealing, signing and the container add to a band's plaintext at `location` (review finding R7-1): the
+    /// container, the longest signature `BandObject` reads, the envelope's header with the band's context at the
+    /// highest counter (whose encoding is the longest), and the tag. A plaintext within `maximumBandLength` less this
+    /// makes a band within the limit whatever the counter, and at the default limit an envelope within
+    /// `Envelope.maximumLength`, which the sealer never refuses for its size.
+    static func sealingOverhead(at location: BandLocation, keyID: UUID, bandCount: Int) -> Int {
+        let context = location.envelopeContext(keyID: keyID, bandCount: bandCount, counter: .max)
+        return BandObject.containerLength + BandObject.maximumSignatureLength + EnvelopeHeader.fixedPrefixLength
+            + context.canonicalAAD().count + Envelope.tagLength
+    }
+
+    /// How many of `count` slots, whole and in order, a band takes beside the store's records: all where their
+    /// plaintext fits in `room`, else the most that do (none where the store's records alone do not). A band's
+    /// encoding grows with every slot it takes (entries are deduplicated within a slot), so the search is exact.
+    static func fitted(_ count: Int, room: Int, plaintextLength: (Int) -> Int) -> Int {
+        if plaintextLength(count) <= room { return count }
+        var (low, high) = (0, count - 1)
+        while low < high {
+            let middle = (low + high + 1) / 2
+            if plaintextLength(middle) <= room {
+                low = middle
+            } else {
+                high = middle - 1
+            }
+        }
+        return low
     }
 
     /// One band's plaintext sealed, signed and put in its container.

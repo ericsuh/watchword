@@ -150,6 +150,39 @@ struct BandFormatTests {
         #expect(!BandSyncEngine.isLaterFormat(BandFormatError.notARecordKind(kind.rawValue)))
     }
 
+    /// Review finding R7-1: the default `maximumBandLength` is derived from the envelope cap so that the publish's size
+    /// check, made on the plaintext under `BandSyncEngine.sealingOverhead`, admits only what seals. The largest
+    /// plaintext it admits makes, at the highest counter and with the longest signature, an envelope at the cap and a
+    /// band at the limit; one byte more is what `Envelope.init` (every sealer's last step) refuses.
+    @Test("the default band limit leaves exactly sealing's overhead below the envelope cap", arguments: [false, true])
+    func defaultLimitSealsWhatItAdmits(_ scaled: Bool) throws {
+        let cap = scaled ? 256 << 10 : Envelope.maximumLength
+        let limit =
+            scaled
+            ? CappedBandKeyring.maximumBandLength(forCap: cap)
+            : BandSyncConfiguration(schemaVersions: [.item: 1]).maximumBandLength
+        #expect(limit == cap + BandObject.maximumSignatureLength + BandObject.containerLength)
+        let location = BandLocation(vaultID: Self.vault, device: Self.device, index: 31)
+        let keyID = SyncFixtures.deviceC
+        let room = limit - BandSyncEngine.sealingOverhead(at: location, keyID: keyID, bandCount: 32)
+        let context = location.envelopeContext(keyID: keyID, bandCount: 32, counter: .max)
+        let header = try EnvelopeHeader(
+            kind: .syncBand, keyID: keyID, nonce: Array(repeating: 1, count: EnvelopeHeader.nonceLength),
+            aad: context.canonicalAAD())
+        let ciphertext = [UInt8](repeating: 0, count: room + Envelope.tagLength)
+        let envelope = try Envelope(header: header, ciphertext: ciphertext).serialized()
+        #expect(envelope.count == cap)
+        let band = BandObject(
+            bandCount: 32, counter: .max, signature: Array(repeating: 2, count: BandObject.maximumSignatureLength),
+            envelope: envelope)
+        #expect(band.serialized().count == limit)
+        if !scaled {
+            #expect(throws: EnvelopeError.tooLarge(cap + 1)) {
+                try Envelope(header: header, ciphertext: ciphertext + [0])
+            }
+        }
+    }
+
     @Test("band names parse exactly")
     func names() {
         let band = BandLocation(vaultID: Self.vault, device: Self.device, index: 7)
