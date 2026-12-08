@@ -821,6 +821,26 @@ struct BandSyncEngineTests {
         #expect(try await roomy.sync().bandsWritten.isEmpty)
     }
 
+    /// Review 8's note: the writer put whatever its keyring signed into the container. A signature longer than
+    /// `BandObject.maximumSignatureLength` made a band every reader, the writer included, refuses
+    /// (`signatureTooLong`), and one past 65,535 bytes trapped in the container's length field. The production
+    /// signature is far shorter (`DualSignature`, at most 193 bytes), so this is defence in depth: the writer refuses it
+    /// as a keyring error before anything is uploaded.
+    @Test("a keyring's signature too long for a band is refused before any upload", arguments: [513, 70_000])
+    func overlongSignatureIsRefused(_ length: Int) async throws {
+        let household = await H.make(1)
+        let a = household.devices[0]
+        var generator = SeededGenerator(seed: 0x8E06)
+        try await a.save(Household.login(UUID.random(using: &generator), title: "Bank"))
+        let engine = BandSyncEngine(
+            vaultID: H.vault, deviceID: a.deviceID, store: a.store, stateStore: a.stateStore,
+            transport: household.base, keyring: LongSignatureKeyring(base: a.keyring, length: length),
+            merger: FakeItemMerger(keyring: a.keyring),
+            configuration: BandSyncConfiguration(schemaVersions: BandTestClient.schemaVersions))
+        await #expect(throws: BandFormatError.signatureTooLong(length)) { try await engine.sync() }
+        #expect(await household.base.allObjects.isEmpty)
+    }
+
     enum OwnBandReplay: String, CaseIterable, Sendable {
         case rolledBack, oldCopyBeside, junkCopyBeside
     }
@@ -1148,4 +1168,38 @@ actor DeletionWatchingStore: RecordStore {
     }
 
     func eraseAll() async throws { await base.eraseAll() }
+}
+
+/// `FakeSyncKeyring` whose band signatures are padded to `length` bytes: a keyring that signs longer than a band's
+/// container holds (review 8's note).
+private struct LongSignatureKeyring: BandKeyring {
+    let base: FakeSyncKeyring
+    let length: Int
+
+    func currentKeyID(vaultID: UUID) async throws -> UUID { try await base.currentKeyID(vaultID: vaultID) }
+
+    func bandDigest(of recordID: UUID, vaultID: UUID, keyID: UUID) async throws -> UInt64 {
+        try await base.bandDigest(of: recordID, vaultID: vaultID, keyID: keyID)
+    }
+
+    func sealBand(_ payload: [UInt8], context: EnvelopeContext) async throws -> [UInt8] {
+        try await base.sealBand(payload, context: context)
+    }
+
+    func openBand(_ envelope: [UInt8], context: EnvelopeContext) async throws -> [UInt8] {
+        try await base.openBand(envelope, context: context)
+    }
+
+    func signBand(_ message: [UInt8], author: UUID) async throws -> [UInt8] {
+        let signature = try await base.signBand(message, author: author)
+        return signature + Array(repeating: 0, count: max(0, length - signature.count))
+    }
+
+    func verifyBand(_ signature: [UInt8], over message: [UInt8], author: UUID, vaultID: UUID) async throws {
+        try await base.verifyBand(signature, over: message, author: author, vaultID: vaultID)
+    }
+
+    func retiredAuthors(vaultID: UUID) async -> Set<UUID> { await base.retiredAuthors(vaultID: vaultID) }
+    func trustedAuthors(vaultID: UUID) async -> Set<UUID> { await base.trustedAuthors(vaultID: vaultID) }
+    func verificationEpoch(vaultID: UUID) async -> [UInt8] { await base.verificationEpoch(vaultID: vaultID) }
 }

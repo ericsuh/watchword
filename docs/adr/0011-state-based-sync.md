@@ -950,6 +950,10 @@ still holds everything it held; that needs a design.
     upload). The size is decided on the band's plaintext against `maximumBandLength` less a bound on what sealing,
     signing and the container add (`sealingOverhead`, at the longest counter), so a band within it always seals and
     is within the limit, and the default limit is exactly the envelope cap plus that bound (`BandFormatTests`); a
+    plaintext of exactly the room is written whole and one byte more is not (`bandAtExactlyTheRoom`, review 8's note:
+    a strict check survived every suite), and a keyring's signature longer than the bound allows is refused before
+    anything is encoded or uploaded, as a keyring error (`overlongSignatureIsRefused`; one past 65,535 bytes used to
+    trap in the container's length field); a
     sealer that refuses all the same counts as too large (review finding R7-1: the publish sealed first, so at the
     default limit a band past the envelope cap threw out of `sync()`, and every band after it went unwritten for
     good; the fit never ran). Only a band whose store records alone pass the limit stays dirty and unwritten

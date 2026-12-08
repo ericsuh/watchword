@@ -233,6 +233,66 @@ extension AdversarialBandSyncTests {
         #expect(band.records.contains { $0.key.recordID == first && $0.row != nil })
     }
 
+    /// Review 8's note on R7-1's boundary: a mutant that made the publish's size check and the fit's search strict
+    /// (`<` for `<=`) survived every band suite. The threat is decision 3's adversary M (a trusted device; in phase 2
+    /// any member, A4), or a household, whose items bring a band's plaintext to exactly the room `maximumBandLength`
+    /// leaves after sealing's overhead: a strict check would leave a band that fits unwritten (this device's edits
+    /// there reaching nobody) or defer a hand-on that fits, and a check one byte loose would write a band past the cap.
+    /// Under a sealer capped as production's is, a plaintext of exactly the room is written whole, with its slot where
+    /// it has one; one byte more is too large without a slot, and defers the slot with one.
+    @Test(
+        "a band whose plaintext is exactly the room is written whole, and one byte more is not",
+        arguments: [false, true])
+    func bandAtExactlyTheRoom(_ withSlot: Bool) async throws {
+        let household = await H.make(1)
+        let a = household.devices[0]
+        try await household.settle()
+        var generator = SeededGenerator(seed: withSlot ? 0xB802 : 0xB801)
+        let engine = Self.cappedEngine(a, household)
+        let index = 5
+        let keyID = try await a.keyring.currentKeyID(vaultID: H.vault)
+        let room =
+            CappedBandKeyring.maximumBandLength(forCap: Self.scaledCap)
+            - BandSyncEngine.sealingOverhead(
+                at: BandLocation(vaultID: H.vault, device: a.deviceID, index: index), keyID: keyID,
+                bandCount: a.bandCount)
+        var slotLength = 0
+        if withSlot {
+            // An entry of a kind this device does not carry that its own band keeps: a slot the fit takes or defers.
+            let slotID = try await H.id(inBand: index, of: a, using: &generator)
+            let status = try await H.status([3, 4, 5], slotID, version: 1, by: a)
+            let entry = OpaqueBandRecord(BandRecord(key: status.key, row: status, erasure: nil))
+            var state = try await a.state()
+            state.stash[StashKey(recordID: slotID, rawKind: entry.rawKind, carriedBy: a.deviceID)] =
+                StashedEntries(counter: 1, records: [entry])
+            await a.stateStore.tamper(vaultID: H.vault, state)
+            slotLength = entry.storedLength
+        }
+        let id = try await H.id(inBand: index, of: a, using: &generator)
+        let probe = StoredRecord(
+            recordID: id, kind: .item, vaultID: H.vault, keyID: keyID, version: 1, deviceID: a.deviceID, envelope: [0])
+        let exactEnvelope =
+            room - BandPayload.headerLength(bandCount: a.bandCount) - slotLength - BandPayload.entryPrefixLength
+            - (BandPayload.encodedLength(of: probe) - 1)
+        func row(version: UInt64, envelope: Int) -> StoredRecord {
+            StoredRecord(
+                recordID: id, kind: .item, vaultID: H.vault, keyID: keyID, version: version, deviceID: a.deviceID,
+                envelope: Array(repeating: 0x5A, count: envelope))
+        }
+        try await a.store.commit(StoreChange(upserts: [row(version: 1, envelope: exactEnvelope)]))
+        let exact = try await engine.sync()
+        #expect(exact.bandsWritten == [index] && exact.ownBandsTooLarge.isEmpty && exact.handOnDeferred == 0)
+        let band = try #require(try await household.publishedBand(of: a, index: index, kinds: [.item]))
+        #expect(band.passedOverRecords.count == (withSlot ? 1 : 0))
+        try await a.store.commit(StoreChange(upserts: [row(version: 2, envelope: exactEnvelope + 1)]))
+        let over = try await engine.sync()
+        if withSlot {
+            #expect(over.bandsWritten == [index] && over.ownBandsTooLarge.isEmpty && over.handOnDeferred == 1)
+        } else {
+            #expect(over.bandsWritten.isEmpty && over.ownBandsTooLarge.map(\.index) == [index])
+        }
+    }
+
     /// A's band `index` with its hand-on of M's full band part deferred, waiting (`handOnWaiting`), under a band limit
     /// of 16 KiB: decision 3's adversary M, while trusted, fills the band to just under the limit for every older reader
     /// to hand on once it is revoked, and A has an item of its own there.

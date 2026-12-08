@@ -1826,6 +1826,13 @@ public actor BandSyncEngine {
         let envelope = try await keyring.sealBand(plaintext, context: context)
         let signature = try await keyring.signBand(
             BandObject.signedMessage(name: location.name, envelope: envelope), author: deviceID)
+        // A signature longer than a container holds is refused by every reader, this device included
+        // (`signatureTooLong`), and one past 65,535 bytes does not fit the container's length field. Refused here,
+        // before anything is encoded or uploaded, as a keyring's error, which ends the publish as the keyring's other
+        // errors do (review 8's note; `sealingOverhead` allows `maximumSignatureLength` and no more).
+        guard signature.count <= BandObject.maximumSignatureLength else {
+            throw BandFormatError.signatureTooLong(signature.count)
+        }
         return BandObject(bandCount: bandCount, counter: counter, signature: signature, envelope: envelope)
             .serialized()
     }

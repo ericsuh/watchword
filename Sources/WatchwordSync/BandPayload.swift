@@ -369,6 +369,8 @@ public struct BandObject: Sendable, Hashable {
         self.envelope = envelope
     }
 
+    /// The container's bytes. The signature must be at most `maximumSignatureLength`, as the band engine checks before
+    /// it builds one (`BandSyncEngine.sealed`); `parse` refuses a longer one.
     public func serialized() -> [UInt8] {
         Self.magic + [BandFormat.version] + SyncPayload.littleEndian(UInt16(bandCount))
             + SyncPayload.littleEndian(counter) + SyncPayload.littleEndian(UInt16(signature.count)) + signature
