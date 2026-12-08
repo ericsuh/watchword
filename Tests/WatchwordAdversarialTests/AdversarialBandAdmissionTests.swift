@@ -116,6 +116,8 @@ extension AdversarialBandSyncTests {
         let report = try await engine.sync()
         #expect(!report.bandsWritten.contains(5))
         #expect(report.ownBandsNotJoined.contains(location))
+        // The version holding the band back is named (review finding R10-4), not only the band deferred.
+        #expect(report.recordsRefused.contains(BandRejection(name: location.name, reason: .admissionFailed(y))))
         #expect(await household.base.allObjects[location.name] == copy)
         let state = try await a.state()
         #expect(H.stashed(y, from: a.deviceID, in: state).isEmpty)

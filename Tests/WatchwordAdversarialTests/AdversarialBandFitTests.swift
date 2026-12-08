@@ -457,8 +457,10 @@ extension AdversarialBandSyncTests {
         await household.keys.retire(device: m.deviceID)
         try await a.save(H.login(try await H.id(inBand: index, of: a, using: &generator), title: "A's edit"))
         var state = try await a.state()
+        // M's version opened on A (its merge is what failed), so it is marked opened: only an opened version is
+        // written (review finding R10-1).
         state.stash[StashKey(recordID: carriedID, rawKind: EnvelopeKind.scanStatus.rawValue, carriedBy: m.deviceID)] =
-            StashedEntries(counter: 1, records: [carried])
+            StashedEntries(counter: 1, records: [carried], opened: [carried])
         state.stash[StashKey(recordID: ownID, rawKind: 77, carriedBy: a.deviceID)] =
             StashedEntries(counter: 1, records: [uncarried])
         await a.stateStore.tamper(vaultID: H.vault, state)

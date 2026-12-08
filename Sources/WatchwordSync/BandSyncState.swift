@@ -80,10 +80,17 @@ public struct StashKey: Hashable, Sendable {
 public struct StashedEntries: Hashable, Sendable {
     public var counter: UInt64
     public var records: Set<OpaqueBandRecord>
+    /// The entries of `records` whose version this device has opened (`BandRecordMerger.admit` succeeded on their
+    /// bytes here): of a kind it carries, only these, and entries with no live version, go into its own bands, since
+    /// only a version this device opened is written under its signature (decision 7; review finding R10-1). Marked when
+    /// a join admits an entry (`BandSyncEngine.park`, `joinStashedVersions`), and lost with an entry. A mark lost (A8)
+    /// holds an entry back until the next pull opens it again: it fails closed.
+    public var opened: Set<OpaqueBandRecord>
 
-    public init(counter: UInt64, records: Set<OpaqueBandRecord>) {
+    public init(counter: UInt64, records: Set<OpaqueBandRecord>, opened: Set<OpaqueBandRecord> = []) {
         self.counter = counter
         self.records = records
+        self.opened = opened
     }
 }
 
@@ -326,6 +333,10 @@ public struct BandSyncState: Sendable, Hashable {
     /// Bands of another device whose entries its share of the stash had no room for, by name: not fetched again while
     /// their token, the refusal epoch and their carrier's room stay as they were (review finding R7-3).
     public var stashFullHeld: [String: StashFullHold] = [:]
+    /// Own writes a committed join read whose band could not be placed then (the vault locked, or no current key): the
+    /// next publish's scan places each and marks its band dirty, then empties this (review finding R10-3). Only those
+    /// bands are written for them, where every band used to be.
+    public var unplacedOwnWrites: Set<RecordKey> = []
 
     public init(vaultID: UUID, bandCount: Int) {
         self.vaultID = vaultID
