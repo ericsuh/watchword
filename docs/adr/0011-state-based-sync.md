@@ -702,7 +702,10 @@ band keyring port) found two Lows, R9-1 (R8-2's store-only decision had stopped 
 store) and K4-1 (a merger's failure of its own was taken as a version's bytes), and Info findings R9-2 to R9-5; all are
 fixed with tests but R9-3, which is accepted under departure 8. A tenth found one Low, R10-1 (a stashed version this
 device had not opened was written under its signature by the hand-on), and Info findings R10-2 to R10-7: R10-1 to
-R10-4 and R10-7 are fixed with tests, and R10-5 and R10-6 are recorded below for phase 2. R7-1, the one rated Medium, is
+R10-4 and R10-7 are fixed with tests, and R10-5 and R10-6 are recorded below for phase 2. An eleventh found one Low,
+R11-1 (an entry this device carries itself, held at a write while unopened, was on no band once it opened until an
+unrelated edit), and Info findings R11-2 to R11-6: R11-1, R11-2, R11-4 and R11-5 are fixed with tests, R11-3 corrects
+R10-2's premise and names its residual (accepted below), and R11-6 is recorded for phase 2. R7-1, the one rated Medium, is
 older than the seventh round: a publish sealed a band before measuring it at least since the fifth, and only this
 round's claims about the fit made it matter. After the fourth,
 retired-ID clean-up was taken out of the prototype (about 500 lines of `Sources/WatchwordSync/Band*.swift`), and with
@@ -747,14 +750,21 @@ code follows this statement, and nothing else ends a carry).
   an entry the stash keeps for an own band (carried beside the store's row or handed on; alone in its slot or beside
   others; carried by this device or by a device revoked here) is written only once `admit` has succeeded for its bytes
   here (`StashedEntries.opened`, marked by the join that admitted it: `park`, and `joinStashedVersions`, which admits an
-  unmarked entry before U5's reach check). An entry with no live version has nothing to open; one of a kind this device
+  unmarked entry before U5's reach check). A mark records that admission ran for that version: the record loop of an
+  own band's copy parks a version only once `admitted` returned for it (or it has no row to open), and one whose
+  placement then failed for a reason of the reader's own before admission, the band digest included, is neither parked
+  nor marked but holds its band back, as any refusal of the reader's own does there (K4-1; review finding R11-2,
+  `unclassifiedPlacementFailureMarksNothing`, `lockWhilePlacingAnOpenedEntryLeavesItUnmarked`). An entry with no live version has nothing to open; one of a kind this device
   does not carry is handed on unread (departure 9). Every path from the stash into a band reads it through one function
   (`handOn`), which holds back each entry not opened and names its record at every write of the band and at a band
   decided too large (`unopenedHeld`). A held entry is admitted again at every pull: one whose admission fails for a
   reason of this device's own is named there (`recordsRefused`, `admissionFailed`) and stays, for as long as that
-  lasts; one that opens is marked and, where its carrier is a device revoked here, its band is marked dirty, since the
-  hand-on's mark was spent on the write that held it (a placement that defers leaves it unmarked, for the next pull);
-  one refused for its bytes is kept aside and leaves the stash. Holding never takes a version out of an own band that
+  lasts; one that opens is marked and, whoever carried it (this device or a device revoked here: every carrier whose
+  entries `handOn` reads), its band is marked dirty, since the write that held it spent the band's dirty mark and
+  forgot it was waiting (review findings R10-1 and R11-1, `ownEntryHeldThenOpenedIsWrittenAgain`; a placement that defers leaves it unmarked, for the next
+  pull); one refused for its bytes is kept aside and leaves the stash. The cost is at most one write per band whose
+  held entries open, typically once per upgrade, and no new state: the dirty mark is saved with the opened mark, in one
+  state, so nothing remembers which band held which entry. Holding never takes a version out of an own band that
   holds it: before each write the band's copy is joined, which admits every version the copy holds or, on a failure of
   the reader's own, leaves the band unwritten (K4-1), so an own entry held at a write was not in the band. A held entry
   whose carrier is revoked here is on that carrier's bands, which nobody reads any more, and in this device's stash; if
@@ -823,8 +833,12 @@ code follows this statement, and nothing else ends a carry).
   throwing `BandAdmissionError.doesNotOpen`; an item sealer says which of its failures are the row's
   (`ItemSealer.rowDoesNotOpen`: the envelope, the AEAD, the codec, an item that is not the row's), and a key it does not
   hold or any other failure is the reader's own (review finding K4-1). A key ID the reader holds for another vault is
-  the row's (`VaultError.recordMismatch`, `VaultSession.vaultKey(opening:keys:)`): key IDs are unique across a device's
-  vaults (S38, `keyIDInUse`), so no genuine record of this vault names one (review finding R10-2). The fakes answer as
+  the row's (`VaultError.recordMismatch`, `VaultSession.vaultKey(opening:keys:)`): S38 (`keyIDInUse`) never lets this
+  vault's key in under that ID on this device, so no retry here can open the record (review finding R10-2). It may
+  still be genuine, since whoever introduces a key chooses its ID (review finding R11-3, accepted below), which is why
+  it is kept aside and not dropped. So is a row whose shape is wrong for its opener (a vault description filed under
+  another record, a row of another kind given to the scan status opener: `openMetadata`, `openScanStatus`, review
+  finding R11-4). The fakes answer as
   production does (`FakeSyncKeyring.openItem` and `openRecord`: `unknownVault` for a key not held, `recordMismatch` for
   another vault's key or an item that is not the row's), so the engine suites run production's path, not a deferral
   production never gives for a record. `BandFormat.band(ofDigest:bandCount:)` assigns.
@@ -919,7 +933,8 @@ still holds everything it held; that needs a design.
    finding K4-1: the failure was taken for the bytes, and the band was remembered refused until its writer wrote it
    again, `foreignAdmissionFailureIsNotTheBytes`, `foreignAdmissionFailureKeepsAnOwnBandUnwritten`); an own band held
    back that way names the version holding it (`recordsRefused`, review finding R10-4). A record naming a key ID the
-   reader holds for another vault is refused for its bytes (review finding R10-2); one naming a key it holds for no
+   reader holds for another vault is refused for its bytes, since no retry here can open it (review findings R10-2 and
+   R11-3: it may be genuine under a squatted key ID, so it is kept aside); one naming a key it holds for no
    vault is its own refusal, retried at every sync (accepted below). Versions and erasure stamps above `maximumVersion` (2^62),
    or more than `maximumVersionJump` (2^20) above what this device holds, are refused; jumps are tried again, lowest
    first, once the rest of the pull is joined, and a device that holds nothing takes what it reads as its baseline
@@ -1155,6 +1170,13 @@ still holds everything it held; that needs a design.
   token and the refusal epoch with the keyring's key set in the epoch, so that it is read again only when a key
   arrives; the band-level split (a band sealed under another vault's key) waits for the production `BandKeyring`,
   since `syncOpen` is shared with the log engine.
+- *A squatted key ID keeps genuine versions aside on the squatted device* (review finding R11-3). Whoever introduces a
+  key chooses its public ID, and a removal names the next one before any grant exists, so M (or a member) can make a
+  device hold key K′ for another vault before the genuine vault's key K′ arrives; S38 then refuses that key there, and
+  every genuine version sealed under it is refused for its bytes on that device: kept aside within its carrier's
+  quarantine share, its band remembered refused under its token. Nothing is lost globally (every device holding the
+  genuine key opens them), and the squatted device cannot open them under any rule. Phase 2's quarantine screen words
+  such an entry as "this device holds this key for another vault", and may exempt it from the per-carrier cap.
 - *What the engine remembers of its own copies lasts as long as the engine* (review finding R10-5): `JoinedOwnCopy` is
   in memory, so a new engine fetches and joins each own band too large for its store's records once before deciding it
   from the store again (one download per such band per launch). Phase 2's rule: one engine per vault per process, kept
@@ -1222,7 +1244,15 @@ reader differed from the devices before republishing.
 domain, the band digest with Python `hmac` known-answer vectors); the engine switch in `VaultSession` and the adapted
 `LongRunningVaultSimulationTests`; scan status and vault metadata in the bands (`KindRoutingMerger` conforming to
 `BandRecordMerger`); the writer of a band entry in its authenticated context (Info G); persistent, signed band
-state, quarantine, stash and recorded deletions, and the Keychain counter reservation; the quarantine's screen, and,
+state, quarantine, stash and recorded deletions, and the Keychain counter reservation, whose signed bytes include the
+stash's opened marks (`StashedEntries.opened`) and `unplacedOwnWrites` (review finding R11-6): a row that does not verify
+reads as no state, so as no marks (every entry admitted again before it is written: failing closed, as losing the marks
+does now), never as all marked, and losing `unplacedOwnWrites` costs no version, since the publish's scan finds every
+row this device wrote and has not published (`isUnpublishedOwnWrite`) and the set places only keys whose row is now
+another device's later version containing the own write (on that writer's band) or erased by an erasure that had seen
+it (on its author's band), so at most that band's rewrite; metadata and scan status in bands go through
+`VaultSyncAdapter.rowDoesNotOpen`, which reads `openMetadata`'s and `openScanStatus`'s shape failures as the row's
+(`recordMismatch`, done here: review finding R11-4); the quarantine's screen, and,
 once the quarantine is authenticated, its entries of a carried kind joined as the stash's are (review finding R8-1);
 staging while locked; the write admission of decision 3 and P4; re-banding under a rotated key, handing on by record;
 paging through an own band's copies; a U5 baseline one signer cannot set; what a device does when a band's join passes

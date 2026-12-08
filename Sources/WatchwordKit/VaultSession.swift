@@ -1697,9 +1697,11 @@ public actor VaultSession: SharesExecutor {
 
     /// The key that opens `row`, by the key ID it names, for the vault it was found in. A key this device does not hold
     /// is its own failure (`VaultError.unknownVault`: the key may yet arrive). A key it holds for another vault is the
-    /// row's (`VaultError.recordMismatch`): key IDs are unique across this device's vaults (S38, `keyIDInUse`), so no
-    /// genuine record of this vault names it (ADR 0011, review finding R10-2), and a band merger classes the record as
-    /// not opening (`VaultSyncAdapter.rowDoesNotOpen`) rather than fetching its band again at every sync.
+    /// row's (`VaultError.recordMismatch`): S38 (`keyIDInUse`) never lets this vault's key in under that ID, so no
+    /// retry here can open the record, and a band merger classes it as not opening (`VaultSyncAdapter.rowDoesNotOpen`)
+    /// rather than fetching its band again at every sync (ADR 0011, review findings R10-2 and R11-3). The record may
+    /// still be genuine: whoever introduces a key chooses its public ID, so a key ID can be squatted, and the version is
+    /// kept aside, not judged junk; a device that holds the real key opens it.
     static func vaultKey(opening row: StoredRecord, keys: UnlockedKeys) throws -> VaultKey {
         guard let vaultKey = keys.vaultKeys[row.keyID] else { throw VaultError.unknownVault(row.vaultID) }
         guard vaultKey.vaultID == row.vaultID else { throw VaultError.recordMismatch(row.recordID) }
