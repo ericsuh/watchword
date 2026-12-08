@@ -177,6 +177,62 @@ public struct CappedBandKeyring: BandKeyring {
     public func verificationEpoch(vaultID: UUID) async -> [UInt8] { await base.verificationEpoch(vaultID: vaultID) }
 }
 
+/// `FakeSyncKeyring` whose band digest of one chosen record fails, a set number of times, at whichever step of a sync
+/// asks for it first (review findings R11-2, R11-5): with `.lock`, the vault locks there (the base locks, and stays
+/// locked until the test unlocks it); with `.unclassified`, the call throws an error of a type the engine does not know,
+/// as a phase 2 keyring's own failure might. An engine made for the test has cached no band, so the first step that
+/// places the record is the one that meets the failure.
+public actor DigestTripKeyring: BandKeyring {
+    public enum Trip: Sendable {
+        case lock
+        case unclassified
+    }
+
+    /// The error `.unclassified` throws: neither a deferral, nor a failure of the bytes, nor storage.
+    public struct Unclassified: Error, Equatable {}
+
+    public let base: FakeSyncKeyring
+    private var armed: (recordID: UUID, trip: Trip, remaining: Int)?
+
+    public init(base: FakeSyncKeyring) { self.base = base }
+
+    /// Makes the next `times` digests of `recordID` fail with `trip`.
+    public func arm(_ recordID: UUID, _ trip: Trip, times: Int = 1) { armed = (recordID, trip, times) }
+
+    public func currentKeyID(vaultID: UUID) async throws -> UUID { try await base.currentKeyID(vaultID: vaultID) }
+
+    public func bandDigest(of recordID: UUID, vaultID: UUID, keyID: UUID) async throws -> UInt64 {
+        if let armed, armed.recordID == recordID, armed.remaining > 0 {
+            self.armed?.remaining -= 1
+            switch armed.trip {
+            case .lock: await base.lock()
+            case .unclassified: throw Unclassified()
+            }
+        }
+        return try await base.bandDigest(of: recordID, vaultID: vaultID, keyID: keyID)
+    }
+
+    public func sealBand(_ payload: [UInt8], context: EnvelopeContext) async throws -> [UInt8] {
+        try await base.sealBand(payload, context: context)
+    }
+
+    public func openBand(_ envelope: [UInt8], context: EnvelopeContext) async throws -> [UInt8] {
+        try await base.openBand(envelope, context: context)
+    }
+
+    public func signBand(_ message: [UInt8], author: UUID) async throws -> [UInt8] {
+        try await base.signBand(message, author: author)
+    }
+
+    public func verifyBand(_ signature: [UInt8], over message: [UInt8], author: UUID, vaultID: UUID) async throws {
+        try await base.verifyBand(signature, over: message, author: author, vaultID: vaultID)
+    }
+
+    public func retiredAuthors(vaultID: UUID) async -> Set<UUID> { await base.retiredAuthors(vaultID: vaultID) }
+    public func trustedAuthors(vaultID: UUID) async -> Set<UUID> { await base.trustedAuthors(vaultID: vaultID) }
+    public func verificationEpoch(vaultID: UUID) async -> [UInt8] { await base.verificationEpoch(vaultID: vaultID) }
+}
+
 /// Which records' merges fail until healed: a merge the reader cannot complete (`ItemMergeError.resultNotSealable`, the
 /// join of two versions over the payload limit, F1.4 and SEC9), which the band engine counts as the reader's own
 /// refusal (`mergeFailed`).
