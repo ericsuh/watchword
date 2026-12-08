@@ -89,9 +89,12 @@ struct MergeModel {
     // What a person typed, and what a person explicitly discarded.
     private(set) var fieldsWritten: Set<Field> = []
     private(set) var fieldsDiscarded: Set<Field> = []
-    // Lines by their bytes: a `Set<String>` would take two spellings of a line for one.
-    private(set) var linesTyped: Set<[UInt8]> = []
-    private(set) var linesRemoved: Set<[UInt8]> = []
+    // Lines as instances, by ID, each with the bytes typed: two lines with the same text are two lines, and removing
+    // one says nothing about the other (two devices respelling lines as the same "café" make two). Bytes, because a
+    // `String` would take two spellings of a line for one. A line a person removed may still be shown at the end: a
+    // deletion erases the copy that held the removal whole, and a version it had not seen keeps the line (§5).
+    private(set) var linesTyped: [NoteLine.ID: [UInt8]] = [:]
+    private(set) var linesRemoved: Set<NoteLine.ID> = []
 
     // Coverage, so a test can assert that the cases it exists for occurred.
     private(set) var conflictsSeen = 0
@@ -126,7 +129,7 @@ struct MergeModel {
         }
         orderWrites[revision] = item.fields.map(\.id)
         fieldsWritten.formUnion(item.fields)
-        linesTyped.formUnion(NoteText.lines(of: notes).map(Self.bytes))
+        linesTyped = Self.shownLines(of: item)
         for index in replicas.indices {
             replicas[index].item = item
             replicas[index].writer = devices[0]
@@ -261,10 +264,7 @@ struct MergeModel {
         }
         if saved.revisions[.fieldOrder]?.revision == revision { orderWrites[revision] = saved.fieldOrder ?? [] }
         fieldsWritten.formUnion(edited.fields)
-        let before = Set(NoteText.lines(of: previous.notes).map(Self.bytes))
-        let after = Set(NoteText.lines(of: saved.notes).map(Self.bytes))
-        linesTyped.formUnion(after)
-        linesRemoved.formUnion(before.subtracting(after))
+        recordLines(from: previous, to: saved)
 
         checkUpdate(from: previous, origin: origin, to: saved, what: "an edit")
         // What is saved is what was typed, byte for byte, in the order it was arranged.
@@ -300,6 +300,7 @@ struct MergeModel {
         checkUpdate(from: item, origin: origin, to: resolved, what: "a resolution")
         if resolved.value(of: group) != chosen { fail("a resolution does not show the value chosen") }
         if ItemMerge.conflicts(of: resolved)[group] != nil { fail("a resolved group still shows a conflict") }
+        if Self.shownLines(of: resolved) != Self.shownLines(of: item) { fail("a resolution changed the lines shown") }
         store(
             resolved, writer: device, at: index, delivered: replicas[index].delivered.union([revision]), seen: history)
         return true
@@ -322,7 +323,7 @@ struct MergeModel {
             if case .field(let field?) = conflict.value { fieldsDiscarded.insert(field) }
         }
         fieldsDiscarded.formUnion(item.fields + item.history.flatMap(\.fields))
-        linesRemoved.formUnion(NoteText.lines(of: item.notes).map(Self.bytes))
+        linesRemoved.formUnion(Self.shownLines(of: item).keys)
         let revision = erasure.revision
         let history = replicas[index].seen.union([revision])
         erasureKnowledge[revision] = history
@@ -503,8 +504,45 @@ struct MergeModel {
         }
         let lost = fieldsWritten.subtracting(present).subtracting(fieldsDiscarded)
         if !lost.isEmpty { fail("field values lost: \(lost.map(\.value).sorted())") }
-        let lines = linesTyped.subtracting(NoteText.lines(of: item.notes).map(Self.bytes)).subtracting(linesRemoved)
-        if !lines.isEmpty { fail("note lines lost: \(lines.map { String(decoding: $0, as: UTF8.self) }.sorted())") }
+        let shown = Self.shownLines(of: item)
+        let lostLines = linesTyped.filter { !linesRemoved.contains($0.key) && shown[$0.key] != $0.value }
+        if !lostLines.isEmpty { fail("note lines lost: \(Self.describe(lostLines))") }
+        let invented = shown.filter { linesTyped[$0.key] != $0.value }
+        if !invented.isEmpty { fail("note lines shown that nobody typed: \(Self.describe(invented))") }
+    }
+
+    /// The lines `item` shows, by ID, with their bytes.
+    static func shownLines(of item: Item) -> [NoteLine.ID: [UInt8]] {
+        var shown: [NoteLine.ID: [UInt8]] = [:]
+        for line in NoteText.ordered(item.noteLines) where !line.removed { shown[line.id] = bytes(line.text) }
+        return shown
+    }
+
+    /// What a person's save did to the lines: the instances it shows that the copy it was made on did not are typed,
+    /// those that copy showed and it does not are removed by the person. The IDs are the product's, so the save is
+    /// checked not to have used them to hide anything: a line shown before and after keeps its bytes, and a line
+    /// inserted has an ID the copy edited did not hold at all, shown or removed.
+    private mutating func recordLines(from previous: Item, to saved: Item) {
+        let before = Self.shownLines(of: previous)
+        let after = Self.shownLines(of: saved)
+        let held = Set(previous.noteLines.map(\.id))
+        for (id, text) in after {
+            if let old = before[id] {
+                if old != text { fail("an edit changed a line in place") }
+            } else if held.contains(id) {
+                fail("an edit showed a line again under an ID it already held")
+            } else {
+                linesTyped[id] = text
+            }
+        }
+        linesRemoved.formUnion(before.keys.filter { after[$0] == nil })
+    }
+
+    private static func describe(_ lines: [NoteLine.ID: [UInt8]]) -> String {
+        lines.sorted { $0.key < $1.key }.map {
+            "\(String(decoding: $0.value, as: UTF8.self)) (\($0.key.revision.version)@"
+                + "\($0.key.revision.device.uuidString.suffix(2)).\($0.key.index))"
+        }.joined(separator: ", ")
     }
 
     /// The join of two versions, as a version: a merge result claims no write of its own, so it is read back at its
