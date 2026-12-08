@@ -130,6 +130,7 @@ struct MergeModel {
         orderWrites[revision] = item.fields.map(\.id)
         fieldsWritten.formUnion(item.fields)
         linesTyped = Self.shownLines(of: item)
+        checkNotesShowLines(item, what: "the item created")
         for index in replicas.indices {
             replicas[index].item = item
             replicas[index].writer = devices[0]
@@ -421,6 +422,7 @@ struct MergeModel {
         replicas[index].delivered = delivered
         replicas[index].seen = seen
         record(Version(item: item, origin: Revision(version: item.version, device: writer)))
+        checkNotesShowLines(item, what: "a stored copy")
         if ItemMerge.conflicts(of: item).isEmpty == false { conflictsSeen += 1 }
         checkSpecification(at: index)
     }
@@ -518,10 +520,19 @@ struct MergeModel {
         return shown
     }
 
+    /// What the person reads and edits is `notes`; what the oracle counts as shown is the lines. They must be one
+    /// thing, byte for byte, in every copy a later step reads (every copy goes through `init` or `store`): a copy whose
+    /// `notes` had gone stale would let a save credit a person with removing a line they were never shown.
+    private mutating func checkNotesShowLines(_ item: Item, what: String) {
+        let text = NoteText.lines(of: item.notes).map(Self.bytes)
+        let lines = NoteText.ordered(item.noteLines).filter { !$0.removed }.map { Self.bytes($0.text) }
+        if text != lines { fail("\(what): the notes are not the lines shown") }
+    }
+
     /// What a person's save did to the lines: the instances it shows that the copy it was made on did not are typed,
     /// those that copy showed and it does not are removed by the person. The IDs are the product's, so the save is
     /// checked not to have used them to hide anything: a line shown before and after keeps its bytes, and a line
-    /// inserted has an ID the copy edited did not hold at all, shown or removed.
+    /// inserted has an ID the copy edited did not hold at all, shown or removed, and that no copy anywhere has used.
     private mutating func recordLines(from previous: Item, to saved: Item) {
         let before = Self.shownLines(of: previous)
         let after = Self.shownLines(of: saved)
@@ -531,6 +542,10 @@ struct MergeModel {
                 if old != text { fail("an edit changed a line in place") }
             } else if held.contains(id) {
                 fail("an edit showed a line again under an ID it already held")
+            } else if linesTyped[id] != nil || linesRemoved.contains(id) {
+                // A line is typed once: an ID another copy already showed would put these bytes in place of the ones
+                // typed there, and the oracle would no longer know what that person typed.
+                fail("an edit inserted a line under an ID already used: \(Self.describe([id: text]))")
             } else {
                 linesTyped[id] = text
             }

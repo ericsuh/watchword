@@ -543,10 +543,19 @@ struct AdversarialItemMergeTests {
                     writers[ItemState.content(of: entry)]?.isSuperset(of: entry.writtenBy) == true,
                     "\(context): history shortened")
             }
+            // Each honest line as an instance, by its ID, as the law tests' oracle checks lines (`MergeModel`): with
+            // two lines of one text, a set of texts cannot see one of them dropped. Where the hostile copy reused the
+            // ID with another text, the join keeps both texts, one per line (`NoteText.join`), so the honest bytes
+            // are one of that instance's lines. Bytes, not `String` ==, which would take two spellings for one (Y31).
             let removed = Set(hostile.noteLines.filter { $0.removed || !$0.removedBy.isEmpty }.map(\.id))
-            let visible = Set(NoteText.lines(of: merged.notes))
+            var shown: [NoteLine.ID: [[UInt8]]] = [:]
+            for line in NoteText.ordered(merged.noteLines) where !line.removed {
+                shown[line.id] = line.text.utf8.split(separator: 0x0A, omittingEmptySubsequences: false).map(Array.init)
+            }
             for line in mine.noteLines where !line.removed && !removed.contains(line.id) {
-                #expect(visible.contains(line.text), "\(context): a note line was dropped that nothing removed")
+                #expect(
+                    shown[line.id]?.contains(Array(line.text.utf8)) == true,
+                    "\(context): a note line was dropped that nothing removed")
             }
         }
     }
