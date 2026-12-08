@@ -234,4 +234,55 @@ extension AdversarialBandSyncTests {
         #expect(try await roomy.currentState().handOnWaiting.isEmpty)
         #expect(try await roomy.sync().bandsWritten.isEmpty)
     }
+
+    /// The fit's order beyond its first place (mutation `N_retired_carried_after_own_handon`): a version of a kind this
+    /// device carries, kept for a retired carrier, goes before an entry of a kind it does not carry that its own band
+    /// handed on before (`handOnSlots`). The threat is decision 3's adversary M, while trusted, writing a `scanStatus`
+    /// version A could not join beside A's own earlier hand-on of an ignorable kind nobody carries (raw value 77), then
+    /// being revoked, so that A's next write has room for one of the two. The version a reader of its kind can join is
+    /// the one written (ADR 0011, the invariant); the entry of the kind nobody carries waits in A's stash. A's state is
+    /// set up directly, and A publishes without pulling, so that no join or read changes what the fit is given.
+    @Test("a retired carrier's version of a carried kind is fitted before this device's own hand-on of another kind")
+    func retiredCarriedFittedBeforeOwnUncarried() async throws {
+        var (household, a, generator) = try await H.passingReader(seed: 0xB707)
+        let index = 5
+        let m = await household.device(H.randomID(using: &generator))
+        let carriedID = try await H.id(inBand: index, of: m, using: &generator)
+        let ownID = try await H.id(inBand: index, of: m, using: &generator)
+        let carriedRow = try await H.status(Array(repeating: 1, count: 1000), carriedID, version: 1, by: m)
+        let carried = OpaqueBandRecord(BandRecord(key: carriedRow.key, row: carriedRow, erasure: nil))
+        let ownRow = try await H.status(Array(repeating: 2, count: 1000), ownID, version: 1, by: m)
+        let ownEntry = OpaqueBandRecord(BandRecord(key: ownRow.key, row: ownRow, erasure: nil))
+        let uncarried = OpaqueBandRecord(
+            recordID: ownID, rawKind: 77, entry: ownEntry.entry, version: ownEntry.version)
+        await household.keys.retire(device: m.deviceID)
+        try await a.save(H.login(try await H.id(inBand: index, of: a, using: &generator), title: "A's edit"))
+        var state = try await a.state()
+        state.stash[StashKey(recordID: carriedID, rawKind: EnvelopeKind.scanStatus.rawValue, carriedBy: m.deviceID)] =
+            StashedEntries(counter: 1, records: [carried])
+        state.stash[StashKey(recordID: ownID, rawKind: 77, carriedBy: a.deviceID)] =
+            StashedEntries(counter: 1, records: [uncarried])
+        await a.stateStore.tamper(vaultID: H.vault, state)
+        // Room for the store's records and one of the two slots, not both.
+        var rows: [BandRecord] = []
+        for row in try await a.store.records(in: H.vault, kind: .item) where try await a.band(of: row.recordID) == index
+        {
+            rows.append(BandRecord(key: row.key, row: row, erasure: nil))
+        }
+        let storePlaintext = BandPayload(
+            vaultID: H.vault, device: a.deviceID, index: index, bandCount: a.bandCount, counter: 0,
+            counters: Array(repeating: 0, count: a.bandCount), records: rows
+        ).encoded().count
+        let keyID = try await a.keyring.currentKeyID(vaultID: H.vault)
+        let overhead = BandSyncEngine.sealingOverhead(
+            at: BandLocation(vaultID: H.vault, device: a.deviceID, index: index), keyID: keyID,
+            bandCount: a.bandCount)
+        let limit = storePlaintext + overhead + carried.storedLength * 3 / 2
+        let reader = H.engine(of: a, transport: household.base, carrying: true) { $0.maximumBandLength = limit }
+        let report = try await reader.publish()
+        #expect(report.bandsWritten == [index] && report.handOnDeferred == 1)
+        let band = try #require(try await household.publishedBand(of: a, index: index))
+        #expect(band.records.contains { $0.key == carriedRow.key && $0.row == carriedRow })
+        #expect(band.passedOverRecords.isEmpty)
+    }
 }
