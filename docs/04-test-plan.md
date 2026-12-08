@@ -166,6 +166,28 @@ with password re-entry, import of 1PUX/CSV fixtures.
     test ends there with its `STEP` line and the tree. `app:diagnose` prints the 150 lines of the session log before
     a query's timeout, which is where XCUITest says what it saw while it waited.
 
+  **A UI test runs on a simulator that has finished starting and shows nothing of its own, on a host whose state is
+  on record** (`ios-sim-ui-query-stall-hang`, `ios-runner-bootstrap-stall`, `ios-sim-runtime-vanishes`). The stalls
+  left after the three rules above were not the app's: in the runs read, xcodebuild took two to five minutes to print
+  its first line after the boot (20 s on a calm host), the runner minutes to load, XCUITest's spindump of a stalled
+  query two to fifteen minutes, and the app's main thread sat in the keyboard's "slide to type" introduction
+  (`presentContinuousPathIntroductionView`), reading its media from disk, while the query waited. So `app:test`:
+  - waits for the boot to finish (`simctl bootstatus -b`) and then presets the keyboard in both domains it reads
+    (`com.apple.keyboard.preferences`, `com.apple.Preferences`): the introduction counts as shown, slide to type,
+    autocorrection, prediction and spell checking are off (the tests type exact values). A write that fails fails the
+    task; the preferences are printed.
+  - records the host from the build to the end of the tests (`mise-tasks/app/host-health.sh`): a line every 10 s of
+    load, memory free, swap, compressor, paging and swapping per second, disk throughput, the simulator's CPU and the
+    top processes by CPU and memory, and, when xcodebuild's output has not grown for 90 s, once per stall and at most
+    three times, every process by CPU, `vm_stat` and a two-second `sample` of the runner, the app, SpringBoard,
+    backboardd and testmanagerd, taken while the stall happens. It prints the record as a collapsed group in the job
+    log, where the failures are read (an artifact is not readable from a cloud session).
+  - `app:diagnose` names a failure of the simulator itself as one, before the summary
+    (`::error title=Simulator infrastructure::`): a runtime or device lost under the run ("simulator runtime is not
+    available", "Unable to locate launchd_sim", "Invalid device state", Mach's "(ipc/mig) server died"), and a runner
+    that never finished bootstrapping. From a spindump attachment it prints the header, the fifteen processes with most
+    CPU, and the app's, the runner's, SpringBoard's, backboardd's and testmanagerd's stacks.
+
   The long tests
   (the tour, import and export, sharing, devices, the quarantine) print `STEP <time> [<test>] <step>` before each step
   (`XCTestCase.step`), which `app:diagnose` gathers at the end of a failed job's log (below). Sheets the account screens open close by clearing

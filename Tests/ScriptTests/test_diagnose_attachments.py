@@ -75,26 +75,46 @@ class DiagnoseAttachmentsTests(unittest.TestCase):
         self.assertIn("no text attachments", self.run_helper())
 
     def spindump(self):
-        lines = ["Date/Time:        2026-12-08 06:05:08 +0000", ""]
-        lines += ["Process:          SpringBoard [101]", "  Thread 0x1    1001 samples", "  1001  springboard_frame", ""]
-        lines += ["Process:          Watchword [29844]", "  Thread 0x2    DispatchQueue \"com.apple.main-thread\"(1)"]
+        lines = ["Date/Time:        2026-12-08 06:05:08 +0000", "Hardware model:   VirtualMac2,1", ""]
+        lines += ["Process:          SpringBoard [101]", "CPU Time:         2.500s", "  Thread 0x1    1001 samples"]
+        lines += ["  1001  springboard_frame", ""]
+        lines += ["Process:          mediaanalysisd [55]", "CPU Time:         9.000s", "  1001  analysis_frame", ""]
+        lines += ["Process:          testmanagerd [77]", "CPU Time:         0.100s"]
+        lines += [f"  1001  testmanagerd_frame_{n}" for n in range(200)]
+        lines += ["", "Process:          Watchword [29844]", "CPU Time:         0.564s"]
+        lines += ["  Thread 0x2    DispatchQueue \"com.apple.main-thread\"(1)"]
         lines += [f"  1001  app_frame_{n}" for n in range(SPINDUMP_ROWS)]
         lines += ["", "Process:          WatchwordUITests-Runner [9767]", "  1001  runner_frame", ""]
         # Large enough that the whole is never printed as text.
         lines += [f"Process:          filler{n} [{n}]\n  frame" for n in range(80000)]
         return ("\n".join(lines) + "\n").encode()
 
-    def test_a_spindump_prints_the_app_processes_only(self):
+    def test_a_spindump_prints_the_processes_a_stall_can_sit_in(self):
         self.write("spindump.txt", self.spindump())
         self.manifest([{"exportedFileName": "spindump.txt", "suggestedHumanReadableName": "spindump.txt"}])
         output = self.run_helper()
         self.assertIn(": spindump.txt: Process:          Watchword [29844]", output)
         self.assertIn('DispatchQueue "com.apple.main-thread"', output)
-        self.assertIn("app_frame_398\n", output)
-        self.assertNotIn("app_frame_399\n", output)
-        self.assertNotIn("springboard_frame", output)
-        self.assertNotIn("runner_frame", output)
+        self.assertIn("app_frame_397\n", output)
+        self.assertNotIn("app_frame_398\n", output)
+        # The runner, SpringBoard and testmanagerd too, each to its own cap; no other process's frames.
+        self.assertIn("runner_frame", output)
+        self.assertIn("springboard_frame", output)
+        self.assertIn("testmanagerd_frame_118\n", output)
+        self.assertNotIn("testmanagerd_frame_119\n", output)
+        self.assertNotIn("analysis_frame", output)
         self.assertNotIn("filler", output)
+
+    def test_a_spindump_s_header_and_its_busiest_processes_are_printed(self):
+        self.write("spindump.txt", self.spindump())
+        self.manifest([{"exportedFileName": "spindump.txt", "suggestedHumanReadableName": "spindump.txt"}])
+        output = self.run_helper()
+        self.assertIn("Hardware model:   VirtualMac2,1", output)
+        start = output.index("processes with most CPU")
+        table = output[start:output.index("::endgroup::", start)]
+        busiest = [line.split("s  ", 1)[1] for line in table.splitlines() if line.strip()[:1].isdigit()]
+        self.assertEqual(busiest[:4], ["Process:          mediaanalysisd [55]", "Process:          SpringBoard [101]",
+                                       "Process:          Watchword [29844]", "Process:          testmanagerd [77]"])
 
     def test_a_compressed_spindump_is_read_too(self):
         self.write("spindump.gz", gzip.compress(self.spindump()))

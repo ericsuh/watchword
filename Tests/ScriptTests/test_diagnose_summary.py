@@ -216,6 +216,42 @@ class DiagnoseTaskTests(support.ScriptTestCase):
         self.assertEqual(shown[start + 152], "::endgroup::")
         self.assertTrue(shown[-1].startswith("UI-test summary: 0 passed, 1 failed"))
 
+    def test_a_lost_simulator_runtime_is_named_as_infrastructure(self):
+        """ios-sim-runtime-vanishes: CoreSimulator lost the runtime under a booted device, and every test after it
+        failed. The job log must say so before the summary, from xcodebuild's output and never from the host record."""
+        self.install("xcrun", FAKE_XCRUN)
+        os.makedirs(self.path("TestResults", "iOS.xcresult"))
+        self.write("summary.json", json.dumps(summary(failed=1, failures=[("ATests/testA()", "crashed")])))
+        self.write("TestResults/iOS.log", "Testing failed:\n\tThe simulator runtime is not available.\n")
+        self.write("TestResults/iOS.host.log", "never finished bootstrapping Invalid device state\n")
+        os.makedirs(self.path("diagnostics"))
+        result = self.run_process(
+            ["bash", DIAGNOSE], usage_results="TestResults", STUB_SUMMARY=self.path("summary.json"),
+            STUB_DIAGNOSTICS=self.path("diagnostics"),
+        )  # fmt: skip
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = result.stdout.splitlines()
+        named = [line for line in lines if line.startswith("::error title=Simulator infrastructure::")]
+        self.assertEqual(len(named), 1, named)
+        self.assertIn("iOS: the simulator's runtime or device was lost", named[0])
+        self.assertLess(lines.index(named[0]), len(lines) - 1)
+        self.assertTrue(lines[-1].startswith("UI-test summary: 0 passed, 1 failed"))
+
+    def test_a_runner_that_never_bootstrapped_is_named_without_a_bundle(self):
+        """ios-runner-bootstrap-stall: the runner died loading, and xcodebuild may leave no bundle at all."""
+        self.write("TestResults/iOS.log", "Test runner operation never finished bootstrapping.\n")
+        result = self.run_process(["bash", DIAGNOSE], usage_results="TestResults")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = result.stdout.splitlines()
+        self.assertIn("::error title=Simulator infrastructure::iOS: the UI-test runner died loading, before running"
+                      " a test (the host record above says what held the host)", lines)  # fmt: skip
+        self.assertTrue(lines[-1].startswith("UI-test summary: 0 passed, 0 failed: none"))
+
+    def test_an_ordinary_failure_names_no_infrastructure(self):
+        self.write("TestResults/iOS.log", "Testing failed:\n\tATests.testA() failed\n")
+        result = self.run_process(["bash", DIAGNOSE], usage_results="TestResults")
+        self.assertNotIn("Simulator infrastructure", result.stdout)
+
     def test_no_bundles_still_ends_in_the_summary(self):
         os.makedirs(self.path("TestResults"))
         result = self.run_process(["bash", DIAGNOSE], usage_results="TestResults")

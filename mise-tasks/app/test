@@ -31,6 +31,8 @@ set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/signing.sh"
 # shellcheck source=packages.sh
 source "$(dirname "${BASH_SOURCE[0]}")/packages.sh"
+# shellcheck source=host-health.sh
+source "$(dirname "${BASH_SOURCE[0]}")/host-health.sh"
 
 platform="$usage_platform"
 repeat="${usage_repeat:-}"
@@ -42,10 +44,13 @@ retrying=true
 if [ -n "$repeat" ] || [ "${usage_no_retry:-false}" = true ]; then retrying=false; fi
 # Where the bundles and logs go: --results, or a directory of our own when retrying, so the retries can be read.
 results="${usage_results:-}"
+scratch="" # a directory of our own, removed at exit
 if [ -z "$results" ] && [ "$retrying" = true ]; then
-  results=$(mktemp -d)
-  trap 'rm -rf "$results"' EXIT
+  scratch=$(mktemp -d)
+  results="$scratch"
 fi
+# The host recorder (host-health.sh) never outlives the task, whichever way it ends.
+trap 'host_health_stop; if [ -n "$scratch" ]; then rm -rf "$scratch"; fi' EXIT
 if [ -n "$results" ]; then
   mkdir -p "$results"
   rm -f "$results/flaky-tests.txt" # an earlier run's
@@ -106,6 +111,28 @@ report_flaky() { # report_flaky <name>: the tests of <results>/<name>.xcresult t
     --out "$results/flaky-tests.txt" ${tests[@]+"${tests[@]}"} || echo "::warning::flaky-tests.py failed for $name"
 }
 
+# The device shows nothing of its own over the app (docs/04-test-plan.md §5): the keyboard's "slide to type"
+# introduction is presented on the first keyboard of a device that has never recorded it as shown, and since nothing in
+# a UI test dismisses it, on every keyboard of the run. The app's spindump in mac-run 48007885560 had its main thread
+# in `presentContinuousPathIntroductionView`, building the tutorial's media view from files on disk, while XCUITest's
+# query waited. So, before the runner starts: the introduction counts as shown, slide to type is off (nothing to
+# introduce), and so are autocorrection, prediction and spell checking, which the tests do not use (they type exact
+# values) and which cost the app a round trip to the keyboard's service per key. The domains are the two the keyboard
+# reads (as Appium's simulator setup writes them). A write that fails fails the task: a device left as it was would
+# test something else than the rule says.
+prepare_keyboard() { # prepare_keyboard <udid>
+  local domain
+  for domain in com.apple.keyboard.preferences com.apple.Preferences; do
+    xcrun simctl spawn "$1" defaults write "$domain" DidShowContinuousPathIntroduction -bool true
+    xcrun simctl spawn "$1" defaults write "$domain" KeyboardContinuousPathEnabled -bool false
+    xcrun simctl spawn "$1" defaults write "$domain" KeyboardAutocorrection -bool false
+    xcrun simctl spawn "$1" defaults write "$domain" KeyboardPrediction -bool false
+    xcrun simctl spawn "$1" defaults write "$domain" KeyboardCheckSpelling -bool false
+  done
+  echo "Keyboard preferences on $1:"
+  xcrun simctl spawn "$1" defaults read com.apple.keyboard.preferences || true
+}
+
 resolve_packages
 
 # Each platform runs even if the other failed (a Mac without automation mode fails the macOS UI tests), and the task
@@ -121,6 +148,15 @@ if [ "$platform" = ios ] || [ "$platform" = all ]; then
     echo "iOS Simulator: $udid"
   fi
   destination="platform=iOS Simulator,id=$udid"
+  # The host's state from the build to the end of the tests, on record (host-health.sh; docs/04-test-plan.md §5): the
+  # iOS legs' stalls were the whole host's, and nothing said what held it. Into --results, or a directory of our own.
+  record="$results"
+  if [ -z "$record" ]; then
+    if [ -z "$scratch" ]; then scratch=$(mktemp -d); fi
+    record="$scratch"
+  fi
+  mkdir -p "$record"
+  host_health_start "$record" iOS
   # Build first, with the simulator still shut down, then boot it, then test what was built. Booted before a build,
   # a CI device has been seen to lose every one of its system processes at once while the build ran (SIGBUS paging
   # in the shared cache), and xcodebuild then finds it shut down: "Failed to prepare device for impending launch",
@@ -131,10 +167,13 @@ if [ "$platform" = ios ] || [ "$platform" = all ]; then
   if xcodebuild build-for-testing -project Apps/Watchword.xcodeproj -scheme Watchword-iOS \
     -destination "$destination" "${package_arguments[@]}" "${ios_signing[@]}"; then
     xcrun simctl bootstatus "$udid" -b
+    prepare_keyboard "$udid"
     run_tests test-without-building Watchword-iOS "$destination" iOS "${ios_signing[@]}" || failed="$failed iOS"
   else
     failed="$failed iOS(build)"
   fi
+  host_health_stop
+  host_health_report
 fi
 
 check_resolved_packages "After testing" || failed="$failed packages(not the pinned commits)"

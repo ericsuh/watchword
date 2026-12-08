@@ -238,6 +238,22 @@ class AppTestRetryTests(AppTaskTestCase):
         self.assertIn(f"::warning title=Flaky test::iOS: {UNLOCK} passed only on retry", result.stdout)
         self.assertEqual(self.flaky_file(), f"iOS: {UNLOCK}\n")
 
+    def test_ios_presets_the_keyboard_once_the_device_has_booted(self):
+        """docs/04-test-plan.md §5: the device shows nothing of its own. The keyboard's introduction counts as shown
+        and its services are off in both domains the keyboard reads, written after bootstatus and before the tests."""
+        result = self.run_tests(platform="ios", usage_simulator="0000-SIM")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        calls = [json.loads(line) for line in self.read("xcrun.log").splitlines()]
+        booted = calls.index(["simctl", "bootstatus", "0000-SIM", "-b"])
+        writes = [call for call in calls if call[:5] == ["simctl", "spawn", "0000-SIM", "defaults", "write"]]
+        self.assertTrue(all(calls.index(call) > booted for call in writes))
+        expected = {"DidShowContinuousPathIntroduction": "true", "KeyboardContinuousPathEnabled": "false",
+                    "KeyboardAutocorrection": "false", "KeyboardPrediction": "false",
+                    "KeyboardCheckSpelling": "false"}  # fmt: skip
+        for domain in ("com.apple.keyboard.preferences", "com.apple.Preferences"):
+            written = {call[6]: call[8] for call in writes if call[5] == domain and call[7] == "-bool"}
+            self.assertEqual(written, expected, domain)
+
 
 class FlakyHelperTests(support.ScriptTestCase):
     """flaky-tests.py alone: what it believes of a test tree, and what it lets reach a workflow command."""
