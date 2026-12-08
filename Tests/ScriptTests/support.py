@@ -265,7 +265,8 @@ def index_attachment(*screens):
 # is a clone checked out at that commit, with "edit" (a tracked file changed) or "add" (a file added) if given;
 # {"plain": true} is a directory that is no working copy; {"link": path} is a symbolic link. It records what it did in
 # workspace-state.json, as Xcode does. A call with `-derivedDataPath` also lays down the products $STUB_PRODUCTS
-# describes ({"ios" | "macos": {path under Build/Products: contents}}). Exits as $STUB_RESOLVE_EXIT or $STUB_EXIT say.
+# describes ({"ios" | "macos": {path under Build/Products: contents}}). A test run prints the file $STUB_OUTPUT names,
+# as xcodebuild prints its tests' results. Exits as $STUB_RESOLVE_EXIT or $STUB_EXIT say.
 FAKE_XCODEBUILD = r'''#!/usr/bin/env python3
 import json, os, shutil, subprocess, sys
 arguments = sys.argv[1:]
@@ -313,6 +314,9 @@ if plan:
         json.dump({"object": {"artifacts": [], "dependencies": recorded}, "version": 7}, handle)
 if resolving:
     sys.exit(int(os.environ.get("STUB_RESOLVE_EXIT", "0")))
+if os.environ.get("STUB_OUTPUT") and arguments[0] != "build-for-testing":
+    with open(os.environ["STUB_OUTPUT"], encoding="utf-8") as handle:
+        sys.stdout.write(handle.read())
 if "-derivedDataPath" in arguments and os.environ.get("STUB_PRODUCTS"):
     root = os.path.join(arguments[arguments.index("-derivedDataPath") + 1], "Build", "Products")
     platform = "ios" if "Watchword-iOS" in arguments else "macos"

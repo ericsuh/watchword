@@ -53,6 +53,7 @@ mise run build:strict                                  # -strict-memory-safety, 
 mise run app:generate                                  # xcodegen; refuses an XcodeGen other than mise.toml's
 mise run app:build [ios|macos]                         # both by default; --configuration Release
 mise run app:test [ios|macos]                          # both by default; --only-testing/--skip-testing <ids,…> (need a platform), --results, --simulator
+                                                       # a failed test is retried once and reported if the retry passed; --no-retry, --repeat <n>
 mise run app:release [ios|macos]                       # Release builds, read for the Debug-only UI-test switch (the release-build CI job)
 mise run app:diagnose [TestResults]                    # a failed run's summary, runner logs, crash reports; ends in STEP lines and "UI-test summary"
 mise run app:screenshots [ios|macos]                   # the screenshot tour: Screenshots/<set>/*.png, index and a one-PNG contact sheet; --appearance dark, --device ipad
@@ -1351,7 +1352,10 @@ skipped this step kept adding bugs to the mechanisms they introduced; rounds tha
   undetected, or sits on unreliable test infrastructure. CI retries a failed app test once (`mise run app:test`), but a
   retry is a safety net: a test that passed only on a retry is reported (the job summary and a `::warning::`), and is
   fixed at its root cause on its own branch and worktree, following the rule-first policy above, so that it never needs
-  the retry. Never fix a flake with a longer timeout, a sleep, or a skip.
+  the retry. Never fix a flake with a longer timeout, a sleep, or a skip. Check a fix by repetition with no retry
+  (`mise run app:test <platform> --only-testing <id> --repeat 30`). The package tests (`mise run test`) have no retry
+  and must not get one: they are deterministic by design (seeded randomness, an injected clock, no sleeps), so a
+  failure there is a failure.
 - **Mutation checks** run with `mise run test:mutate <mutants.json>`, never by editing a checkout: an agent that
   mutated a worktree in place and was interrupted (a container restart) left the mutant there. The file lists each
   mutant's `name`, `file`, exact `find` (it must match exactly once in HEAD's file, or the mutant is an ERROR), `replace`
@@ -1402,7 +1406,8 @@ skipped this step kept adding bugs to the mechanisms they introduced; rounds tha
   `screenshots.yml` and `ci.yml`'s `Required checks`, and the supply-chain gates themselves (`audit:actions`, the adversarial-suite check,
   `audit:mise-pins`, `assert-no-dependencies.sh` with its `Apps/project.yml` allowlist, `assert-unsafe-confined.sh`'s
   test-hook check, the app tasks' resolved-package
-  check, `app:release`, `test:mutate`, `cloud-setup.sh`), each run
+  check, `app:release` and `app:test`'s retry and flaky-test report, `test:mutate`,
+  `cloud-setup.sh`), each run
   as it is against stand-ins for `gh`, `curl`, `mise`, `xcrun`, `sips`, `swift`, `xcodebuild` and `gpg`. Standard library
   only, Python 3.9 syntax (Xcode's `python3`), and bash that macOS's 3.2 runs. A change to one of those scripts needs
   its test here; a gate nobody tests is how a `grep` came to stand for a parser.
