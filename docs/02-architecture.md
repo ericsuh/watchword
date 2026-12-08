@@ -1802,17 +1802,28 @@ engine yet; the engine switch is a later slice. Built and tested on Linux only (
   contract, is a stop** (review K4-2, K6-2): a publish tags the keyring's answer at each keyring call it makes (`keyed`:
   placing a record in its band, sealing, signing) and reports only that; a failure of anything else in a publish (the
   state store's save, a codec) is thrown, as in a pull, never taken for the keyring's. A pull's catch sites enclose
-  keyring and merger calls and checks whose errors the engine names. The record store throws `StorageFailure` by its
-  port, which stops the sync by a throw, as everywhere (a failure of local storage stops a sync and never rejects the
-  object); an error of a type the engine does not know from any record store call of a pull or a publish (the join's
-  read, the scans, the commits, the settled state's read and commit) ends the pass with a report,
-  `stoppedBy == .other`, like the keyring's (`stored`, `StoreStop`, review K6-2: such an error used to stop the pass at
-  the join's read and be thrown at every other call, while the docs said both), and `erase`, which has no report,
-  throws it. Answers about the current key are never the bytes': `currentKeyID`, at a pull's first question, part-way
-  and at a publish, and this device's own placements in a pull (the stash join's, `settle`'s) take any answer that is
-  neither a deferral, a stop nor a storage failure for the keyring's failure, a stop (`aboutTheCurrentKey`,
-  `placedBand`, review K6-3 and K6-6: an `authenticationFailed` there once refused the entry as the bytes', and the
-  first question threw what a later one reported). At a keyring call any error that
+  keyring and merger calls and checks whose errors the engine names. A failure of local storage stops a sync and never
+  rejects the object. The record store throws `StorageFailure` by its port, which stops the sync by a throw, as
+  everywhere; any other error from any record store call of a pull or a publish (the join's read, the scans, the
+  commits, `contents`, the settled state's read and commit), whatever its type, is outside the port's contract and ends
+  the pass with a report, `stoppedBy == .other`, like the keyring's, with nothing refused, kept aside, stashed or
+  unstashed (`stored`, `StoreStop`), and `erase`, which has no report, throws it. A type means what its port says only
+  from that port: an `EnvelopeError` or `authenticationFailed` from a store is not the bytes', a store's `notPermitted`
+  is `.other`, not "bands do not serve the vault", and a store's `locked` is `.other` and sets no `locked`, since the
+  store holds no key: only the keyring says the vault is locked, and its first question at the next sync reports a lock
+  that is real. (Review K6-2: an error of no known type used to stop the pass at the join's read and be thrown at every
+  other call, while the docs said both. Review K7-1: an error of a known type kept that type's meaning, so at a join's
+  read an own band's version was refused for its bytes and, with the quarantine full, lost, or stashed for a "lock",
+  or, in the stash join, kept aside and taken out of the stash that was its only copy.) Answers about the current key
+  are never the bytes': `currentKeyID`, at a pull's first question, part-way and at a publish, this device's own
+  placements in a pull (the stash join's, `settle`'s) and every placement a publish makes (the unplaced own writes, the
+  scan, `contents`, `handOn`, all under the key the publish asked for, so K5-1's reading never applies there) take any
+  answer that is neither a deferral, a stop nor a storage failure for the keyring's failure, a stop
+  (`aboutTheCurrentKey`, `placedBand`, and in a publish `placedBand` inside `keyed`, `publishedBand`; review K6-3, K6-6
+  and K7-2: an `authenticationFailed` there once refused the entry as the bytes', the first question threw what a later
+  one reported, and a publish threw what `settle` reported). The one exception is `erase`, which has no stop and asks
+  `currentKeyID` and its record's band raw, throwing whatever the keyring threw; `noteCommitted`'s placement forgets on
+  any failure (below). At a keyring call any error that
   is not fatal and does not defer is the keyring's failure, a transport's error included (review K4-3: one used to be
   refused with the record and kept aside); a transport's own errors keep their handling where the transport is called
   (listing, fetch, put), and those calls are inside no catch that asks. Every stop leaves the saved state as it was
@@ -1829,13 +1840,15 @@ engine yet; the engine switch is a later slice. Built and tested on Linux only (
   both reports, never throws, and each error is one or the other (`locked` defers; it never ends a pass as a stop).
   Neither hides the other: the first met ends the pass, and where one report carries both (a lock and then, finishing a
   join already committed, a stop) `sync()` publishes nothing, the caller acts on `locked`, and the next sync's first
-  question asks about the vault again. A publish reports a lock anywhere in it (R9-2, K4-6) and the stop beside it. A
+  question asks about the vault again. A publish reports a lock anywhere in it (R9-2, K4-6) and the stop beside it,
+  its join of its own band's copy included: that join keeps a report of its own, absorbed before any error leaves it
+  (review K7-3: a record store stop at its commit used to discard the lock it had met). A
   stop met while a committed join's own writes are placed in their bands (`settle`) cannot leave that band unjoined any
   more: as with a lock there, the key of that own write and of every one not yet placed is kept
   (`BandSyncState.unplacedOwnWrites`, review finding R10-3; no further keyring call is made), the join's state is
   saved, the stop is reported, and the pass ends after that band. The next publish places each kept key through the
-  same tag as its other placements (`keyed`), so a stop there is reported and the keys stay saved, and marks that
-  band alone. Of the merge of PR #24's tenth round: a stash entry this device has not opened (review finding R10-1) is
+  same tag as its other placements (`placedBand` inside `keyed`), so a stop there is reported, the same answer as in
+  `settle` included (review K7-2), and the keys stay saved, and marks that band alone. Of the merge of PR #24's tenth round: a stash entry this device has not opened (review finding R10-1) is
   admitted, and where its carrier is retired here its band placed, inside the stash join's own catches, so a stop at
   either leaves it unopened and nothing of that join committed. At a merger call only the merger's verdict on the bytes is the bytes'
   (`BandAdmissionError.doesNotOpen`, review finding K4-1); `notPermitted` reached through the merger ends the pass, as
@@ -1896,19 +1909,28 @@ engine yet; the engine switch is a later slice. Built and tested on Linux only (
   remembered, not written, and fetched again at the next pull, alone or not (`heldBandThenLaterBand`, and
   `pastTheShareThenStopInTheBand`'s pull alone). Each of the three arms that hold a band replaces
   (`heldBandReplacesItsPassedOverEntries`, run once per arm, PR #24's review finding R15-1); here the catch-all's
-  not-opened arm is reached only by a store error of a type the engine knows, outside the store's contract (one of no
-  known type is a stop), so it is defence in depth, but not unreachable, as the merge of round 13 took it to be. Of
-  the merge of PR #24's fifteenth round: the base's test, run once per arm, is the one kept; its store-failure case
-  throws `mergeFailed` from the store here, where the base's throws an error of no known type, which here would stop
-  the sync before the arm (`unclassifiedStoreFailureStopsBeforeTheShare`), and every case also checks that the
+  not-opened arm is reached only by the keyring's digest at `checkBand` throwing an error of a type the engine knows
+  that is neither a stop, a deferral nor the bytes', outside the keyring's contract (a record store's error of any type
+  but a `StorageFailure` is a stop, review K7-1), so it is defence in depth, but not unreachable, as the merge of round
+  13 took it to be. Of the merge of PR #24's fifteenth round: the base's test, run once per arm, is the one kept; its
+  store-failure case throws `mergeFailed` here, where the base's store throws an error of no known type, which here
+  would stop the sync before the arm (`unclassifiedStoreFailureStopsBeforeTheShare`); since review K7-1 the case is
+  `knownErrorBeforeAdmission` and the digest throws it, the store's error being a stop too; and every case also checks
+  that the
   pass neither stopped nor locked (the test is `unclassifiedStoreFailureStopsBeforeTheShare` since review K6-5, which
   found its old name, "holds the band", describing what it does not). Of the merge of PR #24's sixteenth round: the
   base's K6-1 (`StashedEntries.unjoined`, kept by `keep`, `park`, `stashUnopened` and `unstash`) merged as it is, and
   this branch's parking-lock tests also check that the band is named in `deferred`; the base's
   `intrinsicPlacementErrorKeepsTheEntryStashed` expects the report here (`stoppedBy == .other`, nothing refused) where
   the base throws `keyringFailure`, and `intrinsicSettlePlacementStopsAndKeepsTheKey` pins `settle`'s placement the
-  same way; a store error of a type the engine knows, before admission, still stashes the version unopened
-  (`knownStoreErrorBeforeAdmissionStashesTheVersion`, review K6-4). A held band costs two fetches, joins and passes over the stash per `sync()`, and
+  same way; an error of a type the engine knows before admission stashes the version unopened, in the state the band
+  saves (review K6-4; since review K7-1 the keyring's digest throws it,
+  `knownKeyringErrorBeforeAdmissionStashesTheVersion`, since the store's would be a stop). Of the merge of PR #24's
+  seventeenth round: the stash's marks are settled at every load (`settleMarks` in `loadSettledState`, saved before
+  anything else, beside this branch's `stored` settling of pending deletions) and checked before every `put` in debug
+  builds (`marksSettled`); on this branch every write into an own slot of a carried kind is `park` or `stashUnopened`,
+  which mark what they insert, and every stop it adds (`endsPass`, `PublishStop`, `StoreStop`, `placedBand`'s) discards
+  the state it would have saved, so it needed no marking of its own. A held band costs two fetches, joins and passes over the stash per `sync()`, and
   is named twice in `deferred`, which lists occasions (R15-2), only where the pull neither locks nor stops: after one
   that does, `sync()` publishes nothing, so the band is fetched once.
 - **Open.** A band entry's `device` (who wrote the record version) is the carrier's claim, not authenticated per entry;
