@@ -100,6 +100,10 @@ actor SwitchingBandKeyring: BandKeyring {
 /// A failure of a type the band engine does not know, as a production keyring could let one through (a store read).
 struct ForeignKeyringFailure: Error {}
 
+/// A local storage failure, as `SQLiteRecordStore` lets `SQLiteConnection.Failure` through from a read or a commit: no
+/// answer of the keyring's, and fatal to the sync, as in the log engine (review K3-3).
+struct LocalStoreFailure: StorageFailure, Equatable {}
+
 /// Which records' `admit` fails, and with what error.
 actor MergerStop {
     private var ids: Set<UUID> = []
@@ -603,5 +607,58 @@ struct BandKeyringStopTests {
         await reader.keyring.arm(nil)
         #expect(try await reader.engine.sync().applied == 1)
         #expect(await reader.store.record(RecordKey(recordID: id, kind: .item)) != nil)
+    }
+
+    /// Review K3-3: a local storage failure reaching the engine through a keyring or merger call (a production keyring
+    /// reads the record store) is the store's, not the keyring's answer about the vault. It ends the sync as a thrown
+    /// error, as the log engine's `StorageFailure` does, wherever it arrives: never a `keyring(.other)` stop, a band
+    /// refused, nor a record kept aside as one that does not open. Before the fix it was each of those, by call site.
+    @Test(
+        "a local storage failure in a keyring or merger call is thrown, never a stop, a refusal or a record kept aside",
+        arguments: [SwitchingBandKeyring.Operation.verify, .open, .digest, nil])
+    func storageFailureIsFatal(_ operation: SwitchingBandKeyring.Operation?) async throws {
+        #expect(BandSyncEngine.isFatal(LocalStoreFailure()))
+        #expect(!BandSyncEngine.endsPass(LocalStoreFailure()))
+        #expect(!BandSyncEngine.stopsBeforeListing(LocalStoreFailure()))
+        let (household, id) = try await Self.written(seed: 0xB1)
+        let reader = await SwitchingReader.make(household)
+        if let operation {
+            await reader.keyring.arm(operation, with: LocalStoreFailure())
+        } else {
+            await reader.stop.arm([id], with: LocalStoreFailure())
+        }
+        await #expect(throws: LocalStoreFailure(), "\(String(describing: operation))") {
+            try await reader.engine.sync()
+        }
+        let state = try await reader.engine.currentState()
+        #expect(state.quarantine.isEmpty && state.refused.isEmpty, "\(String(describing: operation))")
+
+        await reader.keyring.arm(nil)
+        await reader.stop.arm([], with: nil)
+        let again = try await reader.engine.sync()
+        #expect(again.stoppedBy == nil && again.applied == 1, "\(String(describing: operation))")
+    }
+
+    /// Review K3-3, publishing: an error of a type the port does not name ends a publish as it ends a pull, reported
+    /// as `stoppedBy == .other` with nothing written, rather than thrown (§7.11). A local storage failure, and a
+    /// transport's error, are not the keyring's: a storage failure is thrown.
+    @Test("an unknown keyring error while publishing ends the publish with a report; a storage failure is thrown")
+    func unknownErrorWhilePublishing() async throws {
+        #expect(!BandSyncEngine.endsPass(SyncTransportError.objectUnreadable("x")))
+        #expect(!BandSyncEngine.endsPass(BandTransportError.invalidName("x")))
+        let (household, _) = try await Self.written(seed: 0xB2)
+        let reader = await SwitchingReader.make(household)
+        try await reader.engine.sync()
+        var generator = SeededGenerator(seed: 0xB3)
+        try await reader.save(H.randomID(using: &generator), title: "the reader's own", version: 1)
+
+        await reader.keyring.arm(.seal, with: ForeignKeyringFailure())
+        let report = try await reader.engine.publish()
+        #expect(report.stoppedBy == .other && report.bandsWritten.isEmpty)
+        await reader.keyring.arm(.seal, with: LocalStoreFailure())
+        await #expect(throws: LocalStoreFailure()) { try await reader.engine.publish() }
+
+        await reader.keyring.arm(nil)
+        #expect(try await reader.engine.publish().bandsWritten.count == 1)
     }
 }

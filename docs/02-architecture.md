@@ -1779,7 +1779,10 @@ engine yet; the engine switch is a later slice. Built and tested on Linux only (
   kept aside or remembered, and no publish; on `trustedKeyUnavailable` or `locked` the pass is left for a later sync.
   A vault that stops being served part-way (a marker loaded by a concurrent call) ends the pass where it stands: the
   band in hand is neither joined nor remembered, and no record of it is kept aside. An error of a type the port does
-  not name is reported as `keyring(.other)`, never as a malformed band, and ends the pass the same way.
+  not name is reported as `keyring(.other)`, never as a malformed band, and ends the pass the same way, a pull's or a
+  publish's (review K3-3). A local storage failure is not the keyring's: any `StorageFailure` (`SQLiteRecordStore`
+  lets its connection's failure through, and a keyring or merger that reads the store passes it on) ends the sync as
+  a thrown error, as in the log engine, wherever it arrives; a transport's error keeps its own handling.
 - **Open.** A band entry's `device` (who wrote the record version) is the carrier's claim, not authenticated per entry;
   the carrier itself is bound twice (the context's record ID and the signed name). `verifyBand` evaluates this
   account's registry only and does not ask whether an author's ID commits to the account (Z157, Z162): right for a

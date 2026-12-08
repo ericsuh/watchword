@@ -794,6 +794,8 @@ public actor BandSyncEngine {
                 } catch let error where Self.defers(error) {
                     deferred = true
                     report.deferred.append(location.name)
+                } catch let error where Self.isFatal(error) {
+                    throw error
                 } catch let error where Self.endsPass(error) {
                     stop = error
                     break
@@ -1583,8 +1585,9 @@ public actor BandSyncEngine {
     // MARK: - Publish
 
     /// Asks the keyring first, before anything is listed (review K1-2): a vault the keyring does not serve, or cannot
-    /// yet say it does, writes nothing and lists nothing (`stoppedBy`); one that turns out not to be served part-way
-    /// stops there, reported, rather than failing the sync.
+    /// yet say it does, writes nothing and lists nothing (`stoppedBy`); one that turns out not to be served part-way,
+    /// or a keyring failure the port does not name (`.other`, review K3-3), stops there, reported, rather than failing
+    /// the sync. A local storage failure fails it (`isFatal`).
     private func publish(state: inout BandSyncState) async throws -> BandSyncReport {
         var report = BandSyncReport()
         let keyID: UUID
@@ -1599,8 +1602,10 @@ public actor BandSyncEngine {
         }
         do {
             try await publishBands(keyID: keyID, state: &state, report: &report)
-        } catch let error as SyncKeyringError where Self.stopsBeforeListing(error) {
-            report.stoppedBy = error
+        } catch let error where Self.stopsBeforeListing(error) {
+            // As in a pull (§7.11): the keyring's answer, or an error of a type the port does not name, ends the
+            // publish with a report. A storage failure, or a transport's error, is thrown.
+            report.stoppedBy = Self.stopReason(error)
         }
         return report
     }
@@ -1877,9 +1882,12 @@ public actor BandSyncEngine {
         return !error.stopsSync
     }
 
-    /// Errors that end the sync where it stands: local storage, and a transport that cannot be used now.
+    /// Errors that end the sync where it stands: local storage, and a transport that cannot be used now. Local storage
+    /// is any `StorageFailure`, as in the log engine: `SQLiteRecordStore` lets its connection's failure through from a
+    /// read or a commit, and a keyring or merger that reads the store passes it on (review K3-3). Never the keyring's
+    /// answer about the vault, never a band or record refused.
     static func isFatal(_ error: any Error) -> Bool {
-        if error is RecordStoreError { return true }
+        if error is any StorageFailure { return true }
         if let error = error as? SyncTransportError { return error.stopsSync }
         if error is BandSyncError { return true }
         return false
@@ -1938,6 +1946,8 @@ public actor BandSyncEngine {
     /// defers a band (`locked`, `unknownKey`, `trustedKeyUnavailable`), each of which keeps its own handling.
     static func endsPass(_ error: any Error) -> Bool {
         if isFatal(error) || defers(error) { return false }
+        // A transport's error is the transport's, never the keyring's answer: each has its own handling where it is met.
+        if error is SyncTransportError || error is BandTransportError { return false }
         switch error as? SyncKeyringError {
         case .notPermitted?, .other?: return true
         default: return reason(error) == .keyring(.other)
