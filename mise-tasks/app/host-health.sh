@@ -14,7 +14,9 @@
 # While <directory>/<name>.log (app:test's copy of xcodebuild's output) has not grown for $HOST_HEALTH_STALL seconds
 # (90; a test prints a line every second or two), it writes <directory>/<name>.stall-<n>.txt once per stall, at most
 # three: every process by CPU, vm_stat, and a two-second `sample` of the UI-test runner, the app, SpringBoard,
-# backboardd and testmanagerd, taken while the stall is happening rather than after it. host_health_stop ends it
+# backboardd and testmanagerd, taken while the stall is happening rather than after it. $HOST_HEALTH_CENSUS seconds (120)
+# after that output begins, it writes <name>.census.txt once: the top processes with whole command lines (the record's
+# names cannot tell the host's diagnosticd from the simulator's), every diagnosticd, and any `log` reader. host_health_stop ends it
 # (also safe when it never started) and host_health_report prints the record as a collapsed group.
 #
 # It only reads: ps, sysctl, vm_stat, memory_pressure, iostat and sample, each bounded, each failure written into the
@@ -31,7 +33,8 @@ host_health_start() { # host_health_start <directory> <name>
   : > "$host_health_directory/$host_health_name.host.log"
   # An earlier run's: its stall samples, and its copy of xcodebuild's output, which would read as a stall during this
   # run's build (app:test's tee writes it afresh when the tests start).
-  rm -f "$host_health_directory/$host_health_name".stall-*.txt "$host_health_directory/$host_health_name.log"
+  rm -f "$host_health_directory/$host_health_name".stall-*.txt "$host_health_directory/$host_health_name.census.txt" \
+    "$host_health_directory/$host_health_name.log"
   # Its own output goes to the record or nowhere: a pipe it held open would keep a caller reading this task's output
   # waiting for a sleeping recorder.
   host_health_loop > /dev/null 2>&1 < /dev/null &
@@ -52,7 +55,7 @@ host_health_report() { # host_health_report: the record and the stall samples, c
   echo "::group::$host_health_name: the host while the tests ran ($host_health_name.host.log)"
   head -n 400 "$log"
   echo "::endgroup::"
-  for file in "$host_health_directory/$host_health_name".stall-*.txt; do
+  for file in "$host_health_directory/$host_health_name".census.txt "$host_health_directory/$host_health_name".stall-*.txt; do
     [ -f "$file" ] || continue
     echo "::group::$host_health_name: $(head -n 1 "$file" | cut -c3-) ($(basename "$file"))"
     head -n 600 "$file"
@@ -128,12 +131,22 @@ host_health_snapshot() { # host_health_snapshot <n> <seconds without output>
   } > "$file" 2>&1
 }
 
+host_health_census() { # host_health_census: who is using the host once the tests run, with whole command lines
+  local file="$host_health_directory/$host_health_name.census.txt"
+  {
+    echo "# census at $(date -u +%H:%M:%S), $1 s into the tests: the processes with most CPU, whole command lines"
+    ps -Ao pid=,ppid=,pcpu=,rss=,etime=,command= -r 2> /dev/null | head -n 40 | cut -c1-240
+    echo "## log readers (log stream, log collect, log show) and every diagnosticd"
+    ps -Ao pid=,ppid=,pcpu=,etime=,command= 2> /dev/null | grep -E '[l]og (stream|collect|show)|[d]iagnosticd' | cut -c1-240
+  } > "$file" 2>&1
+}
+
 host_health_loop() {
   # A background subshell of app:test, which runs under `set -euo pipefail`: here a tool that finds nothing (pgrep with
   # no such process) is a fact to record, not a reason for the recorder to end.
   set +e +u +o pipefail
   local period="${HOST_HEALTH_PERIOD:-10}" stall="${HOST_HEALTH_STALL:-90}" output log size last_size=-1
-  local last_growth previous stalls=0 sampled_since=-1 now last_line
+  local last_growth previous stalls=0 sampled_since=-1 now last_line first_output="" census="${HOST_HEALTH_CENSUS:-120}"
   output="$host_health_directory/$host_health_name.log"
   log="$host_health_directory/$host_health_name.host.log"
   {
@@ -153,6 +166,11 @@ host_health_loop() {
     last_line=$now
     previous=$(cat "$host_health_directory/.$host_health_name.vm" 2> /dev/null || echo "$previous")
     if [ -f "$output" ]; then
+      if [ -z "$first_output" ]; then first_output=$now; fi
+      if [ "$census" != done ] && [ $((now - first_output)) -ge "$census" ]; then
+        host_health_census "$((now - first_output))"
+        census=done
+      fi
       size=$(wc -c < "$output" 2> /dev/null | tr -d ' ')
       if [ "$size" != "$last_size" ]; then
         last_size=$size

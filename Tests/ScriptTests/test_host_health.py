@@ -52,6 +52,11 @@ elif spec.startswith("pcpu=,ucomm="):
 elif spec.startswith("rss=,ucomm="):
     print("2097152 SWBBuildService")
     print("1048576 Watchword")
+elif "command=" in spec:
+    print("  123     1  80.0 409600 01:02 /Users/runner/Library/Developer/CoreSimulator/Devices/X/data/Containers/Bundle/"
+          "Application/Y/WatchwordUITests-Runner.app/WatchwordUITests-Runner")
+    print("  777   700  70.0 02:00 /Library/Developer/CoreSimulator/Volumes/iOS/SimulatorRuntime/usr/libexec/diagnosticd")
+    print("  888   880   1.0 02:00 /usr/bin/log stream --level debug")
 else:
     print("  123     1  80.0 409600 R 01:02 WatchwordUITests-Runner")
 '''
@@ -91,7 +96,7 @@ echo "first line of xcodebuild's output" > results/iOS.log
 while [ ! -f results/iOS.stall-1.txt ] || ! grep -q '^## sample of SpringBoard' results/iOS.stall-1.txt; do
   sleep 0.2
 done
-while [ "$(grep -c '^[0-9].* load ' results/iOS.host.log)" -lt 3 ]; do sleep 0.2; done
+while [ "$(grep -c '^[0-9].* load ' results/iOS.host.log)" -lt 3 ] || [ ! -f results/iOS.census.txt ]; do sleep 0.2; done
 host_health_stop
 host_health_stop
 host_health_report
@@ -107,7 +112,7 @@ class HostHealthTests(support.ScriptTestCase):
 
     def record(self):
         result = self.run_process(["bash", "-c", DRIVER], RECORDER=RECORDER, HOST_HEALTH_PERIOD="1",
-                                  HOST_HEALTH_STALL="2")  # fmt: skip
+                                  HOST_HEALTH_STALL="2", HOST_HEALTH_CENSUS="1")  # fmt: skip
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return result.stdout.splitlines()
 
@@ -136,12 +141,23 @@ class HostHealthTests(support.ScriptTestCase):
         self.assertNotIn("Binary Images:", stall)
         self.assertTrue(any("WatchwordUITests-Runner" in line for line in stall))
 
+    def test_a_census_names_whole_command_lines_once_the_tests_run(self):
+        lines = self.record()
+        start = next(index for index, line in enumerate(lines) if line.startswith("::group::iOS: census at "))
+        census = lines[start : lines.index("::endgroup::", start)]
+        self.assertTrue(any(line.endswith("SimulatorRuntime/usr/libexec/diagnosticd") for line in census), census)
+        self.assertIn("## log readers (log stream, log collect, log show) and every diagnosticd", census)
+        self.assertTrue(any(line.endswith("/usr/bin/log stream --level debug") for line in census), census)
+        self.assertEqual(sum(line.startswith("::group::iOS: census") for line in lines), 1)
+
     def test_an_earlier_run_s_files_are_not_reported(self):
         os.makedirs(self.path("results"))
         self.write("results/iOS.stall-3.txt", "# an earlier run's stall\n")
+        self.write("results/iOS.census.txt", "# an earlier run's census\n")
         lines = self.record()
         self.assertFalse(any("earlier run" in line for line in lines))
         self.assertFalse(os.path.exists(self.path("results", "iOS.stall-3.txt")))
+        self.assertTrue(os.path.exists(self.path("results", "iOS.census.txt")))  # this run's, written afresh
 
     def test_the_recorder_does_not_hold_the_task_s_output_open(self):
         """A caller reading app:test's output through a pipe waits for every process holding it: the recorder, which

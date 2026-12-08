@@ -180,8 +180,10 @@ with password re-entry, import of 1PUX/CSV fixtures.
     load, memory free, swap, compressor, paging and swapping per second, disk throughput, the simulator's CPU and the
     top processes by CPU and memory, and, when xcodebuild's output has not grown for 90 s, once per stall and at most
     three times, every process by CPU, `vm_stat` and a two-second `sample` of the runner, the app, SpringBoard,
-    backboardd and testmanagerd, taken while the stall happens. It prints the record as a collapsed group in the job
-    log, where the failures are read (an artifact is not readable from a cloud session).
+    backboardd and testmanagerd, taken while the stall happens; and, two minutes into the tests, a census of the top
+    processes with whole command lines, every `diagnosticd` and any `log` reader (the record's process names cannot
+    tell the host's from the simulator's). It prints the record as a collapsed group in the job log, where the failures
+    are read (an artifact is not readable from a cloud session).
   - `app:diagnose` names a failure of the simulator itself as one, before the summary
     (`::error title=Simulator infrastructure::`): a runtime or device lost under the run ("simulator runtime is not
     available", "Unable to locate launchd_sim", "Invalid device state", Mach's "(ipc/mig) server died"), and a runner
