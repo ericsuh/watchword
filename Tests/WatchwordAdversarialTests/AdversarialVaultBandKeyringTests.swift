@@ -13,11 +13,11 @@ import WatchwordTestSupport
 // docs/02-architecture.md §7.11): `VaultSession` sealing bands with AES-GCM under the vault key and signing them with
 // the account's Ed25519 key and the device's own under `SignatureDomain.syncBand`. The band engine's own suites show it
 // checks the right things over fakes; these show the real primitives are wired to those checks. In the suite "sync with
-// real keys". Adversaries (§2): A1, the sync store, holding no key; A8, local malware that can change the record store's
-// rows but not reach the Keychain; a revoked device, holding every key it ever had, its registered device key included;
-// and a device of the account running a modified client, trusted and holding every key of the account. §2's table has
-// no row for the account's own devices: the nearest is A4, a member with a vault's key and devices of their own, whom
-// these checks face once bands carry shared vaults (review K1-12).
+// real keys". Adversaries (§2): A1, the sync store, holding no key; A8, local malware that can change the record
+// store's rows but not reach the Keychain; a revoked device, holding every key it ever had, its registered device key
+// included; and a device of the account running a modified client, trusted and holding every key of the account. §2's
+// table has no row for the account's own devices: the nearest is A4, a member with a vault's key and devices of their
+// own, whom these checks face once bands carry shared vaults (review K1-12).
 extension AdversarialVaultSyncTests {
     struct BandFixture {
         let transport: InMemorySyncTransport
@@ -127,8 +127,9 @@ extension AdversarialVaultSyncTests {
     }
 
     /// Threat: a device of the account running a modified client (trusted, holding every key of the account; outside
-    /// §2's table, nearest A4) re-signs a genuine band of its own under another band's name, so the signature passes. The envelope's authenticated context binds the band's index, count, counter and device, so
-    /// the copy is refused before decryption, and nothing changes.
+    /// §2's table, nearest A4) re-signs a genuine band of its own under another band's name, so the signature passes.
+    /// The envelope's authenticated context binds the band's index, count, counter and device, so the copy is refused
+    /// before decryption, and nothing changes.
     @Test("a band a modified client re-signed under another band's name is refused by its context")
     func resignedUnderAnotherName() async throws {
         let (f, itemID) = try await Self.bandFixture()
@@ -183,11 +184,11 @@ extension AdversarialVaultSyncTests {
     }
 
     /// Threat: a device of the account running a modified client (trusted, holding every key of the account; outside
-    /// §2's table, nearest A4, whom this check faces once bands carry shared vaults). It signs, under the band domain and with its own registered key, a message
-    /// naming its band of another vault of the account, or another device's band, and presents it for this vault or
-    /// as this band. The signature verifies; `verifyBand` refuses it because the signed name is not a band of that
-    /// author in that vault, so a signature counts only for the band it was made for (review K1-3: no other test
-    /// reaches this check, the signature refusing first in each).
+    /// §2's table, nearest A4, whom this check faces once bands carry shared vaults). It signs, under the band domain
+    /// and with its own registered key, a message naming its band of another vault of the account, or another device's
+    /// band, and presents it for this vault or as this band. The signature verifies; `verifyBand` refuses it because
+    /// the signed name is not a band of that author in that vault, so a signature counts only for the band it was made
+    /// for (review K1-3: no other test reaches this check, the signature refusing first in each).
     @Test("verifyBand refuses a modified client's band signature over a name for another vault or device")
     func bandSignatureForAnotherName() async throws {
         let (f, _) = try await Self.bandFixture()
@@ -231,9 +232,10 @@ extension AdversarialVaultSyncTests {
 
     /// Threat: cross-protocol confusion, a signature made for one kind of sync object presented for another. A1 can
     /// present any genuine signature anywhere, but only a signer can make one over a message of the other kind's shape:
-    /// a device of the account running a modified client (trusted, holding every key; outside §2's table, nearest A4). Bands and log objects sign messages of the same shape (`name ‖ 0x00 ‖ envelope`), so only the domain
-    /// keeps them apart: a dual signature under `logSegment` over a band's message is no band signature, one under
-    /// `syncBand` over a segment's message is no segment signature, and the band keyring signs no segment name.
+    /// a device of the account running a modified client (trusted, holding every key; outside §2's table, nearest A4).
+    /// Bands and log objects sign messages of the same shape (`name ‖ 0x00 ‖ envelope`), so only the domain keeps them
+    /// apart: a dual signature under `logSegment` over a band's message is no band signature, one under `syncBand` over
+    /// a segment's message is no segment signature, and the band keyring signs no segment name.
     @Test("a band signed under the segment domain is refused as a band, and the reverse")
     func crossProtocol() async throws {
         let (f, _) = try await Self.bandFixture()
@@ -293,14 +295,15 @@ extension AdversarialVaultSyncTests {
         }
     }
 
-    /// Threat: A8 (§2), malware with the person's file access on one of the owner's own devices: it can delete rows
-    /// of the record store, not reach the Keychain (review K1-1). The owner shared vault V, which has never rotated, so
-    /// it holds one key ID, the account's own, not one that arrived by grant. A8 deletes the account's shared-marker
-    /// rows; after a relaunch nothing the markers say marks V, and a band keyring that read only them would seal, sign,
+    /// Threat: A8 (§2), malware with the person's file access on one of the owner's own devices: it can delete rows of
+    /// the record store, not reach the Keychain (review K1-1). The owner shared vault V, which has never rotated, so it
+    /// holds one key ID, the account's own, not one that arrived by grant. A8 deletes the account's shared-marker rows;
+    /// after a relaunch nothing the markers say marks V, and a band keyring that read only them would seal, sign,
     /// digest and verify V's bands as a private vault's, so the owner's devices would exchange V's state outside the
     /// judge of §8.10. The keyring reads the signed sharing state too, as the log does before any log (§8.8): V is
     /// refused by every keyed operation and by verification. While sharing is configured and that state is not loaded
-    /// (locked after the relaunch), every vault but the Personal one is `trustedKeyUnavailable`, which the engine defers.
+    /// (locked after the relaunch), every vault but the Personal one is `trustedKeyUnavailable`, which the engine
+    /// defers.
     @Test("A8 deletes the shared-marker rows: the band keyring still refuses the owner's shared vault")
     func bandsMarkerRowsDeleted() async throws {
         let household = SharedVaultHousehold()
@@ -437,8 +440,8 @@ extension AdversarialVaultSyncTests {
     /// one. No device key can be small-order (`DevicePublicKey` refuses it), so against the keys the registry holds the
     /// forgery fails, locked or unlocked. That alone never reaches `Signatures.verify`'s own small-order rejection, the
     /// defence should a small-order account key ever reach a verification (review K1-12): so the band check itself,
-    /// `verifyDual` under `syncBand`, is also given a registry whose account key is small-order, with B's genuine device
-    /// signature beside the forged account half, and refuses it because the account key is refused.
+    /// `verifyDual` under `syncBand`, is also given a registry whose account key is small-order, with B's genuine
+    /// device signature beside the forged account half, and refuses it because the account key is refused.
     @Test("a universal forgery verifies as no band: no device key can be small-order, nor any account key a band uses")
     func smallOrderKeys() async throws {
         let (f, _) = try await Self.bandFixture()

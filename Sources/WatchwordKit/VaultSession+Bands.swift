@@ -108,7 +108,8 @@ extension VaultSession {
     }
 
     /// `BandKeys.digest` under the vault key `keyID` of `vaultID`: any key of the vault this device holds, current or
-    /// not, since a band is read under the key it was sealed with. The band key is derived and zeroised within the call.
+    /// not, since a band is read under the key it was sealed with. The band key is derived and zeroised within the
+    /// call.
     func bandDigest(of recordID: UUID, vaultID: UUID, keyID: UUID) async throws -> UInt64 {
         let (keys, _) = try await bandKeys(vaultID)
         guard let vaultKey = keys.vaultKeys[keyID], vaultKey.vaultID == vaultID else {
@@ -155,6 +156,14 @@ extension VaultSession {
     /// ASCII, so the name ends at the first zero byte. The bytes must be the canonical name's bytes exactly, compared
     /// as bytes, not as `String`s, which compare by canonical equivalence and decode invalid UTF-8 lossily (review
     /// K1-7): a name is matched on bytes or scalars, never `Character`s. The signature covers the raw bytes.
+    ///
+    /// Defence in depth (review K2-4): `BandLocation(name:)` already refuses every variant found so far (invalid UTF-8
+    /// decodes to U+FFFD, a combining mark after a slash fails the split, lower-case hex and trailing text fail its
+    /// re-derived comparison), so dropping the byte comparison changes no outcome, an equivalent mutant as
+    /// `bandOpen`'s kind check is. For `String` equality to admit other bytes, a non-ASCII scalar would have to
+    /// normalise to an ASCII character of the name's alphabet; the only ones that do are U+212A KELVIN SIGN (`K`),
+    /// U+037E GREEK QUESTION MARK (`;`) and U+1FEF GREEK VARIA (`` ` ``), none of which a band name holds. The
+    /// comparison keeps the refusal from resting on that fact if the alphabet ever changes.
     static func bandLocation(signedIn message: [UInt8]) -> BandLocation? {
         guard let end = message.firstIndex(of: 0), end <= 128 else { return nil }
         let bytes = message[..<end]
@@ -184,8 +193,8 @@ extension VaultSession {
     /// Whether `author` may write bands of `vaultID`, and whether the band carries its two signatures under
     /// `SignatureDomain.syncBand`, by `syncVerify`'s rules (§7.6): the author must be a device the registry holds as
     /// registered and not revoked (`untrustedAuthor` otherwise, locked as unlocked), the account key's signature is
-    /// checked against the keyset's own key while unlocked and the Keychain's copy while locked, and with no registry or
-    /// account key to trust nothing verifies (`trustedKeyUnavailable`). The message must name a band of `author` in
+    /// checked against the keyset's own key while unlocked and the Keychain's copy while locked, and with no registry
+    /// or account key to trust nothing verifies (`trustedKeyUnavailable`). The message must name a band of `author` in
     /// `vaultID`, so a signature can be checked only for the band it was made for. A shared vault is refused
     /// (`SyncKeyringError.notPermitted`): `sharedVerify` has no band counterpart in this slice.
     func bandVerify(_ signature: [UInt8], over message: [UInt8], author: UUID, vaultID: UUID) async throws {

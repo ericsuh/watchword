@@ -1751,16 +1751,16 @@ engine yet; the engine switch is a later slice. Built and tested on Linux only (
   followed, the heads, each registered device's ID and key, the revoked IDs) and the IDs of the vault's key wraps in
   the local store. All public: the epoch is the same locked and unlocked and on every device with the same registry,
   moves with every registry entry applied and every key wrap added, and carries no key material.
-- **Shared vaults are refused** (`SyncKeyringError.notPermitted`, the port's own word for a vault it does not serve)
-  by every keyed operation and by `verifyBand`, and list no trusted authors: a shared vault's objects are judged write by write against its chain (§8.10), and bands there
-  need ADR 0011's write admission (decision 3) and P4, not built. Whether a vault is shared is asked as the log asks
-  it (`isMarkedShared`), after reading both the account's markers and the signed sharing state, as the log's sync does
-  before any log (§8.8): the markers are rows A8 can delete, and an owner's vault that never rotated is then shared
-  only by its ledger (review K1-1). For bands, every vault the sharing state lists is shared, whether or not its
-  ledger restored (`SharingRuntime.listedVaults`, review K2-1): with the markers deleted and the vault's `.owner` row
-  deleted or its `.ledger` row damaged, the listing is all that says so. A row planted there closes a private vault to
-  bands only; it stays on the log, so Z50 is untouched. A8 deleting the markers *and* the vault's `.ledger` row (the
-  row the listing reads) remains Z77's residual.
+- **Shared vaults are refused** (`SyncKeyringError.notPermitted`, the port's own word for a vault it does not serve) by
+  every keyed operation and by `verifyBand`, and list no trusted authors: a shared vault's objects are judged write by
+  write against its chain (§8.10), and bands there need ADR 0011's write admission (decision 3) and P4, not built.
+  Whether a vault is shared is asked as the log asks it (`isMarkedShared`), after reading both the account's markers and
+  the signed sharing state, as the log's sync does before any log (§8.8): the markers are rows A8 can delete, and an
+  owner's vault that never rotated is then shared only by its ledger (review K1-1). For bands, every vault the sharing
+  state lists is shared, whether or not its ledger restored (`SharingRuntime.listedVaults`, review K2-1): with the
+  markers deleted and the vault's `.owner` row deleted or its `.ledger` row damaged, the listing is all that says so. A
+  row planted there closes a private vault to bands only; it stays on the log, so Z50 is untouched. A8 deleting the
+  markers *and* the vault's `.ledger` row (the row the listing reads) remains Z77's residual.
 - **Not yet known is deferred, never private.** Which vaults are shared is known only once the markers are read and the
   sharing state loaded, so until then every vault but the Personal one is `trustedKeyUnavailable`, which the engine
   defers: while sharing is not configured in the session (review K2-2: a keyring that cannot read the state cannot tell

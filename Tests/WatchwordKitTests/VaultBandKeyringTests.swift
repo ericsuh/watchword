@@ -71,8 +71,8 @@ struct BandKeyringPair {
 }
 
 /// A record store that can refuse, or run a hook at, reads of the vault directory's rows: the read that loads the
-/// account's shared-vault markers (`loadSharedMarkersIfNeeded`). The hook stands in for whatever runs on the actor while
-/// a band operation waits on that read; no test sleeps.
+/// account's shared-vault markers (`loadSharedMarkersIfNeeded`). The hook stands in for whatever runs on the actor
+/// while a band operation waits on that read; no test sleeps.
 actor DirectoryReadStore: RecordStore {
     struct Unreadable: Error {}
 
@@ -305,8 +305,11 @@ struct VaultBandKeyringTests {
         }
     }
 
-    /// Review K1-7: the name a signed message carries is compared as bytes with the canonical name's, so nothing a
-    /// `String` reading would repair (invalid UTF-8, a combining mark after a slash, lower-case hex) names a band.
+    /// Review K1-7: nothing a `String` reading would repair (invalid UTF-8, a combining mark after a slash, lower-case
+    /// hex, trailing text) names a band. This pins the combined behaviour of `BandLocation(name:)` and the byte
+    /// comparison after it (review K2-4): the parser alone refuses each variant here, so the comparison is defence in
+    /// depth and dropping it alone fails nothing (an equivalent mutant while the alphabet holds no `K`, `;` or
+    /// `` ` ``).
     @Test("a signed message names a band only by the canonical name's exact bytes")
     func bandNameBytes() throws {
         let location = BandLocation(vaultID: UUID(), device: BandKeyringPair.deviceB, index: 7)
