@@ -194,6 +194,31 @@ extension VaultSession {
         }
     }
 
+    /// A store error met by a band call, as the band engine must read it (review K8-2; docs/02-architecture.md §7.11):
+    /// a `StorageFailure` as it is, which stops the sync, and any other error `SyncKeyringError.other`, the reader's
+    /// failure, which ends the pass with nothing refused. The record store's port throws `StorageFailure`s and nothing
+    /// else, so any other error is outside its contract, and its type says nothing about the band: an `EnvelopeError`
+    /// or `authenticationFailed` from the store is not the band's bytes, a store's `locked` is not this keyring's (the
+    /// store holds no key, as for the engine's own store calls, review K7-1), a store's `notPermitted` does not say
+    /// bands do not serve the vault. Passed through unmapped, the engine took such an error, met at `verifyBand`, for
+    /// the band's bytes: an own band's copy was refused as junk and written over, losing a version only that copy held
+    /// after a rollback (A8).
+    static func bandStoreError(_ error: any Error) -> any Error {
+        error is any StorageFailure ? error : SyncKeyringError.other
+    }
+
+    /// One read of this device's record store on a band call's path, its error mapped by `bandStoreError` (review
+    /// K8-2). It encloses the store read and nothing else, so an answer the keyring gives itself (`syncKeys`'
+    /// `locked`, a registry it cannot evaluate, a vault the directory does not list) keeps its meaning. `T` is
+    /// `Sendable` for the Xcode 16.4 leg, as the band engine's `stored`.
+    func bandStoreRead<T: Sendable>(_ read: () async throws -> T) async throws -> T {
+        do {
+            return try await read()
+        } catch {
+            throw Self.bandStoreError(error)
+        }
+    }
+
     /// Whether `author` may write bands of `vaultID`, and whether the band carries its two signatures under
     /// `SignatureDomain.syncBand`, by `syncVerify`'s rules (§7.6): the author must be a device the registry holds as
     /// registered and not revoked (`untrustedAuthor` otherwise, locked as unlocked), the account key's signature is
@@ -201,10 +226,27 @@ extension VaultSession {
     /// or account key to trust nothing verifies (`trustedKeyUnavailable`). The message must name a band of `author` in
     /// `vaultID`, so a signature can be checked only for the band it was made for. A shared vault is refused
     /// (`SyncKeyringError.notPermitted`): `sharedVerify` has no band counterpart in this slice.
+    ///
+    /// Its three reads of the record store (the account until it is cached, the registry's rows until it is evaluated,
+    /// the vault directory at every call) go through `bandStoreRead` (review K8-2, §7.11): a failure of local storage
+    /// stops the sync and is never an answer about the band, so a `StorageFailure` is thrown and any other store error
+    /// is `SyncKeyringError.other`. The registry's own answer that it cannot be evaluated
+    /// (`VaultError.deviceRegistryUnavailable`) stays `trustedKeyUnavailable`; until K8-2 every error there was.
     func bandVerify(_ signature: [UInt8], over message: [UInt8], author: UUID, vaultID: UUID) async throws {
-        guard let account = try await loadAccount() else { throw SyncKeyringError.untrustedAuthor(author) }
-        guard let view = try? await registry(account) else { throw SyncKeyringError.trustedKeyUnavailable }
-        guard try await vaultDirectory(account)[vaultID] != nil else { throw SyncKeyringError.untrustedAuthor(author) }
+        guard let account = try await bandStoreRead({ try await loadAccount() }) else {
+            throw SyncKeyringError.untrustedAuthor(author)
+        }
+        let view: RegistryView
+        do {
+            view = try await registry(account)
+        } catch VaultError.deviceRegistryUnavailable {
+            throw SyncKeyringError.trustedKeyUnavailable
+        } catch {
+            throw Self.bandStoreError(error)
+        }
+        guard try await bandStoreRead({ try await vaultDirectory(account) })[vaultID] != nil else {
+            throw SyncKeyringError.untrustedAuthor(author)
+        }
         try await refuseSharedBands(vaultID, personalVaultID: account.personalVaultID)
         guard let location = Self.bandLocation(signedIn: message), location.vaultID == vaultID,
             location.device == author
@@ -213,7 +255,9 @@ extension VaultSession {
     }
 
     /// The registry's devices, registered and not revoked, for a vault of the account that is not shared; none where
-    /// the registry cannot be read (nothing would verify) or the vault is not one this keyring writes bands for.
+    /// the registry cannot be read (nothing would verify) or the vault is not one this keyring writes bands for. The
+    /// port does not throw, so a store that fails here lists no other device's bands, which refuses nothing (review
+    /// K8-2); `verifyBand`, which does throw, reports the same failure.
     func bandTrustedAuthors(vaultID: UUID) async -> Set<UUID> {
         guard let account = try? await loadAccount(), let view = try? await registry(account),
             (try? await vaultDirectory(account))?[vaultID] != nil

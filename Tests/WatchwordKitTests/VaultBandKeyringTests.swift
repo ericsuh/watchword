@@ -105,6 +105,47 @@ actor DirectoryReadStore: RecordStore {
     func eraseAll() async throws { await base.eraseAll() }
 }
 
+/// Where `KeyringReadStore` fails: the three reads of the record store `verifyBand` makes (review K8-2).
+enum KeyringReadSite: String, CaseIterable, Sendable {
+    /// `loadAccount()`, until the session holds the account.
+    case account
+    /// The registry's rows, until the session has evaluated it.
+    case registry
+    /// The vault directory's rows, at every call.
+    case directory
+}
+
+/// A record store that throws, while armed, at one of the reads the band keyring's `verifyBand` makes: an adapter, or a
+/// decorator over one, that answers outside the port's contract (review K8-2).
+actor KeyringReadStore: RecordStore {
+    struct Unnamed: Error, Sendable {}
+
+    let base = InMemoryRecordStore()
+    private var armed: (site: KeyringReadSite, error: any Error & Sendable)?
+
+    func arm(_ site: KeyringReadSite, _ error: any Error & Sendable) { armed = (site, error) }
+
+    func disarm() { armed = nil }
+
+    func loadAccount() async throws -> AccountRecord? {
+        if let armed, armed.site == .account { throw armed.error }
+        return await base.loadAccount()
+    }
+    func record(_ key: RecordKey) async throws -> StoredRecord? { await base.record(key) }
+    func records(in vaultID: UUID, kind: EnvelopeKind) async throws -> [StoredRecord] {
+        let site: KeyringReadSite? =
+            switch kind {
+            case .deviceRegistry: .registry
+            case .vaultDirectory: .directory
+            default: nil
+            }
+        if let armed, armed.site == site { throw armed.error }
+        return await base.records(in: vaultID, kind: kind)
+    }
+    func commit(_ change: StoreChange) async throws { try await base.commit(change) }
+    func eraseAll() async throws { await base.eraseAll() }
+}
+
 extension VaultSession {
     /// As if this session had not read the account's markers yet: its state after an unlock whose read of them failed
     /// (an unlock fails outright when the directory cannot be read at all, so a test cannot reach it by the store).
@@ -450,6 +491,51 @@ struct VaultBandKeyringTests {
                 band.signature, over: band.message, author: BandKeyringPair.deviceB, vaultID: pair.vaultID)
         }
         #expect(await VaultSyncAdapter(session: relaunched.session).trustedAuthors(vaultID: pair.vaultID).isEmpty)
+    }
+
+    /// Review K8-2: `verifyBand` reads the record store three times (the account until it is held, the registry's rows
+    /// until it is evaluated, the vault directory at every call), and an error from any of them is a failure of local
+    /// storage, never an answer about the band (§7.11). A relaunched, locked session holds none of them, so each read
+    /// is made. An error of a type the engine reads as the band's bytes (`EnvelopeError`, `authenticationFailed`), a
+    /// store's `locked` (the store holds no key, review K7-1) and one no port names all come back as
+    /// `SyncKeyringError.other`, a stop; a `StorageFailure` comes back as itself, which stops the sync. Until K8-2 the
+    /// account's and the directory's errors passed through as they were, and the registry's were all
+    /// `trustedKeyUnavailable`. Healed, the band verifies; a registry the Keychain gives nothing to trust stays
+    /// `trustedKeyUnavailable` (`verifyWhileLocked`).
+    @Test(
+        "verifyBand's reads of the record store are the reader's failure: a storage failure is thrown, else other",
+        arguments: KeyringReadSite.allCases)
+    func verifyBandStoreReadsAreTheReaders(site: KeyringReadSite) async throws {
+        let store = KeyringReadStore()
+        let vault = TestVault(store: store)
+        try await vault.createAccount()
+        let vaultID = try #require(await vault.session.personalVaultID)
+        let deviceID = try #require(await vault.session.account?.deviceID)
+        let keyring = VaultSyncAdapter(session: vault.session)
+        let keyID = try await keyring.currentKeyID(vaultID: vaultID)
+        let location = BandLocation(vaultID: vaultID, device: deviceID, index: 3)
+        let context = location.envelopeContext(keyID: keyID, bandCount: 32, counter: 1)
+        let envelope = try await keyring.sealBand(Array("band plaintext".utf8), context: context)
+        let message = BandObject.signedMessage(name: location.name, envelope: envelope)
+        let signature = try await keyring.signBand(message, author: deviceID)
+        await vault.session.lock()
+        let verifier = VaultSyncAdapter(session: vault.relaunched().session)
+        @Sendable func verify() async throws {
+            try await verifier.verifyBand(signature, over: message, author: deviceID, vaultID: vaultID)
+        }
+
+        let faults: [any Error & Sendable] = [
+            EnvelopeError.truncated, SyncKeyringError.authenticationFailed, SyncKeyringError.locked,
+            SyncKeyringError.notPermitted(vaultID), KeyringReadStore.Unnamed(),
+        ]
+        for fault in faults {
+            await store.arm(site, fault)
+            await #expect(throws: SyncKeyringError.other, "\(site): \(fault)") { try await verify() }
+        }
+        await store.arm(site, RecordStoreError.malformedRow("band keyring"))
+        await #expect(throws: RecordStoreError.malformedRow("band keyring"), "\(site)") { try await verify() }
+        await store.disarm()
+        try await verify()
     }
 
     /// The digest's known answers are pinned in `BandKeysTests` against Python; this checks the session hands the

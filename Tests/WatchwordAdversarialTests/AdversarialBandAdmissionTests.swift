@@ -1211,7 +1211,10 @@ extension AdversarialBandSyncTests {
     /// stop now (`knownStoreErrorAtAJoinsReadStopsTheSync`), so the keyring is the one way left to the branch. A digest
     /// that answers once is remembered for the sync (`band(of:)`'s cache), and the publish places Y's stash entry under
     /// the current key before it joins its own band's copy again, which a digest failing throughout would stop (review
-    /// K7-2): so the test reads the state the pull saved, where the catch-all's choice of state shows.
+    /// K7-2): so the test reads the state the pull saved, where the catch-all's choice of state shows. The share has
+    /// room, so the arm costs Y alone (R12-1) and the pull does not hold band 5: it is not named in `deferred`, and its
+    /// token moves to the copy read whole (review K8-1: the store's version of this test pinned that by the band
+    /// written without Y, which a digest trip cannot reach; a mutant holding the band always survived every band test).
     @Test("an own band's version a keyring error of a known type kept from opening is stashed by the pull's join")
     func knownKeyringErrorBeforeAdmissionStashesTheVersion() async throws {
         let household = await H.make(1)
@@ -1220,10 +1223,13 @@ extension AdversarialBandSyncTests {
         let (engine, y, z, location) = try await Self.secondInstallation(household, keyring: keyring, seed: 0x6B21)
         let a = household.devices[0]
         let key = RecordKey(recordID: y, kind: .item)
+        let tokenBefore = try await engine.currentState().ownTokens[location.index]
         await keyring.arm(y, .mergeFailed)
 
         let report = try await engine.pull()
         #expect(report.stoppedBy == nil && !report.locked && report.ownStashFull.isEmpty)
+        #expect(!report.deferred.contains(location.name))
+        #expect(try await engine.currentState().ownTokens[location.index] != tokenBefore)
         #expect(report.recordsRefused.contains(BandRejection(name: location.name, reason: .mergeFailed(y))))
         let slot = try #require(
             try await engine.currentState().stash[

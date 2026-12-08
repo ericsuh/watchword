@@ -556,9 +556,9 @@ public actor BandSyncEngine {
     /// thrown `BandSyncError.keyringFailure`; here that would turn the reported stop into a throw and swallow the two
     /// other answers the digest gives meaning to (`notPermitted`, a stop, review K1-2; `authenticationFailed` for a key
     /// held for another vault, the bytes', review K5-1). The base does the same at `verifyBand` and `openBand` (review
-    /// finding R13-3), where this branch's `endsPass` arm stands instead. `erase`, which has no stop, asks `currentKeyID` and this placement raw and throws
-    /// whatever the keyring threw, the one exception to "answers about the current key are never the bytes'" (it
-    /// classifies nothing); `noteCommitted` forgets (`try?`).
+    /// finding R13-3), where this branch's `endsPass` arm stands instead. `erase`, which has no stop, asks
+    /// `currentKeyID` and this placement raw and throws whatever the keyring threw, the one exception to "answers about
+    /// the current key are never the bytes'" (it classifies nothing); `noteCommitted` forgets (`try?`).
     func band(of recordID: UUID, keyID: UUID) async throws -> Int {
         let key = DigestKey(recordID: recordID, keyID: keyID)
         if let digest = digests[key] { return BandFormat.band(ofDigest: digest, bandCount: configuration.bandCount) }

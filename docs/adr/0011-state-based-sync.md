@@ -742,7 +742,8 @@ publish report an error of no known type as a stop (`stored`, `StoreStop`; `Stor
 K6-6 by taking every answer about the current key that is neither a deferral, a stop nor a storage failure for the
 keyring's failure (`aboutTheCurrentKey`, `placedBand`: the stash join's and `settle`'s placements and every
 `currentKeyID`), K6-5 by renaming the test `unclassifiedStoreFailureStopsBeforeTheShare`, and K6-4's gaps by
-`knownStoreErrorBeforeAdmissionStashesTheVersion` and a check that a parking lock names its band in `deferred`;
+`knownStoreErrorBeforeAdmissionStashesTheVersion` (now `knownKeyringErrorBeforeAdmissionStashesTheVersion`) and a
+check that a parking lock names its band in `deferred`;
 `parkingLockKeepsJoined` stays equivalent. A sixteenth review
 (R16, of that fix) found one Low, R16-1 (the fix marked an entry the earlier build took from a copy of its own band only
 in a pull or when a copy met it, so an upgraded build that published before it pulled wrote the band without such an
@@ -757,7 +758,9 @@ R16-2's phase-2 requirements recorded below ("Phase 2 needs"); R16-4's cost is s
 no new bound, since any bound would lose a version; R16-5's texts are corrected. On the band keyring's branch (the
 merge of this round), every write there into an own slot of a carried kind is `park` or `stashUnopened`, which mark what
 they insert, and every stop that branch adds (`endsPass`, `PublishStop`, `StoreStop`, `placedBand`'s) discards the state
-it would have saved, so the tripwire needed no marking of its own. That branch's seventh review (K7) found one Low,
+it would have saved, except `settle`'s, which saves the committed join with the unplaced keys, and every insert in that
+join is `park` or `stashUnopened`, which mark: so the tripwire needed no marking of its own (corrected after review
+K8-3, which found the exception left out). That branch's seventh review (K7) found one Low,
 K7-1 (a record store error of a type the engine knows, outside the port's contract, kept that type's meaning, so an own
 band's version was refused for its bytes and, with the quarantine full, lost, or stashed for a "lock", or in the stash
 join kept aside and taken out of the stash that was its only copy), and Info findings K7-2 (a publish's placement threw
@@ -775,7 +778,23 @@ join's commit, the publish's own-band commit and `contents` alone); K7-4's texts
 accepted that the state store's errors are thrown, never reported as a stop: a stop promises the saved state as
 committed before the band in hand, which a failing state store cannot keep, while a throw leaves the in-memory state
 unsaved and every step is idempotent at the next sync (a re-fetch, a re-join, the counter reserved before the put), as
-the log engine treats local storage. R7-1, the earlier Medium, is
+the log engine treats local storage. That branch's eighth review (K8) found one Low, K8-2 (K7-1's rule stopped at the
+engine's own store calls: the production keyring's `verifyBand` reads the store too, the account, the registry's rows
+and the vault directory, and passed a store's error through, so an `EnvelopeError` at the directory read refused the own
+band's copy for its bytes and, after a rollback (A8), the band was written over a version only that copy held), and
+Info findings K8-1 (the renamed K6-4 test no longer checked that the catch-all's not-opened arm, with room in the share,
+leaves the band unheld; a mutant holding it always survived every band test) and K8-3 (texts). K8-2 is fixed at the
+keyring, since the engine cannot tell a relayed store error from the port's answer about the band: each of those reads
+goes through `bandStoreRead`, which throws a `StorageFailure` as it is and anything else as `SyncKeyringError.other`, a
+stop, while the registry's own answer that it cannot be evaluated stays `trustedKeyUnavailable`; a store's `locked` is
+`.other`, as K7-1 decided for the engine's store calls, and the keyring's own `locked` is never inside the helper
+(`storeErrorAtTheKeyringsReadNeverRefusesTheOwnBand` in the adversarial suite, at the directory and registry reads, and
+`verifyBandStoreReadsAreTheReaders` at all three). The keyring's ports that cannot throw (`trustedAuthors`,
+`verificationEpoch`, `retiredAuthors`) keep their `try?`: a failed read trusts nothing, moves the epoch or retires
+nothing, which refuses nothing, and a publish writes only after verifying its band's copy, which stops on the same
+failure. K8-1 is fixed by checking, after the pull, that the band is not named in `deferred` and its token moved;
+K8-3's texts are corrected (above, and the over-long lines this branch added; round 17's are left to that branch). R7-1,
+the earlier Medium, is
 older than the seventh round: a publish sealed a band before measuring it at least since the fifth, and only this
 round's claims about the fit made it matter. After the fourth,
 retired-ID clean-up was taken out of the prototype (about 500 lines of `Sources/WatchwordSync/Band*.swift`), and with
@@ -1300,7 +1319,8 @@ still holds everything it held; that needs a design.
   the record loop's three arms held it (review findings R14-1 and R15-1, `heldBandReplacesItsPassedOverEntries`, run
   once per arm; on the band keyring's branch the third arm is reached by the keyring's digest throwing an error of a
   type the engine knows, outside its contract, since a record store's error of any type but a `StorageFailure` is a
-  stop there (review K7-1), and that is what the test's `knownErrorBeforeAdmission` case throws), but never a version it kept as one of a kind it carries that it could not join, after a downgrade
+  stop there (review K7-1), and that is what the test's `knownErrorBeforeAdmission` case throws), but never a version
+  it kept as one of a kind it carries that it could not join, after a downgrade
   (review finding K6-1): such a version stays in a build that cannot join it until an upgrade in which it opens joins
   it, or the person discards it, and a second installation's later copies that lack it do not take it out. What is
   marked so includes what an upgrade finds in its own slots at its first load (review finding R16-4), and no share
@@ -1480,7 +1500,12 @@ the band transport over CloudKit and iCloud Drive (listing per device), and a Ma
 device key missing at `signBand` reported, or gated before the publish as the log's `ownDeviceKeyWait` is (Z264, Z265),
 never thrown at every sync: the keyring maps `DeviceKeyError.keyMissing` to `untrustedAuthor`, which a publish throws
 after its pull was saved, and neither `other` (the keyring failed) nor `trustedKeyUnavailable` (the vault's service is
-unknown) would name it to the person, so the answer is the session wiring's (review K5-7).
+unknown) would name it to the person, so the answer is the session wiring's (review K5-7); the keyring's ports that
+cannot throw (`trustedAuthors`, `verificationEpoch`, `retiredAuthors`) made throwing, or answered from what the pass's
+first verify read, so that a failed store read there is reported as the throwing calls' are (`bandStoreRead`, review
+K8-2; today it trusts nothing, moves the epoch or retires nothing, which refuses nothing); and no band engine run for a
+vault the account's directory does not list, or `verifyBand`'s `untrustedAuthor` for it made a stop, since that answer
+is taken for the bytes', and for this device's own band that means a copy refused and written over (review K8-2).
 
 ## Deferred: retired-ID clean-up
 Decision 1 first let an administrator remove a retired ID's bands: hand on what the cleaner joined from them, rewrite

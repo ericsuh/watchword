@@ -608,3 +608,136 @@ actor ListingHookSharingState: SharingStateStore {
         try await base.setValue(value, for: key, vaultID: vaultID)
     }
 }
+
+/// A record store whose reads of one kind throw while armed: an adapter, or a decorator over one, that answers outside
+/// the port's contract (review K8-2). The production band keyring reads the store itself (the vault directory at every
+/// `verifyBand`, the registry's rows until it is evaluated), so its reads meet the fault as the engine's own do.
+private actor KeyringReadFaultStore: RecordStore {
+    let base = InMemoryRecordStore()
+    private var armed: (kind: EnvelopeKind, error: any Error & Sendable)?
+
+    func arm(_ kind: EnvelopeKind, _ error: any Error & Sendable) { armed = (kind, error) }
+
+    func disarm() { armed = nil }
+
+    func loadAccount() async throws -> AccountRecord? { await base.loadAccount() }
+    func record(_ key: RecordKey) async throws -> StoredRecord? { await base.record(key) }
+    func records(in vaultID: UUID, kind: EnvelopeKind) async throws -> [StoredRecord] {
+        if let armed, armed.kind == kind { throw armed.error }
+        return await base.records(in: vaultID, kind: kind)
+    }
+    func commit(_ change: StoreChange) async throws { try await base.commit(change) }
+    func eraseAll() async throws { await base.eraseAll() }
+}
+
+/// Review K8 of PR #25: K8-2, K7-1's rule at the production keyring's own reads of the record store. In the suite "sync
+/// with real keys".
+extension AdversarialVaultSyncTests {
+    /// What the record store throws at the keyring's read (review K8-2): errors of types the engine reads as the band's
+    /// bytes, as the keyring's answers, or not at all, and a failure of local storage.
+    enum KeyringStoreFault: String, CaseIterable, Sendable {
+        /// `EnvelopeError.truncated`: from `verifyBand`, the band's bytes.
+        case envelope
+        /// `SyncKeyringError.authenticationFailed`: from `verifyBand`, a bad signature.
+        case authenticationFailed
+        /// `SyncKeyringError.locked`: the keyring's lock, a deferral; a store holds no key (review K7-1).
+        case locked
+        /// `SyncKeyringError.notPermitted`: the keyring's answer that bands do not serve the vault.
+        case notPermitted
+        /// An error of a type no port names.
+        case unknownType
+        /// `RecordStoreError.malformedRow`: a `StorageFailure`, the one error the port throws, which stops the sync.
+        case storageFailure
+
+        struct Unnamed: Error, Sendable {}
+
+        var error: any Error & Sendable {
+            switch self {
+            case .envelope: EnvelopeError.truncated
+            case .authenticationFailed: SyncKeyringError.authenticationFailed
+            case .locked: SyncKeyringError.locked
+            case .notPermitted: SyncKeyringError.notPermitted(UUID())
+            case .unknownType: Unnamed()
+            case .storageFailure: RecordStoreError.malformedRow("deviceRegistry")
+            }
+        }
+    }
+
+    /// Threat: A8, local malware that edits the record store's rows, rolls the store back under X, so this device's own
+    /// band is the one place X is, and the publish's join of that band's copy is what heals it (review finding R9-1).
+    /// The store, phase 2's adapter or a decorator over it, answers a read outside its port's contract; the read is the
+    /// production keyring's own, at `verifyBand` (the vault directory, at every call; the registry's rows, while the
+    /// registry is not evaluated). Before review K8-2 the keyring passed the directory's error through, and the engine
+    /// took an `EnvelopeError` or `authenticationFailed` for the copy's bytes: the own copy was refused as junk, band k
+    /// was written over it with W and without X, and X was in neither the store nor the band (the PoC); a `locked` was
+    /// reported as a lock, a `notPermitted` as bands not serving the vault, and the registry's every error deferred the
+    /// band as if no key were trusted. The rule (K7-1, completed): a failure of local storage stops a sync and is never
+    /// an answer about the band. Each error is a stop, `.other`, with no lock, nothing refused and band k on the
+    /// transport as it was; a `StorageFailure` is thrown, as everywhere. Once the store reads, the next sync joins X
+    /// from the copy and writes band k with X and W.
+    @Test(
+        "a store error at the band keyring's own read stops the sync, and never refuses the own band's copy",
+        arguments: KeyringStoreFault.allCases)
+    func storeErrorAtTheKeyringsReadNeverRefusesTheOwnBand(fault: KeyringStoreFault) async throws {
+        for site in [EnvelopeKind.vaultDirectory, .deviceRegistry] {
+            let store = KeyringReadFaultStore()
+            let vault = TestVault(store: store)
+            try await vault.createAccount()
+            let vaultID = try #require(await vault.session.personalVaultID)
+            let deviceID = try #require(await vault.session.account?.deviceID)
+            let adapter = VaultSyncAdapter(session: vault.session)
+            let bands = InMemoryBandTransport()
+            let engine = BandSyncEngine(
+                vaultID: vaultID, deviceID: deviceID, store: store, stateStore: InMemoryBandStateStore(),
+                transport: bands, keyring: adapter, merger: ItemRecordMerger(sealer: adapter, deviceID: deviceID),
+                configuration: BandSyncConfiguration(schemaVersions: [.item: ItemCodec.schemaVersion]))
+            func item(_ title: String) -> Item {
+                Item(
+                    vaultID: vaultID, title: title, scopes: [ServiceScope(host: "firstbank.co.uk")],
+                    fields: [Field(kind: .password, label: "Password", value: "band-secret-\(title)")])
+            }
+
+            let x = try await vault.session.save(item("X"))
+            try await engine.sync()
+            let keyID = try await adapter.currentKeyID(vaultID: vaultID)
+            func band(_ id: UUID) async throws -> Int {
+                BandFormat.band(
+                    ofDigest: try await adapter.bandDigest(of: id, vaultID: vaultID, keyID: keyID),
+                    bandCount: BandFormat.defaultBandCount)
+            }
+            let location = BandLocation(vaultID: vaultID, device: deviceID, index: try await band(x.id))
+            var w = item("W")
+            while try await band(w.id) != location.index { w.id = UUID() }
+            let xKey = RecordKey(recordID: x.id, kind: .item)
+            try await store.base.commit(StoreChange(deletions: [xKey]))
+            _ = try await vault.session.save(w)
+            let copy = try #require(await bands.allObjects[location.name])
+            await store.arm(site, fault.error)
+            if site == .deviceRegistry { await vault.session.invalidateRegistry() }
+
+            if fault == .storageFailure {
+                await #expect(throws: RecordStoreError.self, "\(site)") { try await engine.sync() }
+            } else {
+                let report = try await engine.sync()
+                #expect(report.stoppedBy == .other && !report.locked, "\(site)")
+                #expect(report.rejected.isEmpty && report.recordsRefused.isEmpty, "\(site)")
+                #expect(report.bandsWritten.isEmpty, "\(site)")
+            }
+            #expect(await bands.allObjects[location.name] == copy, "\(site)")
+            #expect(await store.base.record(xKey) == nil, "\(site)")
+
+            await store.disarm()
+            let healed = try await engine.sync()
+            #expect(healed.stoppedBy == nil && healed.rejected.isEmpty, "\(site)")
+            #expect(healed.bandsWritten.contains(location.index), "\(site)")
+            #expect(await store.base.record(xKey) != nil, "\(site): X is restored from the copy")
+            let bytes = try #require(await bands.allObjects[location.name])
+            let object = try BandObject.parse(bytes)
+            let context = location.envelopeContext(keyID: keyID, bandCount: object.bandCount, counter: object.counter)
+            let payload = try BandPayload.parse(
+                try await adapter.openBand(object.envelope, context: context), allowedKinds: [.item])
+            #expect(payload.records.contains { $0.key == xKey }, "\(site): X is on its band")
+            #expect(payload.records.contains { $0.key.recordID == w.id }, "\(site): W is on its band")
+        }
+    }
+}
