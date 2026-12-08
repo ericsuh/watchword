@@ -192,7 +192,7 @@ struct BandKeyringStopTests {
     static func written(seed: UInt64) async throws -> (H, UUID) {
         let household = await H.make(1)
         var generator = SeededGenerator(seed: seed)
-        let id = UUID.random(using: &generator)
+        let id = UUID.seeded(using: &generator)
         try await household.devices[0].save(Household.login(id, title: "Bank"))
         try await household.devices[0].sync()
         return (household, id)
