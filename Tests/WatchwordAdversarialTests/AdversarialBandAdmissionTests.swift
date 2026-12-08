@@ -803,26 +803,52 @@ extension AdversarialBandSyncTests {
 /// The fourteenth review of ADR 0011's phase 1: finding R14-1 (a band held past the share of unopened versions is not a
 /// copy left unread) and R14-4 (what pins the share). Part of "Adversarial: sync state (prototype)".
 extension AdversarialBandSyncTests {
-    /// Review finding R14-1. The threat is a second installation under this device's ID (a clone of the device key, or
-    /// a restore still running beside the original) of the later version, which carries scan status that this
-    /// installation passes over. It fills the share of unopened versions with Y, so band 5 is held, and then edits K, a
-    /// scan status record in band 5, at each sync. A band held for the share was read whole, so its passed-over entries
-    /// replace what the own slot held, as for any band read whole: the slot keeps the latest copy's entry of K. Until
-    /// round 14 the hold borrowed the flag of a copy left unread, which only adds, so the own slot gained an entry of K
-    /// at every write of the second installation's, without bound while the hold lasted.
-    @Test("a band held past the share of unopened versions replaces its passed-over entries, as any band read whole")
-    func heldBandReplacesItsPassedOverEntries() async throws {
+    /// The arm of the record loop that finds an own band's version not opened past the share of unopened versions
+    /// (review finding R15-1): each sets the band held, and each must replace.
+    enum HoldingArm: String, CaseIterable, Sendable {
+        /// The merger's admission fails for a reason of the reader's own: `admissionFailed`.
+        case admissionFailure
+        /// The merger's admission asks for a key this installation does not hold: the deferral arm, version not opened.
+        case keyNotHeld
+        /// The store answers the read of the record with an error of no type the engine knows, before admission: the
+        /// arm for a reader's own error.
+        case storeFailure
+    }
+
+    /// Review findings R14-1 and R15-1. The threat is a second installation under this device's ID (a clone of the
+    /// device key, A8 or a copy of it, or a restore still running beside the original) of the later version, which
+    /// carries scan status that this installation passes over. It fills the share of unopened versions with Y, so band 5
+    /// is held, and then edits K, a scan status record in band 5, at each sync. A band held for the share was read whole,
+    /// so its passed-over entries replace what the own slot held, as for any band read whole: the slot keeps the latest
+    /// copy's entry of K. Until round 14 the hold borrowed the flag of a copy left unread, which only adds, so the own
+    /// slot gained an entry of K at every write of the second installation's, without bound while the hold lasted.
+    ///
+    /// Three arms of the record loop hold a band, and review 15 found only one of them pinned, so the test runs once per
+    /// arm (`HoldingArm`). `keyNotHeld` is R13-2's threat in its production form: versions written under a key this
+    /// installation lacks. `storeFailure` has a share of none, so the hold comes at the first version: with a share of
+    /// one, the stashed version is marked at the next pull, whose join then fails on the store, and leaves the share
+    /// (review finding R14-2's class), so the band is never held.
+    @Test(
+        "a band held past the share of unopened versions replaces its passed-over entries, as any band read whole",
+        arguments: HoldingArm.allCases)
+    func heldBandReplacesItsPassedOverEntries(arm: HoldingArm) async throws {
         let household = await H.make(1)
         let a = household.devices[0]
         try await household.settle()
         var generator = SeededGenerator(seed: 0x5401)
         let admitting = MergeSwitch(failing: [])
+        let error: any Error & Sendable =
+            arm == .keyNotHeld
+            ? SyncKeyringError.unknownKey(UUID.seeded(using: &generator)) : ForeignAdmitMerger.ReadersOwnFailure()
         let merger = ScriptedMerger(
-            base: FakeItemMerger(keyring: a.keyring), admitting: admitting,
-            admitError: ForeignAdmitMerger.ReadersOwnFailure(), merging: MergeSwitch(failing: []),
-            mergeError: ForeignAdmitMerger.ReadersOwnFailure())
-        let engine = Self.admittingEngine(of: a, household: household, switchboard: admitting, merger: merger) {
-            $0.maximumStashedPerDevice = 1
+            base: FakeItemMerger(keyring: a.keyring), admitting: admitting, admitError: error,
+            merging: MergeSwitch(failing: []), mergeError: error)
+        let store = TrippingRecordStore(base: a.store)
+        let engine = Self.admittingEngine(
+            of: a, household: household, switchboard: admitting, store: arm == .storeFailure ? store : nil,
+            merger: merger
+        ) {
+            $0.maximumStashedPerDevice = arm == .storeFailure ? 0 : 1
         }
         try await engine.sync()
         let second = await household.device(a.deviceID)
@@ -830,14 +856,19 @@ extension AdversarialBandSyncTests {
         try await second.pull()
         let y = try await H.id(inBand: 5, of: a, using: &generator)
         let k = try await H.id(inBand: 5, of: a, using: &generator)
-        await admitting.fail([y])
         let key = RecordKey(recordID: y, kind: .item)
-        // Y's first version fills the share of one; its second passes it, and band 5 is held.
+        if arm == .storeFailure {
+            await store.arm(key, UnknownStoreFailure())
+        } else {
+            await admitting.fail([y])
+        }
+        // Y's first version fills the share of one, and its second passes it; with a share of none, the first passes it.
+        // Either way band 5 is held by the second round.
         for round in 1...2 {
             try await second.save(H.login(y, title: "the second installation's, \(round)"))
             try await second.sync()
             let report = try await engine.sync()
-            #expect(report.ownStashFull == (round == 1 ? [] : [key]), "round \(round)")
+            #expect(report.ownStashFull == (round == 1 && arm != .storeFailure ? [] : [key]), "round \(round)")
         }
         let statusSlot = StashKey(recordID: k, rawKind: EnvelopeKind.scanStatus.rawValue, carriedBy: a.deviceID)
         for observation in UInt8(1)...3 {
