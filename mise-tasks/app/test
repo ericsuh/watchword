@@ -190,6 +190,7 @@ if [ "$platform" = ios ] || [ "$platform" = all ]; then
     record="$scratch"
   fi
   mkdir -p "$record"
+  host_health_quiet
   host_health_start "$record" iOS
   # Build first, with the simulator still shut down, then boot it, then test what was built. Booted before a build,
   # a CI device has been seen to lose every one of its system processes at once while the build ran (SIGBUS paging

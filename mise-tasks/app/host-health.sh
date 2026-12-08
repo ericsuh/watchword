@@ -164,6 +164,17 @@ host_health_line() { # host_health_line <previous vm counters> <seconds since th
   echo "$now" > "$host_health_directory/.$host_health_name.vm"
 }
 
+# host_health_quiet: the Spotlight experiment (docs/04-test-plan.md §5, round 2), on CI only. The host's Spotlight
+# indexes during the build (mds_stores at 230 to 690 MB) and now and then during the tests; whether that matters to the
+# stalls is what this branch measures against the same runs without it. Turning indexing off is a setting of a runner
+# VM that is discarded after the job, never of a developer's Mac.
+host_health_quiet() {
+  if [ "${GITHUB_ACTIONS:-}" != true ] || ! command -v mdutil > /dev/null 2>&1; then return 0; fi
+  echo "Spotlight indexing on this runner, turned off for the iOS tests:"
+  sudo -n mdutil -a -i off 2>&1 || echo "::warning::could not turn Spotlight indexing off"
+  mdutil -a -s 2>&1 || true
+}
+
 host_health_snapshot() { # host_health_snapshot <n> <seconds without output>; the loop runs it in the background
   local file="$host_health_directory/$host_health_name.stall-$1.txt" name pid pids targets="" sampled
   # Every process is found first and sampled at once, each `sample` in the background: on a starved host one sample
