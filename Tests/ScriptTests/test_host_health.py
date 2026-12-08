@@ -158,6 +158,66 @@ class HostHealthTests(support.ScriptTestCase):
         self.assertIn("Call graph of 456:", result.stdout)
         self.assertLess(elapsed, 7, elapsed)
 
+    def test_slow_samples_neither_stop_the_record_nor_read_as_a_starved_host(self):
+        """Round 1 waited for a stall's samples inside the loop, so on a loaded host the record went dark for as long
+        as they took and `Host starved` named the recorder's own wait (mac-run 48031249064: 578 s from its stall
+        snapshot). Here each sample takes eight seconds, eight periods: the lines must keep coming and nothing may be
+        called starved."""
+        self.install("sample", SAMPLE.replace("import sys\n", "import sys, time\ntime.sleep(8)\n", 1))
+        driver = DRIVER.replace(
+            "host_health_stop\nhost_health_stop\n",
+            "waited=0\n"
+            "while ! grep -q 'stall 1: samples finished' results/iOS.host.log && [ $waited -lt 150 ]; do\n"
+            "  sleep 0.2; waited=$((waited + 1))\n"
+            "done\n"
+            "host_health_stop\n")  # fmt: skip
+        result = self.run_process(["bash", "-c", driver], RECORDER=RECORDER, HOST_HEALTH_PERIOD="1",
+                                  HOST_HEALTH_STALL="2", HOST_HEALTH_CENSUS="1")  # fmt: skip
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        lines = result.stdout.splitlines()
+        self.assertFalse([line for line in lines if "Host starved" in line], result.stdout)
+        record = self.read("results/iOS.host.log").splitlines()
+        sampled = next(index for index, line in enumerate(record) if "stall 1 sampled" in line)
+        finished = next((index for index, line in enumerate(record) if "stall 1: samples finished" in line), None)
+        self.assertIsNotNone(finished, record)
+        during = [line for line in record[sampled + 1 : finished] if " load " in line and not line.startswith("#")]
+        self.assertGreaterEqual(len(during), 4, record)
+
+    def test_nothing_the_recorder_started_outlives_it(self):
+        """Round 1 ended the loop's children only: the `sudo` and the root `sample` under it went on after the task,
+        writing hidden files into --results. Here a sample runs, through sudo, for a minute; once the recorder is
+        stopped, no sample may be alive and no hidden file left."""
+        self.install("sudo", '#!/bin/sh\nprintf "%s\\n" "$*" >> "$HOME/sudo.log"\n[ "$1" = -n ] && shift\n"$@"\n')
+        self.install("sample", "#!/usr/bin/env python3\nimport os, sys, time\n"
+                     "open(sys.argv[sys.argv.index('-file') + 1], 'w').write('partial')\n"
+                     "open(os.path.join(os.environ['HOME'], 'samples'), 'a').write(f'{os.getpid()}\\n')\n"
+                     "time.sleep(60)\n")  # fmt: skip
+        script = ('set -euo pipefail; source "$RECORDER"; mkdir -p results; host_health_start results iOS; '
+                  'echo output > results/iOS.log; '
+                  'while [ "$(wc -l < "$HOME/samples" 2> /dev/null || echo 0)" -lt 2 ]; do sleep 0.2; done; '
+                  "host_health_stop; ls -a results")  # fmt: skip
+        result = self.run_process(["bash", "-c", script], RECORDER=RECORDER, HOST_HEALTH_PERIOD="1",
+                                  HOST_HEALTH_STALL="1", GITHUB_ACTIONS="true")  # fmt: skip
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse([name for name in result.stdout.split() if name.startswith(".iOS.sample-")], result.stdout)
+        self.assertIn("-n sample", self.read("sudo.log"))
+        pids = [int(line) for line in self.read("samples").split()]
+        deadline = time.monotonic() + 10  # the signal is sent; this only waits for its delivery to be seen
+        while time.monotonic() < deadline and any(self.alive(pid) for pid in pids):
+            time.sleep(0.1)
+        self.assertEqual([pid for pid in pids if self.alive(pid)], [])
+
+    @staticmethod
+    def alive(pid):
+        state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+        return bool(state) and not state.startswith("Z")
+
+    def test_sudo_is_tried_only_on_ci(self):
+        """A cached sudo on a developer's Mac must not make `app:test` sample as root."""
+        self.install("sudo", '#!/bin/sh\nprintf "%s\\n" "$*" >> "$HOME/sudo.log"\nexit 1\n')
+        self.record()
+        self.assertFalse(os.path.exists(self.path("sudo.log")))
+
     def test_a_census_names_whole_command_lines_once_the_tests_run(self):
         lines = self.record()
         start = next(index for index, line in enumerate(lines) if line.startswith("::group::iOS: census at "))

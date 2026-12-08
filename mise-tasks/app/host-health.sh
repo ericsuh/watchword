@@ -16,37 +16,61 @@
 # three: every process by CPU, vm_stat, and a two-second `sample` of the UI-test runner, the app, SpringBoard,
 # backboardd and testmanagerd, taken while the stall is happening rather than after it. $HOST_HEALTH_CENSUS seconds (120)
 # after that output begins, it writes <name>.census.txt once: the top processes with whole command lines (the record's
-# names cannot tell the host's diagnosticd from the simulator's), every diagnosticd, and any `log` reader. host_health_stop ends it
-# (also safe when it never started) and host_health_report prints the record as a collapsed group.
+# names cannot tell the host's diagnosticd from the simulator's), every diagnosticd, any `log` reader, and the host
+# processes that started with the host's diagnosticd. host_health_finish stops it and prints the record as collapsed
+# groups, once, whichever way the task ends (host_health_stop and host_health_report are its halves).
 #
-# It only reads: ps, sysctl, vm_stat, memory_pressure, iostat and sample, each bounded, each failure written into the
-# record rather than raised. `sample` is tried with `sudo -n` first (GitHub's runners have passwordless sudo; the
-# simulator's system processes are platform binaries) and then without.
+# A gap between two lines of the record is the host's alone (docs/04-test-plan.md §5): the loop starts nothing it then
+# waits for. A stall's samples and the census run in the background, so the loop keeps writing while they run, and a
+# `Host starved` warning names only a time when the host did not run a shell loop. (Round 1 waited for the samples in
+# the loop: mac-run 48031249064 has a 578 s gap that began at its own stall snapshot.) The loop and everything under
+# it are one process group, ended together, so no `sample` outlives the task.
+#
+# It only reads: ps, sysctl, vm_stat, memory_pressure, iostat, launchctl and sample, each bounded, each failure written
+# into the record rather than raised. On CI only ($GITHUB_ACTIONS), `sample` and `launchctl print` are tried with
+# `sudo -n` first (GitHub's runners have passwordless sudo; the simulator's system processes are platform binaries);
+# on a developer's Mac they run as the user and may be refused, which the record says.
 # shellcheck shell=bash
 
+
 host_health_pid=""
+host_health_finished=false
 
 host_health_start() { # host_health_start <directory> <name>
   host_health_directory="$1"
   host_health_name="$2"
+  host_health_finished=false
   if ! command -v vm_stat > /dev/null 2>&1; then return 0; fi # not macOS: nothing to read
   : > "$host_health_directory/$host_health_name.host.log"
   # An earlier run's: its stall samples, and its copy of xcodebuild's output, which would read as a stall during this
   # run's build (app:test's tee writes it afresh when the tests start).
-  rm -f "$host_health_directory/$host_health_name".stall-*.txt "$host_health_directory/$host_health_name.census.txt" \
-    "$host_health_directory/$host_health_name.log"
+  rm -f "${host_health_directory:?}/${host_health_name:?}".stall-*.txt \
+    "${host_health_directory:?}/${host_health_name:?}.census.txt" "${host_health_directory:?}/${host_health_name:?}.log" \
+    "${host_health_directory:?}/.${host_health_name:?}".sample-*
   # Its own output goes to the record or nowhere: a pipe it held open would keep a caller reading this task's output
-  # waiting for a sleeping recorder.
+  # waiting for a sleeping recorder. Job control for this one start gives the loop a process group of its own, which
+  # everything it starts inherits (sleep, the snapshots, the census, sudo and sample), so host_health_stop can end them
+  # all at once.
+  local monitor=false
+  case $- in *m*) monitor=true ;; esac
+  set -m
   host_health_loop > /dev/null 2>&1 < /dev/null &
   host_health_pid=$!
+  if [ "$monitor" = false ]; then set +m; fi
 }
 
 host_health_stop() {
   if [ -z "$host_health_pid" ]; then return 0; fi
-  pkill -P "$host_health_pid" > /dev/null 2>&1 || true # a sleep or a sample in progress
-  kill "$host_health_pid" > /dev/null 2>&1 || true
+  # The whole group: the loop, its sleep, a snapshot or census in progress, sudo (which relays the signal to the root
+  # `sample` it runs) and a `sample` run as this user. Should the shell have given it no group of its own, its
+  # children at least.
+  if ! kill -TERM -- "-$host_health_pid" > /dev/null 2>&1; then
+    pkill -P "$host_health_pid" > /dev/null 2>&1 || true
+    kill "$host_health_pid" > /dev/null 2>&1 || true
+  fi
   wait "$host_health_pid" 2> /dev/null || true
   host_health_pid=""
+  rm -f "${host_health_directory:?}/.${host_health_name:?}".sample-* "${host_health_directory:?}/.${host_health_name:?}.vm"
 }
 
 host_health_report() { # host_health_report: the record and the stall samples, collapsed, capped
@@ -64,11 +88,30 @@ host_health_report() { # host_health_report: the record and the stall samples, c
   done
 }
 
+# host_health_finish: stop the recorder and print the record, once, whichever way the iOS leg ended. app:test calls
+# it after the tests and from its EXIT trap (a failed build, bootstatus or keyboard preset, an interrupted task), before
+# the trap removes its scratch directory.
+host_health_finish() {
+  if [ "$host_health_finished" = true ] || [ -z "${host_health_directory:-}" ]; then return 0; fi
+  host_health_finished=true
+  host_health_stop
+  host_health_report
+}
+
+# host_health_as_root <command...>: as root with `sudo -n` on CI, where the runners have passwordless sudo, otherwise
+# as the user. Never on a developer's Mac: a cached sudo there must not turn a test run into a root one.
+host_health_as_root() {
+  if [ "${GITHUB_ACTIONS:-}" = true ] && sudo -n "$@"; then return 0; fi
+  "$@"
+}
+
 # When the record itself stopped: the recorder is a shell loop that sleeps $HOST_HEALTH_PERIOD seconds between lines,
-# so the longest gap between two lines, if it is six periods or more, is a time the whole host stopped (a bash loop and
-# `ps` made no progress). mac-run 48043984606: no line for 199 s, then swap in use and XCUITest's query timed out. Said
-# as a warning naming the time and what the next line found, so that a UI query that timed out then is read as the
-# host's, not the test's (docs/04-test-plan.md §5).
+# and waits for nothing it starts (the samples and the census run beside it), so the longest gap between two lines, if
+# it is six periods or more, is a time the host did not run a shell loop and `ps`. mac-run 48043984606: no line for
+# 199 s, during which XCUITest's queries timed out; the line after it still read 45 % free and no swap (the swap came
+# later, with XCUITest's spindump and the samples). Said as a warning naming the time and what the next line found, so
+# that a UI query that timed out then is read as the host's, not the test's (docs/04-test-plan.md §5). Lines starting
+# `#` (a stall sampled, its samples finished) are notes, not record lines.
 host_health_starved() { # host_health_starved <record>
   awk -v period="${HOST_HEALTH_PERIOD:-10}" -v name="$host_health_name" '
     /^[0-9][0-9]:[0-9][0-9]:[0-9][0-9] load / {
@@ -121,7 +164,7 @@ host_health_line() { # host_health_line <previous vm counters> <seconds since th
   echo "$now" > "$host_health_directory/.$host_health_name.vm"
 }
 
-host_health_snapshot() { # host_health_snapshot <n> <seconds without output>
+host_health_snapshot() { # host_health_snapshot <n> <seconds without output>; the loop runs it in the background
   local file="$host_health_directory/$host_health_name.stall-$1.txt" name pid pids targets="" sampled
   # Every process is found first and sampled at once, each `sample` in the background: on a starved host one sample
   # took five minutes (mac-run 48031249064), and sampled one after another, the app's was of a later test's process.
@@ -135,9 +178,8 @@ host_health_snapshot() { # host_health_snapshot <n> <seconds without output>
     for pid in $pids; do
       targets="$targets $name:$pid"
       sampled="$host_health_directory/.$host_health_name.sample-$pid"
-      rm -f "$sampled"
-      { sudo -n sample "$pid" 2 -mayDie -file "$sampled" > /dev/null 2>&1 \
-        || sample "$pid" 2 -mayDie -file "$sampled" > /dev/null 2>&1; } &
+      rm -f "${sampled:?}"
+      host_health_as_root sample "$pid" 2 -mayDie -file "$sampled" > /dev/null 2>&1 &
     done
   done
   {
@@ -150,7 +192,7 @@ host_health_snapshot() { # host_health_snapshot <n> <seconds without output>
     # take minutes (mac-run 48062484444), and host_health_stop ends them with the recorder.
     echo "## sampling, from the stall:$targets"
   } > "$file" 2>&1
-  wait
+  wait # for this snapshot's samples: the loop that started it goes on writing lines meanwhile
   {
     echo "## samples started at the stall, finished at $(date -u +%H:%M:%S)"
     for target in $targets; do
@@ -165,18 +207,42 @@ host_health_snapshot() { # host_health_snapshot <n> <seconds without output>
       else
         echo "sample of $pid failed"
       fi
-      rm -f "$sampled"
+      rm -f "${sampled:?}"
     done
   } >> "$file" 2>&1
+  echo "# $(date -u +%H:%M:%S) stall $1: samples finished" >> "$host_health_directory/$host_health_name.host.log"
 }
 
-host_health_census() { # host_health_census: who is using the host once the tests run, with whole command lines
-  local file="$host_health_directory/$host_health_name.census.txt"
+host_health_seconds() { # host_health_seconds <ps elapsed time, [[dd-]hh:]mm:ss>
+  awk -v t="$1" 'BEGIN { d = 0; if (index(t, "-")) { split(t, a, "-"); d = a[1]; t = a[2] }
+    n = split(t, p, ":"); s = 0; for (i = 1; i <= n; i++) s = s * 60 + p[i]; print d * 86400 + s }'
+}
+
+host_health_census() { # host_health_census <seconds into the tests>: who is using the host, whole command lines
+  local file="$host_health_directory/$host_health_name.census.txt" pid elapsed started p pp e c
   {
     echo "# census at $(date -u +%H:%M:%S), $1 s into the tests: the processes with most CPU, whole command lines"
     ps -Ao pid=,ppid=,pcpu=,rss=,etime=,command= -r 2> /dev/null | head -n 40 | cut -c1-240
     echo "## log readers (log stream, log collect, log show) and every diagnosticd"
     ps -Ao pid=,ppid=,pcpu=,etime=,command= 2> /dev/null | grep -E '[l]og (stream|collect|show)|[d]iagnosticd' | cut -c1-240
+    # The host's diagnosticd runs while something streams from it. In every run read it started 5 to 8 s after the
+    # simulator's launchd_sim, minutes before xcodebuild's tests: whatever streams attached at the boot. The
+    # candidates are the host's processes (not the simulator's) that started within 15 s of it.
+    pid=$(ps -Ao pid=,ppid=,command= 2> /dev/null | awk '$2 == 1 && $3 == "/usr/libexec/diagnosticd" { print $1; exit }')
+    if [ -n "$pid" ]; then
+      elapsed=$(ps -o etime= -p "$pid" 2> /dev/null | tr -d ' ')
+      started=$(host_health_seconds "${elapsed:-0}")
+      echo "## host processes started within 15 s of the host's diagnosticd [$pid], $started s ago"
+      ps -Ao pid=,ppid=,etime=,command= 2> /dev/null | while read -r p pp e c; do
+        case "$c" in *CoreSimulator/Devices/* | *SimulatorRuntime*) continue ;; esac
+        e=$(host_health_seconds "$e")
+        if [ $((e - started)) -le 15 ] && [ $((started - e)) -le 15 ]; then echo "$p $pp $e $c" | cut -c1-240; fi
+      done
+      echo "## launchctl print system/com.apple.diagnosticd (the host's)"
+      host_health_as_root launchctl print system/com.apple.diagnosticd 2>&1 | head -n 60
+    else
+      echo "## no host diagnosticd"
+    fi
   } > "$file" 2>&1
 }
 
@@ -186,6 +252,7 @@ host_health_loop() {
   set +e +u +o pipefail
   local period="${HOST_HEALTH_PERIOD:-10}" stall="${HOST_HEALTH_STALL:-90}" output log size last_size=-1
   local last_growth previous stalls=0 sampled_since=-1 now last_line first_output="" census="${HOST_HEALTH_CENSUS:-120}"
+  local snapshot=""
   output="$host_health_directory/$host_health_name.log"
   log="$host_health_directory/$host_health_name.host.log"
   {
@@ -200,26 +267,29 @@ host_health_loop() {
   while :; do
     sleep "$period"
     now=$(date +%s)
-    # Rates over the time since the last line, which a stall's samples lengthen.
     host_health_line "$previous" "$((now - last_line))" >> "$log" 2>&1
     last_line=$now
     previous=$(cat "$host_health_directory/.$host_health_name.vm" 2> /dev/null || echo "$previous")
     if [ -f "$output" ]; then
       if [ -z "$first_output" ]; then first_output=$now; fi
       if [ "$census" != done ] && [ $((now - first_output)) -ge "$census" ]; then
-        host_health_census "$((now - first_output))"
+        host_health_census "$((now - first_output))" &
         census=done
       fi
       size=$(wc -c < "$output" 2> /dev/null | tr -d ' ')
       if [ "$size" != "$last_size" ]; then
         last_size=$size
         last_growth=$now
-      elif [ $((now - last_growth)) -ge "$stall" ] && [ "$sampled_since" != "$last_growth" ] && [ "$stalls" -lt 3 ]; then
+      elif [ $((now - last_growth)) -ge "$stall" ] && [ "$sampled_since" != "$last_growth" ] && [ "$stalls" -lt 3 ] \
+        && { [ -z "$snapshot" ] || ! kill -0 "$snapshot" 2> /dev/null; }; then
+        # In the background, one at a time: the loop goes on writing lines while the samples run, so a gap in the
+        # record is never the recorder waiting for its own samples (docs/04-test-plan.md §5).
         stalls=$((stalls + 1))
         sampled_since=$last_growth
         echo "# $(date -u +%H:%M:%S) xcodebuild's output has not grown for $((now - last_growth)) s: stall $stalls" \
           "sampled, $host_health_name.stall-$stalls.txt" >> "$log"
-        host_health_snapshot "$stalls" "$((now - last_growth))"
+        host_health_snapshot "$stalls" "$((now - last_growth))" &
+        snapshot=$!
       fi
     fi
   done

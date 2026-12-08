@@ -243,9 +243,43 @@ class DiagnoseTaskTests(support.ScriptTestCase):
         result = self.run_process(["bash", DIAGNOSE], usage_results="TestResults")
         self.assertEqual(result.returncode, 0, result.stderr)
         lines = result.stdout.splitlines()
-        self.assertIn("::error title=Simulator infrastructure::iOS: the UI-test runner died loading, before running"
-                      " a test (the host record above says what held the host)", lines)  # fmt: skip
+        self.assertIn("::error title=Simulator infrastructure::iOS: the UI-test runner died loading, and no test result"
+                      " followed (the host record above says what held the host)", lines)  # fmt: skip
         self.assertTrue(lines[-1].startswith("UI-test summary: 0 passed, 0 failed: none"))
+
+    def infrastructure(self, log):
+        self.write("TestResults/iOS.log", log)
+        result = self.run_process(["bash", DIAGNOSE], usage_results="TestResults")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return [line for line in result.stdout.splitlines() if "title=Simulator infrastructure" in line]
+
+    def test_a_loss_the_test_recovered_from_is_a_notice_not_the_failure(self):
+        """The job failed for testB, but testA had met a lost device and passed on its retry: an error naming the
+        simulator would send the reader away from testB."""
+        log = ("Test case 'ATests.testA()' started\n"
+               "Invalid device state\n"
+               "Test case 'ATests.testA()' failed on 'iPhone' (30.0 seconds)\n"
+               "Test case 'ATests.testA()' passed on 'iPhone' (12.0 seconds)\n"
+               "Test case 'ATests.testB()' failed on 'iPhone' (3.0 seconds)\n")  # fmt: skip
+        self.assertEqual(self.infrastructure(log), [
+            "::notice title=Simulator infrastructure::iOS: the simulator's runtime or device was lost under the run"
+            " (CoreSimulator, outside this repository), during ATests.testA, which passed later: it does not explain"
+            " this job's failure"])  # fmt: skip
+
+    def test_a_loss_in_the_failing_test_is_the_error(self):
+        log = ("Test Case '-[WatchwordUITests.ATests testA]' started.\n"
+               "Test runner operation never finished bootstrapping.\n"
+               "Test Case '-[WatchwordUITests.ATests testA]' failed (600.0 seconds).\n"
+               "Test Case '-[WatchwordUITests.ATests testA]' failed (600.0 seconds).\n")  # fmt: skip
+        self.assertEqual(self.infrastructure(log), [
+            "::error title=Simulator infrastructure::iOS: the UI-test runner died loading, during ATests.testA, which"
+            " failed: that failure is the simulator's, not the test's"])  # fmt: skip
+
+    def test_a_name_that_is_not_an_identifier_is_not_repeated(self):
+        log = "Invalid device state\nTest case 'ATests.test::error::x()' failed on 'iPhone' (1.0 seconds)\n"
+        (line,) = self.infrastructure(log)
+        self.assertIn("during a test, which failed", line)
+        self.assertNotIn("::error::x", line)
 
     def test_an_ordinary_failure_names_no_infrastructure(self):
         self.write("TestResults/iOS.log", "Testing failed:\n\tATests.testA() failed\n")

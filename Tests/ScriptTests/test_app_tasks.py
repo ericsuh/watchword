@@ -51,7 +51,12 @@ class AppTaskTestCase(support.ScriptTestCase):
     def setUp(self):
         super().setUp()
         self.install("xcodebuild", support.FAKE_XCODEBUILD)
-        self.install("xcrun", "#!/bin/sh\nexit 0\n")
+        # A device whose keyboard preset takes: `defaults read` answers what app:test writes (the introduction shown,
+        # the rest off); every other call succeeds.
+        self.install("xcrun", "#!/bin/sh\n"
+                     'if [ "$1 $2 $4 $5" = "simctl spawn defaults read" ]; then\n'
+                     '  if [ "$7" = DidShowContinuousPathIntroduction ]; then echo 1; else echo 0; fi\n'
+                     "fi\nexit 0\n")
         self.write("stub.log", "")
         os.makedirs(self.path("Apps", "Watchword.xcodeproj"))
         shutil.copytree(TASKS, self.path("mise-tasks", "app"))

@@ -16,24 +16,12 @@ set -uo pipefail
 results="$usage_results"
 shopt -s nullglob
 
-# Failures of the simulator itself, named as such so that nobody looks for a bug in a test (docs/04-test-plan.md §5,
-# "infrastructure failures are named"): its runtime lost under a running device (ios-sim-runtime-vanishes: two windows
-# in November 2026, several runner VMs at once; the runner image's or CoreSimulator's, not this repository's), and a
-# UI-test runner that died loading before any test (ios-runner-bootstrap-stall; the host record app:test prints says
-# what the host was doing). Read from app:test's copy of xcodebuild's output, never its host record; informational.
+# Failures of the simulator itself, named as such so that nobody looks for a bug in a test, and only where they explain
+# a failure (docs/04-test-plan.md §5, "infrastructure failures are named"; diagnose-infrastructure.py): a runtime or
+# device lost under the run (ios-sim-runtime-vanishes), a UI-test runner that died loading (ios-runner-bootstrap-stall).
+# Read from app:test's copies of xcodebuild's output, never its host record.
 classify_infrastructure() {
-  local log name
-  for log in "$results"/*.log; do
-    [ -f "$log" ] && [ ! -L "$log" ] || continue
-    name=$(basename "$log" .log)
-    case "$name" in *.host) continue ;; esac
-    if grep -q -E 'simulator runtime is not available|Unable to locate launchd_sim|Invalid device state|\(ipc/mig\) server died' "$log"; then
-      echo "::error title=Simulator infrastructure::$name: the simulator's runtime or device was lost under the run (CoreSimulator, outside this repository); the failures after it are not the tests'"
-    fi
-    if grep -q 'never finished bootstrapping' "$log"; then
-      echo "::error title=Simulator infrastructure::$name: the UI-test runner died loading, before running a test (the host record above says what held the host)"
-    fi
-  done
+  python3 -I "$(dirname "${BASH_SOURCE[0]}")/diagnose-infrastructure.py" "$results"/*.log || true
 }
 
 bundles=("$results"/*.xcresult)

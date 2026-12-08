@@ -50,8 +50,9 @@ if [ -z "$results" ] && [ "$retrying" = true ]; then
   scratch=$(mktemp -d)
   results="$scratch"
 fi
-# The host recorder (host-health.sh) never outlives the task, whichever way it ends.
-trap 'host_health_stop; if [ -n "$scratch" ]; then rm -rf "$scratch"; fi' EXIT
+record="" # where the iOS leg's host record and its copy of xcodebuild's output go (host-health.sh)
+# The host recorder (host-health.sh) never outlives the task, and its record is printed, whichever way the task ends.
+trap 'host_health_finish; if [ -n "$scratch" ]; then rm -rf "$scratch"; fi' EXIT
 if [ -n "$results" ]; then
   mkdir -p "$results"
   rm -f "$results/flaky-tests.txt" # an earlier run's
@@ -89,9 +90,11 @@ run_tests() { # run_tests <action> <scheme> <destination> <result bundle name> <
   elif [ "$retrying" = true ]; then
     args+=(-retry-tests-on-failure -test-iterations 2)
   fi
-  if [ -n "$results" ]; then
-    # The whole output beside the bundle too, for app:diagnose (the tests' STEP lines are in it) and flaky-tests.py.
-    xcodebuild "$action" "${args[@]}" "${package_arguments[@]}" "$@" 2>&1 | tee "$results/$name.log" || status=$?
+  # The whole output beside the bundle too, for app:diagnose (the tests' STEP lines are in it) and flaky-tests.py, and
+  # for the iOS leg's host recorder, which reads it to see a stall, with or without --results.
+  local copy="${results:-$record}"
+  if [ -n "$copy" ]; then
+    xcodebuild "$action" "${args[@]}" "${package_arguments[@]}" "$@" 2>&1 | tee "$copy/$name.log" || status=$?
   else
     xcodebuild "$action" "${args[@]}" "${package_arguments[@]}" "$@" || status=$?
   fi
@@ -131,19 +134,37 @@ report_flaky() { # report_flaky <name>: the tests of <results>/<name>.xcresult t
 # query waited. So, before the runner starts: the introduction counts as shown, slide to type is off (nothing to
 # introduce), and so are autocorrection, prediction and spell checking, which the tests do not use (they type exact
 # values) and which cost the app a round trip to the keyboard's service per key. The domains are the two the keyboard
-# reads (as Appium's simulator setup writes them). A write that fails fails the task: a device left as it was would
-# test something else than the rule says.
+# reads (as Appium's simulator setup writes them). Every value is read back: a write that fails, or a value that reads
+# back otherwise, fails the iOS leg before any test runs, since a device left as it was would test something else than
+# the rule says. It returns a status rather than relying on `set -e`, which a caller's `if` turns off.
+keyboard_preset="DidShowContinuousPathIntroduction:true KeyboardContinuousPathEnabled:false KeyboardAutocorrection:false
+  KeyboardPrediction:false KeyboardCheckSpelling:false"
 prepare_keyboard() { # prepare_keyboard <udid>
-  local domain
+  local domain setting key value expected found wrong=""
   for domain in com.apple.keyboard.preferences com.apple.Preferences; do
-    xcrun simctl spawn "$1" defaults write "$domain" DidShowContinuousPathIntroduction -bool true
-    xcrun simctl spawn "$1" defaults write "$domain" KeyboardContinuousPathEnabled -bool false
-    xcrun simctl spawn "$1" defaults write "$domain" KeyboardAutocorrection -bool false
-    xcrun simctl spawn "$1" defaults write "$domain" KeyboardPrediction -bool false
-    xcrun simctl spawn "$1" defaults write "$domain" KeyboardCheckSpelling -bool false
+    for setting in $keyboard_preset; do
+      key=${setting%%:*}
+      value=${setting#*:}
+      if ! xcrun simctl spawn "$1" defaults write "$domain" "$key" -bool "$value"; then
+        echo "::error::iOS: could not write the keyboard's $key in $domain on $1"
+        return 1
+      fi
+    done
   done
-  echo "Keyboard preferences on $1:"
-  xcrun simctl spawn "$1" defaults read com.apple.keyboard.preferences || true
+  echo "Keyboard preferences on $1, read back:"
+  for domain in com.apple.keyboard.preferences com.apple.Preferences; do
+    for setting in $keyboard_preset; do
+      key=${setting%%:*}
+      if [ "${setting#*:}" = true ]; then expected=1; else expected=0; fi
+      found=$(xcrun simctl spawn "$1" defaults read "$domain" "$key" 2> /dev/null) || found="(unreadable)"
+      echo "  $domain $key = $found"
+      if [ "$found" != "$expected" ]; then wrong="$wrong $domain $key=$found (wrote $expected);"; fi
+    done
+  done
+  if [ -n "$wrong" ]; then
+    echo "::error::iOS: the keyboard preset did not take on $1:$wrong the tests would run on a device the rule does not describe"
+    return 1
+  fi
 }
 
 resolve_packages
@@ -179,14 +200,18 @@ if [ "$platform" = ios ] || [ "$platform" = all ]; then
   # returns at once.
   if xcodebuild build-for-testing -project Apps/Watchword.xcodeproj -scheme Watchword-iOS \
     -destination "$destination" "${package_arguments[@]}" "${ios_signing[@]}"; then
-    xcrun simctl bootstatus "$udid" -b
-    prepare_keyboard "$udid"
-    run_tests test-without-building Watchword-iOS "$destination" iOS "${ios_signing[@]}" || failed="$failed iOS"
+    if ! xcrun simctl bootstatus "$udid" -b; then
+      echo "::error::iOS: the simulator $udid did not finish booting"
+      failed="$failed iOS(device)"
+    elif ! prepare_keyboard "$udid"; then
+      failed="$failed iOS(device)"
+    else
+      run_tests test-without-building Watchword-iOS "$destination" iOS "${ios_signing[@]}" || failed="$failed iOS"
+    fi
   else
     failed="$failed iOS(build)"
   fi
-  host_health_stop
-  host_health_report
+  host_health_finish
 fi
 
 check_resolved_packages "After testing" || failed="$failed packages(not the pinned commits)"

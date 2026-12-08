@@ -22,13 +22,29 @@ MAC_RUN = os.path.join(support.ROOT, ".github", "workflows", "mac-run.yml")
 UNLOCK = "WatchwordMacUITests/OnboardingTests/testUnlock()"
 
 # `xcrun xcresulttool get test-results tests --path <bundle> --compact`: prints $STUB_TESTS_JSON's file, or fails when
-# it is unset, as an xcresulttool that cannot read the bundle does. Anything else (simctl) succeeds. Every call is
-# appended to $STUB_XCRUN_LOG.
+# it is unset, as an xcresulttool that cannot read the bundle does. `simctl spawn <udid> defaults write <domain> <key>
+# -bool <value>` stores the value (unless <key> is $STUB_DEFAULTS_IGNORED, a write that does not take) and `defaults
+# read <domain> <key>` prints it as `defaults` does (1 or 0), or fails for a key never written. Anything else (simctl)
+# succeeds. Every call is appended to $STUB_XCRUN_LOG.
 FAKE_XCRUN = r'''#!/usr/bin/env python3
 import json, os, sys
 arguments = sys.argv[1:]
 with open(os.environ["STUB_XCRUN_LOG"], "a", encoding="utf-8") as log:
     log.write(json.dumps(arguments) + "\n")
+if arguments[:2] == ["simctl", "spawn"] and arguments[3:4] == ["defaults"]:
+    store = os.environ["STUB_XCRUN_LOG"] + ".defaults"
+    values = json.load(open(store)) if os.path.exists(store) else {}
+    key = arguments[5] + " " + arguments[6]
+    if arguments[4] == "write":
+        if arguments[6] != os.environ.get("STUB_DEFAULTS_IGNORED"):
+            values[key] = "1" if arguments[8] == "true" else "0"
+            json.dump(values, open(store, "w"))
+    elif arguments[4] == "read":
+        if key not in values:
+            sys.stderr.write("The domain/default pair does not exist\n")
+            sys.exit(1)
+        print(values[key])
+    sys.exit(0)
 if arguments == ["xcresulttool", "version"]:
     print("xcresulttool version 24051, format version 3.53 (current)")
     sys.exit(0)
@@ -308,6 +324,56 @@ class AppTestRetryTests(AppTaskTestCase):
         for domain in ("com.apple.keyboard.preferences", "com.apple.Preferences"):
             written = {call[6]: call[8] for call in writes if call[5] == domain and call[7] == "-bool"}
             self.assertEqual(written, expected, domain)
+        # Read back, every value in both domains, after the writes and before the tests.
+        reads = [call for call in calls if call[:5] == ["simctl", "spawn", "0000-SIM", "defaults", "read"]]
+        self.assertEqual({(call[5], call[6]) for call in reads},
+                         {(domain, key) for domain in ("com.apple.keyboard.preferences", "com.apple.Preferences")
+                          for key in expected})  # fmt: skip
+        self.assertTrue(all(calls.index(call) > calls.index(writes[-1]) for call in reads))
+        self.assertIn("  com.apple.Preferences KeyboardPrediction = 0", result.stdout)
+        self.assertEqual([call[0] for call in self.calls()].count("test-without-building"), 1)
+
+    def install_host_tools(self):
+        """Enough of the host recorder's tools that it runs here: vm_stat; the rest may be missing or Linux's."""
+        self.install("vm_stat", "#!/bin/sh\necho 'Mach Virtual Memory Statistics: (page size of 16384 bytes)'\n")
+
+    def test_a_keyboard_value_that_does_not_take_fails_the_leg_before_any_test(self):
+        """Round 1 printed the preferences and went on: a write that exited 0 without taking left the introduction in
+        place and the rule unchecked. And under `set -e` a failure there skipped the host record."""
+        self.install_host_tools()
+        result = self.run_tests(platform="ios", usage_simulator="0000-SIM", STUB_DEFAULTS_IGNORED="KeyboardPrediction",
+                                HOST_HEALTH_PERIOD="1")  # fmt: skip
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("::error::App tests failed: iOS(device)", result.stdout)
+        self.assertIn("::error::iOS: the keyboard preset did not take on 0000-SIM: com.apple.keyboard.preferences"
+                      " KeyboardPrediction=(unreadable) (wrote 0);", result.stdout)  # fmt: skip
+        self.assertNotIn("test-without-building", [call[0] for call in self.calls()])
+        self.assertIn("::group::iOS: the host while the tests ran (iOS.host.log)", result.stdout)
+
+    def test_a_device_that_does_not_boot_still_reports_the_host(self):
+        self.install_host_tools()
+        self.install("xcrun", FAKE_XCRUN.replace("import json, os, sys\n", "import json, os, sys\n"
+                                                 "if sys.argv[1:3] == ['simctl', 'bootstatus']: sys.exit(3)\n", 1))
+        result = self.run_tests(platform="ios", usage_simulator="0000-SIM", HOST_HEALTH_PERIOD="1")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("::error::iOS: the simulator 0000-SIM did not finish booting", result.stdout)
+        self.assertIn("::error::App tests failed: iOS(device)", result.stdout)
+        self.assertIn("::group::iOS: the host while the tests ran (iOS.host.log)", result.stdout)
+        self.assertEqual(self.read("stub.log").count('"test-without-building"'), 0)
+
+    def test_without_results_the_recorder_still_reads_the_tests_output(self):
+        """`app:test ios --repeat 5` with no --results: round 1 copied xcodebuild's output only into --results, so the
+        recorder, which reads <record>/iOS.log, saw no stall and took no census. The tests' output here lasts three
+        seconds and the census is due at once, so it is taken only if the recorder can read the output."""
+        self.install_host_tools()
+        self.install("xcodebuild-stand-in", support.FAKE_XCODEBUILD)
+        self.install("xcodebuild", '#!/bin/sh\n"$(dirname "$0")/xcodebuild-stand-in" "$@"\nstatus=$?\n'
+                                   'if [ "$1" = test-without-building ]; then sleep 3; fi\nexit $status\n')
+        result = self.run_tests(platform="ios", usage_simulator="0000-SIM", usage_results="", usage_repeat="5",
+                                HOST_HEALTH_PERIOD="1", HOST_HEALTH_CENSUS="0")  # fmt: skip
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(any(line.startswith("::group::iOS: census at ") for line in result.stdout.splitlines()),
+                        result.stdout)  # fmt: skip
 
 
 class FlakyHelperTests(support.ScriptTestCase):
