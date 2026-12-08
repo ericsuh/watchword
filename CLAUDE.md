@@ -1323,8 +1323,33 @@ directions are tested; keep both when adjusting constants.
 - swift-format with `.swift-format` is a CI gate: 120-column lines, 4 spaces, ordered imports,
   no block comments, no semicolons.
 
+## Fixes: write the rule and the approach down first
+
+Any nontrivial fix starts as text, not code (`docs/03-implementation-plan.md`, working agreements). Nontrivial means
+anything beyond a typo or a change whose correctness is evident from the diff alone: every fix to sync, crypto,
+sharing, the Keychain or the vault session, every fix for a review finding, and every flaky-test fix. Before editing,
+write down:
+
+1. **The rule.** The invariant the fix restores or establishes, stated so a reviewer can check code against it ("a
+   version leaves the bands only when the store's row contains it, a deletion that saw it erases it, or the person
+   discards it"), with the existing rule it belongs to (a section of `docs/02-architecture.md`, an ADR, or the
+   invariant lists here) or a note that it is new.
+2. **The approach.** What changes, every path that can reach the state the rule governs (all the exits, not the one
+   the finding named), and what the fix deliberately leaves alone.
+3. **The tests.** Which tests fail before the fix and pass after, and the mutants they must kill.
+
+The rule goes into the doc that owns it in the same pull request; the rule and the approach go into the commit message.
+A review checks the code against the written rule and re-audits every path the approach lists. Rounds of fixes that
+skipped this step kept adding bugs to the mechanisms they introduced; rounds that started from the rule converged.
+
 ## Tests
 
+- **Flaky tests are bugs.** A test that fails and then passes with nothing changed points at a test that is poorly
+  abstracted, misses a checkpoint (it acts before the state it needs exists), leaves asynchronous work unawaited or
+  undetected, or sits on unreliable test infrastructure. CI retries a failed app test once (`mise run app:test`), but a
+  retry is a safety net: a test that passed only on a retry is reported (the job summary and a `::warning::`), and is
+  fixed at its root cause on its own branch and worktree, following the rule-first policy above, so that it never needs
+  the retry. Never fix a flake with a longer timeout, a sleep, or a skip.
 - **Swift Testing** for new suites: `@Suite("display name")`, `@Test("behaviour sentence", arguments:)`.
   Parameterised tests over two sequences use `zip(a, b)`, not two `arguments:` labels.
 - **XCTest** survives in `WatchwordMatchingTests` only. Both frameworks must keep executing tests —

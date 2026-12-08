@@ -745,6 +745,11 @@ VaultSession", the screen models in "Screen models: sharing", and the adversaria
   test and must be reviewed by a second person.
 - No new third-party dependency without an ADR.
 - `docs/` is updated in the same pull request as the behaviour it describes.
+- A nontrivial fix writes down the rule it restores, its approach (every path that reaches the governed state) and the
+  tests that fail before it, before any code changes (`CLAUDE.md`, "Fixes: write the rule and the approach down
+  first"). Reviews check the code against that written rule.
+- A flaky test is a bug. The retry CI makes is a safety net that reports what it caught; each test that needed it is
+  fixed at its root cause on its own branch, never by a longer timeout, a sleep or a skip.
 - A pull request that adds or changes a screen adds it to the screenshot tour (`04-test-plan.md` §5.1: one
   `Screens.capture` line in `ScreenshotTourTests`) and carries the `screenshots` label, so its screens are captured
   on both platforms and linked from the pull request for review by eye (`screenshots.yml`).
