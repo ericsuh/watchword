@@ -2151,9 +2151,12 @@ public actor BandSyncEngine {
         return !error.stopsSync
     }
 
-    /// Errors that end the sync where it stands: local storage, and a transport that cannot be used now.
+    /// Errors that end the sync where it stands: local storage, and a transport that cannot be used now. Local storage
+    /// is any `StorageFailure`, as in the log engine: `SQLiteRecordStore` lets its connection's failure through from a
+    /// read or a commit, and a keyring or merger that reads the store passes it on (review K3-3). Never the keyring's
+    /// answer about the vault, never a band or record refused.
     static func isFatal(_ error: any Error) -> Bool {
-        if error is RecordStoreError { return true }
+        if error is any StorageFailure { return true }
         if let error = error as? SyncTransportError { return error.stopsSync }
         if error is BandSyncError { return true }
         return false

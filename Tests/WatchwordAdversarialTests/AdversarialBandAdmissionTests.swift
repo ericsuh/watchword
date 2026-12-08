@@ -38,6 +38,34 @@ private struct ForeignAdmitMerger: BandRecordMerger {
     }
 }
 
+/// A record store that throws `error` at every read of one record (`record(_:)`) while armed, and is `base` otherwise:
+/// a database failing under one row (`DiskFailure`), or a store answering with an error of no type the engine knows.
+private actor TrippingRecordStore: RecordStore {
+    let base: InMemoryRecordStore
+    private var armed: (key: RecordKey, error: any Error)?
+
+    init(base: InMemoryRecordStore) { self.base = base }
+
+    func arm(_ key: RecordKey, _ error: any Error & Sendable) { armed = (key, error) }
+
+    func disarm() { armed = nil }
+
+    func loadAccount() async throws -> AccountRecord? { await base.loadAccount() }
+
+    func record(_ key: RecordKey) async throws -> StoredRecord? {
+        if let armed, armed.key == key { throw armed.error }
+        return await base.record(key)
+    }
+
+    func records(in vaultID: UUID, kind: EnvelopeKind) async throws -> [StoredRecord] {
+        await base.records(in: vaultID, kind: kind)
+    }
+
+    func commit(_ change: StoreChange) async throws { try await base.commit(change) }
+
+    func eraseAll() async throws { await base.eraseAll() }
+}
+
 /// The ninth review of ADR 0011's phase 1, finding K4-1: only the merger's verdict on a version's bytes
 /// (`BandAdmissionError.doesNotOpen`) refuses a band for its bytes. Part of "Adversarial: sync state (prototype)".
 ///
@@ -47,10 +75,11 @@ private struct ForeignAdmitMerger: BandRecordMerger {
 /// carrier happened to write the band again: a delay any device could be held in by its own momentary failure.
 extension AdversarialBandSyncTests {
     private static func admittingEngine(
-        of client: BandTestClient, household: BandHousehold, switchboard: MergeSwitch
+        of client: BandTestClient, household: BandHousehold, switchboard: MergeSwitch,
+        store: (any RecordStore)? = nil
     ) -> BandSyncEngine {
         BandSyncEngine(
-            vaultID: H.vault, deviceID: client.deviceID, store: client.store, stateStore: client.stateStore,
+            vaultID: H.vault, deviceID: client.deviceID, store: store ?? client.store, stateStore: client.stateStore,
             transport: household.base, keyring: client.keyring,
             merger: ForeignAdmitMerger(base: FakeItemMerger(keyring: client.keyring), switchboard: switchboard),
             configuration: BandSyncConfiguration(schemaVersions: BandTestClient.schemaVersions))
@@ -177,5 +206,89 @@ extension AdversarialBandSyncTests {
         try await late.pull()
         #expect(try await late.item(far).title == "far above")
         #expect(try await late.item(near).title == "the edit that dirties the band")
+    }
+}
+
+/// The twelfth review of ADR 0011's phase 1: finding R12-2: a failure of local storage stops the band sync, as the log
+/// engine's.
+extension AdversarialBandSyncTests {
+    /// Y, a second installation's item in this device's band 5, and Z, this installation's own edit there, with the
+    /// engine reading `store` (over `a`'s): what the own-band tests below start from.
+    private static func secondInstallation(
+        _ household: BandHousehold, store: TrippingRecordStore, seed: UInt64
+    ) async throws -> (engine: BandSyncEngine, y: UUID, z: UUID, location: BandLocation) {
+        let a = household.devices[0]
+        var generator = SeededGenerator(seed: seed)
+        let engine = Self.admittingEngine(
+            of: a, household: household, switchboard: MergeSwitch(failing: []), store: store)
+        try await engine.sync()
+        let second = await household.device(a.deviceID)
+        try await second.pull()
+        let y = try await H.id(inBand: 5, of: a, using: &generator)
+        try await second.save(H.login(y, title: "the second installation's"))
+        #expect(try await second.sync().bandsWritten.contains(5))
+        let z = try await H.id(inBand: 5, of: a, using: &generator)
+        try await a.save(H.login(z, title: "this installation's"))
+        return (engine, y, z, BandLocation(vaultID: H.vault, device: a.deviceID, index: 5))
+    }
+
+    /// Review finding R12-2, another device's band. Threat: none; a database that fails (a full disk, a damaged file)
+    /// under the row a join reads. `SQLiteRecordStore` throws its connection's failure (a `StorageFailure`, not a
+    /// `RecordStoreError`), which the band engine took for a refusal of the record: kept aside in the quarantine against
+    /// its carrier's share, and reported as a malformed entry. A failure of the storage itself stops the sync, nothing is
+    /// refused or kept aside for it, and the next sync joins the record.
+    @Test("a storage failure reading another device's record stops the band sync, and nothing is refused for it")
+    func storageFailureInAnotherDevicesBandStopsTheSync() async throws {
+        let household = await H.make(2)
+        let (a, b) = (household.devices[0], household.devices[1])
+        try await household.settle()
+        let store = TrippingRecordStore(base: a.store)
+        let engine = Self.admittingEngine(
+            of: a, household: household, switchboard: MergeSwitch(failing: []), store: store)
+        try await engine.sync()
+        var generator = SeededGenerator(seed: 0x5212)
+        let x = UUID.seeded(using: &generator)
+        try await b.save(H.login(x, title: "B's"))
+        try await b.sync()
+        let name = BandLocation(vaultID: H.vault, device: b.deviceID, index: try await b.band(of: x)).name
+        await store.arm(RecordKey(recordID: x, kind: .item), DiskFailure())
+        let accepted = try await engine.currentState().accepted[name]
+
+        await #expect(throws: DiskFailure.self) { try await engine.pull() }
+        let state = try await engine.currentState()
+        #expect(state.quarantine.isEmpty)
+        #expect(state.accepted[name] == accepted && state.refused[name] == nil)
+
+        await store.disarm()
+        let healed = try await engine.pull()
+        #expect(healed.fetched == 1 && healed.recordsRefused.isEmpty)
+        #expect(try await a.item(x).title == "B's")
+    }
+
+    /// Review finding R12-2, an own band. Threat: none; a database that fails under the row the join of this device's own
+    /// band reads. Taken for a refusal of the reader's own before admission, it held the band back (R11-2) and kept the
+    /// version aside. It stops the sync: the copy on the transport is as it was, nothing is stashed or kept aside, and the
+    /// next sync joins the version and writes the band with both.
+    @Test("a storage failure reading an own band's record stops the band sync, and nothing is stashed for it")
+    func storageFailureInAnOwnBandStopsTheSync() async throws {
+        let household = await H.make(1)
+        try await household.settle()
+        let store = TrippingRecordStore(base: household.devices[0].store)
+        let (engine, y, z, location) = try await Self.secondInstallation(household, store: store, seed: 0x5213)
+        let copy = await household.base.allObjects[location.name]
+        await store.arm(RecordKey(recordID: y, kind: .item), DiskFailure())
+
+        await #expect(throws: DiskFailure.self) { try await engine.sync() }
+        #expect(await household.base.allObjects[location.name] == copy)
+        let state = try await engine.currentState()
+        #expect(state.quarantine.isEmpty)
+        #expect(state.stash.keys.allSatisfy { $0.recordID != y })
+
+        await store.disarm()
+        let healed = try await engine.sync()
+        #expect(healed.bandsWritten.contains(5))
+        let a = household.devices[0]
+        #expect(try await a.item(y).title == "the second installation's")
+        #expect(try await a.item(z).title == "this installation's")
     }
 }
