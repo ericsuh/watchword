@@ -164,6 +164,9 @@ public struct BandSyncReport: Sendable {
     /// the port does not name). The engine asks once, before it lists anything (`currentKeyID`), and stops wherever a
     /// later keyed call gives one of these: the band in hand is not joined, nothing of it is kept aside or
     /// remembered, nothing more is fetched and nothing is written. The next sync asks again. `locked` is `locked`.
+    /// Every stop leaves the saved state as it was committed before the band in hand, with one exception: a stop at
+    /// the seal leaves the counter that write reserved used (`BandSyncState.counter`, as `locked` there does, review
+    /// K3-6). That is harmless: readers' high water and floors come from written bands, and no band names it.
     public var stoppedBy: SyncKeyringError?
     /// The store changed under a band's join (the person saved meanwhile): nothing of that band was applied, and the
     /// next sync fetches it again. Each band's join is committed alone, so the other bands stand (review finding 15).
@@ -413,7 +416,10 @@ public actor BandSyncEngine {
         // Asked once, before anything is listed (review K1-2): a vault the keyring does not serve (a shared one,
         // §7.11) is not listed, fetched, refused, kept aside or remembered, and the report says so; one it cannot yet
         // say it serves, or a locked one, is left whole for a later sync. A key not held yet is no reason to stop:
-        // bands sealed under a key this device holds can still be read.
+        // bands sealed under a key this device holds can still be read. Locked is `locked`, never `stoppedBy`, and
+        // ends the pull of every vault, the Personal one's included, since `currentKeyID` needs the keys (review
+        // K3-7): nothing is staged while locked, so nothing is lost. Staging while locked (phase 2) needs a question
+        // here that works locked and tells "locked" from "not served", as `verifyBand` does.
         do {
             _ = try await keyring.currentKeyID(vaultID: vaultID)
         } catch SyncKeyringError.locked {

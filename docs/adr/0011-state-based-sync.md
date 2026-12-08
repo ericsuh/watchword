@@ -1081,7 +1081,9 @@ reader differed from the devices before republishing.
 domain, the band digest with Python `hmac` known-answer vectors); the engine switch in `VaultSession` and the adapted
 `LongRunningVaultSimulationTests`; scan status and vault metadata in the bands (`KindRoutingMerger` conforming to
 `BandRecordMerger`); sharing configured (`configureSharing`) before any band pass on every device of the account,
-since until it is the keyring defers every vault but the Personal one (review K2-2, §7.11); the writer of a band entry
+since until it is the keyring defers every vault but the Personal one (review K2-2, §7.11); the log kept for every
+vault the band keyring refuses, since a `.ledger` row A8 plants closes a private vault to bands (review K3-5); a pull
+precheck that tells "locked" from "not served" for staging while locked (review K3-7); the writer of a band entry
 in its authenticated context (Info G); persistent, signed band
 state, quarantine, stash and recorded deletions, and the Keychain counter reservation; the quarantine's screen;
 staging while locked; the write admission of decision 3 and P4; re-banding under a rotated key, handing on by record;

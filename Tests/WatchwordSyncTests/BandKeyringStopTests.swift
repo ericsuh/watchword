@@ -607,9 +607,15 @@ struct BandKeyringStopTests {
         } else {
             await reader.keyring.answerAtStart(SyncKeyringError.notPermitted(H.vault))
         }
+        let before = try await reader.engine.currentState()
         let report = try await reader.engine.publish()
         #expect(report.stoppedBy == .notPermitted(H.vault), "\(String(describing: operation))")
         #expect(report.bandsWritten.isEmpty, "\(String(describing: operation))")
+        // Review K3-6: a stop at the seal leaves the counter it reserved used, as `locked` there does; no band names
+        // it, so no reader's high water or floor moves. Every other stop reserves none.
+        let after = try await reader.engine.currentState()
+        #expect(after.counter == before.counter + (operation == .seal ? 1 : 0), "\(String(describing: operation))")
+        #expect(after.ownCounters == before.ownCounters && after.ownTokens == before.ownTokens)
 
         await reader.keyring.arm(nil)
         await reader.keyring.answerAtStart(nil)

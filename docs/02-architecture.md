@@ -1767,20 +1767,37 @@ engine yet; the engine switch is a later slice. Built and tested on Linux only (
   an owner's never-rotated shared vault from a private one), while locked after a relaunch (the load needs the keys),
   and after a read that failed. **The engine switch must therefore configure sharing (`configureSharing` over the App
   Group's `sharing.sqlite`) before any band pass, on every device of the account**, or every vault but the Personal
-  one waits on the log. A lock that lands during the load is `locked`, not `trustedKeyUnavailable`.
-- **Costs of that** (review K2-3). A band download while locked after a relaunch fetches nothing for the account's
-  other private vaults (Work and the rest) until the first unlock, where the log's `syncVerify` verifies them locked: a
-  known availability cost, accepted for failing closed. A sharing state that cannot be read is read again at most
-  once per `VaultSession.bandSharingRetryInterval` (60 s) at the same lock epoch and load generation, not at every
-  per-record `bandDigest`; a lock, a new configuration, a pin made or a clock set back retries at once, and every
-  answer meanwhile is `trustedKeyUnavailable`.
+  one waits on the log. A lock that lands during the load is `locked`, not `trustedKeyUnavailable`. **It must also
+  keep the log available to every vault the band keyring refuses** (review K3-5): `listedVaults` grows from the local
+  sharing state alone, whose `.ledger` rows A8 can plant under a private vault's ID, and it is never narrowed in the
+  session. Such a row closes that vault to bands, fail-closed, only while the vault stays on the log; a switch that took
+  a refused vault off the log would turn the planted row into a stall of its sync (no worse than A8 deleting the store,
+  but a new way to cause one).
+- **Costs of that** (review K2-3). A sharing state that cannot be read is read again at most once per
+  `VaultSession.bandSharingRetryInterval` (60 s) at the same lock epoch and load generation, not at every per-record
+  `bandDigest`; a lock, a new configuration, a pin made or a clock set back retries at once, and every answer
+  meanwhile is `trustedKeyUnavailable`. A new configuration moves the load generation, so a load of the earlier
+  configuration's store still in flight settles nothing for it: it neither marks the state loaded nor records a failure
+  (review K3-1).
+- **A locked pull reads nothing, for any vault** (review K3-7). The engine's first question, `currentKeyID`, needs the
+  keys, so a locked session ends a band pull before anything is listed, the Personal vault's included, and the report
+  says `locked`, not `stoppedBy`: being locked is no answer about whether bands serve the vault. Before review K1-2 a
+  locked pull listed, verified and fetched up to the first band that needed a key, and staged nothing, so nothing is
+  lost; meanwhile the log's `syncVerify` verifies every private vault locked, a known availability cost accepted for
+  failing closed. Phase 2's staging while locked (ADR 0011) needs a precheck that works locked and tells "locked" from
+  "not served": `verifyBand` is the model, since it needs public state only. Even so, after a relaunch every vault but
+  the Personal one stays `trustedKeyUnavailable` until the first unlock loads the sharing state (the load needs the
+  keys); after a lock in the same launch the markers and the loaded state are kept, and the answer is known.
 - **What the engine does with the answer** (review K1-2). It asks once, with `currentKeyID`, before it lists anything:
   on `notPermitted` the pass stops and the report says so (`BandSyncReport.stoppedBy`), with nothing fetched, refused,
   kept aside or remembered, and no publish; on `trustedKeyUnavailable` or `locked` the pass is left for a later sync.
   A vault that stops being served part-way (a marker loaded by a concurrent call) ends the pass where it stands: the
   band in hand is neither joined nor remembered, and no record of it is kept aside. An error of a type the port does
   not name is reported as `keyring(.other)`, never as a malformed band, and ends the pass the same way, a pull's or a
-  publish's (review K3-3). A local storage failure is not the keyring's: any `StorageFailure` (`SQLiteRecordStore`
+  publish's (review K3-3). Every stop leaves the saved state as it was committed before the band, retry or join in
+  hand, with one exception: a stop at the seal leaves the counter that write reserved used (`BandSyncState.counter`), as
+  `locked` there does (review K3-6). That is harmless: readers' high water and floors come from written bands, and no
+  band names the counter. A local storage failure is not the keyring's: any `StorageFailure` (`SQLiteRecordStore`
   lets its connection's failure through, and a keyring or merger that reads the store passes it on) ends the sync as
   a thrown error, as in the log engine, wherever it arrives; a transport's error keeps its own handling.
 - **Open.** A band entry's `device` (who wrote the record version) is the carrier's claim, not authenticated per entry;
