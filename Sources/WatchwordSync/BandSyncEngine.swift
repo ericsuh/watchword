@@ -59,6 +59,10 @@ public enum BandSyncError: Error, Equatable, Sendable {
     /// The store lists none of this device's bands although it enrolled: a reset (§7.10). Nothing is uploaded unasked;
     /// phase 2 wires the person's answer (open question 4).
     case resetSuspected
+    /// The keyring failed with an error the port does not name (`SyncKeyringError.other`): neither a deferral, nor the
+    /// bytes' fault, nor storage. The sync stops where it stands, as PR #25's engine stops its pass (review finding
+    /// R12-3): nothing is refused, kept aside or remembered for it, and the next sync asks again.
+    case keyringFailure
 }
 
 /// Why a band was ignored whole (ADR 0011, "Band contents and integrity").
@@ -420,10 +424,23 @@ public actor BandSyncEngine {
     // MARK: - Assignment
 
     /// A record's band under `keyID` (ADR 0011, "Bands"), through the keyring, which alone holds the band key.
+    ///
+    /// The keyring's answer is classified here, once, for every caller (review finding R12-3): a deferral (the vault
+    /// locked, a key not held) and a failure of local storage pass through; any other error is the keyring's failure,
+    /// never the record's or the band's (`bandDigest` names no other), and becomes `BandSyncError.keyringFailure`, which
+    /// ends the sync where it stands: nothing is refused, kept aside, held, parked or remembered for it (PR #25's rule,
+    /// which ends the pass with a report instead).
     func band(of recordID: UUID, keyID: UUID) async throws -> Int {
         let key = DigestKey(recordID: recordID, keyID: keyID)
         if let digest = digests[key] { return BandFormat.band(ofDigest: digest, bandCount: configuration.bandCount) }
-        let digest = try await keyring.bandDigest(of: recordID, vaultID: vaultID, keyID: keyID)
+        let digest: UInt64
+        do {
+            digest = try await keyring.bandDigest(of: recordID, vaultID: vaultID, keyID: keyID)
+        } catch let error where Self.isFatal(error) || Self.defers(error) {
+            throw error
+        } catch {
+            throw BandSyncError.keyringFailure
+        }
         digests[key] = digest
         return BandFormat.band(ofDigest: digest, bandCount: configuration.bandCount)
     }
@@ -2203,12 +2220,15 @@ public actor BandSyncEngine {
         }
     }
 
+    /// Why a band or record was refused, as the report names it. An error of a type the engine does not know reached it
+    /// through a keyring call, and is the keyring's failure, never the bytes': `.keyring(.other)`, not intrinsic, never
+    /// a malformed band (review K1-2).
     static func reason(_ error: any Error) -> BandRejectionReason {
         if let reason = error as? BandRejectionReason { return reason }
         if let error = error as? BandFormatError { return .format(error) }
         if let error = error as? EnvelopeError { return .envelope(error) }
         if let error = error as? SyncKeyringError { return .keyring(error) }
-        return .format(.malformedEntry)
+        return .keyring(.other)
     }
 
     static func distinct(_ copies: [[UInt8]]) -> [[UInt8]] {
