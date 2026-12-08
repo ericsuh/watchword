@@ -199,6 +199,21 @@ public struct BandPayload: Sendable, Hashable {
     /// What a record ID, kind and flags take in a band's encoding, before the live version and the erasure.
     static let entryPrefixLength = 16 + 1 + 1
 
+    /// The length of `encoded()` for a band holding `records` and nothing passed over, without encoding it (review
+    /// finding R8-2): the header, then each record's entry. The one measure of a band's length, used by the engine's
+    /// store-only decision and pinned against `encoded()` by `BandFormatTests` (review finding R9-4: the engine used
+    /// to sum the lengths itself, a second copy no test pinned). Exact for records of distinct keys, which `encoded()`
+    /// never deduplicates; a record's row and erasure are one entry, so a caller groups them into one `BandRecord`.
+    static func measuredLength(of records: some Sequence<BandRecord>, bandCount: Int) -> Int {
+        records.reduce(headerLength(bandCount: bandCount)) { $0 + entryLength(of: $1) }
+    }
+
+    /// What one record's entry takes in a band's encoding: its record ID, kind and flags, then the live version and the
+    /// erasure, each where it has one.
+    static func entryLength(of record: BandRecord) -> Int {
+        entryPrefixLength + (record.row.map(encodedLength(of:)) ?? 0) + (record.erasure.map(encodedLength(of:)) ?? 0)
+    }
+
     /// What a live version takes in an entry (`entry(_:)`): key ID, version, device, the envelope's length and the
     /// envelope.
     static func encodedLength(of row: StoredRecord) -> Int {

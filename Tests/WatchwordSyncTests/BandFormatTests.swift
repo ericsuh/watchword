@@ -185,7 +185,8 @@ struct BandFormatTests {
 
     /// Review finding R8-2: the publish decides a band too large from the store's records before fetching its own copy,
     /// by measuring the encoding instead of building it. That is sound only while the measure is the encoding's length,
-    /// for every band count and every mix of live versions and erasures.
+    /// for every band count and every mix of live versions and erasures. The engine measures with this same function
+    /// (review finding R9-4), so the two cannot drift apart.
     @Test("a band's encoded length is its header and each entry's measured length", arguments: [1, 16, 32, 256])
     func encodedLengthIsMeasured(_ bandCount: Int) {
         let records = [Self.record(1), Self.record(2, erased: true), Self.record(3, live: false, erased: true)]
@@ -194,11 +195,7 @@ struct BandFormatTests {
             let payload = BandPayload(
                 vaultID: Self.vault, device: Self.device, index: 0, bandCount: bandCount, counter: .max,
                 counters: Array(repeating: .max, count: bandCount), records: chosen)
-            let measured = chosen.reduce(BandPayload.headerLength(bandCount: bandCount)) { length, record in
-                length + BandPayload.entryPrefixLength + (record.row.map(BandPayload.encodedLength(of:)) ?? 0)
-                    + (record.erasure.map(BandPayload.encodedLength(of:)) ?? 0)
-            }
-            #expect(payload.encoded().count == measured)
+            #expect(payload.encoded().count == BandPayload.measuredLength(of: chosen, bandCount: bandCount))
         }
     }
 

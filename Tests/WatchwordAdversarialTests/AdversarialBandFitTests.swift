@@ -194,9 +194,10 @@ extension AdversarialBandSyncTests {
     /// later sync, quiet or not, fetched its own copy whole (up to 64 MiB at the default limit), joined it and encoded it
     /// `log2(slots) + 1` times before finding it too large again: M filling k bands cost each device editing in them k
     /// such downloads at every sync. Now a band whose store records alone pass the room is decided too large from the
-    /// store before anything is fetched: reported at every sync, fetched and uploaded never, and written once the
-    /// store's records shrink.
-    @Test("a band too large for its store's records is reported at every sync and never fetched for it")
+    /// store, once its own copy has been joined over the store's records as they are (review finding R9-1): reported
+    /// at every sync, its own copy fetched once after the store changed and never at a quiet sync, uploaded never, and
+    /// written once the store's records shrink.
+    @Test("a band too large for its store's records is reported at every sync and not fetched at a quiet one")
     func tooLargeBandIsNotFetchedAtEverySync() async throws {
         let household = await H.make(1)
         let a = household.devices[0]
@@ -219,10 +220,12 @@ extension AdversarialBandSyncTests {
         }
         try await a.store.commit(StoreChange(upserts: rows))
         try await a.edit(first) { $0.title = "edited" }
-        for _ in 0..<3 {
+        for round in 0..<3 {
             let report = try await engine.sync()
             #expect(report.ownBandsTooLarge.map(\.index) == [5])
-            #expect(report.fetched == 0 && report.uploadedBytes == 0 && report.bandsWritten.isEmpty)
+            // The first publish after the store changed joins the band's own copy over it; a quiet one fetches nothing.
+            #expect(report.fetched == (round == 0 ? 1 : 0), "round \(round)")
+            #expect(report.uploadedBytes == 0 && report.bandsWritten.isEmpty)
         }
         #expect(try await engine.currentState().dirtyBands == [5])
         // Once the store's records fit again, the band is written, the edit with it.
