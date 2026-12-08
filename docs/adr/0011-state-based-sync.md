@@ -720,7 +720,12 @@ tests, and R13-4 is in R13-3's commit message. A fourteenth found one Low, R14-1
 the flag of a copy left unread, so its passed-over entries were added to the own slot at every write instead of
 replacing them), and Info findings R14-2 (the claim that the band bounds marked own entries), R14-3 (the share's
 sizing), R14-4 (four mutants no test killed) and R14-5 (wording and costs): R14-1 and R14-4 are fixed, with tests, and
-R14-2, R14-3 and R14-5 are recorded below. R7-1, the earlier Medium, is
+R14-2, R14-3 and R14-5 are recorded below. A fifteenth found no fault in the code: one Low, R15-1 (R14-1 was pinned on
+one of the three arms that hold a band, so the deferral arm, R13-2's threat in production form, and the arm for a
+reader's own error could go back to adding with every test passing), and Info findings R15-2 (a held band costs two
+fetches, joins and passes over the stash per sync, not one) and R15-3 (wording); R15-1 is fixed by running
+`heldBandReplacesItsPassedOverEntries` once per arm, and R15-2 and R15-3 are recorded below (`deferred` lists
+occasions, so it is not de-duplicated; `ownTokens` stays, as a record tests read). R7-1, the earlier Medium, is
 older than the seventh round: a publish sealed a band before measuring it at least since the fifth, and only this
 round's claims about the fit made it matter. After the fourth,
 retired-ID clean-up was taken out of the prototype (about 500 lines of `Sources/WatchwordSync/Band*.swift`), and with
@@ -1202,8 +1207,10 @@ still holds everything it held; that needs a design.
   writes one and every reader queries by the kinds it carries. The log engine refuses kind 128 either way.
 - *The stash only grows,* bounded per carrier in entries and bytes, the bound multiplied by the devices revoked here
   (the bands written on need the entries of revoked carriers) and not applied to this device's own entries. Of those,
-  what it passes over is replaced by each later copy of its band read whole, a band held past the share below included
-  (review finding R14-1, `heldBandReplacesItsPassedOverEntries`); what it opened and could not join is carried beside in
+  what it passes over is replaced by each later copy of its band read whole, record by record (a record no later copy
+  carries keeps its entries, which may be waiting for room), a band held past the share below included, whichever of
+  the record loop's three arms held it (review findings R14-1 and R15-1, `heldBandReplacesItsPassedOverEntries`, run
+  once per arm); what it opened and could not join is carried beside in
   its bands as far as their size allows and kept here until a join succeeds, and nothing else bounds it: the band bounds
   what is written, not what is stashed (review finding R14-2), so a second installation whose versions open here and
   whose merges keep failing adds one per edit. Counting those in the share below too, so that past it a failed merge
@@ -1212,12 +1219,17 @@ still holds everything it held; that needs a design.
   finding R13-2; R14-4, `unopenedShareCountsBytes`, `unopenedShareCountsOnlyUnopenedVersionsOfCarriedKinds`). R only
   grows (a revoked ID never returns), so that share does too, and its byte half, `(1 + R)^2` times 16 MiB (64 MiB after
   one revocation, 256 MiB after three, 1 GiB after seven), bounds nothing a phone holds after a few revocations; the
-  stash as a whole is O((T + R)(1 + R)S) for T trusted carriers and a bound S (review finding R14-3). The sizing is
+  shares as a whole are O((T + R)(1 + R)S) for T trusted carriers and a bound S (review finding R14-3), beside this
+  device's marked own entries above, which no share bounds (review finding R15-3). The sizing is
   sufficient, not tight: an exact one, `(1 + R)` times the bound plus what the revoked carriers' slots hold now
   (`BandStash.shares`, O(R) a count), is a phase-2 option, once it is checked against every way a revoked slot can
-  shrink. A band held past that share costs one pass over the whole stash at every sync (`unopenedRoom` counts every
-  slot the first time a band needs room, and a held band needs it at each fetch): not the common path, but it lasts as
-  long as the hold, and an incremental count beside `BandStash.shares` removes it (phase 2; review finding R14-5). A
+  shrink. A band held past that share is fetched and joined twice at every `sync()`: at the pull, since a held band is
+  not remembered, and at the publish's join, since it stays dirty. So each sync costs two downloads of the band, two
+  joins of it and two passes over the whole stash (`unopenedRoom` counts every slot the first time a band needs room,
+  and a held band needs it at each fetch), and names the band twice in `deferred`, which lists occasions, not bands
+  (review finding R15-2; a pull alone costs one of each). It is not the common path, but it lasts as long as the hold.
+  An incremental count beside `BandStash.shares` removes the passes, and skipping the publish's join of a band the
+  same sync's pull held under the same token removes the second fetch (both phase 2; review findings R14-5 and R15-2). A
   chain of hand-ons through several older devices, each revoked in turn, is bounded by each one's band size alone.
 - *The hand-on maps a retired device's band index to the same index here,* which holds only under one key: re-banding at
   a rotation (phase 2) must hand on by record.
