@@ -345,8 +345,8 @@ struct AdversarialVaultSyncTests {
     /// open: altered ciphertext, a cut envelope, a row moved to another record. The production sealer must say so as
     /// the bytes' (`BandAdmissionError.doesNotOpen`), and only then: a key this device does not hold at all, or a
     /// locked vault, is the reader's own, so that a genuine band is never remembered refused for its bytes because of a
-    /// failure of this device's. A key it holds for another vault is the bytes' (review finding R10-2: key IDs are
-    /// unique across a device's vaults, S38).
+    /// failure of this device's. A key it holds for another vault is the bytes' (review finding R10-2: S38 never lets
+    /// this vault's key in under that ID here, so no retry can open it; R11-3: it may still be genuine, kept aside).
     @Test("the band merger over the vault's sealer names only the row's own failures as not opening")
     func admitClassifiesOnlyTheRowsFailures() async throws {
         let f = try await Self.fixture()
@@ -366,13 +366,21 @@ struct AdversarialVaultSyncTests {
         var unheld = row
         unheld.keyID = UUID()
         await #expect(throws: VaultError.unknownVault(row.vaultID)) { try await merger.admit(unheld) }
-        // A key this device holds for another vault: no genuine record of this vault names it (S38), so the bytes are
-        // at fault (review finding R10-2).
+        // A key this device holds for another vault: S38 keeps this vault's key out under that ID, so no retry here can
+        // open it, and the bytes are at fault as far as this device can tell (review findings R10-2 and R11-3).
         let work = try await f.b.session.createVault(name: "Work")
         let workKey = try #require(await f.b.session.keys?.vaultKeys.values.first { $0.vaultID == work.id })
         var elsewhere = row
         elsewhere.keyID = workKey.key.keyID
         await #expect(throws: BandAdmissionError.doesNotOpen(row.recordID)) { try await merger.admit(elsewhere) }
+        // A row whose own shape is wrong for its opener is the bytes' too (review finding R11-4): a vault description
+        // filed under another record, and a row of another kind given to the scan-status opener. A trusted writer can
+        // seal either with a context that matches its entry, so only the opener can tell.
+        let description = try #require(try await f.b.store.records(in: work.id, kind: .vaultMetadata).first)
+        var misfiled = description
+        misfiled.recordID = UUID()
+        await #expect(throws: VaultError.recordMismatch(misfiled.recordID)) { try await adapter.openMetadata(misfiled) }
+        await #expect(throws: VaultError.recordMismatch(row.recordID)) { try await adapter.openScanStatus(row) }
         #expect(VaultSyncAdapter.rowDoesNotOpen(VaultError.recordMismatch(row.recordID)))
         #expect(VaultSyncAdapter.rowDoesNotOpen(ItemCodecError.malformedPayload))
         #expect(!VaultSyncAdapter.rowDoesNotOpen(VaultError.unknownVault(row.vaultID)))
