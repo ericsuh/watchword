@@ -183,7 +183,20 @@ with password re-entry, import of 1PUX/CSV fixtures.
     backboardd and testmanagerd, taken while the stall happens; and, two minutes into the tests, a census of the top
     processes with whole command lines, every `diagnosticd` and any `log` reader (the record's process names cannot
     tell the host's from the simulator's). It prints the record as a collapsed group in the job log, where the failures
-    are read (an artifact is not readable from a cloud session).
+    are read (an artifact is not readable from a cloud session), and when the record itself stopped for six periods or
+    more (the recorder is a shell loop: the whole host stopped), a `::warning title=Host starved::` naming when, for
+    how long and what the next line found.
+
+  What the record showed on `xcode-27` (December 2026, mac-run 48031241423 to 48043989719): a three-core, 7 GB virtual
+  Mac whose load stays at 300 to 750 from the simulator's boot to the end, the simulator's processes using 100 to 280 %
+  of the CPU. For the first minutes that is the iOS 27 runtime's first-boot work (the migration plugin, widget
+  extensions, Health, Spotlight), then, throughout, two `diagnosticd`s (the simulator's and the host's; no `log`
+  process reads them) following the app's activity, and in bursts poster, Health and Shortcuts extensions of 200 to
+  330 MB each. Both stalls recorded came in such a burst: free memory fell to about 70 MB with 3.5 GB wired, the host
+  swapped, the recorder itself made no line for 99 and 199 s, and XCUITest's query timed out, its spindump adding to
+  the load. None of that is the app's or the tests' work, and the repository cannot stop it: the simulator's services
+  are the runtime's and the machine is the runner image's. What is left in the repository's hands is above: the boot
+  checkpoint, nothing of the device's own over the app, and a failure that says it was the host's.
   - `app:diagnose` names a failure of the simulator itself as one, before the summary
     (`::error title=Simulator infrastructure::`): a runtime or device lost under the run ("simulator runtime is not
     available", "Unable to locate launchd_sim", "Invalid device state", Mach's "(ipc/mig) server died"), and a runner

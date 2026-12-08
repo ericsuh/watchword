@@ -165,6 +165,32 @@ class HostHealthTests(support.ScriptTestCase):
         self.assertTrue(any(line.endswith("/usr/bin/log stream --level debug") for line in census), census)
         self.assertEqual(sum(line.startswith("::group::iOS: census") for line in lines), 1)
 
+    def starved(self, record):
+        self.write("results/iOS.host.log", record)
+        script = ('source "$RECORDER"; host_health_directory=results; host_health_name=iOS; host_health_report')
+        result = self.run_process(["bash", "-c", script], RECORDER=RECORDER)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return [line for line in result.stdout.splitlines() if line.startswith("::warning")]
+
+    def test_a_time_the_record_stopped_is_named(self):
+        """mac-run 48043984606: no line for 199 s, the host swapping after it, and the UI query timed out then."""
+        record = (
+            "# header, mentioning load average\n"
+            "12:20:38 load 321.85 351.42 292.34 | free 44% swap 0.00M compressed 2052M | in 1 out 0\n"
+            "12:20:50 load 321.81 350.02 292.88 | free 44% swap 0.00M compressed 2062M | in 1 out 0\n"
+            "12:24:09 load 314.14 347.45 292.64 | free 45% swap 0.00M compressed 2015M | in 9 out 0\n"
+            "# 12:24:54 xcodebuild's output has not grown for 209 s: stall 1 sampled, iOS.stall-1.txt\n"
+            "12:24:54 load 680.29 489.95 364.06 | free 24% swap 556.94M compressed 1798M | in 1 out 3\n"
+        )
+        self.assertEqual(self.starved(record), [
+            "::warning title=Host starved::iOS: the host recorded nothing for 199 s from 12:20:50 (then load 314.14,"
+            " free 45% swap 0.00M); a UI query that timed out then is the host's, not the test's"])  # fmt: skip
+
+    def test_a_record_that_kept_up_names_nothing_and_midnight_is_no_gap(self):
+        record = "".join(f"{time} load 1.00 1.00 1.00 | free 50% swap 0.00M compressed 1M | in 0\n"
+                         for time in ("23:59:41", "23:59:52", "00:00:03", "00:00:14"))  # fmt: skip
+        self.assertEqual(self.starved(record), [])
+
     def test_an_earlier_run_s_files_are_not_reported(self):
         os.makedirs(self.path("results"))
         self.write("results/iOS.stall-3.txt", "# an earlier run's stall\n")

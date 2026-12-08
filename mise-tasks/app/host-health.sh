@@ -55,12 +55,34 @@ host_health_report() { # host_health_report: the record and the stall samples, c
   echo "::group::$host_health_name: the host while the tests ran ($host_health_name.host.log)"
   head -n 400 "$log"
   echo "::endgroup::"
+  host_health_starved "$log"
   for file in "$host_health_directory/$host_health_name".census.txt "$host_health_directory/$host_health_name".stall-*.txt; do
     [ -f "$file" ] || continue
     echo "::group::$host_health_name: $(head -n 1 "$file" | cut -c3-) ($(basename "$file"))"
     head -n 600 "$file"
     echo "::endgroup::"
   done
+}
+
+# When the record itself stopped: the recorder is a shell loop that sleeps $HOST_HEALTH_PERIOD seconds between lines,
+# so the longest gap between two lines, if it is six periods or more, is a time the whole host stopped (a bash loop and
+# `ps` made no progress). mac-run 48043984606: no line for 199 s, then swap in use and XCUITest's query timed out. Said
+# as a warning naming the time and what the next line found, so that a UI query that timed out then is read as the
+# host's, not the test's (docs/04-test-plan.md §5).
+host_health_starved() { # host_health_starved <record>
+  awk -v period="${HOST_HEALTH_PERIOD:-10}" -v name="$host_health_name" '
+    /^[0-9][0-9]:[0-9][0-9]:[0-9][0-9] load / {
+      split($1, t, ":"); now = t[1] * 3600 + t[2] * 60 + t[3]
+      if (seen) { gap = now - last; if (gap < 0) gap += 86400; if (gap > longest) { longest = gap; from = time; after = $0 } }
+      seen = 1; last = now; time = $1
+    }
+    END {
+      if (longest < 6 * period) exit
+      load = after; sub(/^[^ ]* load /, "", load); sub(/ .*/, "", load)
+      memory = after; sub(/^[^|]*\| /, "", memory); sub(/ compressed.*/, "", memory)
+      printf "::warning title=Host starved::%s: the host recorded nothing for %d s from %s (then load %s, %s);", name, longest, from, load, memory
+      printf " a UI query that timed out then is the host'"'"'s, not the test'"'"'s\n"
+    }' "$1"
 }
 
 host_health_vm() { # host_health_vm: "pageins pageouts swapins swapouts compressor-pages free-pages page-size"
