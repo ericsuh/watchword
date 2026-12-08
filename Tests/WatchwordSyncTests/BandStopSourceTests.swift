@@ -357,6 +357,38 @@ struct BandStopSourceTests {
         #expect(try await a.store.record(RecordKey(recordID: id, kind: .item)) == bRow)
     }
 
+    /// The merge (M-R3, the fetch loop): the keyring's stop met in one band ends the pass there, as a lock does; the
+    /// bands after it are neither fetched nor joined. The threat is a vault that stops being served part-way through a
+    /// pull (the merger's `admit` answers `notPermitted` for one record) and the pull then fetching and joining the
+    /// writer's later bands anyway, under an answer that said the vault is not served. The stop here is one-shot (only
+    /// the record in band 0, the first fetched, answers it), which is what tells the loop's own check from the later
+    /// calls' answers.
+    @Test("a stop met in one band leaves the later bands unfetched and unjoined until the next pull")
+    func stopInOneBandEndsTheFetchLoop() async throws {
+        let household = await H.make(1)
+        let writer = household.devices[0]
+        var generator = SeededGenerator(seed: 0x5E08)
+        let first = try await H.id(inBand: 0, of: writer, using: &generator)
+        let later = try await H.id(inBand: 5, of: writer, using: &generator)
+        try await writer.save(H.login(first, title: "in band 0"))
+        try await writer.save(H.login(later, title: "in band 5"))
+        try await writer.sync()
+        let reader = await SwitchingReader.make(household)
+        await reader.stop.arm([first], with: SyncKeyringError.notPermitted(H.vault))
+
+        let report = try await reader.engine.pull()
+        #expect(report.stoppedBy == .notPermitted(H.vault))
+        #expect(report.fetched == 1 && report.applied == 0 && report.recordsRefused.isEmpty)
+        #expect(await reader.store.record(RecordKey(recordID: later, kind: .item)) == nil)
+        #expect(try await reader.engine.currentState().accepted.isEmpty)
+
+        await reader.stop.arm([], with: nil)
+        let again = try await reader.engine.pull()
+        #expect(again.stoppedBy == nil && again.applied == 2)
+        #expect(await reader.store.record(RecordKey(recordID: first, kind: .item)) != nil)
+        #expect(await reader.store.record(RecordKey(recordID: later, kind: .item)) != nil)
+    }
+
     /// The merge (M-R4, the base's K4-1 port rule at this branch's call sites; PoC `foreignErrorAtAdmit`): a failure of
     /// the merger's own at `admit` (`SyncKeyringError.other`, or an error of a type the engine does not know) is neither
     /// the bytes' nor the keyring's stop. The threat: a genuine record kept aside and its band remembered refused for
