@@ -521,30 +521,73 @@ extension XCUIApplication {
     }
 
     /// Turns on the switch (a SwiftUI `Toggle`) with `identifier`, and waits until it reads on, or fails the step with
-    /// the tree attached. The switch is revealed first (on screen, hittable, no keyboard over it); then the switch
-    /// control itself is tapped as an element, so XCUITest finds its hit point and checks that it is the switch's. In
-    /// an iOS form the element with the identifier spans the whole row, and a tap on its centre does nothing; the
-    /// control is the switch inside it (no identifier of its own; a CI tree shows a 370-point row holding a 63-point
-    /// switch at its trailing edge). It was tapped at a coordinate, 93% of the row's width, unchecked, right after the
-    /// onboarding's Return began putting the keyboard away, and the switch stayed off (CI runs 43866587923,
-    /// 44653388266); three such taps two seconds apart did not make up for it. One tap, then the value: no second tap.
+    /// the tree attached. The switch is revealed first (on screen, hittable, no keyboard over it). On iOS the element
+    /// with the identifier spans the whole form row, and a touch on its centre does nothing; the control is the switch
+    /// inside it (no identifier of its own; a CI tree shows a 370-point row holding a 63-point switch at its trailing
+    /// edge). Before it is touched the control must be at rest (`settledFrame`): its frame and the keyboard's (or the
+    /// keyboard's absence) the same in two snapshots a quarter of a second apart, so the touch lands where the switch
+    /// is and not where it was. Then one touch at the middle of the control's own frame, and the value.
+    ///
+    /// Why each part. A coordinate at 93% of the row's width, unchecked, made while the onboarding's keyboard was going,
+    /// left the switch off (CI runs 43866587923, 44653388266), and three such touches two seconds apart did not make up
+    /// for it; otherwise that touch on the switch took the first time in 73 of the 74 onboardings of 24 passing iOS
+    /// legs. A tap on the inner switch *element*, at the hit point XCUITest chose for it, did not take at all (run 48027662761:
+    /// the app was idle a third of a second later, as it never is after a switch changes, and the value stayed "0"),
+    /// so the touch goes to the switch's frame, not to that hit point. One touch, then the value: no second touch.
     /// A switch already on is left on.
     func turnOn(_ identifier: String, file: StaticString = #filePath, line: UInt = #line) {
         let toggle = reveal(identifier, as: .switch, file: file, line: line)
         if toggle.isOn { return }
         #if os(iOS)
-            // Where the row lists no switch inside it (an OS whose form switch is one element), the element's own
-            // tap is made; if that misses, the value below fails the step with the tree, never silently.
+            // Where the row lists no switch inside it (an OS whose form switch is one element), the row is touched at
+            // its trailing edge, where the switch is drawn; if that misses, the value below fails the step.
             let control = toggle.switches.firstMatch
-            (control.isPresent ? control : toggle).tap()
+            let inner = control.isPresent
+            let touched = inner ? control : toggle
+            guard let rest = settledFrame(of: touched, identifier: identifier, file: file, line: line) else { return }
+            touched.coordinate(withNormalizedOffset: CGVector(dx: inner ? 0.5 : 0.93, dy: 0.5)).tap()
         #else
+            let rest = toggle.frameNow
             toggle.click()
         #endif
         if !toggle.turnsOn(within: 5) {
+            let now = toggle.isPresent ? "\(toggle.frameNow)" : "gone"
+            print("UI-test note: \(identifier) touched at rest at \(rest); its row is now at \(now)")
             attachTree("turn on \(identifier)", target: identifier)
             XCTFail("\(identifier) did not turn on", file: file, line: line)
         }
     }
+
+    #if os(iOS)
+        /// The frame of `element` once it is at rest: the same, and the keyboard's frame (or its absence) the same, in
+        /// two snapshots a quarter of a second apart, and the element hittable. A form whose keyboard is still leaving,
+        /// or which is still scrolling after a swipe, moves its rows under a touch, and a touch on a scrolling form only
+        /// stops it. Bounded at ten seconds; then the step fails with the tree attached and `nil` is returned.
+        func settledFrame(
+            of element: XCUIElement, identifier: String, file: StaticString = #filePath, line: UInt = #line
+        ) -> CGRect? {
+            func observe() -> (frame: CGRect, keyboard: CGRect?)? {
+                guard let frame = details(of: element)?.frame else { return nil }
+                let keyboard = keyboards.firstMatch
+                return (frame, keyboard.isPresent ? keyboard.frameNow : nil)
+            }
+            let deadline = Date().addingTimeInterval(10)
+            var last = observe()
+            while Date() < deadline {
+                _ = XCTWaiter().wait(for: [XCTestExpectation(description: "a quarter of a second")], timeout: 0.25)
+                let next = observe()
+                if let next, let previous = last, next.frame == previous.frame, next.keyboard == previous.keyboard,
+                    element.canBeHit
+                {
+                    return next.frame
+                }
+                last = next
+            }
+            attachTree("settle \(identifier)", target: identifier)
+            XCTFail("\(identifier) did not come to rest", file: file, line: line)
+            return nil
+        }
+    #endif
 
     /// The element with `identifier`, asserted shown: on screen and hittable, scrolled to if need be (`reveal`, which
     /// fails the step otherwise, with the tree attached). "Shown" is never asked with `exists`: a grouped form on iOS

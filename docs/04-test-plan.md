@@ -169,12 +169,17 @@ with password re-entry, import of 1PUX/CSV fixtures.
   A fourth rule keeps a step from acting before the state it needs exists (`ui-toggle-coordinate-tap-unsettled`,
   `ui-typing-before-keyboard-focus`, `ui-bare-exists-offscreen-row`): **a step acts on, or asserts, only state it has
   first checked is there, and checks the outcome of its own action, once.** No step retries its action.
-  - **A switch is turned on by tapping the switch itself, then its value is waited for** (`turnOn`). It is revealed
-    first (on screen, hittable, no keyboard over it); in an iOS form the element with the identifier spans the row and
-    the control is the switch inside it, which is tapped as an element, so XCUITest finds and hit-tests its point;
-    then the value must read on within five seconds, or the step fails with the tree. It was a coordinate tap at 93%
-    of the row's width, unchecked, made while the onboarding's keyboard was going, and the switch stayed off (CI runs
-    43866587923, 44653388266); three such taps did not make up for it.
+  - **A switch is turned on by one touch on the switch itself, at rest, then its value is waited for** (`turnOn`). It
+    is revealed first (on screen, hittable, no keyboard over it); in an iOS form the element with the identifier spans
+    the row and the control is the switch inside it. Before the touch the control must be at rest (`settledFrame`):
+    its frame, and the keyboard's frame or absence, the same in two snapshots a quarter of a second apart, so a form
+    whose keyboard is still leaving or which is still scrolling is not touched. The touch goes to the middle of the
+    control's own frame; then the value must read on within five seconds, or the step fails with the tree and both
+    frames printed. It was a coordinate tap at 93% of the row's width, unchecked, made while the onboarding's keyboard
+    was going, and the switch stayed off (CI runs 43866587923, 44653388266); three such taps did not make up for it.
+    A tap on the inner switch *element*, at the hit point XCUITest chose, did not take at all where nothing was moving
+    (run 48027662761: the app idle a third of a second later, the value still "0"), while a touch on the switch's frame
+    took at the first try in 73 of the 74 onboardings of 24 passing iOS legs: so the frame, not that hit point.
   - **Keys go only to a field that holds keyboard focus** (`focus`, and through it `typeText(_:into:as:)`, `enter`,
     `replaceText`). The field is revealed, tapped once only if it does not hold the focus (a tap on a focused iOS
     field moves the caret), and the focus is waited for, or the step fails with the tree: no second tap, and no keys
