@@ -78,9 +78,10 @@ extension VaultSession {
             return
         }
         await loadSharedVaultsIfNeeded()
-        // Recorded under the epoch and generation the load began at: if either moved meanwhile, the record matches no
-        // later call, and the next one loads again.
-        if !sharing.loaded {
+        // Recorded under the epoch and generation the load began at, and only while the generation stands (review
+        // K3-1): a new configuration or a pin moves it, and a load begun before must not replace the record of a later
+        // load's failure. A record whose epoch moved meanwhile matches no later call, and the next one loads again.
+        if !sharing.loaded, generation == sharing.loadGeneration {
             sharing.bandLoadFailure = BandSharingLoadFailure(epoch: epoch, generation: generation, at: now)
         }
     }

@@ -153,7 +153,8 @@ struct SharingRuntime: Sendable {
     var settings: SharingSettings?
     var vaults: [UUID: SharedVault] = [:]
     var loaded = false
-    /// Bumped whenever what a load reads may have changed under it (a pin made: `retryUnrestoredVaults`). A load that
+    /// Bumped whenever what a load reads may have changed under it (a pin made: `retryUnrestoredVaults`; a new
+    /// configuration, whose store an earlier load did not read: `configureSharing`, review K3-1). A load that
     /// began at another generation installs the ledgers it restored but settles nothing: it neither marks the
     /// vaults loaded nor records what did not restore, so the next caller loads again (review finding V36: a load that
     /// read the pins before a new one was made would otherwise have left the vault unrestored for the session).
@@ -323,6 +324,10 @@ extension VaultSession {
         sharing.settings = settings
         sharing.loaded = false
         sharing.bandLoadFailure = nil
+        // A load of the earlier configuration's store still in flight settles nothing for this one: it neither marks
+        // the state loaded nor records a failure for the band keyring's back-off (review K3-1). What it installs before
+        // its generation check only adds vaults, which fails closed.
+        sharing.loadGeneration &+= 1
         guard keys != nil, var account = try? await loadAccount() else { return }
         if account.migration != nil, epoch == lockEpoch {
             // As at the unlock: the markers first, or every vault but the Personal one is held closed (Z190).

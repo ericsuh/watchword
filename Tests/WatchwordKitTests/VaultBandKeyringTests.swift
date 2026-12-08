@@ -626,6 +626,81 @@ struct VaultBandKeyringTests {
         #expect(await reads() == 0)
     }
 
+    static func settings(_ state: any SharingStateStore) -> SharingSettings {
+        SharingSettings(state: state, contacts: InMemoryVerifiedContactStore(), directory: InMemoryKeyBundleDirectory())
+    }
+
+    /// Review K3-1: sharing configured again while a load of the earlier configuration's store is in flight. The
+    /// earlier load settles nothing for the new configuration: it does not mark the state loaded, so the new store is
+    /// read before any vault is served, and a vault it lists (Work, by a `.ledger` row: for bands, listed is shared)
+    /// is refused. Before the fix the earlier store's load set `loaded`, and Work was served as private.
+    @Test("a load of the earlier store in flight when sharing is configured again settles nothing for the new store")
+    func reconfiguredDuringLoad() async throws {
+        let old = ProbedSharingState()
+        let fixture = try await UnreadMarkers.make(sharing: old, loadingState: false)
+        let session = fixture.vault.session
+        let new = ProbedSharingState()
+        await new.base.setValue([1, 2, 3], for: .ledger, vaultID: fixture.work)
+        await old.onNextListing { await session.configureSharing(Self.settings(new)) }
+        await #expect(throws: SyncKeyringError.trustedKeyUnavailable) {
+            try await fixture.keyring.currentKeyID(vaultID: fixture.work)
+        }
+        let loadedEarly = await session.sharing.loaded
+        let recorded = await session.sharing.bandLoadFailure != nil
+        #expect(await new.listings == 0 && !loadedEarly)
+        #expect(!recorded, "the earlier store's load records nothing")
+        await #expect(throws: SyncKeyringError.notPermitted(fixture.work)) {
+            try await fixture.keyring.currentKeyID(vaultID: fixture.work)
+        }
+        let loaded = await session.sharing.loaded
+        #expect(await new.listings == 1 && loaded)
+    }
+
+    /// Review K3-1, the back-off: the earlier store cannot be read, the new one can. Its failure is not recorded for
+    /// the new configuration, which §7.11 says retries at once: the next band operation reads the new store, and the
+    /// vault (private there) is served. Before the fix the new store was not read for `bandSharingRetryInterval`.
+    @Test("a failed load of the earlier store in flight when sharing is configured again does not back off the new one")
+    func reconfiguredDuringFailedLoad() async throws {
+        let old = ProbedSharingState()
+        let fixture = try await UnreadMarkers.make(sharing: old, loadingState: false)
+        let session = fixture.vault.session
+        await old.setFailing(true)
+        let new = ProbedSharingState()
+        await old.onNextListing { await session.configureSharing(Self.settings(new)) }
+        await #expect(throws: SyncKeyringError.trustedKeyUnavailable) {
+            try await fixture.keyring.currentKeyID(vaultID: fixture.work)
+        }
+        #expect(try await fixture.keyring.currentKeyID(vaultID: fixture.work) == fixture.workKey)
+        #expect(await new.listings == 1)
+    }
+
+    /// Review K3-1: a failure is recorded only for the configuration whose load failed. Here the new store's load
+    /// fails and is recorded while the earlier store's load is still in flight; the earlier load then fails too, and
+    /// must not replace that record with its own, which would match no later call and let every band operation read the
+    /// new store again within the interval.
+    @Test("a failed load of the earlier store does not replace the new store's failure record")
+    func staleFailureKeepsNewRecord() async throws {
+        let old = ProbedSharingState()
+        let fixture = try await UnreadMarkers.make(sharing: old, loadingState: false)
+        let session = fixture.vault.session
+        let (keyring, work, workKey) = (fixture.keyring, fixture.work, fixture.workKey)
+        await old.setFailing(true)
+        let new = ProbedSharingState()
+        await new.setFailing(true)
+        await old.onNextListing {
+            await session.configureSharing(Self.settings(new))
+            _ = try? await keyring.bandDigest(of: UUID(), vaultID: work, keyID: workKey)
+        }
+        await #expect(throws: SyncKeyringError.trustedKeyUnavailable) {
+            try await keyring.bandDigest(of: UUID(), vaultID: work, keyID: workKey)
+        }
+        #expect(await new.listings == 1)
+        await #expect(throws: SyncKeyringError.trustedKeyUnavailable) {
+            try await keyring.bandDigest(of: UUID(), vaultID: work, keyID: workKey)
+        }
+        #expect(await new.listings == 1, "within the interval the new store is not read again")
+    }
+
     /// Review K1-3: the registry is not what moves here; a rotation of a shared vault's key adds a key wrap, and that
     /// alone moves the epoch (whether a vault is shared does not enter it).
     @Test("the verification epoch moves when a key wrap is added for the vault")
