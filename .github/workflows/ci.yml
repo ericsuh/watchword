@@ -77,8 +77,12 @@ jobs:
       - name: mise run test --coverage
         run: mise run test --coverage --log test-output.log
 
+      # Diagnostics, not a check: an upload that fails (run 47888703303: ENOTFOUND) leaves the job the result its
+      # tests gave it, and the step after says what is missing (docs/07-supply-chain.md §3.3).
       - name: Upload logs
+        id: upload_logs
         if: always()
+        continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: test-logs-${{ strategy.job-index }}
@@ -86,6 +90,11 @@ jobs:
             test-output.log
             coverage.txt
           if-no-files-found: ignore
+      - name: Report a failed upload
+        if: always() && steps.upload_logs.outcome == 'failure'
+        env:
+          ARTIFACT: test-logs-${{ strategy.job-index }}
+        run: .github/scripts/report-upload-failure.sh "$ARTIFACT"
 
   adversarial-tests:
     # The security suite runs on its own so a regression shows up as its own red check
@@ -250,13 +259,22 @@ jobs:
         continue-on-error: true
         run: mise run app:test ios --only-testing WatchwordUITests/AutoFillSettingsTests
 
+      # Diagnostics, not a check: an upload that fails (run 44416098463: ENOTFOUND) leaves the job the result its
+      # tests gave it, and the step after says what is missing (docs/07-supply-chain.md §3.3).
       - name: Upload result bundles
+        id: upload_results
         if: always()
+        continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: xcresults-${{ matrix.leg }}
           path: TestResults
           if-no-files-found: ignore
+      - name: Report a failed upload
+        if: always() && steps.upload_results.outcome == 'failure'
+        env:
+          ARTIFACT: xcresults-${{ matrix.leg }}
+        run: .github/scripts/report-upload-failure.sh "$ARTIFACT"
 
   release-build:
     # The Release configuration of both apps, which no other job compiles: every scheme and every test leg builds

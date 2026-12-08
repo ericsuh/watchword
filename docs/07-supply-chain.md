@@ -469,6 +469,30 @@ at run time, so that download is trusted the way the runner image is (§3.3).
   the macOS-only XcodeGen outright. The residual is the one above: mise as its maintainers built it, with
   `contents: read` and no secrets in reach. The task scripts are repository files, reviewed like
   the workflow steps they replaced.
+- **Network steps decide nothing they do not check.** **[done]** Two kinds of CI step talk to a network without
+  checking anything about the change under test, and each failed a job whose tests passed: an
+  `actions/upload-artifact` of diagnostics ("Failed to CreateArtifact: Unable to make request: ENOTFOUND", runs
+  44416098463 and 47888703303), and `install-mise.sh`'s download (an HTTP 504 from the release CDN, nightly
+  42471666123). The rules:
+  - *A step that only publishes diagnostics never decides a job's result.* Every upload of logs, result bundles,
+    coverage or crash files runs with `continue-on-error: true` and an `id`, and the step right after it, `if:
+    always() && steps.<id>.outcome == 'failure'`, runs `.github/scripts/report-upload-failure.sh` with the artifact's
+    name: a `::warning::` titled "Artifact not uploaded" and a line in the job summary, so the loss is visible while
+    the job keeps its tests' result, red or green. `Required checks` reads job conclusions, so it is green exactly when
+    the tests are. The cost is that run's artifact; the log keeps the test output and `app:diagnose`'s summary. An
+    upload another job consumes is a deliverable, not diagnostics, and stays fatal: `screenshots.yml`'s set and
+    contact sheet, which `comment` links. `test_artifact_uploads.py` holds every `upload-artifact` step in every
+    workflow to one of the two.
+  - *A pinned download retries weather and nothing else, and verifies every byte as before.* `install-mise.sh` makes at
+    most four attempts of the one pinned URL (15 s to connect, 60 s each, 5, 10 and 20 s apart, so at most 275 s), and
+    retries only a transport failure or an answer of 000, 408, 429 or 5xx. It reads the HTTP status, not curl's exit
+    status, because the same 504 was exit 22 on Linux and 56 on macOS, and curl's own `--retry` retries only the first.
+    Any other answer fails at once, and the SHA-256 check is unchanged: a mismatch fails at once and is never retried,
+    since it is a wrong pin or a tampered asset. Each retry is a `::warning::`, and a download that needed one adds a
+    line to the job summary, as a test that passed only on a retry is reported. `test_install_mise.py` runs the script
+    against a stand-in `curl`. `cloud-setup.sh` keeps its own retries (Linux curl's `--retry` covers a 504 there, it
+    has a second URL, and its mise is best effort), and `mise install` retries through mise's own `http_retries`
+    against the `mise.lock` checksum.
 - **The cloud session's toolchain.** **[done]** `cloud-setup.sh` installs Swift as root on the VM that holds a cloud
   session's checkout. The release tarball is verified against a pinned signing key, and a tarball that does not
   verify now ends the attempt. It used to be followed by a second installer, swiftly, downloaded from an

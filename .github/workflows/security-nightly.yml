@@ -63,13 +63,22 @@ jobs:
         run: .github/scripts/install-mise.sh
       - name: mise run fuzz
         run: mise run fuzz --max-total-time 1800
+      # Diagnostics: the job is already red when this runs; a failed upload is named by the step after
+      # (docs/07-supply-chain.md §3.3).
       - name: Upload crash artifacts
+        id: upload_crashes
         if: failure()
+        continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: fuzz-artifacts
           path: artifacts
           if-no-files-found: ignore
+      - name: Report a failed upload
+        if: always() && steps.upload_crashes.outcome == 'failure'
+        env:
+          ARTIFACT: fuzz-artifacts
+        run: .github/scripts/report-upload-failure.sh "$ARTIFACT"
 
   action-pinning-audit:
     # A tag can be moved; a SHA cannot. This fails if any workflow starts referencing an action

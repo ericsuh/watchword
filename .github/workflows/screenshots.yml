@@ -228,9 +228,12 @@ jobs:
           if-no-files-found: ignore
 
       # What a failed capture leaves: the result bundle, and whatever pictures there were, under a name that cannot
-      # be taken for a set.
+      # be taken for a set. Diagnostics, unlike the two uploads above, which `comment` links: a failed upload here is
+      # named by the step after and decides nothing (docs/07-supply-chain.md §3.3).
       - name: Upload the result bundle and the incomplete set
+        id: upload_failed_set
         if: failure()
+        continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: screenshots-failed-${{ matrix.platform }}
@@ -238,6 +241,11 @@ jobs:
             TestResults/Screenshots
             ${{ steps.capture.outputs.incomplete }}
           if-no-files-found: ignore
+      - name: Report a failed upload
+        if: always() && steps.upload_failed_set.outcome == 'failure'
+        env:
+          ARTIFACT: screenshots-failed-${{ matrix.platform }}
+        run: .github/scripts/report-upload-failure.sh "$ARTIFACT"
 
   comment:
     # The one job that can write, and only comments. No checkout, no artifact download, nothing from the pull request

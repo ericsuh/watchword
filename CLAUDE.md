@@ -1367,7 +1367,8 @@ directions are tested; keep both when adjusting constants.
   `screenshots.yml` and `ci.yml`'s `Required checks`, and the supply-chain gates themselves (`audit:actions`, the adversarial-suite check,
   `audit:mise-pins`, `assert-no-dependencies.sh` with its `Apps/project.yml` allowlist, `assert-unsafe-confined.sh`'s
   test-hook check, the app tasks' resolved-package
-  check and `app:release`, `cloud-setup.sh`), each run
+  check and `app:release`, `cloud-setup.sh`, `install-mise.sh`'s bounded retry, and every workflow's
+  `upload-artifact` steps with `report-upload-failure.sh`), each run
   as it is against stand-ins for `gh`, `curl`, `mise`, `xcrun`, `sips`, `swift`, `xcodebuild` and `gpg`. Standard library
   only, Python 3.9 syntax (Xcode's `python3`), and bash that macOS's 3.2 runs. A change to one of those scripts needs
   its test here; a gate nobody tests is how a `grep` came to stand for a parser.
@@ -1448,6 +1449,11 @@ Supply-chain rules that apply to edits in `.github/`:
   the pull request; a job that runs the pull request's code never holds a write token. `ci.yml`'s `required` adds
   `actions: read` (read-only, to list its own run's jobs) and checks nothing out either.
 - Xcode selection goes through `.github/scripts/select-xcode.sh`, not a third-party action.
+- A step that only uploads diagnostics never decides a job's result: `continue-on-error: true`, an `id`, and right
+  after it a step `if: always() && steps.<id>.outcome == 'failure'` that runs `report-upload-failure.sh` with the
+  artifact's name (a warning and a job-summary line). An upload another job reads stays fatal. A pinned download
+  retries only a transport failure or a 000/408/429/5xx answer, a bounded number of times, reported, by HTTP status
+  rather than curl's exit status, and never a checksum mismatch (`docs/07-supply-chain.md` §3.3).
 - Build tools reach CI only through mise with `MISE_LOCKED=1`, so every tool needs a `mise.lock` entry
   (URL and SHA-256). Bump a tool by editing `mise.toml` and running
   `mise lock --platform macos-arm64,linux-x64`; commit both files. mise itself is pinned by version and

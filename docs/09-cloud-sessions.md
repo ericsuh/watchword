@@ -326,7 +326,10 @@ wrote. It is how a session without a Mac checks a screen it added to the tour, a
    `index.html`, beside `Screenshots/watchword-screens-<set>.png`, every screen of the set in one picture:
    `gh run download <run id> --name mac-run-<run id>`, or the artifact's download URL from the GitHub tools
    (`actions_list` with `list_workflow_run_artifacts`, then `actions_get` with `download_workflow_run_artifact`),
-   then unzip and open `index.html` or the sheet, or read the PNGs with an image-capable tool.
+   then unzip and open `index.html` or the sheet, or read the PNGs with an image-capable tool. The upload is
+   diagnostics to the run (`07-supply-chain.md` §3.3): when it fails the run keeps the gate's result, and a warning
+   titled "Artifact not uploaded" and a line in the job summary say there is no artifact. The verdict in the log
+   stands; dispatch again for the pictures.
 
    The download URL points at GitHub's artifact storage (`*.blob.core.windows.net`), which a cloud environment's
    network policy has to allow; the default allowlists do not, and the session's proxy then answers `403`. Without
