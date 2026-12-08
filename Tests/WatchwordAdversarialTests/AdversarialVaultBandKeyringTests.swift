@@ -374,7 +374,8 @@ extension AdversarialVaultSyncTests {
     /// the markers nor the restored vaults; with one key ID that did not arrive by grant, nothing else marks it. A band
     /// keyring that asked only those would treat V as private and exchange its state outside §8.10's judge (review
     /// K2-1). The sharing state still lists V, and for bands that is enough: V is refused by every keyed operation and
-    /// by verification. A row planted in the sharing state closes no vault to the log (Z50); a vault the band keyring
+    /// by verification, and stays refused for the session if A8 then deletes its `.ledger` row too and the state is
+    /// read again. A row planted in the sharing state closes no vault to the log (Z50); a vault the band keyring
     /// refuses stays on the log.
     @Test(
         "A8 deletes the markers and damages one sharing row: the band keyring still refuses the owner's shared vault",
@@ -430,6 +431,13 @@ extension AdversarialVaultSyncTests {
         #expect(await relaunched.session.sharing.loaded, "\(damage)")
         #expect(await relaunched.session.sharing.vaults[vaultID] == nil, "\(damage)")
         #expect(await relaunched.session.sharing.unrestored[vaultID] != nil, "\(damage)")
+        // A8 then deletes V's `.ledger` row as well, and the state is read again (a pin made, V36): V is no longer
+        // listed, but a vault this session found listed stays refused for the session.
+        await owner.state.tamper(.ledger, vaultID: vaultID, value: nil)
+        await relaunched.session.retryUnrestoredVaults()
+        await #expect(throws: refused, "\(damage)") { try await keyring.currentKeyID(vaultID: vaultID) }
+        #expect(await relaunched.session.sharing.loaded, "\(damage)")
+        #expect(await relaunched.session.sharing.unrestored[vaultID] == nil, "\(damage)")
         // The account's other vaults are bands' as before.
         let own = try await relaunched.session.createVault(name: "Own").id
         _ = try await keyring.currentKeyID(vaultID: own)
