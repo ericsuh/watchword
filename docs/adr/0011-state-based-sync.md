@@ -725,7 +725,25 @@ one of the three arms that hold a band, so the deferral arm, R13-2's threat in p
 reader's own error could go back to adding with every test passing), and Info findings R15-2 (a held band costs two
 fetches, joins and passes over the stash per sync, not one) and R15-3 (wording); R15-1 is fixed by running
 `heldBandReplacesItsPassedOverEntries` once per arm, and R15-2 and R15-3 are recorded below (`deferred` lists
-occasions, so it is not de-duplicated; `ownTokens` stays, as a record tests read). R7-1, the earlier Medium, is
+occasions, so it is not de-duplicated; `ownTokens` stays, as a record tests read). Review K6 of PR #25 (the band
+keyring, built on this branch) found one Low in this branch's code, K6-1 (a version this device kept for its own band as
+one of a kind it carries that it could not join, unopened since R12-1 or parked, was replaced away by the first whole
+read of the band after a downgrade to a build that does not carry the kind, so it was in neither the stash nor the
+transport, unreported), and Info findings K6-3 (an error taken for the bytes' from the stash join's placement) and K6-4
+(four mutants no test killed). K6-1 is fixed here (`StashedEntries.unjoined`, below;
+`unopenedOwnVersionSurvivesADowngrade`, `versionLearntBeforeTheUpgradeSurvivesADowngrade`); K6-3 does not arise here, since `band(of:)` maps every answer but a
+deferral or a storage failure to the keyring's failure, which stops the sync with nothing saved, and a test pins it
+(`intrinsicPlacementErrorKeepsTheEntryStashed`) for PR #25, whose `band(of:)` passes errors through; K6-4's gaps are
+closed with tests where they exist here (`catchAllStashIntoState` was already killed here, where an unknown store error
+reaches that arm). K6-2, K6-5's test name and K6-6 concern PR #25's stop reporting and are its own. On the band
+keyring's branch (the merge of this sixteenth round), K6-2 is fixed by making every record store call of a pull or a
+publish report an error of no known type as a stop (`stored`, `StoreStop`; `StorageFailure` is still thrown), K6-3 and
+K6-6 by taking every answer about the current key that is neither a deferral, a stop nor a storage failure for the
+keyring's failure (`aboutTheCurrentKey`, `placedBand`: the stash join's and `settle`'s placements and every
+`currentKeyID`), K6-5 by renaming the test `unclassifiedStoreFailureStopsBeforeTheShare`, and K6-4's gaps by
+`knownStoreErrorBeforeAdmissionStashesTheVersion` and a check that a parking lock names its band in `deferred`;
+`parkingLockKeepsJoined` stays equivalent. R7-1, the earlier
+Medium, is
 older than the seventh round: a publish sealed a band before measuring it at least since the fifth, and only this
 round's claims about the fit made it matter. After the fourth,
 retired-ID clean-up was taken out of the prototype (about 500 lines of `Sources/WatchwordSync/Band*.swift`), and with
@@ -768,7 +786,15 @@ code follows this statement, and nothing else ends a carry).
 
   The band and the stash count together here: a version of an own band that this device has not opened leaves the band
   at its next write and stays in the stash (review finding R12-1), where only these exits end it; past the share of
-  such versions it is not stashed, and the band is not written over the copy that holds it (review finding R13-2).
+  such versions it is not stashed, and the band is not written over the copy that holds it (review finding R13-2). A
+  later copy of the band is not an exit either: what this device keeps in its own slot as a version of a kind it
+  carries that it could not join (parked, stashed unopened, or found there by a build that carries the kind:
+  `StashedEntries.unjoined`) may be missing from the band because this device left it out (held unopened, or past the
+  room), so the copy says nothing about it. `keep` replaces only what the slot took from copies of the band, and never
+  these, even when a build that no longer carries the kind reads the band whole after a downgrade (review finding
+  K6-1, `unopenedOwnVersionSurvivesADowngrade`, `versionLearntBeforeTheUpgradeSurvivesADowngrade`,
+  `parkedVersionLeftOutForRoomSurvivesADowngrade`); such a build hands
+  them on unread, as every entry of a kind it does not carry (departure 9), and an upgrade joins them.
 
   A record that does not open, or whose envelope names another place, is not a version: it was never written under
   this device's signature (departure 7) and is kept in the quarantine.
@@ -789,7 +815,8 @@ code follows this statement, and nothing else ends a carry).
   device's band was once rejected for a retry and the sync went on (review finding R14-5; PR #25's `endsPass` has the
   same reach), as a failure of local storage does, while a copy is verified too (R13-1,
   `storageFailureVerifyingAnOwnCopyStopsTheSync`). On the band keyring's branch that stop ends the pass with a report,
-  `stoppedBy == .other`, at all three calls, as does a store read throwing an error of no type the engine knows, and
+  `stoppedBy == .other`, at all three calls, as does any record store call of a pull or a publish throwing an error of
+  no type the engine knows (review K6-2: once only the join's read), and
   `sync()` publishes nothing after it, so its reach is the same; there the catch-all's unopened branch is defence in
   depth, reached only by a store error of a type the engine knows outside the store's contract, and pinned
   (`heldBandReplacesItsPassedOverEntries`'s store-failure case; the merges of rounds 12 to 15). An entry with no
@@ -1231,7 +1258,10 @@ still holds everything it held; that needs a design.
   the record loop's three arms held it (review findings R14-1 and R15-1, `heldBandReplacesItsPassedOverEntries`, run
   once per arm; on the band keyring's branch the third arm is reached by a store error of a type the engine knows,
   outside the store's contract, since one of no known type is a stop there, and that is what the test's store-failure
-  case throws); what it opened and could not join is carried beside in
+  case throws), but never a version it kept as one of a kind it carries that it could not join, after a downgrade
+  (review finding K6-1): such a version stays in a build that cannot join it until an upgrade joins it or the person
+  discards it, and a second installation's later copies that lack it do not take it out; what it opened and could not
+  join is carried beside in
   its bands as far as their size allows and kept here until a join succeeds, and nothing else bounds it: the band bounds
   what is written, not what is stashed (review finding R14-2), so a second installation whose versions open here and
   whose merges keep failing adds one per edit. Counting those in the share below too, so that past it a failed merge

@@ -181,13 +181,17 @@ public struct CappedBandKeyring: BandKeyring {
 /// asks for it first (review findings R11-2, R11-5): with `.lock`, the vault locks there (the base locks, and stays
 /// locked until the test unlocks it); with `.unclassified`, the call throws an error of a type the engine does not know,
 /// as a phase 2 keyring's own failure might; with `.unknownKey`, the call answers that the keyring does not hold the key
-/// (`SyncKeyringError.unknownKey`, which the port names: a deferral). An engine made for the test has cached no band, so
+/// (`SyncKeyringError.unknownKey`, which the port names: a deferral); with `.authenticationFailed`, the call throws an
+/// error the engine takes for the bytes' own elsewhere (review K6-3). An engine made for the test has cached no band, so
 /// the first step that places the record is the one that meets the failure.
 public actor DigestTripKeyring: BandKeyring {
     public enum Trip: Sendable {
         case lock
         case unclassified
         case unknownKey
+        /// `SyncKeyringError.authenticationFailed`: an error of a type the engine takes, from a record or a band, for the
+        /// bytes' own (`isIntrinsic`), from a keyring whose digest fails outside its port's contract.
+        case authenticationFailed
     }
 
     /// The error `.unclassified` throws: neither a deferral, nor a failure of the bytes, nor storage.
@@ -210,6 +214,7 @@ public actor DigestTripKeyring: BandKeyring {
             case .lock: await base.lock()
             case .unclassified: throw Unclassified()
             case .unknownKey: throw SyncKeyringError.unknownKey(keyID)
+            case .authenticationFailed: throw SyncKeyringError.authenticationFailed
             }
         }
         return try await base.bandDigest(of: recordID, vaultID: vaultID, keyID: keyID)

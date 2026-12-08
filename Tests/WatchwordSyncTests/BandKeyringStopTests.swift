@@ -17,6 +17,8 @@ actor SwitchingBandKeyring: BandKeyring {
 
     let base: FakeSyncKeyring
     private(set) var atStart: (any Error)?
+    /// How many `currentKeyID` calls answer before `atStart` does.
+    private var startPassing = 0
     private(set) var armed: Operation?
     private(set) var error: (any Error)?
     /// A stop for `verifyBand` over one band's copies only, after `passing` of them have verified.
@@ -28,8 +30,9 @@ actor SwitchingBandKeyring: BandKeyring {
         self.base = base
     }
 
-    func answerAtStart(_ error: (any Error)?) {
+    func answerAtStart(_ error: (any Error)?, afterPassing passing: Int = 0) {
         atStart = error
+        startPassing = passing
     }
 
     func arm(_ operation: Operation?, with error: (any Error)? = nil) {
@@ -51,7 +54,10 @@ actor SwitchingBandKeyring: BandKeyring {
     }
 
     func currentKeyID(vaultID: UUID) async throws -> UUID {
-        if let atStart { throw atStart }
+        if let atStart {
+            guard startPassing > 0 else { throw atStart }
+            startPassing -= 1
+        }
         return try await base.currentKeyID(vaultID: vaultID)
     }
 
@@ -501,9 +507,12 @@ struct BandKeyringStopTests {
 
         let pulled = try await reader.engine.pull()
         #expect(pulled.locked && pulled.stoppedBy == nil)
+        // The band the lock left unwritten is named (review K6-4, `parkingLockUnnamed`).
+        #expect(pulled.deferred.contains(planted.location.name))
         #expect(try await reader.engine.currentState().stash.isEmpty, "nothing parked after the lock")
         let synced = try await reader.engine.sync()
         #expect(synced.locked && synced.stoppedBy == nil)
+        #expect(synced.deferred.contains(planted.location.name))
         #expect(synced.ownBandsNotJoined.isEmpty && synced.bandsWritten.isEmpty)
         #expect(try await reader.engine.currentState().stash.isEmpty)
         #expect(await household.base.allObjects[planted.location.name] == planted.bytes, "the band is as it was")
@@ -532,6 +541,7 @@ struct BandKeyringStopTests {
 
         let report = try await reader.engine.publish()
         #expect(report.locked && report.stoppedBy == nil)
+        #expect(report.deferred.contains(planted.location.name), "review K6-4, `parkingLockUnnamed`")
         #expect(report.fetched == 1, "the second band is not fetched")
         #expect(report.bandsWritten.isEmpty && report.ownBandsNotJoined.isEmpty)
         #expect(await household.base.allObjects == objects)
@@ -875,5 +885,59 @@ struct BandKeyringStopTests {
 
         await reader.keyring.arm(nil)
         #expect(try await reader.engine.publish().bandsWritten.count == 1)
+    }
+    /// Where the engine asks for the vault's current key (review K6-6).
+    enum KeyQuestion: String, CaseIterable, Sendable {
+        /// A pull's first question, before anything is listed.
+        case first
+        /// A pull's question again, at the start of a join (`askCurrentKey`).
+        case partWay
+        /// A publish's first question.
+        case publish
+    }
+
+    /// Review K6-6. Threat: none; a keyring outside its port's contract that answers the question for the vault's
+    /// current key with an answer the port does not give to it (`authenticationFailed`: no bytes are in hand to fail),
+    /// first or only once a pull has begun. The three places the question is asked had three rules for one answer: the
+    /// pull's first question and the publish's threw it out of the sync, and the pull's later question read it as "no
+    /// key yet" and fetched and joined on, placing nothing. It is now the keyring's failure wherever it is asked
+    /// (`aboutTheCurrentKey`), a stop reported as `.other`, with nothing listed (first), fetched (part-way) or written
+    /// (publish), and the next sync completes.
+    @Test(
+        "an answer the port does not give about the current key stops the pass, wherever the key is asked",
+        arguments: KeyQuestion.allCases)
+    func unexpectedCurrentKeyAnswerStops(_ question: KeyQuestion) async throws {
+        let (household, id) = try await Self.written(seed: 0xB4)
+        let reader = await SwitchingReader.make(household)
+        let label = question.rawValue
+        switch question {
+        case .first:
+            await reader.keyring.answerAtStart(SyncKeyringError.authenticationFailed)
+            let report = try await reader.engine.sync()
+            #expect(report.stoppedBy == .other && !report.locked, "\(label)")
+            #expect(report.listed == 0 && report.fetched == 0, "\(label)")
+        case .partWay:
+            await reader.keyring.answerAtStart(SyncKeyringError.authenticationFailed, afterPassing: 1)
+            let report = try await reader.engine.sync()
+            #expect(report.stoppedBy == .other && !report.locked, "\(label)")
+            #expect(report.listed > 0 && report.fetched == 0 && report.applied == 0, "\(label)")
+        case .publish:
+            try await reader.engine.sync()
+            var generator = SeededGenerator(seed: 0xB5)
+            try await reader.save(H.randomID(using: &generator), title: "the reader's own", version: 1)
+            let objects = await household.base.allObjects
+            await reader.keyring.answerAtStart(SyncKeyringError.authenticationFailed)
+            let report = try await reader.engine.publish()
+            #expect(report.stoppedBy == .other && !report.locked && report.bandsWritten.isEmpty, "\(label)")
+            #expect(await household.base.allObjects == objects, "\(label)")
+        }
+        let state = try await reader.engine.currentState()
+        #expect(state.quarantine.isEmpty && state.refused.isEmpty, "\(label)")
+
+        await reader.keyring.answerAtStart(nil)
+        let again = try await reader.engine.sync()
+        #expect(again.stoppedBy == nil && !again.locked, "\(label)")
+        #expect(await reader.store.record(RecordKey(recordID: id, kind: .item)) != nil, "\(label)")
+        if question == .publish { #expect(!again.bandsWritten.isEmpty, "\(label)") }
     }
 }

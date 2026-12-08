@@ -88,7 +88,8 @@ public enum BandRejectionReason: Sendable, Equatable {
     /// finding K4-1). From another device's band the record alone is kept aside, and its band is fetched again next
     /// sync; from an own band the version is kept for the band in the stash, unopened, and the band is written without
     /// it until it opens (a version that has not opened is never carried on, decision 7; and it costs that version
-    /// alone, review finding R12-1).
+    /// alone, review finding R12-1). Past the share of such versions it is not stashed, and the band is held instead,
+    /// not written over the copy that holds it (`ownStashFull`, review finding R13-2).
     case admissionFailed(UUID)
     /// A record version or erasure stamp above `maximumVersion` (U5). The record alone is kept aside.
     case versionAboveCeiling(UUID)
@@ -204,8 +205,11 @@ public struct BandSyncReport: Sendable {
     /// three (`keyed`: a publish that cannot place cannot write); at a merger call, `notPermitted` alone (the merger's
     /// other failures are the record's, `recordDoesNotOpen`, or the reader's own, `admissionFailed` and `mergeFailed`).
     /// A stop leaves the band in hand unjoined, nothing of it kept aside or remembered, and nothing more fetched or
-    /// written. The next sync asks again. Only what a keyring or merger call threw is a stop: a failure of anything
-    /// else (the state store, the record store) is thrown, in a publish as in a pull (review K4-2). `locked` is
+    /// written. The next sync asks again. Only what a keyring or merger call threw is a stop (review K4-2), and one
+    /// thing more: a record store error of no type the engine knows, outside the port's contract, which ends the pass
+    /// at every record store call of a pull or publish, reported as `.other` (`stored`, review K6-2; it said "a failure
+    /// the port does not name", not which component failed). A failure of local storage the port names (a
+    /// `StorageFailure`) and any failure of the state store are thrown, in a publish as in a pull. `locked` is
     /// reported beside a stop and never hidden by one: the first met ends the pass, and where a report carries both no
     /// publish follows (§7.11). Every stop leaves the saved state as it was committed before the band in hand, with two
     /// exceptions: a stop at the seal leaves the counter that write reserved used (`BandSyncState.counter`, as `locked`
@@ -352,7 +356,12 @@ public actor BandSyncEngine {
     @discardableResult
     public func sync() async throws -> BandSyncReport {
         try await exclusively {
-            var state = try await self.loadSettledState()
+            var state: BandSyncState
+            do {
+                state = try await self.loadSettledState()
+            } catch let stop as StoreStop {
+                return Self.stopped(by: stop)
+            }
             var report = try await self.pull(state: &state)
             // A band whose join met a save is fetched again next time; it holds nothing back from publishing, which
             // joins each own band again before writing it.
@@ -366,7 +375,12 @@ public actor BandSyncEngine {
     @discardableResult
     public func pull() async throws -> BandSyncReport {
         try await exclusively {
-            var state = try await self.loadSettledState()
+            var state: BandSyncState
+            do {
+                state = try await self.loadSettledState()
+            } catch let stop as StoreStop {
+                return Self.stopped(by: stop)
+            }
             return try await self.pull(state: &state)
         }
     }
@@ -374,7 +388,12 @@ public actor BandSyncEngine {
     @discardableResult
     public func publish() async throws -> BandSyncReport {
         try await exclusively {
-            var state = try await self.loadSettledState()
+            var state: BandSyncState
+            do {
+                state = try await self.loadSettledState()
+            } catch let stop as StoreStop {
+                return Self.stopped(by: stop)
+            }
             return try await self.publish(state: &state)
         }
     }
@@ -388,7 +407,13 @@ public actor BandSyncEngine {
     /// recording store instead, and signs the recorded erasure as the log signs its prepared tombstone.
     public func erase(_ key: RecordKey) async throws {
         try await exclusively {
-            var state = try await self.loadSettledState()
+            var state: BandSyncState
+            do {
+                state = try await self.loadSettledState()
+            } catch let stop as StoreStop {
+                // No stop here (review K6-2): what the store threw, as every other failure of `erase`.
+                throw stop.error
+            }
             guard let row = try await self.store.record(key), row.vaultID == self.vaultID else { return }
             // An erasure stamped above U5's ceiling would be refused by every reader for good (review note I4).
             let (next, overflow) = row.version.addingReportingOverflow(1)
@@ -440,9 +465,11 @@ public actor BandSyncEngine {
         var state = try await loadState()
         guard !state.pendingErasures.isEmpty else { return state }
         for (key, pending) in state.pendingErasures.sorted(by: { $0.key.recordID.precedes($1.key.recordID) }) {
-            if let row = try await store.record(key), row.vaultID == vaultID, row.version == pending.rowVersion {
+            if let row = try await stored({ try await store.record(key) }), row.vaultID == vaultID,
+                row.version == pending.rowVersion
+            {
                 do {
-                    try await store.commit(StoreChange(conditionalDeletions: [key: row.version]))
+                    try await stored { try await store.commit(StoreChange(conditionalDeletions: [key: row.version])) }
                 } catch RecordStoreError.versionConflict {
                     // Saved over between the read and the commit: as a save after the deletion, the erasure stays.
                 }
@@ -468,11 +495,14 @@ public actor BandSyncEngine {
     /// A record's band under `keyID` (ADR 0011, "Bands"), through the keyring, which alone holds the band key.
     ///
     /// The keyring's answer passes through as it was given, and is classified once, by the catch that meets it (review
-    /// finding R12-3, as this branch has it; the merge of PR #24's round 12): a pull's catch sites and `settle` ask
-    /// `endsPass`, a publish's placements go through `keyed` (`publishedBand`), so an error the port does not name ends
-    /// the pass with a report (`stoppedBy == .other`), never a throw, and nothing is refused, kept aside, held, parked,
-    /// stashed or remembered for it. The base branch maps such an error here, to a thrown `BandSyncError.keyringFailure`;
-    /// here that would turn the reported stop into a throw and swallow the two other answers the digest gives meaning
+    /// finding R12-3, as this branch has it; the merge of PR #24's round 12): a pull's catch sites ask `endsPass`, this
+    /// device's own placements in a pull (the stash join's, `settle`'s) go through `placedBand`, which takes every
+    /// answer but a deferral, a stop or a storage failure for the keyring's failure (review K6-3: under the current key
+    /// no answer is the bytes'), and a publish's placements go through `keyed` (`publishedBand`), so an error the port
+    /// does not name ends the pass with a report (`stoppedBy == .other`), never a throw, and nothing is refused, kept
+    /// aside, held, parked, stashed or remembered for it. The base branch maps such an error here, to a thrown
+    /// `BandSyncError.keyringFailure`; here that would turn the reported stop into a throw and swallow the two other
+    /// answers the digest gives meaning
     /// to (`notPermitted`, a stop, review K1-2; `authenticationFailed` for a key held for another vault, the bytes',
     /// review K5-1). The base does the same at `verifyBand` and `openBand` (review finding R13-3), where this branch's
     /// `endsPass` arm stands instead. `erase`, which has no stop, throws whatever the keyring threw; `noteCommitted`
@@ -496,8 +526,9 @@ public actor BandSyncEngine {
     /// answer about the vault, `trustedKeyUnavailable`, or a failure the port does not name) leaves it as `PublishStop`,
     /// the one error `publish` reports as `stoppedBy`; any other leaves unchanged (a lock, which `publish` reports
     /// apart; a storage failure, a key not held, which are thrown). So `stoppedBy` names only what a keyring call threw:
-    /// a failure of the state store, the record store or a codec in a publish is thrown, as in a pull, and never taken
-    /// for the keyring's answer. `T` is `Sendable` because Swift 6.0 and 6.1 refuse to send a non-`Sendable` result
+    /// a failure of the state store, a `StorageFailure` of the record store or a codec's in a publish is thrown, as in a
+    /// pull, and never taken for the keyring's answer; a record store error of no type the engine knows is a stop of its
+    /// own (`stored`, review K6-2). `T` is `Sendable` because Swift 6.0 and 6.1 refuse to send a non-`Sendable` result
     /// from the closure's nonisolated context into the actor (the Xcode 16.4 leg).
     func keyed<T: Sendable>(_ call: () async throws -> T) async throws -> T {
         do {
@@ -512,6 +543,70 @@ public actor BandSyncEngine {
         var reason: SyncKeyringError
     }
 
+    /// One question about the vault's current key (review K6-3 and K6-6): the key itself (`currentKeyID`), or a record's
+    /// band under it for this device's own placement (`placedBand`). No answer to it is about bytes, since none are in
+    /// hand, so the keyring's answer is classified once, here, as the base's `band(of:)` classifies the digest's: a
+    /// storage failure is thrown (`isFatal`), a deferral defers, the keyring's stop stops (`endsPass`), and anything
+    /// else (an answer the engine takes elsewhere for the bytes', such as `authenticationFailed`, or an error of a known
+    /// type outside the port's contract) is the keyring's failure, `SyncKeyringError.other`: a stop, reported, with
+    /// nothing kept aside, refused, unstashed or committed for it. K5-1 is untouched: a record's band under the *band's*
+    /// key (`checkBand`, `checkPassedOver`) keeps `authenticationFailed` as the bytes'. `T` is `Sendable` for the
+    /// Xcode 16.4 leg, as in `keyed`.
+    func aboutTheCurrentKey<T: Sendable>(_ call: () async throws -> T) async throws -> T {
+        do {
+            return try await call()
+        } catch let error where Self.isFatal(error) || Self.defers(error) || Self.endsPass(error) {
+            throw error
+        } catch {
+            throw SyncKeyringError.other
+        }
+    }
+
+    /// A record's band under the current key, for this device's own placement in a pull: an entry of the stash that
+    /// opened (`joinStashedVersions`) and a committed join's own writes (`settle`). Its errors are never the entry's or
+    /// the write's (review K6-3): an answer the engine would take for the bytes' at `checkBand` is the keyring's failure
+    /// here (`aboutTheCurrentKey`), so the stash join stops with the entry stashed and unmarked, and `settle` keeps the
+    /// key for the next publish, where it used to keep the entry aside, unstashed, or throw after the commit.
+    func placedBand(of recordID: UUID, keyID: UUID) async throws -> Int {
+        try await aboutTheCurrentKey { try await band(of: recordID, keyID: keyID) }
+    }
+
+    /// One record store call of a pull or publish (review K6-2). The store's port throws `StorageFailure`s, which are
+    /// thrown (`isFatal`), as a failure of local storage stops the sync in the log engine. An error that would end the
+    /// pass where a join reads the store (`endsPass`: one of no type the engine knows, outside the port's contract) ends
+    /// it at every record store call alike, reported as `stoppedBy == .other` and never thrown: the settling of pending
+    /// erasures at load, the join's read, U5's high water, a band's commit, the publish's scan and `contents`. Where a
+    /// pull's catch sites enclose the call it is the stop it was (`endsPass` holds for a `StoreStop`); elsewhere it
+    /// leaves as a `StoreStop`, which `pull`, `publish` and the entry points report. Until review K6-2 only the join's
+    /// read stopped, and every other call threw. An error of a type the engine knows keeps that type's handling (inside
+    /// a record's join, the record's; elsewhere, thrown). `T` is `Sendable` for the Xcode 16.4 leg, as in `keyed`.
+    func stored<T: Sendable>(_ call: () async throws -> T) async throws -> T {
+        do {
+            return try await call()
+        } catch let error where Self.endsPass(error) {
+            throw StoreStop(error: error, reason: Self.stopReason(error))
+        }
+    }
+
+    /// A record store error that ends the pass (`stored`), with the error as the store threw it, which `erase`, which
+    /// has no stop, throws again.
+    struct StoreStop: Error {
+        var error: any Error
+        var reason: SyncKeyringError
+    }
+
+    /// The report of a pass a record store error stopped before it began (`stored`, review K6-2).
+    static func stopped(by stop: StoreStop) -> BandSyncReport {
+        var report = BandSyncReport()
+        report.stoppedBy = stop.reason
+        return report
+    }
+
+    /// The store's rows of one kind in this vault (`stored`): U5's high water, the publish's scan and `contents`.
+    private func rows(of kind: EnvelopeKind) async throws -> [StoredRecord] {
+        try await stored { try await store.records(in: vaultID, kind: kind) }
+    }
+
     // MARK: - Pull
 
     /// The key own writes are placed under, asked again at the start of a join (review K4-4), with three answers: the
@@ -521,24 +616,46 @@ public actor BandSyncEngine {
     /// keyring's answer ends it (`endsPass`, reported as `stoppedBy`) or the vault is locked (reported as `locked`: review
     /// K5-2, where a lock read as "no key" and the pass fetched on until a later call met it again). A storage failure is
     /// thrown. It used to be `try?`, which carried on past a stop and swallowed a storage failure.
-    private func askCurrentKey(report: inout BandSyncReport) async throws -> UUID?? {
+    ///
+    /// The pull's first question, before anything is listed, is this one too (`beforeListing`), where
+    /// `trustedKeyUnavailable` stops the pass (`stopsBeforeListing`: not known yet whether bands serve the vault) and a
+    /// key not held reads on. Every other answer is classified once, for both (`aboutTheCurrentKey`, review K6-6): one
+    /// the port does not give to this question (`authenticationFailed`, `untrustedAuthor`, an error of a known type
+    /// outside the contract) is the keyring's failure, a stop (`.other`). Until review K6-6 the first question threw such
+    /// an answer out of the sync and this one read it as "no key", so a keyring whose answer changed between the two
+    /// was read on with nothing placed.
+    private func askCurrentKey(beforeListing: Bool = false, report: inout BandSyncReport) async throws -> UUID?? {
         do {
-            return .some(try await keyring.currentKeyID(vaultID: vaultID))
+            return .some(try await aboutTheCurrentKey { try await keyring.currentKeyID(vaultID: vaultID) })
         } catch let error where Self.isFatal(error) {
             throw error
         } catch SyncKeyringError.locked {
             report.locked = true
             return nil
-        } catch let error where Self.endsPass(error) {
+        } catch let error where Self.endsPass(error) || (beforeListing && Self.stopsBeforeListing(error)) {
             report.stoppedBy = Self.stopReason(error)
             return nil
         } catch {
+            // What is left defers (`aboutTheCurrentKey`): a key not held yet, or, part-way, not known yet whether one is.
             return .some(nil)
         }
     }
 
+    /// A pull (`pullBands`), with a record store error that ends the pass met where no catch site encloses it (a
+    /// `StoreStop`: U5's high water, a band's commit) reported as the stop it is, never thrown (review K6-2). The saved
+    /// state is as it was committed before the band in hand, as at every stop: a commit is all or nothing, and the
+    /// state is saved only after it.
     private func pull(state: inout BandSyncState) async throws -> BandSyncReport {
         var report = BandSyncReport()
+        do {
+            try await pullBands(state: &state, report: &report)
+        } catch let stop as StoreStop {
+            if report.stoppedBy == nil { report.stoppedBy = stop.reason }
+        }
+        return report
+    }
+
+    private func pullBands(state: inout BandSyncState, report: inout BandSyncReport) async throws {
         // Asked once, before anything is listed (review K1-2): a vault the keyring does not serve (a shared one,
         // §7.11) is not listed, fetched, refused, kept aside or remembered, and the report says so; one it cannot yet
         // say it serves, or a locked one, is left whole for a later sync. A key not held yet is no reason to stop:
@@ -546,17 +663,8 @@ public actor BandSyncEngine {
         // ends the pull of every vault, the Personal one's included, since `currentKeyID` needs the keys (review
         // K3-7): nothing is staged while locked, so nothing is lost. Staging while locked (phase 2) needs a question
         // here that works locked and tells "locked" from "not served", as `verifyBand` does.
-        do {
-            _ = try await keyring.currentKeyID(vaultID: vaultID)
-        } catch SyncKeyringError.locked {
-            report.locked = true
-            return report
-        } catch let error where Self.stopsBeforeListing(error) {
-            report.stoppedBy = Self.stopReason(error)
-            return report
-        } catch SyncKeyringError.unknownKey {
-            // No current key here yet: read on.
-        }
+        // A key not held yet is read on; any answer the port does not give is a stop (`askCurrentKey`, review K6-6).
+        guard try await askCurrentKey(beforeListing: true, report: &report) != nil else { return }
         let retired = await keyring.retiredAuthors(vaultID: vaultID)
         // What was refused for its bytes is looked at again once what it was checked against has changed.
         let epoch = await verificationEpoch()
@@ -613,7 +721,7 @@ public actor BandSyncEngine {
         }
 
         try await joinStashedVersions(state: &state, report: &report)
-        if report.stoppedBy != nil { return report }
+        if report.stoppedBy != nil { return }
         // A lock met joining the stash ends the fetching too (review K5-2): nothing more is asked of the keyring or the
         // merger, and what the stash join committed is saved below.
 
@@ -638,10 +746,9 @@ public actor BandSyncEngine {
         if !report.locked {
             try await fetchAndJoin(candidates, state: &state, report: &report)
         }
-        if report.stoppedBy != nil { return report }
+        if report.stoppedBy != nil { return }
         noteWithholding(bands.map(\.0), listedDevices: listed, state: &state, report: &report)
         try await stateStore.saveBandState(state)
-        return report
     }
 
     /// Joins what the stash keeps of a kind this device carries, at every pull (ADR 0011, the invariant): what it kept
@@ -670,8 +777,18 @@ public actor BandSyncEngine {
     /// An own band's version that did not open when its band was joined (its admission failed or waited for a key, or
     /// something before admission failed for a reason of this device's own) is here too, kept under this device,
     /// unmarked (`stashUnopened`, review finding R12-1): the band was written without it, and this is where it rejoins.
+    ///
+    /// Every entry of an own slot of a kind this device carries is a version it keeps for its band, whatever brought it
+    /// there (a park, an unopened version, or a hand-on read back before an upgrade), and is marked so first
+    /// (`StashedEntries.unjoined`, review finding K6-1): on `state`, so that the pull's saves keep the mark whatever
+    /// this join does, and in the pass over the stash this join makes anyway.
     private func joinStashedVersions(state: inout BandSyncState, report: inout BandSyncReport) async throws {
-        let learned = state.stash.filter { key, _ in carriedKind(key.rawKind) != nil }
+        let carried = state.stash.filter { key, _ in carriedKind(key.rawKind) != nil }
+        for (key, kept) in carried where key.carriedBy == deviceID && kept.unjoined != kept.records {
+            state.stash[key]?.unjoined = kept.records
+        }
+        let learned =
+            carried
             .flatMap { key, kept in kept.records.map { (key: key, kept: $0) } }
             .sorted {
                 let (a, b) = ($0.key, $1.key)
@@ -704,7 +821,7 @@ public actor BandSyncEngine {
                     // neither mark.
                     if handsOn(key.carriedBy, retired: retired) {
                         guard let currentKey else { throw SyncKeyringError.unknownKey(vaultID) }
-                        next.dirtyBands.insert(try await band(of: key.recordID, keyID: currentKey))
+                        next.dirtyBands.insert(try await placedBand(of: key.recordID, keyID: currentKey))
                     }
                     next.stash[key]?.opened.insert(kept)
                 }
@@ -754,6 +871,7 @@ public actor BandSyncEngine {
     static func unstash(_ record: OpaqueBandRecord, at key: StashKey, in state: inout BandSyncState) {
         state.stash[key]?.records.remove(record)
         state.stash[key]?.opened.remove(record)
+        state.stash[key]?.unjoined.remove(record)
         if state.stash[key]?.records.isEmpty == true { state.stash[key] = nil }
     }
 
@@ -1340,13 +1458,17 @@ public actor BandSyncEngine {
     /// record counts as opened (`join(_:into:state:opened:)`: `admitted` returned, the store's own row byte for byte, or
     /// an erasure alone, which has nothing to open), never by which error stopped it; the parking loop parks after
     /// `admitted` returned, or an erasure alone.
+    ///
+    /// A parked version is kept as one this device could not join (`StashedEntries.unjoined`, review finding K6-1): it
+    /// goes into the band only as far as the fit has room, so a later copy of the band that lacks it never replaces it.
     static func park(_ record: BandRecord, carriedBy carrier: UUID, in state: inout BandSyncState) {
         let key = StashKey(record, carriedBy: carrier)
         var kept = state.stash[key] ?? StashedEntries(counter: 0, records: [])
         let entry = OpaqueBandRecord(record)
         let inserted = kept.records.insert(entry).inserted
         let marked = kept.opened.insert(entry).inserted
-        guard inserted || marked else { return }
+        let unjoined = kept.unjoined.insert(entry).inserted
+        guard inserted || marked || unjoined else { return }
         state.stash[key] = kept
     }
 
@@ -1358,10 +1480,18 @@ public actor BandSyncEngine {
     /// (`unopenedHeld`, decision 7), so the band is written without it; `joinStashedVersions` admits it again at every
     /// pull, and once it opens marks it and its band dirty (R11-1), so the band is written again with it. A mark it
     /// already has is kept. Its erasure, if it carries one this device has not joined, waits with it.
+    ///
+    /// It is kept as a version this device could not join (`StashedEntries.unjoined`, review finding K6-1), whether it is
+    /// stashed now or was already (a version handed on unread before an upgrade, met in the copy the write is about to
+    /// replace): the band is written without it, so the stash is the only copy this device holds, and a later copy of
+    /// the band read whole, even by a build that no longer carries the kind, never replaces it.
     static func stashUnopened(_ record: BandRecord, carriedBy carrier: UUID, in state: inout BandSyncState) {
         let key = StashKey(record, carriedBy: carrier)
         var kept = state.stash[key] ?? StashedEntries(counter: 0, records: [])
-        guard kept.records.insert(OpaqueBandRecord(record)).inserted else { return }
+        let entry = OpaqueBandRecord(record)
+        let inserted = kept.records.insert(entry).inserted
+        let unjoined = kept.unjoined.insert(entry).inserted
+        guard inserted || unjoined else { return }
         state.stash[key] = kept
     }
 
@@ -1376,7 +1506,11 @@ public actor BandSyncEngine {
         report: inout BandSyncReport
     ) -> Bool {
         let entry = OpaqueBandRecord(record)
-        if state.stash[StashKey(record, carriedBy: deviceID)]?.records.contains(entry) == true { return true }
+        if state.stash[StashKey(record, carriedBy: deviceID)]?.records.contains(entry) == true {
+            // Kept already, and now held from the write: kept as a version this device could not join (K6-1).
+            Self.stashUnopened(record, carriedBy: deviceID, in: &state)
+            return true
+        }
         var left = room ?? unopenedRoom(revokedCount: revokedCount, state: state)
         guard left.entries >= 1, left.bytes >= entry.storedLength else {
             room = left
@@ -1503,7 +1637,7 @@ public actor BandSyncEngine {
     private func vaultHighWater(_ state: BandSyncState) async throws -> UInt64 {
         var highest = state.erasures.values.map(\.stamp.version).max() ?? 0
         for kind in configuration.schemaVersions.keys {
-            highest = max(highest, try await store.records(in: vaultID, kind: kind).map(\.version).max() ?? 0)
+            highest = max(highest, try await rows(of: kind).map(\.version).max() ?? 0)
         }
         return highest
     }
@@ -1575,9 +1709,11 @@ public actor BandSyncEngine {
     /// revoked here, whose entries it may hand on: review findings R5-5 and Info E), what the band held of a record is
     /// not kept (what was kept of it stays), and the report counts it. This device's own slot has no share: each later
     /// copy of an own band read whole replaces its entries record by record, and a record no later copy carries keeps
-    /// its entries (review finding R15-3). A copy may be a second installation's under this device's ID (review finding
-    /// R13-2), and after a loss of the sync state the own band is the only band left carrying what this device handed
-    /// on (review finding R5-5). Each record costs a lookup of its slot and of its carrier's share
+    /// its entries (review finding R15-3). What it replaces is what the slot took from copies of the band, never what it
+    /// kept as versions this device could not join (`StashedEntries.unjoined`, review finding K6-1), which a build that no
+    /// longer carries their kind finds here after a downgrade. A copy may be a second installation's under this device's
+    /// ID (review finding R13-2), and after a loss of the sync state the own band is the only band left carrying what
+    /// this device handed on (review finding R5-5). Each record costs a lookup of its slot and of its carrier's share
     /// (`BandStash.shares`), whatever else the stash holds (review finding R5-3).
     ///
     /// Returns the entries of `read` the stash holds now: what U5's bound for passed-over entries may rise from (review
@@ -1606,6 +1742,11 @@ public actor BandSyncEngine {
                 // No opened marks are kept here (review finding R11-5): what is passed over is of a kind this device
                 // does not carry, whose entries `handOn` never asks marks of. A mark on such a slot exists only after a
                 // downgrade, and dropping it fails closed: the entry is admitted again after a later upgrade.
+                // What the slot kept as versions this device could not join stays, read whole or not (review finding
+                // K6-1): such a slot exists only after a downgrade, and the band may lack them because this device left
+                // them out, so the copy is no evidence that anything holds them.
+                next.records.formUnion(before.unjoined)
+                next.unjoined = before.unjoined
             }
             guard next != before else {
                 kept += entries.records
@@ -1779,7 +1920,7 @@ public actor BandSyncEngine {
         }
         if !change.upserts.isEmpty || !change.deletions.isEmpty {
             do {
-                try await store.commit(change)
+                try await stored { try await store.commit(change) }
             } catch RecordStoreError.versionConflict {
                 report.storeChanged = true
                 return false
@@ -1809,7 +1950,7 @@ public actor BandSyncEngine {
                 continue
             }
             do {
-                next.dirtyBands.insert(try await band(of: key.recordID, keyID: currentKey))
+                next.dirtyBands.insert(try await placedBand(of: key.recordID, keyID: currentKey))
                 unplaced.remove(key)
             } catch let error where Self.defers(error) || Self.endsPass(error) {
                 // The vault locked (or the key went) after the join was committed: as with no key, the key is kept for
@@ -1905,7 +2046,7 @@ public actor BandSyncEngine {
     ) async throws {
         let key = record.key
         if working.rows[key] == nil {
-            let row = try await store.record(key)
+            let row = try await stored { try await store.record(key) }
             let local = row.flatMap { $0.vaultID == vaultID ? $0 : nil }
             working.original[key] = .some(local)
             working.rows[key] = .some(local)
@@ -2065,7 +2206,9 @@ public actor BandSyncEngine {
         var report = BandSyncReport()
         let keyID: UUID
         do {
-            keyID = try await keyring.currentKeyID(vaultID: vaultID)
+            // An answer the port does not give to this question is the keyring's failure, a stop, as in a pull
+            // (`aboutTheCurrentKey`, review K6-6); a key not held is thrown, as before.
+            keyID = try await aboutTheCurrentKey { try await keyring.currentKeyID(vaultID: vaultID) }
         } catch SyncKeyringError.locked {
             report.locked = true
             return report
@@ -2079,9 +2222,13 @@ public actor BandSyncEngine {
             report.locked = true
         } catch let stop as PublishStop {
             // As in a pull (§7.11): the keyring's answer, or a failure the port does not name, met at a keyring call
-            // (`keyed`) ends the publish with a report. Anything else, the state store's or the record store's failure
-            // above all, is thrown, as in a pull (review K4-2).
+            // (`keyed`) ends the publish with a report. Anything else, the state store's failure or the record store's
+            // `StorageFailure` above all, is thrown, as in a pull (review K4-2).
             report.stoppedBy = stop.reason
+        } catch let stop as StoreStop {
+            // A record store error that ends the pass, met outside a join's catch sites (the scan, `contents`, U5's
+            // high water or a commit of the own copy's join): reported, as in a pull (review K6-2).
+            if report.stoppedBy == nil { report.stoppedBy = stop.reason }
         }
         return report
     }
@@ -2313,7 +2460,7 @@ public actor BandSyncEngine {
         }
         state.unplacedOwnWrites = []
         for kind in configuration.schemaVersions.keys {
-            for row in try await store.records(in: vaultID, kind: kind) {
+            for row in try await rows(of: kind) {
                 let index = try await publishedBand(of: row.recordID, keyID: keyID)
                 bands[index][row.key] = BandRecord(key: row.key, row: row, erasure: nil)
                 if isUnpublishedOwnWrite(row, state: state) { state.dirtyBands.insert(index) }
@@ -2496,7 +2643,7 @@ public actor BandSyncEngine {
     private func contents(of index: Int, keyID: UUID, state: BandSyncState) async throws -> [RecordKey: BandRecord] {
         var records: [RecordKey: BandRecord] = [:]
         for kind in configuration.schemaVersions.keys {
-            for row in try await store.records(in: vaultID, kind: kind)
+            for row in try await rows(of: kind)
             where try await publishedBand(of: row.recordID, keyID: keyID) == index {
                 records[row.key] = BandRecord(key: row.key, row: row, erasure: nil)
             }
@@ -2603,7 +2750,9 @@ public actor BandSyncEngine {
     /// one that threw an error of some other type is outside that contract and is a stop here too, by rule (the merge
     /// of PR #24's round 12, review R13-4): an error nothing can attribute is no record's, so it ends the pass with
     /// nothing refused, stashed, written or remembered, where the base stashes the version as the reader's own
-    /// (R12-1). Reported as `.other`, it says "a failure the port does not name", not which component failed.
+    /// (R12-1). Reported as `.other`, it says "a failure the port does not name", not which component failed. Every
+    /// other record store call of a pull or publish stops on the same errors (`stored`, review K6-2), as a `StoreStop`,
+    /// which this predicate holds for too.
     static func endsPass(_ error: any Error) -> Bool {
         if isFatal(error) || defers(error) { return false }
         switch error as? SyncKeyringError {
@@ -2624,6 +2773,7 @@ public actor BandSyncEngine {
     /// `.other`.
     static func stopReason(_ error: any Error) -> SyncKeyringError {
         if let stop = error as? PublishStop { return stop.reason }
+        if let stop = error as? StoreStop { return stop.reason }
         return (error as? SyncKeyringError) ?? .other
     }
 

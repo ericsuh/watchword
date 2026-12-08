@@ -40,15 +40,27 @@ private struct ForeignAdmitMerger: BandRecordMerger {
 
 /// A record store that throws `error` at every read of one record (`record(_:)`) while armed, and is `base` otherwise:
 /// a database failing under one row (`DiskFailure`), or a store answering with an error of no type the engine knows.
+/// `armReads` and `armCommits` do the same at every read of a kind's rows (`records(in:kind:)`) and every commit
+/// (review K6-2: the record store calls other than a join's read).
 private actor TrippingRecordStore: RecordStore {
     let base: InMemoryRecordStore
     private var armed: (key: RecordKey, error: any Error)?
+    private var reads: (any Error)?
+    private var commits: (any Error)?
 
     init(base: InMemoryRecordStore) { self.base = base }
 
     func arm(_ key: RecordKey, _ error: any Error & Sendable) { armed = (key, error) }
 
-    func disarm() { armed = nil }
+    func armReads(_ error: (any Error & Sendable)?) { reads = error }
+
+    func armCommits(_ error: (any Error & Sendable)?) { commits = error }
+
+    func disarm() {
+        armed = nil
+        reads = nil
+        commits = nil
+    }
 
     func loadAccount() async throws -> AccountRecord? { await base.loadAccount() }
 
@@ -58,10 +70,14 @@ private actor TrippingRecordStore: RecordStore {
     }
 
     func records(in vaultID: UUID, kind: EnvelopeKind) async throws -> [StoredRecord] {
-        await base.records(in: vaultID, kind: kind)
+        if let reads { throw reads }
+        return await base.records(in: vaultID, kind: kind)
     }
 
-    func commit(_ change: StoreChange) async throws { try await base.commit(change) }
+    func commit(_ change: StoreChange) async throws {
+        if let commits { throw commits }
+        try await base.commit(change)
+    }
 
     func eraseAll() async throws { await base.eraseAll() }
 }
@@ -637,6 +653,8 @@ extension AdversarialBandSyncTests {
 
         let locked = try await engine.sync()
         #expect(locked.locked && locked.bandsWritten.isEmpty)
+        // The band the lock left unwritten is named (review K6-4, `parkingLockUnnamed`).
+        #expect(locked.deferred.contains(location.name))
         #expect(await household.base.allObjects[location.name] == copy)
         #expect(
             try await engine.currentState().stash[
@@ -787,9 +805,10 @@ extension AdversarialBandSyncTests {
     /// error ends the pass before the catch-all (`endsPass`, the merge of round 12's M8-R6), so the share is never asked:
     /// the pass stops, reported (`stoppedBy == .other`), nothing is named past the share or stashed, and the band is not
     /// written; either way the copy on the transport is as it was. Once the store reads, the version opens (no share is
-    /// needed) and the band is written holding it.
-    @Test("a version a store error kept from opening, past the share of unopened versions, is not stashed or written")
-    func unclassifiedStoreFailurePastTheShareHoldsTheBand() async throws {
+    /// needed) and the band is written holding it. So on this branch the test pins neither the share nor a hold, only
+    /// the stop before them, and is named for that (review K6-5; it was `…PastTheShareHoldsTheBand`, the base's name).
+    @Test("a version a store error kept from opening stops the sync before the share is asked, and is not stashed")
+    func unclassifiedStoreFailureStopsBeforeTheShare() async throws {
         let household = await H.make(1)
         try await household.settle()
         let store = TrippingRecordStore(base: household.devices[0].store)
@@ -827,7 +846,7 @@ extension AdversarialBandSyncTests {
         /// neither a stop, a deferral nor the bytes' (`mergeFailed`, outside the store's contract): the arm for a
         /// reader's own error, the catch-all's not-opened branch. On the base the store throws an error of no known
         /// type; on the band keyring's branch that is a stop (the merge of PR #24's round 12), reported before the
-        /// catch-all, so it would never hold the band (`unclassifiedStoreFailurePastTheShareHoldsTheBand`).
+        /// catch-all, so it would never hold the band (`unclassifiedStoreFailureStopsBeforeTheShare`).
         case storeFailure
     }
 
@@ -911,10 +930,14 @@ extension AdversarialBandSyncTests {
     /// Review finding R14-4, the share's byte bound. The threat is R13-2's: a second installation under this device's ID
     /// writing versions this installation cannot open. The share is counted in bytes as well as entries, so a few large
     /// versions cannot pass it while the entry count stays low: here the entries are left at their default and the bytes
-    /// are one and a half times the stored length of the second installation's first version of Y. That version is
-    /// kept; the second, larger (it carries the first in its history), does not fit, and its band is held, named.
-    @Test("the share of unopened versions is counted in bytes too: a version past its bytes holds the band")
-    func unopenedShareCountsBytes() async throws {
+    /// are one and a half times the stored length of the second installation's first version of Y, or, `exact`, that
+    /// length exactly (review K6-4, `bytesBoundaryStrict`: a version that fills the share to the byte fits). That
+    /// version is kept; the second, larger (it carries the first in its history), does not fit, and its band is held,
+    /// named.
+    @Test(
+        "the share of unopened versions is counted in bytes too: a version past its bytes holds the band",
+        arguments: [false, true])
+    func unopenedShareCountsBytes(exact: Bool) async throws {
         let household = await H.make(1)
         let a = household.devices[0]
         try await household.settle()
@@ -933,7 +956,7 @@ extension AdversarialBandSyncTests {
             admitError: ForeignAdmitMerger.ReadersOwnFailure(), merging: MergeSwitch(failing: []),
             mergeError: ForeignAdmitMerger.ReadersOwnFailure())
         let engine = Self.admittingEngine(of: a, household: household, switchboard: admitting, merger: merger) {
-            $0.maximumStashedBytesPerDevice = length + length / 2
+            $0.maximumStashedBytesPerDevice = exact ? length : length + length / 2
         }
         let slot = StashKey(recordID: y, rawKind: EnvelopeKind.item.rawValue, carriedBy: a.deviceID)
 
@@ -999,5 +1022,143 @@ extension AdversarialBandSyncTests {
             try await engine.currentState().stash[
                 StashKey(recordID: y, rawKind: EnvelopeKind.item.rawValue, carriedBy: a.deviceID)])
         #expect(slot.records.count == 1 && slot.opened.isEmpty)
+    }
+}
+
+/// Review K6 of PR #25, on the band keyring's branch: K6-2 (a record store error of no type the engine knows is a stop
+/// at every record store call, not only at a join's read) and K6-4 (`catchAllStashIntoState`: the record loop's
+/// catch-all keeps an own band's version it could not open in the state the band saves). Part of "Adversarial: sync
+/// state (prototype)".
+extension AdversarialBandSyncTests {
+    /// The record store call that throws an error of no type the engine knows (review K6-2).
+    enum StoreCall: String, CaseIterable, Sendable {
+        /// The read of a kind's rows for U5's high water, before a pull's band is joined.
+        case highWater
+        /// A band's commit, after its join.
+        case commit
+        /// The read of a kind's rows in a publish's scan.
+        case publishScan
+        /// The read of a row whose deletion is pending, as the state is loaded and settled.
+        case pendingRead
+        /// The commit of a pending deletion, as the state is loaded and settled.
+        case pendingCommit
+    }
+
+    /// Review K6-2. Threat: none; a record store (phase 2's production adapters) that answers outside its port's
+    /// contract, which throws `StorageFailure`s, with an error of no type the engine knows. Such an error at a join's read
+    /// ends the pass, reported (`stoppedBy == .other`), nothing refused, stashed or remembered (the merge of round 12);
+    /// at every other record store call it was thrown out of `sync()`, `pull()` and `publish()`, so one store failure had
+    /// two outcomes by call site, and the docs claimed a third. It is a stop at every call a pull or publish makes: the
+    /// high water's read, a band's commit (all or nothing, so nothing of the band is applied or remembered), the
+    /// publish's scan, and the settling of a pending deletion at load. `erase`, which has no stop, throws the store's
+    /// error as it was. Once the store answers, the sync completes.
+    @Test(
+        "a record store error of no known type stops the sync with a report at every record store call",
+        arguments: StoreCall.allCases)
+    func unclassifiedStoreFailureAtAnyCallStopsTheSync(call: StoreCall) async throws {
+        let household = await H.make(2)
+        let (a, b) = (household.devices[0], household.devices[1])
+        try await household.settle()
+        let store = TrippingRecordStore(base: a.store)
+        let engine = Self.admittingEngine(
+            of: a, household: household, switchboard: MergeSwitch(failing: []), store: store)
+        try await engine.sync()
+        var generator = SeededGenerator(seed: 0x6B20)
+        let x = UUID.seeded(using: &generator)
+        try await b.save(H.login(x, title: "B's"))
+        try await b.sync()
+        let name = BandLocation(vaultID: H.vault, device: b.deviceID, index: try await b.band(of: x)).name
+        let accepted = try await engine.currentState().accepted[name]
+        let xKey = RecordKey(recordID: x, kind: .item)
+
+        switch call {
+        case .highWater, .commit:
+            if call == .highWater {
+                await store.armReads(UnknownStoreFailure())
+            } else {
+                await store.armCommits(UnknownStoreFailure())
+            }
+            let report = try await engine.sync()
+            #expect(report.stoppedBy == .other && !report.locked && report.applied == 0)
+            #expect(report.recordsRefused.isEmpty && report.bandsWritten.isEmpty)
+            if call == .highWater { #expect(report.fetched == 0) }
+            #expect(await a.store.record(xKey) == nil)
+            let state = try await engine.currentState()
+            #expect(state.accepted[name] == accepted && state.refused[name] == nil && state.quarantine.isEmpty)
+        case .publishScan:
+            try await engine.pull()
+            try await a.save(H.login(UUID.seeded(using: &generator), title: "A's"))
+            let objects = await household.base.allObjects
+            await store.armReads(UnknownStoreFailure())
+            let report = try await engine.publish()
+            #expect(report.stoppedBy == .other && !report.locked && report.bandsWritten.isEmpty)
+            #expect(await household.base.allObjects == objects)
+        case .pendingRead, .pendingCommit:
+            try await engine.pull()
+            let y = UUID.seeded(using: &generator)
+            try await a.save(H.login(y, title: "A's, to delete"))
+            try await engine.sync()
+            let yKey = RecordKey(recordID: y, kind: .item)
+            // A deletion whose commit fails is recorded pending, and `erase` throws what the store threw.
+            await store.armCommits(UnknownStoreFailure())
+            await #expect(throws: UnknownStoreFailure.self) { try await engine.erase(yKey) }
+            #expect(try await engine.currentState().pendingErasures[yKey] != nil)
+            if call == .pendingRead {
+                await store.disarm()
+                await store.arm(yKey, UnknownStoreFailure())
+            }
+            let report = try await engine.sync()
+            #expect(report.stoppedBy == .other && report.listed == 0 && report.bandsWritten.isEmpty)
+            #expect(try await engine.currentState().pendingErasures[yKey] != nil)
+            #expect(await a.store.record(yKey) != nil)
+            // `erase` settles the pending deletion first, and throws the store's error, not the stop.
+            await #expect(throws: UnknownStoreFailure.self) { try await engine.erase(xKey) }
+            await store.disarm()
+            let settled = try await engine.sync()
+            #expect(settled.stoppedBy == nil)
+            #expect(await a.store.record(yKey) == nil)
+            #expect(try await engine.currentState().pendingErasures.isEmpty)
+        }
+
+        await store.disarm()
+        let healed = try await engine.sync()
+        #expect(healed.stoppedBy == nil && !healed.locked)
+        #expect(try await a.item(x).title == "B's")
+    }
+
+    /// Review K6-4 (`catchAllStashIntoState`), on this branch's record loop. The threat is R13-2's second installation
+    /// under this device's ID, whose version Y of an item in band 5 this installation cannot judge: here the store answers
+    /// the read of Y with an error of a type the engine knows that is neither a stop, a deferral nor the bytes'
+    /// (`mergeFailed`, outside the store's contract), so the record loop's catch-all meets Y not opened, with room in the
+    /// share. Y is kept in the stash under this device, unmarked, in the state the band's join saves (`next`), named,
+    /// and band 5 is written without it (`unopenedHeld`), this installation's edit included; kept in `state` instead, the
+    /// band's save overwrote it, and Y was in neither the stash nor the band this device wrote. Once the store reads,
+    /// the stash join admits Y and band 5 is written holding it.
+    @Test("an own band's version a store error of a known type kept from opening is stashed, and the band written")
+    func knownStoreErrorBeforeAdmissionStashesTheVersion() async throws {
+        let household = await H.make(1)
+        try await household.settle()
+        let store = TrippingRecordStore(base: household.devices[0].store)
+        let (engine, y, z, location) = try await Self.secondInstallation(household, store: store, seed: 0x6B21)
+        let a = household.devices[0]
+        let key = RecordKey(recordID: y, kind: .item)
+        await store.arm(key, BandRejectionReason.mergeFailed(y))
+
+        let report = try await engine.sync()
+        #expect(report.stoppedBy == nil && !report.locked && report.ownStashFull.isEmpty)
+        #expect(report.recordsRefused.contains(BandRejection(name: location.name, reason: .mergeFailed(y))))
+        #expect(report.unopenedHeld.contains(key) && report.bandsWritten.contains(location.index))
+        let slot = try #require(
+            try await engine.currentState().stash[
+                StashKey(recordID: y, rawKind: EnvelopeKind.item.rawValue, carriedBy: a.deviceID)])
+        #expect(slot.records.count == 1 && slot.opened.isEmpty)
+        let written = try #require(try await household.publishedBand(of: a, index: location.index))
+        #expect(!written.records.contains { $0.key == key } && written.records.contains { $0.key.recordID == z })
+
+        await store.disarm()
+        let healed = try await engine.sync()
+        #expect(healed.bandsWritten.contains(location.index))
+        let band = try #require(try await household.publishedBand(of: a, index: location.index))
+        #expect(band.records.contains { $0.key == key } && band.records.contains { $0.key.recordID == z })
     }
 }

@@ -86,11 +86,24 @@ public struct StashedEntries: Hashable, Sendable {
     /// a join admits an entry (`BandSyncEngine.park`, `joinStashedVersions`), and lost with an entry. A mark lost (A8)
     /// holds an entry back until the next pull opens it again: it fails closed.
     public var opened: Set<OpaqueBandRecord>
+    /// The entries of `records` this device keeps for its own band as versions of a kind it carries that it could not
+    /// join (review finding K6-1): parked (`BandSyncEngine.park`), stashed unopened (`stashUnopened`), or found in an own
+    /// slot by a build that carries the kind (`joinStashedVersions`). The stash is their copy of record: the band may lack
+    /// them because this device left them out (held unopened, or past the room), so a later copy of the band that lacks
+    /// them says nothing about them, and `keep` never replaces them, even once a build that no longer carries the kind
+    /// reads the band whole (a downgrade). They leave only by the invariant's exits (`unstash`: a join, or a refusal for
+    /// their bytes). Only an own slot has them; a build that does not carry the kind hands them on unread, as every
+    /// entry of such a kind (departure 9).
+    public var unjoined: Set<OpaqueBandRecord>
 
-    public init(counter: UInt64, records: Set<OpaqueBandRecord>, opened: Set<OpaqueBandRecord> = []) {
+    public init(
+        counter: UInt64, records: Set<OpaqueBandRecord>, opened: Set<OpaqueBandRecord> = [],
+        unjoined: Set<OpaqueBandRecord> = []
+    ) {
         self.counter = counter
         self.records = records
         self.opened = opened
+        self.unjoined = unjoined
     }
 }
 
