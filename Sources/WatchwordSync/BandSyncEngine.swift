@@ -29,9 +29,11 @@ public struct BandSyncConfiguration: Sendable {
     /// here, whose entries it may be handing on (review finding R5-5). Past it a band's entries for a record are not
     /// kept on this device (the earlier ones stay), and the report counts them (`stashFull`); they stay in the
     /// carrier's bands, and that band is fetched again at the next sync (review finding R6-4). What this device keeps
-    /// for its own bands has no carrier's share. What they hand on is replaced by each later copy read whole; what they
-    /// carry beside (versions opened here whose join failed) is written into them as far as `maximumBandLength` allows,
-    /// and stays in the stash until its join succeeds, bounded by nothing else (review finding R14-2). The versions its
+    /// for its own bands has no carrier's share. What they hand on is replaced by each later copy read whole, record by
+    /// record: a record a later copy does not carry keeps its entries, which may be waiting for room
+    /// (`BandSyncState.handOnWaiting`; review finding R15-3). What they carry beside (versions opened here whose join
+    /// failed) is written into them as far as `maximumBandLength` allows, and stays in the stash until its join
+    /// succeeds, bounded by nothing else (review finding R14-2). The versions its
     /// own bands held that it has not opened, which are kept out of them (review finding R12-1), have a share of their
     /// own, these bounds times `(1 + R)^2` for R devices revoked here, past which their band is held instead (review
     /// finding R13-2, `BandSyncReport.ownStashFull`).
@@ -178,11 +180,15 @@ public struct BandSyncReport: Sendable {
     /// device publishing: A1 can cause it for good by planting names under the prefix (`listingTooLarge`), and the
     /// person must be told that their changes are not leaving the device. The listing error, as the transport gave it.
     public var ownBandsUnlisted: SyncTransportError?
-    /// Bands this sync left for later because a copy could not be read now: a fetch that failed, a key this device does
-    /// not hold yet, the vault locked; and another device's band holding a version that waits for a key. An own band's
-    /// version this device has not opened is not here: it costs that version alone (review finding R12-1), named in
-    /// `recordsRefused` and `unopenedHeld`, and its band is written without it; only past the share of such versions is
-    /// its band held, and named here (`ownStashFull`, review finding R13-2).
+    /// Bands this sync left for later: a copy that could not be read now (a fetch that failed, a key this device does
+    /// not hold yet, the vault locked; another device's band holding a version that waits for a key), or an own band
+    /// held past the share of unopened versions, which was read whole. An own band's version this device has not opened
+    /// is not here: it costs that version alone (review finding R12-1), named in `recordsRefused` and `unopenedHeld`,
+    /// and its band is written without it; only past the share of such versions is its band held, and named here
+    /// (`ownStashFull`, review finding R13-2). A list of occasions, not a set (review finding R15-2): another device's
+    /// band is named once for each record or passed-over entry in it that waits, and a band is named once by each pass
+    /// that leaves it, so a held band, which a sync fetches at the pull and again at the publish's join, is named twice
+    /// by a `sync()` whose pull neither locked nor stopped (after one that did, `sync()` publishes nothing).
     public var deferred: [String] = []
     /// The vault locked part-way: reported wherever a keyring or merger call of the pass met it (review K5-2). What was
     /// committed before is kept, and no further keyring or merger call is made, but for `settle` finishing a join
@@ -1118,7 +1124,8 @@ public actor BandSyncEngine {
                         // branch a store's error of no known type is a stop (`endsPass`, above), so the unopened branch
                         // is reached only by a store throwing an error of a type the engine knows that is neither a
                         // stop, a deferral nor the bytes' (a `BandRejectionReason` outside the store's contract): defence
-                        // in depth (the merges of rounds 11 to 14, `heldBandReplacesItsPassedOverEntriesAtEveryArm`).
+                        // in depth (the merges of rounds 11 to 15, `heldBandReplacesItsPassedOverEntries`, whose
+                        // store-failure case throws such an error here, where the base's throws one of no known type).
                         if location.device == deviceID, !Self.isIntrinsic(error) {
                             if recordOpened {
                                 Self.park(record, carriedBy: deviceID, in: &next)
@@ -1390,8 +1397,10 @@ public actor BandSyncEngine {
     /// (`keep`), and there are R of them, so the share holds every one of them and this device's own `(1 + R)` besides
     /// (a second installation, A8, a failure of the reader's own): a revoked member never reaches the hold. A bound that
     /// overflows leaves room unbounded. Counting passes over the whole stash, once per band that needs room: a band
-    /// held past the share needs it at every fetch, so it costs a pass per sync while the hold lasts (review finding
-    /// R14-5).
+    /// held past the share needs it at every fetch, and a `sync()` fetches it twice (the pull, since a held band is not
+    /// remembered, and the publish's join, since it stays dirty), so while the hold lasts each sync costs two passes,
+    /// two downloads and two joins of the band (review findings R14-5 and R15-2); one whose pull locked or stopped
+    /// publishes nothing, and costs one of each.
     private func unopenedRoom(revokedCount: Int, state: BandSyncState) -> StashShare {
         let (shares, sharesOverflow) = (1 + revokedCount).multipliedReportingOverflow(by: 1 + revokedCount)
         let (entryLimit, entryOverflow) = configuration.maximumStashedPerDevice.multipliedReportingOverflow(by: shares)
@@ -1564,10 +1573,12 @@ public actor BandSyncEngine {
     /// between: every one is kept and written on. Past the carrier's share of the stash, in entries or bytes
     /// (`maximumStashedPerDevice`, `maximumStashedBytesPerDevice`, once for the carrier and once for each device
     /// revoked here, whose entries it may hand on: review findings R5-5 and Info E), what the band held of a record is
-    /// not kept (what was kept of it stays), and the report counts it. This device's own band has no share: it holds
-    /// only what this device wrote, within `maximumBandLength` a band, and after a loss of the sync state it is the only
-    /// band left carrying what it handed on (review finding R5-5). Each record costs a lookup of its slot and of its
-    /// carrier's share (`BandStash.shares`), whatever else the stash holds (review finding R5-3).
+    /// not kept (what was kept of it stays), and the report counts it. This device's own slot has no share: each later
+    /// copy of an own band read whole replaces its entries record by record, and a record no later copy carries keeps
+    /// its entries (review finding R15-3). A copy may be a second installation's under this device's ID (review finding
+    /// R13-2), and after a loss of the sync state the own band is the only band left carrying what this device handed
+    /// on (review finding R5-5). Each record costs a lookup of its slot and of its carrier's share
+    /// (`BandStash.shares`), whatever else the stash holds (review finding R5-3).
     ///
     /// Returns the entries of `read` the stash holds now: what U5's bound for passed-over entries may rise from (review
     /// Info A).

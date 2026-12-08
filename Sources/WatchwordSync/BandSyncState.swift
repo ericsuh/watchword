@@ -273,7 +273,12 @@ public struct BandSyncState: Sendable, Hashable {
     public var enrolled = false
     /// The counter of each of this device's own bands as last confirmed uploaded; 0 where none was.
     public var ownCounters: [UInt64]
-    /// The token of each own band as last written or read, which the next conditional `put` names.
+    /// The token of each own band as last written, or as last read whole and joined (neither deferred nor held past the
+    /// share of unopened versions), and none after a conditional write lost. A record of what this device last saw of
+    /// its own bands, which nothing in the engine reads: a conditional `put` names the token of the read just made
+    /// (review finding R15-3). Kept for tests, as evidence that a sync wrote nothing: a stop, in a pull or a publish,
+    /// is reported before a read is recorded here or a band written, so it leaves this as it was
+    /// (`BandKeyringStopTests.stopWhilePublishing`).
     public var ownTokens: [Int: BandChangeToken] = [:]
     /// Own bands an own write changed since they were last uploaded: written at the next publish.
     public var dirtyBands: Set<Int> = []

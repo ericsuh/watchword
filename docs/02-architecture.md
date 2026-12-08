@@ -1886,9 +1886,15 @@ engine yet; the engine switch is a later slice. Built and tested on Linux only (
   lock or a stop in a later band of the pass leaves the held band's join as it was committed: replaced, not
   remembered, not written, and fetched again at the next pull, alone or not (`heldBandThenLaterBand`, and
   `pastTheShareThenStopInTheBand`'s pull alone). Each of the three arms that hold a band replaces
-  (`heldBandReplacesItsPassedOverEntriesAtEveryArm`, PR #24's review finding R15-1); here the catch-all's not-opened
-  arm is reached only by a store error of a type the engine knows, outside the store's contract (one of no known type
-  is a stop), so it is defence in depth, but not unreachable, as the merge of round 13 took it to be.
+  (`heldBandReplacesItsPassedOverEntries`, run once per arm, PR #24's review finding R15-1); here the catch-all's
+  not-opened arm is reached only by a store error of a type the engine knows, outside the store's contract (one of no
+  known type is a stop), so it is defence in depth, but not unreachable, as the merge of round 13 took it to be. Of
+  the merge of PR #24's fifteenth round: the base's test, run once per arm, is the one kept; its store-failure case
+  throws `mergeFailed` from the store here, where the base's throws an error of no known type, which here would stop
+  the sync before the arm (`unclassifiedStoreFailurePastTheShareHoldsTheBand`), and every case also checks that the
+  pass neither stopped nor locked. A held band costs two fetches, joins and passes over the stash per `sync()`, and
+  is named twice in `deferred`, which lists occasions (R15-2), only where the pull neither locks nor stops: after one
+  that does, `sync()` publishes nothing, so the band is fetched once.
 - **Open.** A band entry's `device` (who wrote the record version) is the carrier's claim, not authenticated per entry;
   the carrier itself is bound twice (the context's record ID and the signed name). `verifyBand` evaluates this
   account's registry only and does not ask whether an author's ID commits to the account (Z157, Z162): right for a
