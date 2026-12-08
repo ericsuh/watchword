@@ -93,7 +93,8 @@ public enum BandRejectionReason: Sendable, Equatable {
     /// finding K4-1). From another device's band the record alone is kept aside, and its band is fetched again next
     /// sync; from an own band the version is kept for the band in the stash, unopened, and the band is written without
     /// it until it opens (a version that has not opened is never carried on, decision 7; and it costs that version
-    /// alone, review finding R12-1).
+    /// alone, review finding R12-1). Past the share of such versions it is not stashed, and the band is held instead,
+    /// not written over the copy that holds it (`ownStashFull`, review finding R13-2).
     case admissionFailed(UUID)
     /// A record version or erasure stamp above `maximumVersion` (U5). The record alone is kept aside.
     case versionAboveCeiling(UUID)
@@ -579,8 +580,18 @@ public actor BandSyncEngine {
     /// An own band's version that did not open when its band was joined (its admission failed or waited for a key, or
     /// something before admission failed for a reason of this device's own) is here too, kept under this device,
     /// unmarked (`stashUnopened`, review finding R12-1): the band was written without it, and this is where it rejoins.
+    ///
+    /// Every entry of an own slot of a kind this device carries is a version it keeps for its band, whatever brought it
+    /// there (a park, an unopened version, or a hand-on read back before an upgrade), and is marked so first
+    /// (`StashedEntries.unjoined`, review finding K6-1): on `state`, so that the pull's saves keep the mark whatever
+    /// this join does, and in the pass over the stash this join makes anyway.
     private func joinStashedVersions(state: inout BandSyncState, report: inout BandSyncReport) async throws {
-        let learned = state.stash.filter { key, _ in carriedKind(key.rawKind) != nil }
+        let carried = state.stash.filter { key, _ in carriedKind(key.rawKind) != nil }
+        for (key, kept) in carried where key.carriedBy == deviceID && kept.unjoined != kept.records {
+            state.stash[key]?.unjoined = kept.records
+        }
+        let learned =
+            carried
             .flatMap { key, kept in kept.records.map { (key: key, kept: $0) } }
             .sorted {
                 let (a, b) = ($0.key, $1.key)
@@ -654,6 +665,7 @@ public actor BandSyncEngine {
     static func unstash(_ record: OpaqueBandRecord, at key: StashKey, in state: inout BandSyncState) {
         state.stash[key]?.records.remove(record)
         state.stash[key]?.opened.remove(record)
+        state.stash[key]?.unjoined.remove(record)
         if state.stash[key]?.records.isEmpty == true { state.stash[key] = nil }
     }
 
@@ -1187,13 +1199,17 @@ public actor BandSyncEngine {
     /// record counts as opened (`join(_:into:state:opened:)`: `admitted` returned, the store's own row byte for byte, or
     /// an erasure alone, which has nothing to open), never by which error stopped it; the parking loop parks after
     /// `admitted` returned, or an erasure alone.
+    ///
+    /// A parked version is kept as one this device could not join (`StashedEntries.unjoined`, review finding K6-1): it
+    /// goes into the band only as far as the fit has room, so a later copy of the band that lacks it never replaces it.
     static func park(_ record: BandRecord, carriedBy carrier: UUID, in state: inout BandSyncState) {
         let key = StashKey(record, carriedBy: carrier)
         var kept = state.stash[key] ?? StashedEntries(counter: 0, records: [])
         let entry = OpaqueBandRecord(record)
         let inserted = kept.records.insert(entry).inserted
         let marked = kept.opened.insert(entry).inserted
-        guard inserted || marked else { return }
+        let unjoined = kept.unjoined.insert(entry).inserted
+        guard inserted || marked || unjoined else { return }
         state.stash[key] = kept
     }
 
@@ -1205,10 +1221,18 @@ public actor BandSyncEngine {
     /// (`unopenedHeld`, decision 7), so the band is written without it; `joinStashedVersions` admits it again at every
     /// pull, and once it opens marks it and its band dirty (R11-1), so the band is written again with it. A mark it
     /// already has is kept. Its erasure, if it carries one this device has not joined, waits with it.
+    ///
+    /// It is kept as a version this device could not join (`StashedEntries.unjoined`, review finding K6-1), whether it is
+    /// stashed now or was already (a version handed on unread before an upgrade, met in the copy the write is about to
+    /// replace): the band is written without it, so the stash is the only copy this device holds, and a later copy of
+    /// the band read whole, even by a build that no longer carries the kind, never replaces it.
     static func stashUnopened(_ record: BandRecord, carriedBy carrier: UUID, in state: inout BandSyncState) {
         let key = StashKey(record, carriedBy: carrier)
         var kept = state.stash[key] ?? StashedEntries(counter: 0, records: [])
-        guard kept.records.insert(OpaqueBandRecord(record)).inserted else { return }
+        let entry = OpaqueBandRecord(record)
+        let inserted = kept.records.insert(entry).inserted
+        let unjoined = kept.unjoined.insert(entry).inserted
+        guard inserted || unjoined else { return }
         state.stash[key] = kept
     }
 
@@ -1223,7 +1247,11 @@ public actor BandSyncEngine {
         report: inout BandSyncReport
     ) -> Bool {
         let entry = OpaqueBandRecord(record)
-        if state.stash[StashKey(record, carriedBy: deviceID)]?.records.contains(entry) == true { return true }
+        if state.stash[StashKey(record, carriedBy: deviceID)]?.records.contains(entry) == true {
+            // Kept already, and now held from the write: kept as a version this device could not join (K6-1).
+            Self.stashUnopened(record, carriedBy: deviceID, in: &state)
+            return true
+        }
         var left = room ?? unopenedRoom(revokedCount: revokedCount, state: state)
         guard left.entries >= 1, left.bytes >= entry.storedLength else {
             room = left
@@ -1415,9 +1443,11 @@ public actor BandSyncEngine {
     /// revoked here, whose entries it may hand on: review findings R5-5 and Info E), what the band held of a record is
     /// not kept (what was kept of it stays), and the report counts it. This device's own slot has no share: each later
     /// copy of an own band read whole replaces its entries record by record, and a record no later copy carries keeps
-    /// its entries (review finding R15-3). A copy may be a second installation's under this device's ID (review finding
-    /// R13-2), and after a loss of the sync state the own band is the only band left carrying what this device handed
-    /// on (review finding R5-5). Each record costs a lookup of its slot and of its carrier's share
+    /// its entries (review finding R15-3). What it replaces is what the slot took from copies of the band, never what it
+    /// kept as versions this device could not join (`StashedEntries.unjoined`, review finding K6-1), which a build that no
+    /// longer carries their kind finds here after a downgrade. A copy may be a second installation's under this device's
+    /// ID (review finding R13-2), and after a loss of the sync state the own band is the only band left carrying what
+    /// this device handed on (review finding R5-5). Each record costs a lookup of its slot and of its carrier's share
     /// (`BandStash.shares`), whatever else the stash holds (review finding R5-3).
     ///
     /// Returns the entries of `read` the stash holds now: what U5's bound for passed-over entries may rise from (review
@@ -1446,6 +1476,11 @@ public actor BandSyncEngine {
                 // No opened marks are kept here (review finding R11-5): what is passed over is of a kind this device
                 // does not carry, whose entries `handOn` never asks marks of. A mark on such a slot exists only after a
                 // downgrade, and dropping it fails closed: the entry is admitted again after a later upgrade.
+                // What the slot kept as versions this device could not join stays, read whole or not (review finding
+                // K6-1): such a slot exists only after a downgrade, and the band may lack them because this device left
+                // them out, so the copy is no evidence that anything holds them.
+                next.records.formUnion(before.unjoined)
+                next.unjoined = before.unjoined
             }
             guard next != before else {
                 kept += entries.records

@@ -633,6 +633,8 @@ extension AdversarialBandSyncTests {
 
         let locked = try await engine.sync()
         #expect(locked.locked && locked.bandsWritten.isEmpty)
+        // The band the lock left unwritten is named (review K6-4, `parkingLockUnnamed`).
+        #expect(locked.deferred.contains(location.name))
         #expect(await household.base.allObjects[location.name] == copy)
         #expect(
             try await engine.currentState().stash[
@@ -887,10 +889,14 @@ extension AdversarialBandSyncTests {
     /// Review finding R14-4, the share's byte bound. The threat is R13-2's: a second installation under this device's ID
     /// writing versions this installation cannot open. The share is counted in bytes as well as entries, so a few large
     /// versions cannot pass it while the entry count stays low: here the entries are left at their default and the bytes
-    /// are one and a half times the stored length of the second installation's first version of Y. That version is
-    /// kept; the second, larger (it carries the first in its history), does not fit, and its band is held, named.
-    @Test("the share of unopened versions is counted in bytes too: a version past its bytes holds the band")
-    func unopenedShareCountsBytes() async throws {
+    /// are one and a half times the stored length of the second installation's first version of Y, or, `exact`, that
+    /// length exactly (review K6-4, `bytesBoundaryStrict`: a version that fills the share to the byte fits). That
+    /// version is kept; the second, larger (it carries the first in its history), does not fit, and its band is held,
+    /// named.
+    @Test(
+        "the share of unopened versions is counted in bytes too: a version past its bytes holds the band",
+        arguments: [false, true])
+    func unopenedShareCountsBytes(exact: Bool) async throws {
         let household = await H.make(1)
         let a = household.devices[0]
         try await household.settle()
@@ -909,7 +915,7 @@ extension AdversarialBandSyncTests {
             admitError: ForeignAdmitMerger.ReadersOwnFailure(), merging: MergeSwitch(failing: []),
             mergeError: ForeignAdmitMerger.ReadersOwnFailure())
         let engine = Self.admittingEngine(of: a, household: household, switchboard: admitting, merger: merger) {
-            $0.maximumStashedBytesPerDevice = length + length / 2
+            $0.maximumStashedBytesPerDevice = exact ? length : length + length / 2
         }
         let slot = StashKey(recordID: y, rawKind: EnvelopeKind.item.rawValue, carriedBy: a.deviceID)
 
