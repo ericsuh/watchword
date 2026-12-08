@@ -1885,7 +1885,10 @@ engine yet; the engine switch is a later slice. Built and tested on Linux only (
   unread, only adds; a stop in it is reported before anything of the band is kept, so the flag is never read; and a
   lock or a stop in a later band of the pass leaves the held band's join as it was committed: replaced, not
   remembered, not written, and fetched again at the next pull, alone or not (`heldBandThenLaterBand`, and
-  `pastTheShareThenStopInTheBand`'s pull alone).
+  `pastTheShareThenStopInTheBand`'s pull alone). Each of the three arms that hold a band replaces
+  (`heldBandReplacesItsPassedOverEntriesAtEveryArm`, PR #24's review finding R15-1); here the catch-all's not-opened
+  arm is reached only by a store error of a type the engine knows, outside the store's contract (one of no known type
+  is a stop), so it is defence in depth, but not unreachable, as the merge of round 13 took it to be.
 - **Open.** A band entry's `device` (who wrote the record version) is the carrier's claim, not authenticated per entry;
   the carrier itself is bound twice (the context's record ID and the signed name). `verifyBand` evaluates this
   account's registry only and does not ask whether an author's ID commits to the account (Z157, Z162): right for a

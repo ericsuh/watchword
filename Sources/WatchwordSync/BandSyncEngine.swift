@@ -1114,8 +1114,10 @@ public actor BandSyncEngine {
                         // it (an error outside its port's contract, a store's, before admission) is not opened: as for
                         // a version whose admission failed, it is kept for the band in the stash unmarked, never carried
                         // on (review finding R11-2), and costs that version alone (review finding R12-1). On this
-                        // branch no such error reaches here: a store's error of no known type is a stop (`endsPass`,
-                        // above), so the unopened branch is defence in depth (the merges of rounds 11 and 12).
+                        // branch a store's error of no known type is a stop (`endsPass`, above), so the unopened branch
+                        // is reached only by a store throwing an error of a type the engine knows that is neither a
+                        // stop, a deferral nor the bytes' (a `BandRejectionReason` outside the store's contract): defence
+                        // in depth (the merges of rounds 11 to 14, `heldBandReplacesItsPassedOverEntriesAtEveryArm`).
                         if location.device == deviceID, !Self.isIntrinsic(error) {
                             if recordOpened {
                                 Self.park(record, carriedBy: deviceID, in: &next)
