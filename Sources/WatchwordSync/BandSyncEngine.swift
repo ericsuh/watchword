@@ -1563,23 +1563,15 @@ public actor BandSyncEngine {
             report.locked = true
             return report
         }
-        // An own write not yet published marks its band. The same scan measures each band's plaintext with the store's
-        // records alone (`contents(of:)`, no slot), which decides a band too large before anything is fetched for it
-        // (review finding R8-2): measured with no extra pass over the store.
-        var storeOnly = Array(repeating: BandPayload.headerLength(bandCount: state.bandCount), count: state.bandCount)
-        var rowKeys: Set<RecordKey> = []
-        for kind in configuration.schemaVersions.keys {
-            for row in try await store.records(in: vaultID, kind: kind) {
-                let index = try await band(of: row.recordID, keyID: keyID)
-                storeOnly[index] += BandPayload.entryPrefixLength + BandPayload.encodedLength(of: row)
-                rowKeys.insert(row.key)
-                if isUnpublishedOwnWrite(row, state: state) { state.dirtyBands.insert(index) }
-            }
-        }
-        for (key, erasure) in state.erasures where configuration.schemaVersions[key.kind] != nil {
-            let index = try await band(of: key.recordID, keyID: keyID)
-            storeOnly[index] +=
-                (rowKeys.contains(key) ? 0 : BandPayload.entryPrefixLength) + BandPayload.encodedLength(of: erasure)
+        // An own write not yet published marks its band, and the same scan measures each band with the store's records
+        // alone (review finding R8-2). It places every row in its band, so a vault that locks meanwhile is reported,
+        // as at every other step of the publish, rather than thrown.
+        let storeOnly: [Int]
+        do {
+            storeOnly = try await markOwnWritesAndMeasure(keyID: keyID, state: &state)
+        } catch SyncKeyringError.locked {
+            report.locked = true
+            return report
         }
         // Enrolment writes every band once: those not written yet, not every band at every publish while one cannot be
         // written (review finding R7-1).
@@ -1749,6 +1741,28 @@ public actor BandSyncEngine {
             try await stateStore.saveBandState(state)
         }
         return report
+    }
+
+    /// Marks the band of every own write not yet published, and measures each band's plaintext with the store's records
+    /// alone (`contents(of:)`, no slot), from one scan of the store: what decides a band too large before anything is
+    /// fetched for it (review finding R8-2), measured with no extra pass over the store. By index.
+    private func markOwnWritesAndMeasure(keyID: UUID, state: inout BandSyncState) async throws -> [Int] {
+        var storeOnly = Array(repeating: BandPayload.headerLength(bandCount: state.bandCount), count: state.bandCount)
+        var rowKeys: Set<RecordKey> = []
+        for kind in configuration.schemaVersions.keys {
+            for row in try await store.records(in: vaultID, kind: kind) {
+                let index = try await band(of: row.recordID, keyID: keyID)
+                storeOnly[index] += BandPayload.entryPrefixLength + BandPayload.encodedLength(of: row)
+                rowKeys.insert(row.key)
+                if isUnpublishedOwnWrite(row, state: state) { state.dirtyBands.insert(index) }
+            }
+        }
+        for (key, erasure) in state.erasures where configuration.schemaVersions[key.kind] != nil {
+            let index = try await band(of: key.recordID, keyID: keyID)
+            storeOnly[index] +=
+                (rowKeys.contains(key) ? 0 : BandPayload.entryPrefixLength) + BandPayload.encodedLength(of: erasure)
+        }
+        return storeOnly
     }
 
     /// Reports an own band too large to write (open question 2), with everything it keeps beyond the store's records:
