@@ -65,7 +65,7 @@ import XCTest
                     var entry = tally[key] ?? (0, 0)
                     if taken { entry.taken += 1 } else { entry.missed += 1 }
                     tally[key] = entry
-                    let elapsed = String(format: "%.2f", Date().timeIntervalSince(started))
+                    let elapsed = (Date().timeIntervalSince(started) * 100).rounded() / 100
                     let outcome = taken ? "taken" : "MISSED"
                     print("EXPERIMENT touch \(touches) \(key) dx \(dx) frame \(frame) \(outcome) after \(elapsed) s")
                 }
