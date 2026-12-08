@@ -756,10 +756,34 @@ counter reservation, which traps in a debug build and repairs and saves them in 
 for its bytes stayed in the own slot, marked, so a downgrade before the next pull signed it and handed it on, and one
 that did not parse stayed for good: the record loop's and the retry's refusals take it out with its mark, but for
 `wrongBand`, which says where a copy put it, not what it is, and the stash join refuses one that does not parse:
-`entryRefusedForItsBytesLeavesTheOwnSlot`, `misfiledCopyTakesNothingOutOfTheSlot`, `unparsableStashEntryIsRefused`),
+`entryRefusedForItsBytesLeavesTheOwnSlot`, since narrowed by R18-1, below, `misfiledCopyTakesNothingOutOfTheSlot`,
+`unparsableStashEntryIsRefused`),
 R17-4 (a mark planted on another carrier's slot pinned its entry against that carrier's later bands: the load drops
 every mark on a slot not this device's own, `markOnAnotherCarriersSlotPinsNothing`) and R17-5 (wording, "unmarked"
-for "not marked opened" above all). R7-1, the earlier Medium, is
+for "not marked opened" above all). An eighteenth review (R18, of that fix) found two Lows and six Info findings, each
+reproduced by a failing test before its fix. R18-1: R17-3 took an entry out of the own slot for any refusal it called
+the bytes', though the quarantine may have kept nothing (its share full, so the version was gone from the device) and
+though `recordDoesNotOpen` and `recordContextMismatch` are also the reader's (a codec too old, R10-6; a genuine version
+under a squatted key ID, R11-3; a later schema), and it evicted an entry marked opened. Now an entry leaves a slot this
+device writes into its bands only for a refusal of its bytes alone (U5's ceiling), once the quarantine holds it, and
+never one marked opened (`unstashRefused`); an own band's record refused otherwise stays on the device, kept for the
+band unopened where the quarantine had no room (`versionRefusedForTheReadersReasonStaysInTheOwnSlot`,
+`ownVersionRefusedPastAFullQuarantineStaysOnTheDevice`, `entryAboveTheCeilingLeavesTheSlotOnlyOnceKeptAside`,
+`openedEntryRefusedLaterStaysCarriedBeside`; `learnedKindJoinsTheStash(2)`, whose retired carrier's version refused for
+schema skew left the stash for the quarantine, now keeps it in the stash too). R18-2: R17-4 dropped the marks of a
+restored installation's earlier device ID, so decision 2's restore onto other hardware lost K6-1's version once the old
+ID wrote its band again; the state now records the IDs it was loaded under (`BandSyncState.device`, `formerDevices`),
+whose slots keep their marks (`marksOfAnEarlierDeviceIDSurviveARestore`). R18-3: the parking loop swallowed
+`recordDoesNotOpen`; it names it and keeps the version as the record loop does. R18-4: a refusal of the bytes alone left
+the same bytes in a retired carrier's slot, which a downgrade handed on; they leave every slot `handOn` writes into the
+band (`retiredCarriersEntryAboveTheCeilingIsNotHandedOn`). R18-5 to R18-8 are texts: the retention comparison below,
+R17-2's silent repair and its cost (below), the entry grammar ("Phase 2 needs"), and the wording R17 left. The pass that
+refuses an own version keeps it, the retry's refusal included, and counts on no later read of the band's copy (a pull
+alone, in `ownVersionRefusedPastAFullQuarantineStaysOnTheDevice`); an entry marked opened stays for a refusal of its
+bytes too (`openedEntryRefusedLaterStaysCarriedBeside(aboveTheCeiling:)`); and nothing the band check throws evicts,
+whatever its type (`RefusalSource.bandCheck`: an answer about the band's key, for PR #25's `band(of:)`, its review K9).
+R7-1, the earlier
+Medium, is
 older than the seventh round: a publish sealed a band before measuring it at least since the fifth, and only this
 round's claims about the fit made it matter. After the fourth,
 retired-ID clean-up was taken out of the prototype (about 500 lines of `Sources/WatchwordSync/Band*.swift`), and with
@@ -816,15 +840,25 @@ code follows this statement, and nothing else ends a carry).
   such a slot marks what it inserts, and before each band is written the marks are settled again: a debug build traps
   if that changes anything, a release build repairs them, and the counter reservation saves them before the `put`
   (review finding R17-2). A mark names only an entry its own slot holds (the same load drops any other, and every mark
-  on another carrier's slot: review findings R16-2 and R17-4), so a mark keeps an entry and never adds one. An entry
-  refused for its bytes, by a check of the entry itself, leaves the own slot with its mark in the run that refuses it,
-  whichever loop does (the stash join, a band's record loop, the retry of a version out of reach), and is never
-  brought back (review findings R16-3 and R17-3); a copy that misfiled it (`wrongBand`) takes nothing out. A build that
-  does not carry the kind hands them on unread, as every entry of a kind it does not carry
-  (departure 9), and an upgrade joins those that open; the rest stay, as below ("A version no reader can open").
+  on another carrier's slot but a former device ID's of this state, a restore's: review findings R16-2, R17-4 and
+  R18-2), so a mark keeps an entry and never adds one. An entry of a slot this device writes into its bands (its own,
+  and a retired carrier's) leaves it for a refusal only where the refusal is its bytes' alone (U5's ceiling, which no
+  writer of any build passes), only once the quarantine holds those bytes, never where it is marked opened, and then
+  from every such slot, with its marks, in the run that refuses it (the stash join or a band's record loop; the retry
+  and the parking loop refuse nothing for the bytes alone), and is never brought back (review findings R16-3, R17-3,
+  R18-1 and R18-4). An entry that does not parse leaves the stash join as well, dropped, since the quarantine keeps
+  records (R17-3; see R18-7 in "Phase 2 needs"). A refusal that may be the reader's (`recordDoesNotOpen`: a codec too
+  old, a key squatted, R10-6 and R11-3; `recordContextMismatch`: a later schema) takes nothing out, nor does a copy that
+  misfiled it (`wrongBand`). A build that does not carry the kind hands them on unread, as every entry of a kind it does
+  not carry (departure 9), and an upgrade joins those that open; the rest stay, as below ("A version no reader can
+  open").
 
-  A record that does not open, or whose envelope names another place, is not a version: it was never written under
-  this device's signature (departure 7) and is kept in the quarantine.
+  A record that does not open here, or whose envelope names another place, is refused, and never written under this
+  device's signature (departure 7): it is kept in the quarantine. It may still be a genuine version (R10-6, R11-3, a
+  later schema), so from an own band it also stays on the device where the quarantine had no room: kept for the band
+  in the stash, unopened (as a version whose admission failed), and past that share the band is held (review finding
+  R18-1). Only a record above U5's ceiling is dropped past the quarantine's share, counted (`quarantineFull`): no writer
+  made it.
 - *Only what this device opened goes into its bands* (decision 7; review finding R10-1). Of a kind this device carries,
   an entry the stash keeps for an own band (carried beside the store's row or handed on; alone in its slot or beside
   others; carried by this device or by a device revoked here) is written only once `admit` has succeeded for its bytes
@@ -1237,7 +1271,9 @@ still holds everything it held; that needs a design.
   authenticated context.
 - *Stale quarantine entries stay until the person discards them* (review finding R7-2's cost, and R8-1): a version
   that a later one of its writer supersedes is no longer released by it, so it waits for its own bytes or the
-  quarantine's screen. For this device's own band that costs nothing (a parked version is in the stash too). For
+  quarantine's screen. For this device's own band that costs nothing (a parked version is in the stash too, and a
+  version refused for a reason that may be the reader's is kept there, unopened, once the share is full: review finding
+  R18-1). For
   another carrier, its stale entries count against that carrier's share of the quarantine
   (`maximumQuarantinedPerDevice`, 256), and once that is full a later version refused from its bands is not kept here
   (`quarantineFull`, reported with the carrier, `quarantineFullCarriers`); it stays on the carrier's bands, which are
@@ -1286,12 +1322,23 @@ still holds everything it held; that needs a design.
   nothing if every write of the band that carries their record's row is held instead (K4-1's hold: the band is not
   written, so the earlier build's copy stays as it was, and a downgrade's whole read of a copy that lacks the record
   leaves the slot alone, R15-3, while a copy that carries the record carries the entry, since slots are written
-  whole). Retention is chosen over that held band. Both keep every version; but a hold keeps every later edit this
-  device makes in that band on this device for as long as such an entry neither opens nor joins, those that last are
-  exactly those that never open here, so one ordinary upgrade-and-downgrade cycle over one unopenable entry would
-  freeze a band (the cost R12-1 removed, which R13-2 accepts only past a share a second installation must fill first),
-  and it needs a persisted per-band hold besides; retention costs local storage alone, across cycles that are rare. Its
-  exits are the invariant's: a join, an erasure that saw it, the person (phase 2's screen). What it opened and could not
+  whole). Retention is chosen over that bounded hold (review finding R18-5 corrects round 17's comparison). Both keep
+  every version, and neither avoids a held band: retained entries that never open count in the share of unopened
+  versions while a build that carries the kind runs, so once they fill it the next unopened own version holds its band
+  (R13-2), while the bounded hold holds a band as soon as its bound is passed. What makes a hold costly is that the
+  entries that last are exactly those that never open here (a second installation's, a key this installation never
+  gets, a revoked device's version handed on and read back: none of them ordinary), so they accumulate across cycles,
+  and a band held for them keeps every later edit this device makes in it on this device. Retention postpones that hold
+  until they fill the share, spends storage and that share on them meanwhile, and needs no persisted per-band hold,
+  which the bounded hold would. Its
+  exits are the invariant's: a join, an erasure that saw it, the person (phase 2's screen). A restore under a new
+  device ID keeps the marks on its earlier ID's slots (`BandSyncState.formerDevices`, review finding R18-2), but phase
+  1 hands those slots on only once the person retires the old ID, a live carrier's slots staying on its own bands;
+  until then they are kept here. The marks are settled again before each band's counter reservation (R17-2): in a
+  release build that repair is silent (no report field: it is unreachable by construction, the load having settled,
+  and a counter of it could not be tested in CI, whose debug builds trap first; the evidence that it repairs is round
+  18's manual release-configuration run), and it costs one pass over the stash per band attempt, so `bandCount` passes
+  at enrolment, linear in a stash whose own slots have no bound (review finding R18-6). What it opened and could not
   join is carried beside in
   its bands as far as their size allows and kept here until a join succeeds, and nothing else bounds it: the band bounds
   what is written, not what is stashed (review finding R14-2), so a second installation whose versions open here and
@@ -1358,7 +1405,14 @@ still holds everything it held; that needs a design.
   every genuine version sealed under it is refused for its bytes on that device: kept aside within its carrier's
   quarantine share, its band remembered refused under its token. Nothing is lost globally (every device holding the
   genuine key opens them), and the squatted device cannot open them under any rule. Phase 2's quarantine screen words
-  such an entry as "this device holds this key for another vault", and may exempt it from the per-carrier cap.
+  such an entry as "this device holds this key for another vault", and may exempt it from the per-carrier cap. Since
+  `recordDoesNotOpen` cannot tell such a version from junk, an own slot's entry refused for it stays (review finding
+  R18-1): held from this device's bands, admitted again and named at every pull, counted in the share of unopened
+  versions, and handed on unread by a build that passes the kind over. Junk of that shape (R13-2's second installation,
+  M's version this device handed on and read back, A8) costs the same: storage, a name per pull and a place in that
+  share, whose `(1 + R)^2` sizing already counts a revoked carrier's hand-on. Telling a later schema from junk by
+  parsing the envelope's context (same place, later `schemaVersion`) is a phase-2 option, which would still leave
+  `recordDoesNotOpen` undecided.
 - *What the engine remembers of its own copies lasts as long as the engine* (review finding R10-5): `JoinedOwnCopy` is
   in memory, so a new engine fetches and joins each own band too large for its store's records once before deciding it
   from the store again (one download per such band per launch). Phase 2's rule: one engine per vault per process, kept
@@ -1434,9 +1488,14 @@ build without them being a build that, after a downgrade, replaces the versions 
 R16-2); a build never starts the stash over on a row of a later format it cannot read, but refuses to sync and keeps
 the row, as a band of a later format is reported (`requiresNewerVersion`), while a row that does not verify still reads
 as no state (A8, R13-5's residual), and a decoder that drops fields it does not know counts as one that cannot read the
-row; the loader keeps a mark only on an entry its own slot holds, and none on another carrier's slot, and the marks are
-settled again before every write, in a release build too (`settleMarks`, done here: review findings R16-2, R17-4 and
-R17-2); and losing `unplacedOwnWrites`
+row; the entry grammar (`readEntry`'s flags and length bounds) is part of that format, so a stash entry a build cannot
+read makes the row one of a later format, refused whole, never an entry to drop (review finding R18-7); the loader keeps
+a mark only on an entry its own slot holds, and none on another carrier's slot but a former device ID's, which it
+records only from a state row that verifies as that ID's, and the marks are settled again before every write, in a
+release build too (`settleMarks`, done here: review findings R16-2, R17-4, R17-2 and R18-2), with a diagnostic counter
+of what that last settling repaired, once a state written by another build can make it act (R18-6); the restore flow
+(decision 2) re-keys the earlier ID's own slots, marks included, to the new ID at enrolment, so that its bands carry
+them before the person retires the old ID (R18-2); and losing `unplacedOwnWrites`
 costs no version, since the publish's scan finds every
 row this device wrote and has not published (`isUnpublishedOwnWrite`) and the set places only keys whose row is now
 another device's later version containing the own write (on that writer's band) or erased by an erasure that had seen
