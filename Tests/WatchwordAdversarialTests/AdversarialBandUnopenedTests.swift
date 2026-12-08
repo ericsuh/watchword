@@ -550,7 +550,9 @@ extension AdversarialBandSyncTests {
         #expect(try await a.sync().bandsWritten.count == a.bandCount)
         let admission = AdmitSwitch(failing: [m.deviceID], deferring: deferring)
         let engine = Self.upgraded(a, household: household, admission: admission)
-        var named = Set(try await engine.sync().unopenedHeld)
+        let first = try await engine.sync()
+        var named = Set(first.unopenedHeld)
+        var refused = first.recordsRefused
 
         var edits: [Int: UUID] = [:]
         for index in 0..<a.bandCount {
@@ -558,7 +560,11 @@ extension AdversarialBandSyncTests {
             try await a.save(H.login(id, title: "edit \(index)"))
             edits[index] = id
         }
-        for _ in 0..<2 { named.formUnion(try await engine.sync().unopenedHeld) }
+        for _ in 0..<2 {
+            let report = try await engine.sync()
+            named.formUnion(report.unopenedHeld)
+            refused += report.recordsRefused
+        }
 
         for (index, id) in edits {
             let band = try #require(try await household.publishedBand(of: a, index: index))
@@ -567,10 +573,17 @@ extension AdversarialBandSyncTests {
         }
         #expect(named == Set(planted.map(\.key)))
         let state = try await engine.currentState()
-        for row in planted {
+        for (index, row) in planted.enumerated() {
             let kept = Set(H.stashed(row.recordID, kind: .scanStatus, from: m.deviceID, in: state))
                 .union(H.stashed(row.recordID, kind: .scanStatus, from: a.deviceID, in: state))
             #expect(kept == [1], "M's version of \(row.recordID) is not kept")
+            // Named at the join of the own band's copy that held it, and kept under this device, unopened (review R13-6).
+            let own = BandLocation(vaultID: H.vault, device: a.deviceID, index: index).name
+            let reason: BandRejectionReason =
+                deferring ? .keyring(.unknownKey(row.keyID)) : .admissionFailed(row.recordID)
+            #expect(refused.contains(BandRejection(name: own, reason: reason)), "band \(index) does not name it")
+            let slot = state.stash[Self.statusSlot(row.recordID, carriedBy: a.deviceID)]
+            #expect(slot?.records.count == 1 && slot?.opened.isEmpty == true)
         }
 
         await admission.heal()

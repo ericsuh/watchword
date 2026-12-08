@@ -1091,10 +1091,13 @@ public actor BandSyncEngine {
                 } catch let error where Self.isFatal(error) {
                     throw error
                 } catch SyncKeyringError.locked {
-                    // Locked: the pass ends, and the band is not written over the copy that holds the version.
+                    // Locked: the band is not written over the copy that holds the version, and the lock is reported
+                    // and ends the parking, as it ends the pass anywhere else (PR #25's K5-2; review R13-6): no later
+                    // entry is admitted, a publish returns on it, and `sync()` publishes nothing after it.
                     joinedWhole[location.index] = nil
                     report.deferred.append(location.name)
-                    continue
+                    report.locked = true
+                    break
                 } catch let error where Self.defers(error) || Self.admissionFailed(error) {
                     // Not judged now (a key not held, or the merger failed for a reason of its own): the version is
                     // kept for the band in the stash unopened and named once (review finding R10-4), and costs itself

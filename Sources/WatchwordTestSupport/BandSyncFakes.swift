@@ -180,12 +180,14 @@ public struct CappedBandKeyring: BandKeyring {
 /// `FakeSyncKeyring` whose band digest of one chosen record fails, a set number of times, at whichever step of a sync
 /// asks for it first (review findings R11-2, R11-5): with `.lock`, the vault locks there (the base locks, and stays
 /// locked until the test unlocks it); with `.unclassified`, the call throws an error of a type the engine does not know,
-/// as a phase 2 keyring's own failure might. An engine made for the test has cached no band, so the first step that
-/// places the record is the one that meets the failure.
+/// as a phase 2 keyring's own failure might; with `.unknownKey`, the call answers that the keyring does not hold the key
+/// (`SyncKeyringError.unknownKey`, which the port names: a deferral). An engine made for the test has cached no band, so
+/// the first step that places the record is the one that meets the failure.
 public actor DigestTripKeyring: BandKeyring {
     public enum Trip: Sendable {
         case lock
         case unclassified
+        case unknownKey
     }
 
     /// The error `.unclassified` throws: neither a deferral, nor a failure of the bytes, nor storage.
@@ -207,6 +209,7 @@ public actor DigestTripKeyring: BandKeyring {
             switch armed.trip {
             case .lock: await base.lock()
             case .unclassified: throw Unclassified()
+            case .unknownKey: throw SyncKeyringError.unknownKey(keyID)
             }
         }
         return try await base.bandDigest(of: recordID, vaultID: vaultID, keyID: keyID)
