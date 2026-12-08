@@ -997,6 +997,7 @@ public actor BandSyncEngine {
         if report.stoppedBy != nil { return joinedWhole }
         // What an own band held that stays out of reach, or that its retry refused for a reason of this device's own,
         // is kept for the band too, once it opens (decision 7: a version that does not open is never carried on).
+        var next = state
         var parked = false
         for (entry, intrinsic) in notJoined {
             guard !intrinsic, let location = BandLocation(name: entry.name), location.device == deviceID else {
@@ -1011,14 +1012,23 @@ public actor BandSyncEngine {
                     joinedWhole[location.index] = nil
                     report.deferred.append(location.name)
                     continue
+                } catch let error where Self.refusesVault(error) {
+                    // The keyring's answer, through the merger, as at every other merger call (review K3-2): not "does
+                    // not open". Nothing is parked, and the pass ends before a publish could write the band without the
+                    // version. The merger's other failures keep their meaning here too.
+                    report.stoppedBy = Self.stopReason(error)
+                    return joinedWhole
                 } catch {
                     continue
                 }
             }
-            Self.park(entry.record, carriedBy: deviceID, in: &state)
+            Self.park(entry.record, carriedBy: deviceID, in: &next)
             parked = true
         }
-        if parked { try await stateStore.saveBandState(state) }
+        if parked {
+            state = next
+            try await stateStore.saveBandState(state)
+        }
         return joinedWhole
     }
 

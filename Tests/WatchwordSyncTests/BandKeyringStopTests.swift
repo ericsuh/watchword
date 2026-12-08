@@ -352,6 +352,71 @@ struct BandKeyringStopTests {
         #expect(await reader.store.record(RecordKey(recordID: stop, kind: .item)) != nil)
     }
 
+    /// Review K3-2: after the retry, each own entry still out of reach is opened (`admit`) before it is parked for the
+    /// band. The keyring's answer there, through the merger, ends the pass like every other merger call: before this
+    /// fix the parking loop took it for "does not open", left the version unparked, and the publish wrote the own band
+    /// again without it (the version was left in the local quarantine only), against "a stop must never lose a
+    /// version". Now nothing is parked or written, the planted band stays as it was, and the next sync parks the
+    /// version and carries it on in the band.
+    @Test("a vault not served while parking an own band's version out of reach writes no band without it")
+    func stopWhileParking() async throws {
+        let household = await H.make(1)
+        let w = household.devices[0]
+        try await household.settle()
+        var generator = SeededGenerator(seed: 0xAE)
+        try await w.save(Household.login(H.randomID(using: &generator), title: "known"))
+        try await w.sync()
+        let reader = await SwitchingReader.make(household) { $0.maximumVersionJump = 8 }
+        try await reader.engine.sync()
+        let high = try #require(await reader.store.records(in: H.vault, kind: .item).map(\.version).max())
+
+        // One own band of the reader's: `near` within the jump bound, `beyond` out of reach whatever is joined.
+        let twin = await household.device(reader.deviceID)
+        let index = try await twin.band(of: H.randomID(using: &generator))
+        let near = try await H.id(inBand: index, of: twin, using: &generator)
+        let beyond = try await H.id(inBand: index, of: twin, using: &generator)
+        var rows: [BandRecord] = []
+        for (id, version) in [(near, high + 6), (beyond, high + 30)] {
+            let row = try await twin.keyring.sealItem(
+                H.stampedLogin(id, title: "at \(version)", version: version, device: reader.deviceID))
+            rows.append(BandRecord(key: row.key, row: row, erasure: nil))
+        }
+        let counter = try await reader.engine.currentState().counter + 1
+        let location = BandLocation(vaultID: H.vault, device: reader.deviceID, index: index)
+        let planted = try await twin.signedBand(index: index, counter: counter, records: rows)
+        await household.base.tamper(location.name, contents: planted)
+        /// Whether the band on the transport carries `beyond`, and its counter.
+        func onTransport() async throws -> (carries: Bool, counter: UInt64) {
+            let bytes = try #require(await household.base.allObjects[location.name])
+            let object = try BandObject.parse(bytes)
+            let header = try EnvelopeHeader.parse(object.envelope, expecting: .syncBand).header
+            let context = location.envelopeContext(
+                keyID: header.keyID, bandCount: object.bandCount, counter: object.counter)
+            let payload = try BandPayload.parse(
+                try await reader.keyring.base.openBand(object.envelope, context: context), allowedKinds: [.item])
+            let carries =
+                payload.records.contains { $0.key.recordID == beyond }
+                || payload.passedOverRecords.contains { $0.recordID == beyond }
+            return (carries, object.counter)
+        }
+
+        await reader.stop.arm([beyond], with: SyncKeyringError.notPermitted(H.vault))
+        let report = try await reader.engine.sync()
+        #expect(report.stoppedBy == .notPermitted(H.vault))
+        #expect(report.bandsWritten.isEmpty)
+        #expect(report.recordsRefused.map(\.reason) == [.versionOutOfReach(beyond)], "reported, as before the answer")
+        #expect(try await reader.engine.currentState().stash.isEmpty, "nothing parked")
+        #expect(await household.base.allObjects[location.name] == planted, "the band is as it was")
+
+        await reader.stop.arm([], with: nil)
+        let again = try await reader.engine.sync()
+        #expect(again.stoppedBy == nil && again.bandsWritten.contains(index))
+        #expect(try await reader.engine.currentState().stash.keys.contains { $0.recordID == beyond })
+        let written = try await onTransport()
+        #expect(written.carries && written.counter > counter, "the band is written again, carrying the version")
+        #expect(await reader.store.record(RecordKey(recordID: near, kind: .item)) != nil)
+    }
+
     /// Review K1-2, the stash: what a pass joins first is what earlier passes kept aside for a later version (here
     /// `scanStatus` entries an earlier version passed over, joined after an upgrade). The keyring's answer reaching the
     /// engine there, through the merger, ends the pass before anything is fetched: nothing of the join is committed,
