@@ -55,14 +55,20 @@ extension XCUIElement {
     /// `frame`; as with `frame`, only for an element that is there.
     var frameNow: CGRect { frame }
 
-    /// `waitForExistence(timeout:)`.
+    /// `exists`, or else `waitForExistence(timeout:)`.
+    ///
+    /// The wait evaluates its condition first about a second after it starts, and on the iOS CI legs about 97 % of
+    /// these waits succeeded at that first look (285 of 291, 104 of 108 and 113 of 125 in three runs' logs): the
+    /// second was spent before an answer the element already had. One read of `exists` (a fraction of a second)
+    /// answers those, and the wait is the same wait as before whenever it does not (docs/04-test-plan.md §5.2: query
+    /// work is part of a step's cost). The checkpoint is unchanged: the step goes on only once the element is there.
     func appears(within timeout: TimeInterval) -> Bool {
-        waitForExistence(timeout: timeout)
+        exists || waitForExistence(timeout: timeout)
     }
 
-    /// `waitForNonExistence(timeout:)`.
+    /// `!exists`, or else `waitForNonExistence(timeout:)`, for the reason `appears(within:)` gives.
     func disappears(within timeout: TimeInterval) -> Bool {
-        waitForNonExistence(timeout: timeout)
+        !exists || waitForNonExistence(timeout: timeout)
     }
 
     /// `typeText`, once the field holds keyboard focus (`focusForTyping`).
@@ -75,13 +81,27 @@ extension XCUIElement {
     /// screen is still settling (an editor presenting, the keyboard arriving) can leave focus where it was, and
     /// `typeText` then fails with "Neither element nor any descendant has keyboard focus" (run 44314899872, an iOS
     /// simulator). Each attempt waits up to two seconds for the focus before tapping again, three attempts in all; if
-    /// focus never arrives, the keys are sent anyway and `typeText` reports the failure as before.
+    /// focus never arrives, the keys are sent anyway and `typeText` reports the failure as before. Focus is read once
+    /// before each wait, as `appears(within:)` reads `exists`: a field the tap focused (every one, since lookups name
+    /// their type) then costs one read rather than the second a predicate wait takes to look first.
     func focusForTyping() {
         let focused = NSPredicate(format: "hasKeyboardFocus == true")
         for _ in 0..<3 {
+            if focused.evaluate(with: self) { return }
             let arrived = XCTNSPredicateExpectation(predicate: focused, object: self)
             if XCTWaiter().wait(for: [arrived], timeout: 2) == .completed { return }
             click()
         }
+    }
+}
+
+extension XCTestCase {
+    /// Sets the test's execution-time allowance and prints it as `ALLOWANCE <seconds> [<test>]`, the line app:test's
+    /// duration report reads to measure each run against the allowance it had (`mise-tasks/app/test-durations.py`,
+    /// docs/04-test-plan.md §5.2). A test's typical duration on the slowest CI leg stays within a third of this; a
+    /// test that needs more is split into tests that each prove one flow, and this number is never raised to make room.
+    func allowance(_ seconds: TimeInterval) {
+        executionTimeAllowance = seconds
+        print("ALLOWANCE \(Int(seconds)) [\(name)]")
     }
 }

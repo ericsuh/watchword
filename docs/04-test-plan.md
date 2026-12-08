@@ -154,7 +154,17 @@ with password re-entry, import of 1PUX/CSV fixtures.
     lookup by identifier uses the type that identifier was first seen with in the run, learnt from the snapshot
     `reveal` takes anyway (`ElementTypes`, `Apps/UITests/Shared/UIQuery.swift`; iOS), and asks for any element only
     for one not yet seen. Prefix predicates (`identifier BEGINSWITH`) stay untyped: the rows they find are typed
-    differently by platform.
+    differently by platform. On iOS this also ended a failed wait in every typed field: `hasKeyboardFocus` never
+    became true of a field looked up as any element, so `enterText`'s focus check waited out its three two-second
+    attempts and tapped three more times before every field the sharing and export screens type into (the vault's
+    name: 43 retried taps against 7 checks that succeeded; the export password: 46 against 1), up to 155 s of one
+    test's run (§5.2).
+  - **Look before waiting.** `waitForExistence` and a predicate expectation look first about a second after they
+    start, and on the iOS legs about 97 % of the waits for an element succeeded at that first look (285 of 291, 104
+    of 108 and 113 of 125 in three runs' logs). So `appears(within:)` reads `exists` first and waits only if the
+    element is not there yet, `disappears(within:)` likewise, and `focusForTyping` reads the focus before each of its
+    waits: one read of a fraction of a second where a second was spent. The checkpoint is the same: the step goes
+    on only once the element is there (or gone, or focused).
   - **No timed wait for what may simply be out of view.** `reveal` waits two seconds for an absent element only where
     its screen may still be arriving (`.anywhere`); for a row the caller places above or below the fold (`.top`,
     `.below`: Settings' rows) absence means out of view, and it scrolls at once. That wait had failed about two
@@ -211,9 +221,9 @@ with password re-entry, import of 1PUX/CSV fixtures.
   they run and dismiss the keyboard on scrolling, as people need too. A button inside a section made an accessibility container
   (`.accessibilityElement(children: .contain)` on a `Section`, which keeps the report rows' own identifiers) was never
   hittable on iOS, though in full view and enabled, so the export report's Save File… and Lock buttons sit in a
-  section of their own, and the form scrolls to them when the report appears. Every test sets an `executionTimeAllowance` (600 s, the tour 1800 s), which
-  `app:test` turns on (`-test-timeouts-enabled YES`, a default of 600 s and a ceiling of 2400 s), so a hang fails that
-  test with a report. A text expected below the fold (an
+  section of their own, and the form scrolls to them when the report appears. Every test sets its
+  `executionTimeAllowance` with `allowance(600)`, which `app:test` turns on (`-test-timeouts-enabled YES`, a default
+  and a ceiling of 600 s), so a hang fails that test with a report, and which it measures each run against (§5.2). A text expected below the fold (an
   export's report) is scrolled to as well.
 - Their logic is tested on Linux without a simulator: every account screen's state and decisions are a model in
   `WatchwordPresentation` (`02-architecture.md` §15), and `WatchwordPresentationTests` drives those models over real
@@ -229,10 +239,21 @@ with password re-entry, import of 1PUX/CSV fixtures.
 
 ### 5.1 The screenshot tour
 
-`ScreenshotTourTests` (`Apps/UITests/Shared`, iOS simulator and macOS) is one pass through every flow the app has
-that attaches a picture of each major screen, so the screens can be audited by eye and a pull request that changes
-the UI can carry fresh ones. It is an end-to-end test in its own right: `app:test`, and so `ci.yml`'s `app-tests`
-job, runs it with the other UI tests, and a flow that breaks fails it there.
+`ScreenshotTourTests` (`Apps/UITests/Shared`, iOS simulator and macOS) goes through every flow the app has and
+attaches a picture of each major screen, so the screens can be audited by eye and a pull request that changes the UI
+can carry fresh ones. It is end-to-end tests in their own right: `app:test`, and so `ci.yml`'s `app-tests` job, runs
+them with the other UI tests, and a flow that breaks fails there.
+
+- **Its parts.** The tour is one test per flow, `testTour1ItemsLockAndConflict` to
+  `testTour8PasswordChangedAndDevices` (XCTest runs them in that order, the order of their names), each from a launch
+  of its own with the setup its flow needs (an account, an item, a first sync, as the other UI tests make them), and
+  each under the same 600 s allowance as every other test. It was one test through every flow in one launch, with an
+  allowance of 1800 s, until it took 43 to 79 % of that on the iOS legs and the sharing test, the same flows in
+  miniature, ran past 600 s: no margin was left (§5.2). The parts are the item flows with the lock and the conflict;
+  the quarantine; vaults, sharing and the invitation (with the full code); this account's own code and joining the
+  other person's vault; the security report; import; export, backup and restore; and a password changed elsewhere
+  and that device removed. A part numbers its screens from one, and `Screens.begin(part:of:)`, where the part starts,
+  says which part of how many (`ScreenshotTourTests.parts`) its index is.
 
 - **What is on screen.** The app is launched with `--uitest`: in-memory ports, an account the test creates, and
   `UITestPeer` as the other device and the other person. `Screens.capture` refuses any other launch. The Secret Key and the generated
@@ -242,23 +263,25 @@ job, runs it with the other UI tests, and a flow that breaks fails it there.
 - **The screens today**, in flow order: `onboarding`, `emergency-kit`, `item-list-empty`, `item-edit` (a new item,
   its password filled in by the generator), `item-list`, `item-detail` (password hidden), `item-detail-revealed`,
   `trash-confirmation`, `locked`, `unlock-failed`, `settings`, `item-list-conflict` (the badge after a concurrent
-  rename), `conflict-resolution`; then the account screens: `vault-list`, `vault-new`, `vault-detail` (not shared
+  rename), `conflict-resolution`; then the account screens: `quarantine` (a held-aside version with its item, vault
+  and device), `vault-list`, `vault-new`, `vault-detail` (not shared
   yet), `invite-start` (what a vault sharing code session asks of both), `invite-sharing-code` (the eight digits and
   their QR code), `invite-their-code` (typing the six digits on their screen), `invite-own-code` (this device's six
   and the role), `invite-sent`, `vault-members` (owner and member after the acceptance), `own-full-code` (the full
   vault sharing code and its QR code), `accept-number`, `accept-codes`, `accept-confirm` (their invitation arrived,
-  asked before joining), `accept-invitation` (the fallback: pasting), `quarantine` (a held-aside version with its item, vault and device), `security-report` (a
+  asked before joining), `accept-invitation` (the fallback: pasting), `security-report` (a
   breached password reused by two items, after Check Now), `import`, `import-review` (a duplicate waiting for a
   choice), `import-merge` (the `www` host and the sign-in details a merge would add, none accepted, the password
   hidden), `import-done`, `export` (the standing plaintext warning), `export-report`, `restore-review` (the date the
   backup was made, first), `sync-password-changed`, `unlock-password-changed` (the old password refused and the way
-  out), `devices`, `device-revoke` and `devices-after-revoke`. Files are numbered in that order
+  out), `devices`, `device-revoke` and `devices-after-revoke`. Files are numbered in that order across the parts
   (`01-onboarding.png`). Not in the tour: a shared vault gone on in a later format (read-only, "update Watchword"),
   which needs a later version's membership record that no session API can make; its wording is tested in
   `WatchwordPresentationTests`.
 - **Adding a screen** is one line where the tour reaches it: `Screens.capture("vault-list", in: app, showing:
-  "…")`. Names are lower-case words joined by hyphens and unique; the number comes from the order of capture, so a
-  screen added in the middle renumbers the later ones. Every milestone that adds a screen adds it to the tour
+  "…")`. Names are lower-case words joined by hyphens and unique across the tour; the number comes from the order of
+  capture, part by part, so a screen added in the middle renumbers the later ones. A new flow is a new part (a
+  `testTour<n>…` test and `parts` raised), not more steps in one that is near a third of its allowance. Every milestone that adds a screen adds it to the tour
   (AutoFill settings is still to come).
 - **No sleeping.** A capture follows a tap or keystroke (XCUITest waits for the app to be idle around those, which
   covers a sheet or a push animating in) or a wait for the element that proves the screen is complete (the editor's
@@ -266,9 +289,10 @@ job, runs it with the other UI tests, and a flow that breaks fails it there.
   taps something inert first.
 - **The picture.** On macOS it is the app's window, not the screen, so nothing else on the machine is in it; on
   iOS it is the whole screen, so the keyboard and system dialogs are. Attachments are kept whether or not the test
-  passes (`XCTAttachment.lifetime = .keepAlways`), and the tour ends by attaching `screens-index`, the list of what
-  it captured. That list is the run's, not the test process's: `Screens.begin()` in the tour's `setUp` empties it and
-  `Screens.end()` in `tearDown` closes it, and a capture outside the two fails. Every iteration of a test runs in one
+  passes (`XCTAttachment.lifetime = .keepAlways`), and each part ends by attaching `screens-index`, the list of what
+  it captured after a `part<TAB>n<TAB>count` line. That list is the run's, not the test process's:
+  `Screens.begin(part:of:)` where the part starts empties it and `Screens.end()` in `tearDown` closes it, and a
+  capture outside the two fails. Every iteration of a test runs in one
   process (`app:test`'s retry, `--repeat`), and a list kept for the process failed the retried tour on its first
   screen, "already captured" by the run before (run 48025582954). A capture of a rotated device (the iPad set) is redrawn before it is attached, because the screen's
   pixels arrive in portrait with the rotation as metadata a PNG does not keep. Two things a reader of the pictures
@@ -279,8 +303,11 @@ job, runs it with the other UI tests, and a flow that breaks fails it there.
 - **`mise run app:screenshots [ios|macos|all]`** runs the tour alone, exports the result bundle's attachments with
   the selected Xcode's `xcresulttool export attachments`, and writes `Screenshots/<set>/<NN-name>.png`, `index.md`,
   `index.html` (a contact sheet over the files beside it) and `Screenshots/watchword-screens-<set>.png` (every
-  screen in one picture, each under its name, drawn by the task's own helper from `sips` thumbnails). It fails if
-  the tour failed, if the index is absent (the tour stopped part way), if a listed screen has no picture, if a
+  screen in one picture, each under its name, drawn by the task's own helper from `sips` thumbnails). The parts'
+  lists are put in part order and their screens numbered again across the tour; of a part listed twice (a retry, a
+  repeat) the longer list counts, and parts that disagree on how many there are, or a name two parts use, are
+  refused. It fails if the tour failed, if a part's index is absent (that part stopped part way), if a listed screen
+  has no picture, if a
   picture is not a PNG or is one flat colour, or if the pictures are not in the appearance the set was asked for.
 - **Only a complete set is a set.** A capture that fails in any of those ways writes nothing to
   `Screenshots/<set>/`, no contact sheet, and announces no screen names to the workflow. What there is goes to
@@ -297,6 +324,36 @@ job, runs it with the other UI tests, and a flow that breaks fails it there.
 - **In CI.** `screenshots.yml` (§7) captures both platforms for a pull request and comments with links;
   `mac-run.yml`'s `app:screenshots` gate does the same capture on a branch for a session without a Mac
   (`09-cloud-sessions.md` §5).
+
+### 5.2 A margin under every allowance
+
+**The rule.** Every UI test keeps a real margin under its execution-time allowance on the slowest CI leg: its
+typical duration there is at most a third of the allowance. A test that cannot keep it is split into tests that each
+prove one flow, with setup of their own, before anything else is tried; the allowance is never raised to make room,
+and the work of a step (the queries it makes) counts as its cost: one check that usually succeeds before a wait, no
+wait that fails by design.
+
+Why a third: the iOS legs' durations for one test varied by two to three times between runs of the same commit
+(host load, a simulator's stalls), so a test that typically used half its allowance ran past it on a bad day. PR
+#32's `VaultSharingTests/testCreateRenameShareAndInviteWithAVaultSharingCode` took 294 to 412 s against 600 on
+five runs and 643 s on the sixth (CI run 48104472769), every step succeeding: 211 to 233 queries, of which up to 155 s
+went on focus checks that could not succeed (§5) and about a second each on waits that looked late. The tour took
+772 to 1418 s against its 1800.
+
+What keeps it:
+
+- `allowance(_:)` (`Apps/UITests/Shared/UIQuery.swift`) sets a test's allowance and prints `ALLOWANCE <s> [<test>]`;
+  `app:test` sets the default and the ceiling to 600 s, so no test can give itself more.
+- `app:test` runs `mise-tasks/app/test-durations.py` after each scheme's tests: each run's duration against its
+  allowance, with its top-level activities and its queries at any depth (the measure of a step's work), on standard
+  output and in `TestResults/test-durations.txt`; a `::warning title=UI test near its allowance::` for a test whose
+  slowest run used more than a third, or that ran into its allowance; and a "UI-test durations" table in the job
+  summary. It never fails the job: the warning is the prompt to split the test or make it do less, on its own branch,
+  as for a flaky test (CLAUDE.md, "Flaky tests are bugs"). `Tests/ScriptTests/test_test_durations.py` tests it.
+- The sharing test was split into `testCreateRenameAndShareAVault` and `testInviteWithAVaultSharingCode`, and the
+  tour into its eight parts (§5.1). That a vault renamed before it was shared keeps its name once a member has joined,
+  which only the one long test showed, is checked by the session's tests instead, on the member's device too
+  (`SharedVaultScenarioTests.renamedBeforeSharing`).
 
 ## 6. Adversarial security tests (explicit requirements)
 

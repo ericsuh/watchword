@@ -194,7 +194,8 @@ jobs:
     # needs this whole job: the legs can be renamed, added or removed without touching branch protection.
     name: App tests (${{ matrix.name }})
     runs-on: xcode-27
-    # A leg's limit is its tests' allowances (`app:test`: 600 s a test, the tour 1800 s) plus a build and headroom.
+    # A leg's limit is its tests' allowances (`app:test`: 600 s a test, each of the tour's parts one) plus a build and
+    # headroom.
     timeout-minutes: ${{ matrix.timeout }}
     permissions:
       contents: read
@@ -248,7 +249,10 @@ jobs:
       # An iOS leg passes its group as `--only-testing` or `--skip-testing` (comma-separated identifiers). A failed test
       # is retried once and the leg passes if the retry does, but each test that passed only on its retry is reported
       # (a `Flaky test` warning, a section of the job summary, TestResults/flaky-tests.txt in the artifact below): a
-      # flaky test is a bug to fix at its root cause (CLAUDE.md, "Flaky tests are bugs").
+      # flaky test is a bug to fix at its root cause (CLAUDE.md, "Flaky tests are bugs"). Each test's duration is set
+      # against its allowance (a `UI test near its allowance` warning above a third of it, a table in the job summary,
+      # TestResults/test-durations.txt): a test drifting towards its allowance is split or made to do less
+      # (docs/04-test-plan.md §5.2).
       - name: mise run app:test ${{ matrix.platform }}
         env:
           PLATFORM: ${{ matrix.platform }}
@@ -272,8 +276,8 @@ jobs:
         continue-on-error: true
         run: mise run app:test ios --only-testing WatchwordUITests/AutoFillSettingsTests
 
-      # TestResults holds each scheme's bundle and xcodebuild log, flaky-tests.txt, and the raw test tree it was read
-      # from (<platform>.tests.json) with xcresulttool-version.txt.
+      # TestResults holds each scheme's bundle and xcodebuild log, flaky-tests.txt, test-durations.txt, and the raw test
+      # tree flaky-tests.txt was read from (<platform>.tests.json) with xcresulttool-version.txt.
       - name: Upload result bundles
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

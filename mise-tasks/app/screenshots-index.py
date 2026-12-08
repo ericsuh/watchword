@@ -11,12 +11,15 @@
 #   <names>                  the screen names, comma-separated, for screenshots.yml's comment
 #
 # The tour says what to expect: its `screens-index` attachment lists every screen it captured, `name<TAB>caption`
-# per line. A set is complete only if that list is present, every screen on it has a PNG that is a PNG and is not
-# one flat colour, and the pictures are in the appearance (light or dark) the set was asked for, if one was. Anything
-# less is never written to <output>, so nothing that looks like a set can be an
-# incomplete one. It goes to <incomplete> instead, for whoever has to work out what went wrong: the pictures there
-# are, an index.md and index.html that begin by saying what is missing and keep the tour's own numbering, and, when
-# the tour stopped part way, XCUITest's own screenshots of the failure. The exit status is then 1.
+# per line. The tour is several tests, its parts (docs/04-test-plan.md §5.1), and each part attaches its own index,
+# first a `part<TAB>n<TAB>count` line and then its screens numbered from one; the screens are put in part order and
+# numbered again across the tour, and a part that attached no index is missing from the set. (An index with no part
+# line is part 1 of 1.) A set is complete only if every part's list is present, every screen on it has a PNG that is
+# a PNG and is not one flat colour, and the pictures are in the appearance (light or dark) the set was asked for, if
+# one was. Anything less is never written to <output>, so nothing that looks like a set can be an incomplete one. It
+# goes to <incomplete> instead, for whoever has to work out what went wrong: the pictures there are, an index.md and
+# index.html that begin by saying what is missing and keep the tour's own numbering, and, when the tour (or a part of
+# it) stopped part way, XCUITest's own screenshots of the failure. The exit status is then 1.
 #
 # Everything in the export comes from a test run, so it is treated as input, not as trusted text: names must match
 # NAME before they become file names, captions are length-limited and escaped, and nothing is read outside the
@@ -37,6 +40,8 @@ import zlib
 # screenshots.yml's comment job checks again.
 NAME = re.compile(r"[0-9]{2}-(?=[a-z0-9-]{1,40}\Z)[a-z0-9]+(?:-[a-z0-9]+)*")
 INDEX_LABEL = "screens-index"
+PART = re.compile(r"part\t([0-9]{1,2})\t([0-9]{1,2})")
+MAX_PARTS = 20
 # xcresulttool names an exported attachment `<name>_<n>_<UUID>.<ext>`.
 SUGGESTED = re.compile(r"(?P<label>.+)_[0-9]+_[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}")
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
@@ -116,29 +121,46 @@ def load_manifest(export_dir):
 
 
 def listed_screens(attachments):
-    """[(name, caption)] from the tour's index attachment, the longest one if several tours attached theirs; None
-    if there is no index, which is a tour that stopped part way. An index that cannot be used is a hard failure."""
+    """([(name, caption, label)], missing) from the tour's index attachments: every part's screens in part order, each
+    `name` numbered across the whole tour and `label` the name its part gave the screen's PNG, and the numbers of the
+    parts that attached no index. Of several indexes of one part (a retried or repeated part), the longest counts.
+    (None, []) if there is no index at all, which is a tour that stopped part way. An index that cannot be used is a
+    hard failure."""
     indexes = [path for label, _, path, _ in attachments if label == INDEX_LABEL]
     if not indexes:
-        return None
-    best = []
+        return None, []
+    parts, count = {}, None
     for path in indexes:
         if os.path.getsize(path) > MAX_INDEX_BYTES:
             fail(f"the screens index is larger than {MAX_INDEX_BYTES} bytes")
         with open(path, encoding="utf-8", errors="replace") as handle:
             lines = [line.rstrip("\r\n") for line in handle if line.strip()]
-        if len(lines) > len(best):
-            best = lines
-    if not best or len(best) > MAX_SCREENS:
-        fail(f"the screens index lists {len(best)} screens; expected between 1 and {MAX_SCREENS}")
+        number, total = 1, 1
+        header = PART.fullmatch(lines[0]) if lines else None
+        if header:
+            number, total, lines = int(header.group(1)), int(header.group(2)), lines[1:]
+        if not 1 <= number <= total <= MAX_PARTS:
+            fail(f"a screens index says it is part {number} of {total}")
+        if count is not None and total != count:
+            fail(f"the screens indexes disagree on how many parts the tour has ({count} and {total})")
+        count = total
+        if len(lines) > MAX_SCREENS:
+            fail(f"the screens index lists {len(lines)} screens; expected between 1 and {MAX_SCREENS}")
+        if number not in parts or len(lines) > len(parts[number]):
+            parts[number] = lines
     screens, seen = [], set()
-    for line in best:
-        name, _, caption = line.partition("\t")
-        if not NAME.fullmatch(name) or name in seen:
-            fail(f"the screens index has an unusable or repeated name: {name!r}")
-        seen.add(name)
-        screens.append((name, one_line(caption, 200)))
-    return screens
+    for number in sorted(parts):
+        for line in parts[number]:
+            label, _, caption = line.partition("\t")
+            bare = label[3:]
+            if not NAME.fullmatch(label) or bare in seen:
+                fail(f"the screens index has an unusable or repeated name: {label!r}")
+            seen.add(bare)
+            screens.append((bare, one_line(caption, 200), label))
+    if not screens or len(screens) > MAX_SCREENS:
+        fail(f"the screens index lists {len(screens)} screens; expected between 1 and {MAX_SCREENS}")
+    numbered = [(f"{n:02d}-{bare}", caption, label) for n, (bare, caption, label) in enumerate(screens, start=1)]
+    return numbered, [number for number in range(1, count + 1) if number not in parts]
 
 
 def png_size(path):
@@ -441,27 +463,34 @@ def main():
             os.remove(stale)
 
     problems, extras = [], []
-    listed = listed_screens(attachments)
-    finished = listed is not None
+    listed, missing = listed_screens(attachments)
+    finished = listed is not None and not missing
+    if missing:
+        problems.append(
+            f"part{'s' if len(missing) > 1 else ''} {', '.join(str(number) for number in missing)} of the tour did not "
+            "finish (no screens index), so the set lacks its screens and the others are numbered without them; the "
+            "failure is in the xcodebuild output"
+        )
     if finished and arguments.tour_failed:
         problems.append("the tour's run failed although it listed its screens; the failure is in the xcodebuild output")
-    if not finished:
+    if listed is None:
         problems.append(
             "the tour did not finish (the result bundle has no screens-index attachment), so these are only the "
             "screens it captured before it stopped; its failure is in the xcodebuild output"
         )
         captured = sorted({label for label, _, _, _ in pictures if NAME.fullmatch(label)})
-        listed = [(name, "") for name in captured[:MAX_SCREENS]]
+        listed = [(name, "", name) for name in captured[:MAX_SCREENS]]
+    if not finished:
         # XCUITest's own pictures of the moment it failed, oldest first.
         others = sorted((p for p in pictures if not NAME.fullmatch(p[0])), key=lambda p: p[3])
         extras = [(f"failure-{n}", one_line(p[0], 120), p[2]) for n, p in enumerate(others[-MAX_FAILURE_PICTURES:], 1)]
 
     entries, have_sips, brightness = [], True, []
-    for position, (name, caption) in enumerate(listed, start=1):
+    for position, (name, caption, label) in enumerate(listed, start=1):
         entry = {"position": position, "name": name, "caption": caption, "file": f"{name}.png"}
         entry.update(size=None, source=None, problem=None, grid=None)
         entries.append(entry)
-        candidates = [picture for picture in pictures if picture[0] == name]
+        candidates = [picture for picture in pictures if picture[0] == label]
         if not candidates:
             entry["problem"] = "listed by the tour, but the result bundle has no PNG of that name"
             continue

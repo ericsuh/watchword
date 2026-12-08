@@ -139,6 +139,12 @@ class AppTestRetryTests(AppTaskTestCase):
     def flaky_file(self):
         return self.read("TestResults", "flaky-tests.txt")
 
+    def flaky_summary(self):
+        """The job summary's flaky-test section, without the duration report app:test writes beside it."""
+        summary = self.read("summary.md")
+        start = summary.find("### Flaky tests")
+        return "" if start < 0 else summary[start:].split("\n### UI-test durations", 1)[0]
+
     def test_a_failed_test_is_retried_once(self):
         result = self.run_tests()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -160,7 +166,7 @@ class AppTestRetryTests(AppTaskTestCase):
         result = self.run_tests()
         for name in ("testWrongPassword", "testCreate"):
             self.assertNotIn(name, self.flaky_file())
-            self.assertNotIn(name, self.read("summary.md"))
+            self.assertNotIn(name, self.flaky_summary())
             self.assertNotIn(f"{name}() passed only on retry", result.stdout)
 
     def test_a_failed_run_still_reports_the_test_its_retry_saved(self):
@@ -174,7 +180,8 @@ class AppTestRetryTests(AppTaskTestCase):
         result = self.run_tests(tests=tree(case("testCreate()"), case("testWrongPassword()", "Failed", "Failed")))
         self.assertEqual(self.flaky_file(), "")
         self.assertNotIn("::warning", result.stdout)
-        self.assertEqual(self.read("summary.md"), "")
+        self.assertEqual(self.flaky_summary(), "")
+        self.assertNotIn("Flaky tests", self.read("summary.md"))
         self.assertIn("macOS: no test passed only on retry (read from the result bundle)", result.stdout)
 
     def test_an_earlier_run_s_list_does_not_survive(self):
