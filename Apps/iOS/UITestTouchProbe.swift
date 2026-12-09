@@ -6,19 +6,20 @@
     /// What the app saw of the touches a UI test made, for a test to read when a touch did not do what it should
     /// (docs/04-test-plan.md §5, the fourth rule). Debug builds launched with `--uitest` only, like `UITestPeer`; on iOS.
     ///
-    /// The onboarding's Emergency Kit switch ignored about one first touch in ten on a CI simulator, at rest and with
-    /// nothing over it in the app's tree, while every later touch took. From the test's side a touch that "did nothing"
-    /// cannot be told from one that never arrived, one that a system gesture cancelled, or one the switch took and the
-    /// screen undid. So every window of the app's scenes carries a gesture recognizer that recognises nothing and
-    /// records each touch's start and end: where, in which window, on which view (and whether that view is inside a
-    /// `UISwitch`), and which recognizers it was delivered to. Screens add notes of their own (the kit screen's switch
+    /// The onboarding's Emergency Kit switch ignored between one first tap in ten and one in four on a CI simulator, at
+    /// rest and with nothing over it in the app's tree. From the test's side a touch that "did nothing" cannot be told from one that
+    /// never arrived, one that a system gesture cancelled, or one the switch took and the screen undid. So every window
+    /// of the app's scenes carries a gesture recognizer that recognises nothing and records each touch's start and end:
+    /// where, in which window, on which view (and whether that view is inside a `UISwitch`), the form's scroll state
+    /// (its offset, and whether it was tracking, dragging or decelerating), the recognizers the touch went to and, at its
+    /// end, the state of each, then and on the main queue's next turn. Every recognizer it meets, and every switch, gets
+    /// the record's actions too, so the record shows which recognizers began, ended or were cancelled, and the switch's
+    /// control events (touch down, up, cancel, value changed). Screens add notes of their own (the kit screen's switch
     /// binding changing, the screen appearing and going). The record lists the windows, the app's state and the safe
     /// area too, and is read through the accessibility label of a one-point view (`AccessibilityID.Debug.touchRecord`),
     /// which is set as things happen rather than computed when read, so reading it costs the app nothing and a touch
-    /// makes nothing render. A touch that reached the switch and changed nothing needs one step more: which of the
-    /// recognizers it was delivered to acted on it (each one's actions, by state), what the switch itself did with it
-    /// (its control events), and whether the form under it was scrolling (its offset and whether it was tracking,
-    /// dragging or decelerating at the touch's start and end).
+    /// makes nothing render. That record is what found the cause: on every missed tap no recognizer acted at all, the
+    /// switch's own included, and a press held 0.3 s never missed (`turnOn`, docs/04-test-plan.md §5).
     @MainActor
     final class UITestTouchRecord {
         static let shared = UITestTouchRecord()
@@ -96,10 +97,22 @@
                 // this observer was given the touch is not in the record.
                 for recognizer in delivered { watch(recognizer) }
                 if let window = touch.window { watchViews(in: window) }
+                // At the start, which recognizers the touch went to; at the end, the state each is in as this one is
+                // given the end, and again on the main queue's next turn (once the end has been through them all,
+                // before a recognizer still waiting on another is reset).
                 let recognizers =
                     phase == "began"
                     ? "recognizers [\(delivered.map { Self.name(of: $0) }.joined(separator: ", "))]"
-                    : "\(delivered.count) recognizers"
+                    : "states [\(Self.states(of: delivered))]"
+                if phase != "began" {
+                    let watched = delivered.map { WeakRecognizer(recognizer: $0) }
+                    DispatchQueue.main.async {
+                        MainActor.assumeIsolated {
+                            let left = watched.compactMap { $0.recognizer }
+                            UITestTouchRecord.shared.append("next turn states [\(Self.states(of: left))]")
+                        }
+                    }
+                }
                 let scroll =
                     scrollView.map {
                         "scroll y \(Self.number($0.contentOffset.y))\($0.isTracking ? " tracking" : "")"
@@ -143,16 +156,8 @@
         /// A recognizer's action. A change (a drag moving) is not recorded: a drag sends dozens, and the record keeps
         /// the touch's start and end and what began, ended or cancelled.
         fileprivate func acted(_ recognizer: UIGestureRecognizer) {
-            let state: String
-            switch recognizer.state {
-            case .possible: state = "possible"
-            case .began: state = "began"
-            case .changed: return
-            case .ended: state = "ended"
-            case .cancelled: state = "cancelled"
-            case .failed: state = "failed"
-            @unknown default: state = "unknown"
-            }
+            if recognizer.state == .changed { return }
+            let state = Self.name(of: recognizer.state)
             let view = recognizer.view.map { Self.name(of: $0) } ?? "none"
             append(
                 "acted t=\(Self.time(ProcessInfo.processInfo.systemUptime)) \(Self.name(of: recognizer)) on \(view) "
@@ -168,7 +173,7 @@
             window.addGestureRecognizer(UITestTouchObserver.make())
         }
 
-        private func append(_ event: String) {
+        fileprivate func append(_ event: String) {
             events.append(event)
             if events.count > Self.kept { events.removeFirst(events.count - Self.kept) }
             publish()
@@ -204,9 +209,33 @@
 
         private static func name(of object: AnyObject) -> String { String(describing: type(of: object)) }
 
+        private static func name(of state: UIGestureRecognizer.State) -> String {
+            switch state {
+            case .possible: "possible"
+            case .began: "began"
+            case .changed: "changed"
+            case .ended: "ended"
+            case .cancelled: "cancelled"
+            case .failed: "failed"
+            @unknown default: "unknown"
+            }
+        }
+
+        /// Each recognizer's type, the type of the view it is on, and its state.
+        private static func states(of recognizers: [UIGestureRecognizer]) -> String {
+            recognizers.map {
+                "\(name(of: $0))@\($0.view.map { name(of: $0) } ?? "none") \(name(of: $0.state))"
+            }.joined(separator: ", ")
+        }
+
         private static func number(_ value: CGFloat) -> String { "\((value * 10).rounded() / 10)" }
 
         private static func time(_ uptime: TimeInterval) -> String { "\((uptime * 100).rounded() / 100)" }
+    }
+
+    /// A recognizer held weakly across a turn of the main queue.
+    private struct WeakRecognizer {
+        weak var recognizer: UIGestureRecognizer?
     }
 
     /// The target of the record's actions: recognizers' state changes and a switch's control events.

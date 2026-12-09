@@ -576,22 +576,29 @@ extension XCUIApplication {
     /// with the identifier spans the whole form row, and a touch on its centre does nothing; the control is the switch
     /// inside it (no identifier of its own; a CI tree shows a 370-point row holding a 63-point switch at its trailing
     /// edge). Before it is touched the control must be at rest (`settledFrame`: its frame and the keyboard's, or the
-    /// keyboard's absence, the same in two snapshots a quarter of a second apart), and its whole frame inside the visible
-    /// area (`visibleArea`, the window less 36 points top and bottom, as `reveal` judges), moved there by one bounded
-    /// drag if it is not (`drag(_:by:)`). Then one touch at 85% of the control's width, and the value: no second touch.
-    /// A switch already on is left on.
+    /// keyboard's absence, the same in two snapshots a quarter of a second apart) and wholly on screen (inside
+    /// `visibleArea`, the window less 36 points top and bottom, as `reveal` judges), moved there by one bounded drag if
+    /// it is not (`drag(_:by:)`). Then **one press held for `switchPress`, never a tap**, at 85% of the control's width
+    /// (an arbitrary point), and the value: no second touch. A switch already on is left on.
     ///
-    /// What is known (docs/04-test-plan.md §5). Touches made while the onboarding's keyboard was still going, within a
-    /// second of the kit screen arriving, left the switch off (CI runs 43866587923, 44653388266): hence at rest. At rest,
-    /// the first touch on the kit screen still misses about one time in ten (twice in about 36 at the middle of the
-    /// control, runs 48027662761 and 48045993369; four times in about 43 at 85%, runs 48145539610, 48186633547,
-    /// 48186637228, 48186641079), with the app idle a second after it, as it is only when nothing changed, and not
-    /// deactivated (the Secret Key, which a resign hides, still shown). Every later touch on the same screen took, at
-    /// any point and for any length of press (runs 48163435916, 48196612603), so neither explains the first touch's
-    /// misses; 85% is an arbitrary point. The visible-area check is not a defence against the home indicator: the kit's
-    /// switch clears it by under a point and is never moved by it. Its cause is open; so the touch is bracketed by the
-    /// app's own record of what it received (`touchRecord`, printed before the settle and after the value on every
-    /// touch), and a miss also prints SpringBoard's tree (`attachSystemTree`).
+    /// Why a held press (docs/04-test-plan.md §5). XCUITest's tap lifts after 60 to 70 ms. On the first touch a switch
+    /// in a form receives, such a tap often reaches the switch and changes nothing: in the app's own record of those
+    /// misses the touch began and ended on the switch, not cancelled, and no gesture recognizer acted on it, the
+    /// switch's own included, where on every hit the switch's recognizer acted at the lift. The misses came at any place
+    /// on screen, after a drag of the form or none, early or late (experiment run 48252090581 and 48252094153: 14 in
+    /// 63). A press held 0.3 s, at the same point and on the same first touch, took 23 times in 23, against 7 misses in
+    /// 24 taps (runs 48265633562, 48265637209). By a held press's lift the form's own recognizers have moved on (the
+    /// collection view's touch-duration observer has begun and been cancelled, at about 0.2 s, and 8 recognizers still
+    /// follow the touch, against 12 or 13 at a tap's lift), and the switch acts at the lift every time. Why UIKit drops
+    /// a shorter first touch is internal to it and not known; the length of the touch is what separated the misses from
+    /// the hits. Earlier, touches made while the onboarding's keyboard was still going left the switch off (CI runs
+    /// 43866587923, 44653388266): hence at rest.
+    ///
+    /// The touch is bracketed by the app's own record of what it received (`touchRecord`, Debug `--uitest` iOS launches:
+    /// each touch, the recognizers that acted and their states at its end, the switch's control events and the kit
+    /// screen's binding), printed before the settle and after the value on every touch, and a miss also prints
+    /// SpringBoard's tree (`attachSystemTree`). A miss in which nothing acted is a missed touch; one whose record shows
+    /// the switch's `valueChanged` and the binding is a value read that did not come back in time.
     func turnOn(_ identifier: String, file: StaticString = #filePath, line: UInt = #line) {
         let toggle = reveal(identifier, as: .switch, file: file, line: line)
         if toggle.isOn { return }
@@ -617,7 +624,8 @@ extension XCUIApplication {
                     return
                 }
             }
-            touched.coordinate(withNormalizedOffset: CGVector(dx: inner ? 0.85 : 0.93, dy: 0.5)).tap()
+            touched.coordinate(withNormalizedOffset: CGVector(dx: inner ? 0.85 : 0.93, dy: 0.5))
+                .press(forDuration: Self.switchPress)
         #else
             let rest = presentFrame(of: toggle) ?? .null
             toggle.click()
@@ -636,6 +644,12 @@ extension XCUIApplication {
             XCTFail("\(identifier) did not turn on", file: file, line: line)
         }
     }
+
+    /// How long `turnOn` holds a switch (iOS), where a tap lifts after 60 to 70 ms; see `turnOn`. The form's
+    /// touch-duration observer gave the touch up 0.16 to 0.24 s into 22 of the 23 held presses recorded (0.32 s into the
+    /// other, which turned the switch all the same). Presses held from 0.3 to 1.5 s all turned the switch, first touches
+    /// and later ones (runs 48265633562, 48265637209, 48196612603).
+    private static let switchPress: TimeInterval = 0.3
 
     /// The app's own record of the touches it received, its windows, its state and its notes
     /// (`AccessibilityID.Debug.touchRecord`, a Debug `--uitest` iOS launch only): one snapshot of a view that never

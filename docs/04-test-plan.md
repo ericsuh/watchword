@@ -171,31 +171,36 @@ with password re-entry, import of 1PUX/CSV fixtures.
   first checked is there, and checks the outcome of its own action, once.** The steps below make one action and
   read its outcome; three older helpers still click once more when the first click's effect did not appear
   (`openScreen`, `closeScreen`, `chooseExportKind`), and are listed as open below.
-  - **A switch is turned on by one touch on the switch itself, at rest, then its value is waited for** (`turnOn`). It
-    is revealed first (on screen, hittable, no keyboard over it); in an iOS form the element with the identifier spans
-    the row and the control is the switch inside it. Before the touch the control must be at rest (`settledFrame`): its
-    frame, and the keyboard's frame or absence, the same in two snapshots a quarter of a second apart, so a form whose
-    keyboard is still leaving or which is still scrolling is not touched; and its whole frame inside the visible area
-    (the window less 36 points top and bottom, as `reveal` judges), moved there by one bounded drag if not (a slow drag
-    that ends held, so the form cannot fling on), or the step fails. The touch goes to 85% of the control's width, an
-    arbitrary point; then the value must read on within five seconds, or the step fails with the tree, SpringBoard's
-    tree and the app's own touch record. Evidence: touches made within a second of the onboarding's keyboard going
-    left the switch off (CI runs 43866587923, 44653388266): that is what the rest check answers. At rest, **the first
-    touch on the kit screen still misses about one time in ten**: twice in about 36 onboardings at the middle of the
-    control (runs 48027662761, 48045993369) and four times in about 43 at 85% (runs 48145539610, 48186633547,
-    48186637228, 48186641079). Each miss had the control at (305, 809, 63, 28) in an 874-point window, nothing moving,
-    no keyboard, the app idle about a second after the touch (2.3 to 2.6 s after one that takes, as the screen
-    re-renders), and the Secret Key still shown, which a resign would have hidden, so the app was not deactivated.
-    Every later touch on the same screen took: 251 taps after a swipe, at the knob, the middle and the track, near the
-    window's foot and 91 points higher (run 48163435916), and 88 presses held from none to 1.5 s (run 48196612603). So
-    neither the point touched nor the length of the touch explains the first touch's misses, and the place was never
-    sampled for a first touch. The visible-area check is no defence against the home indicator either: the kit's
-    switch clears it by under a point and is never moved by it. **The cause of the first touch's misses is open.**
-    To find it, `turnOn` prints the app's own record of what it received on every touch, hit or miss (Debug
-    `--uitest` iOS launches only, `UITestTouchRecord` in `Apps/iOS`: each touch's start and end, window, the view hit
-    and whether it is inside a `UISwitch`, the gesture recognizers it went to, the windows, the app's state, and the
-    kit screen's own notes of its switch binding changing), and a miss prints SpringBoard's tree, where an overlay that
-    does not deactivate the app would show. A miss still fails the step at once and is not retried.
+  - **A switch is turned on by one press held for 0.3 s on the switch itself, at rest, never by a tap, then its value
+    is waited for** (`turnOn`). It is revealed first (on screen, hittable, no keyboard over it); in an iOS form the
+    element with the identifier spans the row and the control is the switch inside it. Before the press the control
+    must be at rest (`settledFrame`): its frame, and the keyboard's frame or absence, the same in two snapshots a
+    quarter of a second apart, so a form whose keyboard is still leaving or which is still scrolling is not touched;
+    and its whole frame on screen (inside the window less 36 points top and bottom, as `reveal` judges), moved there
+    by one bounded drag if not (a slow drag that ends held, so the form cannot fling on), or the step fails. The press
+    goes to 85% of the control's width, an arbitrary point; then the value must read on within five seconds, or the
+    step fails with the tree, SpringBoard's tree and the app's own touch record. No second touch.
+    Evidence. Touches made within a second of the onboarding's keyboard going left the switch off (CI runs
+    43866587923, 44653388266): that is what the rest check answers. At rest, XCUITest's tap (60 to 70 ms) still
+    missed on the first touch a switch received, between one in ten and one in four (runs 48027662761, 48045993369,
+    48145539610, 48186633547, 48186637228, 48186641079, and the experiments below), with nothing over the app and the
+    app not deactivated. The app's touch record (Debug `--uitest` iOS launches, `UITestTouchRecord` in `Apps/iOS`:
+    each touch's start and end, the view it reached, the form's scroll state, the recognizers it went to and their
+    states at its end, the recognizers that acted, the switch's control events and the kit screen's binding) showed
+    that each missed tap began and ended on the switch, not cancelled, and that **no gesture recognizer acted on it,
+    the switch's own included**, where on every hit the switch's recognizer acted at the lift. An experiment of one
+    fresh onboarding per sample (removed after its runs) missed in every arm it tried, 14 times in 63: where onboarding
+    leaves the switch, after a drag of the form up and back, after three neutral taps, and with the switch 91 points
+    higher (runs 48252090581, 48252094153), so neither the place, nor a drag before the touch, nor the time since the
+    screen appeared is the cause. A second, tap against held press on the same first touch at the same point, missed 7
+    taps in 24 and no press in 23 (runs 48265633562, 48265637209); by a held press's lift the form's touch-duration
+    observer has begun and been cancelled (at about 0.2 s) and 8 recognizers still follow the touch, against 12 or 13
+    at a tap's lift. Why UIKit drops a shorter first touch is internal to it; the touch's length is what separated
+    misses from hits, so `turnOn` holds every switch for 0.3 s (`switchPress`). Presses held from 0.3 to 1.5 s all
+    turned the switch, first touches and later ones (run 48196612603 too). On macOS a switch is clicked. Reading a
+    missed step: a record in which nothing acted is a missed touch; one that shows the switch's `valueChanged` and the
+    binding is a value read that did not come back within the five seconds (a stalled query, which is its own
+    finding), not a missed touch.
   - **Keys go only to a field that holds keyboard focus** (`focus`, and through it `typeText(_:into:as:)`, `enter`,
     `replaceText`). The field is revealed, tapped once only if it does not hold the focus (a tap on a focused iOS
     field moves the caret), and the focus is waited for, or the step fails with the tree: no second tap, and no keys
