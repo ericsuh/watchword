@@ -605,8 +605,8 @@ extension XCUIApplication {
         case .started?, nil:
             attachTree("finish \(identifier)", target: AccessibilityID.Debug.peerStatus)
             XCTFail(
-                "\(identifier) started (run \(started.run)) and had not finished after 20 s; the status line reads "
-                    + "\(end.description)", file: file, line: line)
+                "\(identifier) started (run \(started.run)) and had not finished after \(Int(finishWithin)) s; the "
+                    + "status line reads \(end.description)", file: file, line: line)
         }
     }
 
