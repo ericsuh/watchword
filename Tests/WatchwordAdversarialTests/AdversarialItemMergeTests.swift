@@ -207,27 +207,49 @@ struct AdversarialItemMergeTests {
     /// (SEC9) bounds the number of values. A deletion applied to an item checks its two values against each register
     /// it writes to again (`settle`): one more vector in each, which the `+ 1` allows.
     static func readComparisonBound(_ items: [Item]) -> Int {
-        items.flatMap { vectors($0).values.map(\.count) }.reduce(0) { $0 + ($1 + 1) * $1 / 2 }
+        // Typed steps: Swift 6.1 (Xcode 16.4) cannot type-check this as one closure chain in reasonable time.
+        var bound = 0
+        for item in items {
+            for group in vectors(item).values {
+                let count: Int = group.count
+                bound += (count + 1) * count / 2
+            }
+        }
+        return bound
     }
 
     /// Joining checks each pair of distinct vectors of a group, one from each read, at most once, the lighter against
     /// the heavier (`ItemState.joined`): at most `x·y` for groups of `x` and `y` distinct vectors.
     static func joinComparisonBound(_ a: Item, _ b: Item) -> Int {
         let (inA, inB) = (vectors(a), vectors(b))
-        return inA.reduce(0) { $0 + $1.value.count * (inB[$1.key]?.count ?? 0) }
+        var bound = 0
+        for (group, vectors) in inA {
+            let other: Int = inB[group]?.count ?? 0
+            bound += vectors.count * other
+        }
+        return bound
     }
 
     /// Each distinct vector laid out, its entries numbered and sorted, once when its item is read and once when two
     /// are joined: twice `e + sorting(e)` for each distinct vector of `e` entries of the items.
     static func packingBound(_ items: [Item]) -> Int {
-        let distinct = items.flatMap { vectors($0).values.flatMap { $0 } }
-        return 2 * distinct.reduce(0) { $0 + $1.entries.count + MergeWork.sorting($1.entries.count) }
+        var bound = 0
+        for item in items {
+            for vector in vectors(item).values.joined() {
+                let entries: Int = vector.entries.count
+                bound += entries + MergeWork.sorting(entries)
+            }
+        }
+        return 2 * bound
     }
 
     /// A check walks at most the entries of both vectors (`ItemState.Packed.isStrictlyCovered`): every check, times
     /// twice the longest vector of the items.
     static func walkBound(_ work: MergeWork, _ items: [Item]) -> Int {
-        let longest = items.flatMap { vectors($0).values.flatMap { $0 } }.map(\.entries.count).max() ?? 0
+        var longest = 0
+        for item in items {
+            for vector in vectors(item).values.joined() { longest = max(longest, vector.entries.count) }
+        }
         return (work.readComparisons + work.joinComparisons) * 2 * longest
     }
 
