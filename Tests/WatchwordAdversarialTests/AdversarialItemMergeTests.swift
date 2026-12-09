@@ -96,8 +96,9 @@ struct AdversarialItemMergeTests {
     /// clock: a time limit measured how busy the machine was as much as the merge, failing a correct merge under load
     /// and passing a regressed one on an idle machine. Each cost test checks the counts against a stated function of
     /// the input and against the counts on an input twice the size, so a step that grows faster than it may fails on
-    /// every machine, every run. The counts are exact functions of the input, so the inputs need only be large enough
-    /// to tell the growth rates apart: the counted checks run on records an eighth of the payload limit's size and
+    /// every machine, every run. The counts are exact functions of the input — none depends on the order a set
+    /// iterates in (`countsDoNotDependOnHashOrder`, `coverageOrderIsCanonical`) — so the inputs need only be large
+    /// enough to tell the growth rates apart: the counted checks run on records an eighth of the payload limit's size and
     /// twice that (`costScales`), and the payload limit itself in one merge per record, checked for what it keeps.
     /// The counts see only charged work: `countedWorkHasNoBypass` holds the plumbing (who makes a counter, who passes
     /// it on), not the charging, so a self-contained helper that charges nothing is invisible to both, and a review
@@ -278,10 +279,13 @@ struct AdversarialItemMergeTests {
     /// counter, would do its work off the books: folding copies of one note line through such a copy brought back
     /// Y32's quadratic join with every count in bounds and every ratio linear (review of PR #31), and so would a
     /// function reference to an entry point (`let union = NoteText.merge`, `.map(NoteText.ordered)`: review of PR
-    /// #31, round 2). So the module's sources are read, and two rules are held (`SourceScan.check`): a `MergeWork` is
-    /// made only in a public or package declaration (an entry point), and every declaration that takes
-    /// `work: inout MergeWork` uses an entry point only in calls that pass it on, so that the call is the counted
-    /// overload, or would not compile. This holds the plumbing, not the charging: a self-contained helper that does
+    /// #31, round 2), and so would a counter other than the caller's — `.init()`, `MergeWork.init()` or a copy of the
+    /// caller's counter charged in its place (round 3). So the module's sources are read, and three rules are held
+    /// (`SourceScan.check`): a `MergeWork` is made only in a public or package declaration (an entry point), spelt
+    /// `MergeWork()`, and the type is named nowhere else but as the parameter `work: inout MergeWork` and in its
+    /// charges; every declaration that takes `work: inout MergeWork` charges only that counter (`work` used only as
+    /// `&work`, a count or a label, and every `work:` argument exactly `&work`); and it uses an entry point only in
+    /// calls that pass the counter on, so that the call is the counted overload, or would not compile. This holds the plumbing, not the charging: a self-contained helper that does
     /// its work without charging it makes no counter and calls no entry point, and is invisible here and to the count
     /// bounds (docs/10-sync-correctness.md §6). `linesUnderOneID`'s lower bound on what joining the copies charges is
     /// the one guard against that for Y32's step.
@@ -356,8 +360,11 @@ struct AdversarialItemMergeTests {
 
     /// Threat: as `countedWorkHasNoBypass`'s. A check that only ever passes shows nothing: these snippets are the
     /// bypasses it exists to refuse — a direct call of the uncounted entry point, the review's mutant M2 (a function
-    /// reference to it, called later), the reference passed to `reduce` and `map`, qualified or bare, and a counter
-    /// made in an internal function — and one that passes the counter on, which it must let through. A scanner that
+    /// reference to it, called later), the reference passed to `reduce` and `map`, qualified or bare, a counter
+    /// made in an internal function, and every other counter a step could charge in place of its caller's (round 3: a
+    /// new one spelt `.init()`, `MergeWork.init()` or `type(of: work).init()`; a copy, under another name, under the
+    /// counter's own name or through `.self`; the counter handed to a helper under another label, or copied by a
+    /// generic one) — and one that passes the counter on, which it must let through. A scanner that
     /// stopped seeing calls or references would pass the module's sources and fail here.
     @Test("the source check refuses every way of using an entry point without its counter, and passes the counted one")
     func sourceCheckFlagsBypasses() {
@@ -402,12 +409,155 @@ struct AdversarialItemMergeTests {
                 "var counter = MergeWork()\nreturn lists.reduce([]) { merge($0, $1, work: &counter) }", countedJoin,
                 "a MergeWork made in union"
             ),
+            (
+                "a counter made as .init() of a declared type",
+                "var scratch: MergeWork = .init()\nreturn lists.reduce([]) { merge($0, $1, work: &scratch) }",
+                countedJoin, "union names MergeWork"
+            ),
+            (
+                "a counter made as MergeWork.init()",
+                "var scratch = MergeWork.init()\nreturn lists.reduce([]) { merge($0, $1, work: &scratch) }",
+                countedJoin, "union names MergeWork"
+            ),
+            (
+                "a copy of the caller's counter",
+                "var scratch = work\nreturn lists.reduce([]) { merge($0, $1, work: &scratch) }", countedJoin,
+                "union uses its counter"
+            ),
+            (
+                "a copy under the counter's own name",
+                "var work = work\nreturn lists.reduce([]) { merge($0, $1, work: &work) }", countedJoin,
+                "union uses its counter"
+            ),
+            (
+                "a counter made from the counter's type",
+                "var scratch = type(of: work).init()\nreturn lists.reduce([]) { merge($0, $1, work: &scratch) }",
+                countedJoin, "union uses its counter"
+            ),
+            (
+                "a copy through .self",
+                "var scratch = work.self\nreturn lists.reduce([]) { merge($0, $1, work: &scratch) }", countedJoin,
+                "union uses its counter"
+            ),
+            (
+                "the counter handed to a helper under another label",
+                """
+                func fold(_ lists: [[NoteLine]], counter: inout MergeWork) -> [NoteLine] {
+                    lists.reduce([]) { merge($0, $1, work: &counter) }
+                }
+                return fold(lists, counter: &work)
+                """,
+                countedJoin, "union names MergeWork"
+            ),
+            (
+                "a generic helper that copies the counter",
+                """
+                func scratch<T>(_ value: inout T, _ body: (inout T) -> [NoteLine]) -> [NoteLine] {
+                    var copy = value
+                    return body(&copy)
+                }
+                return scratch(&work) { counter in lists.reduce([]) { merge($0, $1, work: &counter) } }
+                """,
+                countedJoin, "union passes work: &counter"
+            ),
         ]
         for bypass in bypasses {
             let findings = SourceScan.check(Self.sourceFixture(union: bypass.union, joined: bypass.joined))
             #expect(
                 findings.violations.contains { $0.contains(bypass.flagged) },
                 "\(bypass.name): \(findings.violations)")
+        }
+    }
+
+    /// Three devices whose identifiers sort `a`, `b`, `c` by their first eight bytes and `c`, `b`, `a` by their last
+    /// eight, so an order that read the halves the wrong way round is seen.
+    static let tieDevices = (
+        a: UUID(uuidString: "A0000000-0000-4000-8000-00000000000C")!,
+        b: UUID(uuidString: "B0000000-0000-4000-8000-00000000000B")!,
+        c: UUID(uuidString: "C0000000-0000-4000-8000-00000000000A")!
+    )
+
+    /// A title written by `device` at `version`, having seen `seen`: one value per vector.
+    static func tieValue(_ version: UInt64, _ device: UUID, seen: [UUID: UInt64]) -> ConflictingValue {
+        ConflictingValue(stamp: stamp(version, device, seen: seen), value: .title("\(device) \(version)"))
+    }
+
+    /// Threat: none from a record by itself; this guards the guard, as `countedWorkHasNoBypass` does. The cost tests
+    /// hold counts to exact equalities and ratios, which stand only if every count is a function of the record. The
+    /// coverage checks stop at the first vector found to cover, so a count depended on which of two vectors of equal
+    /// weight a set happened to give first: {a:2, b:1} and {a:1, c:2} weigh three, {a:1, b:1} two and only the first
+    /// covers it, and reading them cost two checks in one run and three in another (review of PR #31, round 3). An
+    /// insider's record with such ties (A4, any payload within the limit) would make a cost test pass or fail by the
+    /// run, the flake a clock had. The same values are read here from sets built in every order and at several
+    /// capacities, each kept alive so that the next set's storage, and with it its hash seed, differs; every count
+    /// must be the same, and the one the canonical order gives: vectors are tried by weight, then by their
+    /// `CanonicalWriter` bytes, {a:1, c:2} before {a:2, b:1}, so the lightest is checked against both (three checks,
+    /// each walking two entries of it). The join of the lightest with the other two is counted the same way.
+    @Test("the coverage checks count the same whatever order a set gives the values in")
+    func countsDoNotDependOnHashOrder() {
+        let (a, b, c) = Self.tieDevices
+        let heavy = [Self.tieValue(2, a, seen: [a: 2, b: 1]), Self.tieValue(2, c, seen: [a: 1, c: 2])]
+        let light = Self.tieValue(1, b, seen: [a: 1, b: 1])
+        let values = heavy + [light]
+        let orders = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]].map { $0.map { values[$0] } }
+        var kept: [Set<VersionVector>] = []
+        var readCounts: Set<[Int]> = []
+        var joinCounts: Set<[Int]> = []
+        for round in 0..<32 {
+            for (index, order) in orders.enumerated() {
+                var candidates = Set<ConflictingValue>(minimumCapacity: [0, 4, 16, 64][(round + index) % 4])
+                for value in order { candidates.insert(value) }
+                var work = MergeWork()
+                let maximal = ItemState.maximal(candidates, work: &work)
+                #expect(Set(maximal) == Set(heavy), "round \(round), order \(index)")
+                readCounts.insert([work.readComparisons, work.entriesWalked, work.packedEntries, work.valueSteps])
+
+                let others = order.filter { $0 != light }
+                var joinWork = MergeWork()
+                let joined = ItemState.joined([light], others, work: &joinWork)
+                #expect(Set(joined) == Set(heavy), "round \(round), order \(index)")
+                joinCounts.insert([
+                    joinWork.joinComparisons, joinWork.entriesWalked, joinWork.packedEntries, joinWork.valueSteps,
+                ])
+                // Holds storage the merge's own sets were in, so the next ones are laid out elsewhere.
+                kept.append(Set(order.map(\.stamp.seen)))
+                kept.append(Set(others.map(\.stamp.seen)))
+            }
+        }
+        #expect(kept.count == 32 * orders.count * 2)
+        #expect(readCounts.count == 1, "read: \(readCounts)")
+        #expect(readCounts.first?.prefix(2) == [3, 4], "read: \(readCounts)")
+        #expect(joinCounts.count == 1, "join: \(joinCounts)")
+        #expect(joinCounts.first?.prefix(2) == [2, 4], "join: \(joinCounts)")
+    }
+
+    /// Threat: as `countsDoNotDependOnHashOrder`'s. That test sees the order only through hashing, which a run need
+    /// not vary; this one hands `ItemState.heaviestFirst` the same vectors in many orders, with no set between, and
+    /// holds the result to an order written from `CanonicalWriter` itself: heaviest first, then by the vectors' bytes.
+    /// Among the vectors of weight three are two naming the same devices with different counts, one of one entry and
+    /// one of three, so an order that compared only devices, or only lengths, is seen.
+    @Test("vectors are tried heaviest first, then in CanonicalWriter byte order, whatever order they come in")
+    func coverageOrderIsCanonical() {
+        let (a, b, c) = Self.tieDevices
+        let vectors = [
+            [a: 2, b: 1], [a: 1, b: 2], [a: 1, c: 2], [b: 3], [a: 1, b: 1, c: 1], [a: 1, b: 1], [c: 2], [a: 5],
+        ].map { VersionVector($0) }
+        func weight(_ vector: VersionVector) -> UInt64 { vector.entries.values.reduce(0, +) }
+        func bytes(_ vector: VersionVector) -> [UInt8] {
+            var writer = CanonicalWriter()
+            writer.append(vector)
+            return writer.bytes
+        }
+        let expected = vectors.sorted { x, y in
+            weight(x) != weight(y) ? weight(x) > weight(y) : bytes(x).lexicographicallyPrecedes(bytes(y))
+        }
+        #expect(expected.count == Set(expected).count)
+        var generator = SeededGenerator(seed: 0x7E5_0DE5)
+        let inputs = [vectors, vectors.reversed()] + (0..<200).map { _ in vectors.shuffled(using: &generator) }
+        for input in inputs {
+            var packing = ItemState.Packing()
+            let order = ItemState.heaviestFirst(input, packing: &packing).map(\.vector)
+            #expect(order == expected, "from \(input)")
         }
     }
 
@@ -1540,6 +1690,10 @@ struct SourceScan {
         let body: Range<Int>
         let makesCounter: Bool
         let calls: [Call]
+        /// Each use of the name `work` in the body that is not the counter passed on as `&work`, a count read or
+        /// charged (`work.valueSteps`), or an argument label followed by exactly `&work`: meaningful for a counted
+        /// declaration, whose counter is the caller's.
+        let counterMisuses: [String]
 
         var isEntryPoint: Bool { signature.contains("public ") || signature.contains("package ") }
         var isCounted: Bool { signature.contains("work: inout MergeWork") }
@@ -1572,6 +1726,24 @@ struct SourceScan {
 
     /// The qualifiers whose members are the merge's own functions.
     static let qualifiers: Set = ["Self", "NoteText", "ItemMerge", "ItemState"]
+
+    /// A counter's static charges, the one member of the type a step may name (`MergeWork.sorting(n)`).
+    static let charges: Set = ["sorting", "steps"]
+
+    /// How a use of the name `MergeWork` reads: the forms a counted module may use, and anything else.
+    enum TypeUse {
+        /// `struct MergeWork` or `extension MergeWork`.
+        case declaration
+        /// A parameter `work: inout MergeWork`, labelled and named `work`.
+        case parameter
+        /// `MergeWork()`: a new counter.
+        case counter
+        /// `MergeWork.sorting(` or `MergeWork.steps(`.
+        case charge
+        /// Any other: `MergeWork.init()`, a type annotation (`let scratch: MergeWork = .init()`), a parameter under
+        /// another name or label, an argument to the initialiser, a metatype.
+        case other
+    }
 
     /// The source with every comment and string literal's text replaced by spaces.
     let code: [UInt8]
@@ -1649,6 +1821,97 @@ struct SourceScan {
     }
 
     func text(_ range: Range<Int>) -> String { String(decoding: code[range], as: UTF8.self) }
+
+    /// The line `offset` is on, without its indentation, for a finding's message.
+    func line(at offset: Int) -> String {
+        let start = code[..<offset].lastIndex(of: UInt8(ascii: "\n")).map { $0 + 1 } ?? 0
+        let end = code[offset...].firstIndex(of: UInt8(ascii: "\n")) ?? code.count
+        return String(text(start..<end).drop { $0 == " " })
+    }
+
+    /// The first offset at or after `offset` that is not a space or a line break.
+    func skippingSpaces(from offset: Int) -> Int {
+        var index = offset
+        while index < code.count, Self.isSpace(code[index]) { index += 1 }
+        return index
+    }
+
+    /// Whether the code at `offset` is `text` and the identifier there ends with it.
+    func startsWord(_ text: String, at offset: Int) -> Bool {
+        let end = offset + text.utf8.count
+        return code[offset...].starts(with: Array(text.utf8)) && (end >= code.count || !Self.isIdentifier(code[end]))
+    }
+
+    /// How the name `MergeWork` that starts at `start` and ends at `end` is used.
+    func typeUse(start: Int, end: Int) -> TypeUse {
+        let next = skippingSpaces(from: end)
+        if let previous = identifier(endingBefore: start) {
+            if previous.name == "struct" || previous.name == "extension" { return .declaration }
+            if previous.name == "inout" {
+                // `( work: inout MergeWork` or `, work: inout MergeWork`: one name, `work`, which is also the label.
+                var colon = previous.start
+                while colon > 0, Self.isSpace(code[colon - 1]) { colon -= 1 }
+                guard colon > 0, code[colon - 1] == UInt8(ascii: ":"),
+                    let name = identifier(endingBefore: colon - 1), name.name == "work"
+                else { return .other }
+                var before = name.start
+                while before > 0, Self.isSpace(code[before - 1]) { before -= 1 }
+                let opener = before > 0 ? code[before - 1] : 0
+                return opener == UInt8(ascii: "(") || opener == UInt8(ascii: ",") ? .parameter : .other
+            }
+        }
+        guard next < code.count else { return .other }
+        if code[next] == UInt8(ascii: "(") {
+            let inside = skippingSpaces(from: next + 1)
+            return inside < code.count && code[inside] == UInt8(ascii: ")") ? .counter : .other
+        }
+        if code[next] == UInt8(ascii: "."), let member = identifiers(in: next + 1..<min(code.count, next + 64)).first,
+            member.start == next + 1, Self.charges.contains(member.name),
+            skippingSpaces(from: member.end) < code.count, code[skippingSpaces(from: member.end)] == UInt8(ascii: "(")
+        {
+            return .charge
+        }
+        return .other
+    }
+
+    /// The uses of the name `work` in `range` that are not the caller's counter: anything but `&work`, a count
+    /// (`work.` and a name other than `self`), a parameter's label (`work: inout`) and an argument labelled `work:`
+    /// whose value is exactly `&work`. A labelled argument with any other value is reported as passing that value.
+    func counterMisuses(in range: Range<Int>) -> [String] {
+        var result: [String] = []
+        for word in identifiers(in: range) where word.name == "work" {
+            var before = word.start
+            while before > 0, Self.isSpace(code[before - 1]) { before -= 1 }
+            let previous = before > 0 ? code[before - 1] : 0
+            // A member of another value (`other.work`) is not the counter.
+            if previous == UInt8(ascii: ".") { continue }
+            let next = skippingSpaces(from: word.end)
+            if next < code.count, code[next] == UInt8(ascii: ":") {
+                let value = skippingSpaces(from: next + 1)
+                if startsWord("inout", at: value) { continue }
+                if code[value...].starts(with: Array("&work".utf8)), value + 5 < code.count,
+                    !Self.isIdentifier(code[value + 5]), code[value + 5] != UInt8(ascii: ".")
+                {
+                    continue
+                }
+                let argumentEnd =
+                    code[value...].firstIndex {
+                        $0 == UInt8(ascii: ",") || $0 == UInt8(ascii: ")") || $0 == UInt8(ascii: "\n")
+                    } ?? code.count
+                result.append("passes work: \(text(value..<argumentEnd)), not its own counter")
+                continue
+            }
+            if previous == UInt8(ascii: "&") { continue }
+            if next < code.count, code[next] == UInt8(ascii: "."),
+                let member = identifiers(in: next + 1..<min(code.count, next + 64)).first, member.start == next + 1,
+                member.name != "self"
+            {
+                continue
+            }
+            result.append("uses its counter other than as &work, a count or a label: \(line(at: word.start))")
+        }
+        return result
+    }
 
     static func isIdentifier(_ byte: UInt8) -> Bool {
         (byte >= UInt8(ascii: "a") && byte <= UInt8(ascii: "z"))
@@ -1773,7 +2036,8 @@ struct SourceScan {
                 result.append(
                     Declaration(
                         file: file, name: name, signature: text(line..<block.brace), body: body,
-                        makesCounter: text(body).contains("MergeWork()"), calls: calls(in: body, bound: bound)))
+                        makesCounter: text(body).contains("MergeWork()"), calls: calls(in: body, bound: bound),
+                        counterMisuses: counterMisuses(in: body)))
             }
         }
         return result
@@ -1842,10 +2106,18 @@ struct SourceScan {
         return result
     }
 
-    /// The source check of `countedWorkHasNoBypass` over `files` (name, source): a `MergeWork` is made only in a
-    /// public or package declaration (an entry point), and a declaration that takes `work: inout MergeWork` uses an
-    /// entry point only in calls that pass the counter on. An entry point is a declaration that makes a counter, or
-    /// one that uses an entry point without passing a counter (it does that work uncounted).
+    /// The source check of `countedWorkHasNoBypass` over `files` (name, source). A counted step charges its caller's
+    /// counter and no other, so:
+    /// - the type `MergeWork` is named only as a parameter `work: inout MergeWork`, as `MergeWork()` (a new counter)
+    ///   in a public or package declaration (an entry point), in its charges (`MergeWork.sorting(`,
+    ///   `MergeWork.steps(`) and in its own declaration: `.init()`, `MergeWork.init()` or a counter under another
+    ///   name would otherwise be a counter the check does not see (review of PR #31, round 3);
+    /// - in a declaration that takes `work: inout MergeWork` (a counted one), `work` is used only as `&work`, as a
+    ///   count (`work.valueSteps`) or as a label, and every `work:` argument is exactly `&work`, so no copy of the
+    ///   counter, under its own name or another, is charged in its place;
+    /// - a counted declaration uses an entry point only in calls that pass the counter on. An entry point is a
+    ///   declaration that makes a counter, or one that uses an entry point without passing a counter (it does that
+    ///   work uncounted).
     static func check(_ files: [(name: String, source: String)]) -> Findings {
         var findings = Findings()
         var declarations: [Declaration] = []
@@ -1853,13 +2125,22 @@ struct SourceScan {
             let scan = SourceScan(source)
             let found = scan.declarations(file: file)
             declarations += found
-            for offset in scan.occurrences(of: "MergeWork()") {
-                findings.counters += 1
+            for word in scan.identifiers(in: 0..<scan.code.count) where word.name == "MergeWork" {
                 // The innermost declaration whose body holds it.
-                let enclosing = found.filter { $0.body.contains(offset) }.min { $0.body.count < $1.body.count }
-                if enclosing?.isEntryPoint != true {
+                let enclosing = found.filter { $0.body.contains(word.start) }.min { $0.body.count < $1.body.count }
+                let name = enclosing?.name ?? "no declaration"
+                switch scan.typeUse(start: word.start, end: word.end) {
+                case .declaration, .parameter, .charge:
+                    continue
+                case .counter:
+                    findings.counters += 1
+                    if enclosing?.isEntryPoint != true {
+                        findings.violations.append("\(file): a MergeWork made in \(name), not an entry point")
+                    }
+                case .other:
                     findings.violations.append(
-                        "\(file): a MergeWork made in \(enclosing?.name ?? "no declaration"), not an entry point")
+                        "\(file): \(name) names MergeWork other than as `work: inout MergeWork`, `MergeWork()` at "
+                            + "an entry point, or its charges: \(scan.line(at: word.start))")
                 }
             }
         }
@@ -1876,6 +2157,9 @@ struct SourceScan {
         }
         let counted = declarations.filter(\.isCounted)
         for declaration in counted {
+            for misuse in declaration.counterMisuses {
+                findings.violations.append("\(declaration.file): \(declaration.name) \(misuse)")
+            }
             for call in declaration.calls where entryPoints.contains(call.name) && !call.passesCounter {
                 findings.violations.append(
                     "\(declaration.file): \(declaration.name) uses \(call.description) without passing its counter")

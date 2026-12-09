@@ -221,14 +221,16 @@ struct ItemState {
     ///
     /// Counted in `work`: each coverage check (`readComparisons`) and the steps of its walk (`entriesWalked`), at most
     /// one check per pair of distinct vectors; each entry laid out for checking (`packedEntries`), each distinct vector
-    /// once; and the values and the sort by weight (`valueSteps`).
+    /// once; and the values and the sort by weight (`valueSteps`). The vectors are checked in `heaviestFirst`'s order,
+    /// which is a function of their content, so the first check that finds a vector covered, and so every count, is
+    /// the same whatever order the set iterates in.
     static func maximal(_ candidates: Set<ConflictingValue>, work: inout MergeWork) -> [ConflictingValue] {
         guard candidates.count > 1 else { return Array(candidates) }
         work.valueSteps += candidates.count
         let vectors = Set(candidates.map(\.stamp.seen))
         guard vectors.count > 1 else { return Array(candidates) }
         var packing = Packing()
-        let byWeight = vectors.map { packing.pack($0) }.sorted { $1.weight < $0.weight }
+        let byWeight = Self.heaviestFirst(vectors, packing: &packing)
         var uncovered: [Packed] = []
         var covered: Set<VersionVector> = []
         var comparisons = 0
@@ -255,14 +257,14 @@ struct ItemState {
     /// from the other set, and two equal sets need no comparing at all.
     ///
     /// Counted in `work` as `maximal` is (`joinComparisons`): a pair of vectors, one from each side, is checked at most
-    /// once (only the lighter can be covered).
+    /// once (only the lighter can be covered), each side in `heaviestFirst`'s order.
     static func joined(_ a: [ConflictingValue], _ b: [ConflictingValue], work: inout MergeWork) -> [ConflictingValue] {
         work.valueSteps += a.count + b.count
         let (setA, setB) = (Set(a), Set(b))
         if setA == setB { return a }
         var packing = Packing()
-        let vectorsA = Set(a.map(\.stamp.seen)).map { packing.pack($0) }.sorted { $1.weight < $0.weight }
-        let vectorsB = Set(b.map(\.stamp.seen)).map { packing.pack($0) }.sorted { $1.weight < $0.weight }
+        let vectorsA = Self.heaviestFirst(Set(a.map(\.stamp.seen)), packing: &packing)
+        let vectorsB = Self.heaviestFirst(Set(b.map(\.stamp.seen)), packing: &packing)
         work.packedEntries += packing.entries
         work.valueSteps += MergeWork.sorting(vectorsA.count) + MergeWork.sorting(vectorsB.count) + a.count + b.count
         func covered(_ vectors: [Packed], by others: [Packed]) -> Set<VersionVector> {
@@ -285,13 +287,24 @@ struct ItemState {
             setA.filter { !coveredA.contains($0.stamp.seen) }.union(setB.filter { !coveredB.contains($0.stamp.seen) }))
     }
 
-    /// A version vector laid out for comparing with many others: its entries in a fixed order of devices, so that
-    /// coverage is one pass over two arrays with no hashing. Comparing is the one step of a merge that is not linear
-    /// in the size of the item (docs/10-sync-correctness.md §6), so it is the one worth making cheap.
+    /// `vectors` laid out for checking (`Packing`), heaviest first, and vectors of equal weight in the order of their
+    /// `CanonicalWriter` bytes (`Packed.precedes`): a total order on the vectors' content, never the order a set
+    /// iterates in. Which vectors a check finds covered does not depend on it — a vector is covered only by a heavier
+    /// one, so vectors of equal weight never cover each other — but which check finds it, and so what the merge's
+    /// coverage checks count (`MergeWork`), does: in the order a set happened to iterate in, the same item cost a
+    /// different number of checks in different runs (review of PR #31, round 3). The caller charges the sort.
+    static func heaviestFirst(_ vectors: some Collection<VersionVector>, packing: inout Packing) -> [Packed] {
+        vectors.map { packing.pack($0) }.sorted { x, y in x.weight != y.weight ? y.weight < x.weight : x.precedes(y) }
+    }
+
+    /// A version vector laid out for comparing with many others: its entries in the order of their devices' bytes, as
+    /// `CanonicalWriter` writes them, so that coverage is one pass over two arrays with no hashing, and the steps of
+    /// that pass are a function of the two vectors alone. Comparing is the one step of a merge that is not linear in
+    /// the size of the item (docs/10-sync-correctness.md §6), so it is the one worth making cheap.
     struct Packed {
         let vector: VersionVector
         let weight: Weight
-        let devices: [Int]
+        let devices: [DeviceKey]
         let counts: [UInt64]
 
         /// Whether `other` strictly covers this vector, adding to `walked` each step of the walk (an entry of this
@@ -313,23 +326,48 @@ struct ItemState {
             }
             return true
         }
+
+        /// Whether this vector's `CanonicalWriter` bytes come before `other`'s: fewer entries first, then entry by
+        /// entry, the device's bytes and then the count. A total order on vectors, since two vectors with the same
+        /// entries are the same vector.
+        func precedes(_ other: Packed) -> Bool {
+            if devices.count != other.devices.count { return devices.count < other.devices.count }
+            for index in devices.indices {
+                if devices[index] != other.devices[index] { return devices[index] < other.devices[index] }
+                if counts[index] != other.counts[index] { return counts[index] < other.counts[index] }
+            }
+            return false
+        }
     }
 
-    /// Numbers devices as they are first met, so that vectors packed by one `Packing` are comparable.
+    /// A device's sixteen bytes as two big-endian halves, so that comparing keys compares the bytes as `UUID.precedes`
+    /// and `CanonicalWriter` do, without hashing or allocating.
+    struct DeviceKey: Comparable {
+        let high: UInt64
+        let low: UInt64
+
+        init(_ device: UUID) {
+            let u = device.uuid
+            func word(_ bytes: UInt8...) -> UInt64 { bytes.reduce(0) { $0 << 8 | UInt64($1) } }
+            high = word(u.0, u.1, u.2, u.3, u.4, u.5, u.6, u.7)
+            low = word(u.8, u.9, u.10, u.11, u.12, u.13, u.14, u.15)
+        }
+
+        static func < (lhs: DeviceKey, rhs: DeviceKey) -> Bool {
+            lhs.high != rhs.high ? lhs.high < rhs.high : lhs.low < rhs.low
+        }
+    }
+
+    /// Lays vectors out for checking: each vector's entries keyed by device (`DeviceKey`) and sorted.
     struct Packing {
-        private var numbers: [UUID: Int] = [:]
         /// The entries packed so far, and the sort of each vector's (`MergeWork.packedEntries`).
         private(set) var entries = 0
 
         mutating func pack(_ vector: VersionVector) -> Packed {
             self.entries += vector.entries.count + MergeWork.sorting(vector.entries.count)
-            var entries: [(device: Int, count: UInt64)] = []
+            var entries: [(device: DeviceKey, count: UInt64)] = []
             entries.reserveCapacity(vector.entries.count)
-            for (device, count) in vector.entries {
-                let number = numbers[device] ?? numbers.count
-                numbers[device] = number
-                entries.append((number, count))
-            }
+            for (device, count) in vector.entries { entries.append((DeviceKey(device), count)) }
             entries.sort { $0.device < $1.device }
             return Packed(
                 vector: vector, weight: Weight(vector), devices: entries.map(\.device), counts: entries.map(\.count))
@@ -537,8 +575,11 @@ struct ItemState {
 /// The adversarial suite asserts the merge's cost with these counts against stated functions of the input and against
 /// the counts on a doubled input, never with a clock: a clock measures the machine as much as the code, so a time
 /// limit failed a correct merge on a loaded machine and passed a regressed one on an idle one. Every count is a
-/// function of the input alone, the same on every machine and run; a sort is charged `sorting(n)`, not its comparator
-/// calls, whose number depends on the order hashing lays the input out in.
+/// function of the input alone, the same on every machine and run: a sort is charged `sorting(n)`, not its comparator
+/// calls, whose number depends on the order hashing lays the input out in; and where a step goes through elements in
+/// an order and may stop early (the coverage checks, and their walks over two vectors), the order is a total order on
+/// the elements' content (`ItemState.heaviestFirst`, `ItemState.Packed`), never the order a set or dictionary
+/// iterates in, which differs between runs and between sets holding the same elements.
 ///
 /// There is one implementation of each step, and it takes the counter: a `MergeWork` is made only by a public entry
 /// point (`ItemMerge.merge`, `NoteText.ordered`, ...), which makes one, calls the counted function and discards the
@@ -563,7 +604,7 @@ struct MergeWork: Hashable, Sendable {
     /// Vector entries laid out for those checks, each distinct vector once per read or join (`ItemState.Packing`).
     var packedEntries = 0
     /// Steps of those checks' walks over the two vectors (`ItemState.Packed.isStrictlyCovered`): at most the entries
-    /// of both per check.
+    /// of both per check, each vector's devices in byte order.
     var entriesWalked = 0
     /// Everything else an item holds, read, joined, edited and written (`ItemState`): a step per group value, field,
     /// stamp, conflict, retained value, discard, field-order ID, history entry and writer, one per entry of a vector

@@ -349,7 +349,12 @@ that passes its counter on. The suite reads `Sources/WatchwordSync` to hold both
 uncounted copy of itself did its work off the books with every count in bounds (review of PR #31), as did one that
 held an entry point by reference and called it later (`let union = NoteText.merge`, round 2): a use of an entry point
 that is not a call, qualified (`Self.`, `NoteText.`, `ItemMerge.`, `ItemState.`) or bare where the file binds no value
-of that name, is refused too, and the suite checks that the reading refuses each such bypass in snippets
+of that name, is refused too. So is any counter a counted step charges but its caller's (round 3: the reading saw only
+the text `MergeWork()`, so `.init()`, `MergeWork.init()` or a copy of the caller's counter did the step's work off
+the books): the type is named only as the parameter `work: inout MergeWork`, as `MergeWork()` in an entry point and
+in its charges (`MergeWork.sorting`, `MergeWork.steps`); in a counted step the name `work` appears only as `&work`, as
+a count (`work.valueSteps`, not `work.self`) and as a label, never bound, copied or passed by value; and every `work:`
+argument there is exactly `&work`. The suite checks that the reading refuses each such bypass in snippets
 (`sourceCheckFlagsBypasses`). What is counted:
 
 - *note lines*: each line read, given to the ordering, placed, popped and checked for a cycle; each copy and text
@@ -368,9 +373,16 @@ vectors of a group is checked at most once, each check walks at most both vector
 within *n* log *n* of the lines and text pieces, and everything else is at most six steps per part of the item, up to
 sorting. On a record twice the size every count grows at most 2.5 times and the read's checks at most 4.5 times
 (pairwise, no worse), for the merge, a resolution, an edit and a deletion applied; the walks are held to their bound
-only, since a walk's length depends on how hashing numbers the devices, except on a record whose vectors all name the
-same devices, where it must grow with them and no faster. The counts are exact functions of the record, so the
-records need only be large enough for a pairwise or quadratic step to outgrow the linear ones: the counted checks run
+only, since a walk's length depends on how the two vectors' devices interleave, except on a record whose vectors all
+name the same devices, where it must grow with them and no faster. The counts are exact functions of the record: no
+count may depend on the order a set or dictionary iterates in, which differs between runs and between sets holding
+the same elements. The coverage checks stop at the first vector found to cover, so which check finds it depends on
+the order the vectors are tried in; they are tried heaviest first and, between vectors of equal weight, in the order
+of their `CanonicalWriter` bytes (`ItemState.heaviestFirst`), and each walk goes through both vectors' devices in
+byte order (`ItemState.Packed`). Until that tie-break, two vectors of equal weight were tried in hash order, and three
+vectors could cost two checks in one run and three in the next (review of PR #31, round 3). The order decides only
+which check finds a cover, never whether one is found: a vector is covered only by a heavier one. So the records
+need only be large enough for a pairwise or quadratic step to outgrow the linear ones: the counted checks run
 on records an eighth of the payload limit's size and twice that, and the nightly run (`WATCHWORD_LONG_TESTS`) repeats
 them at the payload limit and twice it; each record at the payload limit is merged once in every run, for what the
 merge must keep. (At full size, the doubled records made the suite the longest step of the slowest CI leg.) The counts
