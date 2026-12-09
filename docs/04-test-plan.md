@@ -683,9 +683,10 @@ reattribution", Z197), and its laws hold under random and every small history (`
 `LongRunningItemMergeLawTests`: commutes with merges, idempotent, keeps supersession and coverage, never rewrites a
 third device from a bound read too low, and with old hardware going on, the carry, its later version and any other
 converge in every order and hold every value; every run also checks one scripted history that reaches each case its
-counts assert, so they hold for every seed, as `randomHistories` does for conflicts, resolutions and deletions; `LongRunningItemMergeExhaustiveTests`, each pair of a last-device
-version and another's); a restore from a backup older than the device's last publish, with its state or with it
-edited, brings back nothing it replaced (`restoreFromALaggingBackup`, Z198); the person stops the wait through the
+counts assert, so they hold for every seed, as `randomHistories` does for conflicts, resolutions and deletions;
+`LongRunningItemMergeExhaustiveTests`, each pair of a last-device version and another's); a restore from a backup
+older than the device's last publish, with its state or with it edited, brings back nothing it replaced
+(`restoreFromALaggingBackup`, Z198); the person stops the wait through the
 notice's action, and work left in a vault the account was removed from is kept here and holds nothing back
 (`stopWaitingForRestoredWork`, `restoredWorkInAVaultLeft`, "shared vaults through the session"; `restoredWorkAction`,
 wording, Z199); the hold survives a damaged state (`restoredWorkSurvivesAnEditedState`, Z200); a registration from a
@@ -1631,9 +1632,9 @@ other does, and reported as not required on Linux, where they cannot compile.
   the bound covers, which take turns so a fork under the last of them is read, and whose changing counts bring none
   forward, R19, `unreadNamesTakeTurns`) and "sync
   with real keys" (planted copies while locked and after unlock; a really signed fork merged by every device and
-  handed on). `LongRunningSyncSimulationTests` plants junk copies (at least one in every run, at a seeded step, so the check
-  that it did holds for every seed) and forked copies of a device's newest segment and still converges, loses
-  nothing, and leaves no hand-on owed.
+  handed on). `LongRunningSyncSimulationTests` plants junk copies (at least one in every run, at a seeded step, so
+  the check that it did holds for every seed) and forked copies of a device's newest segment and still converges,
+  loses nothing, and leaves no hand-on owed.
 - **Starting again after a reset** (architecture §7.10; portable, Linux). *Engine* ("Store reset: the engine",
   over the fakes): no sync, replay included, uploads again what the store held; a store never set up is not a
   reset; one device hands on everything and a new device reads all of it, with sequence numbers and state kept;
@@ -1680,10 +1681,11 @@ other does, and reported as not required on Linux, where they cannot compile.
   revoked device cannot answer and stays revoked; a password change survives). The signed state's layout where a
   restore's entries and the reset's fields meet is pinned byte for byte, failing for a layout that kept the pre-merge
   form verifying ("Sync state authentication", `restoredAndResetFieldsApart`, V55). `LongRunningSyncSimulationTests`
-  resets the store mid-run and still converges; a device publishes before the first reset in every run, so the
-  check that someone was asked and answered holds for every seed. Mac only, drafted and not compiled: "CloudKit transport" (the zone
-  recreated by `startStoreAgain` alone, left alone when it exists and found by a zone fetch and a one-record
-  `BEGINSWITH` query, never `TRUEPREDICATE` (SR20), deleted first after a key reset that only the records answer, the
+  resets the store mid-run and still converges; every device publishes before the first reset in every run, so each
+  is asked at its first sync after a reset and the check that someone was asked and answered holds for every seed.
+  Mac only, drafted and not compiled: "CloudKit transport" (the zone recreated by `startStoreAgain` alone, left
+  alone when it exists and found by a zone fetch and a one-record `BEGINSWITH` query, never `TRUEPREDICATE` (SR20),
+  deleted first after a key reset that only the records answer, the
   zone's metadata still fetching as the fake now models it (SR26), under each of three readings of how a query reports
   the reset, for every query, only one asking for encrypted fields, or per record (`ResetReporting`, SR29), saved even
   when that deletion finds no zone (SR20), nothing decided on a probe query that fails after the zone fetched or on an

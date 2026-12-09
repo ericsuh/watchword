@@ -276,8 +276,13 @@ struct LongRunningLateWriteSimulationTests {
                     run.honestEntries.contains(ItemState.content(of: entry)), "\(context): a late history entry")
             }
         }
-        // Not vacuous: late work was merged by the unaware device and undone by the rebuild, often.
-        #expect(withLateEffects > histories / 10)
+        // Not vacuous: late work was merged by the unaware device and undone by the rebuild, often. These are frequency
+        // bounds over independent histories, not one-run preconditions. Measured over 9,000 histories (seeds 101, 202
+        // and 303 at the long size), about 21% of histories show a late effect and about six versions are held aside
+        // per history. At a rate of 19%, 150 histories (the standard size) leave at most 7 with a late effect with
+        // probability 2.7e-7 (the binomial tail), and the long size's 3,000 far less; the held-aside bound is a sixth
+        // of the measured mean.
+        #expect(withLateEffects > histories / 20)
         #expect(heldAside > histories)
     }
 }

@@ -62,8 +62,9 @@ struct LongRunningSyncSimulationTests {
             plantedCopies += 1
         }
         // The coverage the run asserts is made, not hoped for: one junk copy at a seeded step in every run, whatever
-        // the rolls (a roll of 59 adds more). Drawn from a generator of its own, so the schedule `generator` draws is
-        // the one each seed always drew.
+        // the rolls (a roll of 59 adds more). Drawn from a generator of its own, so it draws nothing from `generator`;
+        // the copy can still shift the server's own listing draws, and so which branch a later roll takes: a seed
+        // replays on this tree, not the schedule it drew before.
         var coverage = SeededGenerator(seed: seed ^ 0xC0FE_C0FE_C0FE_C0FE)
         let copyStep = Int.random(in: (steps / 4)..<(steps * 3 / 4), using: &coverage)
         for step in 0..<steps {
@@ -249,17 +250,25 @@ struct LongRunningSyncSimulationTests {
         var asked: Set<Int> = []
         var answers = 0
         var rejections: [SyncRejection] = []
-        // The coverage the run asserts (somebody is asked, and answers) is made, not hoped for: device 0 publishes
-        // before the first reset in every run, whatever the rolls. At its first sync with a listing after the reset it
-        // notices its own newest segment gone (SR19) and is asked, unless someone has answered already; the heal
-        // below syncs every device and answers if no step did. From a generator of its own, so the schedule
-        // `generator` draws is the one each seed always drew.
+        // The coverage the run asserts (somebody is asked, and answers) is made, not hoped for: every device publishes
+        // before the loop, whatever the rolls. After a reset, each device's first sync with a listing then finds its
+        // own newest segment gone and its own stream lacking (SR19), and is suspicious in that same sync, before it
+        // could write a snapshot (none is written while suspicious and unanswered). So after a reset nobody writes a
+        // snapshot until someone hands on, a suspicion ends only when a listed snapshot stands for what was lacking,
+        // and the first one to end is ended by an answer: a roll below that reached the transport, or the heal, which
+        // syncs every device and answers each one still asked. Both are counted. Were only some devices to publish
+        // first, one that had not could write an ordinary snapshot after the reset that covers the others' streams
+        // and ends their suspicions unanswered. The coverage draws nothing from `generator`, but the items it adds
+        // change which branch later rolls take: a seed replays on this tree, not the schedule it drew before.
         var coverage = SeededGenerator(seed: seed ^ 0xC0FE_C0FE_C0FE_C0FE)
-        let first = try await devices[0].save(
-            Household.login(UUID.random(using: &coverage), title: "Title-first", password: "p-first"))
-        savedValues[first.id, default: []].formUnion(first.fields.map(\.value))
-        let published = try await devices[0].sync()
-        try #require(published.segmentsWritten > 0, "seed \(seed): nothing was published before the first reset")
+        for (index, device) in devices.enumerated() {
+            let first = try await device.save(
+                Household.login(UUID.random(using: &coverage), title: "Title-first-\(index)", password: "p-first"))
+            savedValues[first.id, default: []].formUnion(first.fields.map(\.value))
+            let published = try await device.sync()
+            try #require(
+                published.segmentsWritten > 0, "seed \(seed): device \(index) published nothing before the first reset")
+        }
         for step in 0..<steps {
             await server.advance()
             if resets.contains(step) { await server.removeEverything() }
