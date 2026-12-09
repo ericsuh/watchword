@@ -1486,13 +1486,13 @@ that does not ends at the time bound with the line a run with no findings prints
 count larger than any run reaches would replay a reproducible trap as well, but when nothing traps it does not end in
 any useful time (about 24 ms an input of `amplify`). The fallback's time rules are tested without building the
 harness: `test:scripts` compiles the file that holds them (`Fuzz/Sources/WatchwordFuzz/Mutate.swift`) beside a
-stand-in target that sleeps, and checks the parsing of budgets and options, a slow seed written out, a hung seed and a
-hung mutation ended and named with their replay commands, a replay by count ended in the same way, and a long run of
-quick inputs left alone; each run is given its expected duration plus five seconds, so a broken time rule fails its
-test by name instead of hanging the job. And it runs `mise-tasks/fuzz` itself against a stand-in `swift`, `swiftc`
-and harness, and pins each target's fallback call to a time budget (`mutate <target> <share>s <seed> --timeout 30
---artifact-prefix artifacts/<target>- Fuzz/Corpus/<target>`), the line whose count form caused the timeouts
-[`Tests/ScriptTests/test_fuzz_fallback.py`].
+stand-in target that sleeps, and checks the parsing of budgets and options, the watchdog's grace of 10 seconds (the
+other tests shorten it), a slow seed written out, a hung seed and a hung mutation ended and named with their replay
+commands, a replay by count ended in the same way, and a long run of quick inputs left alone; each run is given its
+expected duration plus five seconds, so a broken time rule fails its test by name instead of hanging the job. And it
+runs `mise-tasks/fuzz` itself against a stand-in `swift`, `swiftc` and harness, and pins each target's fallback call
+to a time budget (`mutate <target> <share>s <seed> --timeout 30 --artifact-prefix artifacts/<target>-
+Fuzz/Corpus/<target>`), the line whose count form caused the timeouts [`Tests/ScriptTests/test_fuzz_fallback.py`].
 
 Item payloads are JSON decoded by
 Foundation after authentication (§5), so there is no CBOR item decoder to fuzz; the canonical CBOR encoder

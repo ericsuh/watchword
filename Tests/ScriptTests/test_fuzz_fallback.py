@@ -35,7 +35,8 @@ FUZZ = os.path.join(support.ROOT, "mise-tasks", "fuzz")
 # What a driver run may take beyond the seconds its test expects: process start-up and sleep slack on a loaded runner.
 SLACK = 5
 
-# `driver parse <budget> <options and paths>` prints what `Budget` and `MutateOptions` made of them, or the error.
+# `driver parse <budget> <options and paths>` prints what `Budget` and `MutateOptions` made of them, and the grace of a
+# `MutateRun` built as `mutate` builds it, or the error.
 # `driver run <budget> <seed> <grace ms> <mutations> <options and paths>` runs `MutateRun` over the corpus files named,
 # with mutations that cycle through the comma-separated list; every input is the number of milliseconds the stand-in
 # target sleeps on it.
@@ -55,7 +56,10 @@ enum Driver {
             do {
                 let options = try MutateOptions(arguments)
                 let timeout = options.timeout.map { String($0) } ?? "none"
-                print("\(budget) timeout=\(timeout) prefix=\(options.artifactPrefix ?? "none") paths=\(options.paths)")
+                let grace = shown(MutateRun(target: "stand-in", budget: budget, seed: 0, options: options).grace)
+                print(
+                    "\(budget) timeout=\(timeout) prefix=\(options.artifactPrefix ?? "none") paths=\(options.paths) "
+                        + "grace=\(grace)")
             } catch {
                 print(error)
                 exit(2)
@@ -137,12 +141,15 @@ class FuzzFallbackTests(support.ScriptTestCase):
         return done, time.monotonic() - began
 
     def test_budgets_and_options_are_parsed_or_refused(self):
+        """And the watchdog's grace is 10 seconds as `mutate` runs it. The other tests shorten it, so this is the one
+        place its default is checked: with the task's `--timeout 30` (pinned below) it makes a target's bound its share
+        plus 40 seconds."""
         accepted = {
             ("112s", "--timeout", "30", "--artifact-prefix", "artifacts/csv-", "Fuzz/Corpus/csv"): (
-                'seconds(112) timeout=30 prefix=artifacts/csv- paths=["Fuzz/Corpus/csv"]'
+                'seconds(112) timeout=30 prefix=artifacts/csv- paths=["Fuzz/Corpus/csv"] grace=10.000s'
             ),
-            ("1000", "a", "b"): 'mutations(1000) timeout=none prefix=none paths=["a", "b"]',
-            ("0", "a"): 'mutations(0) timeout=none prefix=none paths=["a"]',
+            ("1000", "a", "b"): 'mutations(1000) timeout=none prefix=none paths=["a", "b"] grace=10.000s',
+            ("0", "a"): 'mutations(0) timeout=none prefix=none paths=["a"] grace=10.000s',
         }
         for arguments, parsed in accepted.items():
             done, _ = self.drive("parse", *arguments)
@@ -172,7 +179,11 @@ class FuzzFallbackTests(support.ScriptTestCase):
         done, took = self.drive("run", "2s", "7", "300", "100", "--timeout", "1", *seeds, expected=2.1)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(done.stderr, "")
-        self.assertRegex(done.stdout, r"^stand-in: replayed 1 inputs, then [0-9]+ mutations \(seed 7\) in 2\.[0-9]+s")
+        self.assertRegex(
+            done.stdout,
+            r"^stand-in: replayed 1 inputs, then [0-9]+ mutations \(seed 7\) in 2\.[0-9]{3}s; slowest input "
+            r"[0-9]+\.[0-9]{3}s\n$",
+        )
         self.assertGreater(took, 2)
 
     def test_a_seed_slower_than_the_timeout_is_a_finding_written_out_with_a_bounded_replay(self):
@@ -186,7 +197,7 @@ class FuzzFallbackTests(support.ScriptTestCase):
         artifact = prefix + "timeout-seed-1"
         self.assertRegex(
             done.stderr,
-            r"^stand-in: corpus seed 1 \(" + re.escape(seeds[1]) + r"\) took 1\.[0-9]+s, past the timeout of 1s \("
+            r"^stand-in: corpus seed 1 \(" + re.escape(seeds[1]) + r"\) took 1\.[0-9]{3}s, past the timeout of 1s \("
             + re.escape(artifact)
             + r"\)\. Replay it, bounded by the same timeout: WatchwordFuzz mutate stand-in 0 7 --timeout 1 "
             + re.escape(artifact)
@@ -206,7 +217,7 @@ class FuzzFallbackTests(support.ScriptTestCase):
         self.assertLess(took, 10)
         self.assertEqual(
             done.stderr,
-            f"stand-in: corpus seed 1 ({seeds[1]}) is still running 1.3s after it began, past the timeout of 1s: an "
+            f"stand-in: corpus seed 1 ({seeds[1]}) is still running 1.300s after it began, past the timeout of 1s: an "
             "input that does not return is a finding. Replay it, bounded by the same timeout: WatchwordFuzz mutate "
             f"stand-in 0 7 --timeout 1 {seeds[1]}\n",
         )
@@ -220,7 +231,7 @@ class FuzzFallbackTests(support.ScriptTestCase):
         self.assertLess(took, 10)
         self.assertEqual(
             done.stderr,
-            "stand-in: mutation 2 (random seed 7) is still running 1.3s after it began, past the timeout of 1s: an "
+            "stand-in: mutation 2 (random seed 7) is still running 1.300s after it began, past the timeout of 1s: an "
             "input that does not return is a finding. Replay it, bounded by the same timeout: WatchwordFuzz mutate "
             f"stand-in 3 7 --timeout 1 {seeds[0]} {seeds[1]}\n",
         )
@@ -232,7 +243,7 @@ class FuzzFallbackTests(support.ScriptTestCase):
         done, took = self.drive("run", "1000000000", "7", "300", "0,60000", "--timeout", "1", *seeds, expected=1.3)
         self.assertEqual(done.returncode, 1)
         self.assertLess(took, 10)
-        self.assertIn("stand-in: mutation 1 (random seed 7) is still running 1.3s after it began", done.stderr)
+        self.assertIn("stand-in: mutation 1 (random seed 7) is still running 1.300s after it began", done.stderr)
         self.assertIn("WatchwordFuzz mutate stand-in 2 7 --timeout 1 " + seeds[0] + "\n", done.stderr)
 
 
@@ -311,10 +322,10 @@ class FuzzGateSummaryTests(support.ScriptTestCase):
     only the `::error::` line that names the targets. The lines' wording is the one FuzzFallbackTests pins."""
 
     FINDINGS = [
-        "amplify: corpus seed 3 (Fuzz/Corpus/amplify/cxf-items) took 31.2s, past the timeout of 30s "
+        "amplify: corpus seed 3 (Fuzz/Corpus/amplify/cxf-items) took 31.200s, past the timeout of 30s "
         "(artifacts/amplify-timeout-seed-3). Replay it, bounded by the same timeout: WatchwordFuzz mutate amplify 0 1 "
         "--timeout 30 artifacts/amplify-timeout-seed-3",
-        "csv: mutation 4021 (random seed 1) is still running 40.0s after it began, past the timeout of 30s: an input "
+        "csv: mutation 4021 (random seed 1) is still running 40.000s after it began, past the timeout of 30s: an input "
         "that does not return is a finding. Replay it, bounded by the same timeout: WatchwordFuzz mutate csv 4022 1 "
         "--timeout 30 Fuzz/Corpus/csv",
     ]

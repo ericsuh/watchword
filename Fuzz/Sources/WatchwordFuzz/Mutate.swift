@@ -77,7 +77,8 @@
 
         /// Replays `corpus` through `body`, then the mutations `next` makes until `budget` is spent; false when an
         /// input ran past the timeout (a finding, as under libFuzzer). The clock is read before every input, so a time
-        /// budget is overrun by at most one input, and with a timeout the watchdog bounds that input.
+        /// budget is overrun by at most one input, and with a timeout the watchdog bounds that input. A finding ends
+        /// the watch itself; a run without one ends it before printing, so the watchdog cannot cut the line off.
         func run(corpus: [(path: String, bytes: [UInt8])], next: () -> [UInt8], through body: ([UInt8]) -> Void)
             -> Bool
         {
@@ -86,7 +87,6 @@
                     target: target, seed: seed, corpus: corpus.map(\.path), paths: options.paths,
                     timeout: options.timeout),
                 artifactPrefix: options.artifactPrefix, grace: grace)
-            defer { inputs.finish() }
             // The whole corpus, whatever the budget: it is the regression check.
             for (index, (_, bytes)) in corpus.enumerated() where !inputs.run(index, bytes, through: body) {
                 return false
@@ -96,9 +96,10 @@
                 guard inputs.run(corpus.count + mutations, next(), through: body) else { return false }
                 mutations += 1
             }
+            inputs.finish()
             print(
                 "\(target): replayed \(corpus.count) inputs, then \(mutations) mutations (seed \(seed)) in "
-                    + "\(seconds(inputs.elapsed))s; slowest input \(seconds(inputs.slowest))s")
+                    + "\(shown(inputs.elapsed)); slowest input \(shown(inputs.slowest))")
             return true
         }
     }
@@ -109,6 +110,8 @@
         let artifactPrefix: String?
         let grace: Duration
         private var watching = false
+        /// The value this thread last stored in `watch.position`.
+        private var current = -1
         private(set) var slowest = Duration.zero
 
         init(watch: InputWatch, artifactPrefix: String?, grace: Duration) {
@@ -124,7 +127,7 @@
         mutating func run(_ position: Int, _ bytes: [UInt8], through body: ([UInt8]) -> Void) -> Bool {
             let began = watch.clock.now
             watch.began.store(nanoseconds(watch.start.duration(to: began)), ordering: .relaxed)
-            watch.position.store(position, ordering: .releasing)
+            move(to: position)
             if !watching, let timeout = watch.timeout {
                 watching = true
                 watch.startWatchdog(after: .seconds(timeout) + grace)
@@ -133,7 +136,10 @@
             let took = began.duration(to: watch.clock.now)
             slowest = max(slowest, took)
             guard let timeout = watch.timeout, took > .seconds(timeout) else { return true }
-            var message = "\(watch.target): \(watch.name(of: position)) took \(seconds(took))s, past the timeout of "
+            // Claimed before anything is written, so the report is this thread's alone and the watchdog cannot end the
+            // process halfway through it.
+            finish()
+            var message = "\(watch.target): \(watch.name(of: position)) took \(shown(took)), past the timeout of "
             message += "\(timeout)s"
             var replay = watch.replay(of: position)
             if let prefix = artifactPrefix {
@@ -150,8 +156,18 @@
         }
 
         /// No input is running any more: the watchdog stands down.
-        func finish() {
-            watch.position.store(.max, ordering: .releasing)
+        mutating func finish() {
+            if current != .max { move(to: .max) }
+        }
+
+        /// Publishes `next` (an input's position, or `.max`: none) as the input running. A compare-exchange from the
+        /// value this thread last stored, because the watchdog claims a stuck input the same way: once it has, it is
+        /// writing its report and will end the process, so this thread waits for that rather than run on, exit by
+        /// itself, or report the input a second time. Releasing, so the `began` stored before it is seen with it.
+        private mutating func move(to next: Int) {
+            let moved = watch.position.compareExchange(expected: current, desired: next, ordering: .releasing)
+            guard moved.exchanged else { InputWatch.awaitEnd() }
+            current = next
         }
     }
 
@@ -169,7 +185,8 @@
         let clock = ContinuousClock()
         let start: ContinuousClock.Instant
         /// The input running: below `corpus.count`, that corpus seed; from there on, mutation `position -
-        /// corpus.count`; `Int.max` once the run is over.
+        /// corpus.count`; `Int.max` once the run is over or an input's report is claimed. Both threads change it only
+        /// by compare-exchange, so exactly one of them reports an input (`TimedInputs.move(to:)`).
         let position = Atomic<Int>(-1)
         /// When it began, in nanoseconds after `start`. Stored before `position` (releasing), so a watchdog that has
         /// loaded a position (acquiring) loads that input's start or a later one, never an earlier: it can end an
@@ -221,20 +238,36 @@
                     let left = due - start.duration(to: clock.now)
                     if left > .zero {
                         Thread.sleep(forTimeInterval: seconds(left))
-                    } else if position.load(ordering: .acquiring) == running {
-                        FileHandle.standardError.write(
-                            Data(
-                                """
-                                \(target): \(name(of: running)) is still running \(seconds(limit))s after it began, \
-                                past the timeout of \(timeout ?? 0)s: an input that does not return is a finding. \
-                                Replay it, bounded by the same timeout: \(replay(of: running))
-
-                                """.utf8))
-                        exit(1)
+                        continue
                     }
+                    // Claimed, unless the runner has moved on: should the input return now, the runner's thread waits
+                    // instead of reporting it too. The report goes straight to the file descriptor (nothing is
+                    // buffered), and `_exit` then ends the process without running atexit handlers or flushing stdio
+                    // under the input still running.
+                    let claim = position.compareExchange(expected: running, desired: .max, ordering: .acquiring)
+                    guard claim.exchanged else { continue }
+                    FileHandle.standardError.write(
+                        Data(
+                            """
+                            \(target): \(name(of: running)) is still running \(shown(limit)) after it began, past \
+                            the timeout of \(timeout ?? 0)s: an input that does not return is a finding. Replay it, \
+                            bounded by the same timeout: \(replay(of: running))
+
+                            """.utf8))
+                    _exit(1)
                 }
             }
         }
+
+        /// Never returns: the runner's thread once the watchdog has claimed its input, until the watchdog's `_exit`.
+        static func awaitEnd() -> Never {
+            while true { Thread.sleep(forTimeInterval: 60) }
+        }
+    }
+
+    /// A duration as the messages print it: seconds to the millisecond, `1.636s`, never `1.6360000000000001s`.
+    func shown(_ duration: Duration) -> String {
+        String(format: "%.3fs", seconds(duration))
     }
 
     /// Seconds, to the millisecond.
