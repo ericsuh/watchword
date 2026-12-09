@@ -221,11 +221,15 @@ struct LongRunningSyncSimulationTests {
     /// question at some later, random moment, or only at the end. Until a device is answered it uploads no snapshot;
     /// afterwards every device holds the same items, nothing anyone typed is lost, and a device that joins from
     /// what the store then holds sees the same vault.
+    ///
+    /// Run 3 also resets the store before the random schedule starts, at a moment it makes: one device has merged the
+    /// others' streams and published nothing (see below).
     @Test("devices converge after the store is reset mid-run and their people answer at random", arguments: [1, 2, 3])
     func resetConvergence(_ run: UInt64) async throws {
         let seed = TestEnvironment.seed(fallback: 0x5E5E_0000) &+ run
         var generator = SeededGenerator(seed: seed)
         let deviceCount = TestEnvironment.iterations(standard: 3, long: 5)
+        let publishFirst = run == 3 ? deviceCount - 1 : deviceCount
         let steps = TestEnvironment.iterations(standard: 240, long: 2_000)
         let resets = Set((1...2).map { _ in Int.random(in: (steps / 5)..<(steps * 4 / 5), using: &generator) })
 
@@ -250,24 +254,41 @@ struct LongRunningSyncSimulationTests {
         var asked: Set<Int> = []
         var answers = 0
         var rejections: [SyncRejection] = []
-        // The coverage the run asserts (somebody is asked, and answers) is made, not hoped for: every device publishes
-        // before the loop, whatever the rolls. After a reset, each device's first sync with a listing then finds its
-        // own newest segment gone and its own stream lacking (SR19), and is suspicious in that same sync, before it
-        // could write a snapshot (none is written while suspicious and unanswered). So after a reset nobody writes a
-        // snapshot until someone hands on, a suspicion ends only when a listed snapshot stands for what was lacking,
-        // and the first one to end is ended by an answer: a roll below that reached the transport, or the heal, which
-        // syncs every device and answers each one still asked. Both are counted. Were only some devices to publish
-        // first, one that had not could write an ordinary snapshot after the reset that covers the others' streams
-        // and ends their suspicions unanswered. The coverage draws nothing from `generator`, but the items it adds
-        // change which branch later rolls take: a seed replays on this tree, not the schedule it drew before.
+        // The coverage runs 1 and 2 assert (somebody is asked, and answers) is made, not hoped for: every device
+        // publishes before the loop, whatever the rolls. After a reset, each device's first sync with a listing then
+        // finds its own newest segment gone and its own stream lacking (SR19), and is suspicious in that same sync,
+        // before it could write a snapshot (none is written while suspicious and unanswered). So after a reset nobody
+        // writes a snapshot until someone hands on, a suspicion ends only when a listed snapshot stands for what was
+        // lacking, and the first one to end is ended by an answer: a roll below that reached the transport, or the
+        // heal, which syncs every device and answers each one still asked. Both are counted. The coverage draws
+        // nothing from `generator`, but the items it adds change which branch later rolls take: a seed replays on this
+        // tree, not the schedule it drew before.
         var coverage = SeededGenerator(seed: seed ^ 0xC0FE_C0FE_C0FE_C0FE)
-        for (index, device) in devices.enumerated() {
+        for (index, device) in devices.prefix(publishFirst).enumerated() {
             let first = try await device.save(
                 Household.login(UUID.random(using: &coverage), title: "Title-first-\(index)", password: "p-first"))
             savedValues[first.id, default: []].formUnion(first.fields.map(\.value))
             let published = try await device.sync()
             try #require(
                 published.segmentsWritten > 0, "seed \(seed): device \(index) published nothing before the first reset")
+        }
+        // Run 3 breaks that premise on purpose, for the interleaving it excludes: its last device merges the others'
+        // streams, publishing nothing (one segment each is below any snapshot, so it owes no acknowledgement), and
+        // then the store is reset. That device is not asked: nothing of its own is missing. It goes on publishing
+        // into the emptied store and may write an ordinary snapshot that covers the others' streams and ends their
+        // suspicions unanswered, so run 3 asserts no answer; convergence and nothing lost are checked as in the
+        // others. At random this was rare: a device acknowledges the first snapshot it merges, and so has published.
+        if publishFirst < deviceCount {
+            let reader = devices[publishFirst]
+            await server.heal()
+            let read = try await reader.sync()
+            let state = try #require(await reader.state(), "seed \(seed)")
+            let readerID = await reader.deviceID
+            try #require(
+                read.segmentsWritten == 0 && state.lastPublishedSequence == 0
+                    && state.merged.filter { $0.key != readerID && $0.value > 0 }.count == publishFirst,
+                "seed \(seed): the reader published, or did not merge every other stream, before the reset")
+            await server.removeEverything()
         }
         for step in 0..<steps {
             await server.advance()
@@ -334,7 +355,7 @@ struct LongRunningSyncSimulationTests {
         }
         #expect(settled, "seed \(seed): devices kept changing after the partition healed")
         #expect(rejections.isEmpty, "seed \(seed): an honest run rejected \(rejections)")
-        #expect(answers > 0, "seed \(seed): the schedule never asked anyone")
+        if publishFirst == deviceCount { #expect(answers > 0, "seed \(seed): the schedule never asked anyone") }
 
         let reference = try await devices[0].items().mapValues(MergeFixtures.current)
         for device in devices.dropFirst() {

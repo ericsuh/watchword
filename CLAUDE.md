@@ -1361,19 +1361,20 @@ directions are tested; keep both when adjusting constants.
   randomised suite that way to have the nightly widen it.
 - **A randomised suite's coverage check holds by construction, for every seed.** A check that the schedule exercised
   something (a junk copy planted, a person asked after a store reset, a backup restored, a conflict resolved, a carry
-  that had something to rename) is met because the schedule does that thing at a seeded step, at a fixed point where
-  the scheduled action itself is attempted again each step until it succeeds (a restore), or in a scripted history
-  checked like the random ones, never because a roll happened to reach it: one junk copy at a roll of 1 in 100 over 300
-  steps was missing from about one run in twenty (`LongRunningSyncSimulationTests`, seed 7004), and the merge-law runs
-  counted as few as one resolution. Every premise of the argument is made by the test itself (after a store reset,
-  someone is asked only if that device had published before it, so every device publishes first). Rolls may add more.
-  Draw the seeded step and the scripted history from a generator of their own (`seed ^ constant`), so they draw
-  nothing from the schedule's generator; what they add can still change which branch a later roll takes, so a seed
-  replays on the tree it ran on. Never meet such a check by weakening it, skipping a seed, or running the test or the
-  run again until it passes. A frequency bound over many independent histories (`LongRunningLateWriteSimulationTests`'
-  `withLateEffects`) is not a one-run precondition: set its threshold from the per-history rate a seed sweep measures,
-  so that a seed fails it with probability below one in a million at the standard size (the binomial tail), and say
-  so beside it.
+  that had something to rename) is met because the schedule does that thing at a seeded step, at a fixed point where the
+  scheduled action itself is attempted again each step until it succeeds (a restore), or in a scripted history checked
+  like the random ones, never because a roll happened to reach it: one junk copy at a roll of 1 in 100 over 300 steps
+  was missing from about one run in twenty (`LongRunningSyncSimulationTests`, seed 7004), and the merge-law runs counted
+  as few as one resolution. Every premise of the argument is made by the test itself (after a store reset, someone is
+  asked only if that device had published before it, so every device publishes first in the runs that assert it); an
+  interleaving the premise excludes is made by the test too, in a run that does not assert the check
+  (`resetConvergence`'s run 3). Rolls may add more. Draw the seeded step and the scripted history from a generator of
+  their own (`seed ^ constant`), so they draw nothing from the schedule's generator; what they add can still change
+  which branch a later roll takes, so a seed replays on the tree it ran on. Never meet such a check by weakening it,
+  skipping a seed, or running the test or the run again until it passes. A frequency bound over many independent
+  histories (`LongRunningLateWriteSimulationTests`' `withLateEffects`) is not a one-run precondition: set its threshold
+  from the per-history rate a seed sweep measures, so that a seed fails it with probability below one in a million at
+  the standard size (the binomial tail), and say so beside it.
 - Known-answer vectors come from the RFC that defines the primitive, or from an independent
   implementation (Python `hashlib`/`cryptography`), never from round-tripping our own code.
 

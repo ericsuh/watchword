@@ -684,34 +684,33 @@ reattribution", Z197), and its laws hold under random and every small history (`
 third device from a bound read too low, and with old hardware going on, the carry, its later version and any other
 converge in every order and hold every value; every run also checks one scripted history that reaches each case its
 counts assert, so they hold for every seed, as `randomHistories` does for conflicts, resolutions and deletions;
-`LongRunningItemMergeExhaustiveTests`, each pair of a last-device version and another's); a restore from a backup
-older than the device's last publish, with its state or with it edited, brings back nothing it replaced
-(`restoreFromALaggingBackup`, Z198); the person stops the wait through the
-notice's action, and work left in a vault the account was removed from is kept here and holds nothing back
-(`stopWaitingForRestoredWork`, `restoredWorkInAVaultLeft`, "shared vaults through the session"; `restoredWorkAction`,
-wording, Z199); the hold survives a damaged state (`restoredWorkSurvivesAnEditedState`, Z200); a registration from a
-stale account record does not register over the one that finished, and a refused one happens at the next sync
-(`registrationFromAStaleAccount`, `registrationAtTheNextSync`, "account enrolment and device registry";
-`updateNamesTheDevice`, store contract, Z201); and a version kept after a device's own deletion in a vault deleted
-elsewhere holds nothing back (`keptAfterOwnDeletionInADeletedVault`, "Vault session: vaults across devices", Z202).
-The review of the fourteenth round (Z203 to Z207): a pending deletion planted in the state file for a move's copy does
-not open Z148's gate (`plantedPendingDeletionForAMovesCopy`, "sync with real keys", Z203); the carry renames the backup
-before anything pulled is merged into it, and the law tests draw the restored ID at random (`reattribution`), the
-exhaustive exploration below and above every device, which "two devices, every history from a fresh item" must meet
-as a field order's tie (Z204); Stop Waiting is one action per vault that will not open here, refused for one that opens
-(`restoredWorkAction`, wording; `publishingHeldForTheCarryIsNamed`, `stopWaitingForRestoredWork`, Z205); an ID planted
-in an unverified state as a restore's earlier ID is not another account's device (`plantedChainIDOfAnotherAccount`,
-Z206); and a vault whose publishing waits for the carry is named until the carry is done
-(`publishingHeldForTheCarryIsNamed`, "shared vaults through the session"; `publishingHeldForCarry`, wording, Z207).
-The review of the fifteenth round (Z208 to Z215), all in "shared vaults through the session": a member's claim, in a
-downloaded and not yet judged version, to have seen the earlier ID's work does not stop the carry, which counts only
-that ID's own stream (`inflatedClaimInAStagedSegment`, with a control, Z208); a carry that does not finish keeps the
-replay pass from merging into its vault (`replayWaitsForTheCarry`, Z209); the session carries before it merges, for
-three device IDs whose order makes the two orders differ, every device ending with `R(a) ⊔ b` computed by `ItemMerge`
-(`carryBeforeTheMergeKeepsTheFieldOrder`, which fails with the session's order reverted, Z210); a sibling device named
-in an edited state as an earlier ID keeps its published work, with its stream withheld too
-(`plantedChainIDOfASiblingDevice`, Z211); a lock at each read of a carried record stops the sync without a trap and
-loses nothing (`lockDuringTheCarry`, Z212); and each Stop Waiting action names its vault (`restoredWorkAction`,
+`LongRunningItemMergeExhaustiveTests`, each pair of a last-device version and another's); a restore from a backup older
+than the device's last publish, with its state or with it edited, brings back nothing it replaced
+(`restoreFromALaggingBackup`, Z198); the person stops the wait through the notice's action, and work left in a vault the
+account was removed from is kept here and holds nothing back (`stopWaitingForRestoredWork`, `restoredWorkInAVaultLeft`,
+"shared vaults through the session"; `restoredWorkAction`, wording, Z199); the hold survives a damaged state
+(`restoredWorkSurvivesAnEditedState`, Z200); a registration from a stale account record does not register over the one
+that finished, and a refused one happens at the next sync (`registrationFromAStaleAccount`, `registrationAtTheNextSync`,
+"account enrolment and device registry"; `updateNamesTheDevice`, store contract, Z201); and a version kept after a
+device's own deletion in a vault deleted elsewhere holds nothing back (`keptAfterOwnDeletionInADeletedVault`, "Vault
+session: vaults across devices", Z202). The review of the fourteenth round (Z203 to Z207): a pending deletion planted in
+the state file for a move's copy does not open Z148's gate (`plantedPendingDeletionForAMovesCopy`, "sync with real
+keys", Z203); the carry renames the backup before anything pulled is merged into it, and the law tests draw the restored
+ID at random (`reattribution`), the exhaustive exploration below and above every device, which "two devices, every
+history from a fresh item" must meet as a field order's tie (Z204); Stop Waiting is one action per vault that will not
+open here, refused for one that opens (`restoredWorkAction`, wording; `publishingHeldForTheCarryIsNamed`,
+`stopWaitingForRestoredWork`, Z205); an ID planted in an unverified state as a restore's earlier ID is not another
+account's device (`plantedChainIDOfAnotherAccount`, Z206); and a vault whose publishing waits for the carry is named
+until the carry is done (`publishingHeldForTheCarryIsNamed`, "shared vaults through the session";
+`publishingHeldForCarry`, wording, Z207). The review of the fifteenth round (Z208 to Z215), all in "shared vaults
+through the session": a member's claim, in a downloaded and not yet judged version, to have seen the earlier ID's work
+does not stop the carry, which counts only that ID's own stream (`inflatedClaimInAStagedSegment`, with a control, Z208);
+a carry that does not finish keeps the replay pass from merging into its vault (`replayWaitsForTheCarry`, Z209); the
+session carries before it merges, for three device IDs whose order makes the two orders differ, every device ending with
+`R(a) ⊔ b` computed by `ItemMerge` (`carryBeforeTheMergeKeepsTheFieldOrder`, which fails with the session's order
+reverted, Z210); a sibling device named in an edited state as an earlier ID keeps its published work, with its stream
+withheld too (`plantedChainIDOfASiblingDevice`, Z211); a lock at each read of a carried record stops the sync without a
+trap and loses nothing (`lockDuringTheCarry`, Z212); and each Stop Waiting action names its vault (`restoredWorkAction`,
 wording, Z215).
 The review of the sixteenth round (Z216 to Z221), in "shared vaults through the session": a sibling device enrolled
 before a restore, named in an edited state of the restored device as an earlier ID, keeps its published work, with its
@@ -1681,21 +1680,21 @@ other does, and reported as not required on Linux, where they cannot compile.
   revoked device cannot answer and stays revoked; a password change survives). The signed state's layout where a
   restore's entries and the reset's fields meet is pinned byte for byte, failing for a layout that kept the pre-merge
   form verifying ("Sync state authentication", `restoredAndResetFieldsApart`, V55). `LongRunningSyncSimulationTests`
-  resets the store mid-run and still converges; every device publishes before the first reset in every run, so each
-  is asked at its first sync after a reset and the check that someone was asked and answered holds for every seed.
-  Mac only, drafted and not compiled: "CloudKit transport" (the zone recreated by `startStoreAgain` alone, left
-  alone when it exists and found by a zone fetch and a one-record `BEGINSWITH` query, never `TRUEPREDICATE` (SR20),
-  deleted first after a key reset that only the records answer, the
-  zone's metadata still fetching as the fake now models it (SR26), under each of three readings of how a query reports
-  the reset, for every query, only one asking for encrypted fields, or per record (`ResetReporting`, SR29), saved even
-  when that deletion finds no zone (SR20), nothing decided on a probe query that fails after the zone fetched or on an
-  empty zone (SR29), nothing created offline) and its adversarial suite (a faked reset repeated; no deletion of a zone
-  that answers; a zone another device started again between the two looks, and a reset flag the second look
-  contradicts, are not deleted, SR30; a reset reported per record stops a listing, SR29). "Pending downloads"
-  (`PendingDownloadsTests`, portable, runs on Linux): a version download is asked for once while it waits and at most
-  the capacity at once (R20). Not covered: a
-  vault too large for one snapshot (`ReuploadRefusal.tooLarge` needs 64 MiB of records), CloudKit itself, and the
-  SwiftUI alert.
+  resets the store mid-run and still converges; in runs 1 and 2 every device publishes before the first reset, so each
+  is asked at its first sync after a reset and the check that someone was asked and answered holds for every seed; run 3
+  first resets the store once a device has merged the others' streams and published nothing, which is not asked and may
+  end their suspicions with an ordinary snapshot, and checks there that the devices converge and lose nothing. Mac only,
+  drafted and not compiled: "CloudKit transport" (the zone recreated by `startStoreAgain` alone, left alone when it
+  exists and found by a zone fetch and a one-record `BEGINSWITH` query, never `TRUEPREDICATE` (SR20), deleted first
+  after a key reset that only the records answer, the zone's metadata still fetching as the fake now models it (SR26),
+  under each of three readings of how a query reports the reset, for every query, only one asking for encrypted fields,
+  or per record (`ResetReporting`, SR29), saved even when that deletion finds no zone (SR20), nothing decided on a probe
+  query that fails after the zone fetched or on an empty zone (SR29), nothing created offline) and its adversarial suite
+  (a faked reset repeated; no deletion of a zone that answers; a zone another device started again between the two
+  looks, and a reset flag the second look contradicts, are not deleted, SR30; a reset reported per record stops a
+  listing, SR29). "Pending downloads" (`PendingDownloadsTests`, portable, runs on Linux): a version download is asked
+  for once while it waits and at most the capacity at once (R20). Not covered: a vault too large for one snapshot
+  (`ReuploadRefusal.tooLarge` needs 64 MiB of records), CloudKit itself, and the SwiftUI alert.
 - **"Adversarial: Apple adapters: CloudKit transport"** (`AdversarialCloudKitTransportTests`, Mac, over the fake
   database). A1 as the CloudKit store: records whose `name` disagrees with their ID, or whose names are outside the
   layout, are not listed and are refused when fetched; a payload in a plain field is never read, two payloads are
