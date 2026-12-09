@@ -446,7 +446,7 @@ final class AppModel {
             _ hook: String, _ done: String,
             _ body: @escaping @Sendable (UITestPeer, EmergencyKit) async throws -> Void
         ) async {
-            await runHook(hook, done: done) {
+            await runHook(hook, done: done) { _ in
                 let (uiTestPeer, session) = try self.uiTestPeerAndSession()
                 let kit = try await self.uiTestKit(session)
                 try await body(uiTestPeer, kit)
@@ -457,23 +457,36 @@ final class AppModel {
         /// (docs/04-test-plan.md §5): `started`, from its first statement and before anything is awaited, so a test
         /// can tell a tap that began nothing from a hook still at work; then `succeeded` with `done`, or `failed`
         /// with the error, which `perform` also shows as ever. A hook that cannot run at all fails the same way,
-        /// never silently.
-        private func runHook(_ hook: String, done: String, _ body: @MainActor () async throws -> Void) async {
+        /// never silently. `body` is given its run's number, counted here and nowhere else.
+        private func runHook(_ hook: String, done: String, _ body: @MainActor (_ run: Int) async throws -> Void) async {
             uiTestHookRuns += 1
             let run = uiTestHookRuns
             uiTestPeerStatus = "Started; not finished yet."
             uiTestHookReport = .init(run: run, hook: hook, phase: .started)
             await perform {
                 do {
-                    try await body()
-                    self.uiTestPeerStatus = done
-                    self.uiTestHookReport = .init(run: run, hook: hook, phase: .succeeded)
+                    try await body(run)
+                    self.uiTestHookEnded(run, hook: hook, phase: .succeeded, saying: done)
                 } catch {
-                    self.uiTestPeerStatus = "Failed: \(ErrorWording.message(for: error)) [\(error)]"
-                    self.uiTestHookReport = .init(run: run, hook: hook, phase: .failed)
+                    let words = "Failed: \(ErrorWording.message(for: error)) [\(error)]"
+                    self.uiTestHookEnded(run, hook: hook, phase: .failed, saying: words)
                     throw error
                 }
             }
+        }
+
+        /// Writes the end of run `run` to the status line, only if it is still the latest run begun: the line is the
+        /// latest run's (docs/04-test-plan.md §5), and an earlier run that ends after a later one began (a sharing
+        /// screen's hook buttons stay enabled while a hook works) would otherwise replace the later run's report, and
+        /// the test following that run would read it as never started or never finished. Such an earlier run's
+        /// failure still reaches the app's error line through `perform`. Every test's `runHook` waits for its run to
+        /// end before the next tap, so on a passing run no end is dropped.
+        private func uiTestHookEnded(
+            _ run: Int, hook: String, phase: AccessibilityID.Debug.HookReport.Phase, saying words: String
+        ) {
+            guard run == uiTestHookRuns else { return }
+            uiTestPeerStatus = words
+            uiTestHookReport = .init(run: run, hook: hook, phase: phase)
         }
 
         /// Why a UI-test hook could not run, or did not get its result onto the screen.
@@ -508,7 +521,7 @@ final class AppModel {
         /// The other person's account ID, for the invite screen's full code (`AccessibilityID.Invite.uiTestFill`):
         /// `fill` puts it in the field before the run reports `succeeded`.
         func uiTestFillHouseholdAccount(then fill: @MainActor (String) -> Void) async {
-            await runHook(AccessibilityID.Invite.uiTestFill, done: "Filled in their account ID.") {
+            await runHook(AccessibilityID.Invite.uiTestFill, done: "Filled in their account ID.") { _ in
                 let (uiTestPeer, session) = try self.uiTestPeerAndSession()
                 let accountID = try await uiTestPeer.householdAccountID(publishing: session.publicKeyBundle())
                 fill(accountID.uuidString)
@@ -517,7 +530,8 @@ final class AppModel {
 
         /// The other person accepts the last invitation the app issued as text.
         func householdAcceptsInvitation() async {
-            await runHook(AccessibilityID.Debug.householdAccept, done: "The other person accepted the invitation.") {
+            let done = "The other person accepted the invitation."
+            await runHook(AccessibilityID.Debug.householdAccept, done: done) { _ in
                 let (uiTestPeer, session) = try self.uiTestPeerAndSession()
                 guard let invitation = self.uiTestInvitation else { throw UITestHookError.noInvitation }
                 try await uiTestPeer.acceptInvitation(invitation, appBundle: session.publicKeyBundle())
@@ -534,7 +548,7 @@ final class AppModel {
         /// They type the vault sharing code the app shows; `screen` then takes their answer.
         func uiTestMemberJoins<Screen: SharingCodeScreen>(number: String, on screen: Screen) async {
             let done = "The household member typed the vault sharing code."
-            await runHook(AccessibilityID.Debug.memberJoins, done: done) {
+            await runHook(AccessibilityID.Debug.memberJoins, done: done) { _ in
                 let (uiTestPeer, session) = try self.uiTestPeerAndSession()
                 try await uiTestPeer.memberJoins(number: number, appBundle: session.publicKeyBundle())
                 try await self.uiTestScreenTakesAnswer(screen)
@@ -548,7 +562,7 @@ final class AppModel {
         func uiTestScan<Screen: SharingCodeScreen>(
             _ payload: @MainActor () async throws -> String?, into screen: Screen
         ) async {
-            await runHook(AccessibilityID.Debug.scanMember, done: "Scanned their screen.") {
+            await runHook(AccessibilityID.Debug.scanMember, done: "Scanned their screen.") { _ in
                 guard let shown = try await payload() else { throw UITestHookError.nothingToScan }
                 let before = (step: screen.step, error: screen.errorMessage)
                 await screen.cameraScanned(shown)
@@ -572,7 +586,7 @@ final class AppModel {
         /// The six digits their screen shows now, handed to `fill` for the screen's field.
         func uiTestMemberCode(then fill: @MainActor (String) -> Void) async {
             let done = "Filled in the confirmation code from their screen."
-            await runHook(AccessibilityID.Debug.fillMemberCode, done: done) {
+            await runHook(AccessibilityID.Debug.fillMemberCode, done: done) { _ in
                 let (uiTestPeer, _) = try self.uiTestPeerAndSession()
                 let code = try await uiTestPeer.memberCode()
                 fill(code)
@@ -582,7 +596,7 @@ final class AppModel {
         /// They type the six digits the app's screen shows.
         func uiTestMemberTypes(code: String) async {
             let done = "The household member typed the confirmation code."
-            await runHook(AccessibilityID.Debug.memberTypes, done: done) {
+            await runHook(AccessibilityID.Debug.memberTypes, done: done) { _ in
                 let (uiTestPeer, _) = try self.uiTestPeerAndSession()
                 try await uiTestPeer.memberTypes(code: code)
             }
@@ -590,7 +604,7 @@ final class AppModel {
 
         func uiTestMemberAcceptsSessionInvitation() async {
             let done = "The other person accepted the invitation."
-            await runHook(AccessibilityID.Debug.memberAcceptsSession, done: done) {
+            await runHook(AccessibilityID.Debug.memberAcceptsSession, done: done) { _ in
                 let (uiTestPeer, _) = try self.uiTestPeerAndSession()
                 try await uiTestPeer.memberAcceptsSessionInvitation()
             }
@@ -601,9 +615,7 @@ final class AppModel {
         /// reason reaches the status line (`uiTestMemberStoppedLooking`).
         func uiTestMemberStartsSession(then show: @MainActor (_ number: String, _ payload: String) -> Void) async {
             let done = "The household member started a vault sharing code session."
-            await runHook(AccessibilityID.Debug.memberStarts, done: done) {
-                // This run's number: `runHook` counted it and has awaited nothing since.
-                let run = self.uiTestHookRuns
+            await runHook(AccessibilityID.Debug.memberStarts, done: done) { run in
                 let (uiTestPeer, session) = try self.uiTestPeerAndSession()
                 let started = try await uiTestPeer.memberStartsSession(appBundle: session.publicKeyBundle()) {
                     [weak self] reason in self?.uiTestMemberStoppedLooking(reason, run: run)
@@ -638,7 +650,7 @@ final class AppModel {
 
         /// They invite the app's account inside the session; `screen` then takes the invitation.
         func uiTestMemberInvites<Screen: SharingCodeScreen>(on screen: Screen) async {
-            await runHook(AccessibilityID.Debug.memberInvites, done: "The household member sent the invitation.") {
+            await runHook(AccessibilityID.Debug.memberInvites, done: "The household member sent the invitation.") { _ in
                 let (uiTestPeer, _) = try self.uiTestPeerAndSession()
                 try await uiTestPeer.memberInvites()
                 try await self.uiTestScreenTakesAnswer(screen)

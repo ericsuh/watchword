@@ -268,11 +268,12 @@ enum AccessibilityID {
                     self.phase = phase
                 }
 
-                /// Parses a status line's value; `nil` for anything that is not exactly one report.
+                /// Parses a status line's value; `nil` for anything that is not exactly one report as `value` writes
+                /// it (a run number written otherwise, "+4" or "04", which `Int` would read, included).
                 init?(value: String) {
                     let parts = value.split(separator: " ", omittingEmptySubsequences: false)
-                    guard parts.count == 3, let run = Int(parts[0]), run > 0, !parts[1].isEmpty,
-                        let phase = Phase(rawValue: String(parts[2]))
+                    guard parts.count == 3, let run = Int(parts[0]), run > 0, String(run) == parts[0],
+                        !parts[1].isEmpty, let phase = Phase(rawValue: String(parts[2]))
                     else { return nil }
                     self.init(run: run, hook: String(parts[1]), phase: phase)
                 }

@@ -133,22 +133,39 @@
             try Self.checkPublished(try await peer.sync())
         }
 
-        /// A sync of theirs that returned instead of throwing, but published nothing and says so: the transport was
-        /// unreachable or stopped the sync, the device has been revoked, or its stream is taken or exhausted. Each
-        /// fails the hook that synced, rather than its `succeeded` claiming a change nobody else can see. Not
-        /// checked: `deviceNotRegistered`, `deferredUntilUnlock` and `awaitingNewPassword`, which a device enrolling,
-        /// or one that has just changed the password, may report on its way, and which a later app sync the test
-        /// asserts on would show.
+        /// A sync of theirs that returned instead of throwing, but published nothing, or stopped a stream, and says
+        /// so: the transport was unreachable or stopped the sync; the device has been revoked or is not registered; a
+        /// password change it has not been given; its stream's next number is taken, exhausted or not yet verified as
+        /// its own; or a stream stopped at a kind of record this version cannot read. Each fails the hook that synced,
+        /// rather than its `succeeded` claiming a change nobody else can see.
+        ///
+        /// One flag is not checked, and a run shows why: `deferredUntilUnlock`, which the whole account's report also
+        /// sets for a vault this device holds no key for, whose engine only downloads. The other device of the app's
+        /// account has no sharing configured, so no ledger for a shared vault and no key for one, and the tour's
+        /// password change, after its sharing section has shared one vault and joined another, reports it while the
+        /// change itself was published (the app's next sync sees it) and so was every other vault (each hook's path
+        /// run on Linux in a scratch package, review of PR #32, round 4). Nothing here locks either session: no
+        /// `lock()`, and no auto-lock event (`recordActivity`, `handle`) is handed to them.
         private static func checkPublished(_ report: SyncReport) throws {
             if report.transportUnavailable || report.transportFailure != nil {
                 let why = report.transportFailure.map { "\($0)" } ?? "unavailable"
                 throw Failure.syncDidNotPublish("the transport: \(why)")
             }
             if report.deviceRevoked { throw Failure.syncDidNotPublish("the device has been revoked") }
+            if report.deviceNotRegistered { throw Failure.syncDidNotPublish("the device is not registered") }
+            if report.awaitingNewPassword {
+                throw Failure.syncDidNotPublish("a password change it has not been given")
+            }
             if let taken = report.ownStreamConflict {
                 throw Failure.syncDidNotPublish("its stream's number \(taken) is taken")
             }
+            if let unverified = report.ownStreamUnverified {
+                throw Failure.syncDidNotPublish("its stream's number \(unverified) is not yet verified as its own")
+            }
             if report.ownStreamExhausted { throw Failure.syncDidNotPublish("its stream is exhausted") }
+            if report.requiresNewerVersion {
+                throw Failure.syncDidNotPublish("a stream stopped at a kind of record this version cannot read")
+            }
         }
 
         private func enrolled(kit: EmergencyKit) async throws -> VaultSession {

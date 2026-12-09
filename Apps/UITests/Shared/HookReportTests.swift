@@ -16,6 +16,27 @@ final class HookReportTests: XCTestCase {
         }
     }
 
+    /// Every field, against values written out by hand rather than by the writer: runs of one, two and three digits
+    /// (the tour begins more than ten runs in one launch), three hooks and every phase. A parser that ignored the run
+    /// or the hook, read only a run's first digit, or a writer that wrote a run's last digit only, fails here.
+    func testRunAndHookAndPhaseReadBackFieldByField() {
+        let cases: [(value: String, run: Int, hook: String, phase: Report.Phase)] = [
+            ("1 debug.peerPassword started", 1, AccessibilityID.Debug.peerPassword, .started),
+            ("9 debug.memberTypes succeeded", 9, AccessibilityID.Debug.memberTypes, .succeeded),
+            ("10 debug.memberInvites failed", 10, AccessibilityID.Debug.memberInvites, .failed),
+            ("11 debug.peerPassword succeeded", 11, AccessibilityID.Debug.peerPassword, .succeeded),
+            ("12 debug.memberTypes failed", 12, AccessibilityID.Debug.memberTypes, .failed),
+            ("123 debug.memberInvites started", 123, AccessibilityID.Debug.memberInvites, .started),
+        ]
+        for expected in cases {
+            let parsed = Report(value: expected.value)
+            XCTAssertEqual(parsed?.run, expected.run, "the run read from \"\(expected.value)\"")
+            XCTAssertEqual(parsed?.hook, expected.hook, "the hook read from \"\(expected.value)\"")
+            XCTAssertEqual(parsed?.phase, expected.phase, "the phase read from \"\(expected.value)\"")
+            XCTAssertEqual(Report(run: expected.run, hook: expected.hook, phase: expected.phase).value, expected.value)
+        }
+    }
+
     func testAnythingButExactlyOneReportIsRefused() {
         let malformed = [
             "",
@@ -31,6 +52,10 @@ final class HookReportTests: XCTestCase {
             "four debug.peerPassword started",
             "4 debug.peerPassword finished",
             "4 debug.peerPassword Started",
+            // A run number written otherwise than the writer writes it, which `Int` alone would read.
+            "+4 debug.peerPassword started",
+            "04 debug.peerPassword started",
+            "12x debug.peerPassword started",
         ]
         for value in malformed {
             XCTAssertNil(Report(value: value), "\"\(value)\" was read as a report")
@@ -47,5 +72,11 @@ final class HookReportTests: XCTestCase {
         XCTAssertFalse(report.isRun(of: AccessibilityID.Debug.memberTypes, after: 6))
         // Another hook's run, begun after the tap: not this tap's.
         XCTAssertFalse(report.isRun(of: AccessibilityID.Debug.memberInvites, after: 4))
+        // Runs past nine, as numbers: run 10 is begun after 9 runs and not after 10, run 12 after 2.
+        let tenth = Report(run: 10, hook: AccessibilityID.Debug.memberTypes, phase: .started)
+        XCTAssertTrue(tenth.isRun(of: AccessibilityID.Debug.memberTypes, after: 9))
+        XCTAssertFalse(tenth.isRun(of: AccessibilityID.Debug.memberTypes, after: 10))
+        let twelfth = Report(run: 12, hook: AccessibilityID.Debug.memberTypes, phase: .started)
+        XCTAssertTrue(twelfth.isRun(of: AccessibilityID.Debug.memberTypes, after: 2))
     }
 }

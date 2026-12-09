@@ -46,13 +46,15 @@ extension XCUIApplication {
         file: StaticString = #filePath, line: UInt = #line
     ) -> XCUIElement {
         let target = element(identifier)
-        // The window and the frontmost bar's foot, asked for at most once a call and only for a form row.
+        // The window's frame, asked for at most once a call (iOS: it does not move while the form scrolls) and kept
+        // for every check of the call; the frontmost bar's foot, asked for at most once a call and only for a form
+        // row in the window's top quarter.
         var bars = TopBars()
         func underBar(_ frame: CGRect) -> Bool {
             guard position != .anywhere else { return false }
             return underTopBar(frame, bars: &bars)
         }
-        func inView(_ frame: CGRect) -> Bool { isVisible(frame, of: target) && !underBar(frame) }
+        func inView(_ frame: CGRect) -> Bool { isVisible(frame, of: target, window: &bars.window) && !underBar(frame) }
         var frame = presentFrame(of: target)
         // Not there yet (the screen it is on is still arriving) is waited for once, before anything is scrolled.
         if frame == nil, target.appears(within: 2) { frame = presentFrame(of: target) }
@@ -84,21 +86,25 @@ extension XCUIApplication {
                 // Under the bar (or above the sheet): back, whichever way the caller expected it.
                 scroll(towardsEnd: false, to: identifier)
             } else {
-                scroll(towardsEnd: direction(toward: target, at: frame) ?? towardsEnd, to: identifier)
+                let way = direction(toward: target, at: frame, window: &bars.window)
+                scroll(towardsEnd: way ?? towardsEnd, to: identifier)
             }
         }
         let last = presentFrame(of: target)
         if let last, inView(last), target.canBeHit { return target }
+        let failure: String?
         if !target.appears(within: 2) {
-            attachTree("reveal \(identifier)", target: identifier)
-            XCTFail("\(identifier) was not found", file: file, line: line)
+            failure = "\(identifier) was not found"
         } else if let last, underBar(last) {
-            attachTree("reveal \(identifier)", target: identifier)
-            XCTFail("\(identifier) is under the screen's top bar", file: file, line: line)
+            failure = "\(identifier) is under the screen's top bar"
         } else if !mayBeDisabled, !waitUntilHittable(target, timeout: 2) {
             // In the hierarchy but not reachable: off the screen, or under a sheet that is still there.
-            attachTree("reveal \(identifier)", target: identifier)
-            XCTFail("\(identifier) is not hittable", file: file, line: line)
+            failure = "\(identifier) is not hittable"
+        } else {
+            failure = nil
+        }
+        if let failure {
+            failShowingHookStatus(failure, tree: "reveal \(identifier)", target: identifier, file: file, line: line)
         }
         return target
     }
@@ -186,19 +192,24 @@ extension XCUIApplication {
     /// along the foot of its form, so a row is judged against its own container (`visibleFrame(for:)`).
     func isOnScreen(_ element: XCUIElement) -> Bool {
         guard let frame = presentFrame(of: element) else { return false }
-        return isVisible(frame, of: element)
+        var window: CGRect?
+        return isVisible(frame, of: element, window: &window)
     }
 
-    /// Whether the middle of `frame`, `element`'s own, is inside the area where `element` can be seen.
-    private func isVisible(_ frame: CGRect, of element: XCUIElement) -> Bool {
-        let visible = visibleArea(for: element)
+    /// Whether the middle of `frame`, `element`'s own, is inside the area where `element` can be seen. `window` keeps
+    /// the window's frame (`visibleArea`) for a caller that checks more than once (`reveal`).
+    private func isVisible(_ frame: CGRect, of element: XCUIElement, window: inout CGRect?) -> Bool {
+        let visible = visibleArea(for: element, window: &window)
         return !frame.isEmpty && !visible.isEmpty && visible.contains(CGPoint(x: frame.midX, y: frame.midY))
     }
 
     /// The area `isOnScreen` judges by: the window kept clear of its edges on iOS, the element's container on macOS.
-    private func visibleArea(for element: XCUIElement) -> CGRect {
+    /// On iOS the window's frame is taken from `window` if it holds one, and kept there if it is asked for (a query).
+    private func visibleArea(for element: XCUIElement, window: inout CGRect?) -> CGRect {
         #if os(iOS)
-            return windowFrame.insetBy(dx: 0, dy: Self.edgeMargin)
+            let frame = window ?? windowFrame
+            window = frame
+            return frame.insetBy(dx: 0, dy: Self.edgeMargin)
         #else
             return visibleFrame(for: element)
         #endif
@@ -207,12 +218,12 @@ extension XCUIApplication {
     /// Which way to scroll to bring `element`, whose frame is `frame`, into view: towards the end if it is below, back
     /// if it is above, `nil` if it is in view, has no frame, or is in no scrolling container (then scrolling would not
     /// move it).
-    private func direction(toward element: XCUIElement, at frame: CGRect) -> Bool? {
+    private func direction(toward element: XCUIElement, at frame: CGRect, window: inout CGRect?) -> Bool? {
         #if os(macOS)
             guard container(of: element) != nil else { return nil }
         #endif
         // On iOS, off the window's edge is out of the form's view: a toolbar item never is.
-        let visible = visibleArea(for: element)
+        let visible = visibleArea(for: element, window: &window)
         guard !frame.isEmpty, !visible.isEmpty else { return nil }
         if frame.midY > visible.maxY { return true }
         if frame.midY < visible.minY { return false }
@@ -223,8 +234,9 @@ extension XCUIApplication {
     /// it is not drawn (a sheet's list runs under the bar) or is outside the sheet altogether: always false on macOS,
     /// where a sheet's form is its own scroll view and `visibleFrame(for:)` judges by it. The bar is asked for only
     /// when the row's middle is in the upper quarter of the window, which no bar reaches below, and at most once per
-    /// `barFoot` (two queries: the bars, then one snapshot); the last bar listed is the frontmost, as sheets nest. No
-    /// bar, or one gone before its snapshot, leaves the window's own check.
+    /// `reveal` (two queries: the bars, then one snapshot); the window's frame is the one `reveal`'s visibility check
+    /// already holds (`bars.window`), so this asks nothing more of a row lower down. The last bar listed is the
+    /// frontmost, as sheets nest. No bar, or one gone before its snapshot, leaves the window's own check.
     private func underTopBar(_ frame: CGRect, bars: inout TopBars) -> Bool {
         #if os(iOS)
             guard !frame.isEmpty else { return false }
@@ -242,8 +254,9 @@ extension XCUIApplication {
         #endif
     }
 
-    /// What `underTopBar` has asked within one `reveal`: the window's frame, and the frontmost bar's foot (`.some(nil)`
-    /// when there is no bar). Neither moves while a form scrolls.
+    /// What `reveal` has asked within one call: the window's frame (by its visibility check, and read again by
+    /// `underTopBar`), and the frontmost bar's foot (`.some(nil)` when there is no bar). Neither moves while a form
+    /// scrolls.
     struct TopBars {
         var window: CGRect?
         var foot: CGFloat??
@@ -435,10 +448,13 @@ extension XCUIApplication {
     func tapWhenEnabled(_ identifier: String, file: StaticString = #filePath, line: UInt = #line) {
         // A disabled control may not count as hittable, so it is only required to be there until it is enabled.
         let target = reveal(identifier, mayBeDisabled: true, file: file, line: line)
-        XCTAssertTrue(waitUntilEnabled(target, timeout: 15), "\(identifier) stayed disabled", file: file, line: line)
+        if !waitUntilEnabled(target, timeout: 15) {
+            failShowingHookStatus(
+                "\(identifier) stayed disabled", tree: "tap \(identifier)", target: identifier, file: file, line: line)
+        }
         if !waitUntilHittable(target, timeout: 3) {
-            attachTree("tap \(identifier)", target: identifier)
-            XCTFail("\(identifier) is not hittable", file: file, line: line)
+            failShowingHookStatus(
+                "\(identifier) is not hittable", tree: "tap \(identifier)", target: identifier, file: file, line: line)
         }
         target.click()
     }
@@ -499,8 +515,9 @@ extension XCUIApplication {
                 scroll(towardsEnd: true, to: identifier)
             }
             if !match.appears(within: max(1, timeout - 3)) {
-                attachTree("text \(text) in \(identifier)", target: identifier)
-                XCTFail("no \(identifier) containing \(text)", file: file, line: line)
+                failShowingHookStatus(
+                    "no \(identifier) containing \(text)", tree: "text \(text) in \(identifier)", target: identifier,
+                    file: file, line: line)
             }
         }
     }
@@ -536,10 +553,9 @@ extension XCUIApplication {
         }
         let button = reveal(identifier, at: position, file: file, line: line)
         guard waitUntilEnabled(button, timeout: 15) else {
-            attachTree("run \(identifier)", target: identifier)
-            XCTFail(
-                "\(identifier) stayed disabled: the app is still busy with something else; the status line reads "
-                    + "\(hookStatusNow().description)", file: file, line: line)
+            failShowingHookStatus(
+                "\(identifier) stayed disabled: the app is still busy with something else", tree: "run \(identifier)",
+                target: identifier, file: file, line: line)
             return
         }
         guard let runs = UIQuery.tolerating("value", { button.value as? String }).flatMap({ Int($0) }) else {
@@ -637,19 +653,54 @@ extension XCUIApplication {
     func waitForStep(
         _ identifier: String, within timeout: TimeInterval, file: StaticString = #filePath, line: UInt = #line
     ) {
-        guard !element(identifier).appears(within: timeout) else { return }
-        attachTree("step \(identifier)", target: identifier)
-        XCTFail(
-            "\(identifier) did not appear within \(Int(timeout)) s; the UI-test status line reads "
-                + "\(hookStatusNow().description)", file: file, line: line)
+        waitForStep(element(identifier), named: identifier, target: identifier, within: timeout, file: file, line: line)
+    }
+
+    /// `waitForStep` for a step found by a predicate (`named` is what the failure calls it; `target`, its identifier
+    /// if it has one, for the tree), or on a screen that has no status line (`statusIn: .settings`: a vault's members,
+    /// the vaults list), where the line is read from Settings once the wait has failed.
+    func waitForStep(
+        _ step: XCUIElement, named name: String, target: String? = nil, within timeout: TimeInterval,
+        statusIn place: HookStatusPlace = .screen, file: StaticString = #filePath, line: UInt = #line
+    ) {
+        guard !step.appears(within: timeout) else { return }
+        failShowingHookStatus(
+            "\(name) did not appear within \(Int(timeout)) s", tree: "step \(name)", target: target, statusIn: place,
+            file: file, line: line)
+    }
+
+    /// Where a failure reads the UI-test status line: on the screen shown (the line is the last row of a sharing
+    /// screen, and of Settings' hook section), or in Settings, for an account screen that has none.
+    enum HookStatusPlace {
+        case screen
+        case settings
+    }
+
+    /// Fails the test with `message`, the element tree attached first (`reason`, `target`), and the UI-test status line
+    /// as it reads now (`hookStatusNow`): every step helper fails this way (`reveal`, `tapWhenEnabled`, `waitForText`,
+    /// `waitForStep`, `runHook`), so that in a vault sharing code flow no wait fails without saying how the last hook
+    /// ended and whether the household member's screen stopped looking (docs/04-test-plan.md §5). Asked only once the
+    /// test is failing, so it costs a passing step nothing; on a screen with no line it says so.
+    func failShowingHookStatus(
+        _ message: String, tree reason: String, target: String?, statusIn place: HookStatusPlace = .screen,
+        file: StaticString = #filePath, line: UInt = #line
+    ) {
+        attachTree(reason, target: target)
+        let status: HookStatus
+        switch place {
+        case .screen: status = hookStatusNow(towardsEnd: true)
+        case .settings: status = hookStatusInSettings()
+        }
+        XCTFail("\(message); the UI-test status line reads \(status.description)", file: file, line: line)
     }
 
     /// The UI-test status line as it reads now, for a failure's message: scrolled to, at most four times, if the form
-    /// has not built it (harmless once the test is failing), and nothing if no hook has drawn it.
-    private func hookStatusNow() -> HookStatus {
+    /// has not built it (harmless once the test is failing), towards the form's end (a sharing screen's line) or back
+    /// (Settings', at its top), and nothing if no hook has drawn it.
+    private func hookStatusNow(towardsEnd: Bool) -> HookStatus {
         let line = staticTexts[AccessibilityID.Debug.peerStatus].firstMatch
         for _ in 0..<4 where !line.isPresent {
-            scroll(towardsEnd: true, to: AccessibilityID.Debug.peerStatus)
+            scroll(towardsEnd: towardsEnd, to: AccessibilityID.Debug.peerStatus)
         }
         var status = HookStatus()
         if line.isPresent, let snapshot = try? line.snapshot() {
@@ -657,6 +708,18 @@ extension XCUIApplication {
             status.value = (snapshot.value as? String) ?? ""
         }
         return status
+    }
+
+    /// The status line as Settings shows it, for a failure on an account screen that has none: the screen's sheet is
+    /// closed first with its Done button, if it has one, without failing if it does not close (the test is failing
+    /// already, and the message is this failure's), then the line is read at the top of Settings.
+    private func hookStatusInSettings() -> HookStatus {
+        let done = buttons[AccessibilityID.screenDone].firstMatch
+        if done.isPresent, done.canBeHit {
+            done.click()
+            _ = done.disappears(within: 5)
+        }
+        return hookStatusNow(towardsEnd: false)
     }
 
     /// Whether a hook run has begun since `button` said `runs`: its value, the launch's count of runs, has risen. A

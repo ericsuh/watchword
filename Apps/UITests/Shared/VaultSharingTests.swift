@@ -23,7 +23,9 @@ final class VaultSharingTests: XCTestCase {
             NSPredicate(
                 format: "identifier BEGINSWITH %@ AND NOT identifier ENDSWITH %@", "vault.member.Member ", ".role")
         ).firstMatch
-        XCTAssertTrue(member.appears(within: 15), app.debugDescription)
+        // On a timeout, the status line (read from Settings, since the vault's screen has none) says how the last
+        // hook ended.
+        app.waitForStep(member, named: "a member of \(vault)", within: 15, statusIn: .settings)
         let shown = app.descendants(matching: .any).matching(
             NSPredicate(format: "identifier BEGINSWITH %@ AND identifier ENDSWITH %@", "vault.member.Member ", ".role")
         ).firstMatch
@@ -145,8 +147,8 @@ final class VaultSharingTests: XCTestCase {
             // This device's own account check is the form's last row, under the scan's question and the stand-in's
             // buttons: on an iPhone it is below the fold, and a grouped form on iOS builds rows only as they scroll
             // into view, so it is scrolled to before it is asked about (CI run 44387442462 asked with `exists`).
+            // `reveal` waits for it as it scrolls, and a failure there carries the status line too.
             app.reveal(AccessibilityID.Accept.ownAccount, at: .below, mayBeDisabled: true)
-            app.waitForStep(AccessibilityID.Accept.ownAccount, within: 5)
             app.runHook(AccessibilityID.Debug.memberTypes, at: .top, expecting: "typed the confirmation code")
             app.tapWhenEnabled(AccessibilityID.Accept.confirmScan)
             app.waitForStep(AccessibilityID.Accept.awaitingInvitation, within: 15)
@@ -189,9 +191,8 @@ final class VaultSharingTests: XCTestCase {
 
         app.syncNow(expecting: ".")
         app.openScreen(AccessibilityID.Settings.vaults)
-        XCTAssertTrue(
-            app.element(AccessibilityID.Vaults.row("Shared by the household member")).appears(within: 20),
-            app.debugDescription)
+        let joinedRow = AccessibilityID.Vaults.row("Shared by the household member")
+        app.waitForStep(app.element(joinedRow), named: joinedRow, target: joinedRow, within: 20, statusIn: .settings)
         app.closeScreen()
     }
 }

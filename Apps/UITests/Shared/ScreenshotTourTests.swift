@@ -241,7 +241,9 @@ final class ScreenshotTourTests: XCTestCase {
             NSPredicate(
                 format: "identifier BEGINSWITH %@ AND NOT identifier ENDSWITH %@", "vault.member.Member ", ".role")
         ).firstMatch
-        XCTAssertTrue(member.appears(within: 15), app.debugDescription)
+        // The member is listed once the app's sync has their acceptance: on a timeout, the status line (read from
+        // Settings, since the vault's screen has none) says how the last hook ended.
+        app.waitForStep(member, named: "a member of Household", within: 15, statusIn: .settings)
         Screens.capture(
             "vault-members", in: app, showing: "The shared vault's members: the owner and the person invited")
         // The full code, behind the start screen's secondary action.
@@ -250,7 +252,8 @@ final class ScreenshotTourTests: XCTestCase {
         XCTAssertTrue(app.element(AccessibilityID.Invite.account).appears(within: 10), app.debugDescription)
         app.runHook(AccessibilityID.Invite.uiTestFill, at: .below, expecting: "their account ID")
         app.tapWhenEnabled(AccessibilityID.Invite.lookUp)
-        XCTAssertTrue(app.element(AccessibilityID.Invite.invitee).appears(within: 15), app.debugDescription)
+        // The lookup finds the bundle the hook published.
+        app.waitForStep(AccessibilityID.Invite.invitee, within: 15)
         app.closeScreen()
 
         app.openScreen(AccessibilityID.Settings.vaults)
