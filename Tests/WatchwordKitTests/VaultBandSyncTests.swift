@@ -18,7 +18,8 @@ extension BandKeyringPair {
         let adapter = VaultSyncAdapter(session: vault.session)
         return BandSyncEngine(
             vaultID: vaultID, deviceID: deviceID, store: vault.store, stateStore: InMemoryBandStateStore(),
-            transport: transport, keyring: adapter, merger: ItemRecordMerger(sealer: adapter, deviceID: deviceID),
+            transport: transport, keyring: VaultBandKeyring(session: vault.session),
+            merger: ItemRecordMerger(sealer: adapter, deviceID: deviceID),
             configuration: BandSyncConfiguration(schemaVersions: [.item: ItemCodec.schemaVersion]))
     }
 }
@@ -106,7 +107,8 @@ struct VaultBandSyncTests {
             let fresh = BandSyncEngine(
                 vaultID: pair.vaultID, deviceID: deviceA, store: pair.a.store, stateStore: InMemoryBandStateStore(),
                 transport: transport, keyring: pair.keyringA,
-                merger: ItemRecordMerger(sealer: pair.keyringA, deviceID: deviceA), configuration: configuration)
+                merger: ItemRecordMerger(sealer: VaultSyncAdapter(session: pair.a.session), deviceID: deviceA),
+                configuration: configuration)
             let report = try await fresh.sync()
             if limit == measured.count + overhead {
                 #expect(report.bandsWritten.contains(index) && report.ownBandsTooLarge.isEmpty)

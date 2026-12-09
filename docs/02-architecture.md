@@ -1717,9 +1717,11 @@ upload is done only when every vault the plan named ran and nothing is still ask
 ### 7.11 The band keyring (ADR 0011 phase 2, first slice; as built, not wired in)
 
 ADR 0011 proposes state sync in band files beside the log; phase 1 built `BandSyncEngine` in `WatchwordSync` over the
-`BandKeyring` port and fakes. This slice gives the port its production implementation: `VaultSyncAdapter`, the log's
-keyring (§7.6), conforms to `BandKeyring` too (`VaultSession+Bands.swift`). Nothing in `VaultSession` runs a band
-engine yet; the engine switch is a later slice. Built and tested on Linux only (swift-crypto over BoringSSL, ADR 0006).
+`BandKeyring` port and fakes. This slice gives the port its production implementation: `VaultBandKeyring`, beside the
+log's keyring (`VaultSyncAdapter`, §7.6), in `VaultSession+Bands.swift`. It is a type of its own because the band port's
+registry reads throw and the log's `SyncKeyring.retiredAuthors` does not, and one type cannot witness both (the merge of
+PR #24's round 20, review K10-1). Nothing in `VaultSession` runs a band engine yet; the engine switch is a later slice.
+Built and tested on Linux only (swift-crypto over BoringSSL, ADR 0006).
 
 - **One adapter, the same rules.** It holds the session and never a key; every key operation reads the keys after its
   last suspension and throws `SyncKeyringError.locked` once `lock()` has run.
@@ -1818,10 +1820,15 @@ engine yet; the engine switch is a later slice. Built and tested on Linux only (
   `bandStoreError`): a `StorageFailure` as it is, anything else `SyncKeyringError.other`, a stop; the registry's own
   answer that it cannot be evaluated stays `trustedKeyUnavailable`. Passed through, a store's `EnvelopeError` at the
   directory read refused this device's own band's copy for its bytes, and the band was written over it, losing a version
-  only that copy held after a rollback (A8). The keyring's ports that cannot throw (`trustedAuthors`,
-  `verificationEpoch`, `retiredAuthors`) answer a failed read with nothing trusted, an epoch that differs (a refetch)
-  and nothing retired, none of which refuses anything; a publish writes a band only after verifying its copy, which
-  then stops on the same failure.
+  only that copy held after a rollback (A8). The registry's three reads (`trustedAuthors`, `verificationEpoch`,
+  `retiredAuthors`) throw since the merge of PR #24's round 20 (review K10-1): the store's errors mapped the same way,
+  and a registry that cannot be evaluated (no account, an anchor or signing key unreadable, a row the anchor names
+  missing) `VaultError.deviceRegistryUnavailable`. They used to answer a failed read with nothing (`try?`), and
+  "nothing retired" made a retired carrier look live, so the stash join let its version go to bands nobody fetches
+  again. The engine takes any error from them but a `StorageFailure` for the keyring's failure (`registry(_:)`,
+  `.other`), asked before the pass's state changes and reported as a stop: the pull's three before the refusal epoch
+  resets anything, the stash join's before its copy of the state, `fetchAndJoin`'s before the band loop, a publish's
+  hand-on through `keyed`.
   (Review K6-2: an error of no known type used to stop the pass at the join's read and be thrown at every
   other call, while the docs said both. Review K7-1: an error of a known type kept that type's meaning, so at a join's
   read an own band's version was refused for its bytes and, with the quarantine full, lost, or stashed for a "lock",
@@ -1839,8 +1846,8 @@ engine yet; the engine switch is a later slice. Built and tested on Linux only (
   refused with the record and kept aside); a transport's own errors keep their handling where the transport is called
   (listing, fetch, put), and those calls are inside no catch that asks. Every stop leaves the saved state as it was
   committed before the band, retry or join in hand, with two exceptions: a stop at the seal leaves the counter that
-  write reserved used (`BandSyncState.counter`), as `locked` there does (review K3-6), harmless since readers' high water
-  and floors come from written bands and no band names the counter; and a stop met placing a committed join's own
+  write reserved used (`BandSyncState.counter`), as `locked` there does (review K3-6), harmless since readers' high
+  water and floors come from written bands and no band names the counter; and a stop met placing a committed join's own
   writes (below). A local storage failure is not the keyring's: any `StorageFailure` (`SQLiteRecordStore` lets its
   connection's failure through, and a keyring or merger that reads the store passes it on) ends the sync as a thrown
   error, as in the log engine, at every keyring call whose answer the pass uses, the key a join places its own writes
@@ -1862,14 +1869,14 @@ engine yet; the engine switch is a later slice. Built and tested on Linux only (
   `settle` included (review K7-2), and the keys stay saved, and marks that band alone. Of the merge of PR #24's tenth
   round: a stash entry this device has not opened (review finding R10-1) is
   admitted, and where its carrier is retired here its band placed, inside the stash join's own catches, so a stop at
-  either leaves it unopened and nothing of that join committed. At a merger call only the merger's verdict on the bytes is the bytes'
-  (`BandAdmissionError.doesNotOpen`, review finding K4-1); `notPermitted` reached through the merger ends the pass, as
-  at every merger call; a storage failure is thrown; a lock or a key not held defers; and every other failure of the
-  merger's, `SyncKeyringError.other` and an error of a type the engine does not know included, is the reader's own
-  (`admissionFailed` at `admit`, `mergeFailed` at a merge): the version is kept aside for now and its band fetched
-  again, or, in an own band, it is kept in the stash under this device, unmarked and named (review finding R10-4),
-  and the band is written without it until it opens (review finding R12-1; until PR #24's round 12 the band was not
-  written while the version did not open). The parking of an own
+  either leaves it unopened and nothing of that join committed. At a merger call only the merger's verdict on the
+  bytes is the bytes' (`BandAdmissionError.doesNotOpen`, review finding K4-1); `notPermitted` reached through the merger
+  ends the pass, as at every merger call; a storage failure is thrown; a lock or a key not held defers; and every other
+  failure of the merger's, `SyncKeyringError.other` and an error of a type the engine does not know included, is the
+  reader's own (`admissionFailed` at `admit`, `mergeFailed` at a merge): the version is kept aside for now and its band
+  fetched again, or, in an own band, it is kept in the stash under this device, unmarked and named (review finding
+  R10-4), and the band is written without it until it opens (review finding R12-1; until PR #24's round 12 the band was
+  not written while the version did not open). The parking of an own
   band's versions out of reach (review K3-2) asks the merger the same way. Review finding R10-2 changes what the merger
   answers, not how the engine reads it: a record naming a key ID the reader holds for another vault is the bytes'
   (`doesNotOpen`), one naming a key it does not hold at all its own (`admissionFailed`).
@@ -1921,14 +1928,14 @@ engine yet; the engine switch is a later slice. Built and tested on Linux only (
   remembered, not written, and fetched again at the next pull, alone or not (`heldBandThenLaterBand`, and
   `pastTheShareThenStopInTheBand`'s pull alone). Each of the three arms that hold a band replaces
   (`heldBandReplacesItsPassedOverEntries`, run once per arm, PR #24's review finding R15-1); here the catch-all's
-  not-opened arm is reached only by the keyring's digest at `checkBand` throwing an error of a type the engine knows
+  not-opened arm was reached only by the keyring's digest at `checkBand` throwing an error of a type the engine knows
   that is neither a stop, a deferral nor the bytes', outside the keyring's contract (a record store's error of any type
-  but a `StorageFailure` is a stop, review K7-1), so it is defence in depth, but not unreachable, as the merge of round
-  13 took it to be. Of the merge of PR #24's fifteenth round: the base's test, run once per arm, is the one kept; its
-  store-failure case throws `mergeFailed` here, where the base's store throws an error of no known type, which here
-  would stop the sync before the arm (`unclassifiedStoreFailureStopsBeforeTheShare`); since review K7-1 the case is
-  `knownErrorBeforeAdmission` and the digest throws it, the store's error being a stop too; and every case also checks
-  that the
+  but a `StorageFailure` is a stop, review K7-1), and since the merge of PR #24's round 20 the band check maps that too
+  (`checkedBand`), so no port reaches it: defence in depth, and the test runs the two arms that remain. Of the merge of
+  PR #24's fifteenth round: the base's test, run once per arm, is the one kept; its store-failure case throws
+  `mergeFailed` here, where the base's store throws an error of no known type, which here would stop the sync before the
+  arm (`unclassifiedStoreFailureStopsBeforeTheShare`); since review K7-1 the case is `knownErrorBeforeAdmission` and the
+  digest throws it, the store's error being a stop too; and every case also checks that the
   pass neither stopped nor locked (the test is `unclassifiedStoreFailureStopsBeforeTheShare` since review K6-5, which
   found its old name, "holds the band", describing what it does not). Of the merge of PR #24's sixteenth round: the
   base's K6-1 (`StashedEntries.unjoined`, kept by `keep`, `park`, `stashUnopened` and `unstash`) merged as it is, and
@@ -1936,8 +1943,8 @@ engine yet; the engine switch is a later slice. Built and tested on Linux only (
   `intrinsicPlacementErrorKeepsTheEntryStashed` expects the report here (`stoppedBy == .other`, nothing refused) where
   the base throws `keyringFailure`, and `intrinsicSettlePlacementStopsAndKeepsTheKey` pins `settle`'s placement the
   same way; an error of a type the engine knows before admission stashes the version unopened, in the state the band
-  saves (review K6-4; since review K7-1 the keyring's digest throws it,
-  `knownKeyringErrorBeforeAdmissionStashesTheVersion`, since the store's would be a stop), and with room in the share
+  saves (review K6-4; after review K7-1 the keyring's digest threw it, since the store's would be a stop, and after
+  the merge of round 20 that is a stop too, `knownKeyringErrorBeforeAdmissionStopsTheSync`), and with room in the share
   costs that version alone, without holding the band (review K8-1). Of the merge of PR #24's
   seventeenth round: the stash's marks are settled at every load (`settleMarks` in `loadSettledState`, saved before
   anything else, beside this branch's `stored` settling of pending deletions) and, since the eighteenth, settled again
@@ -1950,28 +1957,33 @@ engine yet; the engine switch is a later slice. Built and tested on Linux only (
   own bytes (round 18's `refusesTheEntry`, narrowed by the nineteenth) leaves the own slot with its mark from the
   catch-all arms, and no stop (the keyring's `.other` or `notPermitted`, an error of no known type, a `StoreStop`, a
   `StorageFailure`) takes an entry out, because no stop is of an intrinsic type: each boundary maps what a port throws
-  outside its contract (`stored`, the keyring's `bandStoreRead`, `aboutTheCurrentKey`, `admitted`), whatever the order
-  of the arms (review K9-2). A stop met later in the same copy discards the eviction with the state; a lock met later
-  commits what the run joined and saves it, the eviction beside its keep-aside, as a lock does everywhere (K5-2,
-  review K9-4); `settle`'s saving stop saves an eviction only beside its keep-aside, which an eviction needs since the
-  nineteenth round (`settleStopSavesAnEvictionBesideItsKeepAside`, in the stash join, review K9-3). The stash join
-  refuses an entry that does not parse, a step that calls no port, and a stop later in that join discards the refusal
-  (`knownStoreErrorInTheStashJoinKeepsTheEntry`); and the repairing settle sits after this branch's `contents` and
-  `handOn` reads, with no stash write between the reservation's save and the `put`. Of the merge of PR #24's
+  outside its contract (`stored`, `aboutTheCurrentKey`, `admitted`, and `checkedBand` for the band check's digest; the
+  keyring's `bandStoreRead` maps its own store reads, which are about a band or the registry, never a record), whatever
+  the order of the arms (review K9-2). A stop met later in the same copy discards the eviction with the state; a lock
+  met later commits what the run joined and saves it, the eviction beside its keep-aside, as a lock does everywhere
+  (K5-2, review K9-4); `settle`'s saving stop saves an eviction only beside its keep-aside, which an eviction needs
+  since the nineteenth round (`settleStopSavesAnEvictionBesideItsKeepAside`, in the stash join, review K9-3). The stash
+  join refuses an entry that does not parse, a step that calls no port, and a stop later in that join discards the
+  refusal (`knownStoreErrorInTheStashJoinKeepsTheEntry`); and the repairing settle sits after this branch's `contents`
+  and `handOn` reads, with no stash write between the reservation's save and the `put`. Of the merge of PR #24's
   nineteenth round: an entry leaves a slot this device writes into its bands only for a refusal of its bytes alone
   (U5's ceiling) made by the entry's own checks, once the quarantine holds it and never where marked opened
-  (`unstashRefused`); a version refused for a reason that may be the reader's stays on the device, in the stash where
-  the quarantine has no room (the record loop, the parking loop); a restore's former device ID keeps its slots' marks
-  (`formerDevices`). On this branch `band(of:)` passes the keyring's digest answer through (K5-1), and nothing the band
-  check throws, of whatever type, evicts an entry (review K9-1, `bandCheckAnswerTakesNothingOutOfTheOwnSlot`): the
-  production keyring throws only `SyncKeyringError`s there, none the bytes' alone, and `RefusalSource.bandCheck` guards
-  against one outside its contract; the answer is still named as the record's reason and kept aside (open); the parking loop's new arm keeps into its copy of the state, which it
-  saves; and the stop test (`refusedEntryStaysThroughAStop`) covers a lock and the merger's stop and lock, in the record
-  loop and inside the retry (K9-2), and `evictionIsSavedOnlyWithTheRunThatMakesIt` a stop and a lock met after an
-  eviction in the same copy (K9-4).
-  A held band costs two fetches, joins and passes over the stash per `sync()`, and
-  is named twice in `deferred`, which lists occasions (R15-2), only where the pull neither locks nor stops: after one
-  that does, `sync()` publishes nothing, so the band is fetched once.
+  (`unstashRefused`); a version refused for a reason that may be the reader's stays on the device, in the stash (the
+  record loop, the parking loop; since the twentieth round whatever the quarantine holds, R19-6); a restore's former
+  device ID keeps its slots' marks (`formerDevices`), and its slot keeps them in the stash join too (R19-1). Nothing
+  the band check throws evicts an entry (review K9-1): only U5's ceiling does, and only the entry's own checks throw it.
+  Since the merge of the twentieth round the band check's keyring answer is not the record's at all (K9's residual,
+  `checkedBand`): `band(of:)` passes the digest's answer through, and the band check takes anything but a number, a
+  deferral, a stop or a storage failure for the keyring's failure, a stop, so it takes no quarantine place and is not
+  named as the record's reason (`bandCheckAnswerTakesNothingOutOfTheOwnSlot`,
+  `bandCheckAnswerOnAPassedOverEntryIsAStop`); K5-1's `authenticationFailed` is judged at `openBand`, before any record
+  is checked. The parking loop's new arm keeps into its copy of the state, which it saves; and the stop test
+  (`refusedEntryStaysThroughAStop`) covers a lock and the merger's stop and lock, in the record loop and inside the
+  retry (K9-2), and `evictionIsSavedOnlyWithTheRunThatMakesIt` a stop and a lock met after an eviction in the same copy
+  (K9-4); since review K10-2 the stop test also counts the merger's admissions, so a lock in the retry taken for a key
+  not held (admitted again by the parking loop) fails it. A held band costs two fetches, joins and passes over the stash
+  per `sync()`, and is named twice in `deferred`, which lists occasions (R15-2), only where the pull neither locks nor
+  stops: after one that does, `sync()` publishes nothing, so the band is fetched once.
 - **Open.** A band entry's `device` (who wrote the record version) is the carrier's claim, not authenticated per entry;
   the carrier itself is bound twice (the context's record ID and the signed name). `verifyBand` evaluates this
   account's registry only and does not ask whether an author's ID commits to the account (Z157, Z162): right for a

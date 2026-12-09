@@ -845,20 +845,18 @@ extension AdversarialBandSyncTests {
 /// copy left unread) and R14-4 (what pins the share). Part of "Adversarial: sync state (prototype)".
 extension AdversarialBandSyncTests {
     /// The arm of the record loop that finds an own band's version not opened past the share of unopened versions
-    /// (review finding R15-1): each sets the band held, and each must replace.
+    /// (review finding R15-1): each sets the band held, and each must replace. The third arm, the catch-all's
+    /// not-opened branch (the base's `storeFailure` case), is reached by no port on the band keyring's branch: a record
+    /// store's error of any type but a `StorageFailure` is a stop there (`unclassifiedStoreFailureStopsBeforeTheShare`,
+    /// `knownStoreErrorAtAJoinsReadStopsTheSync`, review K7-1), and since the merge of PR #24's round 20 so is the
+    /// keyring's digest answer at `checkBand` that is not a number (`checkedBand`, review K9's residual;
+    /// `knownKeyringErrorBeforeAdmissionStopsTheSync`), which was this test's `knownErrorBeforeAdmission` case until
+    /// then.
     enum HoldingArm: String, CaseIterable, Sendable {
         /// The merger's admission fails for a reason of the reader's own: `admissionFailed`.
         case admissionFailure
         /// The merger's admission asks for a key this installation does not hold: the deferral arm, version not opened.
         case keyNotHeld
-        /// An error of a type the engine knows that is neither a stop, a deferral nor the bytes' (`mergeFailed`),
-        /// before admission: the arm for a reader's own error, the catch-all's not-opened branch. On the base the
-        /// record store throws an error of no known type at the record's read (the base's case is `storeFailure`). On
-        /// the band keyring's branch any record store error but a `StorageFailure` is a stop, reported before the
-        /// catch-all, so it never holds the band (`unclassifiedStoreFailureStopsBeforeTheShare`,
-        /// `knownStoreErrorAtAJoinsReadStopsTheSync`, review K7-1): here the keyring's digest at `checkBand` throws it,
-        /// outside the keyring's contract, which is the one way left to the arm.
-        case knownErrorBeforeAdmission
     }
 
     /// Review findings R14-1 and R15-1. The threat is a second installation under this device's ID (a clone of the
@@ -870,10 +868,9 @@ extension AdversarialBandSyncTests {
     /// slot gained an entry of K at every write of the second installation's, without bound while the hold lasted.
     ///
     /// Three arms of the record loop hold a band, and review 15 found only one of them pinned, so the test runs once per
-    /// arm (`HoldingArm`). `keyNotHeld` is R13-2's threat in its production form: versions written under a key this
-    /// installation lacks. `knownErrorBeforeAdmission` has a share of none, so the hold comes at the first version:
-    /// with a share of one, the stashed version is marked at the next pull, whose join then fails, and leaves the
-    /// share (review finding R14-2's class), so the band is never held. On the band keyring's branch every round and
+    /// arm (`HoldingArm`; on the band keyring's branch two, since no port reaches the third). `keyNotHeld` is R13-2's
+    /// threat in its production form: versions written under a key this installation lacks. On the band keyring's
+    /// branch every round and
     /// observation also checks that the pass neither stopped nor locked: a stop met after the hold in the same band
     /// keeps `ownStashFull` in its report, so that alone does not tell a hold from a stop (the merge of round 15, which
     /// keeps the assertions of both branches' versions of this test).
@@ -892,12 +889,8 @@ extension AdversarialBandSyncTests {
         let merger = ScriptedMerger(
             base: FakeItemMerger(keyring: a.keyring), admitting: admitting, admitError: error,
             merging: MergeSwitch(failing: []), mergeError: error)
-        let keyring = DigestTripKeyring(base: a.keyring)
-        let engine = Self.admittingEngine(
-            of: a, household: household, switchboard: admitting,
-            keyring: arm == .knownErrorBeforeAdmission ? keyring : nil, merger: merger
-        ) {
-            $0.maximumStashedPerDevice = arm == .knownErrorBeforeAdmission ? 0 : 1
+        let engine = Self.admittingEngine(of: a, household: household, switchboard: admitting, merger: merger) {
+            $0.maximumStashedPerDevice = 1
         }
         try await engine.sync()
         let second = await household.device(a.deviceID)
@@ -906,24 +899,14 @@ extension AdversarialBandSyncTests {
         let y = try await H.id(inBand: 5, of: a, using: &generator)
         let k = try await H.id(inBand: 5, of: a, using: &generator)
         let key = RecordKey(recordID: y, kind: .item)
-        if arm == .knownErrorBeforeAdmission {
-            // Not the base's store failure: here any record store error but a `StorageFailure` ends the pass, reported,
-            // before the catch-all (`stored`, review K7-1), so it would stop the sync instead of holding the band.
-            // `mergeFailed` is a known type that is neither a stop, a deferral, `admissionFailed` nor intrinsic, thrown
-            // by the digest at every `checkBand` of Y (never cached, since it never answers): the not-opened arm.
-            await keyring.arm(y, .mergeFailed, times: 1_000)
-        } else {
-            await admitting.fail([y])
-        }
-        // Y's first version fills the share of one, and its second passes it; with a share of none, the first passes it.
-        // Either way band 5 is held by the second round.
+        await admitting.fail([y])
+        // Y's first version fills the share of one, and its second passes it: band 5 is held by the second round.
         for round in 1...2 {
             try await second.save(H.login(y, title: "the second installation's, \(round)"))
             try await second.sync()
             let report = try await engine.sync()
             #expect(report.stoppedBy == nil && !report.locked, "round \(round)")
-            #expect(
-                report.ownStashFull == (round == 1 && arm != .knownErrorBeforeAdmission ? [] : [key]), "round \(round)")
+            #expect(report.ownStashFull == (round == 1 ? [] : [key]), "round \(round)")
         }
         let statusSlot = StashKey(recordID: k, rawKind: EnvelopeKind.scanStatus.rawValue, carriedBy: a.deviceID)
         for observation in UInt8(1)...3 {
@@ -1198,47 +1181,41 @@ extension AdversarialBandSyncTests {
         #expect(try await a.item(x).title == "B's")
     }
 
-    /// Review K6-4 (`catchAllStashIntoState`), on this branch's record loop. The threat is R13-2's second installation
-    /// under this device's ID, whose version Y of an item in band 5 this installation cannot judge: here the keyring's
-    /// digest of Y, at `checkBand`, answers with an error of a type the engine knows that is neither a stop, a deferral
-    /// nor the bytes' (`mergeFailed`, outside the keyring's contract), so the pull's record loop meets Y in its
-    /// catch-all not opened, with room in the share. Y is kept in the stash under this device, unopened and marked, in
-    /// the state the band's join saves (`next`), and named; kept in `state` instead, the band's save overwrote it, and
-    /// Y was in neither the stash nor the band this device wrote. Once the digest answers, the next sync's stash join
-    /// admits Y and band 5 is written holding it. Until review K7-1 the record store threw the error, at Y's read, at
-    /// every read of the sync, so the test ran a whole `sync()` and saw band 5 written without Y
-    /// (`knownStoreErrorBeforeAdmissionStashesTheVersion`); a store's error of any type but a `StorageFailure` is a
-    /// stop now (`knownStoreErrorAtAJoinsReadStopsTheSync`), so the keyring is the one way left to the branch. A digest
-    /// that answers once is remembered for the sync (`band(of:)`'s cache), and the publish places Y's stash entry under
-    /// the current key before it joins its own band's copy again, which a digest failing throughout would stop (review
-    /// K7-2): so the test reads the state the pull saved, where the catch-all's choice of state shows. The share has
-    /// room, so the arm costs Y alone (R12-1) and the pull does not hold band 5: it is not named in `deferred`, and its
-    /// token moves to the copy read whole (review K8-1: the store's version of this test pinned that by the band
-    /// written without Y, which a digest trip cannot reach; a mutant holding the band always survived every band test).
-    @Test("an own band's version a keyring error of a known type kept from opening is stashed by the pull's join")
-    func knownKeyringErrorBeforeAdmissionStashesTheVersion() async throws {
+    /// Review K6-4 (`catchAllStashIntoState`), on this branch's record loop, as the merge of PR #24's round 20 leaves
+    /// it (review K9's residual). The threat is R13-2's second installation under this device's ID, whose version Y of
+    /// an item in band 5 this installation reads; here the keyring's digest of Y, at `checkBand`, answers with an error
+    /// of a type the engine knows that is neither a stop, a deferral nor a number (`mergeFailed`, outside the keyring's
+    /// contract). Until this merge that reached the record loop's catch-all not opened, and Y was kept in the stash
+    /// under this device, unopened, and named for the digest's answer
+    /// (`knownKeyringErrorBeforeAdmissionStashesTheVersion`, which pinned that the catch-all kept Y in the state the
+    /// band's join saves, `next`). The band has opened under that key, so an answer about it that is not a number is
+    /// the keyring's failure (`checkedBand`): the pull stops, reported (`stoppedBy == .other`), with Y neither named,
+    /// kept aside nor stashed, the band not remembered (its token as it was), and nothing joined. Once the digest
+    /// answers, the next sync joins band 5 whole and writes it holding Y. The not-opened catch-all branch is now
+    /// reached by no port (defence in depth).
+    @Test("an own band's version a keyring error of a known type kept from opening stops the pull and is kept nowhere")
+    func knownKeyringErrorBeforeAdmissionStopsTheSync() async throws {
         let household = await H.make(1)
         try await household.settle()
         let keyring = DigestTripKeyring(base: household.devices[0].keyring)
         let (engine, y, z, location) = try await Self.secondInstallation(household, keyring: keyring, seed: 0x6B21)
         let a = household.devices[0]
         let key = RecordKey(recordID: y, kind: .item)
-        let tokenBefore = try await engine.currentState().ownTokens[location.index]
+        let before = try await engine.currentState()
         await keyring.arm(y, .mergeFailed)
 
         let report = try await engine.pull()
-        #expect(report.stoppedBy == nil && !report.locked && report.ownStashFull.isEmpty)
-        #expect(!report.deferred.contains(location.name))
-        #expect(try await engine.currentState().ownTokens[location.index] != tokenBefore)
-        #expect(report.recordsRefused.contains(BandRejection(name: location.name, reason: .mergeFailed(y))))
-        let slot = try #require(
-            try await engine.currentState().stash[
-                StashKey(recordID: y, rawKind: EnvelopeKind.item.rawValue, carriedBy: a.deviceID)])
-        #expect(slot.records.count == 1 && slot.opened.isEmpty && slot.unjoined == slot.records)
+        #expect(report.stoppedBy == .other && !report.locked && report.ownStashFull.isEmpty)
+        #expect(report.recordsRefused.isEmpty && report.rejected.isEmpty && report.quarantineFull == 0)
+        let state = try await engine.currentState()
+        #expect(state.ownTokens[location.index] == before.ownTokens[location.index])
+        #expect(state.stash[StashKey(recordID: y, rawKind: EnvelopeKind.item.rawValue, carriedBy: a.deviceID)] == nil)
+        #expect(!state.quarantine.contains { $0.record.key.recordID == y })
         #expect(await a.store.record(key) == nil)
 
         let healed = try await engine.sync()
         #expect(healed.stoppedBy == nil && healed.bandsWritten.contains(location.index))
+        #expect(await a.store.record(key) != nil)
         let band = try #require(try await household.publishedBand(of: a, index: location.index))
         #expect(band.records.contains { $0.key == key } && band.records.contains { $0.key.recordID == z })
     }

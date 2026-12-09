@@ -28,8 +28,8 @@ extension AdversarialVaultSyncTests {
         let engineA: BandSyncEngine
         let engineB: BandSyncEngine
 
-        var keyringA: VaultSyncAdapter { VaultSyncAdapter(session: a.session) }
-        var keyringB: VaultSyncAdapter { VaultSyncAdapter(session: b.session) }
+        var keyringA: VaultBandKeyring { VaultBandKeyring(session: a.session) }
+        var keyringB: VaultBandKeyring { VaultBandKeyring(session: b.session) }
 
         func bandsOf(_ device: UUID) async -> [String: [UInt8]] {
             let prefix = BandLocation.prefix(vaultID, device: device)
@@ -44,7 +44,8 @@ extension AdversarialVaultSyncTests {
         let adapter = VaultSyncAdapter(session: vault.session)
         return BandSyncEngine(
             vaultID: vaultID, deviceID: deviceID, store: vault.store, stateStore: InMemoryBandStateStore(),
-            transport: bands, keyring: adapter, merger: ItemRecordMerger(sealer: adapter, deviceID: deviceID),
+            transport: bands, keyring: VaultBandKeyring(session: vault.session),
+            merger: ItemRecordMerger(sealer: adapter, deviceID: deviceID),
             configuration: BandSyncConfiguration(schemaVersions: [.item: ItemCodec.schemaVersion]))
     }
 
@@ -327,8 +328,8 @@ extension AdversarialVaultSyncTests {
         #expect(try await f.a.session.items().items.map(\.id) == [itemID])
         for locked in [false, true] {
             if locked { await f.a.session.lock() }
-            #expect(!(await f.keyringA.trustedAuthors(vaultID: f.vaultID).contains(Self.deviceB)))
-            #expect(await f.keyringA.retiredAuthors(vaultID: f.vaultID).contains(Self.deviceB))
+            #expect(!(try await f.keyringA.trustedAuthors(vaultID: f.vaultID).contains(Self.deviceB)))
+            #expect(try await f.keyringA.retiredAuthors(vaultID: f.vaultID).contains(Self.deviceB))
             for (name, bytes) in await f.bandsOf(Self.deviceB) {
                 let object = try BandObject.parse(bytes)
                 await #expect(throws: SyncKeyringError.untrustedAuthor(Self.deviceB), "locked: \(locked)") {
@@ -378,12 +379,12 @@ extension AdversarialVaultSyncTests {
             SharingSettings(
                 state: owner.state, contacts: owner.contacts, directory: household.directory,
                 shareAccess: owner.shareAccess, board: household.board))
-        let keyring = VaultSyncAdapter(session: relaunched.session)
+        let keyring = VaultBandKeyring(session: relaunched.session)
         // Locked: the sharing state cannot be read, so V is not yet known to be private.
         await #expect(throws: SyncKeyringError.trustedKeyUnavailable) {
             try await keyring.verifyBand(signature, over: message, author: deviceID, vaultID: vaultID)
         }
-        #expect(await keyring.trustedAuthors(vaultID: vaultID).isEmpty)
+        #expect(try await keyring.trustedAuthors(vaultID: vaultID).isEmpty)
         try await keyring.verifyBand(
             personalSignature, over: personalMessage, author: deviceID, vaultID: personalVaultID)
 
@@ -400,9 +401,9 @@ extension AdversarialVaultSyncTests {
         await #expect(throws: refused) {
             try await keyring.verifyBand(signature, over: message, author: deviceID, vaultID: vaultID)
         }
-        #expect(await keyring.trustedAuthors(vaultID: vaultID).isEmpty)
+        #expect(try await keyring.trustedAuthors(vaultID: vaultID).isEmpty)
         // The account's other vaults are bands' as before.
-        #expect(await keyring.trustedAuthors(vaultID: personalVaultID).contains(deviceID))
+        #expect(try await keyring.trustedAuthors(vaultID: personalVaultID).contains(deviceID))
         let own = try await relaunched.session.createVault(name: "Own").id
         _ = try await keyring.currentKeyID(vaultID: own)
     }
@@ -449,7 +450,7 @@ extension AdversarialVaultSyncTests {
                 state: owner.state, contacts: owner.contacts, directory: household.directory,
                 shareAccess: owner.shareAccess, board: household.board))
         try await relaunched.session.unlock(password: TestVault.password)
-        let keyring = VaultSyncAdapter(session: relaunched.session)
+        let keyring = VaultBandKeyring(session: relaunched.session)
         let keyID = try #require(
             await relaunched.session.keys?.vaultKeys.values.first { $0.vaultID == vaultID }?.key.keyID)
         let band = BandLocation(vaultID: vaultID, device: deviceID, index: 0)
@@ -471,7 +472,7 @@ extension AdversarialVaultSyncTests {
         await #expect(throws: refused, "\(damage)") {
             try await keyring.verifyBand(signature, over: message, author: deviceID, vaultID: vaultID)
         }
-        #expect(await keyring.trustedAuthors(vaultID: vaultID).isEmpty, "\(damage)")
+        #expect(try await keyring.trustedAuthors(vaultID: vaultID).isEmpty, "\(damage)")
         // The damage is what the test says it is: the state loaded, and V did not restore.
         #expect(await relaunched.session.sharing.loaded, "\(damage)")
         #expect(await relaunched.session.sharing.vaults[vaultID] == nil, "\(damage)")
@@ -515,7 +516,7 @@ extension AdversarialVaultSyncTests {
         await earlier.onNextListing { await session.configureSharing(real) }
         await session.configureSharing(
             SharingSettings(state: earlier, contacts: owner.contacts, directory: household.directory))
-        let keyring = VaultSyncAdapter(session: session)
+        let keyring = VaultBandKeyring(session: session)
         await #expect(throws: SyncKeyringError.trustedKeyUnavailable) {
             try await keyring.currentKeyID(vaultID: vaultID)
         }
@@ -523,7 +524,7 @@ extension AdversarialVaultSyncTests {
         await #expect(throws: refused) { try await keyring.currentKeyID(vaultID: vaultID) }
         let keyID = try #require(await session.keys?.vaultKeys.values.first { $0.vaultID == vaultID }?.key.keyID)
         await #expect(throws: refused) { try await keyring.bandDigest(of: UUID(), vaultID: vaultID, keyID: keyID) }
-        #expect(await keyring.trustedAuthors(vaultID: vaultID).isEmpty)
+        #expect(try await keyring.trustedAuthors(vaultID: vaultID).isEmpty)
     }
 
     /// Threat: A1, holding no key, forges a band signature of the form that verifies for every message under a
@@ -685,11 +686,12 @@ extension AdversarialVaultSyncTests {
             try await vault.createAccount()
             let vaultID = try #require(await vault.session.personalVaultID)
             let deviceID = try #require(await vault.session.account?.deviceID)
-            let adapter = VaultSyncAdapter(session: vault.session)
+            let adapter = VaultBandKeyring(session: vault.session)
             let bands = InMemoryBandTransport()
             let engine = BandSyncEngine(
                 vaultID: vaultID, deviceID: deviceID, store: store, stateStore: InMemoryBandStateStore(),
-                transport: bands, keyring: adapter, merger: ItemRecordMerger(sealer: adapter, deviceID: deviceID),
+                transport: bands, keyring: adapter,
+                merger: ItemRecordMerger(sealer: VaultSyncAdapter(session: vault.session), deviceID: deviceID),
                 configuration: BandSyncConfiguration(schemaVersions: [.item: ItemCodec.schemaVersion]))
             func item(_ title: String) -> Item {
                 Item(
@@ -739,5 +741,138 @@ extension AdversarialVaultSyncTests {
             #expect(payload.records.contains { $0.key == xKey }, "\(site): X is on its band")
             #expect(payload.records.contains { $0.key.recordID == w.id }, "\(site): W is on its band")
         }
+    }
+}
+
+/// Review K10 of PR #25: K10-1, a registry read that fails at the production band keyring. In the suite "sync with real
+/// keys".
+extension AdversarialVaultSyncTests {
+    /// How the registry read fails while the band keyring is asked (review K10-1).
+    enum RegistryLapse: String, CaseIterable, Sendable {
+        /// Nothing fails: the control.
+        case none
+        /// The store's read of the registry's rows throws `RecordStoreError.malformedRow`, a `StorageFailure`.
+        case storageFailure
+        /// The store's read throws an error of a type no port names.
+        case unnamedStoreError
+        /// A8 deletes the registry's rows: the anchor names entries the store lacks, and the registry cannot be
+        /// evaluated (`VaultError.deviceRegistryUnavailable`).
+        case rowsDeleted
+    }
+
+    /// Threat: A8, local malware that edits the record store's rows (it deletes the registry's rows), or a transient
+    /// failure of local storage, on a device holding a version that only a revoked device B's bands carried: B's slot
+    /// of this device's stash, whose quarantine share for B is full (review K10-1). Until K10-1 the production keyring
+    /// answered `retiredAuthors` and `trustedAuthors` through `try?`, so a registry that could not be read said
+    /// "nobody retired": B looked live, and the stash join let the version go to B's bands, which nobody fetches again
+    /// once B is revoked. Now each of the three registry reads throws instead (a `StorageFailure` as it is, A8's
+    /// deletion as `deviceRegistryUnavailable`, any other store error as `SyncKeyringError.other`), the pull stops
+    /// before its state changes (`.other`, or the `StorageFailure` thrown), and the version stays in B's slot. Once the
+    /// registry reads again, the version is refused as it was before the lapse (`recordDoesNotOpen`: it names a key
+    /// this device holds for another vault), not kept aside (the share is full), and kept in B's slot (`handsOn`). The
+    /// engine's own live check (round 20) would keep the entry from an adapter that answered nothing, so the keyring's
+    /// three reads are asked directly too.
+    @Test(
+        "a registry the band keyring cannot read stops the pull, and a revoked carrier's slot keeps its version",
+        arguments: RegistryLapse.allCases)
+    func registryLapseStopsThePullAndKeepsTheRetiredSlot(lapse: RegistryLapse) async throws {
+        let transport = InMemorySyncTransport()
+        let store = KeyringReadFaultStore()
+        let a = TestVault(store: store, sync: SyncSettings(state: InMemorySyncStateStore(), transport: transport))
+        try await a.createAccount()
+        let b = try await a.enrolledDevice(deviceID: Self.deviceB, over: transport)
+        try await b.session.unlock(password: TestVault.password)
+        try await b.session.sync()
+        try await a.session.sync()
+        try await a.session.revokeDevice(Self.deviceB, password: .keepPassword(current: TestVault.password))
+        let work = try await a.session.createVault(name: "Work").id
+        let personal = try #require(await a.session.personalVaultID)
+        let account = try #require(await a.session.account)
+        let workKey = try #require(await a.session.keys?.vaultKeys.values.first { $0.vaultID == work })
+
+        let keyring = VaultBandKeyring(session: a.session)
+        let stateStore = InMemoryBandStateStore()
+        var configuration = BandSyncConfiguration(schemaVersions: [.item: ItemCodec.schemaVersion])
+        configuration.maximumQuarantinedPerDevice = 0
+        let engine = BandSyncEngine(
+            vaultID: personal, deviceID: account.deviceID, store: store, stateStore: stateStore,
+            transport: InMemoryBandTransport(), keyring: keyring,
+            merger: ItemRecordMerger(sealer: VaultSyncAdapter(session: a.session), deviceID: account.deviceID),
+            configuration: configuration)
+        #expect(try await engine.pull().stoppedBy == nil)
+        #expect(try await keyring.retiredAuthors(vaultID: personal).contains(Self.deviceB))
+
+        // B's version of x, kept in B's slot by an earlier build: an item of the Personal vault under the key ID this
+        // device holds for Work, which no retry here opens (`VaultError.recordMismatch`, the row's).
+        var x = Item(vaultID: personal, title: "Only B carried this", scopes: [], fields: [])
+        x.version = 1
+        var row = StoredRecord(
+            recordID: x.id, kind: .item, vaultID: personal, keyID: workKey.key.keyID, version: x.version,
+            deviceID: Self.deviceB, envelope: [])
+        var generator = SeededGenerator(seed: 0x1010)
+        row.envelope = try RecordCipher.seal(
+            try ItemCodec.encode(x), context: VaultSession.itemContext(row), key: workKey.key, using: &generator)
+        let entry = OpaqueBandRecord(BandRecord(key: RecordKey(recordID: x.id, kind: .item), row: row, erasure: nil))
+        let slot = StashKey(recordID: x.id, rawKind: EnvelopeKind.item.rawValue, carriedBy: Self.deviceB)
+        var planted = try await engine.currentState()
+        planted.stash[slot] = StashedEntries(counter: 1, records: [entry])
+        await stateStore.tamper(vaultID: personal, planted)
+
+        let registryRows = await store.base.records(in: account.accountID, kind: .deviceRegistry)
+        switch lapse {
+        case .none: break
+        case .storageFailure: await store.arm(.deviceRegistry, RecordStoreError.malformedRow("deviceRegistry"))
+        case .unnamedStoreError: await store.arm(.deviceRegistry, KeyringStoreFault.Unnamed())
+        case .rowsDeleted:
+            try await store.base.commit(
+                StoreChange(deletions: registryRows.map { RecordKey(recordID: $0.recordID, kind: .deviceRegistry) }))
+        }
+        await a.session.invalidateRegistry()
+
+        // The keyring's three registry answers: thrown, never empty.
+        let reads: [(String, @Sendable () async throws -> Void)] = [
+            ("retiredAuthors", { _ = try await keyring.retiredAuthors(vaultID: personal) }),
+            ("trustedAuthors", { _ = try await keyring.trustedAuthors(vaultID: personal) }),
+            ("verificationEpoch", { _ = try await keyring.verificationEpoch(vaultID: personal) }),
+        ]
+        for (name, read) in reads {
+            switch lapse {
+            case .none: try await read()
+            case .storageFailure: await #expect(throws: RecordStoreError.self, "\(name)") { try await read() }
+            case .unnamedStoreError:
+                await #expect(throws: SyncKeyringError.other, "\(name)") { try await read() }
+            case .rowsDeleted:
+                await #expect(throws: VaultError.deviceRegistryUnavailable, "\(name)") { try await read() }
+            }
+        }
+
+        let refused = BandRejection(name: "stash/" + Self.deviceB.uuidString, reason: .recordDoesNotOpen(x.id))
+        if lapse == .storageFailure {
+            await #expect(throws: RecordStoreError.self) { try await engine.pull() }
+        } else {
+            let report = try await engine.pull()
+            if lapse == .none {
+                #expect(report.stoppedBy == nil && report.recordsRefused == [refused])
+                #expect(report.quarantineFull == 1)
+            } else {
+                #expect(report.stoppedBy == .other && !report.locked)
+                #expect(report.recordsRefused.isEmpty && report.rejected.isEmpty && report.quarantineFull == 0)
+            }
+        }
+        let after = try await engine.currentState()
+        #expect(after.stash[slot]?.records == [entry], "B's version stays in B's slot")
+        #expect(after.quarantine.isEmpty)
+
+        // The registry reads again: the version is refused as in the control, and still kept in B's slot.
+        await store.disarm()
+        if lapse == .rowsDeleted { try await store.base.commit(StoreChange(upserts: registryRows)) }
+        await a.session.invalidateRegistry()
+        let healed = try await engine.pull()
+        #expect(healed.stoppedBy == nil)
+        if lapse != .none {
+            #expect(healed.recordsRefused == [refused] && healed.quarantineFull == 1)
+        }
+        #expect(try await engine.currentState().stash[slot]?.records == [entry])
+        #expect(try await keyring.retiredAuthors(vaultID: personal).contains(Self.deviceB))
     }
 }

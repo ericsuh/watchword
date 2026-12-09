@@ -191,17 +191,20 @@ public actor DigestTripKeyring: BandKeyring {
         case lock
         case unclassified
         case unknownKey
-        /// `SyncKeyringError.authenticationFailed`: an error of a type the engine takes, from a record or a band, for the
-        /// bytes' own (`isIntrinsic`), from a keyring whose digest fails outside its port's contract.
+        /// `SyncKeyringError.authenticationFailed`: an error of a type the engine takes, from a record or a band, for
+        /// the bytes' own (`isIntrinsic`). K5-1's answer for a key held for another vault, which the band checks take
+        /// for the keyring's failure, a stop, since the band has opened under that key (`checkedBand`, review K9's
+        /// residual).
         case authenticationFailed
         /// `BandRejectionReason.mergeFailed` for the record: an error of a type the engine knows that is neither a
-        /// stop, a deferral nor the bytes' (`isIntrinsic`), from a keyring outside its port's contract. At `checkBand`,
-        /// before admission, it reaches the record loop's catch-all not opened: on the band keyring's branch the one
-        /// way there, since a record store's error of any type but a `StorageFailure` is a stop (review K7-1).
+        /// stop, a deferral nor the bytes' (`isIntrinsic`), from a keyring outside its port's contract. At `checkBand`
+        /// it reached the record loop's catch-all not opened until the merge of PR #24's round 20; it is a stop now
+        /// (`checkedBand`), so no port reaches that branch.
         case mergeFailed
         /// `BandRejectionReason.versionAboveCeiling` for the record: the one error of the bytes' alone
         /// (`BandSyncEngine.refusesTheEntry`), which only the entry's own check makes, here from a keyring outside its
-        /// port's contract at `checkBand`, where nothing may take an entry out of a slot (review K9-1).
+        /// port's contract at `checkBand`, where it is a stop (`checkedBand`) and takes nothing out of a slot (review
+        /// K9-1).
         case aboveCeiling
     }
 

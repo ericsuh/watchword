@@ -934,8 +934,12 @@ extension VaultSession {
     }
 
     /// The devices revoked from the account, whose streams sync no longer reads or waits for (review finding Y6).
-    func syncRetiredAuthors(vaultID: UUID? = nil) async -> Set<UUID> {
-        guard let record = try? await loadAccount(), let view = try? await registry(record) else { return [] }
+    /// Throws where the registry cannot be read, what the store or the registry threw, and `deviceRegistryUnavailable`
+    /// with no account (the band keyring's review K10-1): "nothing revoked" is an answer, never a failed read's. The
+    /// band keyring maps what it throws (`bandRetiredAuthors`); the log's keyring answers none (`VaultSyncAdapter`).
+    func syncRetiredAuthors(vaultID: UUID? = nil) async throws -> Set<UUID> {
+        guard let record = try await loadAccount() else { throw VaultError.deviceRegistryUnavailable }
+        let view = try await registry(record)
         // A shared vault's are those whose revocation counts there, by the same rule as the judge's (Z150).
         if let vaultID, sharing.vaults[vaultID] != nil {
             return sharedRetiredAuthors(vaultID, ownView: view, account: record)
@@ -1305,8 +1309,12 @@ struct VaultSyncAdapter: SyncKeyring, ItemSealer {
         try await session.syncVerifyOwn(signature, over: envelope, at: location)
     }
 
+    /// `SyncKeyring`'s port cannot throw, so a registry that cannot be read answers none here, as it always has: the
+    /// log's `verify` refuses every object while the registry cannot be read (`trustedKeyUnavailable`), so nothing the
+    /// log engine merges or collects rests on this answer. The band keyring throws instead (`VaultBandKeyring`, review
+    /// K10-1), where an empty answer let a retired carrier's entry go.
     func retiredAuthors(vaultID: UUID) async -> Set<UUID> {
-        await session.syncRetiredAuthors(vaultID: vaultID)
+        (try? await session.syncRetiredAuthors(vaultID: vaultID)) ?? []
     }
 
     func openItem(_ row: StoredRecord) async throws -> Item {

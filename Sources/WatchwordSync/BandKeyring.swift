@@ -6,7 +6,7 @@ import WatchwordStore
 /// ports, the band key included), so that `WatchwordSync` stays free of CryptoKit and testable on Linux. Prototype
 /// phase 1: `WatchwordTestSupport.FakeSyncKeyring` implements it over its keyed checksum.
 ///
-/// Phase 2: `VaultSession`'s `VaultSyncAdapter` implements it with `RecordCipher` under the vault key for sealing and
+/// Phase 2: `VaultSession`'s `VaultBandKeyring` implements it with `RecordCipher` under the vault key for sealing and
 /// opening, `DualSignature` (the account key's and the device's, as segments now) under a signature domain of its own
 /// for bands, and `bandDigest` as the ADR specifies, checked against known-answer vectors from Python's `hmac`.
 public protocol BandKeyring: Sendable {
@@ -36,23 +36,27 @@ public protocol BandKeyring: Sendable {
     func verifyBand(_ signature: [UInt8], over message: [UInt8], author: UUID, vaultID: UUID) async throws
 
     /// The device IDs the account's registry shows revoked for `vaultID` (docs/02-architecture.md §7.8): their bands
-    /// are never fetched again, and what this device joined of them is handed on (ADR 0011, "Retired bands").
-    func retiredAuthors(vaultID: UUID) async -> Set<UUID>
+    /// are never fetched again, and what this device joined of them is handed on (ADR 0011, "Retired bands"). Throws
+    /// when the registry cannot be read, never answers empty for it (review finding K10-1): a `StorageFailure` for the
+    /// store, anything else for the rest (an anchor or signing key unreadable, a row it names missing), which the
+    /// engine takes as the keyring's failure. Either stops the sync before anything changes.
+    func retiredAuthors(vaultID: UUID) async throws -> Set<UUID>
 
     /// The device IDs whose bands this device lists for `vaultID`: the registry's devices that may write to it now
     /// (registered, not revoked). The engine lists each one's bands by its prefix, and nothing else, so that a sync
     /// costs nothing for a retired ID whose bands stay on the transport, nor for a name under an ID no registry lists
     /// (ADR 0011, "Retired bands"). A device whose registry entry has not arrived yet (registry lag) is listed once it
-    /// has. Needs public state only, so it works while locked.
-    func trustedAuthors(vaultID: UUID) async -> Set<UUID>
+    /// has. Needs public state only, so it works while locked. The stash join lets an entry go to its carrier's bands
+    /// only where this lists the carrier (review finding K10-1). Throws as `retiredAuthors` does.
+    func trustedAuthors(vaultID: UUID) async throws -> Set<UUID>
 
     /// What this device checks a band of `vaultID` against, as opaque bytes compared for equality only: the registry
     /// entries it trusts and those it shows revoked, and the IDs of the vault keys it holds. It changes whenever any of
     /// them does. A band refused for its bytes (a bad signature by a known author, a failed AEAD, a malformed payload)
     /// is not fetched again while its token and this stay as they were, and is fetched again once either moves (review
     /// finding 2). Needs no key; phase 2's keyring hashes the registry anchor and the key IDs. Leaving the keys out
-    /// while locked costs a refetch at most.
-    func verificationEpoch(vaultID: UUID) async -> [UInt8]
+    /// while locked costs a refetch at most. Throws as `retiredAuthors` does.
+    func verificationEpoch(vaultID: UUID) async throws -> [UInt8]
 }
 
 /// The band engine's merger: a `RecordMerger` that can also open a version on its own (docs/adr/0011-state-based-sync.md,

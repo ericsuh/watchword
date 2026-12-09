@@ -11,12 +11,14 @@ import WatchwordTestSupport
 /// the engine does not know, or, `deferring`, as a keyring that does not hold the version's key
 /// (`SyncKeyringError.unknownKey`, a deferral). And which writers' versions it finds do not open
 /// (`BandAdmissionError.doesNotOpen`), from `refuse` on: what a keyring or codec change makes of a version that opened
-/// before (review finding R18-1). And, per record, an answer of the keyring's that `admit` relays (`answer`): the vault
-/// locked, or bands not serving it, as the production merger's admission asks the keyring (review K9-2).
+/// before (review finding R18-1), until `open`. And, per record, an answer of the keyring's that `admit` relays
+/// (`answer`): the vault locked, or bands not serving it, as the production merger's admission asks the keyring (review
+/// K9-2).
 private actor AdmitSwitch {
     private(set) var failing: Set<UUID>
     private(set) var refusing: Set<UUID> = []
     private var answers: [UUID: SyncKeyringError] = [:]
+    private var answered: [UUID: Int] = [:]
     nonisolated let deferring: Bool
 
     init(failing: Set<UUID>, deferring: Bool = false) {
@@ -32,12 +34,81 @@ private actor AdmitSwitch {
 
     func refuse(_ writer: UUID) { refusing.insert(writer) }
 
+    /// A codec or keyring upgrade: `writer`'s versions open again (review finding R19-6).
+    func open(_ writer: UUID) { refusing.remove(writer) }
+
     func refuses(_ writer: UUID) -> Bool { refusing.contains(writer) }
 
     /// Makes `admit` answer `error` for every version of `recordID` from now on, or answer as before when `nil`.
     func answer(_ recordID: UUID, with error: SyncKeyringError?) { answers[recordID] = error }
 
-    func answer(for recordID: UUID) -> SyncKeyringError? { answers[recordID] }
+    func answer(for recordID: UUID) -> SyncKeyringError? {
+        guard let answer = answers[recordID] else { return nil }
+        answered[recordID, default: 0] += 1
+        return answer
+    }
+
+    /// How many times `admit` has given `recordID`'s scripted answer (review K10-2).
+    func timesAnswered(_ recordID: UUID) -> Int { answered[recordID] ?? 0 }
+}
+
+/// A keyring whose registry reads lapse from `lapse(_:)` on (review finding K10-1): `retiredAuthors` and
+/// `trustedAuthors` answer empty, as PR #25's production keyring did when its registry read failed (`try?`), or throw
+/// `failure`, as the port asks.
+private actor RegistryLapseKeyring: BandKeyring {
+    struct StoreLapse: StorageFailure {}
+    struct RegistryUnavailable: Error {}
+
+    let base: any BandKeyring
+    private var lapsed = false
+    private var failure: (any Error)?
+
+    init(base: any BandKeyring) { self.base = base }
+
+    func lapse(_ failure: (any Error)? = nil) {
+        lapsed = true
+        self.failure = failure
+    }
+
+    private func read(_ answer: () async throws -> Set<UUID>) async throws -> Set<UUID> {
+        guard lapsed else { return try await answer() }
+        if let failure { throw failure }
+        return []
+    }
+
+    func currentKeyID(vaultID: UUID) async throws -> UUID { try await base.currentKeyID(vaultID: vaultID) }
+
+    func bandDigest(of recordID: UUID, vaultID: UUID, keyID: UUID) async throws -> UInt64 {
+        try await base.bandDigest(of: recordID, vaultID: vaultID, keyID: keyID)
+    }
+
+    func sealBand(_ payload: [UInt8], context: EnvelopeContext) async throws -> [UInt8] {
+        try await base.sealBand(payload, context: context)
+    }
+
+    func openBand(_ envelope: [UInt8], context: EnvelopeContext) async throws -> [UInt8] {
+        try await base.openBand(envelope, context: context)
+    }
+
+    func signBand(_ message: [UInt8], author: UUID) async throws -> [UInt8] {
+        try await base.signBand(message, author: author)
+    }
+
+    func verifyBand(_ signature: [UInt8], over message: [UInt8], author: UUID, vaultID: UUID) async throws {
+        try await base.verifyBand(signature, over: message, author: author, vaultID: vaultID)
+    }
+
+    func retiredAuthors(vaultID: UUID) async throws -> Set<UUID> {
+        try await read { try await base.retiredAuthors(vaultID: vaultID) }
+    }
+
+    func trustedAuthors(vaultID: UUID) async throws -> Set<UUID> {
+        try await read { try await base.trustedAuthors(vaultID: vaultID) }
+    }
+
+    func verificationEpoch(vaultID: UUID) async throws -> [UInt8] {
+        try await base.verificationEpoch(vaultID: vaultID)
+    }
 }
 
 /// A merger of the later version (`StatusJoinMerger`, merges failing for the records `switchboard` names) whose `admit`
@@ -86,26 +157,29 @@ extension AdversarialBandSyncTests {
     /// `a`'s engine of the later version, which carries `scanStatus`, over `a`'s store and state (or `stateStore`, a
     /// state lost and started again), with `keyring` and `store` in place of `a`'s where given, the band limit `limit`,
     /// the share of unopened versions (`maximumStashedPerDevice`) `share`, U5's jump bound `jump`, each carrier's share
-    /// of the quarantine `quarantine`, and U5's ceiling `ceiling`.
+    /// of the quarantine `quarantine`, and U5's ceiling `ceiling`. Where `restoredAs` is given, the engine runs under
+    /// that device's ID and keyring instead (decision 2's restore onto other hardware, over `a`'s store).
     fileprivate static func upgraded(
         _ a: BandTestClient, household: BandHousehold, admission: AdmitSwitch, mergesFailing: Set<UUID> = [],
         keyring: (any BandKeyring)? = nil, store: (any RecordStore)? = nil, stateStore: InMemoryBandStateStore? = nil,
-        limit: Int? = nil, share: Int? = nil, jump: UInt64? = nil, quarantine: Int? = nil, ceiling: UInt64? = nil
+        limit: Int? = nil, share: Int? = nil, jump: UInt64? = nil, quarantine: Int? = nil, ceiling: UInt64? = nil,
+        restoredAs: BandTestClient? = nil
     ) -> BandSyncEngine {
         var schemas = BandTestClient.schemaVersions
         schemas[.scanStatus] = 1
-        var configuration = BandSyncConfiguration(schemaVersions: schemas)
+        var configuration = BandSyncConfiguration(schemaVersions: schemas, bandCount: a.bandCount)
         if let limit { configuration.maximumBandLength = limit }
         if let share { configuration.maximumStashedPerDevice = share }
         if let jump { configuration.maximumVersionJump = jump }
         if let quarantine { configuration.maximumQuarantinedPerDevice = quarantine }
         if let ceiling { configuration.maximumVersion = ceiling }
+        let device = restoredAs ?? a
         return BandSyncEngine(
-            vaultID: H.vault, deviceID: a.deviceID, store: store ?? a.store, stateStore: stateStore ?? a.stateStore,
-            transport: household.base, keyring: keyring ?? a.keyring,
+            vaultID: H.vault, deviceID: device.deviceID, store: store ?? a.store,
+            stateStore: stateStore ?? a.stateStore, transport: household.base, keyring: keyring ?? device.keyring,
             merger: UnopenedStatusMerger(
                 base: SwitchableStatusMerger(
-                    base: StatusJoinMerger(keyring: a.keyring), switchboard: MergeSwitch(failing: mergesFailing)),
+                    base: StatusJoinMerger(keyring: device.keyring), switchboard: MergeSwitch(failing: mergesFailing)),
                 admission: admission),
             configuration: configuration)
     }
@@ -1166,7 +1240,7 @@ extension AdversarialBandSyncTests {
     /// full. A pull's stash join keeps it too, and a downgrade hands it on unread, as it hands on every entry of a kind
     /// it passes over (departure 9).
     @Test(
-        "an own band's version refused for a reason that may be the reader's stays in the own slot, wherever it is refused",
+        "an own version refused for a reason that may be the reader's stays in the own slot, wherever refused",
         arguments: RefusalPath.allCases)
     func versionRefusedForTheReadersReasonStaysInTheOwnSlot(path: RefusalPath) async throws {
         let household = await H.make(1)
@@ -1584,7 +1658,10 @@ extension AdversarialBandSyncTests {
     /// order of the catch arms, which are disjoint (K9-2). v is in the quarantine only where the record loop kept it
     /// aside as out of reach before the retry met the fault, as it keeps every version out of reach. Healed, the next
     /// publish refuses v for a reason that may be the reader's (`recordDoesNotOpen`) and keeps it aside, and v stays in
-    /// the slot, held from band 5 (review finding R18-1; round 18's eviction there is what round 19 removed).
+    /// the slot, held from band 5 (review finding R18-1; round 18's eviction there is what round 19 removed). Review
+    /// K10-2 found that the retry's lock arm could be removed with the outcome unchanged (the retry took the lock for a
+    /// key not held, and the parking loop admitted r again and met the lock there): the test counts the merger's
+    /// admissions of r, and expects nothing named at all.
     @Test(
         "a stop or lock met where an own entry would be refused takes nothing out of the own slot",
         arguments: [RefusalPath.inReach, .afterRetry], StopFault.allCases)
@@ -1634,7 +1711,12 @@ extension AdversarialBandSyncTests {
             default: #expect(stopped.stoppedBy == .other && !stopped.locked)
             }
             #expect(stopped.bandsWritten.isEmpty)
-            #expect(!stopped.recordsRefused.contains { $0.reason == .recordDoesNotOpen(r) })
+            #expect(stopped.recordsRefused.isEmpty)
+            if fault == .mergerStop || fault == .mergerLock {
+                // Asked once, where the fault is met, and never again in the pass (review K10-2): after a lock or a
+                // stop no further merger call is made (K5-2), so the parking loop never admits r a second time.
+                #expect(await admission.timesAnswered(r) == 1)
+            }
         }
         let state = try await a.state()
         let slot = try #require(state.stash[slotKey])
@@ -1660,23 +1742,21 @@ extension AdversarialBandSyncTests {
         #expect(!written.records.contains { $0.key.recordID == r })
     }
 
-    /// Review K9-1 (item 7a of PR #24's round 19's merge checklist). The threat is a keyring answering outside its
-    /// port's contract at `checkBand` (phase 2's, for shared vaults), or K5-1's `authenticationFailed` there, which
-    /// this branch reads as the band's bytes: r's genuine version v, which opens here, handed on by the earlier build
-    /// and so in the own slot, marked, and in band 5's copy. The upgraded build publishes alone, and the keyring
-    /// answers r's digest once, at `checkBand`, with an error of an intrinsic type: `authenticationFailed`, or
-    /// `versionAboveCeiling`, the one refusal of the bytes alone, which only the entry's own check makes. On this
-    /// branch `band(of:)` passes the answer through. It is about the band's key or where the record falls, never v's
-    /// bytes, so v is named and kept aside (K5-1) and stays in the own slot, marked, held from band 5 as not opened;
-    /// the next pull's stash join opens and joins it. Through round 18's merge (`refusesTheEntry` = `isIntrinsic` less
-    /// `wrongBand`) v left the slot, and with the quarantine full it was gone from the device: the
-    /// `authenticationFailed` case is the outcome that matters, the entry and its mark surviving (round 19's narrowing
-    /// closes it by itself, PR #24's review R19-5). The `versionAboveCeiling` case, which the production keyring never
-    /// throws there, fails only if the band check's answer were taken for the entry's (`RefusalSource.bandCheck`).
-    /// That the answer is named as r's reason and takes a quarantine place is pinned as it stands, open for round 20.
+    /// Review K9-1 (item 7a of PR #24's round 19's merge checklist) and its residual (PR #24's round 20, item 4 of its
+    /// merge checklist). The threat is a keyring answering outside its port's contract at `checkBand` (phase 2's, for
+    /// shared vaults), or K5-1's `authenticationFailed` there: r's genuine version v, which opens here, handed on by
+    /// the earlier build and so in the own slot, marked, and in band 5's copy. The upgraded build publishes alone, and
+    /// the keyring answers r's digest once, at `checkBand`, with `authenticationFailed`, `versionAboveCeiling` (the one
+    /// refusal of the bytes alone, which only the entry's own check makes) or `mergeFailed` (a known type that is no
+    /// refusal of the bytes). The band has opened under that key, so an answer about it that is not a number is the
+    /// keyring's failure (`checkedBand`): the publish stops (`stoppedBy == .other`), band 5 is not written, nothing
+    /// names r, the quarantine keeps no place for v, and v stays in the own slot, marked, as it was. Through round 18's
+    /// merge v left the slot, and with the quarantine full it was gone from the device (K9-1); through round 19's, v
+    /// was named for the keyring's answer and took a place in the quarantine (the residual). Healed, the next publish
+    /// joins its band's copy, v among it, and writes band 5 holding it.
     @Test(
-        "an answer of an intrinsic type from the keyring at the band check takes nothing out of the own slot",
-        arguments: [DigestTripKeyring.Trip.aboveCeiling, .authenticationFailed])
+        "an answer from the keyring at the band check that is not a number is a stop that takes nothing from the slot",
+        arguments: [DigestTripKeyring.Trip.aboveCeiling, .authenticationFailed, .mergeFailed])
     func bandCheckAnswerTakesNothingOutOfTheOwnSlot(trip: DigestTripKeyring.Trip) async throws {
         let household = await H.make(1)
         let a = household.devices[0]
@@ -1691,28 +1771,67 @@ extension AdversarialBandSyncTests {
             [v], index: 5, of: a, counter: try await a.state().counter + 1, household: household)
         #expect(try await Self.earlier(a, household: household).sync().passedOver >= 1)
         #expect(H.stashed(r, kind: .scanStatus, from: a.deviceID, in: try await a.state()) == [v.version])
+        let before = try await a.state()
 
         let keyring = DigestTripKeyring(base: a.keyring)
         await keyring.arm(r, trip)
         let upgraded = Self.upgraded(a, household: household, admission: AdmitSwitch(failing: []), keyring: keyring)
         try await a.save(H.login(try await H.id(inBand: 5, of: a, using: &generator), title: "upgraded"))
         let published = try await upgraded.publish()
-        let reason: BandRejectionReason =
-            trip == .aboveCeiling ? .versionAboveCeiling(r) : .keyring(.authenticationFailed)
-        #expect(published.stoppedBy == nil && !published.locked && published.bandsWritten.contains(5))
-        #expect(published.recordsRefused.contains { $0.reason == reason })
-        #expect(published.unopenedHeld == [H.statusKey(r)])
+        #expect(published.stoppedBy == .other && !published.locked && !published.bandsWritten.contains(5))
+        #expect(published.recordsRefused.isEmpty && published.rejected.isEmpty && published.quarantineFull == 0)
         let state = try await a.state()
         let slot = try #require(state.stash[Self.statusSlot(r, carriedBy: a.deviceID)])
-        #expect(slot.records.map(\.version) == [v.version] && slot.unjoined == slot.records && slot.opened.isEmpty)
-        #expect(state.quarantine.contains { $0.record.row == v && $0.carriedBy == a.deviceID })
-        let written = try #require(try await household.publishedBand(of: a, index: 5))
-        #expect(!written.records.contains { $0.key.recordID == r })
+        // As the earlier build left it, marked at the upgraded build's load (`settleMarks`).
+        #expect(slot.records == before.stash[Self.statusSlot(r, carriedBy: a.deviceID)]?.records)
+        #expect(slot.records.map(\.version) == [v.version] && slot.unjoined == slot.records)
+        #expect(!state.quarantine.contains { $0.record.key.recordID == r })
 
-        // The next pull's stash join opens v and joins it.
-        _ = try await upgraded.pull()
+        // Healed: the next publish joins band 5's copy, v among it, and writes the band holding it.
+        let healed = try await upgraded.publish()
+        #expect(healed.stoppedBy == nil && !healed.locked && healed.bandsWritten.contains(5))
         #expect(try await Self.observations(r, of: a) == [5])
-        #expect(H.stashed(r, kind: .scanStatus, from: a.deviceID, in: try await a.state()).isEmpty)
+        #expect(!(try await a.state()).quarantine.contains { $0.record.key.recordID == r })
+        let written = try #require(try await household.publishedBand(of: a, index: 5))
+        #expect(written.records.contains { $0.key.recordID == r })
+    }
+
+    /// The K9 residual on a passed-over entry (PR #24's round 20, item 4 of its merge checklist). The threat is as in
+    /// `bandCheckAnswerTakesNothingOutOfTheOwnSlot`: the keyring answers the digest of x, a scan status entry that C, a
+    /// trusted device, carries and the earlier build passes over, with K5-1's `authenticationFailed` at
+    /// `checkPassedOver`, though C's band has opened under that key. That is the keyring's failure, a stop: nothing is
+    /// named for x and nothing of it is stashed, and C's band is fetched again; once the digest answers, x is stashed.
+    /// Named for it (as before this merge), x was refused as the bytes' and its band remembered as refused until the
+    /// epoch moved.
+    @Test("an answer from the keyring at a passed-over entry's band check that is not a number is a stop")
+    func bandCheckAnswerOnAPassedOverEntryIsAStop() async throws {
+        let household = await H.make(1)
+        let a = household.devices[0]
+        try await household.settle()
+        var generator = SeededGenerator(seed: 0x6F11)
+        try await a.save(H.login(H.randomID(using: &generator)))
+        try await a.sync()
+        let c = await household.device(H.randomID(using: &generator))
+        let x = H.randomID(using: &generator)
+        try await Self.plant([try await H.status([3], x, version: 1, by: c)], by: c, household: household)
+        let name = BandLocation(vaultID: H.vault, device: c.deviceID, index: try await c.band(of: x)).name
+        let keyring = DigestTripKeyring(base: a.keyring)
+        await keyring.arm(x, .authenticationFailed)
+        let earlier = BandSyncEngine(
+            vaultID: H.vault, deviceID: a.deviceID, store: a.store, stateStore: a.stateStore,
+            transport: household.base, keyring: keyring, merger: FakeItemMerger(keyring: a.keyring),
+            configuration: BandSyncConfiguration(schemaVersions: BandTestClient.schemaVersions, bandCount: a.bandCount))
+
+        let stopped = try await earlier.pull()
+        #expect(stopped.stoppedBy == .other && !stopped.locked)
+        #expect(stopped.recordsRefused.isEmpty && stopped.rejected.isEmpty)
+        let state = try await a.state()
+        #expect(state.accepted[name] == nil && state.refused[name] == nil)
+        #expect(H.stashed(x, kind: .scanStatus, from: c.deviceID, in: state).isEmpty)
+
+        let healed = try await earlier.pull()
+        #expect(healed.stoppedBy == nil && healed.passedOver == 1 && healed.recordsRefused.isEmpty)
+        #expect(H.stashed(x, kind: .scanStatus, from: c.deviceID, in: try await a.state()) == [1])
     }
 
     /// What a reader meets at a record after an earlier record of the same copy was refused for its bytes alone and
@@ -1854,5 +1973,230 @@ extension AdversarialBandSyncTests {
         #expect(synced.stoppedBy == nil && !synced.locked)
         #expect(try await upgraded.currentState().unplacedOwnWrites.isEmpty)
         #expect(H.stashed(r, kind: .scanStatus, from: a.deviceID, in: try await a.state()).isEmpty)
+    }
+
+    /// How the restored build of R19-1's test refuses the earlier device ID's entry, and whether its quarantine has
+    /// room.
+    enum FormerRefusal: String, CaseIterable, Sendable {
+        /// Admission says it does not open (`recordDoesNotOpen`: a codec too old, a key squatted), the share full.
+        case doesNotOpen
+        /// The same, with room in the quarantine.
+        case doesNotOpenKeptAside
+        /// Above the restored build's U5 ceiling (`versionAboveCeiling`, the bytes' alone), the share full.
+        case aboveTheCeiling
+        /// The same, with room in the quarantine: the one case where the entry leaves its slot.
+        case aboveTheCeilingKeptAside
+
+        var keptAside: Bool { self == .doesNotOpenKeptAside || self == .aboveTheCeilingKeptAside }
+        var bytesAlone: Bool { self == .aboveTheCeiling || self == .aboveTheCeilingKeptAside }
+    }
+
+    /// Review finding R19-1 (the reviewer's PoC), and R19-8's items 1 and 4. The threat is none: decision 2's restore
+    /// onto other hardware while the old hardware is gone. The old installation runs a build that carries scan status,
+    /// cannot open r's v2 (a codec too old, a key it lacks) and its share of the quarantine is full, so v2 is kept in
+    /// the own slot, marked, and band 5 is written without it: the slot is v2's only copy. The backup is restored as n
+    /// on a build that carries the kind too. The old ID's slot is a former device's now (`formerDevices`), and round
+    /// 19's stash join took it for a live carrier's (R8-1: its bands keep it), so it took v2 out whatever the refusal
+    /// and whatever the quarantine kept: gone from the device where the quarantine was full, and in the quarantine
+    /// alone, never admitted again, where it had room. A former ID's slot is this installation's own: an entry leaves
+    /// it only for a refusal of its bytes alone (U5's ceiling), once the quarantine holds them, as from a slot this
+    /// device writes into its bands (R18-1).
+    @Test(
+        "a former device ID's entry leaves its slot at a carrying restore only for its bytes, once kept aside",
+        arguments: FormerRefusal.allCases)
+    func formerIDsEntryStaysThroughACarryingRestore(refusal: FormerRefusal) async throws {
+        let household = await H.make(1)
+        let a = household.devices[0]
+        try await household.settle()
+        var generator = SeededGenerator(seed: 0x6F01)
+        try await a.sync()
+        let r = try await H.id(inBand: 5, of: a, using: &generator)
+        let admission = AdmitSwitch(failing: [])
+        await admission.refuse(a.deviceID)
+        let carrying = Self.upgraded(a, household: household, admission: admission, quarantine: 0)
+        try await a.store.commit(StoreChange(upserts: [try await H.status([1], r, version: 1, by: a)]))
+        _ = try await carrying.sync()
+        let v2 = try await H.status([1, 2], r, version: 2, by: a)
+        try await household.writeStatusBand([v2], by: a, counter: try await a.state().counter + 1)
+        let first = try await carrying.sync()
+        #expect(first.recordsRefused.contains { $0.reason == .recordDoesNotOpen(r) })
+        #expect(first.bandsWritten.contains(5) && first.unopenedHeld == [H.statusKey(r)])
+        #expect(H.stashed(r, kind: .scanStatus, from: a.deviceID, in: try await a.state()) == [2])
+        let backup = try #require(await a.stateStore.loadBandState(vaultID: H.vault))
+
+        let n = await household.device(H.randomID(using: &generator))
+        let restoredState = InMemoryBandStateStore()
+        await restoredState.tamper(vaultID: H.vault, backup)
+        let restored = Self.upgraded(
+            a, household: household, admission: admission, stateStore: restoredState,
+            quarantine: refusal.keptAside ? nil : 0, ceiling: refusal.bytesAlone ? 1 : nil, restoredAs: n)
+        let pulled = try await restored.pull()
+        let reason: BandRejectionReason = refusal.bytesAlone ? .versionAboveCeiling(r) : .recordDoesNotOpen(r)
+        #expect(pulled.recordsRefused.contains(BandRejection(name: "stash/" + a.deviceID.uuidString, reason: reason)))
+        var state = try #require(await restoredState.loadBandState(vaultID: H.vault))
+        #expect(state.device == n.deviceID && state.formerDevices == [a.deviceID])
+        let inQuarantine = state.quarantine.contains { $0.record.row == v2 && $0.carriedBy == a.deviceID }
+        #expect(inQuarantine == refusal.keptAside)
+        #expect((pulled.quarantineFull >= 1) == !refusal.keptAside)
+        if refusal == .aboveTheCeilingKeptAside {
+            #expect(H.stashed(r, kind: .scanStatus, from: a.deviceID, in: state).isEmpty)
+            return
+        }
+        let slot = try #require(state.stash[Self.statusSlot(r, carriedBy: a.deviceID)])
+        #expect(slot.records.map(\.version) == [2] && slot.unjoined == slot.records && slot.opened.isEmpty)
+        Self.expectMarksHeld(state, ownedBy: n.deviceID)
+
+        // A later pull admits it again, and keeps it.
+        _ = try await restored.pull()
+        state = try #require(await restoredState.loadBandState(vaultID: H.vault))
+        #expect(H.stashed(r, kind: .scanStatus, from: a.deviceID, in: state) == [2])
+    }
+
+    /// Review finding R19-6, and R19-8's item 3. The threat is R13-2's second installation under this device's ID: it
+    /// joined C's genuine scan status v of r, which this build cannot open yet (a codec too old, R10-6), and wrote it
+    /// into band 5 beside q's version, so v was never in the stash, and this device's share of the quarantine has room.
+    /// Round 19 kept v aside and, the quarantine holding it, nowhere else: band 5 was written without it, and phase 1
+    /// never joins from the quarantine, so once a codec upgrade could open v it never came back, and no band of this
+    /// device's carried it. Wherever it is refused (the record loop, the retry, the parking loop), it is kept for the
+    /// band in the stash, unopened, whatever the quarantine holds: admitted again at every pull, it joins once it
+    /// opens, and band 5 is written with it.
+    @Test(
+        "an own band's version refused with room in the quarantine is kept in the stash, and joins once it opens",
+        arguments: RefusalPath.allCases)
+    func ownVersionRefusedWithRoomInTheQuarantineRejoins(path: RefusalPath) async throws {
+        let household = await H.make(1)
+        let a = household.devices[0]
+        try await household.settle()
+        var generator = SeededGenerator(seed: 0x6F02)
+        try await a.save(H.login(H.randomID(using: &generator)))
+        try await a.sync()
+        let high = try #require(await a.store.records(in: H.vault, kind: .item).map(\.version).max())
+        let c = await household.device(H.randomID(using: &generator))
+        let r = try await H.id(inBand: 5, of: a, using: &generator)
+        let admission = AdmitSwitch(failing: [])
+        await admission.refuse(c.deviceID)
+        let carrying = Self.upgraded(a, household: household, admission: admission, jump: 4)
+        #expect(try await carrying.sync().bandsWritten.isEmpty)
+
+        let q = try await H.id(inBand: 5, of: a, using: &generator)
+        let v = try await H.status([2], r, version: high + path.above, by: c)
+        let genuine = try await H.status([4], q, version: high + 3, by: a)
+        try await Self.writeOwnBand(
+            [v, genuine], index: 5, of: a, counter: try await a.state().counter + 1, household: household)
+        let pulled = try await carrying.pull()
+        #expect(pulled.recordsRefused.contains { $0.reason == .recordDoesNotOpen(r) })
+        #expect(pulled.quarantineFull == 0)
+        var state = try await a.state()
+        #expect(state.quarantine.contains { $0.record.row == v && $0.carriedBy == a.deviceID })
+        let kept = try #require(state.stash[Self.statusSlot(r, carriedBy: a.deviceID)])
+        #expect(kept.records.map(\.version) == [v.version] && kept.unjoined == kept.records && kept.opened.isEmpty)
+        let report = try await carrying.sync()
+        #expect(report.bandsWritten.contains(5) && report.unopenedHeld == [H.statusKey(r)])
+        #expect(try await Self.observations(q, of: a) == [4])
+
+        // The codec upgrade: v opens, and the next pull joins it from the stash.
+        await admission.open(c.deviceID)
+        let later = Self.upgraded(a, household: household, admission: admission)
+        _ = try await later.pull()
+        #expect(try await Self.observations(r, of: a) == [2])
+        state = try await a.state()
+        #expect(H.stashed(r, kind: .scanStatus, from: a.deviceID, in: state).isEmpty)
+        #expect(!state.quarantine.contains { $0.record.row == v })
+        let written = try await later.sync()
+        #expect(written.bandsWritten.contains(5) && written.unopenedHeld.isEmpty)
+        let band = try #require(try await household.publishedBand(of: a, index: 5))
+        #expect(band.records.contains { $0.key.recordID == r && $0.row?.version == v.version })
+    }
+
+    /// Review finding R19-8, item 2. The threat is none: a state saved before it recorded its owner (`device`, round
+    /// 19) is taken as the loading device's own, so a restore of such a backup under a new ID records no former ID, and
+    /// the old ID's marks are dropped at the load as another carrier's (R17-4). Accepted in phase 1, where no released
+    /// state lacks `device`; phase 2's first format has it, and takes former IDs from the migration chain (R19-3).
+    @Test("a state that names no owner is taken as the loading device's, with no former ID")
+    func stateNamingNoDeviceIsTakenAsThisDevices() async throws {
+        let household = await H.make(1)
+        let a = household.devices[0]
+        try await household.settle()
+        var generator = SeededGenerator(seed: 0x6F03)
+        try await a.sync()
+        var backup = try await a.state()
+        #expect(backup.device == a.deviceID)
+        backup.device = nil
+        let n = await household.device(H.randomID(using: &generator))
+        let restoredState = InMemoryBandStateStore()
+        await restoredState.tamper(vaultID: H.vault, backup)
+        let restored = Self.upgraded(
+            a, household: household, admission: AdmitSwitch(failing: []), stateStore: restoredState, restoredAs: n)
+        _ = try await restored.pull()
+        let state = try #require(await restoredState.loadBandState(vaultID: H.vault))
+        #expect(state.device == n.deviceID && state.formerDevices.isEmpty)
+    }
+
+    /// How the registry read of K10-1's test fails, if it does.
+    enum RegistryLapse: String, CaseIterable, Sendable {
+        /// It does not: the control.
+        case none
+        /// It answers empty, as PR #25's production keyring did on a failed read (`try?`).
+        case empty
+        /// It throws a failure of local storage, as the port asks of a store read that failed.
+        case storageFailure
+        /// It throws anything else (an anchor or signing key unreadable, a row the anchor names missing).
+        case keyringError
+    }
+
+    /// Review finding K10-1 (PR #25's review K10, reproduced there). The threat is M, and A8 or a failure of local
+    /// storage: trusted device C writes x's scan status v under a key ID this reader holds for another vault, so it
+    /// never opens here (`recordDoesNotOpen`, a refusal that may be the reader's: R11-3's squatted key); the earlier
+    /// build keeps it in C's slot, and C is revoked before anything hands it on. This device's quarantine share for C
+    /// is full. The upgraded build pulls while the registry cannot be read (A8 deletes a row the anchor names, or the
+    /// store read fails): the keyring answered `retiredAuthors` with nothing, so C looked live, and the stash join's
+    /// live arm took v out of C's slot (R8-1: "its bands keep it"). v was then in no slot, no quarantine and no band,
+    /// and C's bands are never fetched again. An entry leaves for its carrier's bands only where the carrier is
+    /// positively live, and a registry that cannot be read is a stop before anything changes: a `StorageFailure` passes
+    /// through, anything else is the keyring's failure, on this branch the reported stop `stoppedBy == .other` (the
+    /// base throws `keyringFailure`), with nothing refused, kept aside or remembered.
+    @Test(
+        "a retired carrier's entry stays in its slot when the registry cannot be read",
+        arguments: RegistryLapse.allCases)
+    func retiredCarriersSlotSurvivesARegistryLapse(lapse: RegistryLapse) async throws {
+        let household = await H.make(1)
+        let a = household.devices[0]
+        try await household.settle()
+        let otherKey = await household.keys.addVaultKey(
+            vaultID: UUID(uuidString: "0B0B0B0B-0000-4000-8000-00000000000B")!)
+        var generator = SeededGenerator(seed: 0x6F04)
+        try await a.save(H.login(H.randomID(using: &generator)))
+        try await a.sync()
+        let high = try #require(await a.store.records(in: H.vault, kind: .item).map(\.version).max())
+        let c = await household.device(H.randomID(using: &generator))
+        let x = try await H.id(inBand: 5, of: a, using: &generator)
+        let v = try Self.statusRow(underKey: otherKey, x, version: high + 2, writer: c.deviceID)
+        try await Self.plant([v], by: c, household: household)
+        #expect(try await Self.earlier(a, household: household).sync().passedOver == 1)
+        await household.keys.retire(device: c.deviceID)
+
+        let keyring = RegistryLapseKeyring(base: a.keyring)
+        switch lapse {
+        case .none: break
+        case .empty: await keyring.lapse()
+        case .storageFailure: await keyring.lapse(RegistryLapseKeyring.StoreLapse())
+        case .keyringError: await keyring.lapse(RegistryLapseKeyring.RegistryUnavailable())
+        }
+        let upgraded = Self.upgraded(
+            a, household: household, admission: AdmitSwitch(failing: []), keyring: keyring, quarantine: 0)
+        switch lapse {
+        case .none, .empty:
+            let pulled = try await upgraded.pull()
+            #expect(
+                pulled.recordsRefused.contains { $0.reason == .recordDoesNotOpen(x) } && pulled.quarantineFull >= 1)
+        case .storageFailure:
+            await #expect(throws: RegistryLapseKeyring.StoreLapse.self) { try await upgraded.pull() }
+        case .keyringError:
+            let pulled = try await upgraded.pull()
+            #expect(pulled.stoppedBy == .other && !pulled.locked)
+            #expect(pulled.recordsRefused.isEmpty && pulled.rejected.isEmpty && pulled.quarantineFull == 0)
+        }
+        let state = try await a.state()
+        #expect(H.stashed(x, kind: .scanStatus, from: c.deviceID, in: state) == [v.version])
     }
 }
