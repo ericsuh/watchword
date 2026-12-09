@@ -65,6 +65,14 @@ enum AppEnvironment {
         /// Whether this is a Debug `--uitest` launch (macOS keeps its windows capturable for the screenshot tour).
         static var isUITestLaunch: Bool { ProcessInfo.processInfo.arguments.contains("--uitest") }
 
+        /// Whether this `--uitest` launch keeps the touch record (`UITestTouchRecord`, iOS): `--uitest-touch-record`
+        /// beside `--uitest`, which the UI tests pass only when a run asks for it (docs/04-test-plan.md §5), because
+        /// the record watches every touch and view and rewrites an accessibility label each time, and no run has
+        /// measured what that costs the accessibility queries every other step makes.
+        static var recordsUITestTouches: Bool {
+            isUITestLaunch && ProcessInfo.processInfo.arguments.contains("--uitest-touch-record")
+        }
+
         static func uiTestAppearance(arguments: [String] = ProcessInfo.processInfo.arguments) -> UITestAppearance? {
             let prefix = "--uitest-appearance="
             guard arguments.contains("--uitest"), let argument = arguments.last(where: { $0.hasPrefix(prefix) }) else {

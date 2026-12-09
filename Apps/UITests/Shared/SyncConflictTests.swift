@@ -16,7 +16,7 @@ final class SyncConflictTests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["--uitest"]
         app.launchEnvironment["WATCHWORD_UITEST_PASSWORD"] = OnboardingAndUnlockTests.password
-        app.launch()
+        app.launchForUITest()
         app.createAccount(password: OnboardingAndUnlockTests.password)
 
         // An item, published; then the other device renames it.

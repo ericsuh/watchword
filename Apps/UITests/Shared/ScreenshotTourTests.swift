@@ -29,7 +29,7 @@ final class ScreenshotTourTests: XCTestCase {
         app.launchArguments = Screens.launchArguments
         app.launchEnvironment["WATCHWORD_UITEST_PASSWORD"] = password
         step("launch")
-        app.launch()
+        app.launchForUITest()
         Screens.prepareDevice()
 
         // Onboarding. The field has the focus already; the tap lets the keyboard finish arriving on iOS.

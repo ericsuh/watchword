@@ -4,22 +4,26 @@
     import UIKit.UIGestureRecognizerSubclass
 
     /// What the app saw of the touches a UI test made, for a test to read when a touch did not do what it should
-    /// (docs/04-test-plan.md §5, the fourth rule). Debug builds launched with `--uitest` only, like `UITestPeer`; on iOS.
+    /// (docs/04-test-plan.md §5, the fourth rule). Debug builds launched with `--uitest` and `--uitest-touch-record`
+    /// only (`AppEnvironment.recordsUITestTouches`), which a run asks for
+    /// (`TEST_RUNNER_WATCHWORD_UITEST_TOUCH_RECORD=1`) when it diagnoses a touch: it is off in ordinary runs, whose
+    /// queries it would otherwise slow by an unmeasured amount. On iOS.
     ///
     /// The onboarding's Emergency Kit switch ignored between one first tap in ten and one in four on a CI simulator, at
-    /// rest and with nothing over it in the app's tree. From the test's side a touch that "did nothing" cannot be told from one that
-    /// never arrived, one that a system gesture cancelled, or one the switch took and the screen undid. So every window
-    /// of the app's scenes carries a gesture recognizer that recognises nothing and records each touch's start and end:
-    /// where, in which window, on which view (and whether that view is inside a `UISwitch`), the form's scroll state
-    /// (its offset, and whether it was tracking, dragging or decelerating), the recognizers the touch went to and, at its
-    /// end, the state of each, then and on the main queue's next turn. Every recognizer it meets, and every switch, gets
-    /// the record's actions too, so the record shows which recognizers began, ended or were cancelled, and the switch's
-    /// control events (touch down, up, cancel, value changed). Screens add notes of their own (the kit screen's switch
-    /// binding changing, the screen appearing and going). The record lists the windows, the app's state and the safe
-    /// area too, and is read through the accessibility label of a one-point view (`AccessibilityID.Debug.touchRecord`),
-    /// which is set as things happen rather than computed when read, so reading it costs the app nothing and a touch
-    /// makes nothing render. That record is what found the cause: on every missed tap no recognizer acted at all, the
-    /// switch's own included, and a press held 0.3 s never missed (`turnOn`, docs/04-test-plan.md §5).
+    /// rest and with nothing over it in the app's tree. From the test's side a touch that "did nothing" cannot be told
+    /// from one that never arrived, one that a system gesture cancelled, or one the switch took and the screen undid.
+    /// So every window of the app's scenes carries a gesture recognizer that recognises nothing and records each
+    /// touch's start and end: where, in which window, on which view (and whether that view is inside a `UISwitch`), the
+    /// form's scroll state (its offset, and whether it was tracking, dragging or decelerating), the recognizers the
+    /// touch went to and, at its end, the state of each, then and on the main queue's next turn. Every recognizer it
+    /// meets, and every switch, gets the record's actions too, so the record shows which recognizers began, ended or
+    /// were cancelled, and the switch's control events (touch down, up, cancel, value changed). Screens add notes of
+    /// their own (the kit screen's switch binding changing, the screen appearing and going). The record lists the
+    /// windows, the app's state and the safe area too, and is read through the accessibility label of a one-point view
+    /// (`AccessibilityID.Debug.touchRecord`), which is set as things happen rather than computed when read, so reading
+    /// it costs the app nothing and a touch makes nothing render. That record is what separated the misses from the
+    /// hits: on every missed tap no recognizer acted at all, the switch's own included, and a press held 0.3 s never
+    /// missed. Why UIKit drops the shorter touch is not known (`turnOn`, docs/04-test-plan.md §5, open).
     @MainActor
     final class UITestTouchRecord {
         static let shared = UITestTouchRecord()
@@ -67,7 +71,7 @@
 
         /// A screen's own event (the kit's switch turning on), recorded beside the touches.
         func note(_ text: String) {
-            guard AppEnvironment.isUITestLaunch else { return }
+            guard AppEnvironment.recordsUITestTouches else { return }
             append("note t=\(Self.time(ProcessInfo.processInfo.systemUptime)) \(text)")
             // A screen's views need not be in a window yet when it appears: the windows are swept again on the main
             // queue's next turn, so that what the screen shows is watched before a test touches it.
@@ -327,10 +331,11 @@
     }
 
     extension View {
-        /// The touch record's probe, in a `--uitest` launch: one point at the top leading corner, taking no touches.
+        /// The touch record's probe, in a launch that keeps the record: one point at the top leading corner, taking
+        /// no touches. Without it nothing is recorded or watched.
         func uiTestTouchProbe() -> some View {
             overlay(alignment: .topLeading) {
-                if AppEnvironment.isUITestLaunch {
+                if AppEnvironment.recordsUITestTouches {
                     UITestTouchProbe().frame(width: 1, height: 1).allowsHitTesting(false)
                 }
             }

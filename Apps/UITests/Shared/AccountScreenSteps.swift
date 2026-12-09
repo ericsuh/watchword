@@ -51,8 +51,8 @@ extension XCUIApplication {
     /// lookup names `type` (or the type learnt for the identifier, `element(_:as:)`), and an element first seen here
     /// is looked up by its type from then on.
     ///
-    /// `reach` says what the element must be before it is returned (`Reach`); `.onScreen` asks nothing of whether it can
-    /// be hit, and fails the step unless it is on screen and clear of the keyboard.
+    /// `reach` says what the element must be before it is returned (`Reach`); `.onScreen` asks nothing of whether it
+    /// can be hit, and fails the step unless it is on screen and clear of the keyboard.
     ///
     /// An element not there at first is waited for, two seconds, only where `position` is `.anywhere`: a target that
     /// may be on a screen still arriving. Where the caller says the target is above or below the fold of a screen
@@ -148,9 +148,10 @@ extension XCUIApplication {
     }
 
     /// The frame and state of `element`, from one snapshot; `nil` if it has gone. On iOS the snapshot's type is
-    /// remembered for its identifier (`ElementTypes`), so that later lookups of it name the type; macOS lookups are left
-    /// as they were. A snapshot that cannot be had of an element still there is a query that stalled after XCUITest's
-    /// own three attempts: it fails the test here, once, rather than being asked for again (docs/04-test-plan.md §5).
+    /// remembered for its identifier (`ElementTypes`), so that later lookups of it name the type; macOS lookups are
+    /// left as they were. A snapshot that cannot be had of an element still there is a query that stalled after
+    /// XCUITest's own three attempts: it fails the test here, once, rather than being asked for again
+    /// (docs/04-test-plan.md §5).
     func details(of element: XCUIElement) -> (frame: CGRect, isEnabled: Bool)? {
         do {
             let snapshot = try element.snapshot()
@@ -584,21 +585,21 @@ extension XCUIApplication {
     /// Why a held press (docs/04-test-plan.md §5). XCUITest's tap lifts after 60 to 70 ms. On the first touch a switch
     /// in a form receives, such a tap often reaches the switch and changes nothing: in the app's own record of those
     /// misses the touch began and ended on the switch, not cancelled, and no gesture recognizer acted on it, the
-    /// switch's own included, where on every hit the switch's recognizer acted at the lift. The misses came at any place
-    /// on screen, after a drag of the form or none, early or late (experiment run 48252090581 and 48252094153: 14 in
-    /// 63). A press held 0.3 s, at the same point and on the same first touch, took 23 times in 23, against 7 misses in
-    /// 24 taps (runs 48265633562, 48265637209). By a held press's lift the form's own recognizers have moved on (the
-    /// collection view's touch-duration observer has begun and been cancelled, at about 0.2 s, and 8 recognizers still
-    /// follow the touch, against 12 or 13 at a tap's lift), and the switch acts at the lift every time. Why UIKit drops
-    /// a shorter first touch is internal to it and not known; the length of the touch is what separated the misses from
-    /// the hits. Earlier, touches made while the onboarding's keyboard was still going left the switch off (CI runs
-    /// 43866587923, 44653388266): hence at rest.
+    /// switch's own included, where on every hit the switch's recognizer acted at the lift. The misses came at any
+    /// place on screen, after a drag of the form or none, early or late (experiment runs 48252090581 and 48252094153:
+    /// 13 in 63). A press held 0.3 s, at the same point and on the same first touch, took 23 times in 23, against 7
+    /// misses in 24 taps (runs 48265633562, 48265637209), and 51 times in 51 in the UI tests' own first touches since.
+    /// The length of the touch is what separated the misses from the hits; why UIKit drops a shorter first touch is not
+    /// known, and is open (§5). It is not that the press outlasts the form's touch-duration observer: one held press
+    /// whose observer gave up only 0.32 s in, after the lift, took all the same. Earlier, touches made while the
+    /// onboarding's keyboard was still going left the switch off (CI runs 43866587923, 44653388266): hence at rest.
     ///
-    /// The touch is bracketed by the app's own record of what it received (`touchRecord`, Debug `--uitest` iOS launches:
-    /// each touch, the recognizers that acted and their states at its end, the switch's control events and the kit
-    /// screen's binding), printed before the settle and after the value on every touch, and a miss also prints
-    /// SpringBoard's tree (`attachSystemTree`). A miss in which nothing acted is a missed touch; one whose record shows
-    /// the switch's `valueChanged` and the binding is a value read that did not come back in time.
+    /// The touch is bracketed by the app's own record of what it received (`touchRecord`: each touch, the recognizers
+    /// that acted and their states at its end, the switch's control events and the kit screen's binding), printed
+    /// before the settle and after the value, when the run asked for the record (`launchForUITest`; off by default),
+    /// and a miss also prints SpringBoard's tree (`attachSystemTree`). A miss in which nothing acted is a missed touch;
+    /// one whose record shows the switch's `valueChanged` and the binding is a value read that did not come back in
+    /// time.
     func turnOn(_ identifier: String, file: StaticString = #filePath, line: UInt = #line) {
         let toggle = reveal(identifier, as: .switch, file: file, line: line)
         if toggle.isOn { return }
@@ -645,17 +646,21 @@ extension XCUIApplication {
         }
     }
 
-    /// How long `turnOn` holds a switch (iOS), where a tap lifts after 60 to 70 ms; see `turnOn`. The form's
-    /// touch-duration observer gave the touch up 0.16 to 0.24 s into 22 of the 23 held presses recorded (0.32 s into the
-    /// other, which turned the switch all the same). Presses held from 0.3 to 1.5 s all turned the switch, first touches
-    /// and later ones (runs 48265633562, 48265637209, 48196612603).
+    /// How long `turnOn` holds a switch (iOS), where a tap lifts after 60 to 70 ms; see `turnOn`. An empirical value,
+    /// not one derived from a known mechanism: presses held from 0.3 to 1.5 s all turned the switch, first touches and
+    /// later ones (runs 48265633562, 48265637209, 48196612603).
     private static let switchPress: TimeInterval = 0.3
 
     /// The app's own record of the touches it received, its windows, its state and its notes
-    /// (`AccessibilityID.Debug.touchRecord`, a Debug `--uitest` iOS launch only): one snapshot of a view that never
-    /// goes. Diagnostics only, so a launch without the record, or a read that fails, says so instead of failing the step.
+    /// (`AccessibilityID.Debug.touchRecord`, a Debug iOS launch that keeps the record only, `launchForUITest`): one
+    /// snapshot of a view that never goes. Diagnostics only, so a launch without the record, or a read that fails, says
+    /// so instead of failing the step.
     func touchRecord() -> String {
         #if os(iOS)
+            // Off unless the run asked for it (`launchForUITest`), and then no query is made at all.
+            guard recordsTouches else {
+                return "off (TEST_RUNNER_\(Self.touchRecordVariable)=1 records the touches of a run)"
+            }
             let probe = element(AccessibilityID.Debug.touchRecord)
             guard probe.isPresent else { return "none (no record in this launch)" }
             guard let snapshot = try? probe.snapshot() else { return "unreadable (its snapshot failed)" }
@@ -666,8 +671,8 @@ extension XCUIApplication {
         #endif
     }
 
-    /// Prints and attaches SpringBoard's element tree (iOS): a system alert, banner or sheet over the app, which need not
-    /// deactivate the app and is not in its tree. Diagnostics, on a failing path only.
+    /// Prints and attaches SpringBoard's element tree (iOS): a system alert, banner or sheet over the app, which need
+    /// not deactivate the app and is not in its tree. Diagnostics, on a failing path only.
     func attachSystemTree(_ reason: String) {
         #if os(iOS)
             let tree = XCUIApplication(bundleIdentifier: "com.apple.springboard").debugDescription
@@ -684,10 +689,12 @@ extension XCUIApplication {
 
     #if os(iOS)
         /// Moves the form holding `row` up by `distance` points (down for a negative one), as far as the form scrolls:
-        /// one press on the row's leading part (its label, which takes no touch), a slow drag, and a hold at the end, so
-        /// that the form stops where the finger does instead of flinging on. Bounded where a swipe is not: a swipe on a
-        /// form too short to scroll bounces back, and on a long one can carry a row past the top. The end point is kept
-        /// inside the visible area; the caller settles and checks where the row came to rest.
+        /// one press on the row's leading part (its label, which takes no touch), a slow drag, and a hold at the end,
+        /// so that the form stops where the finger does instead of flinging on. Bounded where a swipe is not: a swipe
+        /// on a form too short to scroll bounces back, and on a long one can carry a row past the top. The end point is
+        /// kept inside the visible area; the caller settles and checks where the row came to rest. No CI run has needed
+        /// it yet: the switches `turnOn` touches came to rest inside the visible area (the kit switch by 0.67 points),
+        /// so this path is untested in CI.
         func drag(_ row: XCUIElement, by distance: CGFloat) {
             guard let frame = presentFrame(of: row) else { return }
             let visible = windowFrame.insetBy(dx: 0, dy: Self.edgeMargin)
@@ -757,10 +764,10 @@ extension XCUIApplication {
     /// The element with `identifier`, asserted shown: on screen, its middle inside the visible area and, on iOS, not
     /// under the keyboard, scrolled to if need be (`reveal` with `.onScreen`, which fails the step otherwise, with the
     /// tree attached). "Shown" is never asked with `exists`: a grouped form on iOS builds rows only near the visible
-    /// area, so a row below the fold does not exist until scrolled to (CI run 44387442462 asked for the joiner's account
-    /// check with `exists` and failed), and a row built just past the fold exists while nobody can see it. Nor with
-    /// `isHittable`, which a label or an image never is (this device's mark in Devices is an 18-point image, and asking
-    /// it to be hittable failed DeviceRevocationTests every time). What is shown is not thereby proved clear of
+    /// area, so a row below the fold does not exist until scrolled to (CI run 44387442462 asked for the joiner's
+    /// account check with `exists` and failed), and a row built just past the fold exists while nobody can see it. Nor
+    /// with `isHittable`, which a label or an image never is (this device's mark in Devices is an 18-point image, and
+    /// asking it to be hittable failed DeviceRevocationTests every time). What is shown is not thereby proved clear of
     /// everything else on screen: the step that next acts on that screen asks for hittable, and fails there if not.
     @discardableResult
     func expectShown(
@@ -841,12 +848,34 @@ extension XCUIApplication {
         XCTAssertTrue(buttons["items.add"].appears(within: 15), debugDescription)
     }
 
+    /// The app's argument that keeps the touch record (`UITestTouchRecord`, Debug iOS builds), and the test process's
+    /// variable that asks for it: `xcodebuild` hands `TEST_RUNNER_WATCHWORD_UITEST_TOUCH_RECORD=1` to the tests without
+    /// the prefix, as it does `app:screenshots`' appearance. Off by default (docs/04-test-plan.md §5): the record
+    /// watches every touch and view and rewrites an accessibility label each time, at a cost to the accessibility
+    /// queries every step makes that no run has measured.
+    static let touchRecordArgument = "--uitest-touch-record"
+    static let touchRecordVariable = "WATCHWORD_UITEST_TOUCH_RECORD"
+
+    /// Whether this app was launched keeping the touch record: read from its launch arguments, not by a query.
+    var recordsTouches: Bool { launchArguments.contains(Self.touchRecordArgument) }
+
+    /// Launches the app, keeping the touch record when the run asked for it (`touchRecordVariable`, iOS only: the
+    /// record is not built for macOS). Every UI test launches through this.
+    func launchForUITest() {
+        #if os(iOS)
+            if ProcessInfo.processInfo.environment[Self.touchRecordVariable] == "1", !recordsTouches {
+                launchArguments.append(Self.touchRecordArgument)
+            }
+        #endif
+        launch()
+    }
+
     /// Launches a `--uitest` app for the account-screen tests and creates the account.
     static func launchedWithAccount(arguments: [String] = ["--uitest"]) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = arguments
         app.launchEnvironment["WATCHWORD_UITEST_PASSWORD"] = OnboardingAndUnlockTests.password
-        app.launch()
+        app.launchForUITest()
         app.createAccount(password: OnboardingAndUnlockTests.password)
         return app
     }

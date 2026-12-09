@@ -177,28 +177,37 @@ with password re-entry, import of 1PUX/CSV fixtures.
     must be at rest (`settledFrame`): its frame, and the keyboard's frame or absence, the same in two snapshots a
     quarter of a second apart, so a form whose keyboard is still leaving or which is still scrolling is not touched;
     and its whole frame on screen (inside the window less 36 points top and bottom, as `reveal` judges), moved there
-    by one bounded drag if not (a slow drag that ends held, so the form cannot fling on), or the step fails. The press
-    goes to 85% of the control's width, an arbitrary point; then the value must read on within five seconds, or the
-    step fails with the tree, SpringBoard's tree and the app's own touch record. No second touch.
+    by one bounded drag if not (a slow drag that ends held, so the form cannot fling on), or the step fails. No CI run
+    has needed that drag: the kit switch comes to rest inside by 0.67 points and the import's host switch well inside,
+    so the path is untested in CI. The press goes to 85% of the control's width, an arbitrary point; then the value
+    must read on within five seconds, or the step fails with the tree, SpringBoard's tree and, when the run kept it,
+    the app's own touch record. No second touch. On macOS a switch is clicked.
     Evidence. Touches made within a second of the onboarding's keyboard going left the switch off (CI runs
     43866587923, 44653388266): that is what the rest check answers. At rest, XCUITest's tap (60 to 70 ms) still
     missed on the first touch a switch received, between one in ten and one in four (runs 48027662761, 48045993369,
     48145539610, 48186633547, 48186637228, 48186641079, and the experiments below), with nothing over the app and the
-    app not deactivated. The app's touch record (Debug `--uitest` iOS launches, `UITestTouchRecord` in `Apps/iOS`:
-    each touch's start and end, the view it reached, the form's scroll state, the recognizers it went to and their
-    states at its end, the recognizers that acted, the switch's control events and the kit screen's binding) showed
-    that each missed tap began and ended on the switch, not cancelled, and that **no gesture recognizer acted on it,
-    the switch's own included**, where on every hit the switch's recognizer acted at the lift. An experiment of one
-    fresh onboarding per sample (removed after its runs) missed in every arm it tried, 14 times in 63: where onboarding
-    leaves the switch, after a drag of the form up and back, after three neutral taps, and with the switch 91 points
-    higher (runs 48252090581, 48252094153), so neither the place, nor a drag before the touch, nor the time since the
-    screen appeared is the cause. A second, tap against held press on the same first touch at the same point, missed 7
-    taps in 24 and no press in 23 (runs 48265633562, 48265637209); by a held press's lift the form's touch-duration
-    observer has begun and been cancelled (at about 0.2 s) and 8 recognizers still follow the touch, against 12 or 13
-    at a tap's lift. Why UIKit drops a shorter first touch is internal to it; the touch's length is what separated
-    misses from hits, so `turnOn` holds every switch for 0.3 s (`switchPress`). Presses held from 0.3 to 1.5 s all
-    turned the switch, first touches and later ones (run 48196612603 too). On macOS a switch is clicked. Reading a
-    missed step: a record in which nothing acted is a missed touch; one that shows the switch's `valueChanged` and the
+    app not deactivated. The app's touch record showed that each missed tap began and ended on the switch, not
+    cancelled, and that **no gesture recognizer acted on it, the switch's own included**, where on every hit the
+    switch's recognizer acted at the lift. An experiment of one fresh onboarding per sample (removed after its runs)
+    missed in every arm it tried, 13 times in 63: where onboarding leaves the switch, after a drag of the form up and
+    back, after three neutral taps, and with the switch 91 points higher (runs 48252090581, 48252094153), so neither
+    the place, nor a drag before the touch, nor the time since the screen appeared separates misses from hits. A
+    second, tap against held press on the same first touch at the same point, missed 7 taps in 24 and no press in 23
+    (runs 48265633562, 48265637209; one-sided Fisher's exact test p = 0.0055), and the held press then took all 51
+    first touches of the UI tests' own runs at the commit that made it (baaf91b). The length of the touch is what
+    separates misses from hits; **why UIKit drops a shorter first touch is not known** (open, below), so the press is
+    a mitigation chosen by measurement, not a fix of a known cause. It is not that the press outlasts the form's
+    touch-duration observer: in 22 of the 23 held presses that observer gave up 0.16 to 0.24 s in, but in one only
+    0.32 s in, after the lift, and that press took all the same. Presses held from 0.3 to 1.5 s all turned the switch,
+    first touches and later ones (run 48196612603 too).
+    **The touch record** (`UITestTouchRecord` in `Apps/iOS`, Debug only: each touch's start and end, the view it
+    reached, the form's scroll state, the recognizers it went to and their states at its end, the recognizers that
+    acted, the switch's control events and the kit screen's binding) is off by default, because it watches every touch
+    and view and rewrites an accessibility label each time, at a cost to every step's accessibility queries that no
+    run has measured. A run keeps it with `TEST_RUNNER_WATCHWORD_UITEST_TOUCH_RECORD=1 mise run app:test ios …`
+    (`xcodebuild` hands the variable to the tests without the prefix, and `launchForUITest` then launches the app
+    with `--uitest-touch-record`); `turnOn` then prints it before the settle and after the value. Reading a missed
+    step: a record in which nothing acted is a missed touch; one that shows the switch's `valueChanged` and the
     binding is a value read that did not come back within the five seconds (a stalled query, which is its own
     finding), not a missed touch.
   - **Keys go only to a field that holds keyboard focus** (`focus`, and through it `typeText(_:into:as:)`, `enter`,
@@ -230,15 +239,17 @@ with password re-entry, import of 1PUX/CSV fixtures.
     the middle of a view a sheet was still arriving over found an element being torn down there and failed the tour
     ("Failed to hit test ScrollView ... cannot be mapped", two sheets listed).
 
-  Open (each a follow-up of its own): the three re-clicking helpers above; absence asserted of rows that may be
-  below the fold, which passes for a row never built (`Devices.revoke(other)` after a revocation, `Invite.send`,
-  `Export.count`, ImportExportTests' duplicate after the merge), and QuarantineTests' item name asked with
-  `isPresent`; `windowFrame`'s plain reads, and `container(of:)`, which returns a container once `exists` says it is
-  there, after which `visibleFrame(for:)` reads its frame as a separate query, so a sheet's scroll view that closes in
-  between fails the step on that read (macOS, every `isVisible` and `isOnScreen`); `attachTree`'s plain reads (only on
-  a failing path). The tour cannot be
-  repeated in one test process (`Screens.captured` is static, so a second pass finds its names taken): `--repeat`
-  checks it once per process.
+  Open (each a follow-up of its own): why a first touch of 60 to 70 ms (XCUITest's tap) on a form's switch produces
+  no gesture recognizer action at all, between one time in ten and one in four on a CI simulator, where one held
+  0.3 s never has (mitigated by `switchPress`; mechanism unknown), and whether a person's tap, of 80 to 150 ms, is
+  dropped the same way, which would make it a defect of the app's switch rather than of the test's input; the three
+  re-clicking helpers above; absence asserted of rows that may be below the fold, which passes for a row never built (`Devices.revoke(other)` after a revocation,
+  `Invite.send`, `Export.count`, ImportExportTests' duplicate after the merge), and QuarantineTests' item name asked
+  with `isPresent`; `windowFrame`'s plain reads, and `container(of:)`, which returns a container once `exists` says it
+  is there, after which `visibleFrame(for:)` reads its frame as a separate query, so a sheet's scroll view that closes
+  in between fails the step on that read (macOS, every `isVisible` and `isOnScreen`); `attachTree`'s plain reads (only
+  on a failing path). The tour cannot be repeated in one test process (`Screens.captured` is static, so a second pass
+  finds its names taken): `--repeat` checks it once per process.
 
   The long tests
   (the tour, import and export, sharing, devices, the quarantine) print `STEP <time> [<test>] <step>` before each step
