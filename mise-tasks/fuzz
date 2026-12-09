@@ -34,10 +34,15 @@
 # A target that fails is reported by what its exit status means in the mode that ran it, with the files its run wrote
 # to artifacts/ (or "nothing written"): the fallback exits 1 on a finding (written out when an input ran past the
 # timeout, only named when the watchdog ended one that never returned), 2 when it refused to run anything (a path that
-# names no input, bad arguments), and dies by the signal of a trap, writing nothing; libFuzzer writes the running
-# input (if one is running) and exits 70 on a timeout, 71 out of memory and 77 on a crash, 1 on an error of its own,
-# and dies by a signal only where it has no handler (SIGKILL). Only the fallback prints a replay command. Any of them
-# fails the run.
+# names no input, bad arguments), and dies by the signal of a trap, writing nothing. libFuzzer exits 70 on a timeout,
+# 71 out of memory and 77 on a crash, each after writing its current-input buffer, which is empty when no input was
+# running (so an empty file is the empty input or none; the run's line says so), and an `oom-` file holds the input
+# running when its once-a-second memory check noticed, not necessarily the one that grew the heap. It exits 72 on
+# SIGINT or SIGTERM and 1 on an error of its own, and dies by a signal, writing nothing, when it has no handler for
+# it (SIGKILL) or its handler cannot run (a stack overflow's SIGSEGV: without ASan or Swift's backtracer, which is off
+# here, nothing sets up an alternate signal stack). Sources: compiler-rt at llvm-project eec153d7, FuzzerLoop.cpp:160,
+# 176-189, 270-277, 313-325; FuzzerUtilPosix.cpp:83-86. Only the fallback prints a replay command. Any of them fails
+# the run.
 set -euo pipefail
 
 if [ ! -d Fuzz ]; then
@@ -81,10 +86,12 @@ findings=() refused=() crashed=() failed=()
 
 # What a target's run wrote to artifacts/: the files changed after it began, so that neither an earlier run's files nor
 # a guess from the exit status is reported as this run's (a fallback finding writes the input only when it ran past
-# the timeout; libFuzzer writes nothing when no input was running). The marker sits beside artifacts/, on the same file
-# system, and file times move in ticks (a few milliseconds on Linux, whose clock for them is coarse): each target waits
-# for the tick after its marker's, so whatever it writes is newer than the marker, and what an earlier target wrote is
-# not.
+# the timeout). Under libFuzzer ($1) an empty file is marked as such: it writes its current-input buffer whatever is
+# running, so `oom-da39a3ee…` (the SHA-1 of nothing) from a memory check between inputs names no input; the fallback
+# writes only an input that ran, so an empty file there is the empty input. The marker sits beside artifacts/, on the
+# same file system, and file times move in ticks (a few milliseconds on Linux, whose clock for them is coarse): each
+# target waits for the tick after its marker's, so whatever it writes is newer than the marker, and what an earlier
+# target wrote is not.
 mkdir -p Fuzz/.build
 marker=Fuzz/.build/fuzz-target-began
 begin_target() {
@@ -92,14 +99,21 @@ begin_target() {
   until touch Fuzz/.build/fuzz-tick && [ -n "$(find Fuzz/.build/fuzz-tick -newer "$marker")" ]; do :; done
 }
 written() {
-  find artifacts -mindepth 1 -maxdepth 1 -type f -newer "$marker" | LC_ALL=C sort | paste -sd ' ' -
+  local file line=""
+  while IFS= read -r file; do
+    if [ "$1" = libfuzzer ] && [ ! -s "$file" ]; then
+      file="$file [empty: the empty input, or no input was running]"
+    fi
+    line="${line:+$line }$file"
+  done < <(find artifacts -mindepth 1 -maxdepth 1 -type f -newer "$marker" | LC_ALL=C sort)
+  printf '%s\n' "$line"
 }
 
 # Sorts a target by its exit status ($2) in the mode that ran it ($3: fallback or libfuzzer); see the header.
 sort_target() {
   local name=$1 status=$2 mode=$3 files signal replay_by_time
   [ "$status" -eq 0 ] && return 0
-  files=$(written)
+  files=$(written "$mode")
   if [ "$status" -gt 128 ]; then
     signal=$(kill -l "$((status - 128))" 2> /dev/null || echo unknown)
     signal="signal $((status - 128)), SIG${signal#SIG}"
@@ -119,9 +133,12 @@ sort_target() {
     if [ "$mode" = fallback ]; then
       findings+=("$name (${files:-nothing written; the log names the input and its replay command})")
     else
-      # libFuzzer prints no replay command, and writes nothing when no input was running (DumpCurrentUnit).
+      # libFuzzer prints no replay command. It writes a file on each of these (empty when no input was running), so
+      # none means it could not write one: what it found is in the log.
       findings+=("$name (${files:-nothing written; libFuzzer printed what it found in the log})")
     fi
+  elif [ "$mode:$status" = libfuzzer:72 ]; then
+    failed+=("$name (exit status 72, interrupted by SIGINT or SIGTERM, ${files:-nothing written})")
   else
     failed+=("$name (exit status $status, ${files:-nothing written})")
   fi
@@ -152,13 +169,13 @@ else
     exit 1
   fi
   echo "::warning::$message; replaying the seed corpus and mutating it blindly instead. That is a regression check, not fuzzing."
-  # Each target stops at its share by the clock, as under libFuzzer, never after a count of inputs: one input of
-  # `amplify` costs several thousand times one of `csv`, and the count this once passed (2000 a second of budget) ran
-  # `amplify` alone for 86 minutes, into the nightly job's 90-minute timeout on any runner a little slower. The clock is
-  # read before every input; an input past libFuzzer's -timeout is a finding written to artifacts/, and one still
-  # running 10 s after that is ended by the tool's watchdog and named, so the run's length does not depend on the
-  # runner: once its corpus has replayed (in full, each seed under the same bound; today's corpora take well under a
-  # second), a target ends within its share + 40 s.
+  # Each target stops at its share by a clock, as under libFuzzer, never after a count of inputs: one input of `amplify`
+  # costs several thousand times one of `csv`, and the count this once passed (2000 a second of budget) ran `amplify`
+  # alone for 86 minutes, into the nightly job's 90-minute timeout on any runner a little slower. Here the clock is
+  # monotonic and read before every input (libFuzzer reads the wall clock, between batches); an input past libFuzzer's
+  # -timeout is a finding written to artifacts/, and one still running 10 s after that is ended by the tool's watchdog
+  # and named, so the run's length does not depend on the runner: once its corpus has replayed (in full, each seed under
+  # the same bound; today's corpora take well under a second), a target ends within its share + 40 s.
   for name in "${targets[@]}"; do
     echo "===== replay and mutate $name (${per_target}s, seed $usage_seed) ====="
     begin_target

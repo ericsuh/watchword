@@ -301,8 +301,9 @@ class FuzzTaskFallbackTests(support.ScriptTestCase):
     target that wrote nothing.
 
     The stand-in harness ends each target as `STUB_RESULTS` says (`<target>=<status>[:<artifact>]`, space-separated;
-    0 for a target it does not name), writing `artifacts/<target>-<artifact>` first when one is named, in either mode:
-    `mutate` for the fallback, and the libFuzzer build's command line (target from `WATCHWORD_FUZZ_TARGET`)."""
+    0 for a target it does not name), writing `artifacts/<target>-<artifact>` first when one is named (an empty file
+    for `<status>::<artifact>`), in either mode: `mutate` for the fallback, and the libFuzzer build's command line
+    (target from `WATCHWORD_FUZZ_TARGET`)."""
 
     TARGETS = ["csv", "amplify"]
 
@@ -318,7 +319,10 @@ class FuzzTaskFallbackTests(support.ScriptTestCase):
         "for rule in ${STUB_RESULTS:-}; do\n"
         '  case "$rule" in "$name="*) result=${rule#*=} ;; esac\n'
         "done\n"
-        'case "$result" in *:*) echo input > "artifacts/$name-${result#*:}"; result=${result%%:*} ;; esac\n'
+        'case "$result" in\n'
+        '*::*) : > "artifacts/$name-${result#*::}"; result=${result%%:*} ;;\n'
+        '*:*) echo input > "artifacts/$name-${result#*:}"; result=${result%%:*} ;;\n'
+        "esac\n"
         'exit "$result"\n'
     )
 
@@ -384,9 +388,10 @@ class FuzzTaskFallbackTests(support.ScriptTestCase):
         writes nothing when the watchdog ended it; 2 when it refused to run (a path that names no input), which writes
         nothing; and is killed by the signal of a trap, with no crash handler to write anything. Each is reported as
         what it is, with the files written or "nothing written", and a trap with the replay by time that
-        `mise-tasks/fuzz`'s header describes (ten times the share, the same seed)."""
+        `mise-tasks/fuzz`'s header describes (ten times the share, the same seed). The fallback writes only an input
+        that ran, so an empty file is the empty input and is named as it is, without libFuzzer's note."""
         targets = ["csv", "amplify", "zip", "envelope", "host", "otpauth"]
-        results = "csv=1:timeout-mutation-4 amplify=1 zip=2 envelope=132 host=3"
+        results = "csv=1:timeout-mutation-4 amplify=1 zip=2 envelope=132 host=3 otpauth=1::timeout-seed-0"
         done = self.fuzz(targets, STUB_RESULTS=results, usage_max_total_time="12")
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
         self.assertEqual(self.read("mutate.log").splitlines(), self.calls(targets, share=2))
@@ -394,7 +399,7 @@ class FuzzTaskFallbackTests(support.ScriptTestCase):
             self.errors(done),
             [
                 "::error::Fuzz targets with findings: csv (artifacts/csv-timeout-mutation-4), amplify (nothing "
-                "written; the log names the input and its replay command)",
+                "written; the log names the input and its replay command), otpauth (artifacts/otpauth-timeout-seed-0)",
                 "::error::Fuzz targets refused before any input ran: zip (exit status 2, nothing written; the log "
                 "names the path or argument refused)",
                 "::error::Fuzz targets that crashed: envelope (signal 4, SIGILL, nothing written; replay it by time: "
@@ -405,13 +410,20 @@ class FuzzTaskFallbackTests(support.ScriptTestCase):
         self.assertNotIn("No findings", done.stdout)
 
     def test_each_failed_libfuzzer_target_is_reported_by_what_its_exit_status_means(self):
-        """libFuzzer writes the current input out and exits 77 on a crash, 70 on a timeout and 71 on running out of
-        memory; it exits 1 on an error of its own, and a signal it does not handle (the kernel's SIGKILL) ends it
-        before it can write anything. A finding with no input running writes nothing (`DumpCurrentUnit`), and
-        libFuzzer prints no replay command, so its line points at libFuzzer's output instead."""
-        targets = ["csv", "amplify", "zip", "otpauth", "envelope", "host"]
-        results = "csv=77:crash-0a1b amplify=70:timeout-2c3d zip=71:oom-4e5f otpauth=77 envelope=1 host=137"
-        done = self.fuzz(targets, libfuzzer=True, STUB_RESULTS=results, usage_max_total_time="12")
+        """libFuzzer exits 77 on a crash, 70 on a timeout and 71 out of memory, each after writing its current-input
+        buffer, which is empty when no input was running: an out-of-memory exit noticed between inputs by the
+        once-a-second RSS check writes `oom-da39a3ee…`, which names no input, so its line says the file is empty.
+        It exits 72 on SIGINT or SIGTERM (not a finding), 1 on an error of its own, and dies by a signal, writing
+        nothing, when it has no handler (SIGKILL) or its handler cannot run (a stack overflow's SIGSEGV, with no
+        alternate signal stack). compiler-rt at llvm-project eec153d7: FuzzerLoop.cpp:160, 176-189, 270-277, 313-325;
+        FuzzerUtilPosix.cpp:83-86. It prints no replay command, so a finding with no file points at its output."""
+        empty = "oom-da39a3ee5e6b4b0d3255bfef95601890afd80709"
+        targets = ["csv", "amplify", "zip", "1pux", "otpauth", "envelope", "cxf", "host", "archive"]
+        results = (
+            f"csv=77:crash-0a1b amplify=70:timeout-2c3d zip=71::{empty} 1pux=71:oom-4e5f otpauth=77 envelope=1 "
+            "cxf=139 host=137 archive=72"
+        )
+        done = self.fuzz(targets, libfuzzer=True, STUB_RESULTS=results, usage_max_total_time="18")
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
         log = self.read("mutate.log").splitlines()
         self.assertEqual([line.split(" ")[:2] for line in log], [["libfuzzer", name] for name in targets])
@@ -420,10 +432,13 @@ class FuzzTaskFallbackTests(support.ScriptTestCase):
             self.errors(done),
             [
                 "::error::Fuzz targets with findings: csv (artifacts/csv-crash-0a1b), amplify "
-                "(artifacts/amplify-timeout-2c3d), zip (artifacts/zip-oom-4e5f), otpauth (nothing written; libFuzzer "
-                "printed what it found in the log)",
-                "::error::Fuzz targets that crashed: host (signal 9, SIGKILL, nothing written)",
-                "::error::Fuzz targets that failed: envelope (exit status 1, nothing written)",
+                f"(artifacts/amplify-timeout-2c3d), zip (artifacts/zip-{empty} [empty: the empty input, or no input "
+                "was running]), 1pux (artifacts/1pux-oom-4e5f), otpauth (nothing written; libFuzzer printed what it "
+                "found in the log)",
+                "::error::Fuzz targets that crashed: cxf (signal 11, SIGSEGV, nothing written), host (signal 9, "
+                "SIGKILL, nothing written)",
+                "::error::Fuzz targets that failed: envelope (exit status 1, nothing written), archive (exit status "
+                "72, interrupted by SIGINT or SIGTERM, nothing written)",
             ],
         )
 

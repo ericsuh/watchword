@@ -82,7 +82,9 @@ jobs:
       inputs.filter != '' && format(' --filter={0}', inputs.filter) || '' }} (Xcode ${{ inputs.xcode }})
     runs-on: ${{ inputs.xcode == '16.4' && 'macos-15' || 'xcode-27' }}
     # ci.yml and screenshots.yml give each platform its own 60-minute job; `all` runs both here, one after the other.
-    timeout-minutes: ${{ startsWith(inputs.gate, 'app:') && inputs.platform == 'all' && 120 || 60 }}
+    # `fuzz` is the nightly's run and gets the nightly's 90 minutes: docs/04-test-plan.md §6.8 bounds it at about 83
+    # under libFuzzer (16 targets x (112 s share + 175 s overrun) plus two builds), past 60.
+    timeout-minutes: ${{ startsWith(inputs.gate, 'app:') && inputs.platform == 'all' && 120 || inputs.gate == 'fuzz' && 90 || 60 }}
     permissions:
       contents: read
     steps:

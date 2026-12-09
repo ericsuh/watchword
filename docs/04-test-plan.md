@@ -1461,31 +1461,35 @@ finding on any toolchain, and mutates a corpus blindly; the task falls back to t
 the toolchain has no libFuzzer runtime (`--require` fails instead).
 
 The time budget is a bound on the run, in both modes: `mise run fuzz --max-total-time <T>` ends within `T` plus the
-builds plus a bounded overrun a target, whatever the runner's speed. Each target stops at its share of `T` by a
-monotonic clock, read before every input, never after a count of inputs: an input of `amplify` costs several thousand
-times one of `csv` (24 ms against 4.5 µs on a Mac runner), and the count the fallback once derived from the budget
-(2,000 a second) ran `amplify` alone for 86 minutes, so the nightly job finished at 82 to 90 minutes and was cancelled
-at its 90-minute limit on nine nights of the same commit. An input that runs past the per-input timeout (30 seconds,
-libFuzzer's `-timeout`) is a finding in the fallback as under libFuzzer, written to `artifacts/<target>-timeout-…`. The
-overrun differs by mode. In the fallback a watchdog thread ends the process when an input is still running 10 seconds
-after the timeout, so once its corpus has replayed a target ends within its share plus 40 seconds; the input it ends is
-named (a corpus seed with its path, or a mutation with its number), because a hung input never returns to be written
-out. The corpus replays in full whatever the share, because it is the regression check, each seed under the same
-40-second bound; the bound above leaves it out because today's corpora (at most 8 seeds, none slower than a second on a
-Mac runner) replay well inside a share, and would need restating for a corpus that does not. Under libFuzzer the overrun
-is larger, because neither limit is checked before every input (compiler-rt at llvm-project
-`eec153d7cb0fd334d6e1f71d66bbfa3619333809`, `compiler-rt/lib/fuzzer/`). The time budget is checked only between
-batches of up to `-mutate_depth` units, 5 by default (`FuzzerLoop.cpp:752`, `:900`; `FuzzerFlags.def:42`), in whole
-seconds with a strict `>` (`FuzzerInternal.h:52-55`). The timeout is checked by an alarm every `timeout/2 + 1` = 16
-seconds (`FuzzerUtilPosix.cpp:122`) that ends a unit only once it has seen 30 whole seconds (`FuzzerLoop.cpp:290-296`).
-So one unit runs at most about 46 seconds, but a batch can hold five slow units: the first can run just under 46
-seconds without an alarm seeing 30, and, the alarms being periodic, each of the next four just under 32, the last ended
-by the alarm. Once its corpus has replayed, a target ends within its share plus 46 + 4 × 32 + 1 = 175 seconds (the 1
-for the whole-second check), about three minutes. Either way a hang is a finding and never a job timeout. The nightly job's 90 minutes cover the worst
-case of either mode: its 1800 seconds give each of the 16 targets a share of 112, so the fuzzing ends within 16 × (112 +
-175) = 4,592 seconds (76.5 minutes) under libFuzzer and 16 × (112 + 40) = 2,432 (40.5 minutes) in the fallback, and the
-builds take about three minutes each (a fallback run whose targets used their shares took 32.5 minutes in all): about
-83 minutes at worst.
+builds plus a bounded overrun a target, whatever the runner's speed. Each target stops at its share of `T` by a clock,
+never after a count of inputs: an input of `amplify` costs several thousand times one of `csv` (about 21 ms against
+about 6 µs on a Mac runner, in the fallback), and the count the fallback once derived from the budget (2,000 a second)
+ran `amplify` alone for 86 minutes, so the nightly job finished at 81 to 90 minutes and was cancelled at its 90-minute
+limit on nine nights of the same commit. The two modes read different clocks at different times: the fallback reads a
+monotonic clock (`ContinuousClock`) before every input; libFuzzer reads the wall clock (`system_clock`) between batches
+of inputs, as below. An input that runs past the per-input timeout (30 seconds, libFuzzer's `-timeout`) is a finding in
+the fallback as under libFuzzer, written to `artifacts/<target>-timeout-…`. The overrun differs by mode. In the fallback
+a watchdog thread ends the process when an input is still running 10 seconds after the timeout, so once its corpus has
+replayed a target ends within its share plus 40 seconds; the input it ends is named (a corpus seed with its path, or a
+mutation with its number), because a hung input never returns to be written out. The corpus replays in full whatever
+the share, because it is the regression check, each seed under the same 40-second bound; the bound above leaves it out
+because today's corpora (at most 8 seeds, none slower than a second on a Mac runner) replay well inside a share, and
+would need restating for a corpus that does not. Under libFuzzer the overrun is larger, because neither limit is checked
+before every input (compiler-rt at llvm-project `eec153d7cb0fd334d6e1f71d66bbfa3619333809`, `compiler-rt/lib/fuzzer/`).
+The time budget is checked only between batches of up to `-mutate_depth` units, 5 by default (`FuzzerLoop.cpp:752`,
+`:900`; `FuzzerFlags.def:42`), in whole seconds of the wall clock since the process started, with a strict `>`
+(`FuzzerInternal.h:42-45`, `:52-55`, `:147`). The timeout is checked by an alarm every `timeout/2 + 1` = 16 seconds
+(`FuzzerUtilPosix.cpp:122`) that ends a unit only once it has seen 30 whole seconds, also by the wall clock
+(`FuzzerLoop.cpp:290-296`). So one unit runs at most about 46 seconds, but a batch can hold five slow units: the first
+can run just under 46 seconds without an alarm seeing 30, and, the alarms being periodic, each of the next four just
+under 32, the last ended by the alarm. Once its corpus has replayed, a target ends within its share plus 46 + 4 × 32 +
+1 = 175 seconds (the 1 for the whole-second check), about three minutes, as long as the runner's wall clock is not
+stepped during the run: a step back lengthens both the budget and the unit timeout by the step. Either way a hang is a
+finding and never a job timeout. The nightly job's 90 minutes cover the worst case of either mode: its 1800 seconds
+give each of the 16 targets a share of 112, so the fuzzing ends within 16 × (112 + 175) = 4,592 seconds (76.5 minutes)
+under libFuzzer and 16 × (112 + 40) = 2,432 (40.5 minutes) in the fallback, and the builds take about three minutes
+each (a fallback run whose targets used their shares took 32.5 minutes in all): about 83 minutes at worst. The `fuzz`
+gate of `mac-run.yml`, the same run, has the same 90 minutes for the same reason.
 
 The fallback's mutations are a sequence fixed by `--seed` and the corpus they are drawn from (the files under
 `Fuzz/Corpus/<target>`, in order), so a replay runs from the repository root on the run's commit; the budget decides
@@ -1506,25 +1510,33 @@ name instead of running nothing and passing. So the tool's exit status says how 
 reports each target that failed by it, in the mode that ran it, with the files its run wrote to `artifacts/` (those
 changed after the target began) or "nothing written". In the fallback, 1 is a finding (an input past the timeout is
 written out, one the watchdog ended only named), 2 a refusal (nothing ran), and death by a signal a trap, which writes
-nothing, so its line carries the replay by time; under libFuzzer, which writes the running input (if one is running)
-before it exits and prints no replay command, 70 is a
-timeout, 71 out of memory and 77 a crash, 1 an error of libFuzzer's own, and a signal one it has no handler for
-(SIGKILL). One `::error::` line each for findings, refusals, crashes and other failures; any of them fails the run, and
-a refused target is never called a finding with inputs in `artifacts/`. A count larger than any run reaches would replay a reproducible trap as
-well, but when nothing traps it does not end in any useful time (about 24 ms an input of `amplify`). The fallback's time
-rules are tested without building the harness: `test:scripts` compiles the file that holds them
-(`Fuzz/Sources/WatchwordFuzz/Mutate.swift`) beside a stand-in target that sleeps, and checks the parsing of budgets and
-options, the watchdog's grace of 10 seconds (in the run built by the initialiser `mutate` uses; the other tests shorten
-it), the exit statuses (the driver runs `mutate` through the same two functions `WatchwordFuzz` does, `mutate(target:
-arguments:…)` and `exitStatus(of:)`: 0 passed, 1 a finding, 2 a refusal or bad arguments), a path that names no input
-refused before any input runs, a slow seed written out, a hung seed and a hung mutation
-ended and named with their replay commands, a replay by count ended in the same way, and a long run of quick inputs left
-alone; each run is given its expected duration plus five seconds, so a broken time rule fails its test by name instead
-of hanging the job. And it runs `mise-tasks/fuzz` itself against a stand-in `swift`, `swiftc` and harness, and pins each
-target's fallback call to a time budget (`mutate <target> <share>s <seed> --timeout 30 --artifact-prefix
-artifacts/<target>- Fuzz/Corpus/<target>`), the line whose count form caused the timeouts, and how it reports targets
-that fail in either mode, by status and by the files written (an earlier run's files are not this run's)
-[`Tests/ScriptTests/test_fuzz_fallback.py`].
+nothing, so its line carries the replay by time. Under libFuzzer, which prints no replay command, 70 is a timeout, 71
+out of memory and 77 a crash, each written out first: libFuzzer writes its current-input buffer whatever is running
+(`DumpCurrentUnit` skips only a buffer never allocated, and the constructor allocates it, `FuzzerLoop.cpp:160`,
+`:176-189`), so with no input running it writes an empty file. Its memory check runs on a thread once a second
+(`FuzzerLoop.cpp:313-325`, `FuzzerDriver.cpp:314-321`), so an `oom-` file is the input running when it noticed, not
+necessarily the one that grew the heap, and between inputs it is the empty `oom-da39a3ee…`; the task marks an empty
+file libFuzzer wrote as "the empty input, or no input was running". 72 is SIGINT or SIGTERM (`FuzzerLoop.cpp:270-277`),
+reported among the other failures with that meaning, and 1 an error of libFuzzer's own. It dies by a signal, writing
+nothing, when it has no handler for the signal (SIGKILL) or its handler cannot run: libFuzzer keeps `SA_ONSTACK` only
+where it was already set (`FuzzerUtilPosix.cpp:83-86`), and with no ASan and Swift's backtracer off nothing sets up an
+alternate signal stack, so a stack overflow, a plausible bug in the nested JSON of 1PUX or CXF, dies by SIGSEGV. One
+`::error::` line each for findings, refusals, crashes and other failures; any of them fails the run, and a refused
+target is never called a finding with inputs in `artifacts/`. A count larger than any run reaches would replay a
+reproducible trap as well, but when nothing traps it does not end in any useful time (about 21 ms an input of
+`amplify`). The fallback's time rules are tested without building the harness: `test:scripts` compiles the file that
+holds them (`Fuzz/Sources/WatchwordFuzz/Mutate.swift`) beside a stand-in target that sleeps, and checks the parsing of
+budgets and options, the watchdog's grace of 10 seconds (in the run built by the initialiser `mutate` uses; the other
+tests shorten it), the exit statuses (the driver runs `mutate` through the same two functions `WatchwordFuzz` does,
+`mutate(target: arguments:…)` and `exitStatus(of:)`: 0 passed, 1 a finding, 2 a refusal or bad arguments), a path that
+names no input refused before any input runs, a slow seed written out, a hung seed and a hung mutation ended and named
+with their replay commands, a replay by count ended in the same way, and a long run of quick inputs left alone; each run
+is given its expected duration plus five seconds, so a broken time rule fails its test by name instead of hanging the
+job. And it runs `mise-tasks/fuzz` itself against a stand-in `swift`, `swiftc` and harness, and pins each target's
+fallback call to a time budget (`mutate <target> <share>s <seed> --timeout 30 --artifact-prefix artifacts/<target>-
+Fuzz/Corpus/<target>`), the line whose count form caused the timeouts, and how it reports targets that fail in either
+mode, by status and by the files written (an earlier run's files are not this run's; an empty file libFuzzer wrote is
+marked as one; libFuzzer's 72 and a death by SIGSEGV each have their line) [`Tests/ScriptTests/test_fuzz_fallback.py`].
 
 Item payloads are JSON decoded by
 Foundation after authentication (§5), so there is no CBOR item decoder to fuzz; the canonical CBOR encoder
