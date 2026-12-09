@@ -175,7 +175,13 @@ with password re-entry, import of 1PUX/CSV fixtures.
   the other device" missed this way (run 48025582954: the row's middle at y 39, the sheet's top at 62, the app idle at
   once after the tap, the status line unchanged), after a swipe at the hygiene row had left Settings scrolled up by a
   distance that depends on the swipe's momentum, which is to say on host load. A control found `.anywhere` (a toolbar
-  item, a screen's own button) is judged by the window alone, as before. The keyboard is not part of the window's frame
+  item, a screen's own button) is judged by the window alone, as before. So a helper that taps a form row takes its
+  position from every caller: `runHook`, and `tapWhenEnabled`, which reveals the row again once it is enabled so the
+  tap acts on the layout after the wait. In mac-run 48243340462, `tapWhenEnabled` found the scan's "It Is Theirs"
+  `.anywhere`. Its middle was at y 53, above the accept sheet's bar, after the form had scrolled to its foot to show
+  this device's account check. The hook status section had made that form a section longer. The screen never moved
+  on. `tap`, `enter` and `chooseExportKind` still reveal `.anywhere`; their callers are not yet sorted into rows and
+  toolbar items. The keyboard is not part of the window's frame
   either, so a row under it passed as on screen and was not hittable (the export report's Save File… after the password
   was typed): once the quick check fails, `reveal` puts away a keyboard that covers the target or that a row below the
   fold would scroll under (Return, else a downward swipe), and the password screens (export, restore, a device's

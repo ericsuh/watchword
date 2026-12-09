@@ -41,7 +41,7 @@ final class DeviceRevocationTests: XCTestCase {
         XCTAssertTrue(app.element(AccessibilityID.Unlock.passwordChanged).appears(within: 15))
         unlock.click()
         unlock.enterText(password)
-        app.tapWhenEnabled(AccessibilityID.Unlock.ignoreChange)
+        app.tapWhenEnabled(AccessibilityID.Unlock.ignoreChange, at: .anywhere)
         XCTAssertTrue(app.buttons["items.add"].appears(within: 15), app.debugDescription)
 
         // The device that changed it is removed, with a new password.

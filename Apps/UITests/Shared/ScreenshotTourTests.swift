@@ -220,7 +220,7 @@ final class ScreenshotTourTests: XCTestCase {
         Screens.capture(
             "invite-their-code", in: app, showing: "Their device answered: type the six digits on their screen")
         app.runHook(AccessibilityID.Debug.fillMemberCode, at: .below, expecting: "confirmation code from their screen")
-        app.tapWhenEnabled(AccessibilityID.Invite.confirmCode)
+        app.tapWhenEnabled(AccessibilityID.Invite.confirmCode, at: .top)
         app.waitForStep(AccessibilityID.Invite.ownCode, within: 15)
         app.element(AccessibilityID.Invite.ownCode).click()
         Screens.capture(
@@ -251,7 +251,7 @@ final class ScreenshotTourTests: XCTestCase {
         app.tap(AccessibilityID.Invite.fullCode)
         XCTAssertTrue(app.element(AccessibilityID.Invite.account).appears(within: 10), app.debugDescription)
         app.runHook(AccessibilityID.Invite.uiTestFill, at: .below, expecting: "their account ID")
-        app.tapWhenEnabled(AccessibilityID.Invite.lookUp)
+        app.tapWhenEnabled(AccessibilityID.Invite.lookUp, at: .top)
         // The lookup finds the bundle the hook published.
         app.waitForStep(AccessibilityID.Invite.invitee, within: 15)
         app.closeScreen()
@@ -271,14 +271,14 @@ final class ScreenshotTourTests: XCTestCase {
         app.runHook(AccessibilityID.Debug.memberStarts, at: .below, expecting: "started a vault sharing code session")
         app.element(AccessibilityID.Accept.number).click()
         Screens.capture("accept-number", in: app, showing: "Accepting: their vault sharing code, typed or scanned")
-        app.tapWhenEnabled(AccessibilityID.Accept.joinWithNumber)
+        app.tapWhenEnabled(AccessibilityID.Accept.joinWithNumber, at: .top)
         app.waitForStep(AccessibilityID.Accept.ownCode, within: 20)
         app.element(AccessibilityID.Accept.ownCode).click()
         Screens.capture(
             "accept-codes", in: app, showing: "This device's six digits for them, and a field for theirs")
         app.runHook(AccessibilityID.Debug.memberTypes, at: .below, expecting: "typed the confirmation code")
         app.runHook(AccessibilityID.Debug.fillMemberCode, at: .below, expecting: "confirmation code from their screen")
-        app.tapWhenEnabled(AccessibilityID.Accept.confirmCode)
+        app.tapWhenEnabled(AccessibilityID.Accept.confirmCode, at: .top)
         app.waitForStep(AccessibilityID.Accept.awaitingInvitation, within: 15)
         app.runHook(AccessibilityID.Debug.memberInvites, at: .below, expecting: "sent the invitation")
         app.waitForStep(AccessibilityID.Accept.confirmText, within: 20)
@@ -345,7 +345,7 @@ final class ScreenshotTourTests: XCTestCase {
             "import-merge", in: app,
             showing: "A merge naming the website and sign-in details it would add, none accepted, the password hidden")
         host.toggleOn()
-        app.tapWhenEnabled(AccessibilityID.Import.commit)
+        app.tapWhenEnabled(AccessibilityID.Import.commit, at: .below)
         app.waitForText("merged", in: AccessibilityID.Import.summary)
         Screens.capture("import-done", in: app, showing: "What the import did")
         app.tap(AccessibilityID.Import.done)
@@ -406,7 +406,7 @@ final class ScreenshotTourTests: XCTestCase {
             "unlock-password-changed", in: app, showing: "The old password refused, and the way out if that was not you"
         )
         unlock.enterText(password)
-        app.tapWhenEnabled(AccessibilityID.Unlock.ignoreChange)
+        app.tapWhenEnabled(AccessibilityID.Unlock.ignoreChange, at: .anywhere)
         XCTAssertTrue(app.buttons["items.add"].appears(within: 15), app.debugDescription)
 
         app.openScreen(AccessibilityID.Settings.devices)

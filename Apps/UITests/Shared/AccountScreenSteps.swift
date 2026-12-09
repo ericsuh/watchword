@@ -450,18 +450,26 @@ extension XCUIApplication {
     }
 
     /// Clicks the control with `identifier` once it is enabled: one that waits for something the app does first.
-    func tapWhenEnabled(_ identifier: String, file: StaticString = #filePath, line: UInt = #line) {
+    ///
+    /// `position` is required, as `runHook`'s is: every such control but the unlock screen's is a form's row, and a
+    /// row revealed `.top` or `.below` is judged against the frontmost navigation bar as well as the window, so one
+    /// whose middle is under the bar or above its sheet is scrolled back, not tapped where it is not drawn. Found at
+    /// `.anywhere`, `Accept.confirmScan`'s middle was at y 53, above the accept sheet's bar, once the form had been
+    /// scrolled to its foot to show this device's account check; XCUITest called it hittable, the tap landed outside
+    /// the sheet, and the screen never moved on (mac-run 48243340462). `.anywhere` is for a control in no form (the
+    /// unlock screen's), which the window alone judges. The control is revealed again once it is enabled, so the
+    /// tap acts on the layout after the wait.
+    func tapWhenEnabled(
+        _ identifier: String, at position: FormPosition, file: StaticString = #filePath, line: UInt = #line
+    ) {
         // A disabled control may not count as hittable, so it is only required to be there until it is enabled.
-        let target = reveal(identifier, mayBeDisabled: true, file: file, line: line)
+        let target = reveal(identifier, at: position, mayBeDisabled: true, file: file, line: line)
         if !waitUntilEnabled(target, timeout: 15) {
             failShowingHookStatus(
                 "\(identifier) stayed disabled", tree: "tap \(identifier)", target: identifier, file: file, line: line)
         }
-        if !waitUntilHittable(target, timeout: 3) {
-            failShowingHookStatus(
-                "\(identifier) is not hittable", tree: "tap \(identifier)", target: identifier, file: file, line: line)
-        }
-        target.click()
+        // In view (below the top bar too, for a form row) and hittable, or the test has failed with the status line.
+        reveal(identifier, at: position, file: file, line: line).click()
     }
 
     /// Chooses the export format whose `ExportKind` raw value is `kind`, and waits until the form shows it chosen (the
