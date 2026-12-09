@@ -1730,9 +1730,36 @@ run, and its strict build skips with a warning on a compiler older than Swift 6.
 - `package-tests` matrix: `macos-15` with Xcode 16.4 and `xcode-27` (macOS 27) with Xcode 27.0; runs the
   dependency tripwire, `swift build -v` and `swift test --parallel --enable-code-coverage`, fails
   unless both test frameworks and every adversarial area's suite executed tests, and uploads the log and coverage report as artifacts
-  [`audit:dependencies`, `build`, `test --coverage`].
+  [`audit:dependencies`, `build`, `test --coverage`]. A failed test is re-run once, alone, and each test that passed
+  only then is reported as the app tests' retry reports one (a `Flaky test` annotation, a "Flaky tests (passed only on
+  retry)" section in the job summary, `flaky-tests.txt` in the artifact, beside both runs' logs and xUnit files). The
+  job passes on such a pass only for a test `mise-tasks/test/known-flakes.txt` names with the branch or issue fixing
+  its root cause, for 14 days from the entry's date (`added=`, or a `renewed=` with its reason); any other fails it
+  with an error saying to fix the test or list it, and an adversarial test always
+  fails it: its re-run is diagnosis, never a pass, and the list refuses one (`known_flakes.py`; a list that cannot be
+  read or parsed is an error, never an empty list). So a new flake blocks the pull request that met it, and the
+  retry is relied on only for tests whose fix is under way. The package tests aim to be deterministic (seeded
+  randomness, an injected clock, no sleeps), but a month of runs found four that flake, each a bug to fix at its root
+  cause. The re-run
+  (`mise-tasks/test/rerun.sh`, `rerun.py`) selects exactly the failed tests by the identifiers in the xUnit files
+  `swift test --xunit-output` writes (Swift Testing's console names a test only by its display name), each filter
+  anchored on module, type and function; it re-runs nothing when it cannot account for the whole failure (a Swift
+  Testing run that did not finish, failed tests the console counts and the files do not name, a target swift's closing
+  note says reported failures with no failed test of it named, no named failure, or more than 20), and a second
+  failure, a retried test missing from the re-run or skipped there, fails the job. The framework and suite gates read
+  the first run: an adversarial suite that failed there is an error whatever its re-run showed (the re-run's pass is
+  printed as diagnosis), as is one missing, skipped, or reported two ways. Both toolchains write the Swift Testing
+  xUnit file the re-run needs: at b7aedac, `Package tests (Xcode 16.4 / macOS 15)` (job 147301930680) and mac-run
+  48014824309 (Xcode 16.4), and `Package tests (Xcode 27 / macOS 27)` (job 147301930652, Xcode 27.0, log lines
+  70807-70808), printed `xUnit file written: test-output.xunit.xml` and `xUnit file written:
+  test-output.xunit-swift-testing.xml`; a toolchain that wrote none would not re-run a Swift Testing failure, which
+  fails closed. The re-run itself has run for real only on Linux (Swift 6.4.1, a package with a failing-once test of
+  each framework and an adversarial one, merge-gate review of PR #26, round 4): it is unverified on macOS until a
+  macOS `package-tests` leg runs it at this branch's head.
 - `adversarial-tests`: the adversarial suite alone, so that a regression in the security suite is
-  visible as its own red check; fails if any area's suite is missing [`test:adversarial`].
+  visible as its own red check; fails if any area's suite is missing, any of its tests skipped, or any failed: a
+  failed test is re-run once, alone, for diagnosis only (`adversarial-flaky-tests.txt` names one that then passed),
+  and the job fails either way [`test:adversarial`].
 - `strict-memory-safety`: builds with `-Xswiftc -strict-memory-safety -Xswiftc -warnings-as-errors`
   on Xcode 27 (anything from Swift 6.2 on), then runs the unsafe-confinement tripwire, proving no unsafe constructs
   outside `SecureMemory` [`build:strict --require`, `audit:unsafe`].
@@ -1749,9 +1776,45 @@ run, and its strict build skips with a warning on a compiler older than Swift 6.
   `audit:mise-pins`; the dependency tripwire with a stand-in `swift` (the `Apps/project.yml` allowlist over each
   planted bypass, and a manifest that reads its environment or leaves Swift 6 mode); the app tasks with a stand-in
   `xcodebuild` that checks packages out with real git (no build unless the checkouts are the pinned commits,
-  unchanged; every call given the source-packages directory; a Release product holding a Debug-only marker); and `cloud-setup.sh` with stand-ins for `curl` and `gpg`
-  (a tarball that does not verify installs nothing and tries nothing else). The job then runs the two audits that
-  need no build [`lint`, `test:scripts`, `audit:actions`, `audit:mise-pins`].
+  unchanged; every call given the source-packages directory; a Release product holding a Debug-only marker; the retry
+  of a failed app test and the report of each test that passed only on it, from a result-bundle tree and xcodebuild's
+  output together, failing where they disagree, where either cannot be read or is in a form it does not know (every
+  combination of a tree that is missing, not JSON, empty or of an unknown node type with an output that is missing,
+  empty or names no XCTest result, and the review's `Attempt` nodes, each unknown type named with its place in the
+  tree; a skipped test and an expected failure, the two node types the newer schema adds, read; a failure followed by
+  a skip, an expected failure or a run with no result, in the tree and in both forms of the output, reported, a skipped
+  retry or one with no result refused listed or not and an expected failure refused unless listed, and a skip one
+  source misses failing as a disagreement), and on a retried
+  pass the known-flakes list does not name or names past its date, with `--no-retry`, `--repeat` and `ci:gate
+  --repeat`); `test` and `test:adversarial` with a stand-in `swift` that prints a run's output and writes its xUnit
+  files (the re-run selects exactly the failed tests and does not widen to the caller's filter, a pass only on the
+  re-run reported three ways and counted only for a
+  listed test whose entry is in date, never for an adversarial one, listed or not, a list that cannot be read, a
+  second failure, a test
+  skipped or missing on the re-run, and each failure the re-run must not paper over: a crash, an unnamed failure, a
+  stale file, a target with failures and no named test, too many; the adversarial-suite check across the re-run; the
+  checked-in list parses (judged at its newest date: a test does not go red with the calendar, the audit does), every
+  line's date is checked and `audit:known-flakes` fails on an entry past 14 days; no bytecode written beside the
+  scripts;
+  `test:long` runs once); `test:mutate` with a stand-in `swift` in a made-up repository (each
+  status and the exit status for each, the baseline on every run, every mutant starting from HEAD in a reused slot,
+  slots kept warm for the next run, shared by worktrees and never by two runs, lock files kept across a clean, a slot
+  that will not build HEAD an ERROR, one built with other flags built again from empty, the checkout unchanged and the
+  results allowed inside it, the slots back at HEAD after a SIGTERM, `--clean-slots`, a kill only for a failed test of
+  the filter named in the xUnit files (a crash SwiftPM names as a test's failure is one; an unnamed crash, other tests,
+  a known flake or a timeout are not), verdicts from real `swift test --parallel` output of Swift 6.4.1 for XCTest-only,
+  Swift-Testing-only and empty filters (a passing XCTest-only run, whose console names no test, survives; one that
+  passes fewer tests than its baseline is an ERROR), the slots' private directory (a link, mode 770, another user's, or
+  under a directory others can write, refused), the review's round-2 demonstrations (a slot checkout or `.build` linked
+  to the checkout's, which emptied `.git` and `.build`, now left alone; `--results` on `.git/config`, an ignored file, a
+  file outside the checkout or a link, now refused; no directory removed but a slot; a removal that fails reported, exit
+  1), and unmarked slots left alone; round 3's: a logs directory whose marker `test:mutate` did not write (the review's
+  empty marker in a directory of the person's own) left alone, and the results' temporary file its own and never left
+  behind; round 4's: mutants `a` and `a-swift-testing` on real output, two at a time, each judged and kept from files
+  of its own (`mutant-<n>-<name>.*`, n its place in the file), and names equal ignoring case refused); and
+  `cloud-setup.sh` with stand-ins for `curl` and `gpg` (a tarball that does not verify installs nothing and tries
+  nothing else). The job then runs the three audits that need no build, the last failing on a known-flakes entry
+  more than 14 days old [`lint`, `test:scripts`, `audit:actions`, `audit:mise-pins`, `audit:known-flakes`].
 - `app-tests`: `xcodebuild test` for the macOS app and the iOS simulator on `xcode-27`: one leg for macOS, and the
   iOS UI tests split over four legs that run side by side, because one simulator running them all took longer than a
   job may: the tour; `ImportExportTests`; `VaultSharingTests` and `DeviceRevocationTests`; and the rest (the other
@@ -1763,7 +1826,40 @@ run, and its strict build skips with a warning on a compiler older than Swift 6.
   result bundle's summary, runner logs and crash reports into the job log, and last of all each failed test's
   failure messages and last 30 `STEP` lines (from `app:test`'s copy of xcodebuild's output and the runner's own) and
   one line, `UI-test summary: N passed, N failed: <names>` (`diagnose-summary.py`, tested by `test:scripts` over
-  made-up summaries and logs). It no longer skips: a
+  made-up summaries and logs). A failed test is retried once (`-retry-tests-on-failure -test-iterations 2`), and every
+  test that needed it is reported: a `Flaky test` annotation, a "Flaky tests (passed only on retry)" section in the
+  job summary, and `TestResults/flaky-tests.txt` in the leg's uploaded artifact (`flaky-tests.py`), beside the raw
+  tree it was read from (`<platform>.tests.json`, as `xcresulttool get test-results tests --compact` printed it) and
+  `xcresulttool-version.txt`, so the parser can be checked against a real run's output on any machine. The leg
+  passes on a retried pass only for a test the known-flakes list names, in date (as `package-tests` above). The
+  report is the union of the tree and xcodebuild's output, and the leg fails where they disagree about a test both
+  mention, and where either cannot be read or is in a form the report does not know: one real retried run has gone
+  through both parsers (Mac run 48253798933, macOS on Xcode 27, which both read correctly), too little to trust either
+  alone, and what the readable one shows is still reported. A run xcodebuild failed in which neither source names a
+  test (a scheme that did not compile, a runner that died bootstrapping) is not a flaky-test question: one plain line
+  says so, with no annotation, and the leg fails on xcodebuild's status (merge-gate review of PR #26, round 7). A
+  source names no test only in a form the report knows (no tree printed, or a known tree holding no test suite, case
+  or run; an output with no line of any test's activity), so a run that did run tests and whose format changed still
+  gets the errors, as does every run xcodebuild passed. A test needed
+  the retry when it has a failed run and a run that did not fail, whatever that was (passed, skipped, an expected
+  failure, any other result): only a failure makes a second run, so each is reported (merge-gate review of PR #26,
+  round 4: a failure then a skip was in neither report). The list excuses only a retry that passed or ended as an
+  expected failure: a skipped retry (or one with any other result) is no evidence the test passes and fails the leg,
+  listed or not, as the package re-run fails a test skipped on its re-run. On macOS the retry
+  probe (Mac run 48253798933, Xcode 27) showed both: each retry was two `Repetition` nodes with these results, its
+  `failed (`, `passed (` and `skipped (` lines matched the readers, and the leg reported the retried pass as unlisted
+  and failed the skipped retry. Unverified on iOS until a simulator run retries a test: that its tree has that shape and
+  its lines (a skip's `skipped on '` included) match; and until an `app-tests` leg
+  passes at this branch's head, that its output names XCTest results in a form they know (if not, the rule that an
+  output naming none fails the leg fails every leg, closed). The tree's
+  node types are those of Xcode's published schemas for `get test-results tests` (16 in 0.1.0, 18 later: "Skip
+  Message" and "Expected Failure"), taken from third-party copies of the schema because no real tree of this
+  repository's could be reached when the list was written; every leg prints the tree's node types and skeleton to its
+  log. The first real tree read, the macOS retry probe's (Mac run 48253798933, Xcode 27), held only listed types; the
+  list is unproven on iOS until the simulator legs pass with it. A flaky test
+  is a bug, fixed at its root cause and checked by repetition with
+  no retry (`app:test --repeat`, or `mac-run.yml`'s `repeat`). A retry can double a failing test's time within the
+  leg's limit. The package jobs re-run a failed test once too (`package-tests` above). The job no longer skips: a
   missing `Apps/project.yml` fails `app:generate` [`app:test macos`, `app:test ios`]. The macOS scheme includes the app-hosted
   `WatchwordKeychainTests` bundle, unentitled, so it compiles and its round trip skips; the signed
   run is local only (`app:test-keychain`, §6.2), because CI has no provisioning profile.
@@ -1776,6 +1872,24 @@ run, and its strict build skips with a warning on a compiler older than Swift 6.
   [`app:release macos`, `app:release ios`].
 - `security-nightly.yml`: scheduled fuzzing, long randomised sync simulations and the action
   pinning audit again [`fuzz`, `test:long`, `audit:actions`].
+- Mutation checks are not a CI job: a fix names the mutants its tests must kill (`CLAUDE.md`, "Fixes"), and they are run
+  with `mise run test:mutate <mutants.json>` [`test:mutate`], each in a copy of HEAD in a private directory of the
+  user's cache, never by editing a checkout (a run interrupted mid-mutant once left a mutant in a real worktree). Every
+  filter is first run unmutated, so a filter that fails without the mutant never records a kill, and a kill is a failed
+  test the filter selects, named in the run's xUnit files and not a known flake. Results are KILLED, SURVIVED,
+  BUILD-FAILED (the compiler's refusal, not a kill), TIMEOUT (a hang with no failed test named) and ERROR (a `find` that
+  does not match exactly once, a filter that ran no test, a failed baseline, a crash no test is named for, a failure
+  only of other tests or of known flakes, fewer tests passed than the baseline did); a crash SwiftPM records as a
+  selected test's failure (XCTest under `--parallel`) is a kill, since that test passed on HEAD. The run exits 0 only if
+  every mutant was KILLED (`--report-only` reports without failing). The checkout's `git status` and the mutated files
+  are checked unchanged, and the copies (slots) are put back to HEAD on exit or interruption and kept warm for the next
+  run, shared by the repository's worktrees, so after a slot's first full build a mutant costs an incremental build and
+  its tests; `--clean-slots` removes them. The tool removes and writes only what it made: its slots live in a directory
+  only the user can write (mode 0700, refused otherwise), it removes or resets only a slot it marked whose checkout and
+  `.build` are real directories, creates files without following links, removes no directory but a slot, writes its
+  results only to a new file or its own earlier one and never in a git directory, and refuses a slots directory that is,
+  holds or is inside the checkout, its git directory or a worktree (`mise-tasks/test/mutate.py` has the rest, and the
+  measurements behind the default of half the cores).
 
 - `required` (`Required checks`): needs every job above and fails unless each succeeded. Branch
   protection requires this one check (`08-repository-hardening.md` §5), so every job above blocks a

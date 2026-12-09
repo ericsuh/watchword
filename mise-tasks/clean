@@ -1,10 +1,15 @@
 #!/usr/bin/env bash
-#MISE description="Delete build output: .build, Fuzz/.build, the generated Xcode project, test logs, coverage, result bundles and screenshots"
+#MISE description="Delete build output: .build, Fuzz/.build, the generated Xcode project, test logs, coverage, result bundles, screenshots and test:mutate's warm slots"
 #
 # Leaves the fuzz corpus and crash artifacts alone: they are inputs worth keeping, not build output.
 set -euo pipefail
 
-rm -rf .build Fuzz/.build TestResults Screenshots Apps/Watchword.xcodeproj coverage.txt test-output.log adversarial.log
+rm -rf .build Fuzz/.build TestResults Screenshots Apps/Watchword.xcodeproj coverage.txt test-output.log adversarial.log \
+  test-output.retry.log adversarial.retry.log test-output*.xml adversarial*.xml test-output.retry-ids.txt \
+  adversarial.retry-ids.txt flaky-tests.txt adversarial-flaky-tests.txt mutation-results.json mutation-results.logs
+# The warm slots of `mise run test:mutate`, outside the checkout (any a running mutation check holds are kept).
+if [ -f mise-tasks/test/mutate.py ]; then python3 -I -B mise-tasks/test/mutate.py --clean-slots \
+  || echo "warning: test:mutate's warm slots were not removed"; fi
 # XcodeGen writes Info.plists and entitlements next to the sources; remove only the untracked, ignored ones.
 git ls-files -z --others --ignored --exclude-standard -- 'Apps/*Info*.plist' 'Apps/*.entitlements' \
   | xargs -0 rm -f

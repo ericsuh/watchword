@@ -8,12 +8,31 @@
 #USAGE flag "--skip-testing <identifiers>" help="Leave out these targets, classes or tests, comma-separated: what a CI leg running \"the rest\" passes. Needs ios or macos"
 #USAGE flag "--results <dir>" help="Write <dir>/iOS.xcresult and/or <dir>/macOS.xcresult, replacing earlier bundles"
 #USAGE flag "--simulator <udid>" help="iOS Simulator to test on; defaults to the first available iPhone"
+#USAGE flag "--no-retry" help="Run each test once, with no retry of a failed one: how a fix for a flaky test is checked"
+#USAGE flag "--known-flakes <file>" help="The tests whose pass on the retry may leave the run green (default mise-tasks/test/known-flakes.txt); any other test that needed its retry fails the run"
+#USAGE flag "--repeat <n>" help="Run the selected tests n times (2 to 100), stopping at and failing on the first failure, with no retry: how a flaky test is shown to fail, or its fix to hold"
 #
 # The app-tests CI job. UI tests launch the app with `--uitest`, which (Debug only) swaps in in-memory ports, so no
 # App Group or Keychain access is needed. Signing settings are in signing.sh, shared with `app:build`.
 # macOS UI tests also need automation mode enabled on the machine, which needs an administrator; CI runners have it.
 # The package sources Xcode checks out are read before anything is built and again after the tests (packages.sh): the
 # task fails unless they are the pinned commits, whatever the tests said.
+#
+# A failed test is run once more (`-retry-tests-on-failure -test-iterations 2`). The retry is a safety net, not a fix
+# (CLAUDE.md, "Flaky tests are bugs"): every test that failed and then did not (passed, or was skipped or an expected
+# failure) is reported by flaky-tests.py, from the result bundle (`xcresulttool get test-results tests`) and
+# xcodebuild's output together (the run fails where they disagree, and where either cannot be read or is in a form it
+# does not know, except that a run xcodebuild failed in which neither names a test gets one plain line saying no test
+# ran, and fails on xcodebuild's status): a `Flaky test` annotation each, a "Flaky tests (passed only on retry)" section
+# in $GITHUB_STEP_SUMMARY when it is set, and <results>/flaky-tests.txt, which CI uploads with the result bundles,
+# beside the raw tree it was read from (<results>/<platform>.tests.json, kept with --results whether retrying or not)
+# and xcresulttool-version.txt.
+# The run passes on a retried test only if the known-flakes list (mise-tasks/test/known-flakes.txt) names it with
+# the branch or issue fixing its root cause, in an entry no more than 14 days old; any other fails it, with an error
+# saying to fix the test, list it or renew its entry.
+# `--no-retry` runs once; `--repeat <n>` runs n times until the first failure (`-test-iterations n
+# -run-tests-until-failure`), for showing a flake and its fix on a Mac runner (`mise run ci:gate app:test --repeat`).
+# The package tests re-run a failed test once too, under the same list (`mise run test`, mise-tasks/test/rerun.sh).
 set -euo pipefail
 # shellcheck source=signing.sh
 source "$(dirname "${BASH_SOURCE[0]}")/signing.sh"
@@ -21,6 +40,24 @@ source "$(dirname "${BASH_SOURCE[0]}")/signing.sh"
 source "$(dirname "${BASH_SOURCE[0]}")/packages.sh"
 
 platform="$usage_platform"
+repeat="${usage_repeat:-}"
+if [ -n "$repeat" ] && ! [[ "$repeat" =~ ^[1-9][0-9]{0,2}$ && "$repeat" -ge 2 && "$repeat" -le 100 ]]; then
+  echo "::error::--repeat takes a whole number from 2 to 100, not '$repeat'"
+  exit 2
+fi
+retrying=true
+if [ -n "$repeat" ] || [ "${usage_no_retry:-false}" = true ]; then retrying=false; fi
+# Where the bundles and logs go: --results, or a directory of our own when retrying, so the retries can be read.
+results="${usage_results:-}"
+if [ -z "$results" ] && [ "$retrying" = true ]; then
+  results=$(mktemp -d)
+  trap 'rm -rf "$results"' EXIT
+fi
+if [ -n "$results" ]; then
+  mkdir -p "$results"
+  rm -f "$results/flaky-tests.txt" # an earlier run's
+  if [ "$retrying" = true ]; then : > "$results/flaky-tests.txt"; fi
+fi
 if { [ -n "${usage_only_testing:-}" ] || [ -n "${usage_skip_testing:-}" ]; } && [ "$platform" = all ]; then
   echo "::error::--only-testing and --skip-testing need a platform (ios or macos): the schemes' test targets differ"
   exit 2
@@ -29,11 +66,10 @@ fi
 run_tests() { # run_tests <action> <scheme> <destination> <result bundle name> <build settings...>
   local action="$1"
   shift
-  local args=(-project Apps/Watchword.xcodeproj -scheme "$1" -destination "$2") name="$3"
-  if [ -n "${usage_results:-}" ]; then
-    mkdir -p "$usage_results"
-    rm -rf "$usage_results/$3.xcresult" # xcodebuild refuses to overwrite a bundle
-    args+=(-resultBundlePath "$usage_results/$3.xcresult")
+  local args=(-project Apps/Watchword.xcodeproj -scheme "$1" -destination "$2") name="$3" status=0
+  if [ -n "$results" ]; then
+    rm -rf "$results/$3.xcresult" # xcodebuild refuses to overwrite a bundle
+    args+=(-resultBundlePath "$results/$3.xcresult")
   fi
   shift 3
   local identifier
@@ -49,12 +85,50 @@ run_tests() { # run_tests <action> <scheme> <destination> <result bundle name> <
   # sets its own `executionTimeAllowance` (600 s, the tour 1800 s), and these are the default and the ceiling.
   args+=(-test-timeouts-enabled YES -default-test-execution-time-allowance 600)
   args+=(-maximum-test-execution-time-allowance 2400)
-  if [ -n "${usage_results:-}" ]; then
-    # The whole output beside the bundle too, for app:diagnose: the tests' STEP lines are in it.
-    xcodebuild "$action" "${args[@]}" "${package_arguments[@]}" "$@" 2>&1 | tee "$usage_results/$name.log"
-  else
-    xcodebuild "$action" "${args[@]}" "${package_arguments[@]}" "$@"
+  if [ -n "$repeat" ]; then
+    args+=(-test-iterations "$repeat" -run-tests-until-failure)
+  elif [ "$retrying" = true ]; then
+    args+=(-retry-tests-on-failure -test-iterations 2)
   fi
+  if [ -n "$results" ]; then
+    # The whole output beside the bundle too, for app:diagnose (the tests' STEP lines are in it) and flaky-tests.py.
+    xcodebuild "$action" "${args[@]}" "${package_arguments[@]}" "$@" 2>&1 | tee "$results/$name.log" || status=$?
+  else
+    xcodebuild "$action" "${args[@]}" "${package_arguments[@]}" "$@" || status=$?
+  fi
+  if [ -n "$results" ]; then save_test_tree "$name"; fi
+  # Whether or not the run passed: a run that failed for one test can hold another that passed only on its retry. A
+  # retried pass of a test the list does not name, or a report that cannot be trusted, fails the run.
+  # A run that failed with no test named in either source (it did not compile, or its runner never started) is
+  # said to be one in a plain line, not called a flaky-test problem; a run that passed must still be read.
+  if [ "$retrying" = true ]; then report_flaky "$name" "$status" || status=1; fi
+  return "$status"
+}
+
+# save_test_tree <name>: the bundle's test tree as xcresulttool prints it, unaltered, in <results>/<name>.tests.json,
+# and the tool's version in <results>/xcresulttool-version.txt, next to flaky-tests.txt in the uploaded artifact: the
+# raw output flaky-tests.py reads, so its parser can be checked against real Xcode output on any machine. A tool that
+# fails leaves its error in <results>/<name>.tests.err instead.
+save_test_tree() {
+  local name="$1"
+  rm -f "$results/$name.tests.json" "$results/$name.tests.err"
+  xcrun xcresulttool version > "$results/xcresulttool-version.txt" 2>&1 || true
+  if ! xcrun xcresulttool get test-results tests --path "$results/$name.xcresult" --compact \
+    > "$results/$name.tests.json" 2> "$results/$name.tests.err"; then
+    rm -f "$results/$name.tests.json"
+  elif [ ! -s "$results/$name.tests.err" ]; then
+    rm -f "$results/$name.tests.err"
+  fi
+}
+
+report_flaky() { # report_flaky <name> <the test run's status>: the tests of <results>/<name>.xcresult that failed, then
+  # passed on the retry; non-zero unless each is a listed known flake and the bundle and the output agree
+  local name="$1" status="$2" tests=() here
+  here="$(dirname "${BASH_SOURCE[0]}")"
+  if [ -s "$results/$name.tests.json" ]; then tests=(--tests "$results/$name.tests.json"); fi
+  python3 -I -B "$here/flaky-tests.py" --platform "$name" --log "$results/$name.log" --out "$results/flaky-tests.txt" \
+    --known-flakes "${usage_known_flakes:-$here/../test/known-flakes.txt}" --xcodebuild-status "$status" \
+    ${tests[@]+"${tests[@]}"}
 }
 
 resolve_packages
