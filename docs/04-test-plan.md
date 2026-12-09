@@ -1942,21 +1942,30 @@ run, and its strict build skips with a warning on a compiler older than Swift 6.
   `xcresulttool-version.txt`, so the parser can be checked against a real run's output on any machine. The leg
   passes on a retried pass only for a test the known-flakes list names, in date (as `package-tests` above). The
   report is the union of the tree and xcodebuild's output, and the leg fails where they disagree about a test both
-  mention, and where either cannot be read or is in a form the report does not know: no real retried run has yet gone
-  through either parser, so neither is trusted alone, and what the readable one shows is still reported. A test needed
+  mention, and where either cannot be read or is in a form the report does not know: one real retried run has gone
+  through both parsers (Mac run 48253798933, macOS on Xcode 27, which both read correctly), too little to trust either
+  alone, and what the readable one shows is still reported. A run xcodebuild failed in which neither source names a
+  test (a scheme that did not compile, a runner that died bootstrapping) is not a flaky-test question: one plain line
+  says so, with no annotation, and the leg fails on xcodebuild's status (merge-gate review of PR #26, round 7). A
+  source names no test only in a form the report knows (no tree printed, or a known tree holding no test suite, case
+  or run; an output with no line of any test's activity), so a run that did run tests and whose format changed still
+  gets the errors, as does every run xcodebuild passed. A test needed
   the retry when it has a failed run and a run that did not fail, whatever that was (passed, skipped, an expected
   failure, any other result): only a failure makes a second run, so each is reported (merge-gate review of PR #26,
   round 4: a failure then a skip was in neither report). The list excuses only a retry that passed or ended as an
   expected failure: a skipped retry (or one with any other result) is no evidence the test passes and fails the leg,
-  listed or not, as the package re-run fails a test skipped on its re-run. Unverified until
-  a Mac run retries a test: that Xcode 27 shows a retry as `Repetition` or `Test Case Run` nodes with these results,
-  and that its lines (a skip's `skipped (` or `skipped on '` included) match the readers; and until an `app-tests` leg
+  listed or not, as the package re-run fails a test skipped on its re-run. On macOS the retry
+  probe (Mac run 48253798933, Xcode 27) showed both: each retry was two `Repetition` nodes with these results, its
+  `failed (`, `passed (` and `skipped (` lines matched the readers, and the leg reported the retried pass as unlisted
+  and failed the skipped retry. Unverified on iOS until a simulator run retries a test: that its tree has that shape and
+  its lines (a skip's `skipped on '` included) match; and until an `app-tests` leg
   passes at this branch's head, that its output names XCTest results in a form they know (if not, the rule that an
   output naming none fails the leg fails every leg, closed). The tree's
   node types are those of Xcode's published schemas for `get test-results tests` (16 in 0.1.0, 18 later: "Skip
   Message" and "Expected Failure"), taken from third-party copies of the schema because no real tree of this
   repository's could be reached when the list was written; every leg prints the tree's node types and skeleton to its
-  log, and the list is unproven until the `app-tests` legs pass with it. A flaky test
+  log. The first real tree read, the macOS retry probe's (Mac run 48253798933, Xcode 27), held only listed types; the
+  list is unproven on iOS until the simulator legs pass with it. A flaky test
   is a bug, fixed at its root cause and checked by repetition with
   no retry (`app:test --repeat`, or `mac-run.yml`'s `repeat`). A retry can double a failing test's time within the
   leg's limit. The package jobs re-run a failed test once too (`package-tests` above). The job no longer skips: a

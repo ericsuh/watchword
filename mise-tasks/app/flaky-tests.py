@@ -3,6 +3,7 @@
 Usage: python3 -I flaky-tests.py --platform <name> --log <xcodebuild output> --out <flaky-tests.txt>
                                  --known-flakes <known-flakes.txt>
                                  [--tests <xcresulttool get test-results tests --compact output>]
+                                 [--xcodebuild-status <the test run's exit status>]
 
 app:test retries a failed test once (`-retry-tests-on-failure -test-iterations 2`). A retry is a safety net, not a fix
 (CLAUDE.md, "Flaky tests are bugs"), so each test that needed it must be impossible to miss, and it counts only if the
@@ -24,9 +25,10 @@ Where it reads, both, and it believes neither alone: the result bundle's test tr
 test-results tests`), where a test case's runs are its `Repetition` (or `Test Case Run`) nodes and a test with a failed
 run and a run with any other result needed its retry, whatever order the runs are listed in; and xcodebuild's own
 output: `Test Case '-[Module.Class test]' failed (…)` (or `passed`, `skipped`) and `Test case 'Class.test()' failed on
-'…' (…)`, the same per test (a hang or a crash counts as a failure of the test that was running). Neither reader has yet
-read a real retried run, of Xcode 16.4 or 27 (only a Mac run can produce one): that a retry is two such run nodes, and
-that Xcode 27 prints its results (a skip's included) in one of these forms, are taken from published schemas and a hung
+'…' (…)`, the same per test (a hang or a crash counts as a failure of the test that was running). Both readers have read
+one real retried run, on macOS with Xcode 27 (Mac run 48253798933, the retry probe): each retry was two `Repetition`
+nodes, the skipped retry carried a `Skip Message`, and xcodebuild printed `Test Case '-[…]' failed (`, `passed (` and
+`skipped (` lines. No iOS run has been read yet: there the shapes are still taken from published schemas and a hung
 run's log, not shown. app:test calls this only for a run with retries on, and whether a retry happened is what the two
 sources are there to say, so both are required: a tree that is missing (xcresulttool failed), is not JSON, holds no test
 case, or holds a node type outside Xcode's schema (a format this parser does not know: the error names each such type
@@ -39,6 +41,16 @@ become "no test passed only on retry". A test the output never mentions is no di
 test by its display name, which is not an identifier, so the output is read for XCTest's lines only (the app's UI tests
 are XCTest). Identifiers are compared with the output's newer form, `Class/test()`, standing for the tree's
 `Bundle/Class/test()`.
+
+A run in which no test ran is not a flaky-test question (merge-gate review of PR #26, round 7: a compile error, or a
+test runner that died bootstrapping, got two `Flaky test` errors). Where xcodebuild exited non-zero
+(--xcodebuild-status; absent means 0) and neither source names a test, the report says so in one plain line, with no
+annotation, nothing in --out and no summary, and still exits 1: the run fails on xcodebuild's status. Each source is
+read narrowly for that, so that a format change in a run that did run tests stays loud: the tree names no test only when
+xcresulttool printed none (no --tests), or a tree that parses, holds only node types this parser knows, and holds no
+test suite, case or run; the output only when it can be read and no line of it looks like any test's activity, in any
+form either reader or a person would know (TEST_ACTIVITY). Anything else, and every run xcodebuild passed, is read as
+above, failing closed.
 
 Everything read is a test run's output: files are capped, links are not followed, identifiers are cut to one line
 and escaped before they reach a workflow command or Markdown. Exits 0 when both sources were read, they agree, and
@@ -75,8 +87,9 @@ BUNDLE_NODES = ("Unit test bundle", "UI test bundle")
 # xcresulttool get test-results tests --help` prints; app:test asks for no --schema-version, so it gets the tool's
 # newest). Schema 0.1.0 (Xcode 16) has the first 16; a later one adds `Skip Message` (an XCTSkip's reason: the iOS
 # legs run AutoFillSettingsTests, which skips) and `Expected Failure` (UIQuery's XCTExpectFailure). No real tree was
-# reachable when this list was written (merge-gate review of PR #26, round 3): the copies of the schemas it follows are
-# public, 0.1.0 in nehcuh/cmspark (companion/tests/fixtures/workspace-ui-705/xcresult-schema-0.1.0/tests.json) and in
+# reachable when this list was written (merge-gate review of PR #26, round 3); the first one read since (Mac run
+# 48253798933, macOS, Xcode 27) held only types listed here. The copies of the schemas it follows are public,
+# 0.1.0 in nehcuh/cmspark (companion/tests/fixtures/workspace-ui-705/xcresult-schema-0.1.0/tests.json) and in
 # the enums of a7ex/xcresultparser, diogot/swift-xcresult-parser and XCTestHTMLReport, the later one in
 # trunk-io/analytics-cli (xcresult/xcrun-xcresulttool-get-test-results-tests-json-schema.json) and
 # codemagic-ci-cd/cli-tools (src/codemagic/models/xctests/xcresult/xcresult.py). A node of any other type means the
@@ -101,6 +114,15 @@ STARTED = re.compile(r"Test Case '-\[([^\s.\]]+)\.([^\s\]]+) ([^\s\]]+)\]' start
 # `Test Case '-[WatchwordUITests.VaultSharingTests testInvite]' exceeded execution time allowance of 10 minutes. …`
 EXCEEDED = re.compile(r"Test Case '-\[([^\s.\]]+)\.([^\s\]]+) ([^\s\]]+)\]' exceeded execution time allowance")
 RESTARTED = "Restarting after unexpected exit, crash, or test timeout"
+# Any line of the output that shows a test, a suite or a test run at work, in a form a reader above knows or not:
+# XCTest's `Test Suite '…`, `Test Case '…` and `Executed N tests`, Xcode's `Test case '…`, a word `Test` or `Suite` with
+# a result (Swift Testing's `◇ Test run started.`, `✘ Test unlock() failed after …`), and a line starting with one of
+# Swift Testing's symbols. Only where no line matches, and the tree names no test either, is a failed run one in which
+# no test ran (main): broad, so that a line of a new form is more likely to keep the report loud than to quiet it.
+TEST_ACTIVITY = re.compile(r"Test (?:Suite|Case|case) '|\bExecuted \d+ tests?\b"
+                           r"|\b(?:Test|Suite)\b.*\b(?:started|passed|failed|skipped)\b|^\s*[◇✔✘↳⚠➜⊘]")
+# The node types of a test that ran: a tree holding none of them (and no unknown type) names no test.
+RAN_NODES = ("Test Suite", "Test Case") + RUN_NODES
 
 
 # What the retry of a test that failed did, by the result its run ended with (the tree's names; the output's lines are
@@ -288,6 +310,30 @@ def from_log(path):
     return flaky, set(order)
 
 
+def tree_names_no_test(given, document):
+    """True only if the tree shows that no test ran: xcresulttool printed nothing (`given` false), or the tree parses,
+    holds only known node types and none of a test that ran. A tree given that does not parse, or holds a node type
+    outside Xcode's schemas, may name one."""
+    if not given:
+        return True
+    if document is None:
+        return False
+    inventory, unknown = survey(document)
+    return not unknown and not any(kind in inventory for kind in RAN_NODES)
+
+
+def log_names_no_test(path):
+    """True only if xcodebuild's output can be read and no line of it shows a test at work (TEST_ACTIVITY,
+    RESTARTED)."""
+    if not readable(path, MAX_LOG_BYTES):
+        return False
+    try:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            return not any(TEST_ACTIVITY.search(line) or RESTARTED in line for line in handle)
+    except OSError:
+        return False
+
+
 def needed_retry(pairs):
     """{identifier cut to one line: what its retry did} of [(identifier, what its retry did)], in order, each once (the
     first account kept)."""
@@ -361,6 +407,7 @@ def main(arguments):
     parser.add_argument("--out", required=True)
     parser.add_argument("--known-flakes", required=True)
     parser.add_argument("--tests")
+    parser.add_argument("--xcodebuild-status", type=int, default=0)
     options = parser.parse_args(arguments)
     platform = one_line(options.platform)
 
@@ -380,6 +427,12 @@ def main(arguments):
                       f"{platform}.tests.json with flaky-tests.py's NODE_TYPES)")
     if log is None:
         unread.append("xcodebuild's output is missing or names no test's result")
+    if (unread and options.xcodebuild_status != 0 and tree_names_no_test(options.tests is not None, document)
+            and log_names_no_test(options.log)):
+        print(f"{platform}: no test ran, as far as either source shows: xcodebuild exited {options.xcodebuild_status} "
+              "and neither the result bundle nor its output names a test (a build that did not compile, or a test "
+              "runner that never started), so there is no retry to report; the run fails on xcodebuild's status")
+        return 1
     if unread:
         for reason in unread:
             message = f"{platform}: could not tell which tests passed only on retry: {reason}"

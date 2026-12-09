@@ -1362,8 +1362,9 @@ skipped this step kept adding bugs to the mechanisms they introduced; rounds tha
   abstracted, misses a checkpoint (it acts before the state it needs exists), leaves asynchronous work unawaited or
   undetected, or sits on unreliable test infrastructure. CI retries a failed app test once (`mise run app:test`), and
   re-runs a failed package test once, alone (`mise run test`, `test:adversarial`), so that a flake whose fix is under
-  way does not block everyone, but a retry is never relied on. Every test that passed only on a retry is reported (a
-  `Flaky test` annotation, a job-summary section, a `flaky-tests.txt`), and its pass counts only if
+  way does not block everyone. A retry is relied on only for a listed test, for at most 14 days, and is never the fix.
+  Every test that passed only on a retry is reported (a `Flaky test` annotation, a job-summary section, a
+  `flaky-tests.txt`), and its pass counts only if
   `mise-tasks/test/known-flakes.txt` names it with the branch or issue fixing its root cause: any other retried pass
   fails the job, and so `Required checks`, with an error telling the author to fix the test or list it. A new flake
   thus blocks the pull request that met it until a root-cause branch exists (listing it is a reviewed line naming that
@@ -1390,13 +1391,18 @@ skipped this step kept adding bugs to the mechanisms they introduced; rounds tha
   showed. The app report (`mise-tasks/app/flaky-tests.py`) reads the result bundle's tree and xcodebuild's output
   together and fails where they disagree, and where either cannot be read or is in a form it does not know (a node
   type outside Xcode's published schemas, named with where it is in the tree; no test case; no XCTest result line):
-  neither is trusted alone. A retried app test needed its retry when it failed and then did not fail, whether it passed,
-  was skipped or ended as an expected failure: only a failure makes a second run, so each is reported, and it counts
-  only if listed and its retry passed or ended as an expected failure. A skipped retry is no evidence the test passes
-  and never counts, listed or not, in either path (the package re-run fails a test skipped on its re-run). Every run
-  prints the tree's node types and skeleton to the log, so a CI log holds a real tree; the node-type list, the shape of
-  a retry in the tree and the output's line forms stay unproven until a Mac run retries a test, and the package re-run,
-  run for real only on Linux, until a macOS leg runs it.
+  neither is trusted alone. The one exception is a run xcodebuild failed in which neither source names a test (it did
+  not compile, or its runner never started): one plain line says so, with no `Flaky test` annotation, and the run fails
+  on xcodebuild's status. Each source counts as naming no test only in a form the report knows (no tree printed, or a
+  known tree with no test in it; an output with no line of any test's activity), so a format change stays loud, and a
+  run xcodebuild passed is never read that way. A retried app test needed its retry when it failed and then did not
+  fail, whether it passed, was skipped or ended as an expected failure: only a failure makes a second run, so each is
+  reported, and it counts only if listed and its retry passed or ended as an expected failure. A skipped retry is no
+  evidence the test passes and never counts, listed or not, in either path (the package re-run fails a test skipped on
+  its re-run). Every run prints the tree's node types and skeleton to the log, so a CI log holds a real tree; the
+  node-type list, the shape of a retry in the tree and the output's line forms held on the one macOS run that retried a
+  test (Mac run 48253798933, Xcode 27) and stay unproven on iOS until a simulator run retries one, and the package
+  re-run, run for real only on Linux, until a macOS leg runs it.
 - **Mutation checks** run with `mise run test:mutate <mutants.json>`, never by editing a checkout: an agent that
   mutated a worktree in place and was interrupted (a container restart) left the mutant there. The file lists each
   mutant's `name` (unique ignoring case), `file`, exact `find` (it must match exactly once in HEAD's file, or the mutant

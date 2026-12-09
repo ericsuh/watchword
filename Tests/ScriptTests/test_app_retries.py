@@ -139,6 +139,27 @@ Test Case '-[WatchwordUITests.VaultSharingTests testScan]' passed (172.730 secon
 ** TEST SUCCEEDED **
 """
 
+# What xcodebuild prints when the macOS scheme does not compile (trimmed): no test ran, and the bundle holds no tests.
+COMPILE_ERROR_LOG = """CompileSwift normal arm64 /Users/runner/work/watchword/Apps/Mac/WatchwordMacApp.swift
+/Users/runner/work/watchword/Apps/Mac/WatchwordMacApp.swift:12:9: error: cannot find 'vaultModel' in scope
+The following build commands failed:
+\tCompileSwift normal arm64 /Users/runner/work/watchword/Apps/Mac/WatchwordMacApp.swift (in target 'Watchword')
+Testing failed:
+\tCannot find 'vaultModel' in scope
+** TEST FAILED **
+"""
+
+# What xcodebuild prints when the iOS test runner dies before its first test (trimmed): no test ran.
+BOOTSTRAP_LOG = """Testing started
+Testing failed:
+\tWatchwordUITests-Runner (4242) encountered an error (Early unexpected exit, operation never finished \
+bootstrapping - no restart will be attempted. (Underlying Error: Test runner exited before starting test execution.))
+** TEST EXECUTE FAILED **
+"""
+
+# What the report says, once and as a plain line, of a run that failed and in which neither source names a test.
+NO_TEST_RAN = "no test ran, as far as either source shows: xcodebuild exited 65"
+
 
 class AppTestRetryTests(AppTaskTestCase):
     def setUp(self):
@@ -244,6 +265,30 @@ class AppTestRetryTests(AppTaskTestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("::error::App tests failed: macOS", result.stdout)
         self.assertEqual(self.flaky_file(), f"macOS: {UNLOCK}\n")
+
+    def test_a_run_that_ran_no_test_fails_on_xcodebuild_s_status_without_flaky_test_annotations(self):
+        """Merge-gate review of PR #26, round 7: a compile error in the macOS leg, and an iOS runner that died while
+        bootstrapping, each got two `Flaky test` errors ("could not tell which tests passed only on retry"), calling
+        a build or bootstrap failure a flaky-test problem. Where xcodebuild failed and neither source names a test,
+        the report says so in one plain line; the leg fails on xcodebuild's status, as before."""
+        no_tests = {"absent": None, "empty": {"testNodes": []},
+                    "a plan with no test": {"testNodes": [{"nodeType": "Test Plan", "name": "Watchword-macOS",
+                                                           "children": [{"nodeType": "UI test bundle",
+                                                                         "name": "WatchwordMacUITests"}]}]}}
+        legs = (("macos", "macOS", COMPILE_ERROR_LOG, {"STUB_EXIT": "65"}),
+                ("ios", "iOS", BOOTSTRAP_LOG, {"STUB_TEST_EXIT": "65", "usage_simulator": "0000-SIM"}))
+        for (platform, name, log, failure), (tree_name, tests) in ((leg, t) for leg in legs for t in no_tests.items()):
+            with self.subTest(platform=platform, tree=tree_name):
+                self.write("output.txt", log)
+                self.write("summary.md", "")
+                result = self.run_tests(tests=tests, platform=platform, **failure)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn(f"::error::App tests failed: {name}", result.stdout)
+                self.assertNotIn("Flaky test", result.stdout)
+                self.assertNotIn("could not tell", result.stdout)
+                self.assertEqual(result.stdout.count(f"{name}: {NO_TEST_RAN} and neither"), 1, result.stdout)
+                self.assertEqual(self.flaky_file(), "")
+                self.assertEqual(self.read("summary.md"), "")
 
     def test_no_flaky_test_leaves_an_empty_list_and_no_warning(self):
         self.write("output.txt", CONSISTENT_LOG)
@@ -399,11 +444,13 @@ class AppTestRetryTests(AppTaskTestCase):
 class FlakyHelperTests(support.ScriptTestCase):
     """flaky-tests.py alone: what it believes of a test tree, and what it lets reach a workflow command."""
 
-    def helper(self, tests=None, log=PASSING_LOG, **environment):
+    def helper(self, tests=None, log=PASSING_LOG, status=None, **environment):
         self.write("summary.md", "")
         log = self.path("absent.log") if log is None else self.write("run.log", log)  # None: no output at all
         arguments = ["--platform", "macOS", "--log", log, "--out", self.path("flaky.txt"),
                      "--known-flakes", self.write("known-flakes.txt", KNOWN)]
+        if status is not None:
+            arguments += ["--xcodebuild-status", str(status)]
         if tests is not None:
             arguments += ["--tests", self.write("tests.json", tests if isinstance(tests, str) else json.dumps(tests))]
         environment.setdefault("GITHUB_STEP_SUMMARY", self.path("summary.md"))
@@ -461,6 +508,96 @@ class FlakyHelperTests(support.ScriptTestCase):
                     self.assertIn("xcodebuild's output is missing or names no test's result", result.stdout)
                 if "readable" in (tree_name, log_name):
                     self.assertEqual(self.flaky(), f"macOS: {UNLOCK}\n", "what the readable source shows")
+
+    # Trees and outputs in which no test ran: an absent tree (xcresulttool failed), and trees and outputs of Xcode's
+    # forms that name no test.
+    NO_TEST_TREES = {"absent": None, "empty": {"testNodes": []},
+                     "a plan and a bundle": {"testNodes": [{"nodeType": "Test Plan", "name": "p", "children": [
+                         {"nodeType": "Unit test bundle", "name": "WatchwordAppTests", "children": [
+                             {"nodeType": "Failure Message", "name": "Build failed"}]}]}]}}
+    NO_TEST_LOGS = {"empty": "", "a compile error": COMPILE_ERROR_LOG, "a runner that never started": BOOTSTRAP_LOG}
+
+    def remove_flaky(self):
+        if os.path.exists(self.path("flaky.txt")):
+            os.remove(self.path("flaky.txt"))
+
+    def test_a_failed_run_in_which_neither_source_names_a_test_says_so_in_one_plain_line(self):
+        """Merge-gate review of PR #26, round 7: xcodebuild failed before any test ran (a compile error, a runner
+        that died bootstrapping), and the report gave two `Flaky test` errors as if a retry could have been missed.
+        Now it prints one plain line and no annotation, lists nothing, writes no summary, and still exits 1."""
+        for (tree_name, tests), (log_name, log) in ((t, l) for t in self.NO_TEST_TREES.items()
+                                                   for l in self.NO_TEST_LOGS.items()):
+            with self.subTest(tree=tree_name, log=log_name):
+                self.remove_flaky()
+                result = self.helper(tests, log=log, status=65)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertNotIn("::", result.stdout)
+                self.assertEqual(result.stdout.count(f"macOS: {NO_TEST_RAN} and neither"), 1, result.stdout)
+                self.assertEqual(self.flaky(), "")
+                self.assertEqual(self.read("summary.md"), "")
+
+    def test_a_run_that_exited_0_and_names_no_test_still_fails_closed(self):
+        """The plain line is for a run xcodebuild failed. One it passed, of which neither source can say which tests
+        needed the retry, fails with the errors, as does one whose status was not given."""
+        for status in (0, None):
+            for (tree_name, tests), (log_name, log) in ((t, l) for t in self.NO_TEST_TREES.items()
+                                                       for l in self.NO_TEST_LOGS.items()):
+                with self.subTest(status=status, tree=tree_name, log=log_name):
+                    result = self.helper(tests, log=log, status=status)
+                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                    self.assertIn("::error title=Flaky test::macOS: could not tell which tests passed only on retry",
+                                  result.stdout)
+                    self.assertNotIn("no test ran", result.stdout)
+
+    def test_a_failed_run_where_either_source_may_name_a_test_still_fails_closed(self):
+        """xcodebuild failed, but a source names a test, or is in a form the report does not know (which may hide
+        one: a format change in a run that did run tests): the errors, as for a run that passed, and what a readable
+        source shows. The plain line needs both sources to show, in a form the report knows, that no test ran."""
+        unknown = tree(case("testUnlock()", "Failed", "Passed", kind="Attempt"))
+        trees = {"an unknown node": unknown, "not JSON": "{not json", "not a tree": "[1, 2, 3]",
+                 "a test case": THREE,
+                 "only an unknown node": {"testNodes": [{"nodeType": "Test Plan", "name": "p", "children": [
+                     {"nodeType": "Test Case of the Future", "name": "testUnlock()"}]}]},
+                 # Swift Testing's free functions sit directly under the bundle, with no suite above them.
+                 "a case with no suite": {"testNodes": [{"nodeType": "Test Plan", "name": "p", "children": [
+                     {"nodeType": "UI test bundle", "name": "WatchwordMacUITests",
+                      "children": [case("testUnlock()", "Failed", "Passed")]}]}]},
+                 "a suite and no case": {"testNodes": [{"nodeType": "Test Plan", "name": "p", "children": [
+                     {"nodeType": "UI test bundle", "name": "WatchwordMacUITests", "children": [
+                         {"nodeType": "Test Suite", "name": "OnboardingTests"}]}]}]}}
+        for tree_name, tests in trees.items():
+            with self.subTest(tree=tree_name):
+                self.remove_flaky()
+                result = self.helper(tests, log=COMPILE_ERROR_LOG, status=65)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("::error title=Flaky test::macOS: could not tell", result.stdout)
+                self.assertNotIn("no test ran", result.stdout)
+                if tree_name in ("a test case", "a case with no suite"):
+                    self.assertEqual(self.flaky(), f"macOS: {UNLOCK}\n", "what the readable source shows")
+        logs = {"missing": None,
+                "a suite line": "Test Suite 'All tests' started at 2026-12-08 10:00:00.000.\n** TEST FAILED **\n",
+                "a started line": "Test Case '-[WatchwordMacUITests.OnboardingTests testUnlock]' started.\n",
+                "a newer form of the lines": "Test case 'OnboardingTests/testUnlock()' failed on 'My Mac' (3.1 s)\n",
+                "an executed count": "\t Executed 1 test, with 1 failure (0 unexpected) in 3.1 (3.1) seconds\n",
+                "a restart": "Restarting after unexpected exit, crash, or test timeout; summary will include …\n",
+                "Swift Testing lines": "✘ OnboardingTests.testUnlock() failed\n✔ passed (retry)\n",
+                "a Swift Testing run": "◇ Test run started.\n✘ Test unlock() failed after 0.1 seconds.\n",
+                "Swift Testing lines without symbols": "Test unlock() failed after 0.1 seconds.\n"
+                                                       "Test unlock() passed after 0.2 seconds.\n"}
+        for log_name, log in logs.items():
+            with self.subTest(log=log_name):
+                result = self.helper(None, log=log, status=65)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("::error title=Flaky test::macOS: could not tell", result.stdout)
+                self.assertNotIn("no test ran", result.stdout)
+
+    def test_a_failed_run_that_ran_tests_reports_its_retries(self):
+        """A test failed twice, so xcodebuild failed; testUnlock needed its retry, and is reported as in any run."""
+        result = self.helper(THREE, log=LEGACY_LOG, status=65)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(f"::warning title=Flaky test::macOS: {UNLOCK} passed only on retry", result.stdout)
+        self.assertEqual(self.flaky(), f"macOS: {UNLOCK}\n")
+        self.assertNotIn("no test ran", result.stdout)
 
     def test_the_review_s_demonstration_fails(self):
         """The review's case F: `Attempt` run nodes this parser does not know, and Swift Testing lines only."""
