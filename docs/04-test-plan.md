@@ -210,7 +210,16 @@ with password re-entry, import of 1PUX/CSV fixtures.
     person's first tap on that switch may meet (open, below). 0.3 s is kept, not raised: it is 2.5 times the longest
     touch seen to miss, and took every one of its 74 first touches (23 in the experiment and 51 in the UI tests at
     baaf91b), where 16 at 0.15 s are too few to call that length safe (the rule of three puts the 95% bound on its miss
-    rate near one in five).
+    rate near one in five). **Two candidate causes were then tested, and both refuted** (experiments v5 and v6,
+    removed after their runs; their classes are at a35ebb7 and f6c984a). The form's scroll view delays a content touch
+    by about 150 ms (`delaysContentTouches`), which fits the boundary, and every miss's record listed its
+    `UIScrollViewDelayedTouchesBeganGestureRecognizer`; but with the delay turned off on every scroll view, first
+    touches still missed, 4 times in 18 (runs 48393805421, 48393810683; with the delay, none in 18 there). And a touch
+    whose down the app handled only after its lift is not what misses: hits were handled so too, one 0.03 s after the
+    lift, and one miss 0.02 s before it (run 48402102642, taps 5 missed in 40). What the record does show, in all 76
+    samples of the two: on every hit the switch's own press recognizer (`UILongPressGestureRecognizer` on
+    `UISwitchModernVisualElement`) had begun or ended when the lift was handled, and on every miss it was still possible
+    or had failed. So the drop is that recognizer not beginning for the touch; why it does not is not known.
     **The touch record** (`UITestTouchRecord` in `Apps/iOS`, Debug only: each touch's start and end, the view it
     reached, the form's scroll state, the recognizers it went to and their states at its end, the recognizers that
     acted, the switch's control events and the kit screen's binding) is off by default, because it watches every touch
@@ -258,16 +267,17 @@ with password re-entry, import of 1PUX/CSV fixtures.
   one of its forms (the onboarding's "I have saved or printed my Emergency Kit", F5.1; the import's host switches are
   the same kind of control, not measured for it) is dropped, no recognizer of the switch or the form acting on it,
   between one time in ten and one in four on a CI simulator for a touch of 0.06 to 0.12 s, a person's tap included (3 in
-  17 at 0.11 to 0.12 s), and never yet for one held 0.3 s or for any later touch on the same switch; why is not known,
-  and whether a finger on a device meets it is untested (`switchPress` keeps the UI tests clear of it and cannot detect
-  it); the three re-clicking helpers above; absence asserted of rows that may be below the fold, which passes for a row
-  never built (`Devices.revoke(other)` after a revocation, `Invite.send`, `Export.count`, ImportExportTests' duplicate
-  after the merge), and QuarantineTests' item name asked with `isPresent`; `windowFrame`'s plain reads, and
-  `container(of:)`, which returns a container once `exists` says it is there, after which `visibleFrame(for:)` reads its
-  frame as a separate query, so a sheet's scroll view that closes in between fails the step on that read (macOS, every
-  `isVisible` and `isOnScreen`); `attachTree`'s plain reads (only on a failing path). The tour cannot be repeated in one
-  test process (`Screens.captured` is static, so a second pass finds its names taken): `--repeat` checks it once per
-  process.
+  17 at 0.11 to 0.12 s), and never yet for one held 0.3 s or for any later touch on the same switch; the switch's press
+  recognizer does not begin for the touch, and why is not known (the content-touch delay and a touch handled after its
+  lift are refuted, above); whether a finger on a device meets it is untested (`switchPress` keeps the UI tests clear of
+  it and cannot detect it), tracked as issue #34, which says how to measure it again; the three re-clicking helpers
+  above; absence asserted of rows that may be below the fold, which passes for a row never built
+  (`Devices.revoke(other)` after a revocation, `Invite.send`, `Export.count`, ImportExportTests' duplicate after the
+  merge), and QuarantineTests' item name asked with `isPresent`; `windowFrame`'s plain reads, and `container(of:)`,
+  which returns a container once `exists` says it is there, after which `visibleFrame(for:)` reads its frame as a
+  separate query, so a sheet's scroll view that closes in between fails the step on that read (macOS, every `isVisible`
+  and `isOnScreen`); `attachTree`'s plain reads (only on a failing path). The tour cannot be repeated in one test
+  process (`Screens.captured` is static, so a second pass finds its names taken): `--repeat` checks it once per process.
 
   The long tests
   (the tour, import and export, sharing, devices, the quarantine) print `STEP <time> [<test>] <step>` before each step

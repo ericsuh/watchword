@@ -607,15 +607,19 @@ extension XCUIApplication {
     /// at any place on screen, after a drag of the form or none, early or late (experiment runs 48252090581 and
     /// 48252094153: 13 in 63). A press held 0.3 s, at the same point and on the same first touch, took 23 times in 23,
     /// against 7 misses in 24 taps (runs 48265633562, 48265637209), and 51 times in 51 in the UI tests' own first
-    /// touches since. The length of the touch is what separated the misses from the hits; why UIKit drops a shorter
-    /// first touch is not known, and is open (§5). It is not that the press outlasts the form's touch-duration
-    /// observer: one held press whose observer gave up only 0.32 s in, after the lift, took all the same.
+    /// touches since. The length of the touch is what separated the misses from the hits; why a shorter first touch is
+    /// dropped is not known, and is open (§5, issue #34). On every miss the switch's own press recognizer had not begun
+    /// when the lift was handled, and on every hit it had (76 samples, runs 48393805421, 48393810683, 48402102642).
+    /// Two candidate causes were tested and refuted: the form's content-touch delay (first touches still missed with
+    /// it off, 4 in 18) and a touch the app handled only after its lift (hits were handled so too). Nor is it that the
+    /// press outlasts the form's touch-duration observer: one held press whose observer gave up only 0.32 s in, after
+    /// the lift, took all the same.
     ///
     /// **A mitigation of the test only.** A first touch of a person's length is dropped too: presses of 0.11 to 0.12 s
     /// missed 3 times in 17 (runs 48349339258, 48349345132, against 4 taps in 17; 0.15 s, none in 16). So the switch
-    /// may ignore a person's first tap, a possible defect of the app that §5 lists as open, and this press, unlike a
-    /// person's tap, cannot show it. Earlier, touches made while the onboarding's keyboard was still going left the
-    /// switch off (CI runs 43866587923, 44653388266): hence at rest.
+    /// may ignore a person's first tap, a possible defect of the app that §5 lists as open and issue #34 tracks, and
+    /// this press, unlike a person's tap, cannot show it. Earlier, touches made while the onboarding's keyboard was
+    /// still going left the switch off (CI runs 43866587923, 44653388266): hence at rest.
     ///
     /// The touch is bracketed by the app's own record of what it received (`touchRecord`: each touch, the recognizers
     /// that acted and their states at its end, the switch's control events and the kit screen's binding), printed
@@ -672,7 +676,9 @@ extension XCUIApplication {
     /// How long `turnOn` holds a switch (iOS), where a tap lifts after 60 to 70 ms; see `turnOn`. An empirical value,
     /// not one derived from a known mechanism: the longest first touch seen to miss lasted 0.12 s, and presses held
     /// from 0.3 to 1.5 s all turned the switch, first touches (74 of 74) and later ones (runs 48265633562,
-    /// 48265637209, 48196612603, and the UI tests at baaf91b). 0.15 s took 16 of 16, too few to call it safe.
+    /// 48265637209, 48196612603, and the UI tests at baaf91b). 0.15 s took 16 of 16, too few to call it safe. It keeps
+    /// the UI tests clear of the drop that issue #34 tracks, and so cannot detect it: that issue, not this value, is
+    /// where the drop stays visible until its cause is found.
     private static let switchPress: TimeInterval = 0.3
 
     /// The app's own record of the touches it received, its windows, its state and its notes

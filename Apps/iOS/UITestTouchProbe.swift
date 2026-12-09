@@ -13,18 +13,21 @@
     /// rest and with nothing over it in the app's tree. From the test's side a touch that "did nothing" cannot be told
     /// from one that never arrived, one that a system gesture cancelled, or one the switch took and the screen undid.
     /// So every window of the app's scenes carries a gesture recognizer that recognises nothing and records each
-    /// touch's start and end: where, in which window, on which view (and whether that view is inside a `UISwitch`), the
-    /// form's scroll state (its offset, and whether it was tracking, dragging or decelerating), the recognizers the
-    /// touch went to and, at its end, the state of each, then and on the main queue's next turn. Every recognizer it
-    /// meets, and every switch, gets the record's actions too, so the record shows which recognizers began, ended or
-    /// were cancelled, and the switch's control events (touch down, up, cancel, value changed). Screens add notes of
-    /// their own (the kit screen's switch binding changing, the screen appearing and going). The record lists the
-    /// windows, the app's state and the safe area too, and is read through the accessibility label of a one-point view
+    /// touch's start and end: when, and how long after that the app handled it, where, in which window, on which view
+    /// (and whether that view is inside a `UISwitch`), the form's scroll state (its offset, whether it was tracking,
+    /// dragging or decelerating, and whether it delays content touches), the recognizers the touch went to and, at its
+    /// end, the state of each, then and on the main queue's next turn. Every recognizer it meets, and every switch,
+    /// gets the record's actions too, so the record shows which recognizers began, ended or were cancelled, and the
+    /// switch's control events (touch down, up, cancel, value changed). Screens add notes of their own (the kit
+    /// screen's switch binding changing, the screen appearing and going). The record lists the windows, the app's state
+    /// and the safe area too, and is read through the accessibility label of a one-point view
     /// (`AccessibilityID.Debug.touchRecord`), which is set as things happen rather than computed when read, so reading
     /// it costs the app nothing and a touch makes nothing render. That record is what separated the misses from the
-    /// hits: on every missed tap no recognizer of the switch or the form acted, the switch's own included, and a press
-    /// held 0.3 s never missed. Why UIKit drops the shorter touch is not known (`turnOn`, docs/04-test-plan.md §5,
-    /// open).
+    /// hits: on every missed tap no recognizer of the switch or the form acted, and the switch's own press recognizer
+    /// had not begun when the lift was handled, where on every hit it had; a press held 0.3 s never missed. It also
+    /// refuted two candidate causes: the form's content-touch delay (misses with it off) and a touch handled only after
+    /// its lift (hits handled so too). Why the switch's press recognizer does not begin for that touch is not known
+    /// (`turnOn`, docs/04-test-plan.md §5, open; issue #34).
     @MainActor
     final class UITestTouchRecord {
         static let shared = UITestTouchRecord()
@@ -34,9 +37,6 @@
         private weak var probe: UIView?
         private var watching = false
         private let watchedControls = NSHashTable<UISwitch>.weakObjects()
-        private var stalls: [String] = []
-        private var lastBeat: TimeInterval = 0
-        private var beat: Timer?
 
         /// The most recent events the label keeps: one touch is two (its start and its end), the recognizers that
         /// acted on it and the switch's control events, and a note or two.
@@ -46,7 +46,6 @@
         /// and as they appear.
         func attach(probe view: UIView, in window: UIWindow) {
             probe = view
-            watchStalls()
             observe(window)
             for window in Self.windows { observe(window) }
             if !watching {
@@ -85,47 +84,7 @@
                     for window in Self.windows { UITestTouchRecord.shared.watchViews(in: window) }
                 }
             }
-            // Experiment v5 (not for merge): a second sweep a second later, for a form whose rows came after the turn.
-            if Self.removesContentTouchDelay {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
-                    MainActor.assumeIsolated {
-                        for window in Self.windows { UITestTouchRecord.shared.watchViews(in: window) }
-                    }
-                }
-            }
         }
-
-        /// Experiment v5 (not for merge; docs/04-test-plan.md §5): whether this launch turns off every scroll view's
-        /// content-touch delay (`delaysContentTouches`), to test whether that delay is what drops a short first touch
-        /// on a form's switch.
-        private static let removesContentTouchDelay =
-            ProcessInfo.processInfo.arguments.contains("--uitest-no-content-touch-delay")
-
-        /// Notes every stall of the main thread over 40 ms (as its start and end in uptime): a timer on the main run
-        /// loop, in common modes, every 10 ms, and a gap between two of its turns is time the main thread spent on
-        /// something else. A touch's down and up handled back to back, after its lift, fall in one.
-        private func watchStalls() {
-            guard beat == nil else { return }
-            lastBeat = ProcessInfo.processInfo.systemUptime
-            let timer = Timer(timeInterval: 0.01, repeats: true) { _ in
-                MainActor.assumeIsolated { UITestTouchRecord.shared.heartbeat() }
-            }
-            RunLoop.main.add(timer, forMode: .common)
-            beat = timer
-        }
-
-        private func heartbeat() {
-            let now = ProcessInfo.processInfo.systemUptime
-            if now - lastBeat > 0.04 {
-                stalls.append("\(Self.time(lastBeat))-\(Self.time(now))")
-                if stalls.count > Self.keptStalls { stalls.removeFirst(stalls.count - Self.keptStalls) }
-                publish()
-            }
-            lastBeat = now
-        }
-
-        /// The most recent stalls the label keeps.
-        private static let keptStalls = 12
 
         fileprivate func record(_ phase: String, _ touches: Set<UITouch>, by observer: UIGestureRecognizer) {
             for touch in touches {
@@ -168,8 +127,8 @@
                             + "\($0.isDragging ? " dragging" : "")\($0.isDecelerating ? " decelerating" : "")"
                             + " delays \($0.delaysContentTouches)"
                     } ?? "no scroll view"
-                // How long after the touch's own timestamp this phase reached the observer: a down handled after
-                // the lift has a lag at least as long as the touch.
+                // How long after the touch's own timestamp this phase reached the observer: a down handled after the
+                // lift has a lag at least as long as the touch.
                 let lag = ProcessInfo.processInfo.systemUptime - touch.timestamp
                 append(
                     "\(phase) t=\(Self.time(touch.timestamp)) lag \(Self.time(lag)) "
@@ -194,12 +153,6 @@
                 views.append(contentsOf: view.subviews)
                 for recognizer in view.gestureRecognizers ?? [] where !(recognizer is UITestTouchObserver) {
                     watch(recognizer)
-                }
-                if Self.removesContentTouchDelay, let scrolling = view as? UIScrollView,
-                    scrolling.delaysContentTouches
-                {
-                    scrolling.delaysContentTouches = false
-                    append("note content-touch delay off on \(Self.name(of: scrolling))")
                 }
                 guard let control = view as? UISwitch, !watchedControls.contains(control) else { continue }
                 watchedControls.add(control)
@@ -260,8 +213,7 @@
                 } ?? "no key window"
             probe.accessibilityLabel =
                 "touches \(touchesSeen) | app \(state) | safe area \(safeArea) | windows: "
-                + windows.joined(separator: "; ") + " | stalls: " + stalls.joined(separator: ", ") + " | events: "
-                + events.joined(separator: "; ")
+                + windows.joined(separator: "; ") + " | events: " + events.joined(separator: "; ")
         }
 
         private static var windows: [UIWindow] {
