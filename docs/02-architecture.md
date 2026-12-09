@@ -1947,14 +1947,28 @@ engine yet; the engine switch is a later slice. Built and tested on Linux only (
   `placedBand`'s) discards the state it would have saved, except `settle`'s, which saves the committed join with the
   unplaced keys, and every insert in that join is `park` or `stashUnopened`, which mark: so it needed no marking of its
   own (review K8-3 found the exception left out). Of the merge of PR #24's eighteenth round: an entry refused for its
-  own bytes (`refusesTheEntry`: `isIntrinsic` less `wrongBand`) leaves the own slot with its mark, in the record loop
-  and the retry, from their catch-all arms, which on this branch follow the stop arms (`isFatal`, `endsPass`), so no
-  stop (the keyring's `.other` or `notPermitted`, an error of no known type, a `StoreStop`, a `StorageFailure`) takes an
-  entry out, and a stop met later in the same copy or retry discards the unstash with the state; `settle`'s saving stop
-  saves only a refusal's eviction, beside its keep-aside (`refusedEntryStaysThroughAStop`). The stash join refuses an
-  entry that does not parse, a step that calls no port, and a stop later in that join discards the refusal
-  (`knownStoreErrorInTheStashJoinKeepsTheEntry`); only an own slot keeps marks (R17-4); and the repairing settle sits
-  after this branch's `contents` and `handOn` reads, with no stash write between the reservation's save and the `put`.
+  own bytes (round 18's `refusesTheEntry`, narrowed by the nineteenth) leaves the own slot with its mark from the
+  catch-all arms, and no stop (the keyring's `.other` or `notPermitted`, an error of no known type, a `StoreStop`, a
+  `StorageFailure`) takes an entry out, because no stop is of an intrinsic type: each boundary maps what a port throws
+  outside its contract (`stored`, the keyring's `bandStoreRead`, `aboutTheCurrentKey`, `admitted`), whatever the order
+  of the arms (review K9-2). A stop met later in the same copy discards the eviction with the state; a lock met later
+  commits what the run joined and saves it, the eviction beside its keep-aside, as a lock does everywhere (K5-2,
+  review K9-4); `settle`'s saving stop saves an eviction only beside its keep-aside, which an eviction needs since the
+  nineteenth round (`settleStopSavesAnEvictionBesideItsKeepAside`, in the stash join, review K9-3). The stash join
+  refuses an entry that does not parse, a step that calls no port, and a stop later in that join discards the refusal
+  (`knownStoreErrorInTheStashJoinKeepsTheEntry`); and the repairing settle sits after this branch's `contents` and
+  `handOn` reads, with no stash write between the reservation's save and the `put`. Of the merge of PR #24's
+  nineteenth round: an entry leaves a slot this device writes into its bands only for a refusal of its bytes alone
+  (U5's ceiling) made by the entry's own checks, once the quarantine holds it and never where marked opened
+  (`unstashRefused`); a version refused for a reason that may be the reader's stays on the device, in the stash where
+  the quarantine has no room (the record loop, the parking loop); a restore's former device ID keeps its slots' marks
+  (`formerDevices`). On this branch `band(of:)` passes the keyring's digest answer through (K5-1), and nothing the band
+  check throws, of whatever type, evicts an entry (review K9-1, `bandCheckAnswerTakesNothingOutOfTheOwnSlot`): the
+  production keyring throws only `SyncKeyringError`s there, none the bytes' alone, and `RefusalSource.bandCheck` guards
+  against one outside its contract; the answer is still named as the record's reason and kept aside (open); the parking loop's new arm keeps into its copy of the state, which it
+  saves; and the stop test (`refusedEntryStaysThroughAStop`) covers a lock and the merger's stop and lock, in the record
+  loop and inside the retry (K9-2), and `evictionIsSavedOnlyWithTheRunThatMakesIt` a stop and a lock met after an
+  eviction in the same copy (K9-4).
   A held band costs two fetches, joins and passes over the stash per `sync()`, and
   is named twice in `deferred`, which lists occasions (R15-2), only where the pull neither locks nor stops: after one
   that does, `sync()` publishes nothing, so the band is fetched once.

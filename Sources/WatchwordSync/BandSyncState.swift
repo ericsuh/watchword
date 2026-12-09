@@ -93,15 +93,19 @@ public struct StashedEntries: Hashable, Sendable {
     /// slot by a build that carries the kind, which marks every such entry when it loads the state, before any write
     /// (`settleMarks`, review finding R16-1). The stash is their copy of record: the band may lack them because this
     /// device left them out (held unopened, or past the room), so a later copy of the band that lacks them says nothing
-    /// about them, and `keep` never replaces them, even once a build that no longer carries the kind reads the band
-    /// whole (a downgrade). They leave only by the invariant's exits (`unstash`: a join, or a refusal for their bytes,
-    /// which takes the mark with the entry in the run that refuses it, whichever loop does: review finding R17-3).
-    /// Always a subset of `records` (review findings R16-2 and R16-3): the load drops a mark on an entry the slot
-    /// lacks, so a mark keeps an entry and never adds one. Only an own slot has them: the load drops any on another
-    /// carrier's slot, where a planted one would keep its entry against that carrier's later bands (review finding
-    /// R17-4). A build that does not carry the kind hands them on unread, as every entry of such a kind (departure 9),
-    /// and an upgrade joins those that open (the rest stay, review finding R13-5). Phase 2 persists them in the signed
-    /// band state's first released format (ADR 0011, "Phase 2 needs").
+    /// about them, and `keep` never replaces them, even once a build that no longer carries the kind reads the band whole
+    /// (a downgrade). They leave only by the invariant's exits (`unstash`: a join), or for a refusal of their bytes
+    /// alone once the quarantine holds them, which takes the mark with the entry in the run that refuses it (review
+    /// findings R17-3 and R18-1); a refusal that may be the reader's (a version that does not open here, a later
+    /// schema) leaves them where they are. Always a
+    /// subset of `records` (review findings R16-2 and R16-3): the load drops a mark on an entry the slot lacks, so a
+    /// mark keeps an entry and never adds one. Only an own slot has them, or the slot of a device ID this state was
+    /// loaded under before (`BandSyncState.formerDevices`: this installation's own before a restore, review finding
+    /// R18-2): the load drops any on another carrier's slot, where a planted one would keep its entry against that
+    /// carrier's later bands (review finding R17-4). A build that
+    /// does not carry the kind hands them on unread, as every entry of such a kind (departure 9), and an upgrade joins
+    /// those that open (the rest stay, review finding R13-5). Phase 2 persists them in the signed band state's first
+    /// released format (ADR 0011, "Phase 2 needs").
     public var unjoined: Set<OpaqueBandRecord>
 
     public init(
@@ -363,6 +367,14 @@ public struct BandSyncState: Sendable, Hashable {
     /// next publish's scan places each and marks its band dirty, then empties this (review finding R10-3). Only those
     /// bands are written for them, where every band used to be.
     public var unplacedOwnWrites: Set<RecordKey> = []
+    /// The device whose engine last loaded this state (`BandSyncEngine.loadSettledState`), or none before one did.
+    public var device: UUID?
+    /// The device IDs this state was loaded under before `device` (review finding R18-2): a restore onto other hardware
+    /// registers a new ID and starts from the backup's state (ADR 0011, decision 2), so the earlier ID's slots of the
+    /// stash are this installation's own, whose marks (`StashedEntries.unjoined`) keep the versions it could not join.
+    /// Phase 2 records an ID here only from a state row that verifies as that ID's (the signed state), so A8 cannot
+    /// name another carrier to pin its entries.
+    public var formerDevices: Set<UUID> = []
 
     public init(vaultID: UUID, bandCount: Int) {
         self.vaultID = vaultID
