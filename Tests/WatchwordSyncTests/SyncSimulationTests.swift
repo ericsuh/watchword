@@ -52,8 +52,23 @@ struct LongRunningSyncSimulationTests {
         var plantedCopies = 0
         var forkedNames: Set<String> = []
         var forksMerged: Set<String> = []
+        // Someone with the store (A1) plants a junk copy beside an object: a conflict version, or a renamed file
+        // (§7.5). It must cost a check and change nothing. The names are never empty: the stray is one of them.
+        func plantJunkCopy(at step: Int, using generator: inout SeededGenerator) async {
+            let names = await server.allObjects.keys.sorted()
+            guard !names.isEmpty else { return }
+            let name = names[Int.random(in: 0..<names.count, using: &generator)]
+            await server.plantCopy(name, contents: [UInt8(truncatingIfNeeded: step), 0x4A, 0x55, 0x4E, 0x4B])
+            plantedCopies += 1
+        }
+        // The coverage the run asserts is made, not hoped for: one junk copy at a seeded step in every run, whatever
+        // the rolls (a roll of 59 adds more). Drawn from a generator of its own, so the schedule `generator` draws is
+        // the one each seed always drew.
+        var coverage = SeededGenerator(seed: seed ^ 0xC0FE_C0FE_C0FE_C0FE)
+        let copyStep = Int.random(in: (steps / 4)..<(steps * 3 / 4), using: &coverage)
         for step in 0..<steps {
             await server.advance()
+            if step == copyStep { await plantJunkCopy(at: step, using: &coverage) }
             let index = Int.random(in: 0..<deviceCount, using: &generator)
             let device = devices[index]
             let roll = Int.random(in: 0..<100, using: &generator)
@@ -92,14 +107,7 @@ struct LongRunningSyncSimulationTests {
                     savedStates[index] = current
                 }
             case 59:
-                // Someone with the store (A1) plants a junk copy beside an object: a conflict version, or a renamed
-                // file (§7.5). It must cost a check and change nothing.
-                let names = await server.allObjects.keys.sorted()
-                if !names.isEmpty {
-                    let name = names[Int.random(in: 0..<names.count, using: &generator)]
-                    await server.plantCopy(name, contents: [UInt8(truncatingIfNeeded: step), 0x4A, 0x55, 0x4E, 0x4B])
-                    plantedCopies += 1
-                }
+                await plantJunkCopy(at: step, using: &generator)
             case 60 where !locked.contains(index):
                 // The device's stream forks: a second, validly signed copy of its newest segment, carrying what it
                 // holds of its own writing now, as an installation restored from a backup would publish it.
@@ -144,7 +152,8 @@ struct LongRunningSyncSimulationTests {
             }
         }
         #expect(settled, "seed \(seed): devices kept changing after the partition healed")
-        // The schedule did exercise conflict copies, and only names that were forked were merged as forks.
+        // The schedule did exercise conflict copies (by construction, `copyStep`), and only names that were forked
+        // were merged as forks.
         #expect(plantedCopies > 0 && forksMerged.isSubset(of: forkedNames), "seed \(seed)")
         for device in devices {
             #expect(await device.state()?.handOnOwed == false, "seed \(seed): a fork was never handed on")
@@ -240,6 +249,17 @@ struct LongRunningSyncSimulationTests {
         var asked: Set<Int> = []
         var answers = 0
         var rejections: [SyncRejection] = []
+        // The coverage the run asserts (somebody is asked, and answers) is made, not hoped for: device 0 publishes
+        // before the first reset in every run, whatever the rolls. At its first sync with a listing after the reset it
+        // notices its own newest segment gone (SR19) and is asked, unless someone has answered already; the heal
+        // below syncs every device and answers if no step did. From a generator of its own, so the schedule
+        // `generator` draws is the one each seed always drew.
+        var coverage = SeededGenerator(seed: seed ^ 0xC0FE_C0FE_C0FE_C0FE)
+        let first = try await devices[0].save(
+            Household.login(UUID.random(using: &coverage), title: "Title-first", password: "p-first"))
+        savedValues[first.id, default: []].formUnion(first.fields.map(\.value))
+        let published = try await devices[0].sync()
+        try #require(published.segmentsWritten > 0, "seed \(seed): nothing was published before the first reset")
         for step in 0..<steps {
             await server.advance()
             if resets.contains(step) { await server.removeEverything() }

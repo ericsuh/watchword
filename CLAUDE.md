@@ -1359,6 +1359,17 @@ directions are tested; keep both when adjusting constants.
   enrolment and a revocation; the membership ledger's convergence property is `LongRunningMembershipForkTests`; the
   merge's laws are `LongRunningItemMergeLawTests` and `LongRunningItemMergeExhaustiveTests`), so name a new
   randomised suite that way to have the nightly widen it.
+- **A randomised suite's coverage check holds by construction, for every seed.** A check that the schedule exercised
+  something (a junk copy planted, a person asked after a store reset, a backup restored, a conflict resolved, a carry
+  that had something to rename) is met because the schedule does that thing at a seeded step, at a fixed point
+  retried until it succeeds, or in a scripted history checked like the random ones, never because a roll happened to
+  reach it: one junk copy at a roll of 1 in 100 over 300 steps was missing from about one run in twenty
+  (`LongRunningSyncSimulationTests`, seed 7004), and the merge-law runs counted as few as one resolution. Rolls may
+  add more. Draw the seeded step and the scripted history's checks from a generator of their own (`seed ^ constant`),
+  so each seed's random schedule stays the one its nightly drew and replays. Never meet such a check by weakening it,
+  skipping a seed or retrying. A frequency bound over many independent histories (`LongRunningLateWriteSimulationTests`'
+  `withLateEffects > histories / 10`) is not a one-run precondition: keep its threshold far below the minimum a seed
+  sweep measures.
 - Known-answer vectors come from the RFC that defines the primitive, or from an independent
   implementation (Python `hashlib`/`cryptography`), never from round-tripping our own code.
 
