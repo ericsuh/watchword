@@ -1,34 +1,17 @@
 import XCTest
 
 /// An experiment, not for merge: removed in the commit after its runs (docs/04-test-plan.md §5, the fourth rule).
-/// Experiment v4 (runs 48349339258, 48349345132) showed that the first touch on the onboarding kit switch is dropped
-/// for a tap (0.06 to 0.07 s, 4 in 17) and for a 0.1 s press (0.11 to 0.12 s, 3 in 17), and never for 0.15 s or
-/// longer; every miss's record lists `UIScrollViewDelayedTouchesBeganGestureRecognizer`, the form's scroll view delays
-/// a content touch by about 150 ms (`delaysContentTouches`), and on every hit the switch's recognizer acted only at or
-/// after the lift. v5 asks whether that delay is what drops the touch. Each sample is one fresh launch and onboarding,
-/// with the touch record kept, and the first touch on the switch, where onboarding leaves it, at 85% of its width, in
-/// one of four arms taken in turn:
+/// Experiment v5 (runs 48393805421, 48393810683) found the first touch on the onboarding kit switch dropped with the
+/// form's content-touch delay off too, and in each such miss the switch's own press recognizer had already failed when
+/// the lift was handled, where on every hit it had begun. v6 asks whether a miss is a touch whose down the main thread
+/// handled only after its lift (a press recognizer that never had a turn of the run loop while the touch was down).
+/// Each sample is one fresh launch and onboarding, with the touch record kept (each phase's handling lag, the main
+/// thread's stalls), then XCUITest's tap on the switch, where onboarding leaves it, at 85% of its width. The test
+/// prints the uptime at the settle's start and end and around the tap, on the clock the app's record uses.
 ///
-/// - `tap/delay`, `press0.1/delay`: XCUITest's tap, or a press held 0.1 s, with UIKit's default delay (the controls:
-///   the run is in the condition where first touches miss only if these miss);
-/// - `tap/nodelay`, `press0.1/nodelay`: the same touches in a launch that turns every scroll view's content-touch
-///   delay off (`--uitest-no-content-touch-delay`, which the app's touch record honours).
-///
-/// The record's start of the touch says whether the switch's scroll view delayed content touches, so each sample shows
-/// the condition it met. A miss does not fail the sample: it is counted, with the record before and after and both
-/// trees. Run it with `--repeat`; a stalled query still ends the run.
+/// A miss does not fail the sample: it is counted, with the record before and after and both trees. Run it with
+/// `--repeat`; a stalled query still ends the run.
 final class KitSwitchFirstTouchExperimentTests: XCTestCase {
-    enum Arm: String, CaseIterable {
-        case tapWithDelay = "tap/delay"
-        case tapWithoutDelay = "tap/nodelay"
-        case pressWithDelay = "press0.1/delay"
-        case pressWithoutDelay = "press0.1/nodelay"
-
-        var removesDelay: Bool { self == .tapWithoutDelay || self == .pressWithoutDelay }
-
-        var taps: Bool { self == .tapWithDelay || self == .tapWithoutDelay }
-    }
-
     @MainActor private static var samples = 0
 
     override func setUp() {
@@ -40,10 +23,8 @@ final class KitSwitchFirstTouchExperimentTests: XCTestCase {
     func testFirstTouchOnTheKitSwitch() {
         let sample = Self.samples
         Self.samples += 1
-        let arm = Arm.allCases[sample % Arm.allCases.count]
         let app = XCUIApplication()
         app.launchArguments = ["--uitest", XCUIApplication.touchRecordArgument]
-        if arm.removesDelay { app.launchArguments.append("--uitest-no-content-touch-delay") }
         app.launch()
         XCTAssertTrue(app.secureTextFields["onboarding.password"].appears(within: 10))
         app.typeText(OnboardingAndUnlockTests.password, into: "onboarding.password", as: .secureTextField)
@@ -54,16 +35,20 @@ final class KitSwitchFirstTouchExperimentTests: XCTestCase {
         let control = row.switches.firstMatch
         XCTAssertTrue(control.isPresent, "no switch inside the row")
         let before = app.touchRecord()
+        let settleStart = ProcessInfo.processInfo.systemUptime
         guard let rest = app.settledFrame(of: control, identifier: "kit.confirmSaved") else { return }
+        let settled = ProcessInfo.processInfo.systemUptime
         let point = control.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5))
-        if arm.taps {
-            point.tap()
-        } else {
-            point.press(forDuration: 0.1)
-        }
+        let tapStart = ProcessInfo.processInfo.systemUptime
+        point.tap()
+        let tapEnd = ProcessInfo.processInfo.systemUptime
         let taken = row.turnsOn(within: 5)
         let after = app.touchRecord()
-        print("EXPERIMENT sample \(sample) arm \(arm.rawValue): \(taken ? "TAKEN" : "MISSED") at rest at \(rest)")
+        let marks = [settleStart, settled, tapStart, tapEnd].map { "\(($0 * 100).rounded() / 100)" }
+        print("EXPERIMENT sample \(sample) arm tap: \(taken ? "TAKEN" : "MISSED") at rest at \(rest)")
+        print(
+            "EXPERIMENT sample \(sample) marks settle \(marks[0]) settled \(marks[1]) tap \(marks[2]) "
+                + "tapped \(marks[3])")
         print("EXPERIMENT sample \(sample) record before: \(before)")
         print("EXPERIMENT sample \(sample) record after: \(after)")
         if !taken {

@@ -34,6 +34,9 @@
         private weak var probe: UIView?
         private var watching = false
         private let watchedControls = NSHashTable<UISwitch>.weakObjects()
+        private var stalls: [String] = []
+        private var lastBeat: TimeInterval = 0
+        private var beat: Timer?
 
         /// The most recent events the label keeps: one touch is two (its start and its end), the recognizers that
         /// acted on it and the switch's control events, and a note or two.
@@ -43,6 +46,7 @@
         /// and as they appear.
         func attach(probe view: UIView, in window: UIWindow) {
             probe = view
+            watchStalls()
             observe(window)
             for window in Self.windows { observe(window) }
             if !watching {
@@ -97,6 +101,32 @@
         private static let removesContentTouchDelay =
             ProcessInfo.processInfo.arguments.contains("--uitest-no-content-touch-delay")
 
+        /// Notes every stall of the main thread over 40 ms (as its start and end in uptime): a timer on the main run
+        /// loop, in common modes, every 10 ms, and a gap between two of its turns is time the main thread spent on
+        /// something else. A touch's down and up handled back to back, after its lift, fall in one.
+        private func watchStalls() {
+            guard beat == nil else { return }
+            lastBeat = ProcessInfo.processInfo.systemUptime
+            let timer = Timer(timeInterval: 0.01, repeats: true) { _ in
+                MainActor.assumeIsolated { UITestTouchRecord.shared.heartbeat() }
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            beat = timer
+        }
+
+        private func heartbeat() {
+            let now = ProcessInfo.processInfo.systemUptime
+            if now - lastBeat > 0.04 {
+                stalls.append("\(Self.time(lastBeat))-\(Self.time(now))")
+                if stalls.count > Self.keptStalls { stalls.removeFirst(stalls.count - Self.keptStalls) }
+                publish()
+            }
+            lastBeat = now
+        }
+
+        /// The most recent stalls the label keeps.
+        private static let keptStalls = 12
+
         fileprivate func record(_ phase: String, _ touches: Set<UITouch>, by observer: UIGestureRecognizer) {
             for touch in touches {
                 if phase == "began" { touchesSeen += 1 }
@@ -138,8 +168,12 @@
                             + "\($0.isDragging ? " dragging" : "")\($0.isDecelerating ? " decelerating" : "")"
                             + " delays \($0.delaysContentTouches)"
                     } ?? "no scroll view"
+                // How long after the touch's own timestamp this phase reached the observer: a down handled after
+                // the lift has a lag at least as long as the touch.
+                let lag = ProcessInfo.processInfo.systemUptime - touch.timestamp
                 append(
-                    "\(phase) t=\(Self.time(touch.timestamp)) at (\(Self.number(point.x)), \(Self.number(point.y))) "
+                    "\(phase) t=\(Self.time(touch.timestamp)) lag \(Self.time(lag)) "
+                        + "at (\(Self.number(point.x)), \(Self.number(point.y))) "
                         + "window \(touch.window.map { Self.name(of: $0) } ?? "none") view "
                         + "\(view.map { Self.name(of: $0) } ?? "none") inSwitch \(inSwitch) \(scroll) \(recognizers)"
                 )
@@ -226,7 +260,8 @@
                 } ?? "no key window"
             probe.accessibilityLabel =
                 "touches \(touchesSeen) | app \(state) | safe area \(safeArea) | windows: "
-                + windows.joined(separator: "; ") + " | events: " + events.joined(separator: "; ")
+                + windows.joined(separator: "; ") + " | stalls: " + stalls.joined(separator: ", ") + " | events: "
+                + events.joined(separator: "; ")
         }
 
         private static var windows: [UIWindow] {
