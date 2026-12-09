@@ -67,6 +67,11 @@
             case noInvitation
             /// They have started no session for a vault of their own.
             case noVaultOfTheirOwn
+            /// The session they started shows no number or no QR code.
+            case noSessionNumber
+            /// Their screen stopped looking for the app's answer (`memberStartsSession`'s polling): the error it met, a
+            /// session that stopped, or two minutes with no answer. Every later step of theirs fails with it.
+            case memberStoppedLooking(String)
         }
 
         private var password: String {
@@ -80,15 +85,19 @@
             try await enrolled(kit: kit).sync()
         }
 
-        /// Syncs, appends `suffix` to the title of every item not in the trash, and syncs again.
+        /// Syncs, appends `suffix` to the title of every item not in the trash, and syncs again. No such item fails,
+        /// as `makeImplausibleEdit` does, rather than reporting a rename that changed nothing.
         func renameItems(appending suffix: String, kit: EmergencyKit) async throws {
             let peer = try await enrolled(kit: kit)
             try await peer.sync()
+            var renamed = 0
             for item in try await peer.items().items where !item.isTrashed {
                 var edited = item
                 edited.title += suffix
                 try await peer.save(edited)
+                renamed += 1
             }
+            guard renamed > 0 else { throw Failure.noItemToEdit }
             try await peer.sync()
         }
 
@@ -197,20 +206,42 @@
                 try await member.shareVault(vaultID)
                 memberVaultID = vaultID
             }
-            let status = try await member.startSharingCodeSession()
-            // Their screen looks for the app's answer on a timer, as the app's own does, and reveals once it is there.
+            // A screen still looking at an earlier session of theirs stops first: what it meets is not this one's.
             memberPolling?.cancel()
+            let status = try await member.startSharingCodeSession()
+            guard let number = status.number, let payload = status.scanPayload else { throw Failure.noSessionNumber }
+            // Their screen looks for the app's answer on a timer, as the app's own does, and reveals once it is there.
+            // Any end but the answer is kept for the next hook, unless a later session replaced this one (cancelled).
             memberPolling = Task {
-                for _ in 0..<240 where !Task.isCancelled {
-                    try? await Task.sleep(for: .milliseconds(500))
-                    guard let step = try? await member.refreshSharingCodeSession().step else { return }
-                    if step != .showNumber { return }
+                var stopped: String? = "no answer from the app within two minutes"
+                do {
+                    for _ in 0..<240 {
+                        try await Task.sleep(for: .milliseconds(500))
+                        let step = try await member.refreshSharingCodeSession().step
+                        if case .failed(let error) = step {
+                            stopped = "their session stopped: \(error)"
+                            break
+                        }
+                        if step != .showNumber {
+                            stopped = nil
+                            break
+                        }
+                    }
+                } catch {
+                    stopped = "\(error)"
                 }
+                if let stopped, !Task.isCancelled { self.memberStopped(stopped) }
             }
-            return (status.number ?? "", status.scanPayload ?? "")
+            return (number, payload)
         }
 
         private var memberPolling: Task<Void, Never>?
+        /// Why their screen stopped looking for the app's answer, if it did; `householdMember()` throws it.
+        private var memberPollingFailure: Failure?
+
+        private func memberStopped(_ reason: String) {
+            memberPollingFailure = .memberStoppedLooking(reason)
+        }
 
         /// They invite the app's account to their vault inside the session, and sync.
         func memberInvites() async throws {
@@ -225,7 +256,10 @@
         static let memberVaultName = "Shared by the household member"
         private var memberVaultID: UUID?
 
+        /// The other person, created on first use. Every step of theirs comes through here, so one their polling
+        /// screen could not take fails it (`memberStoppedLooking`) instead of going unseen.
         private func householdMember() async throws -> VaultSession {
+            if let memberPollingFailure { throw memberPollingFailure }
             if let member { return member }
             let created = VaultSession(
                 store: InMemoryRecordStore(), keychain: InMemoryKeychainStore(), biometrics: UnavailableBiometricGate(),

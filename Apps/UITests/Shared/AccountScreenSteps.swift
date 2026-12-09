@@ -516,7 +516,8 @@ extension XCUIApplication {
     /// through the app's own report of it (`AccessibilityID.Debug.HookReport`, docs/04-test-plan.md §5), so that each
     /// way it can go wrong fails as itself:
     ///
-    /// 1. the button, revealed (`position`), must be enabled ("stayed disabled": another action still working);
+    /// 1. the button, revealed as a form row (`position`, `.top` or `.below`, which every caller names, so the check
+    ///    for a row under the top bar applies), must be enabled ("stayed disabled": another action still working);
     /// 2. its value, the number of hook runs started so far, is read; then one tap;
     /// 3. a report of a later run of this hook must appear: the hook reports `started` before it awaits anything, so
     ///    none means the tap did not reach the action ("did not start it", with the button's frame in the tree);
@@ -526,9 +527,13 @@ extension XCUIApplication {
     /// The waits (10 s to start, 20 s to end, as the outcome wait always was) are hang guards, not estimates: every
     /// slower answer is named by its phase. Nothing is tapped twice.
     func runHook(
-        _ identifier: String, at position: FormPosition = .anywhere, expecting text: String,
+        _ identifier: String, at position: FormPosition, expecting text: String,
         file: StaticString = #filePath, line: UInt = #line
     ) {
+        guard position != .anywhere else {
+            XCTFail("\(identifier) is a form row: reveal it at .top or .below, not .anywhere", file: file, line: line)
+            return
+        }
         let button = reveal(identifier, at: position, file: file, line: line)
         guard waitUntilEnabled(button, timeout: 15) else {
             attachTree("run \(identifier)", target: identifier)

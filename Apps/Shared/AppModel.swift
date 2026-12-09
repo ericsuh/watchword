@@ -472,7 +472,7 @@ final class AppModel {
             }
         }
 
-        /// Why a UI-test hook could not run at all.
+        /// Why a UI-test hook could not run, or did not get its result onto the screen.
         private enum UITestHookError: Error {
             /// No `UITestPeer` or no session: not a `--uitest` launch with a vault.
             case noPeer
@@ -480,6 +480,14 @@ final class AppModel {
             case noInvitation
             /// The scanner stand-in found nothing on the other person's screen to scan.
             case nothingToScan
+            /// The screen refused what it was handed: its own error line, after its refresh or the scan.
+            case screenRefused(String)
+            /// The screen's session stopped (its `.failed` step), with what the screen says.
+            case screenStopped(String)
+            /// The screen still waited for the other person after looking again this many times.
+            case screenStillWaiting(looks: Int)
+            /// The screen did not take the scan: its step was unchanged afterwards (`cameraScanned`'s guard returned).
+            case scanNotTaken
         }
 
         /// The kit for the other device, opened with the password the test launched with, or the one the other device
@@ -514,27 +522,35 @@ final class AppModel {
 
         // MARK: The other person at a vault sharing code session (`UITestPeer`)
 
-        // Each is a hook (`runHook`): its button is a `UITestHookButton`, and what the screen does with the result
-        // (`then`) runs inside the run, so that `succeeded` means the screen has it, not only the other person.
+        // Each is a hook (`runHook`): its button is a `UITestHookButton`, and the screen takes the result inside the
+        // run, so that `succeeded` means the screen has it, not only the other person: a code or a number filled in
+        // (`then`/`fill`), their answer or invitation looked for until the screen's step moves on
+        // (`uiTestScreenTakesAnswer`), a scan the screen took (`uiTestScan`).
 
-        /// They type the vault sharing code the app shows; `then` looks again for their answer.
-        func uiTestMemberJoins(number: String, then screen: @MainActor () async -> Void) async {
+        /// They type the vault sharing code the app shows; `screen` then takes their answer.
+        func uiTestMemberJoins<Screen: SharingCodeScreen>(number: String, on screen: Screen) async {
             let done = "The household member typed the vault sharing code."
             await runHook(AccessibilityID.Debug.memberJoins, done: done) {
                 let (uiTestPeer, session) = try self.uiTestPeerAndSession()
                 try await uiTestPeer.memberJoins(number: number, appBundle: session.publicKeyBundle())
-                await screen()
+                try await self.uiTestScreenTakesAnswer(screen)
             }
         }
 
-        /// The scanner stand-in (`ScanCodeButton`, iOS): `payload` is what the other person's screen shows, and
-        /// `scanned` hands it to the screen as the camera would. A screen with nothing to scan fails the run.
-        func uiTestScan(
-            _ payload: @MainActor () async throws -> String?, then scanned: @MainActor (String) async -> Void
+        /// The scanner stand-in (`ScanCodeButton`, iOS): `payload` is what the other person's screen shows, handed to
+        /// `screen` as the camera would hand it. The run succeeds only if the screen took it: its step moved on, to a
+        /// step other than `.failed`, and it shows no error (a wrong code with tries left is one). Nothing to scan
+        /// fails the run too.
+        func uiTestScan<Screen: SharingCodeScreen>(
+            _ payload: @MainActor () async throws -> String?, into screen: Screen
         ) async {
             await runHook(AccessibilityID.Debug.scanMember, done: "Scanned their screen.") {
                 guard let shown = try await payload() else { throw UITestHookError.nothingToScan }
-                await scanned(shown)
+                let before = screen.step
+                await screen.cameraScanned(shown)
+                if let failure = screen.failureMessage { throw UITestHookError.screenStopped(failure) }
+                if let message = screen.errorMessage { throw UITestHookError.screenRefused(message) }
+                guard screen.step != before else { throw UITestHookError.scanNotTaken }
             }
         }
 
@@ -582,12 +598,49 @@ final class AppModel {
             }
         }
 
-        /// They invite the app's account inside the session; `then` looks again for the invitation.
-        func uiTestMemberInvites(then screen: @MainActor () async -> Void) async {
+        /// They invite the app's account inside the session; `screen` then takes the invitation.
+        func uiTestMemberInvites<Screen: SharingCodeScreen>(on screen: Screen) async {
             await runHook(AccessibilityID.Debug.memberInvites, done: "The household member sent the invitation.") {
                 let (uiTestPeer, _) = try self.uiTestPeerAndSession()
                 try await uiTestPeer.memberInvites()
-                await screen()
+                try await self.uiTestScreenTakesAnswer(screen)
+            }
+        }
+
+        /// How many times `uiTestScreenTakesAnswer` has the screen look again before it fails the run. One look reads
+        /// the other person's answer off the in-memory board; the bound only stops a screen that never moves on.
+        private static let uiTestLooks = 3
+
+        /// Returns once `screen` has taken what the other person just did (their answer, their invitation): its step
+        /// has left waiting. The screen's own timer refresh, if one is running, may have read the board before they
+        /// acted, so it is let finish first; then, if the step is still waiting, the screen looks again, which it
+        /// does since it is neither working nor done waiting. A refresh the screen refused (its error line), a session
+        /// that stopped (`.failed`), and a screen still waiting after `uiTestLooks` looks each fail the run with the
+        /// reason (docs/04-test-plan.md §5).
+        private func uiTestScreenTakesAnswer<Screen: SharingCodeScreen>(_ screen: Screen) async throws {
+            var looks = 0
+            while true {
+                await uiTestUntilIdle(screen)
+                guard screen.isWaiting else { break }
+                guard looks < Self.uiTestLooks else { throw UITestHookError.screenStillWaiting(looks: looks) }
+                looks += 1
+                await screen.refresh()
+                if let message = screen.errorMessage { throw UITestHookError.screenRefused(message) }
+            }
+            if let failure = screen.failureMessage { throw UITestHookError.screenStopped(failure) }
+        }
+
+        /// Returns once `screen` runs none of its steps, woken by each change of `isWorking` (Observation), never by a
+        /// timer.
+        private func uiTestUntilIdle<Screen: SharingCodeScreen>(_ screen: Screen) async {
+            while screen.isWorking {
+                await withCheckedContinuation { (changed: CheckedContinuation<Void, Never>) in
+                    withObservationTracking {
+                        _ = screen.isWorking
+                    } onChange: {
+                        changed.resume()
+                    }
+                }
             }
         }
 

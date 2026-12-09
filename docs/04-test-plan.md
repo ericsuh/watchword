@@ -192,23 +192,33 @@ with password re-entry, import of 1PUX/CSV fixtures.
   stand in for the camera (`debug.memberJoins`, `fillMemberCode`, `memberTypes`, `memberAcceptsSession`, `memberStarts`,
   `memberInvites`, `scanMember`, and the full code's `debug.inviteFill`). Each runs through `AppModel.runHook`, and the
   sharing screens draw theirs with `UITestHookButton`. Each hook button's accessibility value is the number of runs
-  begun so far, and the status line (`AccessibilityID.Debug.peerStatus`) carries a machine-readable report of the latest
-  run as its value (`AccessibilityID.Debug.HookReport`, Debug builds only: `<run> <hook> started|succeeded|failed`), set
-  to `started` before the hook's first await and to `succeeded` or `failed` (with the error's wording and value in the
-  label) when it ends. A hook whose result the screen takes (a code filled in, a session's number, the next step after
-  their answer) hands it over inside the run (`then:`), so `succeeded` means the screen has it. The line is the last row
-  of Settings' section, and on a sharing screen a section of its own after the step's sections
-  (`UITestHookStatusSection`), so it stays on screen when a run moves the screen to a step with no hook (their
-  invitation arriving). Nothing a hook asks for fails silently: a guard that used to return without a word (no peer, no
-  invitation, nothing to scan, in `AppModel` and in `UITestPeer`) fails the run now. `runHook` (and `runPeerHook`, from
-  any screen) reveals the button as a form row (`.top` or `.below`, so the check for a row under the top bar applies),
-  waits for it to be enabled, reads the count, taps once, and waits for a report of a later run: none within 10 s is
-  "the tap did not start it", a report of `failed` fails with the app's own words, and `started` that never ends fails
-  as a hook that had not finished. It scrolls for the line only when the line is absent from the hierarchy after a run
-  has begun (the button's count has risen), never for one that gave no snapshot or that no run has drawn yet. Each
-  timeout is only a bound on a hang; the test proceeds the moment the app reports. `debug.lockNow` (export and import)
-  is not a hook: it locks this device at once, and the test waits for the lock screen itself. The report's parser has a
-  test of its own, `HookReportTests`, which launches nothing and runs with the other UI tests.
+  begun so far, and the status line (`AccessibilityID.Debug.peerStatus`, its text starting "UI test:") carries a
+  machine-readable report of the latest run as its value (`AccessibilityID.Debug.HookReport`, Debug builds only:
+  `<run> <hook> started|succeeded|failed`), set to `started` before the hook's first await and to `succeeded` or
+  `failed` (with the error's wording and value in the label) when it ends. A hook whose result the screen takes hands
+  it over inside the run, so `succeeded` means the screen has it: a code or a session's number is filled in before the
+  run ends (`then:`); their answer (`memberJoins`) or their invitation (`memberInvites`) is looked for until the
+  screen's step leaves waiting (`uiTestScreenTakesAnswer`: the screen's own timer refresh, if one is running, is let
+  finish first, on Observation and not a timer, then the screen looks again, at most three times); and a scan
+  (`scanMember`) must move the screen's step on (`SharingCodeScreen`, the sharing models as the hooks see them). A
+  refresh or a scan the screen refused (its error line), a session that stopped there (`.failed`), a scan the screen
+  did not take and a screen still waiting each fail the run with the reason. The line is the last row of Settings'
+  section, and on a sharing screen a section of its own after the step's sections (`UITestHookStatusSection`), so it
+  stays on screen when a run moves the screen to a step with no hook (their invitation arriving). Nothing a hook asks
+  for fails silently: a guard that used to return without a word (no peer, no invitation, nothing to scan, no session
+  number, nothing to rename, in `AppModel` and in `UITestPeer`) fails the run now, and the other person's screen,
+  which looks for the app's answer on a timer after `memberStarts`, records why it stopped (an error, a session that
+  stopped, no answer in two minutes) and fails the next hook that acts for them with it. `runHook` (and `runPeerHook`,
+  from any screen) reveals the button as a form row (`.top` or `.below`, which every caller names and `runHook`
+  requires, so the check for a row under the top bar applies), waits for it to be enabled, reads the count, taps once,
+  and waits for a report of a later run: none within 10 s is "the tap did not start it", a report of `failed` fails
+  with the app's own words, and `started` that never ends fails as a hook that had not finished. It scrolls for the
+  line only when the line is absent from the hierarchy after a run has begun (the button's count has risen), never for
+  one that gave no snapshot or that no run has drawn yet. Each timeout is only a bound on a hang; the test proceeds the
+  moment the app reports. `debug.lockNow` (export and import) is not a hook: it locks this device at once, and the test
+  waits for the lock screen itself. The report's parser has a test of its own, `HookReportTests`, which launches
+  nothing and runs with the other UI tests: a report of another hook, or of this hook's run before or at the count
+  read before the tap, is not the tap's.
 - Their logic is tested on Linux without a simulator: every account screen's state and decisions are a model in
   `WatchwordPresentation` (`02-architecture.md` §15), and `WatchwordPresentationTests` drives those models over real
   `VaultSession`s ("Screen models: vaults", "… devices", "… a password changed by someone else", "… held-aside
@@ -232,7 +242,9 @@ job, runs it with the other UI tests, and a flow that breaks fails it there.
   `UITestPeer` as the other device and the other person. `Screens.capture` refuses any other launch. The Secret Key and the generated
   password in the pictures belong to that throwaway account and differ on every run; no real vault, Keychain item
   or secret can appear. The Settings picture includes the Debug-only "UI test: another device" section, which no
-  release build has.
+  release build has, and the sharing screens' pictures their "(UI test)" buttons and, once any hook has run in the
+  tour, the hooks' status line ("UI test: …", §5), which says what the last hook did: on `invite-sharing-code`, before
+  any sharing hook, the rename made on the other device earlier in the tour.
 - **The screens today**, in flow order: `onboarding`, `emergency-kit`, `item-list-empty`, `item-edit` (a new item,
   its password filled in by the generator), `item-list`, `item-detail` (password hidden), `item-detail-revealed`,
   `trash-confirmation`, `locked`, `unlock-failed`, `settings`, `item-list-conflict` (the badge after a concurrent

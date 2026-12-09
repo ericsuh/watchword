@@ -115,7 +115,7 @@ struct InviteView: View {
                         UITestHookButton(
                             "The household member types this code (UI test)", hook: AccessibilityID.Debug.memberJoins
                         ) {
-                            await app.uiTestMemberJoins(number: number) { await model.refresh() }
+                            await app.uiTestMemberJoins(number: number, on: model)
                         }
                     }
                 #endif
@@ -138,7 +138,7 @@ struct InviteView: View {
             ScanCodeButton(
                 title: "Scan Their Screen", accessibilityID: AccessibilityID.Invite.scan,
                 uiTestPayload: { try await app.uiTestScanPayload() },
-                onScan: { await model.cameraScanned($0) })
+                screen: model)
             #if DEBUG
                 if app.uiTestPeer != nil {
                     UITestHookButton(
@@ -473,7 +473,7 @@ struct AcceptInvitationView: View {
                 ScanCodeButton(
                     title: "Scan Their Screen", accessibilityID: AccessibilityID.Accept.scan,
                     uiTestPayload: { uiTestScanPayload() },
-                    onScan: { await model.cameraScanned($0) })
+                    screen: model)
                 #if DEBUG
                     if app.uiTestPeer != nil {
                         UITestHookButton(
@@ -587,7 +587,7 @@ struct AcceptInvitationView: View {
                 if app.uiTestPeer != nil {
                     let title = "The household member sends the invitation (UI test)"
                     UITestHookButton(title, hook: AccessibilityID.Debug.memberInvites) {
-                        await app.uiTestMemberInvites { await model.refresh() }
+                        await app.uiTestMemberInvites(on: model)
                     }
                 }
             #endif
@@ -684,7 +684,7 @@ struct MemberVerificationView: View {
                     ScanCodeButton(
                         title: "Scan Their Screen", accessibilityID: AccessibilityID.MemberCheck.scan,
                         uiTestPayload: { try await app.uiTestScanPayload() },
-                        onScan: { await model.cameraScanned($0) })
+                        screen: model)
                 } header: {
                     Text("Their confirmation code")
                 }

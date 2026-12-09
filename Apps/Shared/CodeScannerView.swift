@@ -111,27 +111,65 @@ import WatchwordSharing
     }
 #endif
 
+/// A sharing screen's model as the scan button and the UI-test hooks drive it: the screens of a vault sharing code
+/// session (`InvitationModel`, `AcceptInvitationModel`, `MemberVerificationModel`), each of which already has every
+/// member but `failureMessage`. The hooks judge from it whether the screen has taken what they handed it
+/// (docs/04-test-plan.md §5); it decides nothing.
+@MainActor
+protocol SharingCodeScreen: AnyObject, Sendable {
+    associatedtype Step: Equatable
+    var step: Step { get }
+    var isWaiting: Bool { get }
+    var isWorking: Bool { get }
+    var errorMessage: String? { get }
+    /// What the screen says, if its step is the one at which the session stopped (`.failed`).
+    var failureMessage: String? { get }
+    func refresh() async
+    func cameraScanned(_ payload: String) async
+}
+
+extension InvitationModel: SharingCodeScreen {
+    var failureMessage: String? {
+        if case .failed(let message) = step { return message }
+        return nil
+    }
+}
+
+extension AcceptInvitationModel: SharingCodeScreen {
+    var failureMessage: String? {
+        if case .failed(let message) = step { return message }
+        return nil
+    }
+}
+
+extension MemberVerificationModel: SharingCodeScreen {
+    var failureMessage: String? {
+        if case .failed(let message) = step { return message }
+        return nil
+    }
+}
+
 /// The control that scans the other person's screen: the camera on iPhone and iPad; nothing on a Mac, which shows
-/// codes and does not scan them (ADR 0010). Under `--uitest` (Debug only, iPhone and iPad) a stand-in reads the UI-test
-/// household member's screen instead, as the file-picker stand-ins do, so XCUITests drive the same model entry point
-/// (`cameraScanned`) the camera does.
-struct ScanCodeButton: View {
+/// codes and does not scan them (ADR 0010). What is read goes to `screen.cameraScanned`. Under `--uitest` (Debug only,
+/// iPhone and iPad) a stand-in reads the UI-test household member's screen instead, as the file-picker stand-ins do,
+/// so XCUITests drive the same model entry point the camera does.
+struct ScanCodeButton<Screen: SharingCodeScreen>: View {
     let title: String
     let accessibilityID: String
     /// What the household member's screen shows, for the stand-in.
     let uiTestPayload: @MainActor () async throws -> String?
-    let onScan: @MainActor (String) async -> Void
+    let screen: Screen
     @Environment(AppModel.self) private var app
     @State private var scanning = false
 
     init(
         title: String, accessibilityID: String, uiTestPayload: @escaping @MainActor () async throws -> String?,
-        onScan: @escaping @MainActor (String) async -> Void
+        screen: Screen
     ) {
         self.title = title
         self.accessibilityID = accessibilityID
         self.uiTestPayload = uiTestPayload
-        self.onScan = onScan
+        self.screen = screen
     }
 
     var body: some View {
@@ -144,18 +182,19 @@ struct ScanCodeButton: View {
                 }
                 .accessibilityIdentifier(accessibilityID)
                 .sheet(isPresented: $scanning) {
-                    CodeScannerView { payload in Task { await onScan(payload) } }
+                    CodeScannerView { payload in Task { await screen.cameraScanned(payload) } }
                 }
             #endif
             // iPhone and iPad only, like the camera it stands in for: a Mac scans nothing, so a UI test of a scan on a
             // Mac would test a path no Mac has.
             #if DEBUG && os(iOS)
-                // A UI-test hook (`AppModel.uiTestScan`): it reports its run, and nothing to scan fails it.
+                // A UI-test hook (`AppModel.uiTestScan`): it reports its run, and succeeds only once the screen has
+                // taken the scan.
                 if app.uiTestPeer != nil {
                     UITestHookButton(
                         "Scan the household member's screen (UI test)", hook: AccessibilityID.Debug.scanMember
                     ) {
-                        await app.uiTestScan(uiTestPayload, then: onScan)
+                        await app.uiTestScan(uiTestPayload, into: screen)
                     }
                 }
             #endif

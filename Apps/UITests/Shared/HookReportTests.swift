@@ -42,6 +42,9 @@ final class HookReportTests: XCTestCase {
         XCTAssertTrue(report.isRun(of: AccessibilityID.Debug.memberTypes, after: 4))
         // A run begun before the tap: the count read before it already included it.
         XCTAssertFalse(report.isRun(of: AccessibilityID.Debug.memberTypes, after: 5))
+        // A strictly earlier run of the same hook (run 5, the count before the tap being 6): an earlier run can end,
+        // and report, after a later one has begun (a sharing screen's hook buttons stay enabled while the app works).
+        XCTAssertFalse(report.isRun(of: AccessibilityID.Debug.memberTypes, after: 6))
         // Another hook's run, begun after the tap: not this tap's.
         XCTAssertFalse(report.isRun(of: AccessibilityID.Debug.memberInvites, after: 4))
     }
