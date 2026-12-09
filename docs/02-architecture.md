@@ -4269,8 +4269,11 @@ from a `ForkedGenerator` (HMAC-SHA-256 in counter mode, keyed by four words draw
 the actor), because the session's generator cannot cross threads and a copy of a seeded one would replay the IDs
 the session draws next; an archive's salt, keys and nonces still come from the session's own generator, on the
 actor, with only the derivation away (`AccountArchive.seal(…wrappingKey:salt:…)`). The lock epoch is checked when
-each step returns: a lock meanwhile takes effect at once, and the call throws `locked` with nothing staged. (An
-unlock's derivation runs on the actor, but under the account's own parameters and with no keys resident.)
+each step returns: a lock meanwhile takes effect at once, and the call throws `locked` with nothing staged. Only
+these away steps leave the pool. An unlock's, account creation's and a password change's (or revocation's)
+derivations still run on the session's actor, and so on the pool: under the account's own parameters, one at a time
+per session, and not meant to be overtaken by `lock()` (an unlock it lands in ends in `lockedDuringUnlock`; the
+unlock's derivation runs with no keys resident).
 
 **Plaintext export needs the account password, in the same call.** `exportPlaintext(_:vaults:password:)`
 re-derives the Account Unlock Key from the password under the stored header's own KDF parameters and opens the

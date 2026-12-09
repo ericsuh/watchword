@@ -517,12 +517,12 @@ extension AdversarialAccountTests {
             let before = try #require(await b.session.readAnchor(f.accountID))
             let phone = try #require(await f.a.session.account?.deviceID)
 
-            let (reached, reaching) = AsyncStream.makeStream(of: Void.self)
+            let reached = Checkpoint("the candidate's derivation is held")
             let release = DispatchSemaphore(value: 0)
             let released = Flag()
             await b.session.setAwayWorkHook { current in
                 guard current == .candidateDerivation else { return }
-                reaching.yield()
+                reached.pass()
                 if release.wait(timeout: .now() + 60) == .success { released.set() }
             }
             let session = b.session
@@ -534,8 +534,7 @@ extension AdversarialAccountTests {
                         by: phone, current: TestVault.password, password: Self.newPassword)
                 }
             }
-            var iterator = reached.makeAsyncIterator()
-            _ = await iterator.next()
+            try await reached.reached()
             await b.session.lock()
             #expect(await b.session.keys == nil)
             release.signal()

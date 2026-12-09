@@ -17,19 +17,19 @@ extension AdversarialSessionInterchangeTests {
     static func lockWins<T: Sendable>(
         at step: AwayWork, in vault: TestVault, _ call: @escaping @Sendable () async throws -> T
     ) async throws {
-        let (reached, reaching) = AsyncStream.makeStream(of: Void.self)
+        let reached = Checkpoint("the step \(step) is held")
         let release = DispatchSemaphore(value: 0)
         let released = Flag()
         await vault.session.setAwayWorkHook { current in
             guard current == step else { return }
-            reaching.yield()
+            reached.pass()
             // Bounded, so a regression fails instead of hanging: the lock below never returns while this blocks the
             // actor.
             if release.wait(timeout: .now() + 60) == .success { released.set() }
         }
         let work = Task { try await call() }
-        var iterator = reached.makeAsyncIterator()
-        _ = await iterator.next()
+        // Bounded: a call that never reaches the step fails here instead of hanging.
+        try await reached.reached()
         await vault.session.lock()
         #expect(await vault.session.keys == nil)
         release.signal()
@@ -107,21 +107,21 @@ extension AdversarialSessionInterchangeTests {
         let session = vault.session
         let epoch = await session.lockEpoch
         let count = ProcessInfo.processInfo.activeProcessorCount + 1
-        let (entered, entering) = AsyncStream.makeStream(of: Void.self)
+        let entered = Checkpoint("a long step is held")
         let release = DispatchSemaphore(value: 0)
         let released = (0..<count).map { _ in Flag() }
         let steps = released.map { flag in
             Task {
                 try await session.awayFromSession(.archiveDerivation, since: epoch) { () -> Int in
-                    entering.yield()
+                    entered.pass()
                     // Bounded, so a regression fails instead of hanging.
                     if release.wait(timeout: .now() + 60) == .success { flag.set() }
                     return 1
                 }
             }
         }
-        var iterator = entered.makeAsyncIterator()
-        for _ in 0..<count { _ = await iterator.next() }
+        // Every step has entered (bounded: on the cooperative pool the last one never would).
+        try await entered.reached(count)
         await session.lock()
         #expect(await session.keys == nil)
         for _ in 0..<count { release.signal() }

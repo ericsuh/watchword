@@ -55,27 +55,43 @@ struct TwoDevices {
     }
 }
 
-/// Counts the locks a `LockSignal` reported to it.
+/// Counts the locks a `LockSignal` reported to it, and passes `dropped` for each: the checkpoint a test waits on for a
+/// lock to have reached the screen models. `LockSignal.fire()` calls every registered model's `dropOnLock()` in one
+/// main-actor turn, and the models clear what they hold synchronously there, so once `dropped` is reached every
+/// model registered with the signal has dropped, whichever was registered first. Never a poll of the models' state.
 @MainActor
 final class LockProbe: LockSensitive {
     private(set) var drops = 0
+    nonisolated let dropped = Checkpoint("a lock of the session reached the screen models")
 
-    func dropOnLock() { drops += 1 }
+    /// A probe registered with `signal`.
+    convenience init(registeredWith signal: LockSignal) {
+        self.init()
+        signal.register(self)
+    }
+
+    func dropOnLock() {
+        drops += 1
+        dropped.pass()
+    }
 }
 
 /// A record store that counts its reads of a vault's records and, once armed, locks a session at the `n`-th read from
-/// then and waits there until `until` holds (the lock's signal has reached the screen models), so that a lock lands
-/// at a chosen point of a model's work. Otherwise an `InMemoryRecordStore`.
+/// then and, given a checkpoint, waits there until it is reached (the lock's signal has reached the screen models), so
+/// that a lock lands at a chosen point of a model's work. Otherwise an `InMemoryRecordStore`.
 actor LockingStore: RecordStore {
     private let base = InMemoryRecordStore()
     private(set) var reads = 0
-    private var armed: (read: Int, session: VaultSession, until: @Sendable () async -> Bool)?
+    private var armed: (read: Int, session: VaultSession, then: Checkpoint?)?
+    /// A checkpoint the armed read waited for and did not reach. The read throws it too, but the session or the model
+    /// may turn that into a message, so a test that passes a checkpoint asserts this is `nil`.
+    private(set) var missed: Checkpoint.Missed?
 
     func resetCount() { reads = 0 }
 
-    func arm(atRead read: Int, _ session: VaultSession, until: @escaping @Sendable () async -> Bool) {
+    func arm(atRead read: Int, _ session: VaultSession, then checkpoint: Checkpoint? = nil) {
         reads = 0
-        armed = (read, session, until)
+        armed = (read, session, checkpoint)
     }
 
     func loadAccount() async throws -> AccountRecord? { try await base.loadAccount() }
@@ -86,7 +102,12 @@ actor LockingStore: RecordStore {
         if let armed, armed.read == reads {
             self.armed = nil
             await armed.session.lock()
-            for _ in 0..<10_000 where !(await armed.until()) { await Task.yield() }
+            do {
+                try await armed.then?.reached()
+            } catch let error as Checkpoint.Missed {
+                missed = error
+                throw error
+            }
         }
         return try await base.records(in: vaultID, kind: kind)
     }

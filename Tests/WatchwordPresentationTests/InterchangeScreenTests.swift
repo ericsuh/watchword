@@ -154,9 +154,10 @@ struct InterchangeScreenTests {
         exporting.password = TestVault.password
         await exporting.export()
         #expect(exporting.holdsContents)
+        let probe = LockProbe(registeredWith: locks)
 
         await vault.session.lock()
-        for _ in 0..<1000 where exporting.holdsContents || !importing.merges.isEmpty { await Task.yield() }
+        try await probe.dropped.reached()
         #expect(importing.merges.isEmpty && importing.revealed.isEmpty && importing.duplicates.isEmpty)
         #expect(importing.stage == .choose)
         #expect(!exporting.holdsContents && exporting.file == nil)

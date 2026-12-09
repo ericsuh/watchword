@@ -108,10 +108,11 @@ struct DevicesModelTests {
         let devices = try await TwoDevices.make()
         let locks = await LockSignal.watching(devices.first.session)
         let model = DevicesModel(context: ScreenContext(session: devices.first.session, locks: locks))
+        let probe = LockProbe(registeredWith: locks)
         model.revocation.currentPassword = TestVault.password
         model.revocation.newPassword = "a brand new passphrase"
         await devices.first.session.lock()
-        for _ in 0..<1000 where !model.revocation.currentPassword.isEmpty { await Task.yield() }
+        try await probe.dropped.reached()
         #expect(model.revocation == RevocationForm())
         locks.stop()
     }
@@ -122,10 +123,11 @@ struct DevicesModelTests {
         let devices = try await TwoDevices.make()
         let locks = await LockSignal.watching(devices.first.session)
         let model = DevicesModel(context: ScreenContext(session: devices.first.session, locks: locks))
+        let probe = LockProbe(registeredWith: locks)
         await model.syncNow()
         #expect(model.sync != nil)
         await devices.first.session.lock()
-        for _ in 0..<1000 where model.sync != nil { await Task.yield() }
+        try await probe.dropped.reached()
         #expect(model.sync == nil)
         locks.stop()
     }
@@ -151,8 +153,9 @@ struct DevicesModelTests {
         _ = try await vault.session.syncAll()
         _ = try await vault.session.devices()
         let beforeStanding = await store.reads
-        await store.arm(atRead: beforeStanding + 1, vault.session, until: { await probe.drops > 0 })
+        await store.arm(atRead: beforeStanding + 1, vault.session, then: probe.dropped)
         await model.syncNow()
+        #expect(await store.missed == nil)
         let state = try await vault.session.state()
         #expect(state == .locked)
         #expect(probe.drops == 1, "the lock's clearing had not run before the summary was stored")
@@ -178,7 +181,7 @@ struct DevicesModelTests {
         _ = try await vault.session.syncAll()
         _ = try await vault.session.devices()
         let beforeStanding = await store.reads
-        await store.arm(atRead: beforeStanding + 1, vault.session, until: { true })
+        await store.arm(atRead: beforeStanding + 1, vault.session)
         let model = DevicesModel(context: ScreenContext(session: vault.session))
         await model.syncNow()
         let state = try await vault.session.state()
@@ -214,7 +217,7 @@ struct DevicesModelTests {
         locks.register(probe)
         #expect(locks.generation == 0)
         await vault.session.lock()
-        for _ in 0..<1000 where probe.drops == 0 { await Task.yield() }
+        try await probe.dropped.reached()
         #expect(locks.generation == 1)
         locks.fire()
         #expect(locks.generation == 2)

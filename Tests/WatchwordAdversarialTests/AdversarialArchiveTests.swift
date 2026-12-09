@@ -391,20 +391,19 @@ struct AdversarialSessionInterchangeTests {
     func lockWinsDuringArchiveDerivation() async throws {
         let (vault, _) = try await Self.vault()
         let epoch = await vault.session.lockEpoch
-        let (started, starting) = AsyncStream.makeStream(of: Void.self)
+        let started = Checkpoint("the archive's derivation is held")
         let release = DispatchSemaphore(value: 0)
         let released = Flag()
         let work = Task {
             try await vault.session.awayFromSession(.archiveDerivation, since: epoch) { () -> Int in
-                starting.yield()
+                started.pass()
                 // Bounded, so a regression fails instead of hanging: the lock below never returns while this
                 // blocks the actor.
                 if release.wait(timeout: .now() + 60) == .success { released.set() }
                 return 1
             }
         }
-        var iterator = started.makeAsyncIterator()
-        _ = await iterator.next()
+        try await started.reached()
         await vault.session.lock()
         #expect(await vault.session.keys == nil)
         release.signal()

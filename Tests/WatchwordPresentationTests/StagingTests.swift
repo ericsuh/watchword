@@ -64,10 +64,11 @@ struct StagingTests {
         defer { locks.stop() }
         let staging = StagingFolder(temporaryDirectory: root)
         let sweeper = StagingSweeper(folder: staging, locks: locks)
+        let probe = LockProbe(registeredWith: locks)
         let staged = try await exportStaged(in: staging, vault: vault)
         #expect(!staging.stagedFiles().isEmpty)
         await vault.session.lock()
-        for _ in 0..<1000 where !staging.stagedFiles().isEmpty { await Task.yield() }
+        try await probe.dropped.reached()
         #expect(!FileManager.default.fileExists(atPath: staged.path))
         _ = sweeper
     }

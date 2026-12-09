@@ -68,6 +68,7 @@ struct EmergencyKitScreenTests {
         let model = EmergencyKitModel(
             context: ScreenContext(session: vault.session, locks: locks), privacy: ScreenPrivacy(), kit: created,
             staging: staging)
+        let probe = LockProbe(registeredWith: locks)
         #expect(model.isOnboarding && model.showsSecretKey)
         var given: Data.WritingOptions = []
         let render: (EmergencyKit, URL, Data.WritingOptions) throws -> Void = { kit, url, options in
@@ -82,7 +83,7 @@ struct EmergencyKitScreenTests {
         #expect(staging.stagedFiles().isEmpty && model.kit == created, "onboarding keeps its kit")
         _ = try model.stagePDF(options: [], render: render)
         await vault.session.lock()
-        for _ in 0..<1000 where model.kit != nil { await Task.yield() }
+        try await probe.dropped.reached()
         #expect(model.kit == nil && staging.stagedFiles().isEmpty)
         #expect(EmergencyKitModel.storageWarning.contains("iCloud Drive"))
     }

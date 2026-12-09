@@ -123,17 +123,16 @@ extension AdversarialSharedVaultTests {
         try await member.session.sync()
         let before = await owner.session.sharing.registryPins
 
-        let (reached, reaching) = AsyncStream.makeStream(of: Void.self)
+        let reached = Checkpoint("the member registry's replay is held")
         let release = DispatchSemaphore(value: 0)
         let released = Flag()
         await owner.session.setAwayWorkHook { current in
             guard current == .memberRegistry else { return }
-            reaching.yield()
+            reached.pass()
             if release.wait(timeout: .now() + 60) == .success { released.set() }
         }
         let work = Task { try await owner.session.sync() }
-        var iterator = reached.makeAsyncIterator()
-        _ = await iterator.next()
+        try await reached.reached()
         await owner.session.lock()
         #expect(await owner.session.keys == nil)
         release.signal()

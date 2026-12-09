@@ -200,11 +200,12 @@ struct StoreResetScreenTests {
         let model = DevicesModel(
             context: ScreenContext(
                 session: devices.first.session, didLock: probe.context(devices.first.session).didLock, locks: locks))
+        let lockProbe = LockProbe(registeredWith: locks)
         await model.syncNow()
         await model.askToUploadAgain()
         let question = try #require(model.reuploadQuestion)
         await devices.first.session.lock()
-        for _ in 0..<1000 where model.reuploadQuestion != nil { await Task.yield() }
+        try await lockProbe.dropped.reached()
         #expect(model.reuploadQuestion == nil)
         #expect(!(await model.confirmUpload(question)))
         #expect(model.errorMessage?.contains("locked") == true && probe.locks == 1)

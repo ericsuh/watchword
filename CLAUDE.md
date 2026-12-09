@@ -264,8 +264,8 @@ Fifteen shipped modules, dependency-ordered, plus test support:
   go with the keys and is stored after an await (a sync's summary) is stored only if no lock came between, by the
   session's own count (`VaultSession.lockCount`, moved in `lock()` itself; `LockSignal.mark`, `unchanged(since:in:)`),
   never by the signal's generation alone, which moves only when its watch runs (Z188).
-- **`WatchwordTestSupport`** — `SeededGenerator`, `RepeatingGenerator`, hex helpers, the nightly knobs, and the
-  fakes (`FakeKeychain`, `FakeBiometricGate`, `FakeClock`, `FakeDeviceKeyStore`, `TestVault`, whose
+- **`WatchwordTestSupport`** — `SeededGenerator`, `RepeatingGenerator`, hex helpers, the nightly knobs, `Checkpoint`
+  and `ManualClock` (what asynchronous tests wait on), and the fakes (`FakeKeychain`, `FakeBiometricGate`, `FakeClock`, `FakeDeviceKeyStore`, `TestVault`, whose
   `enrolledDevice` enrols a real second device over the transport; `RegistryFixture` for hand-built registry
   entries; for sync `FakeSyncKeyring` over a keyed checksum that is not cryptography, `FakeItemMerger`,
   `SyncTestClient`, `SimulatedServer`, `ResettableSyncTransport` (a store that can be reset as a CloudKit zone is,
@@ -778,6 +778,7 @@ An import file is hostile (adversary A7); `docs/02-architecture.md` §14 is the 
   `AwayWork`) on copied inputs, touching no session state, and the epoch is checked on return (`requireKeys(since:)`).
   Each step runs on a thread of its own (`AwayThread`), never on Swift's cooperative pool: as many long steps as cores
   there would leave `lock()` no thread (`lockWinsOverMoreStepsThanCores`); never move one back to `Task.detached`.
+  Only away steps leave the pool: unlock, account creation and password-change derivations still run on the actor.
   IDs drawn there come from a `ForkedGenerator`, never a copy of `random`; key material, salts and nonces only from
   `random`, on the actor. A new long step goes there too, with a test that holds it (`awayWorkHook`) and locks. So do
   a candidate header's derivation (Z14) and another member's registry replays (Z10), which may run while locked
@@ -1354,6 +1355,11 @@ directions are tested; keep both when adjusting constants.
 - Randomness is injected: production uses `SystemRandomNumberGenerator`, tests use the SplitMix64
   `SeededGenerator` from `WatchwordTestSupport`. Never make production code reach for a seeded generator, and never sleep in a
   test — time will come from an injected `Clock`.
+- A test that waits for asynchronous work waits on a `Checkpoint` (`WatchwordTestSupport`) that the work passes when
+  the state the test needs exists: never a `Task.yield()` loop or a polled flag, which runs out early under load. The
+  wait is bounded (`reached(_:within:on:)`, 60 s by default) and a missed checkpoint throws `Checkpoint.Missed`, so a
+  regression fails instead of hanging; a passing run never reaches the bound, and `CheckpointTests` proves it on a
+  `ManualClock`. Make a negative claim ("nothing more started") only after observing the decision that rules it out.
 - `WATCHWORD_LONG_TESTS=1` and `WATCHWORD_TEST_SEED` are the nightly workflow's knobs for extended
   randomised runs; new long-running tests should honour them via `TestEnvironment`. `test:long` runs the
   adversarial target plus any test whose identifier contains `LongRunning` (the sync simulations are

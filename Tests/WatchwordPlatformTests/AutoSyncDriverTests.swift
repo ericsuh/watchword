@@ -3,51 +3,49 @@ import Testing
 import WatchwordKit
 import WatchwordPlatform
 import WatchwordSync
+import WatchwordTestSupport
 
-/// A clock the test moves by hand, and a `sleep` that returns when the clock reaches the date asked for: the driver's
-/// timers run without the test waiting for time to pass.
-final class ManualTime: @unchecked Sendable {
-    private let lock = NSLock()
-    private var current = Date(timeIntervalSince1970: 1_800_000_000)
-    private var sleepers: [(Date, CheckedContinuation<Void, any Error>)] = []
+/// A clock the test moves by hand, as dates: the driver's timers run without the test waiting for time to pass. Built
+/// on `ManualClock`, so a sleep the driver cancels throws and is no longer pending, as `Task.sleep` does, and every
+/// sleep the driver asks for passes `armed` once it is registered: the checkpoint for "the driver decided to wait".
+final class ManualTime: Sendable {
+    static let start = Date(timeIntervalSince1970: 1_800_000_000)
+    let clock = ManualClock()
 
-    var now: Date { lock.withLock { current } }
+    var now: Date { Self.date(clock.now) }
 
-    var pendingSleeps: Int { lock.withLock { sleepers.count } }
+    /// Passed by every timer the driver arms, once its sleep is registered.
+    var armed: Checkpoint { clock.sleeping }
+
+    var pendingSleeps: Int { clock.pendingSleeps }
+
+    /// The date of every timer the driver armed, in order.
+    var deadlines: [Date] { clock.deadlines.map(Self.date) }
 
     func sleep(until date: Date) async throws {
-        try await withCheckedThrowingContinuation { continuation in
-            let resumeNow: Bool = lock.withLock {
-                if date <= current { return true }
-                sleepers.append((date, continuation))
-                return false
-            }
-            if resumeNow { continuation.resume() }
-        }
+        try await clock.sleep(until: ManualClock.Instant(offset: .seconds(date.timeIntervalSince(Self.start))))
     }
 
-    func advance(by seconds: TimeInterval) {
-        let due: [CheckedContinuation<Void, any Error>] = lock.withLock {
-            current = current.addingTimeInterval(seconds)
-            let due = sleepers.filter { $0.0 <= current }.map(\.1)
-            sleepers.removeAll { $0.0 <= current }
-            return due
-        }
-        for continuation in due { continuation.resume() }
+    /// Moves the clock on, and returns how many of the driver's timers that woke.
+    @discardableResult
+    func advance(by seconds: TimeInterval) -> Int {
+        clock.advance(by: .seconds(seconds))
+    }
+
+    private static func date(_ instant: ManualClock.Instant) -> Date {
+        let (seconds, attoseconds) = instant.offset.components
+        return start.addingTimeInterval(Double(seconds) + Double(attoseconds) / 1e18)
     }
 }
 
-/// Every sync the driver starts, and the outcome each is to report.
+/// Every sync the driver starts, and the outcome each is to report. Each start passes `calls`, the checkpoint
+/// `next()` waits on.
 final class SyncLog: @unchecked Sendable {
     private let lock = NSLock()
     private var modes: [AutoSyncMode] = []
     private var outcomes: [AutoSyncOutcome] = []
-    let stream: AsyncStream<AutoSyncMode>
-    private let continuation: AsyncStream<AutoSyncMode>.Continuation
-
-    init() {
-        (stream, continuation) = AsyncStream.makeStream(of: AutoSyncMode.self)
-    }
+    private var consumed = 0
+    let calls = Checkpoint("the driver started a sync")
 
     func answer(_ outcomes: AutoSyncOutcome...) {
         lock.withLock { self.outcomes += outcomes }
@@ -60,17 +58,35 @@ final class SyncLog: @unchecked Sendable {
             modes.append(mode)
             return outcomes.isEmpty ? .succeeded : outcomes.removeFirst()
         }
-        continuation.yield(mode)
+        calls.pass()
         return outcome
+    }
+
+    /// The mode of the next sync the driver starts, once it has started it; `Checkpoint.Missed` if it starts none (a
+    /// bound on waiting for an event, so a broken driver fails the test instead of hanging it).
+    func next() async throws -> AutoSyncMode {
+        let count = lock.withLock {
+            consumed += 1
+            return consumed
+        }
+        try await calls.reached(count)
+        return lock.withLock { modes[count - 1] }
     }
 }
 
 /// The driver of `AutoSyncPolicy` (docs/02-architecture.md §7.9): it starts what the policy decides, when it decides,
 /// and records the outcome. The rules themselves are the policy's suite ("Automatic sync policy").
+///
+/// The tests wait on the driver's outputs, never by yielding. Its only outputs are its two injected closures, and every
+/// decision of a driver neither stopped nor running a sync makes exactly one of them: a sync (`log.next()`) or a timer
+/// (`time.armed`), since the policy always has a periodic candidate. So "the driver recorded the outcome and decided
+/// again" is the next of those to arrive, and a claim that nothing started is made only once the decision that rules it
+/// out has been seen: a timer armed rather than a sync, an advance that woke no timer, or a stopped driver's state.
 @Suite("Automatic sync driver")
 struct AutoSyncDriverTests {
     let time = ManualTime()
     let log = SyncLog()
+    let settings = AutoSyncSettings.standard
 
     func driver() -> AutoSyncDriver {
         let (time, log) = (time, log)
@@ -78,59 +94,39 @@ struct AutoSyncDriverTests {
             now: { time.now }, sleep: { try await time.sleep(until: $0) }, sync: { log.run($0) })
     }
 
-    /// The next sync the driver starts, or `nil` if none starts within ten seconds (a bound on waiting for an event,
-    /// so a broken driver fails the test instead of hanging it; nothing waits for time to pass).
-    func nextSync() async -> AutoSyncMode? {
-        let stream = log.stream
-        return await withTaskGroup(of: AutoSyncMode?.self) { group in
-            group.addTask {
-                var iterator = stream.makeAsyncIterator()
-                return await iterator.next()
-            }
-            group.addTask {
-                try? await Task.sleep(nanoseconds: 10_000_000_000)
-                return nil
-            }
-            let first = await group.next() ?? nil
-            group.cancelAll()
-            return first
-        }
-    }
-
-    /// Lets the driver's tasks run until it has armed a timer or finished a sync.
-    func settle(_ driver: AutoSyncDriver) async {
-        for _ in 0..<200 {
-            if await !driver.state.inFlight, time.pendingSleeps > 0 { return }
-            await Task.yield()
-        }
-    }
-
     @Test("an unlock syncs at once, in full; a local change waits for the debounce, then syncs")
     func unlockAndChange() async throws {
         let driver = driver()
+        let start = time.now
         await driver.record(.unlocked)
-        #expect(await nextSync() == .full)
-        await settle(driver)
+        #expect(try await log.next() == .full)
+        // The sync ended and the driver decided again: its periodic timer is armed.
+        try await time.armed.reached(1)
+        #expect(time.deadlines == [start + settings.periodicInterval])
         await driver.record(.localChange)
-        await settle(driver)
+        // The change was decided as a timer, not a sync: at the minimum spacing after the unlock's sync, which is
+        // later than the debounce. The periodic timer is gone.
+        try await time.armed.reached(2)
+        #expect(time.deadlines.last == start + settings.minimumInterval)
+        #expect(time.pendingSleeps == 1, "the periodic timer was left armed")
+        // The debounce alone wakes no timer, so nothing decides again and nothing starts.
+        #expect(time.advance(by: settings.saveDebounce) == 0)
         #expect(log.started.count == 1)
-        // The debounce, and the minimum spacing after the unlock's sync, which is the longer.
-        time.advance(by: AutoSyncSettings.standard.saveDebounce)
-        await settle(driver)
-        #expect(log.started.count == 1)
-        time.advance(by: AutoSyncSettings.standard.minimumInterval - AutoSyncSettings.standard.saveDebounce)
-        #expect(await nextSync() == .full)
+        #expect(time.advance(by: settings.minimumInterval - settings.saveDebounce) == 1)
+        #expect(try await log.next() == .full)
         await driver.stop()
     }
 
     @Test("while locked, the periodic sync is download-only")
     func locked() async throws {
         let driver = driver()
+        let start = time.now
         await driver.record(.locked)
-        #expect(await nextSync() == .downloadOnly)
-        await settle(driver)
-        time.advance(by: AutoSyncSettings.standard.lockedInterval)
-        #expect(await nextSync() == .downloadOnly)
+        #expect(try await log.next() == .downloadOnly)
+        try await time.armed.reached(1)
+        #expect(time.deadlines == [start + settings.lockedInterval])
+        #expect(time.advance(by: settings.lockedInterval) == 1)
+        #expect(try await log.next() == .downloadOnly)
         await driver.stop()
     }
 
@@ -138,28 +134,34 @@ struct AutoSyncDriverTests {
     func throttled() async throws {
         log.answer(.throttled(retryAfter: 600))
         let driver = driver()
+        let start = time.now
         await driver.record(.unlocked)
-        #expect(await nextSync() == .full)
-        await settle(driver)
+        #expect(try await log.next() == .full)
+        try await time.armed.reached(1)
         #expect(await driver.state.requestedWait == 600)
-        time.advance(by: 599)
-        await settle(driver)
+        #expect(time.deadlines == [start + 600])
+        #expect(time.advance(by: 599) == 0)
         #expect(log.started.count == 1)
-        time.advance(by: 1)
-        #expect(await nextSync() == .full)
+        #expect(time.advance(by: 1) == 1)
+        #expect(try await log.next() == .full)
         await driver.stop()
     }
 
     @Test("after stop, nothing more is started")
     func stop() async throws {
         let driver = driver()
+        let start = time.now
         await driver.record(.unlocked)
-        #expect(await nextSync() == .full)
-        await settle(driver)
+        #expect(try await log.next() == .full)
+        try await time.armed.reached(1)
         await driver.stop()
-        time.advance(by: 86_400)
+        #expect(time.pendingSleeps == 0, "stop() left its timer armed")
+        #expect(time.advance(by: 86_400) == 0)
         await driver.record(.remoteChangeHint)
-        for _ in 0..<50 { await Task.yield() }
+        // A sync is started only by a decision, which marks it started, on the actor, before `record` returns; a
+        // stopped driver's decision returns first. None was marked, and with no timer left none can come later.
+        let state = await driver.state
+        #expect(!state.inFlight && state.lastStartedAt == start)
         #expect(log.started.count == 1)
     }
 
