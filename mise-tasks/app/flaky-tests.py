@@ -4,13 +4,15 @@ Usage: python3 -I flaky-tests.py --platform <name> --log <xcodebuild output> --o
                                  --known-flakes <known-flakes.txt>
                                  [--tests <xcresulttool get test-results tests --compact output>]
 
-app:test retries a failed test once (`-retry-tests-on-failure -test-iterations 2`). A retry is a safety net, not a
-fix (CLAUDE.md, "Flaky tests are bugs"), so each test that needed it must be impossible to miss, and it counts only if
-the known-flakes list (mise-tasks/test/known-flakes.txt, read through known_flakes.py) names it with the branch or
-issue fixing its root cause. A test runs a second time only because its first run failed, so a test that needed the
-retry is one with a failed run and a run that did not fail, whatever that run was: passed, skipped (an `XCTSkip` a
-failed first run can trigger), an expected failure, or any other result (merge-gate review of PR #26, round 4: a
-failure followed by a skip was in neither report, and the leg could go green with the failure absorbed). Each is:
+app:test retries a failed test once (`-retry-tests-on-failure -test-iterations 2`). A retry is a safety net, not a fix
+(CLAUDE.md, "Flaky tests are bugs"), so each test that needed it must be impossible to miss, and it counts only if the
+known-flakes list (mise-tasks/test/known-flakes.txt, read through known_flakes.py) names it with the branch or issue
+fixing its root cause, and its retry passed or ended as an expected failure: a skipped retry (or one with any other
+result) is no evidence the test passes, and never counts, listed or not, as in the package re-run. A test runs a second
+time only because its first run failed, so a test that needed the retry is one with a failed run and a run that did not
+fail, whatever that run was: passed, skipped (an `XCTSkip` a failed first run can trigger), an expected failure, or any
+other result (merge-gate review of PR #26, round 4: a failure followed by a skip was in neither report, and the leg
+could go green with the failure absorbed). Each is:
 
 - `Flaky test` annotations, one each: `::warning` for a listed test, `::error` (the run fails) for any other, saying
   to fix it or list it with its root-cause branch;
@@ -40,8 +42,8 @@ are XCTest). Identifiers are compared with the output's newer form, `Class/test(
 
 Everything read is a test run's output: files are capped, links are not followed, identifiers are cut to one line
 and escaped before they reach a workflow command or Markdown. Exits 0 when both sources were read, they agree, and
-every test that needed the retry is a listed known flake whose entry is no more than 14 days old (known_flakes.py), 1
-otherwise; app:test fails the platform's run on 1 (or 2, a usage error).
+every test that needed the retry is a listed known flake whose entry is no more than 14 days old (known_flakes.py) and
+whose retry passed or ended as an expected failure, 1 otherwise; app:test fails the platform's run on 1 (or 2, a usage error).
 """
 
 import argparse
@@ -106,6 +108,10 @@ RESTARTED = "Restarting after unexpected exit, crash, or test timeout"
 RETRY_DID = {"Passed": "passed only on retry", "Skipped": "failed, then was skipped on its retry",
              "Expected Failure": "failed, then ended as an expected failure on its retry"}
 LOG_RESULTS = {"passed": "Passed", "skipped": "Skipped"}
+# The only retries the known-flakes list can excuse: one that passed, or ended as an expected failure. A skipped retry
+# (or one with any other result, or none) is no evidence the test passes, and is refused listed or not, as the package
+# re-run refuses a test "skipped on its re-run" (rerun.py report).
+EXCUSABLE = (RETRY_DID["Passed"], RETRY_DID["Expected Failure"])
 
 
 def retry_did(results):
@@ -404,7 +410,12 @@ def main(arguments):
     listed, refused = [], []
     for identifier in flaky:
         entry = known_flakes.find(entries, identifier)
-        if entry is None or known_flakes.is_adversarial(identifier):
+        if flaky[identifier] not in EXCUSABLE:
+            refused.append((identifier, "a retry that did not pass is no evidence the test passes, so it never counts, "
+                                        "listed or not (the known-flakes list excuses only a retry that passed or "
+                                        "ended as an expected failure). Fix it at its root cause (CLAUDE.md, \"Flaky "
+                                        "tests are bugs\")"))
+        elif entry is None or known_flakes.is_adversarial(identifier):
             refused.append((identifier, f"it is not in {os.path.normpath(options.known_flakes)}. Fix it at its root "
                                         "cause, or add it there with the branch or issue that fixes it (CLAUDE.md, "
                                         "\"Flaky tests are bugs\")"))
@@ -437,7 +448,10 @@ def main(arguments):
                 handle.write(f"- `{identifier.replace('`', chr(39))}` ({flaky[identifier]}): known flake, root cause "
                              f"`{cause.replace('`', chr(39))}`\n")
             for identifier, _ in refused:
-                kind = "expired entry" if known_flakes.find(entries, identifier) else "not listed"
+                if flaky[identifier] not in EXCUSABLE:
+                    kind = "retry skipped" if flaky[identifier] == RETRY_DID["Skipped"] else "retry did not pass"
+                else:
+                    kind = "expired entry" if known_flakes.find(entries, identifier) else "not listed"
                 handle.write(f"- `{identifier.replace('`', chr(39))}` ({flaky[identifier]}): **{kind}: fails the "
                              "run**\n")
     print(f"{platform}: {len(flaky)} tests needed the retry (read from {source}); listed in {options.out}")

@@ -494,42 +494,49 @@ class FlakyHelperTests(support.ScriptTestCase):
         """Merge-gate review of PR #26, round 4: a test whose first run failed and whose retry was skipped (an XCTSkip a
         failed first run can trigger) or ended as an expected failure was in neither report, and the leg could go green
         with the failure absorbed. A test runs twice only because its first run failed, so any run after a failure that
-        did not fail means the test needed the retry: reported, and counted only for a listed test, as a retried pass
-        is. Both readers see it, in either form of xcodebuild's lines."""
+        did not fail means the test needed the retry, and is reported. Both readers see it, in either form of
+        xcodebuild's lines. A skipped retry is no evidence the test passes, so it fails the run even for a listed test,
+        as the package re-run fails a test skipped on its re-run; the list excuses only a retry that passed or ended as
+        an expected failure."""
         legacy = ("Test Case '-[WatchwordMacUITests.OnboardingTests {0}]' failed (3.101 seconds).\n"
                   "Test Case '-[WatchwordMacUITests.OnboardingTests {0}]' skipped (0.101 seconds).\n")
         current = ("Test case 'OnboardingTests.{0}()' failed on 'My Mac - Watchword (4242)' (3.1 seconds)\n"
                    "Test case 'OnboardingTests.{0}()' skipped on 'My Mac - Watchword (4242)' (0.1 seconds)\n")
         for form, lines in (("legacy", legacy), ("current", current)):
-            with self.subTest(form=form, listed=True):
+            for name in ("testUnlock", "testExport"):  # listed, and not
+                with self.subTest(form=form, test=name):
+                    if os.path.exists(self.path("flaky.txt")):
+                        os.remove(self.path("flaky.txt"))
+                    result = self.helper(tree(case(f"{name}()", "Failed", "Skipped")), log=lines.format(name))
+                    identifier = f"WatchwordMacUITests/OnboardingTests/{name}()"
+                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                    self.assertIn(f"::error title=Flaky test::macOS: {identifier} failed, then was skipped on its "
+                                  "retry, which does not count: a retry that did not pass is no evidence the test "
+                                  "passes, so it never counts, listed or not", result.stdout)
+                    self.assertNotIn("::warning", result.stdout)
+                    self.assertEqual(self.flaky(), f"macOS: {identifier}\n")
+                    self.assertIn(f"- `{identifier}` (failed, then was skipped on its retry): **retry skipped: fails "
+                                  "the run**", self.read("summary.md"))
+        os.remove(self.path("flaky.txt"))
+        for name, status in (("testUnlock", 0), ("testExport", 1)):  # listed, and not
+            with self.subTest(expected_failure=name):
                 if os.path.exists(self.path("flaky.txt")):
                     os.remove(self.path("flaky.txt"))
-                result = self.helper(tree(case("testUnlock()", "Failed", "Skipped")), log=lines.format("testUnlock"))
-                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                self.assertIn(f"::warning title=Flaky test::macOS: {UNLOCK} failed, then was skipped on its retry (a "
-                              "known flake; root cause: claude/flake-unlock)", result.stdout)
-                self.assertEqual(self.flaky(), f"macOS: {UNLOCK}\n")
-                self.assertIn(f"- `{UNLOCK}` (failed, then was skipped on its retry): known flake",
-                              self.read("summary.md"))
-            with self.subTest(form=form, listed=False):
-                os.remove(self.path("flaky.txt"))
-                result = self.helper(tree(case("testExport()", "Failed", "Skipped")), log=lines.format("testExport"))
-                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-                self.assertIn("::error title=Flaky test::macOS: WatchwordMacUITests/OnboardingTests/testExport() "
-                              "failed, then was skipped on its retry, which does not count: it is not in", result.stdout)
-                self.assertEqual(self.flaky(), "macOS: WatchwordMacUITests/OnboardingTests/testExport()\n")
-        os.remove(self.path("flaky.txt"))
-        expected = tree(case("testExport()", "Failed", "Expected Failure"))
-        result = self.helper(expected, log=LEGACY_LOG.replace("testUnlock", "testExport"))
-        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn("testExport() failed, then ended as an expected failure on its retry, which does not count",
-                      result.stdout)
-        os.remove(self.path("flaky.txt"))
-        unknown = case("testExport()", "Failed", "Passed")
+                result = self.helper(tree(case(f"{name}()", "Failed", "Expected Failure")),
+                                     log=LEGACY_LOG.replace("testUnlock", name))
+                self.assertEqual(result.returncode, status, result.stdout + result.stderr)
+                self.assertIn(f"{name}() failed, then ended as an expected failure on its retry", result.stdout)
+                self.assertEqual(self.flaky(), f"macOS: WatchwordMacUITests/OnboardingTests/{name}()\n")
+        self.assertIn(f"::warning title=Flaky test::macOS: {UNLOCK} failed, then ended as an expected failure on its "
+                      "retry (a known flake; root cause: claude/flake-unlock)", self.helper(
+                          tree(case("testUnlock()", "Failed", "Expected Failure")), log=LEGACY_LOG).stdout)
+        unknown = case("testUnlock()", "Failed", "Passed")
         del unknown["children"][1]["result"]
-        result = self.helper(tree(unknown), log=LEGACY_LOG.replace("testUnlock", "testExport"))
-        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn("testExport() failed, then ended as None on its retry, which does not count", result.stdout)
+        result = self.helper(tree(unknown), log=LEGACY_LOG)
+        self.assertEqual(result.returncode, 1, "a retry with no result is no evidence either, listed or not")
+        self.assertIn(f"{UNLOCK} failed, then ended as None on its retry, which does not count: a retry that did not "
+                      "pass", result.stdout)
+        self.assertIn("**retry did not pass: fails the run**", self.read("summary.md"))
 
     def test_a_test_skipped_without_a_failure_did_not_need_the_retry(self):
         """AutoFillSettingsTests skips unconditionally: one run, skipped, no failure, nothing to report."""

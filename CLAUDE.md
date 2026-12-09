@@ -1390,10 +1390,12 @@ skipped this step kept adding bugs to the mechanisms they introduced; rounds tha
   together and fails where they disagree, and where either cannot be read or is in a form it does not know (a node
   type outside Xcode's published schemas, named with where it is in the tree; no test case; no XCTest result line):
   neither is trusted alone. A retried app test needed its retry when it failed and then did not fail, whether it passed,
-  was skipped or ended as an expected failure: only a failure makes a second run, so each is reported and counts only
-  if listed. Every run prints the tree's node types and skeleton to the log, so a CI log holds a real tree; the
-  node-type list, the shape of a retry in the tree and the output's line forms stay unproven until a Mac run retries a
-  test, and the package re-run, run for real only on Linux, until a macOS leg runs it.
+  was skipped or ended as an expected failure: only a failure makes a second run, so each is reported, and it counts
+  only if listed and its retry passed or ended as an expected failure. A skipped retry is no evidence the test passes
+  and never counts, listed or not, in either path (the package re-run fails a test skipped on its re-run). Every run
+  prints the tree's node types and skeleton to the log, so a CI log holds a real tree; the node-type list, the shape of
+  a retry in the tree and the output's line forms stay unproven until a Mac run retries a test, and the package re-run,
+  run for real only on Linux, until a macOS leg runs it.
 - **Mutation checks** run with `mise run test:mutate <mutants.json>`, never by editing a checkout: an agent that
   mutated a worktree in place and was interrupted (a container restart) left the mutant there. The file lists each
   mutant's `name` (unique ignoring case), `file`, exact `find` (it must match exactly once in HEAD's file, or the mutant

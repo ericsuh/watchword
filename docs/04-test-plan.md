@@ -1782,8 +1782,9 @@ run, and its strict build skips with a warning on a compiler older than Swift 6.
   combination of a tree that is missing, not JSON, empty or of an unknown node type with an output that is missing,
   empty or names no XCTest result, and the review's `Attempt` nodes, each unknown type named with its place in the
   tree; a skipped test and an expected failure, the two node types the newer schema adds, read; a failure followed by
-  a skip, an expected failure or a run with no result, in the tree and in both forms of the output, reported and
-  refused unless listed, and a skip one source misses failing as a disagreement), and on a retried
+  a skip, an expected failure or a run with no result, in the tree and in both forms of the output, reported, a skipped
+  retry or one with no result refused listed or not and an expected failure refused unless listed, and a skip one
+  source misses failing as a disagreement), and on a retried
   pass the known-flakes list does not name or names past its date, with `--no-retry`, `--repeat` and `ci:gate
   --repeat`); `test` and `test:adversarial` with a stand-in `swift` that prints a run's output and writes its xUnit
   files (the re-run selects exactly the failed tests and does not widen to the caller's filter, a pass only on the
@@ -1835,8 +1836,10 @@ run, and its strict build skips with a warning on a compiler older than Swift 6.
   mention, and where either cannot be read or is in a form the report does not know: no real retried run has yet gone
   through either parser, so neither is trusted alone, and what the readable one shows is still reported. A test needed
   the retry when it has a failed run and a run that did not fail, whatever that was (passed, skipped, an expected
-  failure, any other result): only a failure makes a second run, so a failure then a skip is reported and refused
-  unless listed, like a retried pass (merge-gate review of PR #26, round 4: it was in neither report). Unverified until
+  failure, any other result): only a failure makes a second run, so each is reported (merge-gate review of PR #26,
+  round 4: a failure then a skip was in neither report). The list excuses only a retry that passed or ended as an
+  expected failure: a skipped retry (or one with any other result) is no evidence the test passes and fails the leg,
+  listed or not, as the package re-run fails a test skipped on its re-run. Unverified until
   a Mac run retries a test: that Xcode 27 shows a retry as `Repetition` or `Test Case Run` nodes with these results,
   and that its lines (a skip's `skipped (` or `skipped on '` included) match the readers; and until an `app-tests` leg
   passes at this branch's head, that its output names XCTest results in a form they know (if not, the rule that an
