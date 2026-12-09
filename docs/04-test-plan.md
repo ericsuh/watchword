@@ -36,7 +36,11 @@ that a test target may contain both as long as a single test does not mix their 
 - **One façade.** UI code calls `VaultSession`; tests call the same API. UI tests pass launch
   arguments (`--uitest --scenario S3 --fresh`) that make the app construct itself with fakes and a
   deterministic seed.
-- **No sleeping.** Timers depend on `Clock`; tests advance time explicitly.
+- **No sleeping.** Timers depend on `Clock`; tests advance time explicitly. One recorded exception, in the script
+  tests: `test_the_tools_own_clock_ends_an_input_that_never_returns` (`Tests/ScriptTests/test_fuzz_fallback.py`) lets
+  the fuzz fallback's watchdog end a genuinely hung input on the real clock, about one second, because it checks the
+  one thing an injected clock replaces: the tool's own clock (monotonic time, a real thread sleep) driving the
+  watchdog. It asserts no duration. Every other rule of the fallback is tested on a fake clock (§6.8).
 - **Extension logic without the extension.** `AutoFillRequestHandler` takes a decoded request
   value and returns a response value; the real `ASCredentialProviderViewController` is a thin shell.
 
@@ -1536,14 +1540,19 @@ alternate signal stack, so a stack overflow, a plausible bug in the nested JSON 
 target is never called a finding with inputs in `artifacts/`. A count larger than any run reaches would replay a
 reproducible trap as well, but when nothing traps it does not end in any useful time (about 21 ms an input of
 `amplify`). The fallback's time rules are tested without building the harness: `test:scripts` compiles the file that
-holds them (`Fuzz/Sources/WatchwordFuzz/Mutate.swift`) beside a stand-in target that sleeps, and checks the parsing of
-budgets and options, the watchdog's grace of 10 seconds (in the run built by the initialiser `mutate` uses; the other
+holds them (`Fuzz/Sources/WatchwordFuzz/Mutate.swift`) beside a stand-in target, which runs `mutate` on a fake clock
+(`RunClock`) that moves only by the milliseconds each input spells and has the watchdog's thread decide on every new
+time before the input returns, so every outcome and every duration printed is exact under any load. It checks the
+parsing of budgets and options, the watchdog's grace of 10 seconds (in the run built by the initialiser `mutate` uses; the other
 tests shorten it), the exit statuses (the driver runs `mutate` through the same two functions `WatchwordFuzz` does,
 `mutate(target: arguments:…)` and `exitStatus(of:)`: 0 passed, 1 a finding, 2 a refusal or bad arguments), a path that
-names no input refused before any input runs, a slow seed written out, a hung seed and a hung mutation ended and named
-with their replay commands, a replay by count ended in the same way, and a long run of quick inputs left alone; each run
-is given its expected duration plus five seconds, so a broken time rule fails its test by name instead of hanging the
-job. And it runs `mise-tasks/fuzz` itself against a stand-in `swift`, `swiftc` and harness, and pins each target's
+names no input refused before any input runs, a time budget spent exactly (twenty inputs of 100 ms in two seconds,
+then the run ends) and overrun by at most the input under way, a long run of quick inputs left alone by the watchdog,
+the timeout and the watchdog's limit to the millisecond (an input of exactly the timeout passes, one a millisecond over
+is a finding, one at timeout plus grace is ended), a slow seed written out, a hung seed and a hung mutation ended and
+named with their replay commands, and a replay by count ended in the same way. One test runs on the tool's own clock
+and lets the watchdog end an input that truly never returns, about a second (the exception recorded in §2). A run still
+going after 30 seconds has hung and fails its test by name instead of hanging the job; that guard decides no pass. And it runs `mise-tasks/fuzz` itself against a stand-in `swift`, `swiftc` and harness, and pins each target's
 fallback call to a time budget (`mutate <target> <share>s <seed> --timeout 30 --artifact-prefix artifacts/<target>-
 Fuzz/Corpus/<target>`), the line whose count form caused the timeouts, and how it reports targets that fail in either
 mode, by status and by the files written (an earlier run's files are not this run's; an empty file libFuzzer wrote is
@@ -1842,7 +1851,7 @@ run, and its strict build skips with a warning on a compiler older than Swift 6.
   `xcodebuild` that checks packages out with real git (no build unless the checkouts are the pinned commits,
   unchanged; every call given the source-packages directory; a Release product holding a Debug-only marker); and `cloud-setup.sh` with stand-ins for `curl` and `gpg`
   (a tarball that does not verify installs nothing and tries nothing else). They also compile the fuzz fallback's
-  time rules with `swiftc` beside a stand-in target that sleeps (§6.8; the one script test that needs a compiler,
+  time rules with `swiftc` beside a stand-in target on a fake clock (§6.8; the one script test that needs a compiler,
   skipped without one except under GitHub Actions), and run `ci:gate fuzz` against a stand-in `mise` (the failure
   summary carries the lines that name a slow or hung input, and those that sort the targets into findings, refusals and
   crashes). The job then runs the two audits that

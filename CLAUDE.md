@@ -1353,7 +1353,11 @@ directions are tested; keep both when adjusting constants.
   agreements).
 - Randomness is injected: production uses `SystemRandomNumberGenerator`, tests use the SplitMix64
   `SeededGenerator` from `WatchwordTestSupport`. Never make production code reach for a seeded generator, and never sleep in a
-  test — time will come from an injected `Clock`.
+  test — time will come from an injected `Clock`. One recorded exception: `test_fuzz_fallback.py`'s
+  `test_the_tools_own_clock_ends_an_input_that_never_returns` lets the fuzz fallback's watchdog end a genuinely hung
+  input on the real clock, about one second (the tool's least timeout, no grace), because what it checks is the
+  tool's own clock wired to the watchdog, which an injected clock replaces; it asserts no duration. The fallback's
+  other time rules are tested on a fake `RunClock` (`Fuzz/Sources/WatchwordFuzz/Mutate.swift`). Add no other.
 - `WATCHWORD_LONG_TESTS=1` and `WATCHWORD_TEST_SEED` are the nightly workflow's knobs for extended
   randomised runs; new long-running tests should honour them via `TestEnvironment`. `test:long` runs the
   adversarial target plus any test whose identifier contains `LongRunning` (the sync simulations are

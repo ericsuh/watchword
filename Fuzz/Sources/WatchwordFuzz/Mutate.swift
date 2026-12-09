@@ -5,8 +5,8 @@
     // The fallback's run (`WatchwordFuzz mutate`, docs/04-test-plan.md §6.8): its arguments, the inputs it reads, the
     // corpus replay and mutations under libFuzzer's two time rules, and the exit status every command ends with. It
     // needs only Foundation and Synchronization, so Tests/ScriptTests/test_fuzz_fallback.py compiles this file alone
-    // beside a stand-in target that sleeps, and runs the timeout, the watchdog and the statuses in CI without building
-    // the harness.
+    // beside a stand-in target, and runs the budget, the timeout, the watchdog and the statuses in CI without building
+    // the harness: on a fake clock (`RunClock`) that the stand-in moves, and once on the real one.
 
     struct Usage: Error, CustomStringConvertible {
         var description: String { "bad arguments" }
@@ -53,15 +53,36 @@
     /// (`MutateRun(target:arguments:)`), reads its corpus (`files(under:)`), and runs it through `body` with the
     /// mutations `mutations` draws from that corpus for the run's seed; false on a finding. Throws, before any input
     /// runs, on bad arguments or a path that names no input. `Replay.main` and the script test both call it. `grace`
-    /// is the script test's alone (nil keeps the run's 10 seconds, which is what the tool runs with).
+    /// and `clock` are the script test's alone: `Replay.main` passes neither, so the tool runs with the run's 10
+    /// seconds and the monotonic clock, and no argument reaches either.
     func mutate(
-        target: String, arguments: [String], grace: Duration? = nil,
+        target: String, arguments: [String], grace: Duration? = nil, clock: any RunClock = MonotonicClock(),
         mutations: (_ seed: UInt64, _ corpus: [[UInt8]]) -> () -> [UInt8], through body: ([UInt8]) -> Void
     ) throws -> Bool {
         var run = try MutateRun(target: target, arguments: arguments)
         if let grace { run.grace = grace }
         let corpus = try files(under: run.options.paths)
-        return run.run(corpus: corpus, next: mutations(run.seed, corpus.map(\.bytes)), through: body)
+        return run.run(corpus: corpus, clock: clock, next: mutations(run.seed, corpus.map(\.bytes)), through: body)
+    }
+
+    /// The clock every time rule of a run reads: the budget before each input, each input's time against the timeout,
+    /// and the watchdog's waits. The tool runs on `MonotonicClock`. The script test passes a fake that moves only when
+    /// its stand-in target says, so it checks these rules exactly and without waiting (docs/04-test-plan.md §2,
+    /// §6.8).
+    protocol RunClock: Sendable {
+        /// The time since a fixed origin of this clock's.
+        func now() -> Duration
+        /// Blocks the calling thread (the watchdog's) until `now()` has moved on by at least `duration`.
+        func sleep(for duration: Duration)
+    }
+
+    /// The real clock: monotonic, so a step of the wall clock neither ends a run early nor stretches it.
+    struct MonotonicClock: RunClock {
+        private let origin = ContinuousClock.now
+
+        func now() -> Duration { origin.duration(to: .now) }
+
+        func sleep(for duration: Duration) { Thread.sleep(forTimeInterval: seconds(duration)) }
     }
 
     /// How long `mutate` runs: a number of mutations, which replays exactly, or seconds of wall-clock time (`112s`, a
@@ -184,13 +205,14 @@
         /// input ran past the timeout (a finding, as under libFuzzer). The clock is read before every input, so a time
         /// budget is overrun by at most one input, and with a timeout the watchdog bounds that input. A finding ends
         /// the watch itself; a run without one ends it before printing, so the watchdog cannot cut the line off.
-        func run(corpus: [(path: String, bytes: [UInt8])], next: () -> [UInt8], through body: ([UInt8]) -> Void)
-            -> Bool
-        {
+        func run(
+            corpus: [(path: String, bytes: [UInt8])], clock: any RunClock, next: () -> [UInt8],
+            through body: ([UInt8]) -> Void
+        ) -> Bool {
             var inputs = TimedInputs(
                 watch: InputWatch(
                     target: target, seed: seed, corpus: corpus.map(\.path), paths: options.paths,
-                    timeout: options.timeout),
+                    timeout: options.timeout, clock: clock),
                 artifactPrefix: options.artifactPrefix, grace: grace)
             // The whole corpus, whatever the budget: it is the regression check.
             for (index, (_, bytes)) in corpus.enumerated() where !inputs.run(index, bytes, through: body) {
@@ -225,20 +247,20 @@
             self.grace = grace
         }
 
-        var elapsed: Duration { watch.start.duration(to: watch.clock.now) }
+        var elapsed: Duration { watch.clock.now() - watch.start }
 
         /// Runs `bytes`, the input at `position` (see `InputWatch.position`), through `body`; false when it took longer
         /// than the timeout, after reporting it and writing it out.
         mutating func run(_ position: Int, _ bytes: [UInt8], through body: ([UInt8]) -> Void) -> Bool {
-            let began = watch.clock.now
-            watch.began.store(nanoseconds(watch.start.duration(to: began)), ordering: .relaxed)
+            let began = watch.clock.now()
+            watch.began.store(nanoseconds(began - watch.start), ordering: .relaxed)
             move(to: position)
             if !watching, let timeout = watch.timeout {
                 watching = true
                 watch.startWatchdog(after: .seconds(timeout) + grace)
             }
             body(bytes)
-            let took = began.duration(to: watch.clock.now)
+            let took = watch.clock.now() - began
             slowest = max(slowest, took)
             guard let timeout = watch.timeout, took > .seconds(timeout) else { return true }
             // Claimed before anything is written, so the report is this thread's alone and the watchdog cannot end the
@@ -287,8 +309,9 @@
         /// under them.
         let paths: [String]
         let timeout: Int?
-        let clock = ContinuousClock()
-        let start: ContinuousClock.Instant
+        let clock: any RunClock
+        /// When the run began, by `clock`.
+        let start: Duration
         /// The input running: below `corpus.count`, that corpus seed; from there on, mutation `position -
         /// corpus.count`; `Int.max` once the run is over or an input's report is claimed. Both threads change it only
         /// by compare-exchange, so exactly one of them reports an input (`TimedInputs.move(to:)`).
@@ -298,13 +321,14 @@
         /// input late by a sleep's slack, never early.
         let began = Atomic<Int>(0)
 
-        init(target: String, seed: UInt64, corpus: [String], paths: [String], timeout: Int?) {
+        init(target: String, seed: UInt64, corpus: [String], paths: [String], timeout: Int?, clock: any RunClock) {
             self.target = target
             self.seed = seed
             self.corpus = corpus
             self.paths = paths
             self.timeout = timeout
-            start = clock.now
+            self.clock = clock
+            start = clock.now()
         }
 
         func index(of position: Int) -> Int {
@@ -341,9 +365,9 @@
                     let running = position.load(ordering: .acquiring)
                     if running == .max { return }
                     let due = Duration.nanoseconds(began.load(ordering: .relaxed)) + limit
-                    let left = due - start.duration(to: clock.now)
+                    let left = due - (clock.now() - start)
                     if left > .zero {
-                        Thread.sleep(forTimeInterval: seconds(left))
+                        clock.sleep(for: left)
                         continue
                     }
                     // Claimed, unless the runner has moved on: should the input return now, the runner's thread waits

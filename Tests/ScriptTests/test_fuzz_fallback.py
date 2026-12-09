@@ -2,15 +2,22 @@
 makes of it, and the `fuzz` gate's failure summary.
 
 Where the toolchain has no libFuzzer runtime (Xcode 27), `mise run fuzz` falls back to `WatchwordFuzz mutate`, and the
-nightly job's length is whatever that run's clock says. Two rules bound it: an input that takes longer than the timeout
-is a finding, written out; and one still running some seconds after that is ended with the process by a watchdog
-thread, which names it (a corpus seed with its path, or a mutation with its number) and says how to run it again under
-the same bound. Building the harness takes minutes, so these tests compile only the file that holds those rules,
-`Fuzz/Sources/WatchwordFuzz/Mutate.swift` (Foundation and Synchronization alone), beside a small driver whose stand-in
-target sleeps for the number of milliseconds an input spells. The watchdog is about wall-clock time, so the inputs
-really sleep: about seven seconds in all, with the grace shortened from the task's 10 seconds to 300 milliseconds.
-Each run is given the time its test expects plus `SLACK`, and fails by name past that: a time rule that breaks must
-fail its test, not hang the `lint` job until GitHub cancels it.
+nightly job's length is whatever that run's clock says. Three rules bound it: the time budget, read before every input;
+an input that takes longer than the timeout is a finding, written out; and one still running some seconds after that
+is ended with the process by a watchdog thread, which names it (a corpus seed with its path, or a mutation with its
+number) and says how to run it again under the same bound. Building the harness takes minutes, so these tests compile
+only the file that holds those rules, `Fuzz/Sources/WatchwordFuzz/Mutate.swift` (Foundation and Synchronization
+alone), beside a small driver whose stand-in target takes the number of milliseconds an input spells.
+
+They take it on a fake clock, not by sleeping (docs/04-test-plan.md §2): `mutate` reads every time rule from the
+`RunClock` it is given, and the driver gives it one that moves only when the stand-in says. The watchdog runs on its own
+thread as it does in the tool, and the fake makes it decide on every new time before the input returns, so each
+outcome and every duration printed is exact, whatever the runner's load. One test is the exception, recorded in
+CLAUDE.md and docs/04 §2: it lets the watchdog end a genuinely hung input on the real clock (about one second, the
+least the tool's whole-second timeout allows), because what it checks, the tool's own clock wired to the watchdog, is
+what a fake replaces. It asserts no duration. Every driver run has `HANG_GUARD` seconds before it is killed and its test
+fails by name: not a measure of a pass, which takes milliseconds, but so that a broken rule fails its test instead of
+hanging the `lint` job until GitHub cancels it.
 
 The compile needs `swiftc`, which nothing else in test:scripts does: these tests skip without it, except under GitHub
 Actions, where the `lint` job runs on Xcode and a skip would be a gate that tests nothing."""
@@ -32,19 +39,71 @@ MUTATE = os.path.join(support.ROOT, "Fuzz", "Sources", "WatchwordFuzz", "Mutate.
 GATE = os.path.join(support.ROOT, "mise-tasks", "ci", "gate")
 FUZZ = os.path.join(support.ROOT, "mise-tasks", "fuzz")
 
-# What a driver run may take beyond the seconds its test expects: process start-up and sleep slack on a loaded runner.
-SLACK = 5
+# How long a driver run may go on before it counts as hung and its test fails. Fake-clock runs take milliseconds and
+# the real-clock one about a second; this only turns a hang into a failure, and decides no pass.
+HANG_GUARD = 30
 
 # `driver parse <budget> <seed> <options and paths>` prints the `MutateRun` that `mutate` would build from those
 # arguments (`MutateRun(target:arguments:)`, grace included), or the error.
 # `driver run <budget> <seed> <grace ms> <mutations> <options and paths>` is `WatchwordFuzz mutate stand-in <budget>
 # <seed> <options and paths>` as Replay.swift runs it, through the same two functions: `mutate(target:arguments:...)`
 # builds the run, reads the corpus and runs it, and `exitStatus(of:)` chooses the exit status (0 passed, 1 a finding,
-# 2 refused, with the path alone or the error and the usage text). Only the target differs (a stand-in that sleeps for
-# the milliseconds each input spells), and the mutations, which cycle through the comma-separated list, and the grace,
-# shortened.
+# 2 refused, with the path alone or the error and the usage text). What differs: the target (a stand-in whose input
+# takes the milliseconds it spells, on the fake clock), the mutations (which cycle through the comma-separated list),
+# the grace (shortened), and the clock (`FakeClock`).
+# `driver real ...`, with the same arguments, passes no clock, so `mutate` runs on the tool's own; there an input
+# spelling `hang` never returns, and any other returns at once.
 DRIVER = r"""
 import Foundation
+
+/// A clock that moves only when the stand-in target says (`advance`), so the run's time rules are checked exactly and
+/// nothing sleeps. The watchdog waits on it (`sleep`) from its own thread. To make what it decides independent of
+/// thread scheduling, an input's `advance` waits for the watchdog's first wait (a run with a timeout starts one before
+/// its first input), moves the time, then waits until the watchdog is waiting again for a time still ahead: so the
+/// watchdog has looked at every new time before the input returns, and either ends the process (the input was past
+/// its limit) or lets the runner measure the input. Its state is guarded by `condition`, hence `@unchecked`.
+final class FakeClock: RunClock, @unchecked Sendable {
+    private let condition = NSCondition()
+    private let watched: Bool
+    private var time = Duration.zero
+    /// When the watchdog's wait ends, while it waits.
+    private var wake: Duration?
+    private var waits = 0
+
+    init(watched: Bool) {
+        self.watched = watched
+    }
+
+    func now() -> Duration {
+        condition.lock()
+        defer { condition.unlock() }
+        return time
+    }
+
+    func sleep(for duration: Duration) {
+        condition.lock()
+        defer { condition.unlock() }
+        let end = time + duration
+        wake = end
+        waits += 1
+        condition.broadcast()
+        while time < end { condition.wait() }
+        wake = nil
+    }
+
+    func advance(by duration: Duration) {
+        condition.lock()
+        defer { condition.unlock() }
+        guard watched else {
+            time += duration
+            return
+        }
+        while waits == 0 { condition.wait() }
+        time += duration
+        condition.broadcast()
+        while wake.map({ $0 <= time }) ?? true { condition.wait() }
+    }
+}
 
 @main
 enum Driver {
@@ -66,19 +125,30 @@ enum Driver {
             return
         }
         let grace = Duration.milliseconds(Int(arguments.remove(at: 2))!)
-        let mutations = arguments.remove(at: 2).split(separator: ",").map { Array($0.utf8) }
+        let list = arguments.remove(at: 2).split(separator: ",").map { Array($0.utf8) }
+        let mutations: (UInt64, [[UInt8]]) -> () -> [UInt8] = { _, _ in
+            var made = 0
+            return {
+                defer { made += 1 }
+                return list[made % list.count]
+            }
+        }
         let status = exitStatus {
-            try mutate(
-                target: "stand-in", arguments: arguments, grace: grace,
-                mutations: { _, _ in
-                    var made = 0
-                    return {
-                        defer { made += 1 }
-                        return mutations[made % mutations.count]
-                    }
-                },
+            if mode == "real" {
+                return try mutate(
+                    target: "stand-in", arguments: arguments, grace: grace, mutations: mutations,
+                    through: { bytes in
+                        guard String(decoding: bytes, as: UTF8.self) == "hang" else { return }
+                        let never = NSCondition()
+                        never.lock()
+                        while true { never.wait() }
+                    })
+            }
+            let clock = FakeClock(watched: arguments.contains("--timeout"))
+            return try mutate(
+                target: "stand-in", arguments: arguments, grace: grace, clock: clock, mutations: mutations,
                 through: { bytes in
-                    Thread.sleep(forTimeInterval: (Double(String(decoding: bytes, as: UTF8.self)) ?? 0) / 1000)
+                    clock.advance(by: .milliseconds(Int(String(decoding: bytes, as: UTF8.self)) ?? 0))
                 })
         }
         exit(status.rawValue)
@@ -114,29 +184,32 @@ class FuzzFallbackTests(support.ScriptTestCase):
         if done.returncode != 0:
             raise AssertionError(f"the driver did not compile:\n{done.stdout}{done.stderr}")
 
-    def corpus(self, *sleeps):
-        """Corpus files, one per input, each spelling the milliseconds the stand-in sleeps on it."""
-        return [self.write(os.path.join("corpus", f"seed-{index}"), str(sleep)) for index, sleep in enumerate(sleeps)]
+    def corpus(self, *inputs):
+        """Corpus files, one per input, each spelling the milliseconds the stand-in takes on it."""
+        return [self.write(os.path.join("corpus", f"seed-{index}"), str(spelt)) for index, spelt in enumerate(inputs)]
 
-    def drive(self, *arguments, expected=0):
-        """Runs the driver, and returns what it did and how many seconds it took. `expected` is how many seconds the
-        run takes by the rules under test; one still running `SLACK` seconds after that is killed, and the test fails
-        naming it."""
-        began = time.monotonic()
+    def drive(self, *arguments):
+        """Runs the driver and returns what it did. One still running `HANG_GUARD` seconds after it began has hung:
+        it is killed, and the test fails naming it."""
         try:
-            done = subprocess.run(
+            return subprocess.run(
                 [self.driver, *arguments],
                 cwd=self.scratch,
                 env=self.environment,
                 capture_output=True,
                 text=True,
                 check=False,
-                timeout=expected + SLACK,
+                timeout=HANG_GUARD,
             )
         except subprocess.TimeoutExpired:
-            limit = expected + SLACK
-            self.fail(f"the driver was still running {limit}s after it began ({expected}s expected): {arguments}")
-        return done, time.monotonic() - began
+            self.fail(f"the driver was still running {HANG_GUARD}s after it began: {arguments}")
+
+    def hang(self, name, limit, replay):
+        """What the watchdog writes when it ends the stand-in's input `name` at `limit` seconds."""
+        return (
+            f"stand-in: {name} is still running {limit} after it began, past the timeout of 1s: an input that does not "
+            f"return is a finding. Replay it, bounded by the same timeout: {replay}\n"
+        )
 
     def test_budgets_and_options_are_parsed_or_refused(self):
         """And the watchdog's grace is 10 seconds in the run `mutate` builds: the driver builds it with the same
@@ -151,7 +224,7 @@ class FuzzFallbackTests(support.ScriptTestCase):
             ("0", "0", "a"): 'mutations(0) seed=0 timeout=none prefix=none paths=["a"] grace=10.000s',
         }
         for arguments, parsed in accepted.items():
-            done, _ = self.drive("parse", *arguments)
+            done = self.drive("parse", *arguments)
             self.assertEqual((done.returncode, done.stdout.strip()), (0, parsed), arguments)
         refused = [
             ("s", "1", "a"),
@@ -171,7 +244,7 @@ class FuzzFallbackTests(support.ScriptTestCase):
             ("1s", "1", "--timeout", "30"),
         ]
         for arguments in refused:
-            done, _ = self.drive("parse", *arguments)
+            done = self.drive("parse", *arguments)
             self.assertEqual((done.returncode, done.stdout.strip()), (2, "bad arguments"), arguments)
 
     def test_the_exit_status_is_the_tools_own(self):
@@ -181,15 +254,21 @@ class FuzzFallbackTests(support.ScriptTestCase):
         alone), and so are arguments `mutate` cannot read (2, with the usage text). A corpus read error was once
         reported as a finding, which the task would have called one."""
         seeds = self.corpus(0)
-        done, _ = self.drive("run", "2", "7", "300", "0", "--timeout", "1", *seeds)
+        done = self.drive("run", "2", "7", "300", "0", "--timeout", "1", *seeds)
         self.assertEqual((done.returncode, done.stderr), (0, ""), "passed")
-        done, _ = self.drive("run", "2", "7", "5000", "0,1200", "--timeout", "1", *seeds, expected=1.2)
-        self.assertEqual(done.returncode, 1, "a finding")
-        # Any duration: the rule under test is the status, and a 1.2 s sleep can overshoot on a loaded runner.
-        self.assertRegex(done.stderr, r"stand-in: mutation 1 \(random seed 7\) took [0-9]+\.[0-9]{3}s, ")
-        done, _ = self.drive("run", "2", "7", "300", "0", "--timeout", "1", "missing")
+        done = self.drive("run", "2", "7", "5000", "0,1200", "--timeout", "1", *seeds)
+        self.assertEqual(
+            (done.returncode, done.stderr),
+            (
+                1,
+                "stand-in: mutation 1 (random seed 7) took 1.200s, past the timeout of 1s. Replay it, bounded by the "
+                f"same timeout: WatchwordFuzz mutate stand-in 2 7 --timeout 1 {seeds[0]}\n",
+            ),
+            "a finding",
+        )
+        done = self.drive("run", "2", "7", "300", "0", "--timeout", "1", "missing")
         self.assertEqual((done.returncode, done.stderr), (2, "missing: no such file or directory\n"), "refused")
-        done, _ = self.drive("run", "2", "x", "300", "0", *seeds)
+        done = self.drive("run", "2", "x", "300", "0", *seeds)
         self.assertEqual(done.returncode, 2, "bad usage")
         self.assertTrue(done.stderr.startswith("bad arguments\nusage: WatchwordFuzz list\n"), done.stderr)
         self.assertEqual(done.stdout, "")
@@ -211,47 +290,60 @@ class FuzzFallbackTests(support.ScriptTestCase):
         }
         for path, problem in refused.items():
             for paths in ([path], [*seeds, path]):
-                done, _ = self.drive("run", "0", "7", "300", "0", "--timeout", "1", *paths)
+                done = self.drive("run", "0", "7", "300", "0", "--timeout", "1", *paths)
                 self.assertEqual((done.returncode, done.stdout, done.stderr), (2, "", f"{path}: {problem}\n"), paths)
         self.write("blank", "")
-        done, _ = self.drive("run", "0", "7", "300", "0", "--timeout", "1", "blank", "corpus")
+        done = self.drive("run", "0", "7", "300", "0", "--timeout", "1", "blank", "corpus")
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertTrue(done.stdout.startswith("stand-in: replayed 2 inputs, then 0 mutations"), done.stdout)
 
-    def test_a_run_longer_than_the_limit_is_not_ended_while_each_input_returns_in_time(self):
-        """The watchdog's limit is per input: two seconds of quick inputs outlast the 1.3 s limit and pass."""
+    def test_a_time_budget_is_read_before_every_input_and_the_limit_is_per_input(self):
+        """Twenty inputs of 100 ms spend a two-second budget exactly, and the check before the twenty-first stops the
+        run: the budget is read before every input, so a run ends at the first check past it. Those two seconds
+        outlast the watchdog's 1.3 s limit and pass, because the limit is each input's. A budget is overrun by at most
+        the input under way: 700 ms inputs spend one second in two."""
         seeds = self.corpus(0)
-        done, took = self.drive("run", "2s", "7", "300", "100", "--timeout", "1", *seeds, expected=2.1)
-        self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual(done.stderr, "")
-        line = re.fullmatch(
-            r"stand-in: replayed 1 inputs, then [0-9]+ mutations \(seed 7\) in ([0-9]+\.[0-9]{3})s; slowest input "
-            r"[0-9]+\.[0-9]{3}s\n",
-            done.stdout,
+        done = self.drive("run", "2s", "7", "300", "100", "--timeout", "1", *seeds)
+        self.assertEqual(
+            (done.returncode, done.stdout, done.stderr),
+            (0, "stand-in: replayed 1 inputs, then 20 mutations (seed 7) in 2.000s; slowest input 0.100s\n", ""),
         )
-        self.assertIsNotNone(line, done.stdout)
-        # The budget is a floor on the run's length; no ceiling, which a loaded runner could pass by any amount.
-        self.assertGreaterEqual(float(line.group(1)), 2)
-        self.assertGreater(took, 2)
+        done = self.drive("run", "1s", "7", "300", "700", *seeds)
+        self.assertEqual(
+            (done.returncode, done.stdout, done.stderr),
+            (0, "stand-in: replayed 1 inputs, then 2 mutations (seed 7) in 1.400s; slowest input 0.700s\n", ""),
+        )
+
+    def test_the_timeout_and_the_watchdogs_limit_are_exact(self):
+        """With `--timeout 1` and a grace of 300 ms: an input of exactly the timeout is not past it; a millisecond more
+        is a finding the runner reports; so is one a millisecond short of the limit, timeout plus grace from the
+        input's start; and one that reaches the limit is ended by the watchdog."""
+        cases = [
+            ("1000", 0, ""),
+            ("1001", 1, "took 1.001s, past the timeout of 1s."),
+            ("1299", 1, "took 1.299s, past the timeout of 1s."),
+            ("1300", 1, "is still running 1.300s after it began, past the timeout of 1s:"),
+        ]
+        for index, (spelt, status, message) in enumerate(cases):
+            seed = self.write(os.path.join(f"case-{index}", "seed"), spelt)
+            done = self.drive("run", "0", "7", "300", "0", "--timeout", "1", seed)
+            self.assertEqual(done.returncode, status, (spelt, done.stderr))
+            if message:
+                self.assertTrue(done.stderr.startswith(f"stand-in: corpus seed 0 ({seed}) {message}"), done.stderr)
+            else:
+                self.assertEqual(done.stderr, "", spelt)
 
     def test_a_seed_slower_than_the_timeout_is_a_finding_written_out_with_a_bounded_replay(self):
         seeds = self.corpus(0, 1200)
         prefix = self.path("artifacts", "stand-in-")
         os.makedirs(self.path("artifacts"))
-        done, _ = self.drive(
-            "run", "30s", "7", "5000", "0", "--timeout", "1", "--artifact-prefix", prefix, *seeds, expected=1.2
-        )
+        done = self.drive("run", "30s", "7", "5000", "0", "--timeout", "1", "--artifact-prefix", prefix, *seeds)
         self.assertEqual(done.returncode, 1)
         artifact = prefix + "timeout-seed-1"
-        self.assertRegex(
+        self.assertEqual(
             done.stderr,
-            r"^stand-in: corpus seed 1 \("
-            + re.escape(seeds[1])
-            + r"\) took [0-9]+\.[0-9]{3}s, past the timeout of 1s \("
-            + re.escape(artifact)
-            + r"\)\. Replay it, bounded by the same timeout: WatchwordFuzz mutate stand-in 0 7 --timeout 1 "
-            + re.escape(artifact)
-            + "\n$",
+            f"stand-in: corpus seed 1 ({seeds[1]}) took 1.200s, past the timeout of 1s ({artifact}). Replay it, "
+            f"bounded by the same timeout: WatchwordFuzz mutate stand-in 0 7 --timeout 1 {artifact}\n",
         )
         with open(artifact, encoding="utf-8") as handle:
             self.assertEqual(handle.read(), "1200")
@@ -260,41 +352,62 @@ class FuzzFallbackTests(support.ScriptTestCase):
     def test_a_seed_that_does_not_return_is_ended_named_and_replayed_alone(self):
         seeds = self.corpus(0, 60000)
         prefix = self.path("stand-in-")
-        done, took = self.drive(
-            "run", "30s", "7", "300", "0", "--timeout", "1", "--artifact-prefix", prefix, *seeds, expected=1.3
-        )
+        done = self.drive("run", "30s", "7", "300", "0", "--timeout", "1", "--artifact-prefix", prefix, *seeds)
         self.assertEqual(done.returncode, 1)
-        self.assertLess(took, 10)
         self.assertEqual(
             done.stderr,
-            f"stand-in: corpus seed 1 ({seeds[1]}) is still running 1.300s after it began, past the timeout of 1s: an "
-            "input that does not return is a finding. Replay it, bounded by the same timeout: WatchwordFuzz mutate "
-            f"stand-in 0 7 --timeout 1 {seeds[1]}\n",
+            self.hang(
+                f"corpus seed 1 ({seeds[1]})", "1.300s", f"WatchwordFuzz mutate stand-in 0 7 --timeout 1 {seeds[1]}"
+            ),
         )
         self.assertFalse([name for name in os.listdir(self.scratch) if name.startswith("stand-in-")])
 
     def test_a_mutation_that_does_not_return_is_ended_named_and_replayed_by_count(self):
         """With a time budget: the third mutation hangs, and the replay's count runs the two before it, then it."""
         seeds = self.corpus(0, 5)
-        done, took = self.drive("run", "30s", "7", "300", "0,0,60000", "--timeout", "1", *seeds, expected=1.3)
+        done = self.drive("run", "30s", "7", "300", "0,0,60000", "--timeout", "1", *seeds)
         self.assertEqual(done.returncode, 1)
-        self.assertLess(took, 10)
         self.assertEqual(
             done.stderr,
-            "stand-in: mutation 2 (random seed 7) is still running 1.300s after it began, past the timeout of 1s: an "
-            "input that does not return is a finding. Replay it, bounded by the same timeout: WatchwordFuzz mutate "
-            f"stand-in 3 7 --timeout 1 {seeds[0]} {seeds[1]}\n",
+            self.hang(
+                "mutation 2 (random seed 7)",
+                "1.300s",
+                f"WatchwordFuzz mutate stand-in 3 7 --timeout 1 {seeds[0]} {seeds[1]}",
+            ),
         )
 
     def test_a_replay_by_count_is_bounded_too(self):
         """The command a hang prints is itself watched: with a timeout, a count budget ends a hang as a time budget
         does."""
         seeds = self.corpus(0)
-        done, took = self.drive("run", "1000000000", "7", "300", "0,60000", "--timeout", "1", *seeds, expected=1.3)
+        done = self.drive("run", "1000000000", "7", "300", "0,60000", "--timeout", "1", *seeds)
         self.assertEqual(done.returncode, 1)
-        self.assertLess(took, 10)
-        self.assertIn("stand-in: mutation 1 (random seed 7) is still running 1.300s after it began", done.stderr)
-        self.assertIn("WatchwordFuzz mutate stand-in 2 7 --timeout 1 " + seeds[0] + "\n", done.stderr)
+        self.assertEqual(
+            done.stderr,
+            self.hang(
+                "mutation 1 (random seed 7)", "1.300s", f"WatchwordFuzz mutate stand-in 2 7 --timeout 1 {seeds[0]}"
+            ),
+        )
+
+    def test_the_tools_own_clock_ends_an_input_that_never_returns(self):
+        """The one test here that waits in real time, an exception recorded in CLAUDE.md (Tests) and
+        docs/04-test-plan.md §2: the others pass the fake clock, and this one checks what they replace, that `mutate`'s
+        default clock (monotonic time and a real thread sleep) drives the watchdog. The input truly never returns, and
+        the watchdog ends it a second after it began: `--timeout 1` is the least the tool accepts, and the grace is
+        zero. Nothing here measures the run: under any load it passes once the watchdog has fired, and `HANG_GUARD`
+        fails it if the watchdog never does."""
+        seeds = self.corpus("hang")
+        done = self.drive("real", "30s", "7", "0", "0", "--timeout", "1", *seeds)
+        self.assertEqual(
+            (done.returncode, done.stdout, done.stderr),
+            (
+                1,
+                "",
+                self.hang(
+                    f"corpus seed 0 ({seeds[0]})", "1.000s", f"WatchwordFuzz mutate stand-in 0 7 --timeout 1 {seeds[0]}"
+                ),
+            ),
+        )
 
 
 class FuzzTaskFallbackTests(support.ScriptTestCase):
