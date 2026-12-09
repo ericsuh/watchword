@@ -168,22 +168,23 @@ with password re-entry, import of 1PUX/CSV fixtures.
   there (one query, not two). The window alone is not enough at the top, though: a form in a sheet runs under the
   sheet's navigation bar, and XCUITest calls a row there hittable while a tap on it lands on the bar. So a form row
   (`reveal(_:at: .top)` or `.below`) whose middle is in the top quarter of the window is in view only if its middle is
-  below the frontmost navigation bar (one more query, made only for a row that high); one above it is scrolled back, and
-  one still under the bar after the scrolls fails as that, never as tapped. The tour's tap on "Change the password on
-  the other device" missed this way (run 48025582954: the row's middle at y 39, the sheet's top at 62, the app idle at
-  once after the tap, the status line unchanged), after a swipe at the hygiene row had left Settings scrolled up by a
-  distance that depends on the swipe's momentum, which is to say on host load. A control found `.anywhere` (a toolbar
-  item, a screen's own button) is judged by the window alone, as before. The keyboard is not part of the window's frame
-  either, so a row under it passed as on screen and was not hittable (the export report's Save File… after the password
-  was typed): once the quick check fails, `reveal` puts away a keyboard that covers the target or that a row below the
-  fold would scroll under (Return, else a downward swipe), and the password screens (export, restore, a device's
-  removal) end editing when they run and dismiss the keyboard on scrolling, as people need too. A button inside a
-  section made an accessibility container (`.accessibilityElement(children: .contain)` on a `Section`, which keeps the
-  report rows' own identifiers) was never hittable on iOS, though in full view and enabled, so the export report's Save
-  File… and Lock buttons sit in a section of their own, and the form scrolls to them when the report appears. Every test
-  sets an `executionTimeAllowance` (600 s, the tour 1800 s), which `app:test` turns on (`-test-timeouts-enabled YES`, a
-  default of 600 s and a ceiling of 2400 s), so a hang fails that test with a report. A text expected below the fold (an
-  export's report) is scrolled to as well.
+  below the frontmost navigation bar (two more queries, the bars and then one snapshot, made only for a row that high);
+  one above it is scrolled back, and one still under the bar after the scrolls fails as that, never as tapped. The
+  tour's tap on "Change the password on the other device" missed this way (run 48025582954: the row's middle at y 39,
+  the sheet's top at 62, the app idle at once after the tap, the status line unchanged), after a swipe at the hygiene
+  row had left Settings scrolled up by a distance that depends on the swipe's momentum, which is to say on host load. A
+  control found `.anywhere` (a toolbar item, a screen's own button) is judged by the window alone, as before. The
+  keyboard is not part of the window's frame either, so a row under it passed as on screen and was not hittable (the
+  export report's Save File… after the password was typed): once the quick check fails, `reveal` puts away a keyboard
+  that covers the target or that a row below the fold would scroll under (Return, else a downward swipe), and the
+  password screens (export, restore, a device's removal) end editing when they run and dismiss the keyboard on
+  scrolling, as people need too. A button inside a section made an accessibility container
+  (`.accessibilityElement(children: .contain)` on a `Section`, which keeps the report rows' own identifiers) was never
+  hittable on iOS, though in full view and enabled, so the export report's Save File… and Lock buttons sit in a section
+  of their own, and the form scrolls to them when the report appears. Every test sets an `executionTimeAllowance` (600
+  s, the tour 1800 s), which `app:test` turns on (`-test-timeouts-enabled YES`, a default of 600 s and a ceiling of 2400
+  s), so a hang fails that test with a report. A text expected below the fold (an export's report) is scrolled to as
+  well.
 - **A tap that starts work is followed through the app's report of it.** The UI-test hooks change the app's state some
   time after the tap, so a test that waited for a text to change could not tell a tap that missed from a hook still
   running or one that failed, and failed the same way, late, for all three. Every Debug-only button that drives
@@ -206,19 +207,26 @@ with password re-entry, import of 1PUX/CSV fixtures.
   section, and on a sharing screen a section of its own after the step's sections (`UITestHookStatusSection`), so it
   stays on screen when a run moves the screen to a step with no hook (their invitation arriving). Nothing a hook asks
   for fails silently: a guard that used to return without a word (no peer, no invitation, nothing to scan, no session
-  number, nothing to rename, in `AppModel` and in `UITestPeer`) fails the run now, and the other person's screen,
-  which looks for the app's answer on a timer after `memberStarts`, records why it stopped (an error, a session that
-  stopped, no answer in two minutes) and fails the next hook that acts for them with it. `runHook` (and `runPeerHook`,
-  from any screen) reveals the button as a form row (`.top` or `.below`, which every caller names and `runHook`
-  requires, so the check for a row under the top bar applies), waits for it to be enabled, reads the count, taps once,
-  and waits for a report of a later run: none within 10 s is "the tap did not start it", a report of `failed` fails
-  with the app's own words, and `started` that never ends fails as a hook that had not finished. It scrolls for the
-  line only when the line is absent from the hierarchy after a run has begun (the button's count has risen), never for
-  one that gave no snapshot or that no run has drawn yet. Each timeout is only a bound on a hang; the test proceeds the
-  moment the app reports. `debug.lockNow` (export and import) is not a hook: it locks this device at once, and the test
-  waits for the lock screen itself. The report's parser has a test of its own, `HookReportTests`, which launches
-  nothing and runs with the other UI tests: a report of another hook, or of this hook's run before or at the count
-  read before the tap, is not the tap's.
+  number, nothing to rename, in `AppModel` and in `UITestPeer`) fails the run now; a step of theirs that returns a
+  status instead of throwing has it checked (a code their device refused, `codeRefused` with the tries left; a session
+  that stopped; any step but the one the action leads to), and so has a sync of theirs that published nothing and says
+  why (the transport, a revoked device, a taken stream). The other person's screen, which looks for the app's answer
+  on a timer after `memberStarts`, outside any run, records why it stopped (an error, a session that stopped, no answer
+  in two minutes): every later hook that acts for them fails with it, the reason stays on the status line for the rest
+  of the launch (`AppModel.uiTestStatusLine`), and `memberStarts`'s report becomes `failed` if it is still the last
+  run. In a vault sharing code flow, every wait for the screen's next step after the other person has been asked to
+  act (`waitForStep`: their code, the scanned account, their invitation) prints that line when it times out, so the
+  reason reaches the test that waited for their reveal. `runHook` (and `runPeerHook`, from any screen) reveals the
+  button as a form row (`.top` or `.below`, which every caller names and `runHook` requires, so the check for a row
+  under the top bar applies), waits for it to be enabled, reads the count, taps once, and waits for a report of a later
+  run: none within 10 s is "the tap did not start it", a report of `failed` fails with the app's own words, and
+  `started` that never ends fails as a hook that had not finished. It scrolls for the line only when the line is absent
+  from the hierarchy after a run has begun (the button's count has risen), never for one that gave no snapshot or that
+  no run has drawn yet. Each timeout is only a bound on a hang; the test proceeds the moment the app reports.
+  `debug.lockNow` (export and import) is not a hook: it locks this device at once, and the test waits for the lock
+  screen itself. The report's parser has a test of its own, `HookReportTests`, which launches nothing and runs with the
+  other UI tests: a report of another hook, or of this hook's run before or at the count read before the tap, is not the
+  tap's.
 - Their logic is tested on Linux without a simulator: every account screen's state and decisions are a model in
   `WatchwordPresentation` (`02-architecture.md` §15), and `WatchwordPresentationTests` drives those models over real
   `VaultSession`s ("Screen models: vaults", "… devices", "… a password changed by someone else", "… held-aside

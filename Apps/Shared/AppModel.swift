@@ -62,6 +62,10 @@ final class AppModel {
         /// Where the last hook run has got to: the status line's accessibility value
         /// (`AccessibilityID.Debug.HookReport`).
         private(set) var uiTestHookReport: AccessibilityID.Debug.HookReport?
+        /// Why the household member's screen stopped looking for this device's answer (`UITestPeer.memberStartsSession`'s
+        /// polling, which runs in no hook), once it has: kept for the rest of the launch, on the status line
+        /// (`uiTestStatusLine`), so that a test waiting for the step their reveal brings reads it when it times out.
+        private(set) var uiTestMemberStopped: String?
         private var uiTestSharing: SharingSettings?
         /// The last invitation the app issued, for the hook that has the other person accept it.
         var uiTestInvitation: Invitation?
@@ -539,18 +543,23 @@ final class AppModel {
 
         /// The scanner stand-in (`ScanCodeButton`, iOS): `payload` is what the other person's screen shows, handed to
         /// `screen` as the camera would hand it. The run succeeds only if the screen took it: its step moved on, to a
-        /// step other than `.failed`, and it shows no error (a wrong code with tries left is one). Nothing to scan
-        /// fails the run too.
+        /// step other than `.failed`, and it shows no error of the scan's (a wrong code with tries left is one; a line
+        /// left from before the scan is not). Nothing to scan fails the run too.
         func uiTestScan<Screen: SharingCodeScreen>(
             _ payload: @MainActor () async throws -> String?, into screen: Screen
         ) async {
             await runHook(AccessibilityID.Debug.scanMember, done: "Scanned their screen.") {
                 guard let shown = try await payload() else { throw UITestHookError.nothingToScan }
-                let before = screen.step
+                let before = (step: screen.step, error: screen.errorMessage)
                 await screen.cameraScanned(shown)
                 if let failure = screen.failureMessage { throw UITestHookError.screenStopped(failure) }
-                if let message = screen.errorMessage { throw UITestHookError.screenRefused(message) }
-                guard screen.step != before else { throw UITestHookError.scanNotTaken }
+                // The screen writes its error line on every scan it takes; one it did not take (its step guard
+                // returned) leaves the line as it was. So only a line that changed, or any line once the step has
+                // moved, is the scan's refusal; an earlier line (a typed code's "tries left") is not blamed.
+                if let message = screen.errorMessage, message != before.error || screen.step != before.step {
+                    throw UITestHookError.screenRefused(message)
+                }
+                guard screen.step != before.step else { throw UITestHookError.scanNotTaken }
             }
         }
 
@@ -588,14 +597,43 @@ final class AppModel {
         }
 
         /// They share a vault of their own and start a session; `show` puts its number and QR code's payload on the
-        /// screen.
+        /// screen. Their screen then looks for this device's answer outside the run; if it stops without one, the
+        /// reason reaches the status line (`uiTestMemberStoppedLooking`).
         func uiTestMemberStartsSession(then show: @MainActor (_ number: String, _ payload: String) -> Void) async {
             let done = "The household member started a vault sharing code session."
             await runHook(AccessibilityID.Debug.memberStarts, done: done) {
+                // This run's number: `runHook` counted it and has awaited nothing since.
+                let run = self.uiTestHookRuns
                 let (uiTestPeer, session) = try self.uiTestPeerAndSession()
-                let started = try await uiTestPeer.memberStartsSession(appBundle: session.publicKeyBundle())
+                let started = try await uiTestPeer.memberStartsSession(appBundle: session.publicKeyBundle()) {
+                    [weak self] reason in self?.uiTestMemberStoppedLooking(reason, run: run)
+                }
                 show(started.number, started.payload)
+                // Stopped already, while this run awaited: the run fails itself, as `uiTestMemberStoppedLooking`
+                // leaves a run that has not ended to do.
+                if let stopped = self.uiTestMemberStopped { throw UITestPeer.Failure.memberStoppedLooking(stopped) }
             }
+        }
+
+        /// The household member's screen stopped looking for this device's answer, after the `memberStarts` run `run`
+        /// started it: the reason is kept on the status line for the rest of the launch (`uiTestStatusLine`), whatever
+        /// runs after; and if `run` is still the last run begun and has ended, its report becomes `failed`. A later
+        /// run's report is left alone (it is that run's to end), and so is one not ended yet (its body throws the kept
+        /// reason).
+        private func uiTestMemberStoppedLooking(_ reason: String, run: Int) {
+            uiTestMemberStopped = reason
+            guard let report = uiTestHookReport, report.run == run, report.phase != .started else { return }
+            uiTestPeerStatus = "Failed after it ended."
+            uiTestHookReport = .init(run: run, hook: AccessibilityID.Debug.memberStarts, phase: .failed)
+        }
+
+        /// The status line's words (`UITestHookStatus`): what the last hook did, and, once the household member's
+        /// screen has stopped looking for this device's answer, why, unless the words say it already (a member hook
+        /// failed by it).
+        var uiTestStatusLine: String? {
+            guard let status = uiTestPeerStatus else { return nil }
+            guard let stopped = uiTestMemberStopped, !status.contains(stopped) else { return status }
+            return "\(status) The household member's screen stopped looking for this device's answer: \(stopped)."
         }
 
         /// They invite the app's account inside the session; `screen` then takes the invitation.

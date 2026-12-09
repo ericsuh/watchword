@@ -258,14 +258,15 @@ struct SyncNoticeActionButton: View {
         }
     }
 
-    /// What the last UI-test hook did, in words, with its run's report as the accessibility value
+    /// What the last UI-test hook did, in words (with why the household member's screen stopped looking, once it has:
+    /// `AppModel.uiTestStatusLine`), with its run's report as the accessibility value
     /// (`AccessibilityID.Debug.peerStatus`, `HookReport`); nothing until a hook has run in this launch. "UI test:"
     /// first, so that a screenshot of a screen the line is on says what it is (docs/04-test-plan.md §5.1).
     struct UITestHookStatus: View {
         @Environment(AppModel.self) private var app
 
         var body: some View {
-            if let status = app.uiTestPeerStatus {
+            if let status = app.uiTestStatusLine {
                 Text(verbatim: "UI test: \(status)").font(.footnote).foregroundStyle(.secondary)
                     .accessibilityIdentifier(AccessibilityID.Debug.peerStatus)
                     .accessibilityValue(app.uiTestHookReport?.value ?? "")

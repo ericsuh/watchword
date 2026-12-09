@@ -537,7 +537,9 @@ extension XCUIApplication {
         let button = reveal(identifier, at: position, file: file, line: line)
         guard waitUntilEnabled(button, timeout: 15) else {
             attachTree("run \(identifier)", target: identifier)
-            XCTFail("\(identifier) stayed disabled: the app is still busy with something else", file: file, line: line)
+            XCTFail(
+                "\(identifier) stayed disabled: the app is still busy with something else; the status line reads "
+                    + "\(hookStatusNow().description)", file: file, line: line)
             return
         }
         guard let runs = UIQuery.tolerating("value", { button.value as? String }).flatMap({ Int($0) }) else {
@@ -625,6 +627,36 @@ extension XCUIApplication {
             _ = XCTWaiter().wait(for: [XCTestExpectation(description: "a quarter of a second")], timeout: 0.25)
         } while Date() < deadline
         return seen
+    }
+
+    /// Waits for `identifier`, a sharing screen's next step in a vault sharing code flow, which comes only once the
+    /// household member's device has done its part (their reveal, their answer, their invitation) and the screen has
+    /// looked. On a timeout the test fails with the UI-test status line (`AppModel.uiTestStatusLine`), which says how
+    /// the last hook ended and, once the household member's screen has stopped looking for this device's answer, why:
+    /// that polling runs in no hook, so a wait like this one is where its end is read (docs/04-test-plan.md §5).
+    func waitForStep(
+        _ identifier: String, within timeout: TimeInterval, file: StaticString = #filePath, line: UInt = #line
+    ) {
+        guard !element(identifier).appears(within: timeout) else { return }
+        attachTree("step \(identifier)", target: identifier)
+        XCTFail(
+            "\(identifier) did not appear within \(Int(timeout)) s; the UI-test status line reads "
+                + "\(hookStatusNow().description)", file: file, line: line)
+    }
+
+    /// The UI-test status line as it reads now, for a failure's message: scrolled to, at most four times, if the form
+    /// has not built it (harmless once the test is failing), and nothing if no hook has drawn it.
+    private func hookStatusNow() -> HookStatus {
+        let line = staticTexts[AccessibilityID.Debug.peerStatus].firstMatch
+        for _ in 0..<4 where !line.isPresent {
+            scroll(towardsEnd: true, to: AccessibilityID.Debug.peerStatus)
+        }
+        var status = HookStatus()
+        if line.isPresent, let snapshot = try? line.snapshot() {
+            status.label = snapshot.label
+            status.value = (snapshot.value as? String) ?? ""
+        }
+        return status
     }
 
     /// Whether a hook run has begun since `button` said `runs`: its value, the launch's count of runs, has risen. A

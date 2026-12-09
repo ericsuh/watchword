@@ -111,49 +111,67 @@ import WatchwordSharing
     }
 #endif
 
-/// A sharing screen's model as the scan button and the UI-test hooks drive it: the screens of a vault sharing code
-/// session (`InvitationModel`, `AcceptInvitationModel`, `MemberVerificationModel`), each of which already has every
-/// member but `failureMessage`. The hooks judge from it whether the screen has taken what they handed it
-/// (docs/04-test-plan.md §5); it decides nothing.
+/// What the scan button hands a scan to: a sharing screen's model (`InvitationModel`, `AcceptInvitationModel`,
+/// `MemberVerificationModel`), whose `cameraScanned` checks it. All Release needs of the screen.
 @MainActor
-protocol SharingCodeScreen: AnyObject, Sendable {
-    associatedtype Step: Equatable
-    var step: Step { get }
-    var isWaiting: Bool { get }
-    var isWorking: Bool { get }
-    var errorMessage: String? { get }
-    /// What the screen says, if its step is the one at which the session stopped (`.failed`).
-    var failureMessage: String? { get }
-    func refresh() async
+protocol ScanTarget: AnyObject, Sendable {
     func cameraScanned(_ payload: String) async
 }
 
-extension InvitationModel: SharingCodeScreen {
-    var failureMessage: String? {
-        if case .failed(let message) = step { return message }
-        return nil
-    }
-}
+extension InvitationModel: ScanTarget {}
+extension AcceptInvitationModel: ScanTarget {}
+extension MemberVerificationModel: ScanTarget {}
 
-extension AcceptInvitationModel: SharingCodeScreen {
-    var failureMessage: String? {
-        if case .failed(let message) = step { return message }
-        return nil
+#if DEBUG
+    /// A sharing screen's model as the UI-test hooks drive it: each of the three already has every member but
+    /// `failureMessage`. The hooks judge from it whether the screen has taken what they handed it
+    /// (docs/04-test-plan.md §5); it decides nothing. Debug builds only, as the hooks are.
+    @MainActor
+    protocol SharingCodeScreen: ScanTarget {
+        associatedtype Step: Equatable
+        var step: Step { get }
+        var isWaiting: Bool { get }
+        var isWorking: Bool { get }
+        var errorMessage: String? { get }
+        /// What the screen says, if its step is the one at which the session stopped (`.failed`).
+        var failureMessage: String? { get }
+        func refresh() async
     }
-}
 
-extension MemberVerificationModel: SharingCodeScreen {
-    var failureMessage: String? {
-        if case .failed(let message) = step { return message }
-        return nil
+    extension InvitationModel: SharingCodeScreen {
+        var failureMessage: String? {
+            if case .failed(let message) = step { return message }
+            return nil
+        }
     }
-}
+
+    extension AcceptInvitationModel: SharingCodeScreen {
+        var failureMessage: String? {
+            if case .failed(let message) = step { return message }
+            return nil
+        }
+    }
+
+    extension MemberVerificationModel: SharingCodeScreen {
+        var failureMessage: String? {
+            if case .failed(let message) = step { return message }
+            return nil
+        }
+    }
+
+    /// The screen `ScanCodeButton` takes: in Debug the whole sharing screen, which its UI-test stand-in hands to
+    /// `AppModel.uiTestScan`.
+    typealias ScannedScreen = SharingCodeScreen
+#else
+    /// The screen `ScanCodeButton` takes: in Release only what the camera's scan goes to.
+    typealias ScannedScreen = ScanTarget
+#endif
 
 /// The control that scans the other person's screen: the camera on iPhone and iPad; nothing on a Mac, which shows
 /// codes and does not scan them (ADR 0010). What is read goes to `screen.cameraScanned`. Under `--uitest` (Debug only,
 /// iPhone and iPad) a stand-in reads the UI-test household member's screen instead, as the file-picker stand-ins do,
 /// so XCUITests drive the same model entry point the camera does.
-struct ScanCodeButton<Screen: SharingCodeScreen>: View {
+struct ScanCodeButton<Screen: ScannedScreen>: View {
     let title: String
     let accessibilityID: String
     /// What the household member's screen shows, for the stand-in.

@@ -72,6 +72,14 @@
             /// Their screen stopped looking for the app's answer (`memberStartsSession`'s polling): the error it met, a
             /// session that stopped, or two minutes with no answer. Every later step of theirs fails with it.
             case memberStoppedLooking(String)
+            /// Their device refused the six digits they typed: its step still asks for them, with this many tries left.
+            case codeRefused(attemptsLeft: Int)
+            /// Their session stopped (`.failed`), with its error.
+            case memberSessionFailed(String)
+            /// Their session is at another step than the one their action takes it to: the step, and what was expected.
+            case unexpectedStep(String, expected: String)
+            /// A sync of theirs, or of the other device, published nothing, and says why (`checkPublished`).
+            case syncDidNotPublish(String)
         }
 
         private var password: String {
@@ -82,14 +90,14 @@
 
         /// Joins the account and syncs, so the app's Devices screen lists it after its own next sync.
         func join(kit: EmergencyKit) async throws {
-            try await enrolled(kit: kit).sync()
+            try Self.checkPublished(try await enrolled(kit: kit).sync())
         }
 
         /// Syncs, appends `suffix` to the title of every item not in the trash, and syncs again. No such item fails,
         /// as `makeImplausibleEdit` does, rather than reporting a rename that changed nothing.
         func renameItems(appending suffix: String, kit: EmergencyKit) async throws {
             let peer = try await enrolled(kit: kit)
-            try await peer.sync()
+            try Self.checkPublished(try await peer.sync())
             var renamed = 0
             for item in try await peer.items().items where !item.isTrashed {
                 var edited = item
@@ -98,23 +106,23 @@
                 renamed += 1
             }
             guard renamed > 0 else { throw Failure.noItemToEdit }
-            try await peer.sync()
+            try Self.checkPublished(try await peer.sync())
         }
 
         /// Changes the account password on the other device to `changedPassword` and publishes the change, so the
         /// app's next sync sees a password it has not been given (`passwordChangedOnAnotherDevice`).
         func changePassword(kit: EmergencyKit) async throws {
             let peer = try await enrolled(kit: kit)
-            try await peer.sync()
+            try Self.checkPublished(try await peer.sync())
             try await peer.changePassword(current: password, new: Self.changedPassword)
-            try await peer.sync()
+            try Self.checkPublished(try await peer.sync())
         }
 
         /// Edits the first live item `40` times without syncing in between, then publishes it: one version further
         /// above the vault's newest than `maximumVersionJump` allows, which the app holds aside (review finding U5).
         func makeImplausibleEdit(kit: EmergencyKit) async throws {
             let peer = try await enrolled(kit: kit)
-            try await peer.sync()
+            try Self.checkPublished(try await peer.sync())
             guard var item = try await peer.items().items.first(where: { !$0.isTrashed }) else {
                 throw Failure.noItemToEdit
             }
@@ -122,7 +130,25 @@
                 item.notes = "Edited elsewhere, \(round + 1) times"
                 item = try await peer.save(item)
             }
-            try await peer.sync()
+            try Self.checkPublished(try await peer.sync())
+        }
+
+        /// A sync of theirs that returned instead of throwing, but published nothing and says so: the transport was
+        /// unreachable or stopped the sync, the device has been revoked, or its stream is taken or exhausted. Each
+        /// fails the hook that synced, rather than its `succeeded` claiming a change nobody else can see. Not
+        /// checked: `deviceNotRegistered`, `deferredUntilUnlock` and `awaitingNewPassword`, which a device enrolling,
+        /// or one that has just changed the password, may report on its way, and which a later app sync the test
+        /// asserts on would show.
+        private static func checkPublished(_ report: SyncReport) throws {
+            if report.transportUnavailable || report.transportFailure != nil {
+                let why = report.transportFailure.map { "\($0)" } ?? "unavailable"
+                throw Failure.syncDidNotPublish("the transport: \(why)")
+            }
+            if report.deviceRevoked { throw Failure.syncDidNotPublish("the device has been revoked") }
+            if let taken = report.ownStreamConflict {
+                throw Failure.syncDidNotPublish("its stream's number \(taken) is taken")
+            }
+            if report.ownStreamExhausted { throw Failure.syncDidNotPublish("its stream is exhausted") }
         }
 
         private func enrolled(kit: EmergencyKit) async throws -> VaultSession {
@@ -153,15 +179,17 @@
             let member = try await householdMember()
             try await member.acceptInvitation(
                 invitation, ownerEvidence: .safetyNumber(appBundle.fingerprint.safetyNumber))
-            try await member.sync()
+            try Self.checkPublished(try await member.sync())
         }
 
         // MARK: The other person at a vault sharing code session
 
-        /// They type the vault sharing code the app shows.
+        /// They type the vault sharing code the app shows. Their device then waits for the app's reveal (or, if it
+        /// has looked already, shows its code); a session that stopped, or any other step, fails.
         func memberJoins(number: String, appBundle: PublicKeyBundle) async throws {
             await directory.publish(appBundle)
-            _ = try await householdMember().joinSharingCodeSession(number: number)
+            let status = try await householdMember().joinSharingCodeSession(number: number)
+            try Self.expect(status, at: [.waiting, .showCodeAndTypeTheirs])
         }
 
         /// What their screen shows for the app to scan: their fingerprint code as a joiner, the session's code as a
@@ -169,7 +197,11 @@
         func memberScanPayload(appBundle: PublicKeyBundle) async throws -> String? {
             await directory.publish(appBundle)
             let member = try await householdMember()
-            if let status = await member.sharingCodeStatus() { return status.scanPayload }
+            if let status = await member.sharingCodeStatus() {
+                // A stopped session's code is not one their screen still shows.
+                if case .failed(let error) = status.step { throw Failure.memberSessionFailed("\(error)") }
+                return status.scanPayload
+            }
             return FingerprintCode(bundle: try await member.publicKeyBundle()).payload
         }
 
@@ -177,15 +209,24 @@
         func memberCode() async throws -> String {
             let member = try await householdMember()
             guard await member.sharingCodeStatus() != nil else { throw Failure.noSession }
-            guard let code = try await member.refreshSharingCodeSession().ownCode else { throw Failure.noCodeShown }
+            let status = try await member.refreshSharingCodeSession()
+            if case .failed(let error) = status.step { throw Failure.memberSessionFailed("\(error)") }
+            guard let code = status.ownCode else { throw Failure.noCodeShown }
             return code
         }
 
-        /// They type the six digits the app's screen shows.
+        /// They type the six digits the app's screen shows, and their device must take them (`.verified`). A wrong
+        /// code does not throw: their device says so in the status it returns (tries left, or a session ended on the
+        /// last), and that fails the hook here, with the reason, rather than a later step of theirs that finds nothing.
         func memberTypes(code: String) async throws {
             let member = try await householdMember()
-            _ = try await member.refreshSharingCodeSession()
-            _ = try await member.enterSharingCode(code)
+            let looked = try await member.refreshSharingCodeSession()
+            if case .failed(let error) = looked.step { throw Failure.memberSessionFailed("\(error)") }
+            let status = try await member.enterSharingCode(code)
+            switch status.step {
+            case .typeTheirCode, .showCodeAndTypeTheirs: throw Failure.codeRefused(attemptsLeft: status.attemptsLeft)
+            default: try Self.expect(status, at: [.verified])
+            }
         }
 
         /// They accept the invitation the app sent inside the session, and sync.
@@ -193,12 +234,15 @@
             let member = try await householdMember()
             guard let invitation = try await member.sharingCodeInvitation() else { throw Failure.noInvitation }
             try await member.acceptInvitation(invitation)
-            try await member.sync()
+            try Self.checkPublished(try await member.sync())
         }
 
         /// They share a vault of their own and start a session for the app to join: the number and their screen's
-        /// QR code.
-        func memberStartsSession(appBundle: PublicKeyBundle) async throws -> (number: String, payload: String) {
+        /// QR code. Their screen then looks for the app's answer; if it stops without one, `whenStopped` is told why
+        /// (on the main actor, for the hooks' status line), and every later step of theirs fails with it.
+        func memberStartsSession(
+            appBundle: PublicKeyBundle, whenStopped: @escaping @MainActor @Sendable (String) -> Void
+        ) async throws -> (number: String, payload: String) {
             await directory.publish(appBundle)
             let member = try await householdMember()
             if memberVaultID == nil {
@@ -209,9 +253,11 @@
             // A screen still looking at an earlier session of theirs stops first: what it meets is not this one's.
             memberPolling?.cancel()
             let status = try await member.startSharingCodeSession()
+            try Self.expect(status, at: [.showNumber])
             guard let number = status.number, let payload = status.scanPayload else { throw Failure.noSessionNumber }
             // Their screen looks for the app's answer on a timer, as the app's own does, and reveals once it is there.
-            // Any end but the answer is kept for the next hook, unless a later session replaced this one (cancelled).
+            // Any end but the answer is kept for the next hook and reported to the status line through `whenStopped`,
+            // unless a later session replaced this one (cancelled).
             memberPolling = Task {
                 var stopped: String? = "no answer from the app within two minutes"
                 do {
@@ -230,7 +276,10 @@
                 } catch {
                     stopped = "\(error)"
                 }
-                if let stopped, !Task.isCancelled { self.memberStopped(stopped) }
+                if let stopped, !Task.isCancelled {
+                    self.memberStopped(stopped)
+                    await whenStopped(stopped)
+                }
             }
             return (number, payload)
         }
@@ -249,7 +298,15 @@
             let member = try await householdMember()
             guard let checked = await member.sharingCodeStatus() else { throw Failure.noSession }
             _ = try await member.inviteThroughSharingCode(to: memberVaultID, as: .readWrite, checked: checked)
-            try await member.sync()
+            try Self.checkPublished(try await member.sync())
+        }
+
+        /// `status`, whose step must be one of `expected`: a session that stopped (`.failed`) or any other step fails,
+        /// naming it. For a step that returns its status rather than throwing when their device refused it.
+        private static func expect(_ status: SharingCodeStatus, at expected: [SharingCodeStatus.Step]) throws {
+            if expected.contains(status.step) { return }
+            if case .failed(let error) = status.step { throw Failure.memberSessionFailed("\(error)") }
+            throw Failure.unexpectedStep("\(status.step)", expected: expected.map { "\($0)" }.joined(separator: " or "))
         }
 
         /// The vault the other person shares with the app's account.
@@ -266,6 +323,7 @@
                 configuration: VaultConfiguration(
                     appVersion: "uitest-member", kdf: .fixed(.baseline), deviceName: "Household member's device"),
                 sync: SyncSettings(state: InMemorySyncStateStore(), transport: transport))
+            // The kit is for a person to keep; the test does not need it.
             _ = try await created.createAccount(password: Self.householdPassword)
             try await created.confirmEmergencyKitSaved()
             await created.configureSharing(
@@ -274,7 +332,7 @@
                     board: board))
             await directory.publish(try await created.publicKeyBundle())
             // Publishes the account's registry, which the owner checks this account's signatures against.
-            try await created.sync()
+            try Self.checkPublished(try await created.sync())
             member = created
             return created
         }
