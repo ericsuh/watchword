@@ -183,6 +183,10 @@ jobs:
         run: mise run audit:actions
       - name: mise run audit:mise-pins
         run: mise run audit:mise-pins
+      # A known flake is listed for at most 14 days: past that, the entry fails here until the flake is fixed or the
+      # entry renewed with a reason (CLAUDE.md, "Flaky tests are bugs"). The date is the runner's; nothing is fetched.
+      - name: mise run audit:known-flakes
+        run: mise run audit:known-flakes
 
   app-tests:
     # The Xcode app, unit and UI test suites (milestone 2 in docs/03-implementation-plan.md): AppKit and UIKit, the

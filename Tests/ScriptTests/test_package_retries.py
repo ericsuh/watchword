@@ -8,6 +8,7 @@ The fixtures' console lines and xUnit files are trimmed from a real run (Swift 6
 --xunit-output`, two planted failures): Swift Testing writes `<file stem>-swift-testing.xml`, one `<testsuite>` per
 test product, and its console names a test only by its display name."""
 
+import datetime
 import importlib.util
 import json
 import os
@@ -25,6 +26,11 @@ RERUN = os.path.join(support.ROOT, "mise-tasks", "test", "rerun.py")
 KNOWN_FLAKES = os.path.join(support.ROOT, "mise-tasks", "test", "known-flakes.txt")
 KNOWN_FLAKES_MODULE = os.path.join(support.ROOT, "mise-tasks", "test", "known_flakes.py")
 SUITE_LIST = os.path.join(support.ROOT, "mise-tasks", "test", "adversarial-suites.txt")
+TODAY = datetime.datetime.now(datetime.timezone.utc).date()
+
+
+def days_ago(days):
+    return (TODAY - datetime.timedelta(days=days)).isoformat()
 
 # Each call takes the next run from $STUB_HOME/runs.json: what it prints, its exit status, and the two xUnit files
 # (null: not written). Every call's arguments go to $STUB_HOME/calls.jsonl.
@@ -133,8 +139,9 @@ class PackageRetryTestCase(support.ScriptTestCase):
         self.environment["STUB_HOME"] = self.scratch
         self.write("summary.md", "")
         # The fixtures' flaky tests, listed with made-up root-cause branches; a test overwrites it to list fewer.
-        self.write("known-flakes.txt", "WatchwordSyncTests.AutoSyncPolicyTests/unlock() claude/flake-unlock\n"
-                   "WatchwordMatchingTests.ItemRankerTests/testRetailSiteOffersOnlyRetailAccount #42\n")
+        self.write("known-flakes.txt",
+                   f"WatchwordSyncTests.AutoSyncPolicyTests/unlock() claude/flake-unlock added={TODAY}\n"
+                   f"WatchwordMatchingTests.ItemRankerTests/testRetailSiteOffersOnlyRetailAccount #42 added={TODAY}\n")
 
     def task(self, script, runs, **usage):
         self.write("runs.json", json.dumps(runs))
@@ -184,6 +191,31 @@ class PackageTestRetryTests(PackageRetryTestCase):
         self.assertEqual(self.read("flaky-tests.txt"), "package tests: WatchwordSyncTests.AutoSyncPolicyTests/unlock()\n")
         self.assertIn("`WatchwordSyncTests.AutoSyncPolicyTests/unlock()`: **not listed: fails the run**",
                       self.read("summary.md"))
+
+    def test_an_entry_past_its_date_no_longer_counts(self):
+        """Merge-gate review of PR #26, round 2: an entry excused a retried pass for as long as it stayed. Now it
+        counts for 14 days from its date, and a renewal with a reason starts them again."""
+        for line, counts in ((f"added={days_ago(15)}", False), (f"added={days_ago(14)}", True),
+                             (f"added={days_ago(40)} renewed={days_ago(3)} the fix waits on #12", True),
+                             (f"added={days_ago(40)} renewed={days_ago(20)} the fix waits on #12", False)):
+            with self.subTest(line=line):
+                self.write("known-flakes.txt",
+                           f"WatchwordSyncTests.AutoSyncPolicyTests/unlock() claude/flake-unlock {line}\n")
+                for name in ("counter", "calls.jsonl", "summary.md"):
+                    if os.path.exists(self.path(name)):
+                        os.remove(self.path(name))
+                result = self.task(TEST_TASK, [first_run_failing_unlock(),
+                                               retry_run((UNLOCK, UNLOCK_TITLE, "Automatic sync policy", True))])
+                if counts:
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    continue
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("passed only on retry, which does not count: an entry past its date: "
+                              "WatchwordSyncTests.AutoSyncPolicyTests/unlock(): its known-flakes entry is",
+                              result.stdout)
+                self.assertIn("past the 14-day limit. Fix the root cause (claude/flake-unlock) and remove the line, "
+                              f"or renew it: append `renewed={TODAY} <why it is not fixed yet>`", result.stdout)
+                self.assertIn("**listed, but its entry has expired: fails the run**", self.read("summary.md"))
 
     def test_a_list_that_cannot_be_read_fails_rather_than_counting_as_empty_and_fine(self):
         for text in ("WatchwordSyncTests.AutoSyncPolicyTests/unlock()\n",
@@ -367,8 +399,9 @@ class AdversarialSuitesAcrossTheRetryTests(PackageRetryTestCase):
             "package tests: WatchwordSyncTests.AutoSyncPolicyTests/unlock()"])
 
     def test_listing_an_adversarial_test_does_not_make_its_re_run_count(self):
-        self.write("known-flakes.txt", "WatchwordAdversarialTests.AdversarialArchiveTests/truncated() claude/flake-x\n"
-                   "WatchwordSyncTests.AutoSyncPolicyTests/unlock() claude/flake-unlock\n")
+        self.write("known-flakes.txt",
+                   f"WatchwordAdversarialTests.AdversarialArchiveTests/truncated() claude/flake-x added={TODAY}\n"
+                   f"WatchwordSyncTests.AutoSyncPolicyTests/unlock() claude/flake-unlock added={TODAY}\n")
         retry = {"output": run_started(failed_test(TRUNCATED_TITLE, "Adversarial: encrypted Watchword archive",
                                                    failed=False), tests=1),
                  "status": 0, "xctest": EMPTY_XCTEST, "swift_testing": xunit(TRUNCATED + ("passed",))}
@@ -466,25 +499,76 @@ class KnownFlakesListTests(support.ScriptTestCase):
             self.assertFalse(self.module.is_adversarial(identifier), identifier)
 
     def test_entries_and_their_matches(self):
-        entries = self.load("# a comment\n\nWatchwordSyncTests.A/b(_:) claude/flake-b\n"
-                            "WatchwordUITests/OnboardingTests/testUnlock() #7\n"
-                            "WatchwordKitTests.C/d() https://github.com/o/r/issues/12\n")
-        self.assertEqual(self.module.root_cause(entries, "WatchwordSyncTests.A/b(_:)"), "claude/flake-b")
-        self.assertEqual(self.module.root_cause(entries, "OnboardingTests/testUnlock()"), "#7", "xcodebuild's newer form")
-        self.assertIsNone(self.module.root_cause(entries, "WatchwordSyncTests.A/b()"))
-        self.assertIsNone(self.module.root_cause(entries, "A/b(_:)"), "only a whole component after a slash")
+        entries = self.load(f"# a comment\n\nWatchwordSyncTests.A/b(_:) claude/flake-b added={TODAY}\n"
+                            f"WatchwordUITests/OnboardingTests/testUnlock() #7 added={TODAY}\n"
+                            f"WatchwordKitTests.C/d() https://github.com/o/r/issues/12 added={days_ago(30)} "
+                            f"renewed={days_ago(2)} waits on the sync rewrite\n")
+        self.assertEqual(self.module.find(entries, "WatchwordSyncTests.A/b(_:)").cause, "claude/flake-b")
+        self.assertEqual(self.module.find(entries, "OnboardingTests/testUnlock()").cause, "#7",
+                         "xcodebuild's newer form")
+        self.assertIsNone(self.module.find(entries, "WatchwordSyncTests.A/b()"))
+        self.assertIsNone(self.module.find(entries, "A/b(_:)"), "only a whole component after a slash")
+        renewed = self.module.find(entries, "WatchwordKitTests.C/d()")
+        self.assertEqual((renewed.renewed.isoformat(), renewed.reason), (days_ago(2), "waits on the sync rewrite"))
+
+    def test_an_entry_counts_for_14_days_from_its_later_date(self):
+        entries = self.load(f"WatchwordSyncTests.A/b() claude/a added={days_ago(14)}\n"
+                            f"WatchwordSyncTests.A/c() claude/a added={days_ago(15)}\n"
+                            f"WatchwordSyncTests.A/d() claude/a added={days_ago(60)} renewed={days_ago(1)} "
+                            "still open\n")
+        expired = {name for name, entry in entries.items() if self.module.expired(entry)}
+        self.assertEqual(expired, {"WatchwordSyncTests.A/c()"})
+        message = self.module.expiry_message("WatchwordSyncTests.A/c()", entries["WatchwordSyncTests.A/c()"])
+        self.assertIn(f"15 days old (added {days_ago(15)}), past the 14-day limit", message)
+        self.assertIn("Fix the root cause (claude/a)", message)
+
+    def test_the_audit_fails_on_an_expired_entry_and_says_what_to_do(self):
+        """`mise run audit:known-flakes`, in ci.yml's lint job: offline, by date, so an entry nobody renews turns
+        `Required checks` red on every pull request until the flake is fixed or the entry renewed with a reason."""
+        fresh = self.write("fresh.txt", f"WatchwordSyncTests.A/b() claude/a added={TODAY}\n")
+        stale = self.write("stale.txt", f"WatchwordSyncTests.A/b() claude/a added={days_ago(15)}\n")
+        broken = self.write("broken.txt", "WatchwordSyncTests.A/b() claude/a\n")
+        script = [sys.executable, "-I", KNOWN_FLAKES_MODULE, "check"]
+        result = self.run_process(script + [fresh])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("1 entries, none older than 14 days", result.stdout)
+        result = self.run_process(script + [stale])
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("::error title=Known flake expired::WatchwordSyncTests.A/b(): its known-flakes entry is 15 "
+                      "days old", result.stdout)
+        self.assertIn(f"renew it: append `renewed={TODAY} <why it is not fixed yet>`", result.stdout)
+        result = self.run_process(script + [broken])
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("expected", result.stdout)
+        self.assertEqual(self.run_process(script).returncode, 2)
+        self.assertEqual(self.run_process(script + [KNOWN_FLAKES]).returncode, 0, "the checked-in list is in date")
+        with open(os.path.join(support.ROOT, "mise.toml"), encoding="utf-8") as handle:
+            tasks = handle.read()
+        self.assertIn('run = "PYTHONDONTWRITEBYTECODE=1 python3 -I mise-tasks/test/known_flakes.py check '
+                      'mise-tasks/test/known-flakes.txt"', tasks)
+        self.assertRegex(tasks, r'\[tasks\.audit\]\n[^\[]*depends = \[[^\]]*"audit:known-flakes"')
 
     def test_wrong_lines_are_refused(self):
+        added = f"added={TODAY}"
         cases = {
             "WatchwordSyncTests.A/b()\n": "expected",
-            "WatchwordSyncTests.A/b() claude/flake-b extra\n": "expected",
-            "WatchwordSyncTests.A/b() main\n": "is not a branch",
-            "WatchwordSyncTests.A/b() claude/flake b\n": "expected",
-            "WatchwordAdversarialTests.AdversarialArchiveTests/lockWinsDuringArchiveDerivation() claude/f\n":
+            "WatchwordSyncTests.A/b() claude/flake-b\n": "expected",
+            f"WatchwordSyncTests.A/b() claude/flake-b {added} extra\n": "expected",
+            f"WatchwordSyncTests.A/b() main {added}\n": "is not a branch",
+            f"WatchwordSyncTests.A/b() claude/flake b {added}\n": "expected",
+            f"WatchwordAdversarialTests.AdversarialArchiveTests/lockWinsDuringArchiveDerivation() claude/f {added}\n":
                 "adversarial",
-            "WatchwordSyncTests.A/b() claude/a\nWatchwordSyncTests.A/b() claude/b\n": "listed twice",
-            "not an identifier claude/a\n": "expected",
-            "WatchwordSyncTests.A/b(); claude/a\n": "is not a test identifier",
+            f"WatchwordSyncTests.A/b() claude/a {added}\nWatchwordSyncTests.A/b() claude/b {added}\n": "listed twice",
+            f"not an identifier claude/a {added}\n": "is not a test identifier",
+            f"WatchwordSyncTests.A/b(); claude/a {added}\n": "is not a test identifier",
+            "WatchwordSyncTests.A/b() claude/a added=2026-13-01\n": "is not a date",
+            "WatchwordSyncTests.A/b() claude/a added=26-1-1\n": "expected `added=YYYY-MM-DD`",
+            f"WatchwordSyncTests.A/b() claude/a added={(TODAY + datetime.timedelta(days=2)).isoformat()}\n":
+                "is in the future",
+            f"WatchwordSyncTests.A/b() claude/a {added} renewed={TODAY}\n": "expected",
+            f"WatchwordSyncTests.A/b() claude/a {added} renewed={days_ago(1)} why\n": "renewed before it was added",
+            f"WatchwordSyncTests.A/b() claude/a {added} later={TODAY} why\n": "expected `renewed=YYYY-MM-DD`",
+            f"WatchwordSyncTests.A/b() claude/a {added} renewed={TODAY} {'x' * 301}\n": "at most 300 characters",
         }
         for text, message in cases.items():
             with self.subTest(text=text):

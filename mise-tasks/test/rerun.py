@@ -9,7 +9,8 @@
 The rule (CLAUDE.md, "Flaky tests are bugs"): package tests flake too (a month of runs found four), so a failed test
 is run once more, alone. A pass then leaves the task green only for a test the known-flakes list
 (known-flakes.txt, read through known_flakes.py) names with the branch or issue fixing its root cause; any other
-test that passed only on its re-run fails the task, and an adversarial (WatchwordAdversarialTests) test always does:
+test that passed only on its re-run fails the task, as does a listed test whose entry is more than 14 days old
+(known_flakes.py), and an adversarial (WatchwordAdversarialTests) test always does:
 its re-run is diagnosis ("failed, then passed alone"), never a pass, because a nondeterministic failure of a security
 test may be the violation it exists to catch. Every test that needed the re-run is reported, listed or not, the same
 three ways as the app tests' retry: a `Flaky test` annotation (`::warning` for a listed test, `::error` otherwise), a
@@ -219,17 +220,19 @@ def report(arguments):
         entries, problem = {}, str(error)
     listed, refused = [], []
     for test in passed:
-        cause = known_flakes.root_cause(entries, test)
+        entry = known_flakes.find(entries, test)
         if known_flakes.is_adversarial(test):
             refused.append((test, "an adversarial (security) test: it failed, then passed when run alone, and a re-run "
                                   "never passes a security test. Find the root cause: a nondeterministic failure here "
                                   "may be the violation the test checks for"))
-        elif cause is None:
+        elif entry is None:
             listing = os.path.normpath(arguments.known_flakes)
             refused.append((test, f"it is not in {listing}. Fix it at its root cause, or add it there with the "
                                   "branch or issue that fixes it (CLAUDE.md, \"Flaky tests are bugs\")"))
+        elif known_flakes.expired(entry):
+            refused.append((test, "an entry past its date: " + known_flakes.expiry_message(test, entry)))
         else:
-            listed.append((test, cause))
+            listed.append((test, entry.cause))
     if problem:
         print(f"::error::{command_data(f'{arguments.label}: the known-flakes list cannot be used: {problem}')}")
     for test, cause in listed:
@@ -247,8 +250,12 @@ def report(arguments):
             for test, cause in listed:
                 handle.write(f"- `{test}`: known flake, root cause `{cause}`\n")
             for test, _ in refused:
-                adversarial = known_flakes.is_adversarial(test)
-                kind = "adversarial: fails the run" if adversarial else "not listed: fails the run"
+                if known_flakes.is_adversarial(test):
+                    kind = "adversarial: fails the run"
+                elif known_flakes.find(entries, test) is not None:
+                    kind = "listed, but its entry has expired: fails the run"
+                else:
+                    kind = "not listed: fails the run"
                 handle.write(f"- `{test}`: **{kind}**\n")
             handle.write("\n")
     return 1 if refused else 0

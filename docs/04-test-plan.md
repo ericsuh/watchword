@@ -1734,7 +1734,8 @@ run, and its strict build skips with a warning on a compiler older than Swift 6.
   only then is reported as the app tests' retry reports one (a `Flaky test` annotation, a "Flaky tests (passed only on
   retry)" section in the job summary, `flaky-tests.txt` in the artifact, beside both runs' logs and xUnit files). The
   job passes on such a pass only for a test `mise-tasks/test/known-flakes.txt` names with the branch or issue fixing
-  its root cause; any other fails it with an error saying to fix the test or list it, and an adversarial test always
+  its root cause, for 14 days from the entry's date (`added=`, or a `renewed=` with its reason); any other fails it
+  with an error saying to fix the test or list it, and an adversarial test always
   fails it: its re-run is diagnosis, never a pass, and the list refuses one (`known_flakes.py`; a list that cannot be
   read or parsed is an error, never an empty list). So a new flake blocks the pull request that met it, and the
   retry is relied on only for tests whose fix is under way. The package tests aim to be deterministic (seeded
@@ -1773,21 +1774,32 @@ run, and its strict build skips with a warning on a compiler older than Swift 6.
   `xcodebuild` that checks packages out with real git (no build unless the checkouts are the pinned commits,
   unchanged; every call given the source-packages directory; a Release product holding a Debug-only marker; the retry
   of a failed app test and the report of each test that passed only on it, from a result-bundle tree and xcodebuild's
-  output together, failing where they disagree, where neither can be read, and on a retried pass the known-flakes
-  list does not name, with `--no-retry`, `--repeat` and `ci:gate --repeat`); `test` and `test:adversarial` with a
+  output together, failing where they disagree, where either cannot be read or is in a form it does not know (every
+  combination of a tree that is missing, not JSON, empty or of an unknown node type with an output that is missing,
+  empty or names no XCTest result, and the review's `Attempt` nodes), and on a retried pass the known-flakes list does
+  not name or names past its date, with `--no-retry`, `--repeat` and `ci:gate --repeat`); `test` and
+  `test:adversarial` with a
   stand-in `swift` that prints a run's output and writes its xUnit files (the re-run selects exactly the failed tests
   and does not widen to the caller's filter, a pass only on the re-run reported three ways and counted only for a
-  listed test, never for an adversarial one, listed or not, a list that cannot be read, a second failure, a test
+  listed test whose entry is in date, never for an adversarial one, listed or not, a list that cannot be read, a
+  second failure, a test
   skipped or missing on the re-run, and each failure the re-run must not paper over: a crash, an unnamed failure, a
   stale file, a target with failures and no named test, too many; the adversarial-suite check across the re-run; the
-  checked-in list parses; `test:long` runs once); `test:mutate` with a stand-in `swift` in a made-up repository (each
+  checked-in list parses, every line's date is checked and `audit:known-flakes` fails on an entry past 14 days;
+  `test:long` runs once); `test:mutate` with a stand-in `swift` in a made-up repository (each
   status and the exit status for each, the baseline on every run, every mutant starting from HEAD in a reused slot,
   slots kept warm for the next run, shared by worktrees and never by two runs, lock files kept across a clean, a slot
   that will not build HEAD an ERROR, one built with other flags built again from empty, the checkout unchanged and the
-  results allowed inside it, the slots back at HEAD after a SIGTERM, `--clean-slots`, and the review's two ways a
-  slots directory holding the checkout deleted it, now refused, with unmarked slots left alone); and `cloud-setup.sh` with stand-ins for `curl` and `gpg`
-  (a tarball that does not verify installs nothing and tries nothing else). The job then runs the two audits that
-  need no build [`lint`, `test:scripts`, `audit:actions`, `audit:mise-pins`].
+  results allowed inside it, the slots back at HEAD after a SIGTERM, `--clean-slots`, a kill only for a failed test of
+  the filter named in the xUnit files (a crash, other tests, a known flake or a timeout are not), the slots' private
+  directory (a link, mode 770, another user's, or under a directory others can write, refused), the review's round-2
+  demonstrations (a slot checkout or `.build` linked to the checkout's, which emptied `.git` and `.build`, now left
+  alone; `--results` on `.git/config`, an ignored file, a file outside the checkout or a link, now refused; no
+  directory removed but a slot; a removal that fails reported, exit 1), and unmarked slots left alone); and
+  `cloud-setup.sh` with stand-ins for `curl` and `gpg`
+  (a tarball that does not verify installs nothing and tries nothing else). The job then runs the three audits that
+  need no build, the last failing on a known-flakes entry more than 14 days old [`lint`, `test:scripts`,
+  `audit:actions`, `audit:mise-pins`, `audit:known-flakes`].
 - `app-tests`: `xcodebuild test` for the macOS app and the iOS simulator on `xcode-27`: one leg for macOS, and the
   iOS UI tests split over four legs that run side by side, because one simulator running them all took longer than a
   job may: the tour; `ImportExportTests`; `VaultSharingTests` and `DeviceRevocationTests`; and the rest (the other
@@ -1804,9 +1816,11 @@ run, and its strict build skips with a warning on a compiler older than Swift 6.
   job summary, and `TestResults/flaky-tests.txt` in the leg's uploaded artifact (`flaky-tests.py`), beside the raw
   tree it was read from (`<platform>.tests.json`, as `xcresulttool get test-results tests --compact` printed it) and
   `xcresulttool-version.txt`, so the parser can be checked against a real run's output on any machine. The leg
-  passes on a retried pass only for a test the known-flakes list names (as `package-tests` above). The report is the
-  union of the tree and xcodebuild's output, and the leg fails where they disagree about a test both mention, or
-  where neither can be read: no real retried run has yet gone through the tree's path, so it is not trusted alone. A flaky test is a bug, fixed at its root cause and checked by repetition with
+  passes on a retried pass only for a test the known-flakes list names, in date (as `package-tests` above). The
+  report is the union of the tree and xcodebuild's output, and the leg fails where they disagree about a test both
+  mention, and where either cannot be read or is in a form the report does not know: no real retried run has yet gone
+  through either parser, so neither is trusted alone, and what the readable one shows is still reported. A flaky test
+  is a bug, fixed at its root cause and checked by repetition with
   no retry (`app:test --repeat`, or `mac-run.yml`'s `repeat`). A retry can double a failing test's time within the
   leg's limit. The package jobs re-run a failed test once too (`package-tests` above). The job no longer skips: a
   missing `Apps/project.yml` fails `app:generate` [`app:test macos`, `app:test ios`]. The macOS scheme includes the app-hosted
@@ -1822,15 +1836,20 @@ run, and its strict build skips with a warning on a compiler older than Swift 6.
 - `security-nightly.yml`: scheduled fuzzing, long randomised sync simulations and the action
   pinning audit again [`fuzz`, `test:long`, `audit:actions`].
 - Mutation checks are not a CI job: a fix names the mutants its tests must kill (`CLAUDE.md`, "Fixes"), and they are
-  run with `mise run test:mutate <mutants.json>` [`test:mutate`], each in a copy of HEAD outside the checkout, never
-  by editing a checkout (a run interrupted mid-mutant once left a mutant in a real worktree). Every filter is first
-  run unmutated, so a filter that fails without the mutant never records a kill. Results are KILLED, SURVIVED,
-  BUILD-FAILED (the compiler's refusal, not a kill) and ERROR (a `find` that does not match exactly once, a filter
-  that ran no test, a failed baseline); the run exits 0 only if every mutant was KILLED (`--report-only` reports
-  without failing). The checkout's `git status` and the mutated files are checked unchanged, and the copies (slots)
+  run with `mise run test:mutate <mutants.json>` [`test:mutate`], each in a copy of HEAD in a private directory of the
+  user's cache, never by editing a checkout (a run interrupted mid-mutant once left a mutant in a real worktree).
+  Every filter is first run unmutated, so a filter that fails without the mutant never records a kill, and a kill is
+  a failed test the filter selects, named in the run's xUnit files and not a known flake. Results are KILLED,
+  SURVIVED, BUILD-FAILED (the compiler's refusal, not a kill), TIMEOUT (a hang with no failed test named) and ERROR (a
+  `find` that does not match exactly once, a filter that ran no test, a failed baseline, a crash, a failure only of
+  other tests or of known flakes); the run exits 0 only if every mutant was KILLED (`--report-only` reports without
+  failing). The checkout's `git status` and the mutated files are checked unchanged, and the copies (slots)
   are put back to HEAD on exit or interruption and kept warm for the next run, shared by the repository's worktrees,
   so after a slot's first full build a mutant costs an incremental build and its tests; `--clean-slots` removes them.
-  The tool removes only slots it marked as its own, and refuses a slots directory that is, holds or is inside the
+  The tool removes and writes only what it made: its slots live in a directory only the user can write (mode 0700,
+  refused otherwise), it removes or resets only a slot it marked whose checkout and `.build` are real directories,
+  creates files without following links, removes no directory but a slot, writes its results only to a new file or
+  its own earlier one and never in a git directory, and refuses a slots directory that is, holds or is inside the
   checkout, its git directory or a worktree (`mise-tasks/test/mutate.py` has the rest, and the measurements behind
   the default of half the cores).
 

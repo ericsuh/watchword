@@ -47,11 +47,15 @@ run = "swift format --in-place --recursive --configuration .swift-format Package
 
 [tasks.audit]
 description = "Supply-chain and memory-safety tripwires (docs/07-supply-chain.md, ADR 0001)"
-depends = ["audit:dependencies", "audit:memory-safety", "audit:actions", "audit:mise-pins"]
+depends = ["audit:dependencies", "audit:memory-safety", "audit:actions", "audit:mise-pins", "audit:known-flakes"]
 
 [tasks."audit:dependencies"]
 description = "Fail on any third-party package, binary target, plugin, unsafe flag or non-Swift source"
 run = ".github/scripts/assert-no-dependencies.sh"
+
+[tasks."audit:known-flakes"]
+description = "Fail on a known-flakes entry older than 14 days: fix the flake's root cause, or renew the entry with a reason"
+run = "PYTHONDONTWRITEBYTECODE=1 python3 -I mise-tasks/test/known_flakes.py check mise-tasks/test/known-flakes.txt"
 
 [tasks."audit:unsafe"]
 description = "Fail on unsafe constructs outside SecureMemory, including ones the compiler does not flag"

@@ -265,9 +265,16 @@ class ResolvedPackagesTests(AppTaskTestCase):
         self.assertEqual(self.actions(), ["-resolvePackageDependencies"])
 
     def test_passing_tests_do_not_excuse_another_commit(self):
-        # A passing run as xcodebuild prints it: the flaky-test report fails a run whose results it cannot read.
+        # A passing run as xcodebuild prints it and as the bundle's tree holds it: the flaky-test report fails a run
+        # whose results it cannot read from both.
         output = self.write(
             "output.txt", "Test Case '-[WatchwordMacUITests.OnboardingTests testCreate]' passed (1.2 seconds).\n")
+        tests = {"testNodes": [{"nodeType": "UI test bundle", "name": "WatchwordMacUITests", "children": [
+            {"nodeType": "Test Suite", "name": "OnboardingTests", "children": [
+                {"nodeType": "Test Case", "name": "testCreate()", "nodeIdentifier": "OnboardingTests/testCreate()",
+                 "result": "Passed"}]}]}]}
+        self.write("tests.json", json.dumps(tests))
+        self.install("xcrun", f'#!/bin/sh\n[ "$1 $2" = "xcresulttool get" ] && cat "{self.path("tests.json")}"\nexit 0\n')
         result = self.task("test", usage_platform="macos", STUB_OUTPUT=output)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.actions(), ["-resolvePackageDependencies", "test"])

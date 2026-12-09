@@ -749,11 +749,12 @@ VaultSession", the screen models in "Screen models: sharing", and the adversaria
   tests that fail before it, before any code changes (`CLAUDE.md`, "Fixes: write the rule and the approach down
   first"). Reviews check the code against that written rule.
 - A flaky test is a bug. The retry CI makes is a safety net that reports what it caught, and its pass counts only for
-  a test `mise-tasks/test/known-flakes.txt` names with the branch fixing its root cause, never for an adversarial
-  test; each test that needed it is fixed at its root cause on its own branch, never by a longer timeout, a sleep or a
-  skip.
-- Mutants are run with `mise run test:mutate`, each in a warm copy of HEAD outside the checkout (kept between runs,
-  removed by `--clean-slots`), never by editing a checkout and restoring it.
+  a test `mise-tasks/test/known-flakes.txt` names with the branch fixing its root cause, for 14 days from the entry's
+  date (renewed only with a reason), never for an adversarial test; each test that needed it is fixed at its root
+  cause on its own branch, never by a longer timeout, a sleep or a skip.
+- Mutants are run with `mise run test:mutate`, each in a warm copy of HEAD in a private directory of the user's cache
+  (kept between runs, removed by `--clean-slots`), never by editing a checkout and restoring it; a kill is a failed
+  test of the mutant's filter, named in the run's xUnit files.
 - A pull request that adds or changes a screen adds it to the screenshot tour (`04-test-plan.md` §5.1: one
   `Screens.capture` line in `ScreenshotTourTests`) and carries the `screenshots` label, so its screens are captured
   on both platforms and linked from the pull request for review by eye (`screenshots.yml`).

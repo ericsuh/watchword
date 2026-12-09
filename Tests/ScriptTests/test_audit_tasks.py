@@ -312,7 +312,7 @@ class MisePinsTests(support.ScriptTestCase):
         with open(os.path.join(support.ROOT, ".github", "workflows", "ci.yml"), encoding="utf-8") as handle:
             workflow = handle.read()
         lint = workflow[workflow.index("\n  lint:\n") : workflow.index("\n  app-tests:\n")]
-        for task in ("audit:actions", "audit:mise-pins", "test:scripts"):
+        for task in ("audit:actions", "audit:mise-pins", "audit:known-flakes", "test:scripts"):
             with self.subTest(task=task):
                 self.assertIn(f"        run: mise run {task}\n", lint)
         needs = next(line for line in workflow.splitlines() if line.strip().startswith("needs: [package-tests"))

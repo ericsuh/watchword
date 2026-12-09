@@ -19,17 +19,21 @@ Where it reads, both, and it believes neither alone: the result bundle's test tr
 test-results tests`), where a test case's runs are its `Repetition` (or `Test Case Run`) nodes and a test with a failed
 run and a passed run passed only on its retry, whatever order the runs are listed in; and xcodebuild's own output:
 `Test Case '-[Module.Class test]' failed (…)` and `Test case 'Class.test()' failed on '…' (…)`, the same per test (a
-hang or a crash counts as a failure of the test that was running). The report is their union. Where both can be read
-and they disagree about a test both mention (one shows it failing then passing, the other does not), the run fails:
-a parser that misreads Xcode's tree must not become "no test passed only on retry". A test the output never mentions
-is no disagreement: Swift Testing's lines name a test by its display name, which is not an identifier, so the output
-is read for XCTest's lines only (the app's UI tests are XCTest). A run where neither source can be read fails too: no
-output is not "no flaky tests". Identifiers are compared with the output's newer form, `Class/test()`, standing for
-the tree's `Bundle/Class/test()`.
+hang or a crash counts as a failure of the test that was running). app:test calls this only for a run with retries on,
+and whether a retry happened is what the two sources are there to say, so both are required: a tree that is missing
+(xcresulttool failed), is not JSON, holds no test case, or holds a node type outside Xcode's schema (a format this
+parser does not know), and an output that is missing or names no test's result, each fails the run, whatever the
+other source says (merge-gate review of PR #26, round 2: either alone let a format change pass a retried test in
+silence). The report is their union. Where they disagree about a test both mention (one shows it failing then
+passing, the other does not), the run fails: a parser that misreads Xcode's tree must not become "no test passed only
+on retry". A test the output never mentions is no disagreement: Swift Testing's lines name a test by its display name,
+which is not an identifier, so the output is read for XCTest's lines only (the app's UI tests are XCTest). Identifiers
+are compared with the output's newer form, `Class/test()`, standing for the tree's `Bundle/Class/test()`.
 
 Everything read is a test run's output: files are capped, links are not followed, identifiers are cut to one line
-and escaped before they reach a workflow command or Markdown. Exits 0 when every test that needed the retry is a listed
-known flake and the sources agree, 1 otherwise; app:test fails the platform's run on 1 (or 2, a usage error).
+and escaped before they reach a workflow command or Markdown. Exits 0 when both sources were read, they agree, and
+every test that needed the retry is a listed known flake whose entry is no more than 14 days old (known_flakes.py), 1
+otherwise; app:test fails the platform's run on 1 (or 2, a usage error).
 """
 
 import argparse
@@ -57,6 +61,12 @@ MAX_LOG_BYTES = 256 << 20
 MAX_IDENTIFIER = 300
 RUN_NODES = ("Repetition", "Test Case Run")
 BUNDLE_NODES = ("Unit test bundle", "UI test bundle")
+# Every node type of Xcode's schema for `xcresulttool get test-results tests` (Xcode 16 and later). A node of any other
+# type means the format moved, and a retry may sit under it unseen: the tree is then not read at all.
+NODE_TYPES = frozenset((
+    "Test Plan", "Unit test bundle", "UI test bundle", "Test Suite", "Test Case", "Device", "Test Plan Configuration",
+    "Arguments", "Repetition", "Test Case Run", "Failure Message", "Source Code Reference", "Attachment",
+    "Expression", "Test Value", "Runtime Warning"))
 # `Test Case '-[WatchwordUITests.OnboardingTests testUnlock]' failed (12.3 seconds).`
 LEGACY = re.compile(r"Test Case '-\[([^\s.\]]+)\.([^\s\]]+) ([^\s\]]+)\]' (passed|failed) \(")
 # `Test case 'OnboardingTests.testUnlock()' failed on 'My Mac - Watchword (123)' (12.3 seconds)`
@@ -79,7 +89,8 @@ def readable(path, limit):
 
 
 def from_tests(path):
-    """The identifiers of tests whose runs include a failure and a pass, or None if the file cannot be read."""
+    """The identifiers of tests whose runs include a failure and a pass, or None if the file cannot be read or is not
+    a tree this parser knows: no test case in it, or a node whose type is not in Xcode's schema."""
     if not readable(path, MAX_TESTS_BYTES):
         return None
     try:
@@ -89,22 +100,23 @@ def from_tests(path):
         return None
     if not isinstance(document, dict) or not isinstance(document.get("testNodes"), list):
         return None
-    flaky = []
+    flaky, cases = [], 0
     stack = [(node, "") for node in reversed(document["testNodes"])]
     while stack:
         node, bundle = stack.pop()
-        if not isinstance(node, dict):
-            continue
+        if not isinstance(node, dict) or node.get("nodeType") not in NODE_TYPES:
+            return None
         kind, children = node.get("nodeType"), node.get("children")
         children = children if isinstance(children, list) else []
         if kind in BUNDLE_NODES and isinstance(node.get("name"), str):
             bundle = node["name"]
         if kind == "Test Case":
+            cases += 1
             outcomes, runs = set(), list(children)
             while runs:
                 run = runs.pop()
-                if not isinstance(run, dict):
-                    continue
+                if not isinstance(run, dict) or run.get("nodeType") not in NODE_TYPES:
+                    return None
                 if run.get("nodeType") in RUN_NODES:
                     outcomes.add(run.get("result"))
                 more = run.get("children")
@@ -116,7 +128,7 @@ def from_tests(path):
                     flaky.append(f"{bundle}/{name}" if bundle else name)
             continue
         stack.extend((child, bundle) for child in reversed(children))
-    return flaky
+    return flaky if cases else None
 
 
 def from_log(path):
@@ -210,20 +222,30 @@ def main(arguments):
 
     tree = from_tests(options.tests) if options.tests else None
     log = from_log(options.log)
-    disagreements = []
-    if tree is None and log is None:
-        print(f"::error title=Flaky test::{command_data(platform)}: could not tell which tests passed only on retry; "
-              "neither the result bundle nor xcodebuild's output could be read")
-        return 1
+    unread = []
     if tree is None:
-        flaky, source = log[0], "xcodebuild's output"
-        print(f"{platform}: the result bundle's test tree could not be read; retries read from xcodebuild's output")
-    elif log is None:
-        flaky, source = tree, "the result bundle"
-        print(f"{platform}: xcodebuild's output names no test's result; the result bundle was not cross-checked")
-    else:
-        flaky, disagreements = combine(tree, log)
-        source = "the result bundle and xcodebuild's output"
+        unread.append(f"the result bundle's test tree could not be read (xcresulttool failed: see "
+                      f"{platform}.tests.err) or is in a form this report does not know (no test case, or a node type "
+                      f"outside Xcode's schema: compare {platform}.tests.json with flaky-tests.py)")
+    if log is None:
+        unread.append("xcodebuild's output is missing or names no test's result")
+    if unread:
+        for reason in unread:
+            message = f"{platform}: could not tell which tests passed only on retry: {reason}"
+            print(f"::error title=Flaky test::{command_data(message)}")
+        # What the one source that could be read shows is still reported, so that no retried pass goes unseen.
+        shown = list(dict.fromkeys(one_line(identifier) for identifier in (tree if log is None else log[0]) or ()))
+        with open(options.out, "a", encoding="utf-8") as handle:
+            for identifier in shown:
+                handle.write(f"{platform}: {identifier}\n")
+        for identifier in shown:
+            message = (f"{platform}: {identifier} passed only on retry, by the one source that could be read, which "
+                       "is not trusted alone")
+            print(f"::error title=Flaky test::{command_data(message)}")
+        print(f"{platform}: both the result bundle and xcodebuild's output are needed; neither is trusted alone")
+        return 1
+    flaky, disagreements = combine(tree, log)
+    source = "the result bundle and xcodebuild's output"
     flaky = list(dict.fromkeys(one_line(identifier) for identifier in flaky))
     for disagreement in disagreements:
         print(f"::error title=Flaky test::{command_data(f'{platform}: {one_line(disagreement)}')}")
@@ -236,11 +258,15 @@ def main(arguments):
         print(f"::error::{command_data(f'{platform}: the known-flakes list cannot be used: {problem}')}")
     listed, refused = [], []
     for identifier in flaky:
-        cause = known_flakes.root_cause(entries, identifier)
-        if cause is None or known_flakes.is_adversarial(identifier):
-            refused.append(identifier)
+        entry = known_flakes.find(entries, identifier)
+        if entry is None or known_flakes.is_adversarial(identifier):
+            refused.append((identifier, f"it is not in {os.path.normpath(options.known_flakes)}. Fix it at its root "
+                                        "cause, or add it there with the branch or issue that fixes it (CLAUDE.md, "
+                                        "\"Flaky tests are bugs\")"))
+        elif known_flakes.expired(entry):
+            refused.append((identifier, known_flakes.expiry_message(identifier, entry)))
         else:
-            listed.append((identifier, cause))
+            listed.append((identifier, entry.cause))
 
     if not flaky:
         print(f"{platform}: no test passed only on retry (read from {source})")
@@ -251,10 +277,8 @@ def main(arguments):
     for identifier, cause in listed:
         message = f"{platform}: {identifier} passed only on retry (a known flake; root cause: {cause})"
         print(f"::warning title=Flaky test::{command_data(message)}")
-    for identifier in refused:
-        message = (f"{platform}: {identifier} passed only on retry, which does not count: it is not in "
-                   f"{os.path.normpath(options.known_flakes)}. Fix it at its root cause, or add it there with the "
-                   "branch or issue that fixes it (CLAUDE.md, \"Flaky tests are bugs\")")
+    for identifier, reason in refused:
+        message = f"{platform}: {identifier} passed only on retry, which does not count: {reason}"
         print(f"::error title=Flaky test::{command_data(message)}")
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
@@ -266,8 +290,9 @@ def main(arguments):
             for identifier, cause in listed:
                 handle.write(f"- `{identifier.replace('`', chr(39))}`: known flake, root cause "
                              f"`{cause.replace('`', chr(39))}`\n")
-            for identifier in refused:
-                handle.write(f"- `{identifier.replace('`', chr(39))}`: **not listed: fails the run**\n")
+            for identifier, _ in refused:
+                kind = "expired entry" if known_flakes.find(entries, identifier) else "not listed"
+                handle.write(f"- `{identifier.replace('`', chr(39))}`: **{kind}: fails the run**\n")
     print(f"{platform}: {len(flaky)} tests passed only on retry (read from {source}); listed in {options.out}")
     return 1 if refused or disagreements else 0
 
