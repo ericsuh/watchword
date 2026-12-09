@@ -144,12 +144,19 @@ extension VaultSession {
     /// The key bands of `vaultID` are sealed under now. A vault the account's directory does not list is
     /// `trustedKeyUnavailable` (`requireBandDirectoryListing`; merge gate r1 on PR #25, finding 2): the engine asks
     /// this before it lists anything, so its pass over such a vault stops there, reported, and a publish stops at it
-    /// too. The directory is read after the shared-vault check, and the keys again after the read (§7.6). The Personal
-    /// vault, which `vaultDirectory` always lists, is not read for.
+    /// too. The directory is read after the shared-vault check, and the keys again after the read (§7.6), whatever it
+    /// answered: a lock that lands during the read is `locked`, not the `trustedKeyUnavailable` of the listing it
+    /// read, as in `bandKeys` (merge gate r2 on PR #25, finding 5). The Personal vault, which `vaultDirectory` always
+    /// lists, is not read for.
     func bandCurrentKeyID(vaultID: UUID) async throws -> UUID {
         let (_, listing) = try await bandKeys(vaultID)
         if vaultID != listing.personalVaultID {
-            try await requireBandDirectoryListing(vaultID, account: listing)
+            do {
+                try await requireBandDirectoryListing(vaultID, account: listing)
+            } catch SyncKeyringError.trustedKeyUnavailable {
+                _ = try syncKeys()
+                throw SyncKeyringError.trustedKeyUnavailable
+            }
         }
         let (keys, account) = try syncKeys()
         guard let vaultKey = currentVaultKey(vaultID, keys: keys, account: account) else {
@@ -161,8 +168,10 @@ extension VaultSession {
     /// `BandKeys.digest` under the vault key `keyID` of `vaultID`: any key of the vault this device holds, current or
     /// not, since a band is read under the key it was sealed with. The band key is derived and zeroised within the
     /// call. A key this device does not hold is `unknownKey` (it may arrive: the engine defers the band); a key it
-    /// holds for another vault is `authenticationFailed`, the band's bytes' fault (review K5-1, as the record level's
-    /// R10-2): key IDs are unique across vaults on a device (S38), so no grant can make that key this vault's.
+    /// holds for another vault is `authenticationFailed` (review K5-1, as the record level's R10-2): key IDs are unique
+    /// across vaults on a device (S38), so no grant can make that key this vault's. The engine reads that answer here
+    /// as the keyring's failure, a stop (`checkedBand`, `placedBand`), never a refusal of the band it remembers: that
+    /// refusal is `bandOpen`'s, where the bytes are (merge gate r2 on PR #25, finding 3).
     func bandDigest(of recordID: UUID, vaultID: UUID, keyID: UUID) async throws -> UInt64 {
         let (keys, _) = try await bandKeys(vaultID)
         guard let vaultKey = keys.vaultKeys[keyID] else { throw SyncKeyringError.unknownKey(keyID) }
@@ -300,10 +309,14 @@ extension VaultSession {
     /// the vault directory at every call) go through `bandStoreRead` (review K8-2, §7.11): a failure of local storage
     /// stops the sync and is never an answer about the band, so a `StorageFailure` is thrown and any other store error
     /// is `SyncKeyringError.other`. The registry's own answer that it cannot be evaluated
-    /// (`VaultError.deviceRegistryUnavailable`) stays `trustedKeyUnavailable`; until K8-2 every error there was.
+    /// (`VaultError.deviceRegistryUnavailable`) stays `trustedKeyUnavailable`; until K8-2 every error there was. No
+    /// account row is the same answer, nothing to trust (merge gate r2 on PR #25, finding 4): the row is A8's to delete
+    /// and not in the verification epoch, so it must not be `untrustedAuthor`, which the engine remembers for the
+    /// band's bytes, as it was. (`bandRegistry`'s `deviceRegistryUnavailable` is for the registry reads, which the
+    /// engine classifies apart; here it would be an error the port does not name, a stop claiming the keyring failed.)
     func bandVerify(_ signature: [UInt8], over message: [UInt8], author: UUID, vaultID: UUID) async throws {
         guard let account = try await bandStoreRead({ try await loadAccount() }) else {
-            throw SyncKeyringError.untrustedAuthor(author)
+            throw SyncKeyringError.trustedKeyUnavailable
         }
         let view: RegistryView
         do {

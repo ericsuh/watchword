@@ -122,13 +122,18 @@ actor KeyringReadStore: RecordStore {
 
     let base = InMemoryRecordStore()
     private var armed: (site: KeyringReadSite, error: any Error & Sendable)?
+    private var accountHidden = false
 
     func arm(_ site: KeyringReadSite, _ error: any Error & Sendable) { armed = (site, error) }
 
     func disarm() { armed = nil }
 
+    /// While hidden, the account's read answers no row, as after A8 deleted it (merge gate r2 on PR #25, finding 4).
+    func hideAccount(_ hidden: Bool) { accountHidden = hidden }
+
     func loadAccount() async throws -> AccountRecord? {
         if let armed, armed.site == .account { throw armed.error }
+        if accountHidden { return nil }
         return await base.loadAccount()
     }
     func record(_ key: RecordKey) async throws -> StoredRecord? { await base.record(key) }
@@ -550,6 +555,40 @@ struct VaultBandKeyringTests {
         try await verify()
     }
 
+    /// Merge gate r2 on PR #25, finding 4: with no account row (A8 deleted it), `verifyBand` has no registry and no
+    /// account key to trust, and answers `trustedKeyUnavailable`, which the band engine defers and never remembers,
+    /// as it answers a registry that cannot be evaluated. It answered `untrustedAuthor`, which the engine remembers
+    /// for the band's bytes, though the account row is not in the verification epoch (r1's finding 2 for the
+    /// directory). The engine cannot reach this today (its first question needs an unlocked session, which holds the
+    /// account), so the keyring is asked directly, over a relaunched, locked session that has not read the account.
+    @Test("with no account row, verifyBand answers trustedKeyUnavailable, never a refusal of the band's bytes")
+    func verifyBandWithNoAccountRow() async throws {
+        let store = KeyringReadStore()
+        let vault = TestVault(store: store)
+        try await vault.createAccount()
+        let vaultID = try #require(await vault.session.personalVaultID)
+        let deviceID = try #require(await vault.session.account?.deviceID)
+        let keyring = VaultBandKeyring(session: vault.session)
+        let keyID = try await keyring.currentKeyID(vaultID: vaultID)
+        let location = BandLocation(vaultID: vaultID, device: deviceID, index: 3)
+        let context = location.envelopeContext(keyID: keyID, bandCount: 32, counter: 1)
+        let envelope = try await keyring.sealBand(Array("band plaintext".utf8), context: context)
+        let message = BandObject.signedMessage(name: location.name, envelope: envelope)
+        let signature = try await keyring.signBand(message, author: deviceID)
+        await vault.session.lock()
+        let relaunched = vault.relaunched()
+        let verifier = VaultBandKeyring(session: relaunched.session)
+
+        await store.hideAccount(true)
+        await #expect(throws: SyncKeyringError.trustedKeyUnavailable) {
+            try await verifier.verifyBand(signature, over: message, author: deviceID, vaultID: vaultID)
+        }
+        #expect(await relaunched.session.account == nil, "nothing cached from a read that found no row")
+        // The answer was the row's, not the band's: with the row back, the same band verifies.
+        await store.hideAccount(false)
+        try await verifier.verifyBand(signature, over: message, author: deviceID, vaultID: vaultID)
+    }
+
     /// The digest's known answers are pinned in `BandKeysTests` against Python; this checks the session hands the
     /// vault key it names to that function, and that both devices of the account assign a record to the same band.
     @Test("both devices compute the same band digest, the one BandKeys gives for the vault key named")
@@ -625,6 +664,29 @@ struct VaultBandKeyringTests {
             await #expect(throws: SyncKeyringError.locked, "\(name)") { try await operation() }
             #expect(await session.keys == nil, "\(name)")
         }
+    }
+
+    /// Merge gate r2 on PR #25, finding 5: `currentKeyID` reads the account's directory for a vault other than the
+    /// Personal one (r1's finding 2), and a `lock()` that lands during that read wins as at every other suspension
+    /// (§7.6, `bandKeys`' rule): with the vault unlisted, the operation throws `locked`, not the
+    /// `trustedKeyUnavailable` of the listing it read. Without the lock the same unlisted vault is
+    /// `trustedKeyUnavailable`, so the hook rides the listing check.
+    @Test("a lock that lands while currentKeyID reads the directory for an unlisted vault wins: locked")
+    func lockDuringDirectoryCheck() async throws {
+        let fixture = try await UnreadMarkers.make()
+        let session = fixture.vault.session
+        // Markers and sharing state loaded, so the directory check is the operation's only read of the directory.
+        #expect(try await fixture.keyring.currentKeyID(vaultID: fixture.work) == fixture.workKey)
+        try await fixture.store.commit(
+            StoreChange(deletions: [RecordKey(recordID: fixture.work, kind: .vaultDirectory)]))
+        await #expect(throws: SyncKeyringError.trustedKeyUnavailable) {
+            _ = try await fixture.keyring.currentKeyID(vaultID: fixture.work)
+        }
+        await fixture.store.onNextDirectoryRead { await session.lock() }
+        await #expect(throws: SyncKeyringError.locked) {
+            _ = try await fixture.keyring.currentKeyID(vaultID: fixture.work)
+        }
+        #expect(await session.keys == nil)
     }
 
     /// Review K2-2: a session that has not configured sharing cannot read the sharing state, so with the markers

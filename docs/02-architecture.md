@@ -1731,9 +1731,11 @@ Built and tested on Linux only (swift-crypto over BoringSSL, ADR 0006).
   other is `unknownKey`, and one of another kind `BandKeyringError.notABand`. Opening uses whichever key of the vault
   the context names. A key this device does not hold is `unknownKey` (it may yet arrive: the engine defers the band);
   every other failure, a context of another kind included, is `authenticationFailed`, and so is a key ID this device
-  holds for another vault, at the open and at the band digest (review K5-1, as R10-2 is at the record level): S38 never
-  lets this vault's key in under that ID, so no wait can open the band, and the engine refuses it for its bytes and
-  remembers it rather than fetching it at every sync.
+  holds for another vault (review K5-1, as R10-2 is at the record level): S38 never lets this vault's key in under that
+  ID, so no wait can open the band. At `openBand`, where the band's bytes are, the engine refuses the band for its bytes
+  and remembers it rather than fetching it at every sync. The band digest answers the same `authenticationFailed` for
+  such a key, but there the engine takes the answer for the keyring's failure, a stop (`.other`: `checkedBand`, and
+  `placedBand` through `aboutTheCurrentKey`), and remembers nothing (merge gate r2 on PR #25, finding 3).
 - **Signatures.** `DualSignature` (the account key's and the device key's) over `name ‖ 0x00 ‖ envelope` under
   `SignatureDomain.syncBand` (raw value 12), a domain of its own: band and segment messages have the same shape, and the
   domain alone keeps a signature for one from verifying as the other. The keyring signs only a band named after its own
@@ -1781,7 +1783,12 @@ Built and tested on Linux only (swift-crypto over BoringSSL, ADR 0006).
   (an own band held, named in `ownBandsNotJoined`), nothing is remembered, and once the row is back the next sync joins
   the copy
   (`unlistedVaultStopsAndNeverRefusesTheOwnBand`). The engine switch is still to
-  run no band engine for such a vault (ADR 0011, "Phase 2 needs"), as defence in depth.
+  run no band engine for such a vault (ADR 0011, "Phase 2 needs"), as defence in depth. A `lock()` that lands while
+  `currentKeyID` reads the directory is `locked`, as at every other suspension, not the `trustedKeyUnavailable` of the
+  listing it read (merge gate r2 on PR #25, finding 5). The account row is not in the epoch either: with none (A8
+  deleted it), `verifyBand` has no registry or account key to trust and answers `trustedKeyUnavailable`, as for a
+  registry that cannot be evaluated, never `untrustedAuthor` (merge gate r2, finding 4; unreachable through the engine
+  today, whose first question needs an unlocked session, which holds the account).
 - **Shared vaults are refused** (`SyncKeyringError.notPermitted`, the port's own word for a vault it does not serve) by
   every keyed operation and by `verifyBand`, and list no trusted authors: a shared vault's objects are judged write by
   write against its chain (§8.10), and bands there need ADR 0011's write admission (decision 3) and P4, not built.

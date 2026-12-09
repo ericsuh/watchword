@@ -1814,6 +1814,9 @@ R20-2); and a vault the directory does not list is `trustedKeyUnavailable` at `c
 `untrustedAuthor`, which the engine took for the bytes' and, for this device's own band, refused the copy and wrote over
 it (review K8-2's open item; merge gate r1 on PR #25, finding 2): the directory is not in the verification epoch, so the
 pass stops before listing (a publish at its own question), or defers the band part-way, and nothing is remembered.
+Merge gate r2 on PR #25 closed the two cases left of that rule: no account row at `verifyBand` is
+`trustedKeyUnavailable` too, never `untrustedAuthor` (finding 4), and a lock during `currentKeyID`'s directory read is
+`locked` (finding 5).
 
 ## Deferred: retired-ID clean-up
 Decision 1 first let an administrator remove a retired ID's bands: hand on what the cleaner joined from them, rewrite
