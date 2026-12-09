@@ -907,9 +907,12 @@ later edit still supersedes); removed note lines planted under the IDs of anothe
 merges the record; canonically equivalent spellings of one value; stamps whose vector omits their own revision; cyclic, dangling,
 self-anchored and repeated note lines and a chain thousands deep; values filed under groups they do not belong to,
 unknown groups and second spellings; repeated field IDs, devices and stamps, and stamps that claim to supersede each
-other; records at the payload limit full of mutually incomparable values, of values sharing one vector, or of copies
-of one note-line ID, their cost counted (`MergeWork`) against stated bounds and against a record twice the size, never
-timed; a clock naming thousands of devices, deleted (the tombstone must still be accepted); the semilattice laws
+other; records at the payload limit full of mutually incomparable values, of vectors naming hundreds of devices
+(incomparable, or each covering the next), of values sharing one vector, of values beside as many discards, or of
+copies of one note-line ID, the cost of merging, resolving, editing and deleting them counted (`MergeWork`: lines,
+coverage checks and their walks, everything else read and written) against stated bounds and against a record twice
+the size, never timed, and the module's sources read to hold that nothing the merge does escapes the count
+(`countedWorkHasNoBypass`); a clock naming thousands of devices, deleted (the tombstone must still be accepted); the semilattice laws
 and "no honest value dropped unless a value of its group claims to supersede it" on randomly corrupted records
 (widened nightly); erasure summaries that overflow, lie or do not decode; and records that open to different items.
 `mergeOverThePayloadLimit` checks that the engine quarantines a version it cannot merge and carries on with the

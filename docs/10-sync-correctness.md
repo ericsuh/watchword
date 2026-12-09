@@ -70,11 +70,11 @@ shown as a conflict, and an edit that changes only the spelling is an edit. Hash
 (values equal byte for byte are canonically equal, so hash alike). A `Set<String>` (tags, excluded hosts) still holds
 one spelling of a member; comparing two of them compares the spelling each holds.
 
-**Canonical form.** `ItemState.init(_:origin:)` reads an `Item` and `ItemState.item` writes one, and the round trip is
-the identity on everything `ItemMerge` produces: the shown value of each group is a fixed function of its register (a
-deletion first, then the latest revision, then a fixed total order), conflicts and retained values are sorted in that
-total order, `fields` is the present fields in the stored order followed by any it does not list by ID, `notes` is the
-visible lines in document order, the history is sorted. So equal states have equal stored forms, and
+**Canonical form.** `ItemState.init(_:origin:work:)` reads an `Item` and `ItemState.item(work:)` writes one, and the
+round trip is the identity on everything `ItemMerge` produces: the shown value of each group is a fixed function of its
+register (a deletion first, then the latest revision, then a fixed total order), conflicts and retained values are
+sorted in that total order, `fields` is the present fields in the stored order followed by any it does not list by ID,
+`notes` is the visible lines in document order, the history is sorted. So equal states have equal stored forms, and
 `merge(a, a) == a` for anything this code wrote. Orders that break ties use `CanonicalWriter`, a length-prefixed
 encoding that is injective and does not depend on hashing order, a locale or a JSON encoder.
 
@@ -339,12 +339,38 @@ group, none superseding another and no two of equal weight (the worst case for t
 of a second — less than encoding and decoding the same payload as JSON takes. Copies of one note-line ID are joined
 in one pass, gathering every distinct text piece once and sorting once: folding them in one at a time re-split and
 re-sorted the text so far at each step, so a record holding 8,000 copies of one ID cost about 13 s of CPU every time
-it was read (Y32). The adversarial suite asserts this cost as counted work (`MergeWork`: line steps, coverage checks
-while reading and while joining, vector entries laid out), never as time, which measured the machine's load as much as
-the merge: each pair of distinct vectors of a group is checked at most once, ordering and joining lines stay within
-*n* log *n* of the lines and text pieces, and on a record twice the size the line steps, the join's checks and the layout
-grow at most 2.5 times and the read's checks at most 4.5 times (pairwise, no worse). The laws forbid truncating instead:
-"keep the first *k*" is not associative.
+it was read (Y32).
+
+The adversarial suite asserts this cost as counted work (`MergeWork`), never as time, which measured the machine's
+load as much as the merge. There is one implementation of each step and it takes the caller's counter: a counter is
+made only by a public entry point (`ItemMerge.merge`, `stamped`, `resolve`, `settle`, `canonical`, `NoteText.ordered`,
+...), which makes one and calls the counted function, and no counted function calls an entry point. The suite reads
+`Sources/WatchwordSync` to hold both rules, since a step that called an uncounted copy of itself did its work off the
+books with every count in bounds (review of PR #31). What is counted:
+
+- *note lines*: each line read, given to the ordering, placed, popped and checked for a cycle; each copy and text
+  piece joined; each line an edit splits and compares, and each cell of its table; each line written out as text;
+- *coverage checks* within one set of values (reading, applying a deletion) and between two (joining), each step of a
+  check's walk over the two vectors, and each vector entry laid out for them;
+- *everything else an item holds*, read, joined, edited, resolved and written: a step per group value, field, stamp,
+  conflict, retained value, discard, field-order ID, history entry and writer, one per entry each time a vector is
+  clamped, unioned or joined, and each sort.
+
+Deliberately not counted: a sort's comparisons (it is charged *n*⌈log₂ *n*⌉, since the number of comparator calls
+depends on the order hashing lays the input out in, and a count that differed between runs would bring back the flake
+a clock had), and what one comparison, hash or copy of a value costs, which is the value's size, charged when it was
+read; decoding the payload; and work of fixed size (the eight attribute groups). The bounds: each pair of distinct
+vectors of a group is checked at most once, each check walks at most both vectors, ordering and joining lines stay
+within *n* log *n* of the lines and text pieces, and everything else is at most six steps per part of the item, up to
+sorting. On a record twice the size every count grows at most 2.5 times and the read's checks at most 4.5 times
+(pairwise, no worse), for the merge, a resolution, an edit and a deletion applied; the walks are held to their bound
+only, since a walk's length depends on how hashing numbers the devices, except on a record whose vectors all name the
+same devices, where it must grow with them and no faster. The counts see only what is charged: a new loop over the
+item's parts that charges nothing is invisible to them, and the source check holds the plumbing (who makes a counter,
+who passes it on), not the charging, so a review of a new step asks what it charges. Counting found one step that was
+not linear: an edit of a group retained each superseded value after recomputing the coverage of the group's discards,
+so a record with thousands of each cost their product; the coverage is now computed once per group. The laws forbid
+truncating instead: "keep the first *k*" is not associative.
 
 ## 7. How this is checked
 

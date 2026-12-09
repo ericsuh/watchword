@@ -594,11 +594,12 @@ struct ItemMergeAuditTests {
                     removed: round % 4 == 0 && Int.random(in: 0..<5, using: &generator) == 0)
             }
             let normal = copies.map { $0.removed ? NoteText.removed($0, by: nil) : $0 }
-            let together = NoteText.join(normal)
+            var work = MergeWork()
+            let together = NoteText.join(normal, work: &work)
             var folded = normal[0]
-            for copy in normal.dropFirst() { folded = NoteText.join(folded, copy) }
+            for copy in normal.dropFirst() { folded = NoteText.join([folded, copy], work: &work) }
             var backwards = normal[normal.count - 1]
-            for copy in normal.dropLast().reversed() { backwards = NoteText.join(backwards, copy) }
+            for copy in normal.dropLast().reversed() { backwards = NoteText.join([backwards, copy], work: &work) }
             #expect(together == folded && together == backwards, "round \(round)")
             #expect(
                 NoteText.ordered(copies) == [together]
@@ -606,8 +607,9 @@ struct ItemMergeAuditTests {
         }
         // The same text everywhere stays as written, unsorted; texts that differ are kept line by line.
         let same = NoteLine(id: id, after: nil, text: "b\na")
-        #expect(NoteText.join([same, same, same]).text == "b\na")
-        #expect(NoteText.join([same, NoteLine(id: id, after: nil, text: "c")]).text == "a\nb\nc")
+        var work = MergeWork()
+        #expect(NoteText.join([same, same, same], work: &work).text == "b\na")
+        #expect(NoteText.join([same, NoteLine(id: id, after: nil, text: "c")], work: &work).text == "a\nb\nc")
     }
 
     /// Y33. The lines an edit inserts carry a nonce drawn for that edit, so that their IDs cannot be named by a
