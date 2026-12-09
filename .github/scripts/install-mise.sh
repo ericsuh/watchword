@@ -49,10 +49,10 @@ archive="$dest/mise.tar.gz"
 url="https://github.com/jdx/mise/releases/download/v${MISE_VERSION}/mise-v${MISE_VERSION}-${platform}.tar.gz"
 
 # At most four attempts, 5, 10 and 20 s apart. An attempt ends when it stops making progress, not when it is slow: 15 s
-# to connect, then under 10 KB/s for 30 s is a stall (curl exit 28, retried). The archive is about 40 MB, so a cap on
-# the whole transfer would fail a slow download that was working, and a retry only starts it again from nothing; a slow
-# one runs on, bounded by the job's timeout-minutes. Stalls and refusals fail the step within 4 × 45 + 35 = 215 s,
-# inside the shortest job's limit.
+# to connect, then under 10 KB/s for 30 s is a stall (curl exit 28, retried). The pinned archives are about 34 MB
+# (macOS) and 42 MB (Linux), so a cap on the whole transfer would fail a slow download that was working, and a retry
+# only starts it again from nothing; a slow one runs on, bounded by the job's timeout-minutes. Stalls and refusals fail
+# the step within 4 × 45 + 35 = 215 s, inside the shortest job's limit.
 readonly ATTEMPTS=4
 delays=(5 10 20)
 attempt=1

@@ -125,8 +125,9 @@ class InstallMiseTests(support.ScriptTestCase):
         self.assertEqual(self.read("summary"), "")
 
     def test_every_call_fetches_the_pinned_url_over_https_only_and_ends_on_a_stall_not_on_slowness(self):
-        """An attempt is bounded by a connect timeout and a low-speed limit, never by a total time: the archive is about
-        40 MB, and a total cap fails a slow download that was working, which a retry only starts again."""
+        """An attempt is bounded by a connect timeout and a low-speed limit, never by a total time: the pinned archives
+        are about 34 MB (macOS) and 42 MB (Linux), and a total cap fails a slow download that was working, which a retry
+        only starts again."""
         _, calls, _ = self.run_script(("504", 0, None), ("200", 0, "good"))
         url = f"https://github.com/jdx/mise/releases/download/v{self.version}/mise-v{self.version}-linux-x64.tar.gz"
         self.assertEqual(len(calls), 2)
