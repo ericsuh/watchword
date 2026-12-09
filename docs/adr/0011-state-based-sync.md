@@ -781,7 +781,20 @@ R17-2's silent repair and its cost (below), the entry grammar ("Phase 2 needs"),
 refuses an own version keeps it, the retry's refusal included, and counts on no later read of the band's copy (a pull
 alone, in `ownVersionRefusedPastAFullQuarantineStaysOnTheDevice`); an entry marked opened stays for a refusal of its
 bytes too (`openedEntryRefusedLaterStaysCarriedBeside(aboveTheCeiling:)`); and nothing the band check throws evicts,
-whatever its type (`RefusalSource.bandCheck`: an answer about the band's key, for PR #25's `band(of:)`, its review K9).
+whatever its type (round 19 tagged it `RefusalSource.bandCheck`, removed by R19-5 as inert: only `checkRecord` throws
+the ceiling). A nineteenth review (R19, of that fix) found one Low and seven Info findings. R19-1 (reproduced by a test
+that failed before its fix): the stash join took a former device ID's slot for a live carrier's and evicted its entry
+whatever the refusal, so a restore onto a build that carries the kind lost K6-1's version where the old ID's share of
+the quarantine was full, and kept it in the quarantine alone otherwise; a former ID's slot now keeps R18-1's rule
+(`formerIDsEntryStaysThroughACarryingRestore`). R19-6 (reproduced likewise): an own band's version refused for a reason
+that may be the reader's was kept in the stash only where the quarantine had no room, so with room it lived in the
+quarantine alone, which phase 1 never joins from, and never came back once a codec upgrade could open it; it is now
+kept for the band in the stash whatever the quarantine holds (`ownVersionRefusedWithRoomInTheQuarantineRejoins`).
+R19-2 and R19-3 are phase-2 requirements below (the screen's discard reaches stash entries; former IDs only from the
+signed migration chain). R19-4: U5's ceiling is part of the band format, and binding the writers to it is a phase-2
+requirement; the eviction it allows waits for the quarantine to hold the bytes, so it loses nothing either way. R19-5:
+`RefusalSource` removed. R19-7: comments rewrapped. R19-8: the missing tests (above, and
+`stateNamingNoDeviceIsTakenAsThisDevices`: a state saved before `device` existed records no former ID).
 R7-1, the earlier
 Medium, is
 older than the seventh round: a publish sealed a band before measuring it at least since the fifth, and only this
@@ -842,23 +855,25 @@ code follows this statement, and nothing else ends a carry).
   (review finding R17-2). A mark names only an entry its own slot holds (the same load drops any other, and every mark
   on another carrier's slot but a former device ID's of this state, a restore's: review findings R16-2, R17-4 and
   R18-2), so a mark keeps an entry and never adds one. An entry of a slot this device writes into its bands (its own,
-  and a retired carrier's) leaves it for a refusal only where the refusal is its bytes' alone (U5's ceiling, which no
-  writer of any build passes), only once the quarantine holds those bytes, never where it is marked opened, and then
-  from every such slot, with its marks, in the run that refuses it (the stash join or a band's record loop; the retry
-  and the parking loop refuse nothing for the bytes alone), and is never brought back (review findings R16-3, R17-3,
-  R18-1 and R18-4). An entry that does not parse leaves the stash join as well, dropped, since the quarantine keeps
-  records (R17-3; see R18-7 in "Phase 2 needs"). A refusal that may be the reader's (`recordDoesNotOpen`: a codec too
-  old, a key squatted, R10-6 and R11-3; `recordContextMismatch`: a later schema) takes nothing out, nor does a copy that
-  misfiled it (`wrongBand`). A build that does not carry the kind hands them on unread, as every entry of a kind it does
-  not carry (departure 9), and an upgrade joins those that open; the rest stay, as below ("A version no reader can
-  open").
+  and a retired carrier's), or of a former device ID's slot (a restore's own, review finding R19-1), leaves it for a
+  refusal only where the refusal is its bytes' alone (U5's ceiling, part of the band format, so no reader of this
+  format passes the bytes: review finding R19-4), only once the quarantine holds those bytes, never where it is marked
+  opened, and then from every such slot, with its marks, in the run that refuses it (the stash join or a band's record
+  loop; the retry and the parking loop refuse nothing for the bytes alone), and is never brought back (review findings
+  R16-3, R17-3, R18-1 and R18-4). An entry that does not parse leaves the stash join as well, dropped, since the
+  quarantine keeps records (R17-3; see R18-7 in "Phase 2 needs"). A refusal that may be the reader's
+  (`recordDoesNotOpen`: a codec too old, a key squatted, R10-6 and R11-3; `recordContextMismatch`: a later schema) takes
+  nothing out, nor does a copy that misfiled it (`wrongBand`). A build that does not carry the kind hands them on
+  unread, as every entry of a kind it does not carry (departure 9), and an upgrade joins those that open; the rest stay,
+  as below ("A version no reader can open").
 
   A record that does not open here, or whose envelope names another place, is refused, and never written under this
   device's signature (departure 7): it is kept in the quarantine. It may still be a genuine version (R10-6, R11-3, a
-  later schema), so from an own band it also stays on the device where the quarantine had no room: kept for the band
-  in the stash, unopened (as a version whose admission failed), and past that share the band is held (review finding
-  R18-1). Only a record above U5's ceiling is dropped past the quarantine's share, counted (`quarantineFull`): no writer
-  made it.
+  later schema), so from an own band it is also kept for the band in the stash, unopened (as a version whose admission
+  failed), whatever the quarantine holds, and past that share the band is held (review findings R18-1 and R19-6): in
+  the stash it is admitted again at every pull and joins once it opens, where the quarantine alone waits for phase 2.
+  Only a record above U5's ceiling is dropped past the quarantine's share, counted (`quarantineFull`): no reader of
+  this format passes it, and its writer's store keeps the row (binding writers to the ceiling is phase 2's, R19-4).
 - *Only what this device opened goes into its bands* (decision 7; review finding R10-1). Of a kind this device carries,
   an entry the stash keeps for an own band (carried beside the store's row or handed on; alone in its slot or beside
   others; carried by this device or by a device revoked here) is written only once `admit` has succeeded for its bytes
@@ -1271,9 +1286,8 @@ still holds everything it held; that needs a design.
   authenticated context.
 - *Stale quarantine entries stay until the person discards them* (review finding R7-2's cost, and R8-1): a version
   that a later one of its writer supersedes is no longer released by it, so it waits for its own bytes or the
-  quarantine's screen. For this device's own band that costs nothing (a parked version is in the stash too, and a
-  version refused for a reason that may be the reader's is kept there, unopened, once the share is full: review finding
-  R18-1). For
+  quarantine's screen. For this device's own band that costs nothing (a parked version is in the stash too, and so is a
+  version refused for a reason that may be the reader's, unopened: review findings R18-1 and R19-6). For
   another carrier, its stale entries count against that carrier's share of the quarantine
   (`maximumQuarantinedPerDevice`, 256), and once that is full a later version refused from its bands is not kept here
   (`quarantineFull`, reported with the carrier, `quarantineFullCarriers`); it stays on the carrier's bands, which are
@@ -1332,9 +1346,12 @@ still holds everything it held; that needs a design.
   until they fill the share, spends storage and that share on them meanwhile, and needs no persisted per-band hold,
   which the bounded hold would. Its
   exits are the invariant's: a join, an erasure that saw it, the person (phase 2's screen). A restore under a new
-  device ID keeps the marks on its earlier ID's slots (`BandSyncState.formerDevices`, review finding R18-2), but phase
-  1 hands those slots on only once the person retires the old ID, a live carrier's slots staying on its own bands;
-  until then they are kept here. The marks are settled again before each band's counter reservation (R17-2): in a
+  device ID keeps the marks on its earlier ID's slots (`BandSyncState.formerDevices`, review finding R18-2), and the
+  stash join takes an entry out of them only as out of an own slot (review finding R19-1), but phase 1 hands those slots
+  on only once the person retires the old ID; until then they are kept here. A state saved before it recorded its owner
+  (`device`) is taken as the loading device's and records no former ID (review finding R19-8), so a restore of such a
+  backup keeps no marks of the old ID's slots: accepted, since no released state lacks `device`. The marks are settled
+  again before each band's counter reservation (R17-2): in a
   release build that repair is silent (no report field: it is unreachable by construction, the load having settled,
   and a counter of it could not be tested in CI, whose debug builds trap first; the evidence that it repairs is round
   18's manual release-configuration run), and it costs one pass over the stash per band attempt, so `bandCount` passes
@@ -1491,17 +1508,26 @@ as no state (A8, R13-5's residual), and a decoder that drops fields it does not 
 row; the entry grammar (`readEntry`'s flags and length bounds) is part of that format, so a stash entry a build cannot
 read makes the row one of a later format, refused whole, never an entry to drop (review finding R18-7); the loader keeps
 a mark only on an entry its own slot holds, and none on another carrier's slot but a former device ID's, which it
-records only from a state row that verifies as that ID's, and the marks are settled again before every write, in a
+records only where the verified device-migration record (`AccountRecord.migration`, `SignatureDomain.deviceMigration`)
+or the restored chain (`SharingStateKey.restoredChain`, the `WWRC` rows) names it, never from a state row's `device`
+field alone, since a sibling device's genuine row verifies under the session's signature too (Z206, Z211, Z216; review
+finding R19-3), and the marks are settled again before every write, in a
 release build too (`settleMarks`, done here: review findings R16-2, R17-4, R17-2 and R18-2), with a diagnostic counter
 of what that last settling repaired, once a state written by another build can make it act (R18-6); the restore flow
 (decision 2) re-keys the earlier ID's own slots, marks included, to the new ID at enrolment, so that its bands carry
-them before the person retires the old ID (R18-2); and losing `unplacedOwnWrites`
+them before the person retires the old ID (R18-2), and only the slots of an ID that chain names (re-keying a sibling's
+slots as own would sign and hand on its entries, R19-3); `VaultSession`'s saves and merges refuse a version above the
+band format's ceiling (`maximumVersion`, never raised without a format bump), which `nextRevision` and the metadata
+merger do not today (they stop at `UInt64.max`; note I3's baseline near the ceiling reaches it), and the band publish
+checks it of the store rows it writes (review finding R19-4); and losing `unplacedOwnWrites`
 costs no version, since the publish's scan finds every
 row this device wrote and has not published (`isUnpublishedOwnWrite`) and the set places only keys whose row is now
 another device's later version containing the own write (on that writer's band) or erased by an erasure that had seen
 it (on its author's band), so at most that band's rewrite; metadata and scan status in bands go through
 `VaultSyncAdapter.rowDoesNotOpen`, which reads `openMetadata`'s and `openScanStatus`'s shape failures as the row's
-(`recordMismatch`, done here: review finding R11-4); the quarantine's screen, and,
+(`recordMismatch`, done here: review finding R11-4); the quarantine's screen, whose discard reaches the stash's
+entries (own, retired and former slots) as well as the quarantine's, since an entry refused for a reason that may be
+the reader's stays there for good otherwise (review finding R19-2), and,
 once the quarantine is authenticated, its entries of a carried kind joined as the stash's are (review finding R8-1);
 staging while locked; the write admission of decision 3 and P4; re-banding under a rotated key, handing on by record;
 paging through an own band's copies; a U5 baseline one signer cannot set; what a device does when a band's join passes

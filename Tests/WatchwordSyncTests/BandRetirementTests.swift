@@ -246,10 +246,10 @@ struct BandRetirementTests {
     /// Review finding NEW-2: a version that learns a kind joins what its stash kept of it, through the checks every
     /// record takes. Here R was revoked before A's first sync of the later version, so R's record is in none of A's
     /// bands yet, and R's bands are fetched no more: only the stash holds it, and the hand-on writes it from the store.
-    /// A record whose envelope does not open at the schema version A now carries (an honest schema skew) is refused, kept
-    /// aside with its carrier, and stays in the stash (review finding R18-1): the refusal may be the reader's, the version
-    /// is genuine, and the retired carrier's slot is the only copy A holds, so it stays there, held from A's bands (it did
-    /// not open here) and admitted again at every pull, where round 18 left it in the quarantine alone.
+    /// A record whose envelope does not open at the schema version A now carries (an honest schema skew) is refused,
+    /// kept aside with its carrier, and stays in the stash (review finding R18-1): the refusal may be the reader's, the
+    /// version is genuine, and the retired carrier's slot is the only copy A holds, so it stays there, held from A's
+    /// bands (it did not open here) and admitted again at every pull, where round 18 left it in the quarantine alone.
     @Test("a version that learns a kind joins what its stash kept of it", arguments: [1, 2] as [UInt64])
     func learnedKindJoinsTheStash(_ schemaVersion: UInt64) async throws {
         let household = await H.make(1)
