@@ -96,13 +96,13 @@ struct AdversarialItemMergeTests {
     /// clock: a time limit measured how busy the machine was as much as the merge, failing a correct merge under load
     /// and passing a regressed one on an idle machine. Each cost test checks the counts against a stated function of
     /// the input and against the counts on an input twice the size, so a step that grows faster than it may fails on
-    /// every machine, every run. The counts are exact functions of the input — none depends on the order a set
-    /// iterates in (`countsDoNotDependOnHashOrder`, `coverageOrderIsCanonical`) — so the inputs need only be large
-    /// enough to tell the growth rates apart: the counted checks run on records an eighth of the payload limit's size and
-    /// twice that (`costScales`), and the payload limit itself in one merge per record, checked for what it keeps.
-    /// The counts see only charged work: `countedWorkHasNoBypass` holds the plumbing (who makes a counter, who passes
-    /// it on), not the charging, so a self-contained helper that charges nothing is invisible to both, and a review
-    /// of a new step asks what it charges (docs/10-sync-correctness.md §6).
+    /// every machine, every run. The counts are exact functions of the input — none depends on the order a set iterates
+    /// in (`countsDoNotDependOnHashOrder`, `coverageOrderIsCanonical`) — so the inputs need only be large enough to
+    /// tell the growth rates apart: the counted checks run on records an eighth of the payload limit's size and twice
+    /// that (`costScales`), and the payload limit itself in one merge per record, checked for what it keeps. The counts
+    /// see only charged work: `countedWorkHasNoBypass` holds the plumbing (who makes a counter, who passes it on), not
+    /// the charging, so a self-contained helper that charges nothing is invisible to both, and a review of a new step
+    /// asks what it charges (docs/10-sync-correctness.md §6).
     static func countedMerge(_ a: Item, _ b: Item) -> (merged: Item, work: MergeWork) {
         var work = MergeWork()
         let merged = ItemMerge.merge(a, origin: origin(a), b, origin: origin(b), work: &work)
@@ -298,19 +298,19 @@ struct AdversarialItemMergeTests {
     /// Threat: none from a record itself; this guards the guard. The bounds on counted work stand for what the
     /// insider's record (A4, any payload within the limit) costs only if the merge's steps charge the counter they are
     /// given. A step that called an uncounted copy of itself, or an entry point that makes and discards its own
-    /// counter, would do its work off the books: folding copies of one note line through such a copy brought back
-    /// Y32's quadratic join with every count in bounds and every ratio linear (review of PR #31), and so would a
-    /// function reference to an entry point (`let union = NoteText.merge`, `.map(NoteText.ordered)`: review of PR
-    /// #31, round 2), and so would a counter other than the caller's — `.init()`, `MergeWork.init()` or a copy of the
-    /// caller's counter charged in its place (round 3). So the module's sources are read, and three rules are held
-    /// (`SourceScan.check`): a `MergeWork` is made only in a public or package declaration (an entry point), spelt
-    /// `MergeWork()`, and the type is named nowhere else but as the parameter `work: inout MergeWork` and in its
-    /// charges; every declaration that takes `work: inout MergeWork` charges only that counter (`work` used only as
-    /// `&work`, a count or a label, and every `work:` argument exactly `&work`); and it uses an entry point only in
-    /// calls that pass the counter on, so that the call is the counted overload, or would not compile. This holds the plumbing, not the charging: a self-contained helper that does
-    /// its work without charging it makes no counter and calls no entry point, and is invisible here and to the count
-    /// bounds (docs/10-sync-correctness.md §6). `linesUnderOneID`'s lower bound on what joining the copies charges is
-    /// the one guard against that for Y32's step.
+    /// counter, would do its work off the books: folding copies of one note line through such a copy brought back Y32's
+    /// quadratic join with every count in bounds and every ratio linear (review of PR #31), and so would a function
+    /// reference to an entry point (`let union = NoteText.merge`, `.map(NoteText.ordered)`: review of PR #31, round 2),
+    /// and so would a counter other than the caller's — `.init()`, `MergeWork.init()` or a copy of the caller's counter
+    /// charged in its place (round 3). So the module's sources are read, and three rules are held (`SourceScan.check`):
+    /// a `MergeWork` is made only in a public or package declaration (an entry point), spelt `MergeWork()`, and the
+    /// type is named nowhere else but as the parameter `work: inout MergeWork` and in its charges; every declaration
+    /// that takes `work: inout MergeWork` charges only that counter (`work` used only as `&work`, a count or a label,
+    /// and every `work:` argument exactly `&work`); and it uses an entry point only in calls that pass the counter on,
+    /// so that the call is the counted overload, or would not compile. This holds the plumbing, not the charging: a
+    /// self-contained helper that does its work without charging it makes no counter and calls no entry point, and is
+    /// invisible here and to the count bounds (docs/10-sync-correctness.md §6). `linesUnderOneID`'s lower bound on what
+    /// joining the copies charges is the one guard against that for Y32's step.
     @Test("the merge's counters are made only at entry points, and every use of an entry point passes one on")
     func countedWorkHasNoBypass() throws {
         let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
