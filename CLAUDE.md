@@ -1380,9 +1380,10 @@ skipped this step kept adding bugs to the mechanisms they introduced; rounds tha
   (`mise run app:test <platform> --only-testing <id> --repeat 30`, or `mac-run.yml`'s `repeat` input from a cloud
   session; for a package test, `mise run test --no-retry --filter <id>` in a loop). The package tests aim to be
   deterministic (seeded randomness, an injected clock, no sleeps), but they flake too: a month of runs found four
-  (`AdversarialSharedVaultAttributionTests.lateRenameStoredAgain`, `ItemMergeLawTests`' random histories,
-  `AdversarialArchiveTests.lockWinsDuringArchiveDerivation`, `SyncSimulationTests`; the two that are not adversarial
-  are listed). Their re-run (`mise-tasks/test/rerun.py`) selects exactly the failed tests, from the xUnit files `swift
+  (`AdversarialSharedVaultTests/lateRenameStoredAgain()`, `LongRunningItemMergeLawTests/randomHistories(_:)`,
+  `AdversarialArchiveTests/lockWinsDuringArchiveDerivation()`, `LongRunningSyncSimulationTests/convergence(_:)`: type
+  names, which the list and a filter match, not the files' names; the two that are not adversarial are listed). Their
+  re-run (`mise-tasks/test/rerun.py`) selects exactly the failed tests, from the xUnit files `swift
   test --xunit-output` writes, and runs nothing when it cannot account for the whole failure (a crash, a target that
   reported failures with no failed test named, more than 20 failures). The gates that both frameworks and every
   adversarial suite ran read the first run, and an adversarial suite that failed there is an error whatever its re-run
