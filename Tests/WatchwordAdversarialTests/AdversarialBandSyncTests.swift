@@ -296,9 +296,16 @@ struct AdversarialBandSyncTests {
         configuration.maximumVersion = saved.version - 1
         let admission = await FakeItemMerger(keyring: a.keyring).admissionEpoch
         let keyringEpoch = await a.keyring.verificationEpoch(vaultID: H.vault)
-        #expect(
-            state.refusalEpoch
-                == keyringEpoch + [0xFE] + BandRefusalInputs(configuration: configuration).bytes + [0xFC] + admission)
+        // Built in typed steps: as one `+` chain of array literals, Swift 6.1 (the Xcode 16.4 leg) cannot type-check it.
+        func expectedEpoch(_ configuration: BandSyncConfiguration) -> [UInt8] {
+            var epoch: [UInt8] = keyringEpoch
+            epoch.append(0xFE)
+            epoch.append(contentsOf: BandRefusalInputs(configuration: configuration).bytes)
+            epoch.append(0xFC)
+            epoch.append(contentsOf: admission)
+            return epoch
+        }
+        #expect(state.refusalEpoch == expectedEpoch(configuration))
         #expect(try await older.pull().fetched == 0)
 
         // The reader's build raises the ceiling: the epoch moves, the band is read again, and the version joins.
@@ -309,9 +316,7 @@ struct AdversarialBandSyncTests {
         state = try await newer.currentState()
         #expect(state.accepted[name] != nil && state.refused[name] == nil)
         configuration.maximumVersion = 1 << 62
-        #expect(
-            state.refusalEpoch
-                == keyringEpoch + [0xFE] + BandRefusalInputs(configuration: configuration).bytes + [0xFC] + admission)
+        #expect(state.refusalEpoch == expectedEpoch(configuration))
     }
 
     /// The review's PoC7 (finding 8). A device of the account (a buggy client) signs a band holding a record entry for
