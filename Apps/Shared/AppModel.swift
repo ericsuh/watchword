@@ -501,7 +501,8 @@ final class AppModel {
             case screenRefused(String)
             /// The screen's session stopped (its `.failed` step), with what the screen says.
             case screenStopped(String)
-            /// The screen still waited for the other person after looking again this many times.
+            /// The screen still waited for the other person after looking again this many times (one: one look reads
+            /// their answer, `uiTestScreenTakesAnswer`).
             case screenStillWaiting(looks: Int)
             /// The screen did not take the scan: its step was unchanged afterwards (`cameraScanned`'s guard returned).
             case scanNotTaken
@@ -657,25 +658,24 @@ final class AppModel {
             }
         }
 
-        /// How many times `uiTestScreenTakesAnswer` has the screen look again before it fails the run. One look reads
-        /// the other person's answer off the in-memory board; the bound only stops a screen that never moves on.
-        private static let uiTestLooks = 3
-
         /// Returns once `screen` has taken what the other person just did (their answer, their invitation): its step
         /// has left waiting. The screen's own timer refresh, if one is running, may have read the board before they
-        /// acted, so it is let finish first; then, if the step is still waiting, the screen looks again, which it
-        /// does since it is neither working nor done waiting. A refresh the screen refused (its error line), a session
-        /// that stopped (`.failed`), and a screen still waiting after `uiTestLooks` looks each fail the run with the
-        /// reason (docs/04-test-plan.md §5).
+        /// acted, so it is let finish first; then, if the step is still waiting, the screen looks once more. One look
+        /// is enough: the other person's step has returned, their sync published it (`UITestPeer.checkPublished`), and
+        /// the board is in memory, so the look reads it; and the look is not skipped, since the screen is idle (its
+        /// `refresh` guards on `isWorking`) and nothing is awaited between the idle wait, the check and the call, all
+        /// on the main actor, so no timer refresh can start in between. Each screen's `refresh` reads the whole answer
+        /// in that one call (`AcceptInvitationModel`'s looks for their code again itself, then for the invitation). So
+        /// a screen still waiting after it is a regression, never absorbed by looking again: it fails the run, as do a
+        /// refresh the screen refused (its error line) and a session that stopped (`.failed`), each with the reason
+        /// (docs/04-test-plan.md §5).
         private func uiTestScreenTakesAnswer<Screen: SharingCodeScreen>(_ screen: Screen) async throws {
-            var looks = 0
-            while true {
-                await uiTestUntilIdle(screen)
-                guard screen.isWaiting else { break }
-                guard looks < Self.uiTestLooks else { throw UITestHookError.screenStillWaiting(looks: looks) }
-                looks += 1
+            await uiTestUntilIdle(screen)
+            if screen.isWaiting {
                 await screen.refresh()
                 if let message = screen.errorMessage { throw UITestHookError.screenRefused(message) }
+                await uiTestUntilIdle(screen)
+                if screen.isWaiting { throw UITestHookError.screenStillWaiting(looks: 1) }
             }
             if let failure = screen.failureMessage { throw UITestHookError.screenStopped(failure) }
         }

@@ -90,14 +90,14 @@
 
         /// Joins the account and syncs, so the app's Devices screen lists it after its own next sync.
         func join(kit: EmergencyKit) async throws {
-            try Self.checkPublished(try await enrolled(kit: kit).sync())
+            try await Self.checkPublished(syncing: try await enrolled(kit: kit))
         }
 
         /// Syncs, appends `suffix` to the title of every item not in the trash, and syncs again. No such item fails,
         /// as `makeImplausibleEdit` does, rather than reporting a rename that changed nothing.
         func renameItems(appending suffix: String, kit: EmergencyKit) async throws {
             let peer = try await enrolled(kit: kit)
-            try Self.checkPublished(try await peer.sync())
+            try await Self.checkPublished(syncing: peer)
             var renamed = 0
             for item in try await peer.items().items where !item.isTrashed {
                 var edited = item
@@ -106,23 +106,23 @@
                 renamed += 1
             }
             guard renamed > 0 else { throw Failure.noItemToEdit }
-            try Self.checkPublished(try await peer.sync())
+            try await Self.checkPublished(syncing: peer)
         }
 
         /// Changes the account password on the other device to `changedPassword` and publishes the change, so the
         /// app's next sync sees a password it has not been given (`passwordChangedOnAnotherDevice`).
         func changePassword(kit: EmergencyKit) async throws {
             let peer = try await enrolled(kit: kit)
-            try Self.checkPublished(try await peer.sync())
+            try await Self.checkPublished(syncing: peer)
             try await peer.changePassword(current: password, new: Self.changedPassword)
-            try Self.checkPublished(try await peer.sync())
+            try await Self.checkPublished(syncing: peer)
         }
 
         /// Edits the first live item `40` times without syncing in between, then publishes it: one version further
         /// above the vault's newest than `maximumVersionJump` allows, which the app holds aside (review finding U5).
         func makeImplausibleEdit(kit: EmergencyKit) async throws {
             let peer = try await enrolled(kit: kit)
-            try Self.checkPublished(try await peer.sync())
+            try await Self.checkPublished(syncing: peer)
             guard var item = try await peer.items().items.first(where: { !$0.isTrashed }) else {
                 throw Failure.noItemToEdit
             }
@@ -130,42 +130,96 @@
                 item.notes = "Edited elsewhere, \(round + 1) times"
                 item = try await peer.save(item)
             }
-            try Self.checkPublished(try await peer.sync())
+            try await Self.checkPublished(syncing: peer)
         }
 
-        /// A sync of theirs that returned instead of throwing, but published nothing, or stopped a stream, and says
-        /// so: the transport was unreachable or stopped the sync; the device has been revoked or is not registered; a
-        /// password change it has not been given; its stream's next number is taken, exhausted or not yet verified as
-        /// its own; or a stream stopped at a kind of record this version cannot read. Each fails the hook that synced,
-        /// rather than its `succeeded` claiming a change nobody else can see.
+        /// Syncs `session` (`syncAll`) and fails unless the sync could publish everywhere it should: a sync of theirs
+        /// that returned instead of throwing, but published nothing, or stopped a stream, says so in its report, and
+        /// that fails the hook that synced (`unpublished` names the reason) rather than its `succeeded` claiming a
+        /// change nobody else can see (docs/04-test-plan.md §5).
         ///
-        /// One flag is not checked, and a run shows why: `deferredUntilUnlock`, which the whole account's report also
-        /// sets for a vault this device holds no key for, whose engine only downloads. The other device of the app's
-        /// account has no sharing configured, so no ledger for a shared vault and no key for one, and the tour's
-        /// password change, after its sharing section has shared one vault and joined another, reports it while the
-        /// change itself was published (the app's next sync sees it) and so was every other vault (each hook's path
-        /// run on Linux in a scratch package, review of PR #32, round 4). Nothing here locks either session: no
-        /// `lock()`, and no auto-lock event (`recordActivity`, `handle`) is handed to them.
-        private static func checkPublished(_ report: SyncReport) throws {
-            if report.transportUnavailable || report.transportFailure != nil {
-                let why = report.transportFailure.map { "\($0)" } ?? "unavailable"
-                throw Failure.syncDidNotPublish("the transport: \(why)")
+        /// One kind of vault may only download, and only on a fact the session states after the sync: a shared vault
+        /// it holds with no verified ledger (`VaultInfo.isSharedUnavailable`), which by design has no current key here
+        /// (`sharedCurrentKey`), so its engine only downloads while every other vault publishes. The other device of
+        /// the app's account has no sharing configured, so after the tour's sharing section it holds the vault the
+        /// app shared and the one it joined that way, and its password change downloads there while the change
+        /// itself, and every other vault, is published (each hook's path run on Linux in a scratch package, reviews
+        /// of PR #32, rounds 4 and 5). The vaults are asked for only when some vault only downloaded, and a list that
+        /// cannot be had (a locked session's) excuses nothing.
+        private static func checkPublished(syncing session: VaultSession) async throws {
+            let report = try await session.syncAll()
+            let downloadOnly = report.vaults.filter(\.value.deferredUntilUnlock).keys
+            var closedSharedVaults: Set<UUID> = []
+            if !downloadOnly.isEmpty, let listed = try? await session.vaults(includingDeleted: true) {
+                closedSharedVaults = Set(
+                    listed.filter { $0.isSharedUnavailable && !$0.isOwnerDisputed && !$0.isPersonal }.map(\.id))
             }
-            if report.deviceRevoked { throw Failure.syncDidNotPublish("the device has been revoked") }
-            if report.deviceNotRegistered { throw Failure.syncDidNotPublish("the device is not registered") }
-            if report.awaitingNewPassword {
-                throw Failure.syncDidNotPublish("a password change it has not been given")
+            let reason = unpublished(
+                report, personalVaultID: await session.personalVaultID, closedSharedVaults: closedSharedVaults)
+            if let reason { throw Failure.syncDidNotPublish(reason) }
+        }
+
+        /// Why `report` shows a sync that did not publish everything it should, or `nil`: the transport was
+        /// unreachable or stopped it; the device's standing is not active (revoked, not registered, or a registry
+        /// that could not be evaluated); a password change it has not been given; a move of its sync records to a new
+        /// device ID that is incomplete; its own device key unreadable or a registration under way
+        /// (`ownDeviceKeyWait`); a stream's next number taken, not verified as its own or exhausted, or a stream
+        /// stopped at a kind of record this version cannot read; a shared vault's pass stopped (its transport, an ID
+        /// that does not commit, a key that could not be read, a later format, or a step that failed); a vault held
+        /// for a restore's carry or an unfinished take-out; and any vault that only downloaded, unless it is one of
+        /// `closedSharedVaults`, which the Personal vault never is.
+        ///
+        /// Every reason a sync is held to downloading as a whole (`mayWrite` false: locked, own key absent or
+        /// unreadable, a registration under way, standing not active, a new password awaited, a move incomplete)
+        /// sends every vault down the download-only branch, the Personal vault included, so a Personal vault that
+        /// only downloaded, or is missing from the report, fails whatever else the report says.
+        static func unpublished(
+            _ report: AccountSyncReport, personalVaultID: UUID?, closedSharedVaults: Set<UUID>
+        ) -> String? {
+            let total = report.combined
+            if total.transportUnavailable || total.transportFailure != nil {
+                return "the transport: " + (total.transportFailure.map { "\($0)" } ?? "unavailable")
             }
-            if let taken = report.ownStreamConflict {
-                throw Failure.syncDidNotPublish("its stream's number \(taken) is taken")
+            switch report.deviceStanding {
+            case .active: break
+            case .revoked: return "the device has been revoked"
+            case .unknown: return "the device is not registered"
+            case nil: return "its standing in the device registry could not be evaluated"
             }
-            if let unverified = report.ownStreamUnverified {
-                throw Failure.syncDidNotPublish("its stream's number \(unverified) is not yet verified as its own")
+            if report.registryUnavailable { return "the device registry is unavailable" }
+            if report.awaitingNewPassword { return "a password change it has not been given" }
+            if report.deviceMigrationIncomplete { return "a move of its sync records to a new device ID is incomplete" }
+            if let wait = report.ownDeviceKeyWait { return "waiting for its own device key (\(wait))" }
+            if let taken = total.ownStreamConflict { return "its stream's number \(taken) is taken" }
+            if let unverified = total.ownStreamUnverified {
+                return "its stream's number \(unverified) is not yet verified as its own"
             }
-            if report.ownStreamExhausted { throw Failure.syncDidNotPublish("its stream is exhausted") }
-            if report.requiresNewerVersion {
-                throw Failure.syncDidNotPublish("a stream stopped at a kind of record this version cannot read")
+            if total.ownStreamExhausted { return "its stream is exhausted" }
+            if total.requiresNewerVersion { return "a stream stopped at a kind of record this version cannot read" }
+            for (vaultID, shared) in report.sharing.sorted(by: { $0.key.uuidString < $1.key.uuidString }) {
+                let why =
+                    shared.transportFailure.map { "the transport: \($0)" }
+                    ?? (shared.deviceIDDoesNotCommit ? "its device ID does not commit to its account" : nil)
+                    ?? (shared.deviceKeyUnreadable ? "its device key could not be read" : nil)
+                    ?? (shared.requiresNewerVersion ? "its chain continues in a later format" : nil)
+                    ?? shared.failure
+                if let why { return "shared vault \(vaultID): \(why)" }
             }
+            if let held = report.publishingHeldForCarry.first { return "vault \(held) is held for a restore's carry" }
+            if let owed = report.takeOutUnfinishedSentNothing.first {
+                return "vault \(owed) sent nothing for an unfinished take-out"
+            }
+            guard let personalVaultID, let personal = report.vaults[personalVaultID] else {
+                return "the report has no Personal vault"
+            }
+            if personal.deferredUntilUnlock { return "it only downloaded, in every vault (the Personal vault too)" }
+            let unexcused = report.vaults.keys.filter {
+                report.vaults[$0]?.deferredUntilUnlock == true && !closedSharedVaults.contains($0)
+            }
+            if let vaultID = unexcused.min(by: { $0.uuidString < $1.uuidString }) {
+                return "vault \(vaultID) only downloaded, and is not a shared vault with no ledger on this device"
+            }
+            return nil
         }
 
         private func enrolled(kit: EmergencyKit) async throws -> VaultSession {
@@ -196,7 +250,7 @@
             let member = try await householdMember()
             try await member.acceptInvitation(
                 invitation, ownerEvidence: .safetyNumber(appBundle.fingerprint.safetyNumber))
-            try Self.checkPublished(try await member.sync())
+            try await Self.checkPublished(syncing: member)
         }
 
         // MARK: The other person at a vault sharing code session
@@ -251,7 +305,7 @@
             let member = try await householdMember()
             guard let invitation = try await member.sharingCodeInvitation() else { throw Failure.noInvitation }
             try await member.acceptInvitation(invitation)
-            try Self.checkPublished(try await member.sync())
+            try await Self.checkPublished(syncing: member)
         }
 
         /// They share a vault of their own and start a session for the app to join: the number and their screen's
@@ -315,7 +369,7 @@
             let member = try await householdMember()
             guard let checked = await member.sharingCodeStatus() else { throw Failure.noSession }
             _ = try await member.inviteThroughSharingCode(to: memberVaultID, as: .readWrite, checked: checked)
-            try Self.checkPublished(try await member.sync())
+            try await Self.checkPublished(syncing: member)
         }
 
         /// `status`, whose step must be one of `expected`: a session that stopped (`.failed`) or any other step fails,
@@ -349,7 +403,7 @@
                     board: board))
             await directory.publish(try await created.publicKeyBundle())
             // Publishes the account's registry, which the owner checks this account's signatures against.
-            try Self.checkPublished(try await created.sync())
+            try await Self.checkPublished(syncing: created)
             member = created
             return created
         }

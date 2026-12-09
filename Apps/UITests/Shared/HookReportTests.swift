@@ -5,6 +5,12 @@ import XCTest
 /// (docs/04-test-plan.md §5). No app is launched: the report is plain text, compiled into this bundle with the rest of
 /// `AccessibilityID`, and a parser that took a malformed or another run's value for this one would let a test pass on
 /// a run it never began.
+///
+/// XCTest, not Swift Testing (which CLAUDE.md asks of new suites), because of the tools around this bundle:
+/// `mise run app:test`'s flaky-test report (`mise-tasks/app/flaky-tests.py`) names a test that passed only on its retry
+/// from the result bundle or, failing that, from xcodebuild's XCTest lines alone (Swift Testing's name a test by its
+/// display name, not an identifier), and no Swift Testing test has yet run in `Apps/` on either Xcode of the matrix.
+/// This four-test parser check is not the place to try the first.
 final class HookReportTests: XCTestCase {
     private typealias Report = AccessibilityID.Debug.HookReport
 

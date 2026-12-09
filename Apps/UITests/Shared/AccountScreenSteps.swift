@@ -255,8 +255,13 @@ extension XCUIApplication {
     }
 
     /// What `reveal` has asked within one call: the window's frame (by its visibility check, and read again by
-    /// `underTopBar`), and the frontmost bar's foot (`.some(nil)` when there is no bar). Neither moves while a form
-    /// scrolls.
+    /// `underTopBar`), which does not move while the form scrolls, and the frontmost bar's foot (`.some(nil)` when
+    /// there is no bar), taken once a call at whatever height the bar has then. That foot can move afterwards: the
+    /// account sheets set no `navigationBarTitleDisplayMode` (only the scanner's is `.inline`), so their bars have
+    /// large titles, which collapse as the form scrolls. It only errs towards scrolling back, so `reveal` still
+    /// converges: a large-title bar shrinks as fast as the rows rise, so rows go under it only once it has collapsed
+    /// to its shortest, and a foot taken earlier is then at or below the real one; a row judged under it is scrolled
+    /// back, which only moves rows down, and at the form's top no row is under the bar at any height.
     struct TopBars {
         var window: CGRect?
         var foot: CGFloat??
