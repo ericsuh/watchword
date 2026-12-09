@@ -55,7 +55,7 @@ if spec.startswith("pid=,ppid=,pcpu=,ucomm="):
         time.sleep(8)
     # By CPU, as `-r` sorts. The device's processes descend from launchd_sim (500), a grandchild among them; the host's
     # own diagnosticd (600) has a device process's name and is not counted; a name may hold a space.
-    print("  502   501  50.0 Watchword")
+    print("  502   501  50.0 Watchword       ")  # ps pads the name to its column
     print("  600     1  30.0 diagnosticd")
     print("  501   500  25.0 SpringBoard")
     print("  700     1  12.0 Google Chrome He")
@@ -451,6 +451,50 @@ class HostHealthTests(support.ScriptTestCase):
         self.assertTrue(notices[0].endswith("; the failing step of VaultSharingTests/testJoinByScanningTheirScreen ran"
                                             " in it"), notices)  # fmt: skip
 
+    def test_a_test_case_that_ended_with_no_result_holds_its_gaps(self):
+        """mac-run 48396272376: the create test's second iteration ran past its 10-minute allowance (one tap's query
+        answered 298 s after it was asked, three record gaps inside it), reached its `Tear Down`, and printed no result
+        line: xcodebuild restarted the runner ("Restarting after unexpected exit, crash, or test timeout"). 540d79e saw
+        no failure there and said "no failing step ran in it" of each gap. Which step held it is not known, so the
+        whole case is named, as what it was."""
+        killed = [f"Test Case '{self.CREATE}' started (Iteration 2 of 5).",
+                  "    t =     0.34s Open com.ericsuh.Watchword",
+                  "    t =   136.66s Tap \"invite.typedCode\" TextField",
+                  "    t =   136.66s     Wait for com.ericsuh.Watchword to idle",
+                  "    t =   197.82s         App event loop idle notification not received, will attempt to continue.",
+                  "    t =   434.24s     Find the \"invite.typedCode\" TextField",
+                  *(f"    t =   5{index:02d}.00s Tap \"step.{index}\" Button" for index in range(20)),
+                  f"Test Case '{self.CREATE}' exceeded execution time allowance of 10 minutes. The test may have hung;"
+                  " check Xcode's test report for additional diagnostics.",
+                  "    t =   656.83s Tear Down",
+                  "Restarting after unexpected exit, crash, or test timeout; summary will include totals from previous"
+                  " launches."]  # fmt: skip
+        relaunch = ["Test Suite 'Selected tests' started at 2026-12-09 21:09:33.626.",
+                    "Test Suite 'WatchwordUITests.xctest' started at 2026-12-09 21:09:33.629.",
+                    "Test Suite 'VaultSharingTests' started at 2026-12-09 21:09:33.629."]  # fmt: skip
+        text, (first, second, _, third) = self.output(self.passing(self.CREATE), killed, relaunch, self.passing())
+        record = (self.line("21:00:00", first + 1) + self.line("21:05:00", first + 2) + self.line("21:06:00", second)
+                  + self.line("21:07:00", second + 1) + self.line("21:08:00", second + 3)
+                  + self.line("21:10:00", third))  # fmt: skip
+        notices = self.gaps(record, text)
+        self.assertEqual(len(notices), 5, notices)
+        named = ("; VaultSharingTests/testCreateRenameShareAndInviteWithAVaultSharingCode, which ended with no result"
+                 " (its allowance ran out or its runner died), ran in it")  # fmt: skip
+        self.assertTrue(notices[0].endswith(named), notices[0])  # 21:00 to 21:05: the case's launch step
+        self.assertTrue(notices[1].endswith(named), notices[1])  # 21:05 to 21:06: to its "Restarting ..." line
+        # 21:06 to 21:08 spans only the relaunch, after the case had ended; 21:08 to 21:10 the next case, which passed.
+        for notice in notices[2:]:
+            self.assertTrue(notice.endswith("; no failing step ran in it"), notice)
+        self.assertFalse(any("failing step of" in notice for notice in notices), notices)
+
+    def test_a_test_case_the_output_ends_in_holds_its_gap(self):
+        """A runner that died with no restart leaves its case open at the end of the output: it ended there."""
+        dead = [f"Test Case '{self.JOIN}' started (Iteration 1 of 1).", "    t =     0.34s Open com.ericsuh.Watchword"]
+        text, (ended,) = self.output(dead)
+        notices = self.gaps(self.line("10:00:00", 1) + self.line("10:10:00", ended), text)
+        self.assertEqual(len(notices), 1, notices)
+        self.assertIn("; VaultSharingTests/testJoinByScanningTheirScreen, which ended with no result", notices[0])
+
     def test_a_name_that_is_not_an_identifier_is_not_repeated(self):
         """The output is the tests', and a workflow command is read by the runner: only Class/test in identifier
         characters goes into one."""
@@ -546,6 +590,30 @@ host_health_stop
         self.assertIn("pid=,ppid=,pcpu=,ucomm=", specs)
         self.assertEqual([spec for spec in specs if "command=" in spec or "args=" in spec], [], specs)
         self.assertNotIn(" ps-argv ", self.read("results/iOS.host.log"))
+
+    def test_the_record_holds_only_its_lines_before_xcodebuild_s_output_exists(self):
+        """The recorder starts with the build, before xcodebuild's output file exists, and reading that file's size
+        then wrote the shell's own complaint into the record ("TestResults/iOS.log: No such file or directory", 14
+        times in mac-run 48396272376), the redirection failing before the `2> /dev/null` after it applied. Until the
+        output exists a line says `output lines 0`, and the record holds nothing but its lines and its notes."""
+        driver = WAIT + r"""
+set -euo pipefail
+source "$RECORDER"
+mkdir -p results
+host_health_start results iOS
+while [ "$(grep -c '^[0-9].* load ' results/iOS.host.log)" -lt 2 ]; do waited "two lines"; done
+echo "first line of xcodebuild's output" > results/iOS.log
+while [ "$(grep -c '^[0-9].* load ' results/iOS.host.log)" -lt 4 ]; do waited "four lines"; done
+host_health_stop
+"""
+        result = self.run_process(["bash", "-c", driver], RECORDER=RECORDER, HOST_HEALTH_PERIOD="1",
+                                  HOST_HEALTH_STALL="3600", HOST_HEALTH_CENSUS="3600")  # fmt: skip
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        record = self.read("results/iOS.host.log").splitlines()
+        self.assertEqual([line for line in record if not re.match(r"#|[0-9]{2}:[0-9]{2}:[0-9]{2} load ", line)], [],
+                         record)  # fmt: skip
+        self.assertRegex(record[1], r"\| output lines 0 \|")
+        self.assertRegex(record[-1], r"\| output lines 1 \|")
 
     def test_a_stall_s_age_is_never_overstated(self):
         """The loop once took its time before a line and the output's size after it, so growth seen after a line

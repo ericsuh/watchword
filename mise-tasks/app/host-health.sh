@@ -36,9 +36,11 @@
 # CI only ($GITHUB_ACTIONS), `sample` and `launchctl print` are tried with `sudo -n` first (GitHub's runners have
 # passwordless sudo; the simulator's system processes are platform binaries); on a developer's Mac they run as the user
 # and may be refused, which the record says. The line's readings ask the kernel only for what it keeps about every
-# process (pid, parent, %CPU, resident size, accounting name), never for a process's arguments, which are read out of
-# that process's own memory: on a loaded runner one such reading took 516 s of a 520 s line (mac-run 48347783064).
-# Whole command lines are read only by the census and the stall snapshots, once each, beside the loop.
+# process (pid, parent, %CPU, resident size, accounting name), not for a process's arguments, which are read out of
+# that process's own memory: one such reading took 516 s of a 520 s line (mac-run 48347783064). Leaving it out did not
+# end the gaps: in the next run the kinfo `ps` took 144 s and 320 s, and `vm_stat` 39 s (mac-run 48396272376), so what
+# blocks the readings is not the arguments, and is not known. Whole command lines are read only by the census and the
+# stall snapshots, once each, beside the loop.
 #
 # It is instrumentation whose own effect on the flake it studies is not measured (a `sample` suspends the app's threads
 # to read them), so app:test runs it only when asked (`--host-record`, which ci:gate passes for the iOS app tests, so
@@ -159,7 +161,11 @@ host_health_as_root() {
 #   XCUITest prints it only after its spindump, minutes after the query timed out (mac-run 48142998662: timed out at
 #   22:02:44, in a 90 s gap from 22:02:22; issue printed at 22:05:53). Only a step that printed nothing after its first
 #   line runs to the issue line, as does a test case that failed without one (a crash, its allowance), to its `failed`
-#   line.
+#   line. A test case that ended with no result line at all (its allowance ran out, or its runner died, and xcodebuild
+#   printed "Restarting after unexpected exit, crash, or test timeout", started another case, or stopped) is named as
+#   such, over the whole case: which of its steps held it is not known (mac-run 48396272376: the create test's second
+#   iteration ran past its 10-minute allowance, one tap's query answered 298 s after it was asked, reached its
+#   `Tear Down`, and no result line followed before xcodebuild restarted the runner).
 # Which output a gap spans comes from the record's own `output lines N` (xcodebuild's output had N lines when the line
 # was written), so the gap from (t1, n1) to (t2, n2) overlaps a failure whose window is output lines A to L when
 # n1 < L and n2 >= A: the host's clock and the output's line numbers, no time zone and no parsing of the output's
@@ -181,6 +187,11 @@ host_health_gaps() { # host_health_gaps <record> <xcodebuild's output, or nothin
     function failure(line) {
       failures++; first[failures] = step; until[failures] = (activity > step ? activity : line); tests[failures] = test
     }
+    # A test case that ended at line <line> with no result and no issue (its allowance ran out, or the runner died and
+    # xcodebuild restarted it): which step held it is not known, so the whole case, from its first line.
+    function unfinished(line) {
+      failures++; first[failures] = started; until[failures] = line; tests[failures] = test; whole[failures] = 1
+    }
     function clock(stamp,   t) { split(stamp, t, ":"); return t[1] * 3600 + t[2] * 60 + t[3] }
     # The longest time from <from> to <to> with no beat in it, or -1 with no heartbeat at all.
     function silence(from, to,   i, at, longest) {
@@ -196,9 +207,14 @@ host_health_gaps() { # host_health_gaps <record> <xcodebuild's output, or nothin
       return longest
     }
     FILENAME == output {
+      last_output = FNR
       if ($0 ~ /^Test Case .-\[.*\]. started/) {
+        if (open && !issued) unfinished(FNR - 1)
         if (!began) began = FNR
-        test = test_name($0); step = FNR; activity = 0; issued = 0; open = 1
+        test = test_name($0); started = FNR; step = FNR; activity = 0; issued = 0; open = 1
+      } else if (open && $0 ~ /^Restarting after unexpected exit, crash, or test timeout/) {
+        if (!issued) unfinished(FNR)
+        open = 0
       } else if (open && $0 ~ /^ +t = +[0-9.]+s /) {
         activity = FNR
         if ($0 ~ /^ +t = +[0-9.]+s [^ ]/ && $0 !~ /\(retry [0-9]+\)$/) step = FNR
@@ -209,6 +225,11 @@ host_health_gaps() { # host_health_gaps <record> <xcodebuild's output, or nothin
         open = 0
       }
       next
+    }
+    !closed { # the output has ended: a test case still open there ended with it
+      closed = 1
+      if (open && !issued) unfinished(last_output)
+      open = 0
     }
     FILENAME == beats {
       if ($0 !~ /^[0-9][0-9]:[0-9][0-9]:[0-9][0-9]$/) next
@@ -232,10 +253,13 @@ host_health_gaps() { # host_health_gaps <record> <xcodebuild's output, or nothin
       if (seen && began) {
         gap = now - last
         if (gap >= 6 * period) {
-          failed = ""
-          for (i = 1; i <= failures; i++)
-            if (count < until[i] && lines >= first[i] && index(", " failed ", ", ", " tests[i] ", ") == 0)
+          failed = ""; cut = ""
+          for (i = 1; i <= failures; i++) {
+            if (count >= until[i] || lines < first[i]) continue
+            if (whole[i] && index(", " cut ", ", ", " tests[i] ", ") == 0) cut = cut (cut == "" ? "" : ", ") tests[i]
+            if (!whole[i] && index(", " failed ", ", ", " tests[i] ", ") == 0)
               failed = failed (failed == "" ? "" : ", ") tests[i]
+          }
           load = $0; sub(/^[^ ]* load /, "", load); sub(/ .*/, "", load)
           memory = $0; sub(/^[^|]*\| /, "", memory); sub(/ compressed.*/, "", memory)
           fact = sprintf("%s: no line in the host record for %d s from %s (the next: load %s, %s)", name, gap, time,
@@ -248,8 +272,10 @@ host_health_gaps() { # host_health_gaps <record> <xcodebuild's output, or nothin
           if (quiet < 0) fact = fact "; no heartbeat recorded"
           else fact = fact sprintf("; the heartbeat'"'"'s longest silence in it %d s", quiet)
           if (failed != "") fact = fact "; the failing step of " failed " ran in it"
-          else fact = fact "; no failing step ran in it"
-          if (failed != "" || count >= began) printf "::notice title=Host record gap::%s\n", fact
+          if (cut != "") fact = fact "; " cut ", which ended with no result (its allowance ran out or its runner died),"
+          if (cut != "") fact = fact " ran in it"
+          if (failed == "" && cut == "") fact = fact "; no failing step ran in it"
+          if (failed != "" || cut != "" || count >= began) printf "::notice title=Host record gap::%s\n", fact
         }
       }
       seen = 1; last = now; time = $1; count = lines
@@ -280,10 +306,11 @@ host_health_line() { # host_health_line <previous vm counters> <seconds since th
   disk=$(iostat -d -c 2 -w 1 2> /dev/null | tail -n 1 | awk '{ total = 0; for (i = 3; i <= NF; i += 3) total += $i;
     printf "%.1f", total }')
   host_health_took iostat
-  # One process table, of what the kernel keeps for every process (pid, parent, %CPU, accounting name), never a
-  # process's arguments: reading those reads each process's own memory, and on a loaded host one such read took 516 s
-  # (mac-run 48347783064, when it was a reading of its own). From it, the top five by CPU and the CPU of the simulated
-  # devices: every launchd_sim (a device's launchd) and its descendants by parent pid, the app and the runner included.
+  # One process table, of what the kernel keeps for every process (pid, parent, %CPU, accounting name), not a process's
+  # arguments, which are read out of each process's own memory (516 s once, mac-run 48347783064). That does not make it
+  # quick on a loaded host: it took 144 s and 320 s in mac-run 48396272376, as `took` says. From it, the top five by
+  # CPU and the CPU of the simulated devices: every launchd_sim (a device's launchd) and its descendants by parent pid,
+  # the app and the runner included.
   local table
   table=$(ps -Ao pid=,ppid=,pcpu=,ucomm= -r 2> /dev/null)
   devices=$(printf '%s\n' "$table" | awk '
@@ -297,15 +324,16 @@ host_health_line() { # host_health_line <previous vm counters> <seconds since th
       printf "%.0f", total
     }')
   top=$(printf '%s\n' "$table" | head -n 5 | awk 'NF >= 4 { name = $0; sub(/^ *[0-9]+ +[0-9]+ +[0-9.]+ +/, "", name)
-    printf "%s%s %s", (shown++ ? ", " : ""), name, $3 }')
+    sub(/ +$/, "", name); printf "%s%s %s", (shown++ ? ", " : ""), name, $3 }')
   host_health_took ps-cpu
   memory=$(ps -Ao rss=,ucomm= -m 2> /dev/null | head -n 5 |
     awk '{ printf "%s%s %.0fM", (NR > 1 ? ", " : ""), $2, $1 / 1024 }')
   host_health_took ps-memory
   # The line's time and how many lines of xcodebuild's output existed then, read together after the slow readings, so
-  # host_health_gaps can tell which output a gap between two lines spans by the host's clock alone.
+  # host_health_gaps can tell which output a gap between two lines spans by the host's clock alone. Until the output
+  # exists that is 0; stderr is silenced before the `<`, or the shell's complaint lands in the record (48396272376).
   time=$(date -u +%H:%M:%S)
-  output=$(wc -l < "$host_health_directory/$host_health_name.log" 2> /dev/null | tr -d ' ')
+  output=$(wc -l 2> /dev/null < "$host_health_directory/$host_health_name.log" | tr -d ' ')
   awk -v time="$time" -v load="$load" -v free="$free" -v swap="$swap" -v disk="$disk" \
     -v devices="$devices" -v top="$top" -v memory="$memory" -v now="$now" -v previous="$previous" \
     -v seconds="$seconds" -v output="${output:-0}" -v took="$((mark - began)) s:$took" 'BEGIN {
@@ -462,7 +490,7 @@ host_health_loop() {
         host_health_census "$((now - first_output))" &
         census=done
       fi
-      size=$(wc -c < "$output" 2> /dev/null | tr -d ' ')
+      size=$(wc -c 2> /dev/null < "$output" | tr -d ' ')
       if [ "$size" != "$last_size" ]; then
         last_size=$size
         last_growth=$now

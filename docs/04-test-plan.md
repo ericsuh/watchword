@@ -178,8 +178,8 @@ with password re-entry, import of 1PUX/CSV fixtures.
     autocorrection, prediction and spell checking are off (the tests type exact values). Every value is read back;
     a write that fails, a value that reads back otherwise, or a boot that does not finish fails the iOS leg as
     `iOS(device)` before any test runs. This is hygiene, not a measured mitigation: the introduction's stack appears
-    in no failure since, but nine of the nineteen runs with the preset failed with the same UI-query timeout, and no
-    runs without it were measured beside them.
+    in no failure since, but ten of the twenty runs with the preset failed (nine with the same UI-query timeout, one
+    past its allowance), and no runs without it were measured beside them.
   - with `--host-record`, records the host from the build to the end of the tests (`mise-tasks/app/host-health.sh`).
     Only when asked: it is instrumentation whose own effect on the stalls it studies is not measured (its `sample`s
     suspend the app's threads to read them), so `ci:gate` passes it for iOS, and a mac-run dispatch records, while
@@ -187,9 +187,10 @@ with password re-entry, import of 1PUX/CSV fixtures.
     swapping per second, disk throughput, the CPU of the simulated devices' processes (every `launchd_sim` and its
     descendants, by parent pid), the top processes by CPU and memory, how many lines of xcodebuild's output existed
     then, and how long the line's readings took, in all and each (whole seconds, by bash's `$SECONDS`). Those
-    readings ask the kernel only for what it keeps about every process, never for a process's arguments, which are
+    readings ask the kernel only for what it keeps about every process, not for a process's arguments, which are
     read out of that process's own memory: as a reading of its own (`ps-argv`), that took 516 s of a 520 s line in
-    mac-run 48347783064 while the heartbeat beat. Whole command lines are read only by the census and the stall
+    mac-run 48347783064 while the heartbeat beat. Leaving it out did not end the gaps (below: in 48396272376 the
+    remaining `ps` took 144 and 320 s). Whole command lines are read only by the census and the stall
     snapshots, beside the loop. Beside it a heartbeat, a loop of `date` and `sleep 1` that reads nothing, writes the
     time every second. When xcodebuild's output has not grown for 90 s, once
     per stall and at most three times, it takes every process by CPU, `vm_stat` and a two-second `sample` of the
@@ -217,7 +218,10 @@ with password re-entry, import of 1PUX/CSV fixtures.
     step ran in it. A failure's step runs from its first activity line (`t = …s`, top level; XCUITest's `(retry n)`
     lines are the same step) to the last one it printed, not to the issue line, which XCUITest prints only after its
     spindump, minutes later; a step that printed nothing more, or a test that failed with no issue (a crash, its
-    allowance), runs to the issue or `failed` line. Which output a gap spans comes from the record line's own count
+    allowance), runs to the issue or `failed` line. A test case that ended with no result line at all (its allowance
+    ran out or its runner died, and xcodebuild restarted the runner, started another case or stopped) is named as one
+    that "ended with no result", over the whole case, since which of its steps held it is not known. Which output a
+    gap spans comes from the record line's own count
     of output lines, so the host's clock is the only clock. No annotation attributes a failure to the host or clears
     a test of one.
   - ends the recorder and everything it started (one process group, the heartbeat included: `sudo` relays the signal
@@ -238,17 +242,18 @@ with password re-entry, import of 1PUX/CSV fixtures.
     annotation that ends the run points at the record. From a spindump attachment it prints the header, the fifteen
     processes with most CPU, and the app's, the runner's, SpringBoard's, backboardd's and testmanagerd's stacks.
 
-  What the record showed on `xcode-27` (December 2026; twenty runs, nine failed: mac-run 48031241423 to
+  What the record showed on `xcode-27` (December 2026; twenty-one runs, ten failed: mac-run 48031241423 to
   48062489994, eight runs, four failed; 48142992953 to 48143030319, seven, three failed, and one whose runner never
   came; 48240618621 to 48240637231, four, two failed; at 39db938, 48347783064, one, passed, and three, 48347772117,
-  48347777330 and 48347788334, whose jobs were never acquired by a runner and count for nothing): a three-core, 7 GB
+  48347777330 and 48347788334, whose jobs were never acquired by a runner and count for nothing; at 540d79e,
+  48396272376, one, failed): a three-core, 7 GB
   virtual Mac whose load stays at 300 to 750
   from the simulator's boot to the end, the simulator's processes using 100 to 280 % of the CPU. For the first
   minutes that is the iOS 27 runtime's first-boot work (the migration plugin, widget extensions, Health, Spotlight);
   then, throughout the tests, the two `diagnosticd`s (the simulator's and the host's, together 60 to 110 % in most
   lines) and `apsd`, and in bursts the runtime's poster, widget, Health and Shortcuts extensions of 200 to 330 MB
-  each. Each of the nine failures was a UI query that timed out ("Failed to get matching snapshots") during a gap in
-  the record:
+  each. Each of the first nine failures was a UI query that timed out ("Failed to get matching snapshots") during a
+  gap in the record (the tenth, below, a test that ran past its allowance):
   - the first set: 99 s (after an earlier 193 s), 199 s, 107 s and 137 s;
   - the second: 90 s, 97 s (after 55 s) and 77 s (after 41 s);
   - the third: 222 s and 196 s (one in testJoinByScanningTheirScreen).
@@ -286,6 +291,24 @@ with password re-entry, import of 1PUX/CSV fixtures.
   three were not even a host too loaded to run a loop: reading other processes' arguments, which are in those processes'
   memory, blocked for minutes while `date` and `sleep` went on. That reading is no longer in the line (above).
 
+  The next run refutes that this reading was the cause. At 540d79e (48396272376, job 148633420970: create and join, five
+  times each), with the line's `ps` asking only what the kernel keeps for every process, the record had four gaps during
+  the tests: 178 s from 20:53:18, that `ps` taking 144 of the closing line's 156 s; 86 s, `ps` 27 s of 62; 108 s,
+  `vm_stat` 39 s of 54, at load 858; and 334 s from 21:02:37, `ps` 320 s of 323. The heartbeat's longest silence in
+  them was 6, 19, 28 and 18 s. So the readings that block are not only the one that reads other processes' memory,
+  and the loop of `date` and `sleep` was itself held up to 28 s. The stall snapshot at 21:02:45 has some twenty
+  processes in state `U` (uninterruptible wait: `mdworker_shared`, `siriinferenced`, `linkd`, `akd`,
+  `corespotlightd`), 3.5 GB of swap and a load of 500 to 850 on three cores. The create test's second iteration
+  failed: one tap's wait for the app to idle went unanswered for 61 s ("App event loop idle notification not
+  received") and its next query returned 298 s after the tap was asked, so the test ran past its 10-minute allowance
+  (xcodebuild: "exceeded execution time allowance of 10 minutes"), reached its `Tear Down`, and xcodebuild restarted the
+  runner with no result line; three of the four gaps fell inside it. The app's sample, taken at 21:03:50 during that
+  query, has its main thread waiting for events in 1112 of 1491 samples and evaluating XCUITest's query in 378, of
+  which 155 were in `writev` under `_os_log_impl_mirror_to_stderr`: XCTest's own log lines about the accessibility
+  attributes it read, mirrored to the app's standard error. Join passed five of five. The gap notices at 540d79e said
+  "no failing step ran in it" of all four, because the iteration had no `failed` line; the three inside it now name it
+  as a case that ended with no result (above).
+
   **A runner that XCTest aborted while it loaded** (PR #26's run 48313095526, attempt 4, job 148575247598, the iOS leg
   "the rest", on main's app:test, which has no recorder): the runner printed "Running tests..." at 19:11:58, and its
   crash report, captured at 19:14:01, has its main thread in `dyld_sim` loading the dependents of an accessibility
@@ -313,9 +336,12 @@ with password re-entry, import of 1PUX/CSV fixtures.
   `ios-runner-bootstrap-stall`. Their root cause is not known. What lets an iOS leg pass despite the query stall is
   app:test's one retry of a failed test (on main since #26, only for a test that `known-flakes.txt` names); nothing lets
   one pass when the runner dies before its first test. Open:
-  - what makes reading other processes' arguments, and at times every reading, take minutes on these runners, and the
-    runner's dyld two minutes for an accessibility bundle; and whether that is the cause of the queries that time out
-    (the app evaluating a query with almost no CPU). Not known.
+  - what makes the recorder's readings (`ps` of what the kernel keeps for every process, `vm_stat`, `sysctl`,
+    `iostat`), and at times a loop of `date` and `sleep`, take seconds to minutes on these runners, with processes in
+    uninterruptible wait and gigabytes of swap; the runner's dyld two minutes for an accessibility bundle; and whether
+    that is the cause of the queries that time out (the app evaluating a query with almost no CPU). Not known.
+  - whether the app's standard error, to which XCTest's log lines about each attribute it reads are mirrored, is a
+    write that blocks during a query (155 of 378 samples in one, above). Not tried.
   - whether the recorder changes the failure rate. It now runs only on mac-run dispatches, but no runs of the same tests
     with and without it have been compared.
   - the breadth of the queries that time out. `app.buttons["accept.confirmScan"]` (through `tapWhenEnabled`) and
