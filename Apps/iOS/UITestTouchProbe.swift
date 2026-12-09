@@ -81,7 +81,21 @@
                     for window in Self.windows { UITestTouchRecord.shared.watchViews(in: window) }
                 }
             }
+            // Experiment v5 (not for merge): a second sweep a second later, for a form whose rows came after the turn.
+            if Self.removesContentTouchDelay {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                    MainActor.assumeIsolated {
+                        for window in Self.windows { UITestTouchRecord.shared.watchViews(in: window) }
+                    }
+                }
+            }
         }
+
+        /// Experiment v5 (not for merge; docs/04-test-plan.md §5): whether this launch turns off every scroll view's
+        /// content-touch delay (`delaysContentTouches`), to test whether that delay is what drops a short first touch
+        /// on a form's switch.
+        private static let removesContentTouchDelay =
+            ProcessInfo.processInfo.arguments.contains("--uitest-no-content-touch-delay")
 
         fileprivate func record(_ phase: String, _ touches: Set<UITouch>, by observer: UIGestureRecognizer) {
             for touch in touches {
@@ -122,6 +136,7 @@
                     scrollView.map {
                         "scroll y \(Self.number($0.contentOffset.y))\($0.isTracking ? " tracking" : "")"
                             + "\($0.isDragging ? " dragging" : "")\($0.isDecelerating ? " decelerating" : "")"
+                            + " delays \($0.delaysContentTouches)"
                     } ?? "no scroll view"
                 append(
                     "\(phase) t=\(Self.time(touch.timestamp)) at (\(Self.number(point.x)), \(Self.number(point.y))) "
@@ -145,6 +160,12 @@
                 views.append(contentsOf: view.subviews)
                 for recognizer in view.gestureRecognizers ?? [] where !(recognizer is UITestTouchObserver) {
                     watch(recognizer)
+                }
+                if Self.removesContentTouchDelay, let scrolling = view as? UIScrollView,
+                    scrolling.delaysContentTouches
+                {
+                    scrolling.delaysContentTouches = false
+                    append("note content-touch delay off on \(Self.name(of: scrolling))")
                 }
                 guard let control = view as? UISwitch, !watchedControls.contains(control) else { continue }
                 watchedControls.add(control)
