@@ -529,9 +529,12 @@ extension XCUIApplication {
 
     /// Runs one of the Settings section's UI-test hooks (`UITestPeer`), from wherever the test is, and follows it to
     /// its outcome (`runHook`).
-    func runPeerHook(_ identifier: String, expecting text: String, file: StaticString = #filePath, line: UInt = #line) {
+    func runPeerHook(
+        _ identifier: String, expecting text: String, finishWithin: TimeInterval = 20, file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
         showSettings(file: file, line: line)
-        runHook(identifier, at: .top, expecting: text, file: file, line: line)
+        runHook(identifier, at: .top, expecting: text, finishWithin: finishWithin, file: file, line: line)
     }
 
     /// Runs the UI-test hook whose button has `identifier`, on the screen shown now, and follows the run its tap began
@@ -546,10 +549,12 @@ extension XCUIApplication {
     /// 4. that run must end: `failed` fails with the app's own error, a run still `started` fails as a hang, and
     ///    `succeeded` must say `text`.
     ///
-    /// The waits (10 s to start, 20 s to end, as the outcome wait always was) are hang guards, not estimates: every
-    /// slower answer is named by its phase. Nothing is tapped twice.
+    /// The waits (10 s to start; `finishWithin`, 20 s unless the caller names more, to end) are hang guards, not
+    /// estimates: every slower answer is named by its phase. A caller whose hook does more than one step's work names
+    /// its own (`SyncConflictTests`' first rename also enrols the other device, and kept the 30 s it had). Nothing is
+    /// tapped twice.
     func runHook(
-        _ identifier: String, at position: FormPosition, expecting text: String,
+        _ identifier: String, at position: FormPosition, expecting text: String, finishWithin: TimeInterval = 20,
         file: StaticString = #filePath, line: UInt = #line
     ) {
         guard position != .anywhere else {
@@ -581,7 +586,7 @@ extension XCUIApplication {
             return
         }
         let end = waitForHookReport(
-            identifier, after: started.run - 1, timeout: 20, begun: { true }, until: { $0.phase != .started })
+            identifier, after: started.run - 1, timeout: finishWithin, begun: { true }, until: { $0.phase != .started })
         switch end.report?.phase {
         case .succeeded? where end.label.contains(text):
             return
