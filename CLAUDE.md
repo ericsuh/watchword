@@ -1471,6 +1471,12 @@ skipped this step kept adding bugs to the mechanisms they introduced; rounds tha
   enrolment and a revocation; the membership ledger's convergence property is `LongRunningMembershipForkTests`; the
   merge's laws are `LongRunningItemMergeLawTests` and `LongRunningItemMergeExhaustiveTests`), so name a new
   randomised suite that way to have the nightly widen it.
+- `TestVault` adds `WATCHWORD_TEST_SEED` to every seed, so device, vault and record IDs change every night. A test that
+  needs an order between them builds it: it compares the IDs it got and gives the roles to suit what it tests (the
+  owner is the device that sorts first in `lateRenameLaunderedThroughAMember`, the one that sorts later in
+  `reorderedRestore`), and never requires the order of a seed, by a `#require` or a bounded search over seeds.
+  Where no role is left to assign, draw the cheapest thing that decides the value (a device key, not a household) under
+  a bound whose failure probability the comment states (`restoredDeviceKeys`).
 - Known-answer vectors come from the RFC that defines the primitive, or from an independent
   implementation (Python `hashlib`/`cryptography`), never from round-tripping our own code.
 
