@@ -66,13 +66,58 @@ public final class Checkpoint: Sendable {
 
     private struct Waiter: Sendable {
         let target: Int
-        let continuation: CheckedContinuation<Void, any Error>
+        let wait: Wait
     }
 
     private struct State: Sendable {
         var passes = 0
         var nextWaiter: UInt64 = 0
         var waiters: [UInt64: Waiter] = [:]
+    }
+
+    /// One wait's outcome, settled once by whichever comes first: the pass it waits for, its deadline, or its
+    /// cancellation. Each of the three holds the `Wait` itself, so none depends on another to be resumed: a deadline on
+    /// a clock whose sleep ignores cancellation is left running, not awaited, and a pass that lost a waiter still leaves
+    /// the deadline to end the wait.
+    private final class Wait: Sendable {
+        private enum Phase: Sendable {
+            case pending
+            case armed(CheckedContinuation<Void, any Error>)
+            case settled(Result<Void, any Error>)
+            case done
+        }
+
+        private let phase = Locked(Phase.pending)
+
+        /// Hands over the waiting task's continuation, resumed at once if the outcome came first.
+        func arm(_ continuation: CheckedContinuation<Void, any Error>) {
+            let early: Result<Void, any Error>? = phase.withLock { phase in
+                guard case .settled(let outcome) = phase else {
+                    phase = .armed(continuation)
+                    return nil
+                }
+                phase = .done
+                return outcome
+            }
+            if let early { continuation.resume(with: early) }
+        }
+
+        /// Settles the wait, unless it is settled already.
+        func settle(_ outcome: Result<Void, any Error>) {
+            let waiting: CheckedContinuation<Void, any Error>? = phase.withLock { phase in
+                switch phase {
+                case .pending:
+                    phase = .settled(outcome)
+                    return nil
+                case .armed(let continuation):
+                    phase = .done
+                    return continuation
+                case .settled, .done:
+                    return nil
+                }
+            }
+            waiting?.resume(with: outcome)
+        }
     }
 
     public let name: String
@@ -87,14 +132,14 @@ public final class Checkpoint: Sendable {
 
     /// Marks the checkpoint passed once more, and resumes every wait this pass completes.
     public func pass() {
-        let due: [CheckedContinuation<Void, any Error>] = state.withLock { state in
+        let due: [Wait] = state.withLock { state in
             state.passes += 1
             let passes = state.passes
             let due = state.waiters.filter { $0.value.target <= passes }
             for id in due.keys { state.waiters[id] = nil }
-            return due.map(\.value.continuation)
+            return due.map(\.value.wait)
         }
-        for continuation in due { continuation.resume() }
+        for wait in due { wait.settle(.success(())) }
     }
 
     /// Returns once the checkpoint has been passed `times` times in all, or throws `Missed` if that has not happened
@@ -104,47 +149,31 @@ public final class Checkpoint: Sendable {
     }
 
     /// Returns once the checkpoint has been passed `times` times in all, or throws `Missed` once `clock` has moved on
-    /// by `limit` first. A cancelled wait throws `CancellationError`.
+    /// by `limit` first. A cancelled wait throws `CancellationError`. The deadline runs as a task of its own, cancelled
+    /// once the wait ends and never awaited, so the wait ends however the clock treats that cancellation.
     public func reached<C: Clock>(_ times: Int = 1, within limit: Duration, on clock: C) async throws
     where C.Duration == Duration {
-        if count >= times { return }
-        try await withThrowingTaskGroup(of: Bool.self) { group in
-            group.addTask {
-                try await self.passes(times)
-                return true
-            }
-            group.addTask {
-                try await clock.sleep(for: limit)
-                return false
-            }
-            defer { group.cancelAll() }
-            guard try await group.next() == true else {
-                throw Missed(checkpoint: name, wanted: times, passed: count, limit: limit)
-            }
-        }
-    }
-
-    /// Suspends until the `times`-th pass, or throws `CancellationError` when the waiting task is cancelled.
-    private func passes(_ times: Int) async throws {
-        let id: UInt64 = state.withLock { state in
+        let wait = Wait()
+        let id: UInt64? = state.withLock { state in
+            if state.passes >= times { return nil }
             state.nextWaiter &+= 1
+            state.waiters[state.nextWaiter] = Waiter(target: times, wait: wait)
             return state.nextWaiter
         }
+        guard let id else { return }
+        let deadline = Task {
+            do { try await clock.sleep(for: limit) } catch { return }
+            guard !Task.isCancelled else { return }
+            wait.settle(.failure(Missed(checkpoint: name, wanted: times, passed: count, limit: limit)))
+        }
+        defer {
+            deadline.cancel()
+            state.withLock { _ = $0.waiters.removeValue(forKey: id) }
+        }
         try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
-                // Under the lock: a cancellation before this point has already set `Task.isCancelled` (the flag is
-                // set before any handler runs), and one after it finds the waiter registered.
-                let outcome: Result<Void, any Error>? = state.withLock { state in
-                    if state.passes >= times { return .success(()) }
-                    if Task.isCancelled { return .failure(CancellationError()) }
-                    state.waiters[id] = Waiter(target: times, continuation: continuation)
-                    return nil
-                }
-                if let outcome { continuation.resume(with: outcome) }
-            }
+            try await withCheckedThrowingContinuation { wait.arm($0) }
         } onCancel: {
-            let waiter = state.withLock { $0.waiters.removeValue(forKey: id) }
-            waiter?.continuation.resume(throwing: CancellationError())
+            wait.settle(.failure(CancellationError()))
         }
     }
 }
