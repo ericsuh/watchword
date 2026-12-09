@@ -1028,9 +1028,14 @@ struct KindRoutingAdmissionEpochTests {
         ]
         #expect(Set(epochs).count == epochs.count)
         #expect(await routing([0x01], [0x02]).admissionEpoch == epochs[0], "the same mergers, the same epoch")
-        // The item merger routed as it is gives its own constant; a merger with no admission (a log-only one) adds its
-        // kind and a zero length.
-        #expect(await KindRoutingMerger([.item: item]).admissionEpoch == [first, 0, 0, 0, 1, 0x01])
+        // The item merger routed as it is gives its sealer's epoch, the item codec's admission (review of PR #24,
+        // finding M1), after its four-byte length; a merger with no admission (a log-only one) adds its kind and a
+        // zero length.
+        let itemEpoch = await item.admissionEpoch
+        let length = UInt32(itemEpoch.count)
+        let prefix = (0..<4).map { UInt8(truncatingIfNeeded: length >> (24 - 8 * $0)) }
+        #expect(itemEpoch.count > 8, "the codec's admission, not a one-byte constant")
+        #expect(await KindRoutingMerger([.item: item]).admissionEpoch == [first] + prefix + itemEpoch)
         #expect(await KindRoutingMerger([.item: LogOnlyMerger(base: item)]).admissionEpoch == [first, 0, 0, 0, 0])
     }
 }

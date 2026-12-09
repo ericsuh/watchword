@@ -1329,6 +1329,11 @@ struct VaultSyncAdapter: SyncKeyring, ItemSealer {
         Self.rowDoesNotOpen(error)
     }
 
+    /// The item codec's admission (`ItemCodec.admission`): its limits, including the envelope cap `openItem` gives
+    /// `RecordCipher.open`, its field kinds and its decoding revision, so that a band refused for a version this build
+    /// could not open is read again by the build that can (review of PR #24, finding M1).
+    var admissionEpoch: [UInt8] { ItemCodec.admission.epoch }
+
     static func rowDoesNotOpen(_ error: any Error) -> Bool {
         if ItemSealerFailure.rowDoesNotOpen(error) || error is ItemCodecError { return true }
         switch error {

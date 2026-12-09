@@ -965,6 +965,7 @@ struct AdversarialItemMergeTests {
     func mismatchedIdentity() async throws {
         struct LooseSealer: ItemSealer {
             let items: [UInt64: Item]
+            var admissionEpoch: [UInt8] { [] }
             func openItem(_ row: StoredRecord) async throws -> Item { items[row.version]! }
             func sealItem(_ item: Item) async throws -> StoredRecord {
                 StoredRecord(

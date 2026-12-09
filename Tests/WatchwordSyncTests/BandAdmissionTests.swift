@@ -12,6 +12,7 @@ private struct AnsweringSealer: ItemSealer {
     struct ReadersOwnFailure: Error {}
 
     let answer: Result<Item, any Error>
+    var admissionEpoch: [UInt8] { [0x5A] }
 
     func openItem(_ row: StoredRecord) async throws -> Item { try answer.get() }
 

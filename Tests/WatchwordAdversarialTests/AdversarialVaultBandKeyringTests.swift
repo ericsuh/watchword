@@ -186,12 +186,12 @@ extension AdversarialVaultSyncTests {
 
     /// Threat: a device of the account running a modified client (trusted, holding every key of the account; outside
     /// §2's table, nearest A4) seals a band of the Personal vault under the key of another vault of the account (Work,
-    /// whose key the reader received through the log) and signs it with its real dual signature. The band names a key ID
-    /// the reader holds, for another vault; key IDs are unique across a device's vaults (S38, `keyIDInUse`), so no
+    /// whose key the reader received through the log) and signs it with its real dual signature. The band names a key
+    /// ID the reader holds, for another vault; key IDs are unique across a device's vaults (S38, `keyIDInUse`), so no
     /// genuine band of this vault names one, and the band is the bytes' fault (review K5-1, R10-2's rule at the band
-    /// level). The keyring refuses it as `authenticationFailed`, the engine remembers it refused under its token, and the
-    /// next sync does not fetch it. Before the fix the keyring answered `unknownKey`, a deferral, and the band, up to
-    /// 64 MiB, was fetched again at every sync.
+    /// level). The keyring refuses it as `authenticationFailed`, the engine remembers it refused under its token, and
+    /// the next sync does not fetch it. Before the fix the keyring answered `unknownKey`, a deferral, and the band, up
+    /// to 64 MiB, was fetched again at every sync.
     @Test("a band sealed under another vault's key is refused for its bytes, remembered, and not fetched again")
     func bandUnderAnotherVaultsKey() async throws {
         let (f, itemID) = try await Self.bandFixture()
@@ -957,5 +957,37 @@ extension AdversarialVaultSyncTests {
         let resumed = try await synced.sync()
         #expect(resumed.stoppedBy == nil && !resumed.locked)
         #expect(!resumed.bandsWritten.isEmpty)
+    }
+}
+
+/// The merge gate's review of PR #24, finding M1, on the production band keyring. In the suite "sync with real keys".
+extension AdversarialVaultSyncTests {
+    /// Merge-gate finding M1. The threat is none: an honest upgrade. A band refused for a version that did not open is
+    /// read again only once the reader's refusal epoch moves, and the epoch holds the merger's admission. The band
+    /// engine built over the production keyring (`bandEngine`: `VaultBandKeyring`, and `ItemRecordMerger` over
+    /// `VaultSyncAdapter`) saves the item codec's admission, `ItemCodec.admission.epoch`, as the last part of its
+    /// refusal epoch, so a build whose codec admits more reads those bands again; and that merger refuses an envelope
+    /// one byte over the cap the epoch holds as not opening (`doesNotOpen`), the row's failure, never the reader's own.
+    @Test("the band engine over the production keyring holds the item codec's admission in its refusal epoch")
+    func bandAdapterAdmissionEpochIsTheCodecs() async throws {
+        let (f, itemID) = try await Self.bandFixture()
+        let deviceID = try #require(await f.a.store.loadAccount()?.deviceID)
+        let merger = ItemRecordMerger(sealer: VaultSyncAdapter(session: f.a.session), deviceID: deviceID)
+        let states = InMemoryBandStateStore()
+        let engine = BandSyncEngine(
+            vaultID: f.vaultID, deviceID: deviceID, store: f.a.store, stateStore: states, transport: f.bands,
+            keyring: f.keyringA, merger: merger,
+            configuration: BandSyncConfiguration(schemaVersions: [.item: ItemCodec.schemaVersion]))
+        let report = try await engine.sync()
+        #expect(report.stoppedBy == nil && !report.locked)
+        let codec = ItemCodec.admission.epoch
+        #expect(await merger.admissionEpoch == codec)
+        let state = try #require(await states.loadBandState(vaultID: f.vaultID))
+        #expect(Array(state.refusalEpoch.suffix(codec.count + 1)) == [0xFC] + codec, "the epoch ends with the codec's")
+
+        let rows = try await f.a.store.records(in: f.vaultID, kind: .item)
+        var over = try #require(rows.first { $0.recordID == itemID })
+        over.envelope += [UInt8](repeating: 0, count: ItemCodec.maximumEnvelopeLength + 1 - over.envelope.count)
+        await #expect(throws: BandAdmissionError.doesNotOpen(itemID)) { try await merger.admit(over) }
     }
 }

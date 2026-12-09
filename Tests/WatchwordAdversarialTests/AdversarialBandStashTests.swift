@@ -216,14 +216,14 @@ extension AdversarialBandSyncTests {
         #expect(try await engine.currentState().quarantine == kept)
     }
 
-    /// Review findings R5-1, R7-2 and Info G, the release rule itself. Decision 3's adversary, while trusted, carries in
-    /// its band a version of X that names another device as its writer (the entry's writer is the carrier's claim: it
-    /// holds the vault key and seals what it likes), and the reader's merge of it fails, so it is kept aside. No later
-    /// version takes it out: not one naming the same writer brought by the same carrier, not one the named writer's
-    /// own band brings, and not the carrier's own later version, which its band may carry beside the earlier one after
-    /// its store was rolled back (A8 on the carrier). Only the same bytes, joined, do, whoever brings them (ADR 0011,
-    /// the invariant's exit 1). The end-to-end paths cannot reach these cases apart from each other, so the rule is
-    /// checked where it is made.
+    /// Review findings R5-1, R7-2 and Info G, the release rule itself. Decision 3's adversary, while trusted, carries
+    /// in its band a version of X that names another device as its writer (the entry's writer is the carrier's claim:
+    /// it holds the vault key and seals what it likes), and the reader's merge of it fails, so it is kept aside. No
+    /// later version takes it out: not one naming the same writer brought by the same carrier, not one the named
+    /// writer's own band brings, and not the carrier's own later version, which its band may carry beside the earlier
+    /// one after its store was rolled back (A8 on the carrier). Only the same bytes, joined, do, whoever brings them
+    /// (ADR 0011, the invariant's exit 1). The end-to-end paths cannot reach these cases apart from each other, so the
+    /// rule is checked where it is made.
     @Test(
         "a kept version leaves the quarantine only for the same bytes joined",
         arguments: [
@@ -301,9 +301,9 @@ extension AdversarialBandSyncTests {
     /// each, a few at a time in later bands that keep what earlier ones held: the stash held 4,096 entries a carrier
     /// whatever their size, gigabytes once phase 2 persists it. A carrier's share is now bounded in bytes too
     /// (`maximumStashedBytesPerDevice`). What passes it is not kept, never silently: the report counts it
-    /// (`stashFull`), and it stays in its carrier's bands, where a device that carries the kind reads it, and which this
-    /// device fetches again at its next sync (`stashFullReadAgain`). Not "never lost": a carrier revoked before any
-    /// device kept or joined it takes it with it (ADR 0011, the invariant).
+    /// (`stashFull`), and it stays in its carrier's bands, where a device that carries the kind reads it, and which
+    /// this device fetches again at its next sync (`stashFullReadAgain`). Not "never lost": a carrier revoked before
+    /// any device kept or joined it takes it with it (ADR 0011, the invariant).
     @Test(
         "a carrier's share of the stash is bounded in bytes, and what it cannot keep is reported and left in its bands")
     func stashBoundedInBytes() async throws {
@@ -371,10 +371,10 @@ extension AdversarialBandSyncTests {
         for id in ids { #expect(try await H.observations(id, in: late) != nil) }
     }
 
-    /// Review finding R5-6, the order of what is handed on. A hands on revoked M1's entries in band 5; then decision 3's
-    /// adversary M2, while trusted, fills its own band 5 to just under the limit and is revoked. A's band has room for
-    /// part of M2's entries only. What A's own band carried before comes first, so a later hand-on cannot push it out
-    /// of the band every later reader reads; what does not fit of M2's waits in the stash, reported.
+    /// Review finding R5-6, the order of what is handed on. A hands on revoked M1's entries in band 5; then decision
+    /// 3's adversary M2, while trusted, fills its own band 5 to just under the limit and is revoked. A's band has room
+    /// for part of M2's entries only. What A's own band carried before comes first, so a later hand-on cannot push it
+    /// out of the band every later reader reads; what does not fit of M2's waits in the stash, reported.
     @Test("what an own band handed on before is never pushed out of it by a later hand-on")
     func earlierHandOnStaysFirst() async throws {
         var (household, a, generator) = try await H.passingReader(seed: 0x980B)
@@ -475,8 +475,8 @@ extension AdversarialBandSyncTests {
     }
 
     /// Review Info B: the per-device listing's own filter. A1 controls the listing, and serves a trusted device's
-    /// prefix with the names of a device ID no registry lists (here a device removed from it) added to it. The reader keeps
-    /// from each device's listing only that device's names, so none of them is fetched or verified (departure 5).
+    /// prefix with the names of a device ID no registry lists (here a device removed from it) added to it. The reader
+    /// keeps from each device's listing only that device's names, so none of them is fetched or verified (departure 5).
     @Test("a name under another device ID added to a trusted device's listing is never fetched")
     func injectedNameNeverFetched() async throws {
         actor InjectingListing: BandTransport {
@@ -532,12 +532,13 @@ extension AdversarialBandSyncTests {
 
     /// Review finding R6-3. The threat is A8: this device's record store is restored from a backup taken before its own
     /// second edit of X was published, while its band state stays (or a second installation runs under one device ID).
-    /// The person edits the restored row twice (its title), and the join of the band's published second edit with that work fails
-    /// (in production a join over the payload limit, Y37). The band carries the published edit beside the store's row.
-    /// A carried version used to leave the band, and the quarantine, as soon as a later version "by the same writer"
-    /// was joined, and this device's own later edit is not built on what its rolled-back store never held: the edit was
-    /// gone at the band's next write. Now only a join that succeeds here ends a carry (ADR 0011, the invariant): the
-    /// version stays in the band at every write and in the quarantine, and once the join succeeds it is in the row.
+    /// The person edits the restored row twice (its title), and the join of the band's published second edit with that
+    /// work fails (in production a join over the payload limit, Y37). The band carries the published edit beside the
+    /// store's row. A carried version used to leave the band, and the quarantine, as soon as a later version "by the
+    /// same writer" was joined, and this device's own later edit is not built on what its rolled-back store never held:
+    /// the edit was gone at the band's next write. Now only a join that succeeds here ends a carry (ADR 0011, the
+    /// invariant): the version stays in the band at every write and in the quarantine, and once the
+    /// join succeeds it is in the row.
     @Test("this device's own later edit never ends a carry after its store was rolled back; a successful join does")
     func ownLaterEditNeverEndsACarry() async throws {
         let household = await H.make(1)
@@ -549,8 +550,8 @@ extension AdversarialBandSyncTests {
         try await a.save(H.login(x, title: "first"))
         try await a.sync()
         let rolledBackTo = try #require(await a.store.record(key))
-        // The second edit sets the password; the work on the restored row sets the title only, so the item's join of the
-        // two keeps the second edit's password whatever stamps the rollback made both reuse.
+        // The second edit sets the password; the work on the restored row sets the title only, so the item's join of
+        // the two keeps the second edit's password whatever stamps the rollback made both reuse.
         try await a.edit(x) { $0.fields[1].value = "pw-second, lost by the rollback" }
         try await a.sync()
         await a.store.tamper(rolledBackTo)
@@ -577,7 +578,8 @@ extension AdversarialBandSyncTests {
         let late = await household.device(H.randomID(using: &generator))
         try await late.pull()
         #expect(try await late.item(x).fields[1].value == "pw-second, lost by the rollback")
-        // The join succeeds: the store's row holds the carried edit, and the band's next write carries nothing beside it.
+        // The join succeeds: the store's row holds the carried edit, and the band's next
+        // write carries nothing beside it.
         await switchboard.heal()
         try await engine.sync()
         #expect(try await a.item(x).fields[1].value == "pw-second, lost by the rollback")
@@ -613,13 +615,14 @@ extension AdversarialBandSyncTests {
     }
 
     /// Review finding R6-1. The threat is decision 3's adversary M, while trusted, writing one band of pairs of
-    /// `scanStatus` versions of one record each, at one version, whose join fails (in production a join over the payload
-    /// limit). A, of the earlier version, passes them over and, once M is revoked, hands them on. A then upgrades: the
-    /// first of each pair is joined into its store and the second, which it cannot join, is carried beside. Versions
-    /// carried beside used to be written outside the fit, so the store's records and the carried versions together
-    /// passed `maximumBandLength` at every sync (`ownBandsTooLarge`) and A's own edit in that band reached nobody, for
-    /// good. Now the carried versions go inside the fit, after the store's records: the band is written, what does not
-    /// fit stays in A's stash and is reported, and every carried version is reported (`carriedUnjoined`).
+    /// `scanStatus` versions of one record each, at one version, whose join fails (in production a join over the
+    /// payload limit). A, of the earlier version, passes them over and, once M is revoked, hands them on. A then
+    /// upgrades: the first of each pair is joined into its store and the second, which it cannot join, is carried
+    /// beside. Versions carried beside used to be written outside the fit, so the store's records and the carried
+    /// versions together passed `maximumBandLength` at every sync (`ownBandsTooLarge`) and A's own edit in that band
+    /// reached nobody, for good. Now the carried versions go inside the fit, after the store's records: the band is
+    /// written, what does not fit stays in A's stash and is reported, and every carried version is reported
+    /// (`carriedUnjoined`).
     @Test("versions carried beside are fitted after the store's records and never keep an own band unwritten")
     func carriedVersionsAreFitted() async throws {
         var (household, a, generator) = try await H.passingReader(seed: 0x9A01)
@@ -741,10 +744,10 @@ extension AdversarialBandSyncTests {
     }
 
     /// Review finding R6-1, the fit's boundary. The threat is decision 3's adversary filling a band to just under the
-    /// limit for every older reader to hand on. The fit fills exactly the room the store's records leave: a band written
-    /// with part of a hand-on left out has no room left for the smallest entry it left out, so nothing waits that the
-    /// band could have carried. The room is the limit less the bound on what sealing adds (review finding R7-1,
-    /// `sealingOverhead`), which the plaintext is measured against.
+    /// limit for every older reader to hand on. The fit fills exactly the room the store's records leave: a band
+    /// written with part of a hand-on left out has no room left for the smallest entry it left out, so nothing waits
+    /// that the band could have carried. The room is the limit less the bound on what sealing adds (review finding
+    /// R7-1, `sealingOverhead`), which the plaintext is measured against.
     @Test("the fit of a hand-on fills exactly the room the store's records leave")
     func fitFillsTheRoomLeft() async throws {
         var (household, a, generator) = try await H.passingReader(seed: 0x9A04)
@@ -836,11 +839,11 @@ extension AdversarialBandSyncTests {
 
     /// Review finding R6-2. The threat is decision 3's adversary M filling A's band with entries that sort before X's,
     /// while G and R, devices of the later version, write concurrent observations of X; all three are revoked. A's
-    /// hand-on has no room for X's slot, which waits in A's stash. A then upgrades, and its join of G's and R's versions
-    /// fails. A deferred hand-on of a kind A now carries used to be written by nothing: one version went into A's store
-    /// and band, the other stayed in A's stash, on no band anyone reads. Now it is carried beside the store's row, inside
-    /// the fit, and the band is written again once the fit could differ (`handOnWaiting`), with no edit of A's needed.
-    /// What the band holds then survives a loss of A's sync state (A8): its next read keeps it again.
+    /// hand-on has no room for X's slot, which waits in A's stash. A then upgrades, and its join of G's and R's
+    /// versions fails. A deferred hand-on of a kind A now carries used to be written by nothing: one version went into
+    /// A's store and band, the other stayed in A's stash, on no band anyone reads. Now it is carried beside the store's
+    /// row, inside the fit, and the band is written again once the fit could differ (`handOnWaiting`), with no edit of
+    /// A's needed. What the band holds then survives a loss of A's sync state (A8): its next read keeps it again.
     @Test("a deferred hand-on is written once there is room, also after an upgrade whose join of it fails")
     func deferredHandOnWrittenAfterUpgrade() async throws {
         var (household, a, generator) = try await H.passingReader(seed: 0x9A02)
@@ -899,10 +902,10 @@ extension AdversarialBandSyncTests {
         #expect(try await H.observations(x, in: later) == [1, 2])
     }
 
-    /// Review finding R6-2, the fit's slots. The threat is decision 3's adversary M, while trusted, filling one band with
-    /// `scanStatus` entries whose bytes are junk beside entries of an ignorable kind nobody carries (raw value 77). A,
-    /// of the earlier version, passes all of them over, and once M is revoked its hand-on has no room for every entry
-    /// beside an edit of its own. A then upgrades: the junk is refused for its bytes, leaves the stash for the
+    /// Review finding R6-2, the fit's slots. The threat is decision 3's adversary M, while trusted, filling one band
+    /// with `scanStatus` entries whose bytes are junk beside entries of an ignorable kind nobody carries (raw value
+    /// 77). A, of the earlier version, passes all of them over, and once M is revoked its hand-on has no room for every
+    /// entry beside an edit of its own. A then upgrades: the junk is refused for its bytes, leaves the stash for the
     /// quarantine and is never written under A's signature, so the band has room for what it deferred, though neither
     /// the store's records nor the limit changed. The band is written again at once (`handOnWaiting` compares what it
     /// keeps beyond the store's records too), and every entry of the kind nobody carries reaches A's band.

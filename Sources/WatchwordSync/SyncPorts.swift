@@ -22,10 +22,10 @@ public enum SyncKeyringError: Error, Equatable, Sendable {
     /// the vault: nothing is fetched, refused, kept aside or remembered for it.
     case notPermitted(UUID)
     /// A failure the port does not name, as an engine reports it (`BandRejectionReason.keyring(.other)`): an error of a
-    /// type the engine does not know, a keyring's or a store's outside their contracts (review finding R13-5). Never the
-    /// bytes' fault, so never remembered as a refusal and never a reason to keep a record aside for its bytes (review
-    /// K1-2). No keyring is expected to throw it. The band engine ends its pass on it, reported (`endsPass`; the merge of
-    /// PR #24's round 13).
+    /// type the engine does not know, a keyring's or a store's outside their contracts (review finding R13-5). Never
+    /// the bytes' fault, so never remembered as a refusal and never a reason to keep a record aside for its bytes
+    /// (review K1-2). No keyring is expected to throw it. The band engine ends its pass on it, reported (`endsPass`;
+    /// the merge of PR #24's round 13).
     case other
 }
 
@@ -117,10 +117,11 @@ public struct KindRoutingMerger: RecordMerger {
     /// merge of PR #24's round 21): for each kind it routes, in raw-value order, the kind's raw value, the length of
     /// its merger's admission epoch as four bytes (big-endian), then those bytes. A merger that is not a
     /// `BandRecordMerger` has no admission, so its length is zero. Prefix-free, so no two routings give the same bytes,
-    /// and it moves whenever a routed merger's epoch does (`ItemRecordMerger`'s is constant: its codec's changes move
-    /// `ItemCodec.schemaVersion`, which the engine's epoch holds). It is ready for the band engine: `KindRoutingMerger`
-    /// is not a `BandRecordMerger` yet, since that needs an `admit` that routes, which phase 2 adds with scan status
-    /// and vault metadata in the bands (ADR 0011, "Phase 2 needs").
+    /// and it moves whenever a routed merger's epoch does (`ItemRecordMerger`'s is its sealer's, in production the item
+    /// codec's admission, `ItemCodec.admission.epoch`: review of PR #24, finding M1). It is ready for the band engine:
+    /// `KindRoutingMerger` is not a `BandRecordMerger` yet, since that needs an `admit` that routes, which phase 2 adds
+    /// with scan status and vault metadata in the bands, each routed merger's epoch then derived from its codec as the
+    /// item merger's is (ADR 0011, "Phase 2 needs").
     public var admissionEpoch: [UInt8] {
         get async {
             var epoch: [UInt8] = []

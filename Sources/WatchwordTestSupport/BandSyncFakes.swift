@@ -68,9 +68,9 @@ extension FakeSyncKeyring: BandKeyring {
 }
 
 /// A band keyring whose registry has not yet heard of some devices: their bands are not listed, and their signatures
-/// are `untrustedAuthor`, until `trust` is called (registry lag, review finding 2: enrolment writes all N bands at once, and the device's registry
-/// entry travels separately). Its verification epoch moves when `trust` is called, as `BandKeyring.verificationEpoch`
-/// requires of every keyring whose trusted registry entries change (review finding N4).
+/// are `untrustedAuthor`, until `trust` is called (registry lag, review finding 2: enrolment writes all N bands at
+/// once, and the device's registry entry travels separately). Its verification epoch moves when `trust` is called, as
+/// `BandKeyring.verificationEpoch` requires of every keyring whose trusted registry entries change (review finding N4).
 public actor GatedBandKeyring: BandKeyring {
     public let base: FakeSyncKeyring
     public private(set) var untrusted: Set<UUID>
@@ -346,6 +346,10 @@ public struct StatusJoinMerger: BandRecordMerger {
                 vaultID: local.vaultID, version: max(local.version, remote.version) + 1))
     }
 
+    /// The item merger's: the fake's scan-status opener (`openRecord` at schema 1) has no limit or rule that differs
+    /// between the versions a test plays, so it adds nothing; a test that upgrades admission wraps this merger
+    /// (`UnopenedStatusMerger`). Phase 2's `KindRoutingMerger` combines each kind's
+    /// (`BandRecordMerger.admissionEpoch`).
     public var admissionEpoch: [UInt8] { get async { await base.admissionEpoch } }
 
     public func admit(_ record: StoredRecord) async throws {

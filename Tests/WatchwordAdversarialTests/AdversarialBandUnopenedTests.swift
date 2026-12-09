@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import WatchwordEnvelope
+import WatchwordKit
 import WatchwordModel
 import WatchwordStore
 import WatchwordTestSupport
@@ -119,7 +120,7 @@ private actor RegistryLapseKeyring: BandKeyring {
     /// How many times `which` has been asked so far.
     func readCount(_ which: Read) -> Int { reads[which, default: 0] }
 
-    private func read<T>(_ which: Read, empty: T, _ answer: () async throws -> T) async throws -> T {
+    private func read<T: Sendable>(_ which: Read, empty: T, _ answer: () async throws -> T) async throws -> T {
         let count = reads[which, default: 0]
         reads[which] = count + 1
         guard let lapse = lapses[which], count >= lapse.after else { return try await answer() }
@@ -164,8 +165,8 @@ private actor RegistryLapseKeyring: BandKeyring {
 }
 
 /// A merger of the later version (`StatusJoinMerger`, merges failing for the records `switchboard` names) whose `admit`
-/// fails for the versions of the writers `admission` names, with an error of a type the engine does not know: a key this
-/// installation does not hold, or a later kind's code failing for want of something local (review finding K4-1).
+/// fails for the versions of the writers `admission` names, with an error of a type the engine does not know: a key
+/// this installation does not hold, or a later kind's code failing for want of something local (review finding K4-1).
 private struct UnopenedStatusMerger: BandRecordMerger {
     struct ReadersOwn: Error {}
 
@@ -304,8 +305,8 @@ extension AdversarialBandSyncTests {
     /// Review finding R10-1, a slot of several entries. The threat is M twice: revoked devices C and D each wrote a
     /// version of one `scanStatus` record, both passed over by this device before it upgraded. After the upgrade C's
     /// version opens but its merge with this device's own version fails (carried beside, departure 11), while D's does
-    /// not open here. The rule is per entry, not per slot: the band carries C's version beside the store's and holds D's
-    /// back.
+    /// not open here. The rule is per entry, not per slot: the band carries C's version beside
+    /// the store's and holds D's back.
     @Test("a slot of several entries writes the ones this device opened and holds back the one it has not")
     func slotHoldsOnlyItsUnopenedEntry() async throws {
         let household = await H.make(1)
@@ -373,8 +374,8 @@ extension AdversarialBandSyncTests {
 
     /// Review finding R10-2 (a). The threat is M: trusted device B signs a band whose record names the key of another
     /// vault this reader holds. S38 (`keyIDInUse`) never lets this vault's key in under that ID here, so no retry can
-    /// open it: the record is the bytes' (`recordDoesNotOpen`; it may be genuine under a squatted key ID, review finding
-    /// R11-3, which is why it is kept aside rather than dropped), kept aside, and the band remembered refused
+    /// open it: the record is the bytes' (`recordDoesNotOpen`; it may be genuine under a squatted key ID, review
+    /// finding R11-3, which is why it is kept aside rather than dropped), kept aside, and the band remembered refused
     /// under its token, fetched once, while B's genuine record beside it is joined. Before, the fakes deferred it and
     /// production took it for the reader's own: the band was fetched at every sync.
     @Test("a record naming the key of another vault is refused for its bytes, and its band is fetched once")
@@ -407,9 +408,9 @@ extension AdversarialBandSyncTests {
     /// Review finding R10-2 (b, c; review PoC P18-1). The threat is M: trusted device B signs a band whose record names
     /// a key ID no reader holds. The fakes now answer as production does (`VaultError.unknownVault`, the reader's own),
     /// so this runs production's path: the record is kept aside as `admissionFailed`, the genuine record beside it is
-    /// joined, and the band is neither accepted nor refused, so it is fetched again at every sync while it stands, since
-    /// the key may yet arrive. That refetch is the capability the ADR records (one write, a download per sync), as for
-    /// a band sealed under a key no reader holds.
+    /// joined, and the band is neither accepted nor refused, so it is fetched again at every sync while it stands,
+    /// since the key may yet arrive. That refetch is the capability the ADR records (one write, a download per sync),
+    /// as for a band sealed under a key no reader holds.
     @Test("a record naming a key no reader holds is the reader's own, and its band is fetched at every sync")
     func recordUnderAnUnheldKeyIsRetried() async throws {
         let household = await H.make(2)
@@ -448,11 +449,11 @@ extension AdversarialBandSyncTests {
     }
 
     /// Review finding R11-1, the review's scenario. The threats are A8 and M: A, of the earlier version, hands on
-    /// revoked device R's `scanStatus` version X in its band; A8 loses A's sync state (its store kept), so A reads X back
-    /// from its own band as an entry it carries itself; A's own item then leaves X's slot no room (it waits); A upgrades
-    /// and cannot open X yet (in production a key not yet received), so the waiting band is written without X, and
-    /// written again after A shrinks its item. When X opens, its band must be written again: before this round only a
-    /// revoked carrier's entry marked its band on opening, so X was in A's store and on no band any reader fetches
+    /// revoked device R's `scanStatus` version X in its band; A8 loses A's sync state (its store kept), so A reads X
+    /// back from its own band as an entry it carries itself; A's own item then leaves X's slot no room (it waits); A
+    /// upgrades and cannot open X yet (in production a key not yet received), so the waiting band is written without X,
+    /// and written again after A shrinks its item. When X opens, its band must be written again: before this round only
+    /// a revoked carrier's entry marked its band on opening, so X was in A's store and on no band any reader fetches
     /// (R's bands are never read again) until A happened to edit something in that band.
     @Test("an entry this device carries itself, held at a write while unopened, has its band written once it opens")
     func ownEntryHeldThenOpenedIsWrittenAgain() async throws {
@@ -509,11 +510,11 @@ extension AdversarialBandSyncTests {
     /// Before round 11 the record loop parked X marked opened, inferring admission from the error's kind, and wrote it
     /// into A's band, unopened, under A's signature; in round 11 the band was held back instead. The keyring's failure
     /// ends the pass: nothing is marked or written, and the copy on the transport is as it was. On the base it is
-    /// classified where the keyring is asked and thrown (`BandSyncError.keyringFailure`); on the band keyring's branch it
-    /// is classified at the catch that meets it and reported (review K4-3, `stoppedBy == .other`, the merge of round 12:
-    /// the reported stop wins, and `keyringFailure` is not there). At the next sync the keyring answers, X still does
-    /// not open, and it costs X alone (review finding R12-1): A's band is written with A's edit and without X, which
-    /// waits in the stash, named; once X opens, the band is written again, holding it.
+    /// classified where the keyring is asked and thrown (`BandSyncError.keyringFailure`); on the band keyring's branch
+    /// it is classified at the catch that meets it and reported (review K4-3, `stoppedBy == .other`, the merge of round
+    /// 12: the reported stop wins, and `keyringFailure` is not there). At the next sync the keyring answers, X still
+    /// does not open, and it costs X alone (review finding R12-1): A's band is written with A's edit and without X,
+    /// which waits in the stash, named; once X opens, the band is written again, holding it.
     @Test("a version whose placement fails for an unknown reason ends the sync, is not marked, and then waits alone")
     func unclassifiedPlacementFailureMarksNothing() async throws {
         let household = await H.make(1)
@@ -562,11 +563,11 @@ extension AdversarialBandSyncTests {
     }
 
     /// Review finding R12-3, the passed-over loop. The threat is M, a trusted device that writes a `scanStatus` version
-    /// this device, on the earlier version, passes over; asked for that version's band, the keyring answers with an error
-    /// the engine does not know. Until round 12 the passed-over loop refused the entry as a malformed entry (the bytes'
-    /// fault, never the reader's), so the reader dropped M's version from its stash for its own failure. Classified once
-    /// where the keyring is asked, the keyring's failure stops the sync: nothing is accepted or refused, and the next
-    /// sync passes the version over and keeps it.
+    /// this device, on the earlier version, passes over; asked for that version's band, the keyring answers with an
+    /// error the engine does not know. Until round 12 the passed-over loop refused the entry as a malformed entry (the
+    /// bytes' fault, never the reader's), so the reader dropped M's version from its stash for its own failure.
+    /// Classified once where the keyring is asked, the keyring's failure stops the sync: nothing is accepted or
+    /// refused, and the next sync passes the version over and keeps it.
     @Test("a passed-over version whose band the keyring cannot name for an unknown reason stops the sync")
     func unclassifiedDigestOfAPassedOverEntryStopsTheSync() async throws {
         let household = await H.make(1)
@@ -587,8 +588,9 @@ extension AdversarialBandSyncTests {
             transport: household.base, keyring: keyring, merger: FakeItemMerger(keyring: a.keyring),
             configuration: BandSyncConfiguration(schemaVersions: BandTestClient.schemaVersions, bandCount: a.bandCount))
 
-        // On the base the keyring's failure is thrown (`keyringFailure`); on the band keyring's branch it is the keyring's
-        // stop, reported (review K4-3; the merge of round 12): either way the pass ends, and nothing is kept for it.
+        // On the base the keyring's failure is thrown (`keyringFailure`); on the band keyring's branch it is the
+        // keyring's stop, reported (review K4-3; the merge of round 12): either way the pass ends, and nothing is kept
+        // for it.
         let stopped = try await engine.sync()
         #expect(stopped.stoppedBy == .other && stopped.recordsRefused.isEmpty)
         let state = try await engine.currentState()
@@ -604,8 +606,8 @@ extension AdversarialBandSyncTests {
     /// revoked device's version held from A's band until it opens. It opens after a relaunch (a new engine, which has
     /// placed nothing yet), and the vault locks just as its band is asked for. The entry must stay not marked opened,
     /// so that the next pull admits it again and marks its band then: marked opened before its band was marked dirty,
-    /// it would be saved so with no band to write, joined at the next pull, and never written into a band a reader
-    /// fetches.
+    /// it would be saved so with no band to write, joined at the next pull, and never
+    /// written into a band a reader fetches.
     @Test("a lock while placing an entry that opened leaves it unmarked, and its band is written once unlocked")
     func lockWhilePlacingAnOpenedEntryLeavesItUnmarked() async throws {
         let household = await H.make(1)
@@ -641,10 +643,10 @@ extension AdversarialBandSyncTests {
         #expect(band.records.contains { $0.row == row })
     }
 
-    /// Review finding R11-5 (the too-large report). The threat is M: a revoked device's version A cannot open, in a band
-    /// whose store records alone pass the room (another device's large item A merged). The band is not written, and
-    /// what it holds back unopened is named all the same, both when the band is decided after its copy is joined and
-    /// when it is decided from the store, with no fetch: phase 2's screen says what is waiting, and why.
+    /// Review finding R11-5 (the too-large report). The threat is M: a revoked device's version A cannot open, in a
+    /// band whose store records alone pass the room (another device's large item A merged). The band is not written,
+    /// and what it holds back unopened is named all the same, both when the band is decided after its copy is joined
+    /// and when it is decided from the store, with no fetch: phase 2's screen says what is waiting, and why.
     @Test("an own band too large to write names the entries it holds back unopened, joined or decided from the store")
     func tooLargeBandNamesItsUnopenedEntries() async throws {
         let household = await H.make(1)
@@ -683,13 +685,13 @@ extension AdversarialBandSyncTests {
     /// Review finding R12-1 (the reviewer's probe, ported). The threat is M, a member of the account who is later
     /// revoked, with write access to the vault's folder while trusted: before its revocation M writes one `scanStatus`
     /// version into a band of its own for each of this device's 32 bands, versions this device, on the earlier version,
-    /// passes over and, once M is revoked, hands on into its own bands unread. Upgraded, this device cannot open them (in
-    /// production a key it does not hold, or a later kind's code failing for want of something local; `deferring`, the
-    /// keyring names the key unknown). Until round 12 an own band holding an unopened version was left unwritten for as
-    /// long as the version did not open, so M froze every band of this device: no edit made after the upgrade left it.
-    /// Now each version costs itself alone: within two syncs every edit is on the transport, in a band written without
-    /// the unopened version, which stays in the stash (never dropped) and is named at every write; once it opens, its
-    /// band is written again holding it.
+    /// passes over and, once M is revoked, hands on into its own bands unread. Upgraded, this device cannot open them
+    /// (in production a key it does not hold, or a later kind's code failing for want of something local; `deferring`,
+    /// the keyring names the key unknown). Until round 12 an own band holding an unopened version was left unwritten
+    /// for as long as the version did not open, so M froze every band of this device: no edit made after the upgrade
+    /// left it. Now each version costs itself alone: within two syncs every edit is on the transport, in a band written
+    /// without the unopened version, which stays in the stash (never dropped) and is named at every write; once it
+    /// opens, its band is written again holding it.
     @Test(
         "versions that never open here, handed on into every own band, freeze none of them", arguments: [false, true])
     func unopenableHandOnFreezesNoBand(deferring: Bool) async throws {
@@ -739,7 +741,8 @@ extension AdversarialBandSyncTests {
             let kept = Set(H.stashed(row.recordID, kind: .scanStatus, from: m.deviceID, in: state))
                 .union(H.stashed(row.recordID, kind: .scanStatus, from: a.deviceID, in: state))
             #expect(kept == [1], "M's version of \(row.recordID) is not kept")
-            // Named at the join of the own band's copy that held it, and kept under this device, unopened (review R13-6).
+            // Named at the join of the own band's copy that held it, and kept under this
+            // device, unopened (review R13-6).
             let own = BandLocation(vaultID: H.vault, device: a.deviceID, index: index).name
             let reason: BandRejectionReason =
                 deferring ? .keyring(.unknownKey(row.keyID)) : .admissionFailed(row.recordID)
@@ -764,8 +767,8 @@ extension AdversarialBandSyncTests {
 /// "Adversarial: sync state (prototype)".
 extension AdversarialBandSyncTests {
     /// The ways a version handed on unread before an upgrade comes to be held from the band. In every one the upgraded
-    /// build marks it when it loads the state (`settleMarks`, review finding R16-1), before it reads or writes
-    /// anything.
+    /// build marks it when it loads the state (`settleMarks`, review finding R16-1),
+    /// before it reads or writes anything.
     enum LearntPath: String, CaseIterable, Sendable {
         /// The copy holds the version: the upgraded build only publishes, and its join of the copy before the write
         /// meets the version, kept already, and holds it (`keepUnopened`'s "already kept" return).
@@ -930,12 +933,12 @@ extension AdversarialBandSyncTests {
         Self.expectMarksHeld(try await a.state(), ownedBy: a.deviceID)
     }
 
-    /// Review finding K6-1, a parked version. The threat is R13-2's second installation, whose version v2 of r opens here
-    /// but whose merge with this device's own v1 fails (in production a merge past the payload limit): parked, carried
-    /// beside, and written only as far as the band has room. Here a large item leaves it none, so band 5 is written
-    /// without it, in the same sync that parked it, before any pull of the carrying build has met it in the stash.
-    /// Downgraded, this device reads band 5 whole, and it carries r (v1, passed over now): the parked version must stay,
-    /// kept as one this device could not join from the moment it was parked.
+    /// Review finding K6-1, a parked version. The threat is R13-2's second installation, whose version v2 of r opens
+    /// here but whose merge with this device's own v1 fails (in production a merge past the payload limit): parked,
+    /// carried beside, and written only as far as the band has room. Here a large item leaves it none, so band 5 is
+    /// written without it, in the same sync that parked it, before any pull of the carrying build has met it in the
+    /// stash. Downgraded, this device reads band 5 whole, and it carries r (v1, passed over now): the parked version
+    /// must stay, kept as one this device could not join from the moment it was parked.
     @Test("a parked version left out of the band for room survives a downgrade")
     func parkedVersionLeftOutForRoomSurvivesADowngrade() async throws {
         let household = await H.make(1)
@@ -975,10 +978,10 @@ extension AdversarialBandSyncTests {
     /// Review K6-3, on this branch. The threat is M, as in `lockWhilePlacingAnOpenedEntryLeavesItUnmarked`: a revoked
     /// device's version held from A's band until it opens. It opens after a relaunch, and the keyring asked for its
     /// band answers with an error the engine takes elsewhere for the bytes' own (`authenticationFailed`, from a keyring
-    /// failing outside its port's contract). Taken for the entry's, it would move the version to the quarantine (or drop
-    /// it, counted, past its carrier's share) for the keyring's failure. On the base `band(of:)` classifies the digest's
-    /// answer once: anything but a deferral or a storage failure is the keyring's failure, which stops the sync with
-    /// nothing saved. On the band keyring's branch `band(of:)` passes the answer through (K5-1 needs
+    /// failing outside its port's contract). Taken for the entry's, it would move the version to the quarantine (or
+    /// drop it, counted, past its carrier's share) for the keyring's failure. On the base `band(of:)` classifies the
+    /// digest's answer once: anything but a deferral or a storage failure is the keyring's failure, which stops the
+    /// sync with nothing saved. On the band keyring's branch `band(of:)` passes the answer through (K5-1 needs
     /// `authenticationFailed` at `checkBand`), so the stash join places through `placedBand`, which classifies it the
     /// same way (`aboutTheCurrentKey`), and the stop is reported (`stoppedBy == .other`), not thrown (the merge of PR
     /// #24's round 16; until then the entry was kept aside and unstashed here). The entry stays stashed, not marked
@@ -1019,15 +1022,15 @@ extension AdversarialBandSyncTests {
         #expect(band.records.contains { $0.row == row })
     }
 
-    /// Review K6-3, `settle`, on the band keyring's branch. The threat is M's: trusted device C's `scanStatus` version of
-    /// r, passed over before the upgrade, which this device's own unpublished status of r meets when the stash join
+    /// Review K6-3, `settle`, on the band keyring's branch. The threat is M's: trusted device C's `scanStatus` version
+    /// of r, passed over before the upgrade, which this device's own unpublished status of r meets when the stash join
     /// joins it. The join commits, and `settle` places r's own write under the current key, where the keyring answers
     /// with an error the engine takes elsewhere for the bytes' (`authenticationFailed`, from a keyring failing outside
-    /// its port's contract). That placement's answer passed through `band(of:)` and out of `settle` as a throw, after the
-    /// commit and before the state was saved, so the sync failed with the join in the store and the own write's band
-    /// unmarked. Now it is the keyring's failure, a stop like any other met there: the key of the own write is kept for
-    /// the next publish (`unplacedOwnWrites`), the join's state is saved, the stop is reported, and the next sync writes
-    /// r's band holding the joined status.
+    /// its port's contract). That placement's answer passed through `band(of:)` and out of `settle` as a throw, after
+    /// the commit and before the state was saved, so the sync failed with the join in the store and the own write's
+    /// band unmarked. Now it is the keyring's failure, a stop like any other met there: the key of the own write is
+    /// kept for the next publish (`unplacedOwnWrites`), the join's state is saved, the stop is reported, and the next
+    /// sync writes r's band holding the joined status.
     @Test("an error the engine takes for the bytes', placing a committed join's own write, stops and keeps the key")
     func intrinsicSettlePlacementStopsAndKeepsTheKey() async throws {
         let household = await H.make(1)
@@ -1659,8 +1662,8 @@ extension AdversarialBandSyncTests {
     /// Review finding R17-4. The threat is A8 on the band state: a mark planted on another device C's slot (here C's v1
     /// of x, a kind this build passes over). No write here marks another carrier's slot, and `keep` keeps every marked
     /// entry, so the mark made v1 survive every later band of C, which replaces the slot; plants of this kind could
-    /// fill C's share and hold C's bands for room for good. The load drops it: C's later band, with v2 alone, replaces
-    /// v1.
+    /// fill C's share and hold C's bands for room for good. The load drops it: C's later
+    /// band, with v2 alone, replaces v1.
     @Test("a mark on another carrier's slot pins nothing against that carrier's later bands")
     func markOnAnotherCarriersSlotPinsNothing() async throws {
         let household = await H.make(1)
@@ -2274,13 +2277,13 @@ extension AdversarialBandSyncTests {
     }
 
     /// Review finding R20-1 (the reviewer's first PoC, `r20LiveCarriersEntryIsReadAgainByNothing`). The threat is none,
-    /// then M's revocation: trusted device C writes x's scan status v; the earlier build passes the kind over, keeps v in
-    /// C's slot, and accepts C's band under its token. The upgraded build cannot open v yet (a codec too old, R10-6).
-    /// Round 20's stash join let v go from C's slot because C was live, "its bands keep it" (R8-1), but nothing reads an
-    /// accepted band again until its token moves: not at the codec upgrade that would open v, and never once C is
-    /// revoked. So v was in no slot, and past C's share of the quarantine nowhere on the device. An entry leaves a slot
-    /// only where what it relies on to come back is true: refused for a reason that may be the reader's, it stays in
-    /// whichever carrier's slot holds it, is admitted again at every pull, and joins once it opens.
+    /// then M's revocation: trusted device C writes x's scan status v; the earlier build passes the kind over, keeps v
+    /// in C's slot, and accepts C's band under its token. The upgraded build cannot open v yet (a codec too old,
+    /// R10-6). Round 20's stash join let v go from C's slot because C was live, "its bands keep it" (R8-1), but nothing
+    /// reads an accepted band again until its token moves: not at the codec upgrade that would open v, and never once C
+    /// is revoked. So v was in no slot, and past C's share of the quarantine nowhere on the device. An entry leaves a
+    /// slot only where what it relies on to come back is true: refused for a reason that may be the reader's, it stays
+    /// in whichever carrier's slot holds it, is admitted again at every pull, and joins once it opens.
     @Test(
         "a live carrier's entry this build cannot open stays in its slot, and joins once it opens",
         arguments: LiveCarrierCase.allCases)
@@ -2376,11 +2379,12 @@ extension AdversarialBandSyncTests {
     /// the old installation still runs under its old ID. The backup of the old installation's state is restored as n,
     /// on a build that carries scan status; the old installation then writes r's v3 into its band 5. n cannot open v3
     /// yet (a codec too old, R10-6). Round 20 kept a former ID's slots as this installation's own (R19-1) but read its
-    /// bands as any live carrier's: v3 went to the quarantine alone where it had room, nowhere where it did not, and once
-    /// the person retires the old ID its bands are never read again. A former ID's band is this installation's own for a
-    /// version refused for a reason that may be the reader's: kept in that ID's slot, unopened and marked, admitted
-    /// again at every pull, and joined once it opens; within one share of unopened versions for the installation, its
-    /// own and former slots together, past which the band is held, not remembered, so it is read again (R13-2's bound).
+    /// bands as any live carrier's: v3 went to the quarantine alone where it had room, nowhere where it did not, and
+    /// once the person retires the old ID its bands are never read again. A former ID's band is this installation's own
+    /// for a version refused for a reason that may be the reader's: kept in that ID's slot, unopened and marked,
+    /// admitted again at every pull, and joined once it opens; within one share of unopened versions for the
+    /// installation, its own and former slots together, past which the band is held, not remembered, so it is read
+    /// again (R13-2's bound).
     @Test(
         "a former device ID's band version this build cannot open is kept in that ID's slot, and joins once it opens",
         arguments: FormerBandCase.allCases)
@@ -2453,10 +2457,10 @@ extension AdversarialBandSyncTests {
 
     /// Item 1 of PR #24's round 21's merge checklist, for the former-ID arm (review finding R20-3). The threat is none:
     /// R20-3's restore onto other hardware, where the reader fails at the old installation's v3 in place of refusing it
-    /// for a reason that may be the reader's. A stop says nothing about v3, so it may not keep v3 in the old ID's slot or
-    /// spend the installation's share of unopened versions on it: the stop arms come before the former-ID arm, so the
-    /// pull stops (or throws) with nothing kept in that slot or aside and nothing refused, the band is not remembered,
-    /// and once healed it is read again and v3 joins.
+    /// for a reason that may be the reader's. A stop says nothing about v3, so it may not keep v3 in the old ID's slot
+    /// or spend the installation's share of unopened versions on it: the stop arms come before the former-ID arm, so
+    /// the pull stops (or throws) with nothing kept in that slot or aside and nothing refused, the band is not
+    /// remembered, and once healed it is read again and v3 joins.
     @Test("a stop met in a former device ID's band keeps nothing in that ID's slot", arguments: FormerStop.allCases)
     func formerIDsBandStopKeepsNothing(fault: FormerStop) async throws {
         let household = await H.make(1)
@@ -2504,9 +2508,9 @@ extension AdversarialBandSyncTests {
     /// The scene of R20-2's and R20-4's tests: trusted device C's scan status of x under a key this reader holds for
     /// another vault, passed over by the earlier build and kept in C's slot (so every pull's stash join runs); trusted
     /// device D's scan status of y in a band not read yet (so the pull fetches); and an own item not yet published (so
-    /// the publish writes a band, through `handOn`). The upgraded engine reads the registry through a lapsing keyring and
-    /// saves through a counting store. Reads of `retiredAuthors` in a sync, in order: the pull's start, the stash join,
-    /// the fetch, then the publish's: its own band's join (`fetchAndJoin`, on this branch) and `handOn`.
+    /// the publish writes a band, through `handOn`). The upgraded engine reads the registry through a lapsing keyring
+    /// and saves through a counting store. Reads of `retiredAuthors` in a sync, in order: the pull's start, the stash
+    /// join, the fetch, then the publish's: its own band's join (`fetchAndJoin`, on this branch) and `handOn`.
     fileprivate static func registryScene(seed: UInt64) async throws -> (
         engine: BandSyncEngine, keyring: RegistryLapseKeyring, log: LapseLog, a: BandTestClient
     ) {
@@ -2545,8 +2549,10 @@ extension AdversarialBandSyncTests {
         case lockedInTheStashJoin
         /// The vault locked, at the fetch's read.
         case lockedInTheFetch
-        /// The vault locked, at the publish's (`handOn`).
+        /// The vault locked, at the publish's join of its own band before rewriting it (`fetchAndJoin`).
         case lockedInThePublish
+        /// The vault locked, at the publish's `handOn`, once that join has read the band.
+        case lockedInTheHandOn
         /// The trusted key not held yet (never unlocked since enrolment), at the pull's first read.
         case trustedKeyUnavailable
         /// A key not held yet, at the pull's first read.
@@ -2554,7 +2560,8 @@ extension AdversarialBandSyncTests {
 
         var error: SyncKeyringError {
             switch self {
-            case .locked, .lockedInTheStashJoin, .lockedInTheFetch, .lockedInThePublish: return .locked
+            case .locked, .lockedInTheStashJoin, .lockedInTheFetch, .lockedInThePublish, .lockedInTheHandOn:
+                return .locked
             case .trustedKeyUnavailable: return .trustedKeyUnavailable
             case .unknownKey: return .unknownKey(UUID(uuidString: "0C0C0C0C-0000-4000-8000-00000000000C")!)
             }
@@ -2566,18 +2573,20 @@ extension AdversarialBandSyncTests {
             case .lockedInTheStashJoin: return 1
             case .lockedInTheFetch: return 2
             case .lockedInThePublish: return 3
+            case .lockedInTheHandOn: return 4
             }
         }
     }
 
-    /// Review finding R20-2. The threat is none: a registry read that must wait (PR #25's adapter cannot read its anchor
-    /// before the first unlock after boot; the vault locks part-way). Round 20 classified every registry failure but a
-    /// fatal one as the keyring's (`keyringFailure`), so a wait was worded as a failure, unlike `band(of:)`'s. A
+    /// Review finding R20-2. The threat is none: a registry read that must wait (PR #25's adapter cannot read its
+    /// anchor before the first unlock after boot; the vault locks part-way). Round 20 classified every registry failure
+    /// but a fatal one as the keyring's (`keyringFailure`), so a wait was worded as a failure, unlike `band(of:)`'s. A
     /// registry read that must wait is a wait: the vault locked is reported as locked (`report.locked`, nothing
     /// published after it), a key not held thrown as itself; and every read comes before its step changes anything, so
     /// nothing is saved after it. On the band keyring's branch a registry read's answer is classified as a publish's
     /// keyring call's (`keyed`, the merge of PR #24's round 21): the trusted key not held yet is a stop reported as
-    /// itself (`stoppedBy == .trustedKeyUnavailable`, where the base throws it), never the keyring's failure (`.other`).
+    /// itself (`stoppedBy == .trustedKeyUnavailable`, where the base throws it), never the keyring's failure
+    /// (`.other`).
     @Test("a registry read that must wait is a wait, and saves nothing after it", arguments: RegistryWait.allCases)
     func registryWaitIsReportedAsAWait(wait: RegistryWait) async throws {
         let scene = try await Self.registryScene(seed: 0x7204)
@@ -2603,7 +2612,13 @@ extension AdversarialBandSyncTests {
         case epochAtTheStart
         case retiredInTheStashJoin
         case retiredInTheFetch
+        /// The publish's join of its own band before rewriting it (`fetchAndJoin`).
         case retiredInThePublish
+        /// The publish's `handOn`, once that join has read the band: the last read before the counter's save and the
+        /// write, where an empty answer would leave a retired carrier's entries out of the band.
+        case retiredInTheHandOn
+
+        var atTheStart: Bool { after == 0 }
 
         fileprivate var read: RegistryLapseKeyring.Read {
             switch self {
@@ -2619,6 +2634,7 @@ extension AdversarialBandSyncTests {
             case .retiredInTheStashJoin: return 1
             case .retiredInTheFetch: return 2
             case .retiredInThePublish: return 3
+            case .retiredInTheHandOn: return 4
             }
         }
     }
@@ -2626,8 +2642,9 @@ extension AdversarialBandSyncTests {
     /// Review finding R20-4. The threat is A8 or a failure of the registry's store: each registry read fails on its own
     /// (K10-1's test lapsed `retiredAuthors` and `trustedAuthors` together, and never the epoch), at a sync's start or
     /// part-way through it. Each is the keyring's failure, a stop where the sync stands (on the band keyring's branch
-    /// reported, `stoppedBy == .other`, where the base throws `keyringFailure`), and nothing is saved after it (the stash
-    /// join's save before the fetch's read stands).
+    /// reported, `stoppedBy == .other`, where the base throws `keyringFailure`), and nothing is saved after it (the
+    /// stash join's save before the fetch's read stands). At the start nothing is saved at all: the registry is read
+    /// first, all of it, before anything changes, the refusal epoch's reset included.
     @Test(
         "a registry read that fails stops the sync where it stands, at its start or part-way, and saves nothing after",
         arguments: RegistryLapsePoint.allCases)
@@ -2638,17 +2655,19 @@ extension AdversarialBandSyncTests {
         #expect(report.stoppedBy == .other && !report.locked && report.bandsWritten.isEmpty)
         let lapsedAt = try #require(await scene.log.savesAtLapse, "the read lapsed")
         #expect(await scene.log.saves == lapsedAt)
-        if point == .retiredInTheFetch || point == .retiredInThePublish { #expect(lapsedAt >= 1) }
-        // The pull's three first reads come before anything is saved, the epoch's reset included (k18's plan, 9.2).
-        if point.after == 0 { #expect(lapsedAt == 0, "nothing saved before the pull's first reads") }
+        if point.atTheStart {
+            #expect(lapsedAt == 0)
+        } else if point != .retiredInTheStashJoin {
+            #expect(lapsedAt >= 1)
+        }
     }
 
     /// R20-4's rule for every registry read a publish makes (k18's plan, 9.2). The threat is
-    /// `registryLapseStopsWhereItStands`'s. On this branch a publish reads `retiredAuthors` first in its own band's join
-    /// (`fetchAndJoin`), so that test's `retiredInThePublish` lapses there and the lapse, which lasts, stops the publish
-    /// before `handOn` reads the registry: `handOn`'s read (`keyed`, a `PublishStop`) was tested by nothing. A dry run of
-    /// the scene counts the publish's reads; a lapse at each of them in turn stops the sync where it stands, reported,
-    /// with nothing written and nothing saved after it.
+    /// `registryLapseStopsWhereItStands`'s. On this branch a publish reads `retiredAuthors` first in its own band's
+    /// join (`fetchAndJoin`), then in `handOn` (`keyed`, a `PublishStop`), which `retiredInTheHandOn` lapses by its
+    /// place in the order (`after`). This test does not rest on that order: a dry run of the scene counts the publish's
+    /// reads, and a lapse at each of them in turn stops the sync where it stands, reported, with nothing written and
+    /// nothing saved after it, so a read added to the publish is lapsed too.
     @Test("every registry read a publish makes stops the sync where it stands when it fails, and saves nothing after")
     func registryLapseInThePublishStopsWhereItStands() async throws {
         let dry = try await Self.registryScene(seed: 0x7205)
@@ -2666,5 +2685,92 @@ extension AdversarialBandSyncTests {
             let lapsedAt = try #require(await scene.log.savesAtLapse, "read \(after) lapsed")
             #expect(await scene.log.saves == lapsedAt, "read \(after)")
         }
+    }
+}
+
+/// The item codec of a build: this build's `ItemCodec.admission`, or an earlier build's with other limits, switched as
+/// an upgrade switches it.
+private actor CodecSwitch {
+    private(set) var admission: ItemCodec.Admission
+
+    init(_ admission: ItemCodec.Admission) {
+        self.admission = admission
+    }
+
+    func upgrade(to admission: ItemCodec.Admission) {
+        self.admission = admission
+    }
+}
+
+/// The fake keyring's item sealer under `codec`'s admission: an envelope longer than its `maximumEnvelopeLength` does
+/// not open, the row's failure, as `RecordCipher.open`'s cap gives it in `VaultSession.openItem`; and its epoch is the
+/// admission's, as `VaultSyncAdapter`'s is `ItemCodec.admission`'s.
+private struct CodecSealer: ItemSealer {
+    let base: FakeSyncKeyring
+    let codec: CodecSwitch
+
+    var admissionEpoch: [UInt8] { get async { await codec.admission.epoch } }
+
+    func openItem(_ row: StoredRecord) async throws -> Item {
+        let limit = await codec.admission.maximumEnvelopeLength
+        guard row.envelope.count <= limit else { throw EnvelopeError.tooLarge(row.envelope.count) }
+        return try await base.openItem(row)
+    }
+
+    func sealItem(_ item: Item) async throws -> StoredRecord { try await base.sealItem(item) }
+
+    func rowDoesNotOpen(_ error: any Error) -> Bool { base.rowDoesNotOpen(error) }
+}
+
+/// The merge gate's review of PR #24, finding M1. Part of "Adversarial: sync state (prototype)".
+extension AdversarialBandSyncTests {
+    /// Merge-gate finding M1, the reviewer's scenario with the production item merger. The threat is none: an honest
+    /// upgrade. Trusted device C writes an item version this device's build cannot open (its codec's payload limit is
+    /// lower than a later build's), C's share of the quarantine is full, so the version is in no slot and no
+    /// quarantine, and C's band is remembered refused for its bytes under the refusal epoch. A later build raises the
+    /// limit without a schema change (the codec has always grown without one: `decodeIfPresent`, never a record-format
+    /// bump). `ItemRecordMerger`'s admission epoch was the constant `[0x01]`, so the upgrade moved nothing, C's band
+    /// was never read again, and C's revocation would lose the version from this device. The epoch is now derived from
+    /// the codec's admission (`ItemCodec.Admission`, through `ItemSealer.admissionEpoch`): the upgrade moves it, and
+    /// the band is read again.
+    @Test("an item band refused under an earlier codec's limit is read again by the build that raises it")
+    func itemBandRefusedUnderAnOlderCodecIsReadAgainAtTheUpgrade() async throws {
+        let household = await H.make(1)
+        let a = household.devices[0]
+        try await household.settle()
+        var generator = SeededGenerator(seed: 0x7220)
+        try await a.save(H.login(H.randomID(using: &generator)))
+        try await a.sync()
+        let current = ItemCodec.admission
+        var earlier = current
+        earlier.maximumPayloadLength = 1024
+        earlier.maximumEnvelopeLength = 1024 + (current.maximumEnvelopeLength - current.maximumPayloadLength)
+        let codec = CodecSwitch(earlier)
+        var configuration = BandSyncConfiguration(schemaVersions: BandTestClient.schemaVersions, bandCount: a.bandCount)
+        configuration.maximumQuarantinedPerDevice = 0
+        let engine = BandSyncEngine(
+            vaultID: H.vault, deviceID: a.deviceID, store: a.store, stateStore: a.stateStore,
+            transport: household.base, keyring: a.keyring,
+            merger: ItemRecordMerger(sealer: CodecSealer(base: a.keyring, codec: codec), deviceID: a.deviceID),
+            configuration: configuration)
+        _ = try await engine.sync()
+
+        let c = await household.device(H.randomID(using: &generator))
+        let x = H.randomID(using: &generator)
+        var long = H.login(x, title: "Long notes")
+        long.notes = String(repeating: "a line of notes\n", count: 512)
+        try await c.save(long)
+        try await c.sync()
+        let first = try await engine.pull()
+        #expect(first.recordsRefused.contains { $0.reason == .recordDoesNotOpen(x) })
+        #expect(first.quarantineFull >= 1)
+        #expect(await a.store.record(RecordKey(recordID: x, kind: .item)) == nil)
+        // Nothing it was checked against moved: not read again.
+        #expect(try await engine.pull().fetched == 0)
+
+        await codec.upgrade(to: current)
+        let second = try await engine.pull()
+        #expect(second.fetched == 1, "the band refused under the earlier codec was not read again")
+        #expect(try await a.item(x).notes == long.notes, "x came back")
     }
 }

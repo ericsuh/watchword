@@ -8,8 +8,8 @@ import WatchwordTestSupport
 @testable import WatchwordSync
 
 /// Retired device IDs (docs/adr/0011-state-based-sync.md, "Retired bands", decision 3's hand-on), P7 and the flat-cost
-/// exit criterion. Retired-ID clean-up is deferred (ADR 0011, "Deferred: retired-ID clean-up"): a retired ID's bands stay
-/// on the transport and are never fetched again.
+/// exit criterion. Retired-ID clean-up is deferred (ADR 0011, "Deferred: retired-ID clean-up"): a retired ID's bands
+/// stay on the transport and are never fetched again.
 @Suite("Band retirement and hand-on")
 struct BandRetirementTests {
     typealias H = BandHousehold
@@ -388,11 +388,11 @@ struct BandRetirementTests {
         #expect(try await upgraded.currentState().stash.isEmpty)
     }
 
-    /// Review finding N5 and NEW-6, with R6-1: U5's jump bound for a passed-over entry is measured from what this device
-    /// holds and from what it keeps of kinds it passes over, never from a version of a kind it carries that waits in
-    /// its stash. Such a version is one this device could not join, out of reach among them: it is not something this
-    /// device holds, and a carrier that planted it far above every row (decision 3's adversary, while trusted) would
-    /// otherwise lift the bound for every entry it then passes over to as high as it liked.
+    /// Review finding N5 and NEW-6, with R6-1: U5's jump bound for a passed-over entry is measured from what this
+    /// device holds and from what it keeps of kinds it passes over, never from a version of a kind it carries that
+    /// waits in its stash. Such a version is one this device could not join, out of reach among them: it is not
+    /// something this device holds, and a carrier that planted it far above every row (decision 3's adversary, while
+    /// trusted) would otherwise lift the bound for every entry it then passes over to as high as it liked.
     @Test("a carried kind's version waiting in the stash raises no bound for entries passed over")
     func waitingCarriedVersionRaisesNoBound() async throws {
         let household = await H.make(1)
@@ -498,8 +498,8 @@ struct BandRetirementTests {
 
     /// Review finding NEW-3 (PoC-NEW3): R1 wrote records of a kind A passes over, and A's hand-on wrote them on; R2,
     /// of the later version, read them from A's band and wrote version 2 over each; R2 is revoked. A's hand-on used to
-    /// write again what its own band carried (version 1), and a device joining afterwards, which never reads R2's bands,
-    /// never saw version 2. The hand-on now writes on the later version. Eight records,
+    /// write again what its own band carried (version 1), and a device joining afterwards, which never reads R2's
+    /// bands, never saw version 2. The hand-on now writes on the later version. Eight records,
     /// each with three entries in the stash (R1's, A's own band's, R2's), so that a rule that took whichever entry
     /// came first, in a dictionary's order, would fail but by chance.
     @Test("a hand-on writes on a retired device's later version of a record the reader passes over")
@@ -546,8 +546,8 @@ struct BandRetirementTests {
     }
 
     /// Exit criterion 6 (docs/adr/0011-state-based-sync.md): with K retired IDs' bands present on the transport, which
-    /// nothing deletes, a sync's listing calls, listing entries, downloads and verifications do not grow with K: a reader
-    /// lists the trusted devices' bands alone, device by device, and fetches what moved.
+    /// nothing deletes, a sync's listing calls, listing entries, downloads and verifications do not grow with K: a
+    /// reader lists the trusted devices' bands alone, device by device, and fetches what moved.
     @Test(
         "a sync's listing, downloads and verifications stay flat as retired IDs' bands pile up", arguments: [0, 10, 50])
     func flatCost(_ retiredCount: Int) async throws {

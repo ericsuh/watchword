@@ -94,8 +94,8 @@ actor TrippingRecordStore: RecordStore {
 }
 
 /// `FakeItemMerger` whose `admit` of the records `admitting` names throws `admitError`, and whose merges of the records
-/// `merging` names throw `mergeError`, until healed: a reader whose vault locks as a version is admitted, or whose merge
-/// of a version that opened asks for a key it does not hold.
+/// `merging` names throw `mergeError`, until healed: a reader whose vault locks as a version is admitted, or whose
+/// merge of a version that opened asks for a key it does not hold.
 private struct ScriptedMerger: BandRecordMerger {
     let base: FakeItemMerger
     let admitting: MergeSwitch
@@ -132,10 +132,10 @@ private struct ScriptedMerger: BandRecordMerger {
 /// `StorageFailure`s.
 private struct UnknownStoreFailure: Error {}
 
-/// `FakeSyncKeyring` whose next `verifyBand` or `openBand`, once armed, throws `error` instead of answering: a production
-/// keyring reading the store under a failing database (`DiskFailure`, a `StorageFailure`), or failing for a reason its
-/// port does not name (an error of a type the engine does not know). Armed between a pull and a publish, it trips the
-/// publish's join of the first own band it writes.
+/// `FakeSyncKeyring` whose next `verifyBand` or `openBand`, once armed, throws `error` instead of answering: a
+/// production keyring reading the store under a failing database (`DiskFailure`, a `StorageFailure`), or failing for a
+/// reason its port does not name (an error of a type the engine does not know). Armed between a pull and a publish, it
+/// trips the publish's join of the first own band it writes.
 private actor CallTripKeyring: BandKeyring {
     enum Call: Sendable {
         case verify
@@ -296,10 +296,10 @@ extension AdversarialBandSyncTests {
     /// Review finding R10-4, the parking loop. The adversary is again the reader's own circumstances, here after A8
     /// rolled this device's store back: its own band holds a version far above anything the store holds, so the pull
     /// keeps it aside as out of reach, and the parking loop, which carries such a version on once it opens, finds that
-    /// the merger fails to admit it for a reason of its own. The refusal names the version, once in each pass that reads
-    /// the band, as every refusal does; the band is written without it, and it waits in the stash under this device
-    /// (review finding R12-1: until then the band was left unwritten, with every edit in it); once the merger works the
-    /// band is written again, carrying it.
+    /// the merger fails to admit it for a reason of its own. The refusal names the version, once in each pass that
+    /// reads the band, as every refusal does; the band is written without it, and it waits in the stash under this
+    /// device (review finding R12-1: until then the band was left unwritten, with every edit in it); once the merger
+    /// works the band is written again, carrying it.
     @Test("an own band's version out of reach that the merger fails to admit is named once a pass, and only it waits")
     func ownOutOfReachAdmissionFailureIsNamed() async throws {
         let household = await H.make(1)
@@ -379,9 +379,9 @@ extension AdversarialBandSyncTests {
 
     /// Review finding R12-2, another device's band. Threat: none; a database that fails (a full disk, a damaged file)
     /// under the row a join reads. `SQLiteRecordStore` throws its connection's failure (a `StorageFailure`, not a
-    /// `RecordStoreError`), which the band engine took for a refusal of the record: kept aside in the quarantine against
-    /// its carrier's share, and reported as a malformed entry. A failure of the storage itself stops the sync, nothing is
-    /// refused or kept aside for it, and the next sync joins the record.
+    /// `RecordStoreError`), which the band engine took for a refusal of the record: kept aside in the quarantine
+    /// against its carrier's share, and reported as a malformed entry. A failure of the storage itself stops the sync,
+    /// nothing is refused or kept aside for it, and the next sync joins the record.
     @Test("a storage failure reading another device's record stops the band sync, and nothing is refused for it")
     func storageFailureInAnotherDevicesBandStopsTheSync() async throws {
         let household = await H.make(2)
@@ -410,10 +410,10 @@ extension AdversarialBandSyncTests {
         #expect(try await a.item(x).title == "B's")
     }
 
-    /// Review finding R12-2, an own band. Threat: none; a database that fails under the row the join of this device's own
-    /// band reads. Taken for a refusal of the reader's own before admission, it held the band back (R11-2) and kept the
-    /// version aside. It stops the sync: the copy on the transport is as it was, nothing is stashed or kept aside, and the
-    /// next sync joins the version and writes the band with both.
+    /// Review finding R12-2, an own band. Threat: none; a database that fails under the row the join of this device's
+    /// own band reads. Taken for a refusal of the reader's own before admission, it held the band back (R11-2) and kept
+    /// the version aside. It stops the sync: the copy on the transport is as it was, nothing is stashed or kept aside,
+    /// and the next sync joins the version and writes the band with both.
     @Test("a storage failure reading an own band's record stops the band sync, and nothing is stashed for it")
     func storageFailureInAnOwnBandStopsTheSync() async throws {
         let household = await H.make(1)
@@ -473,9 +473,9 @@ extension AdversarialBandSyncTests {
     }
 }
 
-/// The thirteenth review of ADR 0011's phase 1: findings R13-1 (a failure of local storage while a copy is verified stops
-/// the sync) and R13-3 (an error the keyring's port does not name, from `verifyBand` or `openBand`, is the keyring's
-/// failure). Part of "Adversarial: sync state (prototype)".
+/// The thirteenth review of ADR 0011's phase 1: findings R13-1 (a failure of local storage while a copy is verified
+/// stops the sync) and R13-3 (an error the keyring's port does not name, from `verifyBand` or `openBand`, is the
+/// keyring's failure). Part of "Adversarial: sync state (prototype)".
 extension AdversarialBandSyncTests {
     /// The objects of this device's own bands on the transport, by name.
     private static func ownCopies(of a: BandTestClient, in household: BandHousehold) async -> [String: [UInt8]] {
@@ -512,14 +512,14 @@ extension AdversarialBandSyncTests {
         #expect(band.records.contains { $0.key.recordID == y } && band.records.contains { $0.key.recordID == z })
     }
 
-    /// Review finding R13-3. Threat: none; a keyring outside its contract, whose `verifyBand` or `openBand` fails with an
-    /// error its port does not name while a publish joins this device's own band. R12-3 made such an error stop the sync
-    /// at the band digest only: from these two calls it refused the copy, which then counted as read, and the publish
-    /// wrote the band over it unread (P3). The keyring's failure now stops the sync, as at the digest: the copies on the
-    /// transport are as they were, nothing is refused or remembered, and the next sync writes the band with both
-    /// installations' items. On the base the stop is thrown (`BandSyncError.keyringFailure`); on the band keyring's
-    /// branch it ends the pass with a report (`endsPass`, `stoppedBy == .other`; the merge of round 13), so the publish
-    /// returns and nothing is thrown.
+    /// Review finding R13-3. Threat: none; a keyring outside its contract, whose `verifyBand` or `openBand` fails with
+    /// an error its port does not name while a publish joins this device's own band. R12-3 made such an error stop the
+    /// sync at the band digest only: from these two calls it refused the copy, which then counted as read, and the
+    /// publish wrote the band over it unread (P3). The keyring's failure now stops the sync, as at the digest: the
+    /// copies on the transport are as they were, nothing is refused or remembered, and the next sync writes the band
+    /// with both installations' items. On the base the stop is thrown (`BandSyncError.keyringFailure`); on the band
+    /// keyring's branch it ends the pass with a report (`endsPass`, `stoppedBy == .other`; the merge of round 13), so
+    /// the publish returns and nothing is thrown.
     @Test(
         "an error the keyring's port does not name, verifying or opening an own copy, stops the sync",
         arguments: [true, false])
@@ -555,8 +555,8 @@ extension AdversarialBandSyncTests {
     /// installation of this device edits Y, which this installation holds too; this installation opens the second's
     /// version (`admit` succeeds) and its merge then asks for a key it does not hold (`unknownKey`, a deferral after
     /// admission). The version opened here, so it is a merge that could not finish, not a version this device has not
-    /// opened: it is kept in the stash under this device marked opened, named, and carried beside the store's row at the
-    /// first write of its band, never held out of it until a later pull opens it again.
+    /// opened: it is kept in the stash under this device marked opened, named, and carried beside the store's row at
+    /// the first write of its band, never held out of it until a later pull opens it again.
     @Test("an own band's version that opened and whose merge waits for a key is carried beside at the first write")
     func ownMergeWaitingForAKeyIsCarriedBeside() async throws {
         let household = await H.make(1)
@@ -631,11 +631,11 @@ extension AdversarialBandSyncTests {
 
     /// Review finding R13-6 (`parkingLockStashes`), and PR #25's K5-2 for this branch's parking loop. The adversary is
     /// the reader's own circumstances, after A8 rolled this device's store back: its own band holds a version far above
-    /// anything the store holds, kept aside as out of reach, and the vault locks just as the parking loop admits it. The
-    /// lock ends the pass, reported, as anywhere else: the band is not written over the copy that holds the version,
-    /// and nothing is stashed for it (a lock says nothing about the version). Until round 13 the loop went on and the
-    /// lock was not reported, so `sync()` went on to publish. Once unlocked, the version opens and the band is written
-    /// carrying it.
+    /// anything the store holds, kept aside as out of reach, and the vault locks just as the parking loop admits it.
+    /// The lock ends the pass, reported, as anywhere else: the band is not written over the copy that holds the
+    /// version, and nothing is stashed for it (a lock says nothing about the version). Until round 13 the loop went on
+    /// and the lock was not reported, so `sync()` went on to publish. Once unlocked, the version opens and the band is
+    /// written carrying it.
     @Test("a lock while parking an own band's version out of reach ends the pass, and the band is not written")
     func lockWhileParkingEndsThePass() async throws {
         let household = await H.make(1)
@@ -691,8 +691,8 @@ extension AdversarialBandSyncTests {
     /// that: every edit of the second installation added an entry, kept for good, and each was admitted again at every
     /// pull. The versions now have a share of their own (`maximumStashedPerDevice`, here 2); one past it is not kept,
     /// and its band falls back to K4-1's hold: not written over the copy that holds it, reported (`ownStashFull`,
-    /// `deferred`, `ownBandsNotJoined`). So the stash stays within the share, nothing is lost (what is not stashed is in
-    /// the copy, which the hold keeps), the band holds back only past the share, and with the band held neither
+    /// `deferred`, `ownBandsNotJoined`). So the stash stays within the share, nothing is lost (what is not stashed is
+    /// in the copy, which the hold keeps), the band holds back only past the share, and with the band held neither
     /// installation writes it again in a quiet round. Healed, this installation joins every version and writes the band
     /// with its own edits.
     @Test(
@@ -749,8 +749,8 @@ extension AdversarialBandSyncTests {
         #expect(try await engine.currentState().stash[slot]?.records.count == 2)
 
         await admitting.heal()
-        // A held band is never remembered (review finding R14-1): a pull alone, with no publish to read the band, fetches
-        // it again and joins the copy's latest version, not only the earlier ones the stash kept.
+        // A held band is never remembered (review finding R14-1): a pull alone, with no publish to read the band,
+        // fetches it again and joins the copy's latest version, not only the earlier ones the stash kept.
         try await engine.pull()
         #expect(try await a.item(y).title == "the second installation's, 5")
         for _ in 0..<2 {
@@ -768,9 +768,9 @@ extension AdversarialBandSyncTests {
     }
 
     /// Review finding R13-2, the parking loop. The adversary is the reader's own circumstances after A8 rolled this
-    /// device's store back, as in `ownOutOfReachAdmissionFailureIsNamed`, with the share of unopened versions full (here
-    /// none): the version out of reach that the merger fails to admit is not stashed, and its band is held, K4-1's
-    /// fallback: not written over the copy that holds the version, and named (`ownStashFull`).
+    /// device's store back, as in `ownOutOfReachAdmissionFailureIsNamed`, with the share of unopened versions full
+    /// (here none): the version out of reach that the merger fails to admit is not stashed, and its band is held,
+    /// K4-1's fallback: not written over the copy that holds the version, and named (`ownStashFull`).
     @Test("an own band's version out of reach past the share of unopened versions holds its band, named")
     func ownOutOfReachPastTheShareHoldsTheBand() async throws {
         let household = await H.make(1)
@@ -811,15 +811,16 @@ extension AdversarialBandSyncTests {
                 StashKey(recordID: far, rawKind: EnvelopeKind.item.rawValue, carriedBy: a.deviceID)] == nil)
     }
 
-    /// Review finding R13-2, the record loop's version not opened before admission. Threat: none; a store that answers a
-    /// read of one row with an error of no type the engine knows, as in `unclassifiedStoreFailureMarksNothing`, with the
-    /// share of unopened versions full (here none). On the base the version reaches the record loop's catch-all
+    /// Review finding R13-2, the record loop's version not opened before admission. Threat: none; a store that answers
+    /// a read of one row with an error of no type the engine knows, as in `unclassifiedStoreFailureMarksNothing`, with
+    /// the share of unopened versions full (here none). On the base the version reaches the record loop's catch-all
     /// unopened: it is not stashed, and its band is held, named (`ownStashFull`). On the band keyring's branch such an
-    /// error ends the pass before the catch-all (`endsPass`, the merge of round 12's M8-R6), so the share is never asked:
-    /// the pass stops, reported (`stoppedBy == .other`), nothing is named past the share or stashed, and the band is not
-    /// written; either way the copy on the transport is as it was. Once the store reads, the version opens (no share is
-    /// needed) and the band is written holding it. So on this branch the test pins neither the share nor a hold, only
-    /// the stop before them, and is named for that (review K6-5; it was `…PastTheShareHoldsTheBand`, the base's name).
+    /// error ends the pass before the catch-all (`endsPass`, the merge of round 12's M8-R6), so the share is never
+    /// asked: the pass stops, reported (`stoppedBy == .other`), nothing is named past the share or stashed, and the
+    /// band is not written; either way the copy on the transport is as it was. Once the store reads, the version opens
+    /// (no share is needed) and the band is written holding it. So on this branch the test pins neither the share nor a
+    /// hold, only the stop before them, and is named for that (review K6-5; it was `…PastTheShareHoldsTheBand`, the
+    /// base's name).
     @Test("a version a store error kept from opening stops the sync before the share is asked, and is not stashed")
     func unclassifiedStoreFailureStopsBeforeTheShare() async throws {
         let household = await H.make(1)
@@ -865,19 +866,19 @@ extension AdversarialBandSyncTests {
 
     /// Review findings R14-1 and R15-1. The threat is a second installation under this device's ID (a clone of the
     /// device key, A8 or a copy of it, or a restore still running beside the original) of the later version, which
-    /// carries scan status that this installation passes over. It fills the share of unopened versions with Y, so band 5
-    /// is held, and then edits K, a scan status record in band 5, at each sync. A band held for the share was read whole,
-    /// so its passed-over entries replace what the own slot held, as for any band read whole: the slot keeps the latest
-    /// copy's entry of K. Until round 14 the hold borrowed the flag of a copy left unread, which only adds, so the own
-    /// slot gained an entry of K at every write of the second installation's, without bound while the hold lasted.
+    /// carries scan status that this installation passes over. It fills the share of unopened versions with Y, so band
+    /// 5 is held, and then edits K, a scan status record in band 5, at each sync. A band held for the share was read
+    /// whole, so its passed-over entries replace what the own slot held, as for any band read whole: the slot keeps the
+    /// latest copy's entry of K. Until round 14 the hold borrowed the flag of a copy left unread, which only adds, so
+    /// the own slot gained an entry of K at every write of the second installation's, without bound while the hold
+    /// lasted.
     ///
-    /// Three arms of the record loop hold a band, and review 15 found only one of them pinned, so the test runs once per
-    /// arm (`HoldingArm`; on the band keyring's branch two, since no port reaches the third). `keyNotHeld` is R13-2's
-    /// threat in its production form: versions written under a key this installation lacks. On the band keyring's
-    /// branch every round and
-    /// observation also checks that the pass neither stopped nor locked: a stop met after the hold in the same band
-    /// keeps `ownStashFull` in its report, so that alone does not tell a hold from a stop (the merge of round 15, which
-    /// keeps the assertions of both branches' versions of this test).
+    /// Three arms of the record loop hold a band, and review 15 found only one of them pinned, so the test runs once
+    /// per arm (`HoldingArm`; on the band keyring's branch two, since no port reaches the third). `keyNotHeld` is
+    /// R13-2's threat in its production form: versions written under a key this installation lacks. On the band
+    /// keyring's branch every round and observation also checks that the pass neither stopped nor locked: a stop met
+    /// after the hold in the same band keeps `ownStashFull` in its report, so that alone does not tell a hold from a
+    /// stop (the merge of round 15, which keeps the assertions of both branches' versions of this test).
     @Test(
         "a band held past the share of unopened versions replaces its passed-over entries, as any band read whole",
         arguments: HoldingArm.allCases)
@@ -927,13 +928,13 @@ extension AdversarialBandSyncTests {
         }
     }
 
-    /// Review finding R14-4, the share's byte bound. The threat is R13-2's: a second installation under this device's ID
-    /// writing versions this installation cannot open. The share is counted in bytes as well as entries, so a few large
-    /// versions cannot pass it while the entry count stays low: here the entries are left at their default and the bytes
-    /// are one and a half times the stored length of the second installation's first version of Y, or, `exact`, that
-    /// length exactly (review K6-4, `bytesBoundaryStrict`: a version that fills the share to the byte fits). That
-    /// version is kept; the second, larger (it carries the first in its history), does not fit, and its band is held,
-    /// named.
+    /// Review finding R14-4, the share's byte bound. The threat is R13-2's: a second installation under this device's
+    /// ID writing versions this installation cannot open. The share is counted in bytes as well as entries, so a few
+    /// large versions cannot pass it while the entry count stays low: here the entries are left at their default and
+    /// the bytes are one and a half times the stored length of the second installation's first version of Y, or,
+    /// `exact`, that length exactly (review K6-4, `bytesBoundaryStrict`: a version that fills the share to the byte
+    /// fits). That version is kept; the second, larger (it carries the first in its history), does not fit, and its
+    /// band is held, named.
     @Test(
         "the share of unopened versions is counted in bytes too: a version past its bytes holds the band",
         arguments: [false, true])
@@ -971,11 +972,11 @@ extension AdversarialBandSyncTests {
         #expect(try await engine.currentState().stash[slot]?.records.count == 1)
     }
 
-    /// Review finding R14-4, what the share counts: the versions of this device's own bands that it has not opened, of a
-    /// kind it carries, and nothing else under this device. The threat is R13-2's second installation, here of the later
-    /// version. First it leaves two other entries in this device's own slot: its version of M, an item both hold, which
-    /// opens here and whose merge waits for a key (kept marked, carried beside), and its scan status of K, which this
-    /// installation passes over (handed on). Neither is an unopened version, so with a share of one, Y, which this
+    /// Review finding R14-4, what the share counts: the versions of this device's own bands that it has not opened, of
+    /// a kind it carries, and nothing else under this device. The threat is R13-2's second installation, here of the
+    /// later version. First it leaves two other entries in this device's own slot: its version of M, an item both hold,
+    /// which opens here and whose merge waits for a key (kept marked, carried beside), and its scan status of K, which
+    /// this installation passes over (handed on). Neither is an unopened version, so with a share of one, Y, which this
     /// installation cannot open, is still kept and its band written without it.
     @Test("the share of unopened versions counts neither opened versions nor kinds this device passes over")
     func unopenedShareCountsOnlyUnopenedVersionsOfCarriedKinds() async throws {
@@ -1052,15 +1053,16 @@ extension AdversarialBandSyncTests {
     }
 
     /// Review K6-2. Threat: none; a record store (phase 2's production adapters) that answers outside its port's
-    /// contract, which throws `StorageFailure`s, with an error of no type the engine knows. Such an error at a join's read
-    /// ends the pass, reported (`stoppedBy == .other`), nothing refused, stashed or remembered (the merge of round 12);
-    /// at every other record store call it was thrown out of `sync()`, `pull()` and `publish()`, so one store failure had
-    /// two outcomes by call site, and the docs claimed a third. It is a stop at every call a pull or publish makes: the
-    /// high water's read, a band's commit (all or nothing, so nothing of the band is applied or remembered), the
-    /// publish's scan, and the settling of a pending deletion at load. `erase`, which has no stop, throws the store's
-    /// error as it was. Once the store answers, the sync completes. Review K7-3 found three calls with no case of their
-    /// own: the stash join's commit (the version stays stashed), the publish's join of its own band (whose report the
-    /// stop used to discard) and `contents` alone (after that join committed): each is a stop, and nothing is written.
+    /// contract, which throws `StorageFailure`s, with an error of no type the engine knows. Such an error at a join's
+    /// read ends the pass, reported (`stoppedBy == .other`), nothing refused, stashed or remembered (the merge of round
+    /// 12); at every other record store call it was thrown out of `sync()`, `pull()` and `publish()`, so one store
+    /// failure had two outcomes by call site, and the docs claimed a third. It is a stop at every call a pull or
+    /// publish makes: the high water's read, a band's commit (all or nothing, so nothing of the band is applied or
+    /// remembered), the publish's scan, and the settling of a pending deletion at load. `erase`, which has no stop,
+    /// throws the store's error as it was. Once the store answers, the sync completes. Review K7-3 found three calls
+    /// with no case of their own: the stash join's commit (the version stays stashed), the publish's join of its own
+    /// band (whose report the stop used to discard) and `contents` alone (after that join committed): each is a stop,
+    /// and nothing is written.
     @Test(
         "a record store error of no known type stops the sync with a report at every record store call",
         arguments: StoreCall.allCases)

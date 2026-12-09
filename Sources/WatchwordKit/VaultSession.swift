@@ -1682,7 +1682,7 @@ public actor VaultSession: SharesExecutor {
         let vaultKey = try Self.vaultKey(opening: row, keys: keys)
         let plaintext = try RecordCipher.open(
             row.envelope, context: Self.itemContext(row), key: vaultKey.key,
-            maximumLength: ItemCodec.maximumPayloadLength + 4096)
+            maximumLength: ItemCodec.maximumEnvelopeLength)
         defer { plaintext.zeroise() }
         // Decoded fields become Strings, which cannot be zeroised (PRD SEC4); the codec wipes its own buffers.
         let item = try ItemCodec.decode(plaintext)
@@ -1700,8 +1700,8 @@ public actor VaultSession: SharesExecutor {
     /// row's (`VaultError.recordMismatch`): S38 (`keyIDInUse`) never lets this vault's key in under that ID, so no
     /// retry here can open the record, and a band merger classes it as not opening (`VaultSyncAdapter.rowDoesNotOpen`)
     /// rather than fetching its band again at every sync (ADR 0011, review findings R10-2 and R11-3). The record may
-    /// still be genuine: whoever introduces a key chooses its public ID, so a key ID can be squatted, and the version is
-    /// kept aside, not judged junk; a device that holds the real key opens it.
+    /// still be genuine: whoever introduces a key chooses its public ID, so a key ID can be squatted, and the version
+    /// is kept aside, not judged junk; a device that holds the real key opens it.
     static func vaultKey(opening row: StoredRecord, keys: UnlockedKeys) throws -> VaultKey {
         guard let vaultKey = keys.vaultKeys[row.keyID] else { throw VaultError.unknownVault(row.vaultID) }
         guard vaultKey.vaultID == row.vaultID else { throw VaultError.recordMismatch(row.recordID) }

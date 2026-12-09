@@ -118,7 +118,8 @@ public struct StashedEntries: Hashable, Sendable {
     }
 }
 
-/// How much of the stash one carrier's entries take: what its share is measured in (review findings R5-3, R5-5, Info E).
+/// How much of the stash one carrier's entries take: what its share is measured in
+/// (review findings R5-3, R5-5, Info E).
 public struct StashShare: Hashable, Sendable {
     public var entries = 0
     public var bytes = 0

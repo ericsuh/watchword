@@ -353,8 +353,8 @@ struct LongRunningBandSyncSimulationTests {
     static let plantedKind: UInt8 = 77
 
     /// M's planted bands (review Info K): a small one of eight entries in band 0, and with `limit` one filled with
-    /// entries of about 4 KiB to just under it in band 1. Entries of raw kind 77, each a record of its own at version 1,
-    /// built as a `scanStatus` row's entry would be. Returns the two sets of entries.
+    /// entries of about 4 KiB to just under it in band 1. Entries of raw kind 77, each a record of its own at version
+    /// 1, built as a `scanStatus` row's entry would be. Returns the two sets of entries.
     func plant(
         by planter: BandTestClient, on base: InMemoryBandTransport, limit: Int?,
         using generator: inout SeededGenerator

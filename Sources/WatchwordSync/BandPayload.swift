@@ -55,8 +55,8 @@ public struct OpaqueBandRecord: Sendable, Hashable {
     public var rawKind: UInt8
     /// The entry after its kind, exactly as encoded: the flags, then the live version and the erasure.
     public var entry: [UInt8]
-    /// The higher of its live version and its erasure's stamp: what U5's ceiling bounds, and what tells a carrier's later
-    /// entry from an earlier one.
+    /// The higher of its live version and its erasure's stamp: what U5's ceiling bounds, and what tells a carrier's
+    /// later entry from an earlier one.
     public var version: UInt64
 
     public init(recordID: UUID, rawKind: UInt8, entry: [UInt8], version: UInt64) {
@@ -81,8 +81,8 @@ public struct OpaqueBandRecord: Sendable, Hashable {
 }
 
 extension OpaqueBandRecord {
-    /// A record of a kind this device carries, as a band encodes it: how the stash keeps a version this device could not
-    /// join (review finding R6-1), the same bytes a reader that passes the kind over keeps.
+    /// A record of a kind this device carries, as a band encodes it: how the stash keeps a version this device could
+    /// not join (review finding R6-1), the same bytes a reader that passes the kind over keeps.
     public init(_ record: BandRecord) {
         self.init(
             recordID: record.key.recordID, rawKind: record.key.kind.rawValue, entry: BandPayload.entry(record),
@@ -102,7 +102,8 @@ extension OpaqueBandRecord {
 /// vaultID 16  device 16  index u16  bandCount u16  counter u64
 /// counters: bandCount × u64      (this device's counter for each of its bands, as uploaded when this one was
 ///                                 written, this one's own included; 0 where none was)
-/// recordCount u32, then per record (strictly ascending by record ID, then kind, then the entry's bytes after the kind):
+/// recordCount u32, then per record (strictly ascending by record ID, then kind, then the
+/// entry's bytes after the kind):
 ///   recordID 16  kind u8  flags u8 (bit 0: a live version, bit 1: an erasure; at least one)
 ///   live:     keyID 16  version u64  device 16  envelopeLength u32  envelope
 ///   erasure:  version u64  device 16  summaryLength u32  summary
