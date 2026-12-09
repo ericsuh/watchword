@@ -178,37 +178,68 @@ with password re-entry, import of 1PUX/CSV fixtures.
     a write that fails, a value that reads back otherwise, or a boot that does not finish fails the iOS leg as
     `iOS(device)` before any test runs.
   - records the host from the build to the end of the tests (`mise-tasks/app/host-health.sh`): a line every 10 s of
-    load, memory free, swap, compressor, paging and swapping per second, disk throughput, the simulator's CPU and the
-    top processes by CPU and memory, and, when xcodebuild's output has not grown for 90 s, once per stall and at most
-    three times, every process by CPU, `vm_stat` and a two-second `sample` of the runner, the app, SpringBoard,
-    backboardd and testmanagerd, taken while the stall happens; and, two minutes into the tests, a census of the top
+    load, memory free, swap, compressor, paging and swapping per second, disk throughput, the simulator's CPU, the
+    top processes by CPU and memory and how many lines of xcodebuild's output existed then, and, when xcodebuild's
+    output has not grown for 90 s, once per stall and at most three times, every process by CPU, `vm_stat` and a
+    two-second `sample` of the runner, the app, SpringBoard, backboardd and testmanagerd, taken while the stall
+    happens; and, two minutes into the tests, a census of the top
     processes with whole command lines, every `diagnosticd`, any `log` reader, the host processes that started with
     the host's `diagnosticd` and its `launchctl print` (the record's process names cannot tell the host's from the
     simulator's). It reads xcodebuild's output from its own copy, with or without `--results`.
   - **A gap in the record is the host's alone.** The recorder's loop starts nothing it then waits for: the samples
     and the census run beside it, and the record notes when a stall's samples finished. So when the record itself
-    stopped for six periods or more, the host did not run a shell loop, and a `::warning title=Host starved::` names
-    when, for how long and what the next line found. (The first version waited for its samples in the loop, and one
-    run's longest gap, 578 s, was its own.)
+    stopped for six periods or more, the host did not run a shell loop. (The first version waited for its samples in
+    the loop, and one run's longest gap, 578 s, was its own.)
+  - **A gap is blamed for a failure only if the failing step ran in it.** Gaps are common on the runners, in passing
+    runs too (200 s during a test that passed), and longest at the boot and the runner's launch, so a gap alone says
+    nothing about a test: the second version named the longest gap anywhere, as the cause of any query timeout, and
+    did so in all seven runs of December 2026, four of them passing, and in two of the three failures named the
+    runner's launch instead of the gap the query timed out in. Now gaps that began before xcodebuild's first
+    `Test Case … started` are not named. A gap that overlaps a failure is a `::warning title=Host starved::` naming
+    the test: a failure in a time the host ran nothing cannot be held against the test. A failure's time is the step
+    it failed in, from that step's first activity line (`t = …s`, top level; XCUITest's `(retry n)` lines are the
+    same step) to the last one it printed, not the issue line, which XCUITest prints only after its spindump, minutes
+    later; a step that printed nothing more, or a test that failed with no issue (a crash, its allowance), runs to
+    the issue or `failed` line. Every other gap during the tests is a `::notice title=Host gap::`, a fact with no
+    cause. Which output a gap spans comes from the record line's own count of output lines, so the host's clock is
+    the only clock.
   - ends the recorder and everything it started (one process group: `sudo` relays the signal to the root `sample`)
     and prints the record as collapsed groups in the job log, where the failures are read (an artifact is not readable
     from a cloud session), whichever way the leg ends. `sudo -n` is tried only on CI (`GITHUB_ACTIONS`), never on a
     developer's Mac.
 
-  What the record showed on `xcode-27` (December 2026, mac-run 48031241423 to 48062489994, eight runs, four failed):
+  What the record showed on `xcode-27` (December 2026, mac-run 48031241423 to 48062489994, eight runs, four failed;
+  then 48142992953 to 48143030319, seven more, three failed, and one whose runner never came):
   a three-core, 7 GB virtual Mac whose load stays at 300 to 750 from the simulator's boot to the end, the simulator's
   processes using 100 to 280 % of the CPU. For the first minutes that is the iOS 27 runtime's first-boot work (the
   migration plugin, widget extensions, Health, Spotlight); then, throughout the tests, the two `diagnosticd`s (the
   simulator's and the host's, together 60 to 110 % in most lines) and `apsd`, and in bursts the runtime's poster,
-  widget, Health and Shortcuts extensions of 200 to 330 MB each. Each of the four failures was a UI query that timed
+  widget, Health and Shortcuts extensions of 200 to 330 MB each. Each of the seven failures was a UI query that timed
   out ("Failed to get matching snapshots") inside a time the record itself stopped: 99 s (after an earlier 193 s),
-  199 s, 107 s and 137 s. The line that closed each of those gaps read 28 to 45 % free and no swap in all four: the
-  swap and the low free memory recorded in some runs came later, once XCUITest's own spindump (55 to 85 % CPU) and the
-  recorder's samples were running, after the query had timed out, so they are partly the diagnostics' own load and
-  not the cause. The host's `diagnosticd` started 5 to 8 s after the simulator's `launchd_sim` in every census, minutes before
-  xcodebuild's tests and with no `log` process: what streams from it attaches at the boot, not when the tests start,
-  and the census now names the candidates. Spotlight (`mds`, `mds_stores`, `mdworker_shared`) indexes during the build
-  and appears only now and then during the tests; it was as present in the passing runs as in the failing ones.
+  199 s, 107 s and 137 s in the first eight runs, 90 s, 97 s (after 55 s) and 77 s (after 41 s) in the next seven.
+  That is the context of each failure, not a sufficient cause: passing runs had gaps as long during their tests (200 s
+  in 48143013333, 90 and 103 s in 48143003399). The line that closed each of the first four gaps read 28 to 45 % free
+  and no swap: the swap and the low free memory recorded in some runs came later, once XCUITest's own spindump (55 to
+  85 % CPU) and the recorder's samples were running, after the query had timed out, so they are partly the
+  diagnostics' own load and not the cause.
+
+  The host's `diagnosticd` is CoreSimulator's: in all seven censuses of the second set, `launchctl print` gave
+  `runs = 1` and `immediate reason = ipc (socket)`, its one socket was `com.apple.diagnosticd.reflect-listener`
+  (`/private/var/run/.sim_diagnosticd_socket`), no `log` process ran on the host, and what started with it was the
+  simulator's own (SimRenderServer, SimMetalHost): the simulator's `diagnosticd` reflects its log stream into the
+  host's from the boot. No reader the repository starts is involved.
+
+  Spotlight was tried as a lever and rejected. `mds`, `mds_stores` and `mdworker_shared` index during the build and
+  appear now and then during the tests, as much in passing runs as in failing ones, so an experiment decided it
+  (decided before it ran: adopt only if Spotlight is gone from the record and the runs without it fail at least two
+  fewer times, none with a record gap). Four runs with `mdutil -a -i off` on CI (48143013333 to 48143030319): the
+  record shows Spotlight gone (in a line's top five CPU 0 to 3 times a run, against 12 to 19 with it on; `mds_stores`
+  never in the top five for memory, against 464 to 637 MB), and two of the four failed, both with a UI query that
+  timed out inside a record gap. With Spotlight on, one of the three runs that ran failed. Across both sets: on, 5 of
+  11 runs failed; off, 2 of 4. Spotlight is not necessary for the stall, and is left on. The one lever inside the
+  repository not yet tried is the logging the two `diagnosticd`s reflect (less from the app under `--uitest`, or the
+  simulator's log level); what holds the host otherwise is the runner image's iOS runtime on a three-core VM, outside
+  the repository.
   - `app:diagnose` names a failure of the simulator itself as one, before the summary, and only where it explains a
     failure (`diagnose-infrastructure.py`): a runtime or device lost under the run ("simulator runtime is not
     available", "Unable to locate launchd_sim", "Invalid device state", Mach's "(ipc/mig) server died") or a runner
