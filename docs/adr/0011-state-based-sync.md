@@ -616,7 +616,9 @@ Nothing has been released (`owner-decisions.md`, item 21), so the upgrade is one
   per-device high-water marks are in the `ThisDeviceOnly` Keychain. What it can plant shrinks: no stash, chain rows,
   move record, owed take-outs, stream index or pending-deletion table; it can still roll back the sync state's
   high-water marks and change tokens (a rollback of them costs downloads, and is harmless in a join) and the record
-  store (the device joins its own bands before writing).
+  store (the device joins its own bands before writing). Deleting a registry row the anchor names makes every
+  registry read fail, which stops every band sync (`keyringFailure`, review findings K10-1 and R20-2), as the log
+  engine refuses every object then: a denial of sync on this device, never a version let go.
 - **Revoked device of the account.** Its bands are refused; what it brought is handed on by devices that joined it
   (decision 3), and once handed on an administrator may clean its bands up (decision 1).
 
@@ -799,7 +801,34 @@ review K10-1 (reproduced there, folded into round 20): the registry ports could 
 answered an unreadable registry with no retired devices, so the stash join took a retired carrier for a live one and
 let its version go, lost where that carrier's quarantine share was full; the registry ports throw now, and only a
 carrier the registry lists live lets an entry go (`retiredCarriersSlotSurvivesARegistryLapse`). What was a phase-2 item
-(ports that cannot fail) was a phase-1 loss.
+(ports that cannot fail) was a phase-1 loss. A twentieth review (R20, of that fix) found one Low and four Info findings.
+R20-1 (reproduced by the reviewer and by tests that failed before the fix) was no regression but R8-1's and K10-1's
+premise, false: "a live carrier's bands are fetched again at each sync". An accepted band is read again only when its
+token moves, and a band refused for its bytes only when its token or the refusal epoch moves, and the epoch did not hold
+the merger's admission; so a live carrier's entry the stash join let go, and a version the record loop refused for a
+reason that may be the reader's, never came back at the codec upgrade that would open them, nor ever once their carrier
+was revoked. The rule since round 21: an entry leaves a slot, and a version is left out of every slot, only where what
+it relies on to come back is actually true, stated at the site (the round's plan audits every eviction, unstash and
+"read again"). Two facts make it so. Every slot keeps R18-1's rule, a live carrier's too: an entry leaves only for a
+refusal of its bytes alone, once the quarantine holds them (`liveCarriersUnopenedEntryStaysUntilItJoins`); the live
+arm, and the stash join's read of `trustedAuthors`, are gone, so no registry answer lets a version go. And the refusal
+epoch holds the merger's admission (`BandRecordMerger.admissionEpoch`, no default; `ItemRecordMerger` answers a constant
+under R10-6's rule), so a band refused for a version that did not open is read again at the codec upgrade
+(`bandRefusedForAnUnopenedVersionIsReadAgainAtTheUpgrade`). Forgetting the carrier's accepted tokens instead was
+rejected: a passed-over entry the band carries would come back to the slot and go again at every pull, a refetch per
+pull. R20-3: a former device ID's band left a version this build cannot open in the quarantine alone (nowhere past its
+share), lost once the person retires the old ID; it is kept in that ID's slot as an own band's is, within the share of
+unopened versions, which counts former slots now (`formerIDsBandVersionRefusedHereStaysOnTheDevice`). Past that share
+the band is held, not remembered, and read again at every pull while the old ID is listed; retired before there is room,
+what only that band held is lost from this device (the residual of R13-2's bound, which an own band does not have,
+since this device reads its own bands for good). A former ID's band record refused for a reason of the reader's own (a
+merge or an admission that failed, a key not held) goes to the quarantine, its band read again at every sync while the
+old ID is listed: R8-1's residual at its retirement, until phase 2's re-key makes those bands own. R20-2: a
+registry read that must wait (locked, a key not held yet) is a wait, as the band digest's: a lock is reported, never
+thrown, by a pull as by a publish, and the others are thrown as they are (`registryWaitIsReportedAsAWait`); "before
+anything changes" is "before its step changes anything". R20-4: each registry read fails on its own and part-way
+through a sync, and nothing is saved after it (`registryLapseStopsWhereItStands`). R20-5: "Phase 2 needs" lists every
+slot for the discard.
 R7-1, the earlier
 Medium, is
 older than the seventh round: a publish sealed a band before measuring it at least since the fifth, and only this
@@ -820,19 +849,32 @@ code follows this statement, and nothing else ends a carry).
   band that this device has not opened are kept there too, for the band, but held out of it until they open (below:
   only what this device opened goes into its bands; review finding R12-1). There is no other
   place a version waits for this device's bands. A version this device could not join from the band of a carrier that
-  is neither this device nor revoked here is not this device's to carry: it stays on that carrier's band, which is
-  fetched again at each sync (departure 8), and in this device's quarantine, which keeps it after the carrier is
-  revoked, until exit 1's same bytes or exit 3, within that carrier's share of the quarantine
-  (`maximumQuarantinedPerDevice`). Past the share it is not kept here, and the report names the carrier
-  (`quarantineFull`, `quarantineFullCarriers`); once that carrier is revoked, such a version is on no band a reader
-  fetches and in no quarantine of this device's, so it is lost from this device, and from every device that did not
-  join it (review finding R8-1, accepted below). A share fills without any failure lasting: during a schema skew (a
-  writer whose items this device cannot read yet) every version written meanwhile is kept aside, and after the upgrade
-  only the current one is joined and leaves. "Live" is what the registry positively says (review finding K10-1): the
-  stash join lets an entry go to its carrier's bands only where `trustedAuthors` lists the carrier and
-  `retiredAuthors` does not, and a registry that cannot be read is a stop before anything changes (the registry ports
-  throw: a `StorageFailure` passes through, anything else is `keyringFailure`), never an empty answer, which made
-  every retired carrier look live and let a revoked device's version go to bands nobody fetches again.
+  is neither this device, nor a former ID of this installation's (review finding R20-3), nor revoked here is not this
+  device's to carry: it stays on that carrier's band, and in this device's quarantine, which keeps it after the carrier
+  is revoked, until exit 1's same bytes or exit 3, within that carrier's share of the quarantine
+  (`maximumQuarantinedPerDevice`). The band is read again whenever the answer could change (departure 8): at every
+  sync while the refusal was the reader's own (a merge that failed, a key not held), and, for a refusal of its bytes or
+  one that may be the reader's (it does not open here, a later schema), whenever its token or the refusal epoch moves,
+  which holds every input of such a refusal, the merger's admission included (review finding R20-1: before round 21 it
+  did not, and a codec upgrade did not read the band again). Past the share it is not kept here, and the report names
+  the carrier (`quarantineFull`, `quarantineFullCarriers`); once that carrier is revoked before the answer changes,
+  such a version is on no band a reader fetches and in no quarantine of this device's, so it is lost from this device,
+  and from every device that did not join it (review finding R8-1, accepted below). A share fills without any failure
+  lasting: during a schema skew (a writer whose items this device cannot read yet) every version written meanwhile is
+  kept aside, and after the upgrade only the current one is joined and leaves.
+- *Nothing leaves a slot on a premise.* An entry leaves a slot, and a version is left out of every slot, only where
+  what it relies on to come back is actually true (review finding R20-1). A slot's entry, whoever its carrier (this
+  device, a former ID, one retired here, or a live device: one this device kept from a band its earlier build passed
+  over), leaves only by exit 1, by `keep`'s replacement with the carrier's later band read whole (passed-over kinds
+  only, never a marked entry), or for a refusal of its bytes alone once the quarantine holds them (R18-1). Round 8 let a
+  live carrier's go "to its bands" (R8-1), and round 20 only where the registry positively listed the carrier live
+  (K10-1); but a band this device accepted is not read again until its token moves, nor ever once its carrier is
+  revoked, so that was a loss with nothing bringing the version back. The stash join reads no `trustedAuthors`, and no
+  registry answer, right, wrong or missing, lets a version go. Its cost: a live carrier's entries that never open here
+  stay in its slot, in that carrier's share of the stash, admitted at every pull, until they join, its revocation
+  (then R18-1's rule as a retired carrier's), or the person's discard (phase 2). A registry that cannot be read is a
+  stop where the sync stands (the registry ports throw: a `StorageFailure` passes through, a wait is a wait, R20-2,
+  anything else is `keyringFailure`), never an empty answer.
 - *When a version may leave.* A version this device's bands held, or that it keeps for them, leaves them only when
   one of these holds, and anything else stays:
   1. the store's row contains it, because its join into that row succeeded here (the row is what is written), or
@@ -1114,7 +1156,9 @@ still holds everything it held; that needs a design.
    context, payload, signature, AEAD, a record's context, band, opening or ceiling, or a copy of another device's band
    over the reader's `maximumBandLength`, `overLengthLimit`), until
    its token or the reader's refusal epoch moves (the keyring's verification epoch, the band format, the kinds
-   carried and the band limit). A band whose copies were over the limit used to be accepted unread under its token,
+   carried, the band limit and, since round 21, the merger's admission, `BandRecordMerger.admissionEpoch`: every
+   input of such a refusal, so that a band refused for a version that did not open is read again at the codec upgrade
+   that opens it, review finding R20-1). A band whose copies were over the limit used to be accepted unread under its token,
    silently, and not read again until its writer wrote it again, even once the reader's limit rose (review finding
    R8-4); now it is reported, held by its token, and read once the limit or the token moves. The limit is a format
    constant (`BandFormat.maximumBandLength`, from the envelope cap, the signature allowance and the container): a
@@ -1300,7 +1344,9 @@ still holds everything it held; that needs a design.
   another carrier, its stale entries count against that carrier's share of the quarantine
   (`maximumQuarantinedPerDevice`, 256), and once that is full a later version refused from its bands is not kept here
   (`quarantineFull`, reported with the carrier, `quarantineFullCarriers`); it stays on the carrier's bands, which are
-  read again while the carrier is trusted, and **once the carrier is revoked it is lost** from every device that did not
+  read again while the carrier is trusted whenever the answer could change (departure 8: at every sync for a refusal
+  of the reader's own, at a move of the token or the refusal epoch otherwise, R20-1), and **once the carrier is
+  revoked before then it is lost** from every device that did not
   join it: R7-2's outcome, reached through the share. Stale entries need no lasting failure. The common trigger is an
   honest schema-version skew: a device whose items this device cannot read yet (`recordContextMismatch`) has every
   version it writes meanwhile kept aside, one entry each, and after this device upgrades only the current version is
@@ -1448,7 +1494,9 @@ still holds everything it held; that needs a design.
   band is remembered refused, and that refusal outlives an upgrade that teaches the codec the payload unless the
   refusal epoch moves. It moves with the schema versions carried, so the rule is: any payload change an older codec
   cannot decode moves `ItemCodec.schemaVersion` (and so the record's context and the epoch). A change that does not
-  would leave such bands refused on every upgraded device until their writers write again.
+  would leave such bands refused on every upgraded device until their writers write again, unless the merger's
+  admission epoch moves (`BandRecordMerger.admissionEpoch`, review finding R20-1): for a merger whose admission
+  depends on more than the schema versions (phase 2's `KindRoutingMerger`, each kind's codec), that epoch carries it.
 
 **Open question 1, as built.** The prototype keeps `10-sync-correctness.md` §5's semantics. What holds, and is tested
 (`LongRunningBandSyncSimulationTests`): without permanent deletion, P1 exactly (every reader that folds the store's
@@ -1495,8 +1543,9 @@ reader differed from the devices before republishing.
    bands for the publish), 96 names, and fetches and verifies one band; a quiet sync fetches nothing; a new device
    lists and fetches the live devices' bands only (`flatCost`). What still costs a fetch per sync is a band refused for
    a reason of the reader's own while its author is trusted (one whose entries the stash had no room for, only once
-   its carrier's room grows, R7-3); a change of registry, keys or band limit fetches every band refused for its bytes
-   once more. A band over the reader's limit (`overLengthLimit`, R8-4) and an own band too large to write (R8-2) cost
+   its carrier's room grows, R7-3); a change of registry, keys, band limit or the merger's admission (a codec upgrade,
+   R20-1) fetches every band refused for its bytes once more. An entry in a live carrier's slot that does not open here
+   costs an admission at every pull, no fetch (R20-1). A band over the reader's limit (`overLengthLimit`, R8-4) and an own band too large to write (R8-2) cost
    no fetch at a quiet sync; the latter costs one after each change to its records the engine did not make itself
    (R9-1), and after the engine starts. A band holding a record that names a key ID no reader holds costs a fetch at
    every sync while it stands (R10-2, accepted above). Storage grows by N files per retired ID.
@@ -1505,7 +1554,8 @@ reader differed from the devices before republishing.
 **Phase 2 needs:** `VaultSyncAdapter` as a `BandKeyring` (`RecordCipher`, `DualSignature` under a band signature
 domain, the band digest with Python `hmac` known-answer vectors); the engine switch in `VaultSession` and the adapted
 `LongRunningVaultSimulationTests`; scan status and vault metadata in the bands (`KindRoutingMerger` conforming to
-`BandRecordMerger`); the writer of a band entry in its authenticated context (Info G); persistent, signed band
+`BandRecordMerger`, its `admissionEpoch` the routed kinds' codec versions, review finding R20-1); the adapter's registry
+reads throwing a wait as it is (`locked`, `trustedKeyUnavailable`), never as another failure (R20-2); the writer of a band entry in its authenticated context (Info G); persistent, signed band
 state, quarantine, stash and recorded deletions, and the Keychain counter reservation, whose signed bytes include the
 stash's opened marks (`StashedEntries.opened`) and `unplacedOwnWrites` (review finding R11-6): a row that does not verify
 reads as no state, so as no marks (every entry admitted again before it is written: failing closed, as losing the marks
@@ -1535,8 +1585,9 @@ another device's later version containing the own write (on that writer's band) 
 it (on its author's band), so at most that band's rewrite; metadata and scan status in bands go through
 `VaultSyncAdapter.rowDoesNotOpen`, which reads `openMetadata`'s and `openScanStatus`'s shape failures as the row's
 (`recordMismatch`, done here: review finding R11-4); the quarantine's screen, whose discard reaches the stash's
-entries (own, retired and former slots) as well as the quarantine's, since an entry refused for a reason that may be
-the reader's stays there for good otherwise (review finding R19-2), and,
+entries in every slot (own, retired and former, and every other carrier's, live or neither live nor retired: review
+findings R19-2, R20-1 and R20-5) as well as the quarantine's, since an entry refused for a reason that may be the
+reader's stays there for good otherwise, and,
 once the quarantine is authenticated, its entries of a carried kind joined as the stash's are (review finding R8-1);
 staging while locked; the write admission of decision 3 and P4; re-banding under a rotated key, handing on by record;
 paging through an own band's copies; a U5 baseline one signer cannot set; what a device does when a band's join passes

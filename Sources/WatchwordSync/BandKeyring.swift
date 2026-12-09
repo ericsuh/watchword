@@ -38,16 +38,20 @@ public protocol BandKeyring: Sendable {
     /// The device IDs the account's registry shows revoked for `vaultID` (docs/02-architecture.md §7.8): their bands
     /// are never fetched again, and what this device joined of them is handed on (ADR 0011, "Retired bands"). Throws
     /// when the registry cannot be read, never answers empty for it (review finding K10-1): a `StorageFailure` for the
-    /// store, anything else for the rest (an anchor or signing key unreadable, a row it names missing), which the
-    /// engine takes as the keyring's failure. Either stops the sync before anything changes.
+    /// store; `SyncKeyringError.locked`, `trustedKeyUnavailable` or `unknownKey` where the read must wait (an anchor
+    /// that cannot be read before the first unlock after boot), which the engine takes as a wait, as it does
+    /// `bandDigest`'s (review finding R20-2: `locked` is reported, the others thrown as they are); anything else for the
+    /// rest (an anchor or signing key unreadable, a row it names missing), which the engine takes as the keyring's
+    /// failure (`keyringFailure`). Each stops the sync where it stands: every read comes before its step changes
+    /// anything, so nothing is saved after it, and what earlier steps saved stands.
     func retiredAuthors(vaultID: UUID) async throws -> Set<UUID>
 
     /// The device IDs whose bands this device lists for `vaultID`: the registry's devices that may write to it now
     /// (registered, not revoked). The engine lists each one's bands by its prefix, and nothing else, so that a sync
     /// costs nothing for a retired ID whose bands stay on the transport, nor for a name under an ID no registry lists
     /// (ADR 0011, "Retired bands"). A device whose registry entry has not arrived yet (registry lag) is listed once it
-    /// has. Needs public state only, so it works while locked. The stash join lets an entry go to its carrier's bands
-    /// only where this lists the carrier (review finding K10-1). Throws as `retiredAuthors` does.
+    /// has. Needs public state only, so it works while locked. Decides what is listed and nothing else: no entry leaves
+    /// a slot on its answer (review findings K10-1 and R20-1). Throws as `retiredAuthors` does.
     func trustedAuthors(vaultID: UUID) async throws -> Set<UUID>
 
     /// What this device checks a band of `vaultID` against, as opaque bytes compared for equality only: the registry
@@ -75,6 +79,16 @@ public protocol BandRecordMerger: RecordMerger {
     /// this device's own band it is kept in the stash under this device, unopened, and the band is written without it
     /// until it opens (review finding R12-1), within that share of the stash, past which the band is held (R13-2).
     func admit(_ record: StoredRecord) async throws
+
+    /// What `admit`'s answers depend on beyond the record's bytes, as opaque bytes compared for equality only (review
+    /// finding R20-1): the codec each kind is opened with, and anything else that decides whether a version opens here.
+    /// It changes whenever an answer of `doesNotOpen` could change. The engine adds it to the refusal epoch
+    /// (`BandSyncState.refusalEpoch`), so a band remembered refused for a version that did not open is read again once
+    /// it could open: a codec upgrade, as a keyring's epoch does for its keys. No default: a merger that answered
+    /// nothing here would keep such bands unread for good. Constant bytes are right only for a merger whose admission
+    /// changes with nothing the epoch does not already hold (`ItemRecordMerger`: its codec's payload changes move
+    /// `ItemCodec.schemaVersion`, R10-6). Phase 2's `KindRoutingMerger` answers each routed kind's codec version.
+    var admissionEpoch: [UInt8] { get async }
 }
 
 /// The one failure of `BandRecordMerger.admit` that is the bytes' (review finding K4-1).
@@ -84,6 +98,11 @@ public enum BandAdmissionError: Error, Equatable, Sendable {
 }
 
 extension ItemRecordMerger: BandRecordMerger {
+    /// Constant: an item opens through its sealer's codec, whose payload changes move `ItemCodec.schemaVersion`
+    /// (ADR 0011, R10-6's rule), which the engine's refusal epoch already holds, and its keys are the keyring's, whose
+    /// epoch holds them (review finding R20-1).
+    public var admissionEpoch: [UInt8] { [0x01] }
+
     /// Only a failure the sealer says is the row's (`ItemSealer.rowDoesNotOpen`), or an item that is not the one its row
     /// names, is `doesNotOpen`; everything else passes through as the reader's own (review finding K4-1).
     public func admit(_ record: StoredRecord) async throws {

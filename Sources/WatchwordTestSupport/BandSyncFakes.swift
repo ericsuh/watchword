@@ -280,6 +280,8 @@ public struct SwitchableBandMerger: BandRecordMerger {
         return try await base.merge(local: local, remote: remote)
     }
 
+    public var admissionEpoch: [UInt8] { get async { await base.admissionEpoch } }
+
     public func admit(_ record: StoredRecord) async throws {
         try await base.admit(record)
     }
@@ -327,6 +329,8 @@ public struct StatusJoinMerger: BandRecordMerger {
                 mine.union(theirs).sorted(), recordID: local.recordID, kind: .scanStatus, schemaVersion: 1,
                 vaultID: local.vaultID, version: max(local.version, remote.version) + 1))
     }
+
+    public var admissionEpoch: [UInt8] { get async { await base.admissionEpoch } }
 
     public func admit(_ record: StoredRecord) async throws {
         guard record.kind == .scanStatus else { return try await base.admit(record) }

@@ -1175,6 +1175,8 @@ private struct VersionFailingMerger: BandRecordMerger {
         return try await base.merge(local: local, remote: remote)
     }
 
+    var admissionEpoch: [UInt8] { get async { await base.admissionEpoch } }
+
     func admit(_ record: StoredRecord) async throws { try await base.admit(record) }
 
     func erasureSummary(of record: StoredRecord) async throws -> [UInt8] { try await base.erasureSummary(of: record) }

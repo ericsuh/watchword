@@ -34,30 +34,79 @@ private actor AdmitSwitch {
     func open(_ writer: UUID) { refusing.remove(writer) }
 
     func refuses(_ writer: UUID) -> Bool { refusing.contains(writer) }
+
+    /// The writers it refuses, as the admission epoch's bytes (review finding R20-1): `refuse` and `open` are a codec's
+    /// changes, and move it. `failing` is the reader's own and moves nothing.
+    func epoch() -> [UInt8] {
+        refusing.sorted { $0.uuidString < $1.uuidString }.flatMap { $0.uuidString.utf8 }
+    }
 }
 
-/// A keyring whose registry reads lapse from `lapse(_:)` on (review finding K10-1): `retiredAuthors` and
-/// `trustedAuthors` answer empty, as PR #25's production keyring did when its registry read failed (`try?`), or throw
-/// `failure`, as the port asks.
+/// What a sync saved, and how many saves came before a registry read lapsed (review finding R20-4): a stop or a wait
+/// at a registry read saves nothing after it.
+private actor LapseLog {
+    private(set) var saves = 0
+    private(set) var savesAtLapse: Int?
+
+    func saved() { saves += 1 }
+
+    func lapsed() { if savesAtLapse == nil { savesAtLapse = saves } }
+}
+
+/// A state store that counts its saves in `log`.
+private struct CountingStateStore: BandStateStore {
+    let base: InMemoryBandStateStore
+    let log: LapseLog
+
+    func loadBandState(vaultID: UUID) async throws -> BandSyncState? { await base.loadBandState(vaultID: vaultID) }
+
+    func saveBandState(_ state: BandSyncState) async throws {
+        await log.saved()
+        await base.saveBandState(state)
+    }
+}
+
+/// A keyring whose registry reads lapse (review findings K10-1 and R20-4): each read (`retiredAuthors`,
+/// `trustedAuthors`, `verificationEpoch`) on its own, from its `after`-th call on, answering empty, as PR #25's
+/// production keyring did when its registry read failed (`try?`), or throwing `failure`, as the port asks. `lapse(_:)`
+/// lapses `retiredAuthors` and `trustedAuthors` together from now on.
 private actor RegistryLapseKeyring: BandKeyring {
     struct StoreLapse: StorageFailure {}
     struct RegistryUnavailable: Error {}
 
-    let base: any BandKeyring
-    private var lapsed = false
-    private var failure: (any Error)?
+    enum Read: Sendable { case retired, trusted, epoch }
 
-    init(base: any BandKeyring) { self.base = base }
-
-    func lapse(_ failure: (any Error)? = nil) {
-        lapsed = true
-        self.failure = failure
+    private struct Lapse {
+        var after: Int
+        var failure: (any Error)?
     }
 
-    private func read(_ answer: () async throws -> Set<UUID>) async throws -> Set<UUID> {
-        guard lapsed else { return try await answer() }
-        if let failure { throw failure }
-        return []
+    let base: any BandKeyring
+    let log: LapseLog?
+    private var lapses: [Read: Lapse] = [:]
+    private var reads: [Read: Int] = [:]
+
+    init(base: any BandKeyring, log: LapseLog? = nil) {
+        self.base = base
+        self.log = log
+    }
+
+    func lapse(_ failure: (any Error)? = nil) {
+        lapse(.retired, after: reads[.retired, default: 0], failure)
+        lapse(.trusted, after: reads[.trusted, default: 0], failure)
+    }
+
+    func lapse(_ read: Read, after allowed: Int, _ failure: (any Error)? = nil) {
+        lapses[read] = Lapse(after: allowed, failure: failure)
+    }
+
+    private func read<T>(_ which: Read, empty: T, _ answer: () async throws -> T) async throws -> T {
+        let count = reads[which, default: 0]
+        reads[which] = count + 1
+        guard let lapse = lapses[which], count >= lapse.after else { return try await answer() }
+        await log?.lapsed()
+        if let failure = lapse.failure { throw failure }
+        return empty
     }
 
     func currentKeyID(vaultID: UUID) async throws -> UUID { try await base.currentKeyID(vaultID: vaultID) }
@@ -83,15 +132,15 @@ private actor RegistryLapseKeyring: BandKeyring {
     }
 
     func retiredAuthors(vaultID: UUID) async throws -> Set<UUID> {
-        try await read { try await base.retiredAuthors(vaultID: vaultID) }
+        try await read(.retired, empty: []) { try await base.retiredAuthors(vaultID: vaultID) }
     }
 
     func trustedAuthors(vaultID: UUID) async throws -> Set<UUID> {
-        try await read { try await base.trustedAuthors(vaultID: vaultID) }
+        try await read(.trusted, empty: []) { try await base.trustedAuthors(vaultID: vaultID) }
     }
 
     func verificationEpoch(vaultID: UUID) async throws -> [UInt8] {
-        try await base.verificationEpoch(vaultID: vaultID)
+        try await read(.epoch, empty: []) { try await base.verificationEpoch(vaultID: vaultID) }
     }
 }
 
@@ -106,6 +155,10 @@ private struct UnopenedStatusMerger: BandRecordMerger {
 
     func merge(local: StoredRecord, remote: StoredRecord) async throws -> MergeDecision {
         try await base.merge(local: local, remote: remote)
+    }
+
+    var admissionEpoch: [UInt8] {
+        get async { await base.admissionEpoch + admission.epoch() }
     }
 
     func admit(_ record: StoredRecord) async throws {
@@ -144,7 +197,7 @@ extension AdversarialBandSyncTests {
     /// device's ID and keyring instead (decision 2's restore onto other hardware, over `a`'s store).
     fileprivate static func upgraded(
         _ a: BandTestClient, household: BandHousehold, admission: AdmitSwitch, mergesFailing: Set<UUID> = [],
-        keyring: (any BandKeyring)? = nil, stateStore: InMemoryBandStateStore? = nil, limit: Int? = nil,
+        keyring: (any BandKeyring)? = nil, stateStore: (any BandStateStore)? = nil, limit: Int? = nil,
         share: Int? = nil, jump: UInt64? = nil, quarantine: Int? = nil, ceiling: UInt64? = nil,
         restoredAs: BandTestClient? = nil
     ) -> BandSyncEngine {
@@ -1684,9 +1737,10 @@ extension AdversarialBandSyncTests {
     /// is full. The upgraded build pulls while the registry cannot be read (A8 deletes a row the anchor names, or the
     /// store read fails): the keyring answered `retiredAuthors` with nothing, so C looked live, and the stash join's
     /// live arm took v out of C's slot (R8-1: "its bands keep it"). v was then in no slot, no quarantine and no band,
-    /// and C's bands are never fetched again. An entry leaves for its carrier's bands only where the carrier is
-    /// positively live, and a registry that cannot be read is a stop before anything changes: a `StorageFailure` passes
-    /// through, anything else is the keyring's failure (`keyringFailure`).
+    /// and C's bands are never fetched again. A registry that cannot be read is a stop where the sync stands, before
+    /// its step changes anything: a `StorageFailure` passes through, anything else is the keyring's failure
+    /// (`keyringFailure`). And since round 21 no entry leaves a slot on a registry answer at all (review finding R20-1),
+    /// so the `empty` lapse keeps v too.
     @Test(
         "a retired carrier's entry stays in its slot when the registry cannot be read",
         arguments: RegistryLapse.allCases)
@@ -1728,5 +1782,323 @@ extension AdversarialBandSyncTests {
         }
         let state = try await a.state()
         #expect(H.stashed(x, kind: .scanStatus, from: c.deviceID, in: state) == [v.version])
+    }
+}
+
+/// The twentieth review of ADR 0011's phase 1: findings R20-1 (an entry left a live carrier's slot for bands this
+/// device never reads again), R20-2 (a registry read that must wait was a failure), R20-3 (a former device ID's band
+/// left a version this build cannot open in the quarantine alone) and R20-4 (registry reads that fail one at a time,
+/// and part-way through a sync). Part of "Adversarial: sync state (prototype)".
+extension AdversarialBandSyncTests {
+    /// What becomes of C's version in R20-1's first test before it opens here.
+    enum LiveCarrierCase: String, CaseIterable, Sendable {
+        /// C's share of the quarantine is full: the slot is the only copy on this device.
+        case quarantineFull
+        /// The quarantine has room, and keeps a copy too.
+        case keptAside
+        /// C is revoked before the version opens here, the quarantine full.
+        case revokedBeforeItOpens
+    }
+
+    /// Review finding R20-1 (the reviewer's first PoC, `r20LiveCarriersEntryIsReadAgainByNothing`). The threat is none,
+    /// then M's revocation: trusted device C writes x's scan status v; the earlier build passes the kind over, keeps v in
+    /// C's slot, and accepts C's band under its token. The upgraded build cannot open v yet (a codec too old, R10-6).
+    /// Round 20's stash join let v go from C's slot because C was live, "its bands keep it" (R8-1), but nothing reads an
+    /// accepted band again until its token moves: not at the codec upgrade that would open v, and never once C is
+    /// revoked. So v was in no slot, and past C's share of the quarantine nowhere on the device. An entry leaves a slot
+    /// only where what it relies on to come back is true: refused for a reason that may be the reader's, it stays in
+    /// whichever carrier's slot holds it, is admitted again at every pull, and joins once it opens.
+    @Test(
+        "a live carrier's entry this build cannot open stays in its slot, and joins once it opens",
+        arguments: LiveCarrierCase.allCases)
+    func liveCarriersUnopenedEntryStaysUntilItJoins(path: LiveCarrierCase) async throws {
+        let household = await H.make(1)
+        let a = household.devices[0]
+        try await household.settle()
+        var generator = SeededGenerator(seed: 0x7201)
+        try await a.save(H.login(H.randomID(using: &generator)))
+        try await a.sync()
+        let high = try #require(await a.store.records(in: H.vault, kind: .item).map(\.version).max())
+        let c = await household.device(H.randomID(using: &generator))
+        let x = H.randomID(using: &generator)
+        let v = try await H.status([2], x, version: high + 2, by: c)
+        try await Self.plant([v], by: c, household: household)
+        #expect(try await Self.earlier(a, household: household).sync().passedOver == 1)
+        #expect(H.stashed(x, kind: .scanStatus, from: c.deviceID, in: try await a.state()) == [v.version])
+
+        let admission = AdmitSwitch(failing: [])
+        await admission.refuse(c.deviceID)
+        let upgraded = Self.upgraded(
+            a, household: household, admission: admission, quarantine: path == .keptAside ? nil : 0)
+        let first = try await upgraded.pull()
+        #expect(first.recordsRefused.contains { $0.reason == .recordDoesNotOpen(x) })
+        var state = try await a.state()
+        let slot = try #require(state.stash[Self.statusSlot(x, carriedBy: c.deviceID)])
+        #expect(slot.records.map(\.version) == [v.version] && slot.opened.isEmpty)
+        #expect(state.quarantine.contains { $0.record.row == v } == (path == .keptAside))
+        if path == .revokedBeforeItOpens {
+            await household.keys.retire(device: c.deviceID)
+            _ = try await upgraded.sync()
+        }
+        _ = try await upgraded.pull()
+        #expect(H.stashed(x, kind: .scanStatus, from: c.deviceID, in: try await a.state()) == [v.version])
+
+        // The codec upgrade: v opens here now, and the next pull joins it from the slot.
+        await admission.open(c.deviceID)
+        _ = try await upgraded.pull()
+        #expect(try await Self.observations(x, of: a) == [2], "v came back")
+        state = try await a.state()
+        #expect(H.stashed(x, kind: .scanStatus, from: c.deviceID, in: state).isEmpty)
+        #expect(!state.quarantine.contains { $0.record.row == v })
+    }
+
+    /// Review finding R20-1 (the reviewer's second PoC, `r20RecordLoopBandNotReadAgain`). The threat is none: a
+    /// carrying build reads trusted device C's band itself and cannot open C's version v yet (a codec too old, R10-6),
+    /// C's share of the quarantine full, so v is in no slot and no quarantine, and the band is remembered refused for
+    /// its bytes under the refusal epoch. The epoch held the keyring, the format, the kinds and the band limit, not the
+    /// merger's admission, so the codec upgrade that opens v did not move it and C's band was never read again
+    /// ("fetched again at each sync", departure 8, was false). The epoch now holds the merger's admission
+    /// (`BandRecordMerger.admissionEpoch`): a band refused for its bytes is read again once anything that could change
+    /// the answer moves.
+    @Test("a band refused for a version this build cannot open is read again once the merger's admission changes")
+    func bandRefusedForAnUnopenedVersionIsReadAgainAtTheUpgrade() async throws {
+        let household = await H.make(1)
+        let a = household.devices[0]
+        try await household.settle()
+        var generator = SeededGenerator(seed: 0x7202)
+        try await a.save(H.login(H.randomID(using: &generator)))
+        try await a.sync()
+        let high = try #require(await a.store.records(in: H.vault, kind: .item).map(\.version).max())
+        let c = await household.device(H.randomID(using: &generator))
+        let x = H.randomID(using: &generator)
+        let admission = AdmitSwitch(failing: [])
+        await admission.refuse(c.deviceID)
+        let upgraded = Self.upgraded(a, household: household, admission: admission, quarantine: 0)
+        _ = try await upgraded.sync()
+        let v = try await H.status([2], x, version: high + 2, by: c)
+        try await Self.plant([v], by: c, household: household)
+        let first = try await upgraded.pull()
+        #expect(first.fetched == 1 && first.quarantineFull >= 1)
+        #expect(first.recordsRefused.contains { $0.reason == .recordDoesNotOpen(x) })
+        // Nothing it was checked against moved: not read again.
+        #expect(try await upgraded.pull().fetched == 0)
+
+        await admission.open(c.deviceID)
+        let second = try await upgraded.pull()
+        #expect(second.fetched == 1)
+        #expect(try await Self.observations(x, of: a) == [2], "v came back")
+    }
+
+    /// What becomes of the old installation's version in R20-3's test before it opens here.
+    enum FormerBandCase: String, CaseIterable, Sendable {
+        /// The quarantine's share for the old ID is full: the slot is the only copy on this device.
+        case quarantineFull
+        /// The quarantine has room, and keeps a copy too.
+        case keptAside
+        /// The share of unopened versions is full, of the old ID's slot's own unopened entry: the band is held.
+        case shareFull
+    }
+
+    /// Review finding R20-3 (the reviewer's sketch). The threat is none: decision 2's restore onto other hardware while
+    /// the old installation still runs under its old ID. The backup of the old installation's state is restored as n,
+    /// on a build that carries scan status; the old installation then writes r's v3 into its band 5. n cannot open v3
+    /// yet (a codec too old, R10-6). Round 20 kept a former ID's slots as this installation's own (R19-1) but read its
+    /// bands as any live carrier's: v3 went to the quarantine alone where it had room, nowhere where it did not, and once
+    /// the person retires the old ID its bands are never read again. A former ID's band is this installation's own for a
+    /// version refused for a reason that may be the reader's: kept in that ID's slot, unopened and marked, admitted
+    /// again at every pull, and joined once it opens; within one share of unopened versions for the installation, its
+    /// own and former slots together, past which the band is held, not remembered, so it is read again (R13-2's bound).
+    @Test(
+        "a former device ID's band version this build cannot open is kept in that ID's slot, and joins once it opens",
+        arguments: FormerBandCase.allCases)
+    func formerIDsBandVersionRefusedHereStaysOnTheDevice(path: FormerBandCase) async throws {
+        let household = await H.make(1)
+        let a = household.devices[0]
+        try await household.settle()
+        var generator = SeededGenerator(seed: 0x7203)
+        try await a.save(H.login(H.randomID(using: &generator)))
+        try await a.sync()
+        let high = try #require(await a.store.records(in: H.vault, kind: .item).map(\.version).max())
+        let admission = AdmitSwitch(failing: [])
+        _ = try await Self.upgraded(a, household: household, admission: admission).sync()
+        var backup = try #require(await a.stateStore.loadBandState(vaultID: H.vault))
+        let earlier = H.randomID(using: &generator)
+        if path == .shareFull {
+            // An unopened version the old ID's slot keeps already: the installation's share of one is spent.
+            let row = try await H.status([9], earlier, version: high + 1, by: a)
+            BandSyncEngine.stashUnopened(
+                BandRecord(key: H.statusKey(earlier), row: row, erasure: nil), carriedBy: a.deviceID, in: &backup)
+        }
+        let r = try await H.id(inBand: 5, of: a, using: &generator)
+        let v3 = try await H.status([3], r, version: high + 2, by: a)
+        try await household.writeStatusBand([v3], by: a, counter: backup.counter + 1)
+
+        let n = await household.device(H.randomID(using: &generator))
+        let restoredState = InMemoryBandStateStore()
+        await restoredState.tamper(vaultID: H.vault, backup)
+        await admission.refuse(a.deviceID)
+        let restored = Self.upgraded(
+            a, household: household, admission: admission, stateStore: restoredState,
+            share: path == .shareFull ? 1 : nil, quarantine: path == .keptAside ? nil : 0, restoredAs: n)
+        let pulled = try await restored.pull()
+        #expect(pulled.recordsRefused.contains { $0.reason == .recordDoesNotOpen(r) })
+        var state = try #require(await restoredState.loadBandState(vaultID: H.vault))
+        #expect(state.formerDevices == [a.deviceID])
+        #expect(state.quarantine.contains { $0.record.row == v3 } == (path == .keptAside))
+        let name = BandLocation(vaultID: H.vault, device: a.deviceID, index: 5).name
+        if path == .shareFull {
+            #expect(H.stashed(r, kind: .scanStatus, from: a.deviceID, in: state).isEmpty)
+            #expect(pulled.ownStashFull.contains(H.statusKey(r)) && pulled.deferred.contains(name))
+            // Held, not remembered: read again at the next pull, with nothing moved.
+            #expect(try await restored.pull().fetched == 1)
+        } else {
+            let slot = try #require(
+                state.stash[Self.statusSlot(r, carriedBy: a.deviceID)], "v3 is in the old ID's slot")
+            #expect(slot.records.map(\.version) == [v3.version] && slot.unjoined == slot.records && slot.opened.isEmpty)
+
+            // The person retires the old ID: its bands are never read again, and v3 stays. (Pulls only: a restore
+            // publishes nothing in phase 1 before phase 2's move, `resetSuspected`.)
+            await household.keys.retire(device: a.deviceID)
+            _ = try await restored.pull()
+            state = try #require(await restoredState.loadBandState(vaultID: H.vault))
+            #expect(H.stashed(r, kind: .scanStatus, from: a.deviceID, in: state) == [v3.version])
+        }
+
+        // The codec upgrade: v3 opens, and joins.
+        await admission.open(a.deviceID)
+        _ = try await restored.pull()
+        #expect(try await Self.observations(r, of: a) == [3], "v3 came back")
+    }
+
+    /// The scene of R20-2's and R20-4's tests: trusted device C's scan status of x under a key this reader holds for
+    /// another vault, passed over by the earlier build and kept in C's slot (so every pull's stash join runs); trusted
+    /// device D's scan status of y in a band not read yet (so the pull fetches); and an own item not yet published (so
+    /// the publish writes a band, through `handOn`). The upgraded engine reads the registry through a lapsing keyring and
+    /// saves through a counting store. Reads of `retiredAuthors` in a sync, in order: the pull's start, the stash join,
+    /// the fetch, then the publish's `handOn`.
+    fileprivate static func registryScene(seed: UInt64) async throws -> (
+        engine: BandSyncEngine, keyring: RegistryLapseKeyring, log: LapseLog, a: BandTestClient
+    ) {
+        let household = await H.make(1)
+        let a = household.devices[0]
+        try await household.settle()
+        let otherKey = await household.keys.addVaultKey(
+            vaultID: UUID(uuidString: "0B0B0B0B-0000-4000-8000-00000000000C")!)
+        var generator = SeededGenerator(seed: seed)
+        try await a.save(H.login(H.randomID(using: &generator)))
+        try await a.sync()
+        let high = try #require(await a.store.records(in: H.vault, kind: .item).map(\.version).max())
+        let c = await household.device(H.randomID(using: &generator))
+        let x = H.randomID(using: &generator)
+        try await Self.plant(
+            [try Self.statusRow(underKey: otherKey, x, version: high + 2, writer: c.deviceID)], by: c,
+            household: household)
+        #expect(try await Self.earlier(a, household: household).sync().passedOver == 1)
+        let d = await household.device(H.randomID(using: &generator))
+        let y = H.randomID(using: &generator)
+        try await Self.plant([try await H.status([1], y, version: high + 1, by: d)], by: d, household: household)
+        try await a.save(H.login(H.randomID(using: &generator)))
+        let log = LapseLog()
+        let keyring = RegistryLapseKeyring(base: a.keyring, log: log)
+        let engine = Self.upgraded(
+            a, household: household, admission: AdmitSwitch(failing: []), keyring: keyring,
+            stateStore: CountingStateStore(base: a.stateStore, log: log))
+        return (engine, keyring, log, a)
+    }
+
+    /// Where R20-2's registry read waits.
+    enum RegistryWait: String, CaseIterable, Sendable {
+        /// The vault locked, at the pull's first read.
+        case locked
+        /// The vault locked, at the stash join's read.
+        case lockedInTheStashJoin
+        /// The vault locked, at the fetch's read.
+        case lockedInTheFetch
+        /// The vault locked, at the publish's (`handOn`).
+        case lockedInThePublish
+        /// The trusted key not held yet (never unlocked since enrolment), at the pull's first read.
+        case trustedKeyUnavailable
+        /// A key not held yet, at the pull's first read.
+        case unknownKey
+
+        var error: SyncKeyringError {
+            switch self {
+            case .locked, .lockedInTheStashJoin, .lockedInTheFetch, .lockedInThePublish: return .locked
+            case .trustedKeyUnavailable: return .trustedKeyUnavailable
+            case .unknownKey: return .unknownKey(UUID(uuidString: "0C0C0C0C-0000-4000-8000-00000000000C")!)
+            }
+        }
+
+        var after: Int {
+            switch self {
+            case .locked, .trustedKeyUnavailable, .unknownKey: return 0
+            case .lockedInTheStashJoin: return 1
+            case .lockedInTheFetch: return 2
+            case .lockedInThePublish: return 3
+            }
+        }
+    }
+
+    /// Review finding R20-2. The threat is none: a registry read that must wait (PR #25's adapter cannot read its anchor
+    /// before the first unlock after boot; the vault locks part-way). Round 20 classified every registry failure but a
+    /// fatal one as the keyring's (`keyringFailure`), so a wait was worded as a failure, unlike `band(of:)`'s. A
+    /// registry read that must wait is a wait: the vault locked is reported as locked (`report.locked`, nothing
+    /// published after it), a key not held thrown as itself; and every read comes before its step changes anything, so
+    /// nothing is saved after it.
+    @Test("a registry read that must wait is a wait, and saves nothing after it", arguments: RegistryWait.allCases)
+    func registryWaitIsReportedAsAWait(wait: RegistryWait) async throws {
+        let scene = try await Self.registryScene(seed: 0x7204)
+        await scene.keyring.lapse(.retired, after: wait.after, wait.error)
+        if wait.error == .locked {
+            let report = try await scene.engine.sync()
+            #expect(report.locked && report.bandsWritten.isEmpty)
+        } else {
+            await #expect(throws: wait.error) { try await scene.engine.sync() }
+        }
+        let lapsedAt = try #require(await scene.log.savesAtLapse, "the read lapsed")
+        #expect(await scene.log.saves == lapsedAt)
+    }
+
+    /// Where R20-4's registry read fails.
+    enum RegistryLapsePoint: String, CaseIterable, Sendable {
+        case retiredAtTheStart
+        case trustedAtTheStart
+        case epochAtTheStart
+        case retiredInTheStashJoin
+        case retiredInTheFetch
+        case retiredInThePublish
+
+        fileprivate var read: RegistryLapseKeyring.Read {
+            switch self {
+            case .trustedAtTheStart: return .trusted
+            case .epochAtTheStart: return .epoch
+            default: return .retired
+            }
+        }
+
+        var after: Int {
+            switch self {
+            case .retiredAtTheStart, .trustedAtTheStart, .epochAtTheStart: return 0
+            case .retiredInTheStashJoin: return 1
+            case .retiredInTheFetch: return 2
+            case .retiredInThePublish: return 3
+            }
+        }
+    }
+
+    /// Review finding R20-4. The threat is A8 or a failure of the registry's store: each registry read fails on its own
+    /// (K10-1's test lapsed `retiredAuthors` and `trustedAuthors` together, and never the epoch), at a sync's start or
+    /// part-way through it. Each is the keyring's failure (`keyringFailure`), a stop where the sync stands, and nothing
+    /// is saved after it (the stash join's save before the fetch's read stands).
+    @Test(
+        "a registry read that fails stops the sync where it stands, at its start or part-way, and saves nothing after",
+        arguments: RegistryLapsePoint.allCases)
+    func registryLapseStopsWhereItStands(point: RegistryLapsePoint) async throws {
+        let scene = try await Self.registryScene(seed: 0x7205)
+        await scene.keyring.lapse(point.read, after: point.after, RegistryLapseKeyring.RegistryUnavailable())
+        await #expect(throws: BandSyncError.keyringFailure) { try await scene.engine.sync() }
+        let lapsedAt = try #require(await scene.log.savesAtLapse, "the read lapsed")
+        #expect(await scene.log.saves == lapsedAt)
+        if point == .retiredInTheFetch || point == .retiredInThePublish { #expect(lapsedAt >= 1) }
     }
 }

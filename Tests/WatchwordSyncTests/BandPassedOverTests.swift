@@ -212,9 +212,11 @@ struct BandPassedOverTests {
 
     /// Review Info K, as review finding R7-2 left it: C, a live device of the later version with a buggy client,
     /// carries two entries of one record in a band: version 1 that does not open and version 2. A, of the earlier
-    /// version, keeps both unread; upgraded, it refuses version 1 alone (kept aside), joins version 2, and both leave
-    /// the stash. C's later version takes nothing out of the quarantine: only the same bytes joined do, so version 1
-    /// stays there for the person. The same bytes kept aside earlier, as another carrier's (here planted in A's state:
+    /// version, keeps both unread; upgraded, it refuses version 1 alone (kept aside), joins version 2, which leaves the
+    /// stash. Version 1 is of a later schema here, a refusal that may be the reader's, so it stays in C's slot too,
+    /// admitted again at every pull (review finding R20-1: until round 21 it left for C's bands, which nothing reads
+    /// again while their token stands). C's later version takes nothing out of the quarantine: only the same bytes
+    /// joined do, so version 1 stays there for the person. The same bytes kept aside earlier, as another carrier's (here planted in A's state:
     /// out of reach when A met them, say), do leave it: they are joined now.
     @Test("a stashed version joined at an upgrade leaves the stash, and takes nothing else out of the quarantine")
     func joinedStashEntryLeavesQuarantineAlone() async throws {
@@ -248,7 +250,7 @@ struct BandPassedOverTests {
         #expect(report.recordsRefused.map(\.name) == ["stash/" + c.deviceID.uuidString])
         #expect(await a.store.record(Self.key(recordID)) == good)
         let state = try await upgraded.currentState()
-        #expect(state.stash.isEmpty)
+        #expect(state.stash.count == 1 && H.stashed(recordID, kind: .scanStatus, from: c.deviceID, in: state) == [1])
         #expect(
             state.quarantine == [
                 QuarantinedRecord(
