@@ -91,6 +91,13 @@ struct ItemCodecTests {
             Field(kind: try #require(FieldKind(rawValue: $0)), label: $0, value: "v")
         }
         #expect(try ItemCodec.decode(ItemCodec.encode(item)) == item)
+        // And every kind the codec decodes is admitted: a kind it reads that the admission left out would leave a band
+        // refused under an earlier build unread once this one reads it.
+        for kind in FieldKind.allCases {
+            item.fields = [Field(kind: kind, label: kind.rawValue, value: "v")]
+            #expect(try ItemCodec.decode(ItemCodec.encode(item)) == item)
+            #expect(admission.fieldKinds.contains(kind.rawValue), "\(kind) decodes but is not in the admission")
+        }
         let text = String(decoding: try ItemCodec.encode(Self.item).unprotectedCopy(), as: UTF8.self)
         #expect(text.contains("\"kind\":\"password\""))
         let later = text.replacingOccurrences(of: "\"kind\":\"password\"", with: "\"kind\":\"laterKind\"")

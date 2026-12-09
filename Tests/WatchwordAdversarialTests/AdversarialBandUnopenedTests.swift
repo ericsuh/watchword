@@ -2021,8 +2021,10 @@ extension AdversarialBandSyncTests {
         case lockedInTheStashJoin
         /// The vault locked, at the fetch's read.
         case lockedInTheFetch
-        /// The vault locked, at the publish's (`handOn`).
+        /// The vault locked, at the publish's join of its own band before rewriting it (`fetchAndJoin`).
         case lockedInThePublish
+        /// The vault locked, at the publish's `handOn`, once that join has read the band.
+        case lockedInTheHandOn
         /// The trusted key not held yet (never unlocked since enrolment), at the pull's first read.
         case trustedKeyUnavailable
         /// A key not held yet, at the pull's first read.
@@ -2030,7 +2032,8 @@ extension AdversarialBandSyncTests {
 
         var error: SyncKeyringError {
             switch self {
-            case .locked, .lockedInTheStashJoin, .lockedInTheFetch, .lockedInThePublish: return .locked
+            case .locked, .lockedInTheStashJoin, .lockedInTheFetch, .lockedInThePublish, .lockedInTheHandOn:
+                return .locked
             case .trustedKeyUnavailable: return .trustedKeyUnavailable
             case .unknownKey: return .unknownKey(UUID(uuidString: "0C0C0C0C-0000-4000-8000-00000000000C")!)
             }
@@ -2042,6 +2045,7 @@ extension AdversarialBandSyncTests {
             case .lockedInTheStashJoin: return 1
             case .lockedInTheFetch: return 2
             case .lockedInThePublish: return 3
+            case .lockedInTheHandOn: return 4
             }
         }
     }
@@ -2073,7 +2077,13 @@ extension AdversarialBandSyncTests {
         case epochAtTheStart
         case retiredInTheStashJoin
         case retiredInTheFetch
+        /// The publish's join of its own band before rewriting it (`fetchAndJoin`).
         case retiredInThePublish
+        /// The publish's `handOn`, once that join has read the band: the last read before the counter's save and the
+        /// write, where an empty answer would leave a retired carrier's entries out of the band.
+        case retiredInTheHandOn
+
+        var atTheStart: Bool { after == 0 }
 
         fileprivate var read: RegistryLapseKeyring.Read {
             switch self {
@@ -2089,6 +2099,7 @@ extension AdversarialBandSyncTests {
             case .retiredInTheStashJoin: return 1
             case .retiredInTheFetch: return 2
             case .retiredInThePublish: return 3
+            case .retiredInTheHandOn: return 4
             }
         }
     }
@@ -2096,7 +2107,8 @@ extension AdversarialBandSyncTests {
     /// Review finding R20-4. The threat is A8 or a failure of the registry's store: each registry read fails on its own
     /// (K10-1's test lapsed `retiredAuthors` and `trustedAuthors` together, and never the epoch), at a sync's start or
     /// part-way through it. Each is the keyring's failure (`keyringFailure`), a stop where the sync stands, and nothing
-    /// is saved after it (the stash join's save before the fetch's read stands).
+    /// is saved after it (the stash join's save before the fetch's read stands). At the start nothing is saved at all:
+    /// the registry is read first, all of it, before anything changes, the refusal epoch's reset included.
     @Test(
         "a registry read that fails stops the sync where it stands, at its start or part-way, and saves nothing after",
         arguments: RegistryLapsePoint.allCases)
@@ -2106,7 +2118,11 @@ extension AdversarialBandSyncTests {
         await #expect(throws: BandSyncError.keyringFailure) { try await scene.engine.sync() }
         let lapsedAt = try #require(await scene.log.savesAtLapse, "the read lapsed")
         #expect(await scene.log.saves == lapsedAt)
-        if point == .retiredInTheFetch || point == .retiredInThePublish { #expect(lapsedAt >= 1) }
+        if point.atTheStart {
+            #expect(lapsedAt == 0)
+        } else if point != .retiredInTheStashJoin {
+            #expect(lapsedAt >= 1)
+        }
     }
 }
 
