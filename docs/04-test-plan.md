@@ -245,13 +245,13 @@ can carry fresh ones. It is end-to-end tests in their own right: `app:test`, and
 them with the other UI tests, and a flow that breaks fails there.
 
 - **Its parts.** The tour is one test per flow, `testTour1ItemsLockAndConflict` to
-  `testTour8PasswordChangedAndDevices` (XCTest runs them in that order, the order of their names), each from a launch
+  `testTour9PasswordChangedAndDevices` (XCTest runs them in that order, the order of their names), each from a launch
   of its own with the setup its flow needs (an account, an item, a first sync, as the other UI tests make them), and
   each under the same 600 s allowance as every other test. It was one test through every flow in one launch, with an
   allowance of 1800 s, until it took 43 to 79 % of that on the iOS legs and the sharing test, the same flows in
   miniature, ran past 600 s: no margin was left (§5.2). The parts are the item flows with the lock and the conflict;
-  the quarantine; vaults, sharing and the invitation (with the full code); this account's own code and joining the
-  other person's vault; the security report; import; export, backup and restore; and a password changed elsewhere
+  the quarantine; vaults, sharing and the invitation; the full codes (the other person's looked up, and this
+  account's own); joining the other person's vault; the security report; import; export, backup and restore; and a password changed elsewhere
   and that device removed. A part numbers its screens from one, and `Screens.begin(part:of:)`, where the part starts,
   says which part of how many (`ScreenshotTourTests.parts`) its index is.
 
@@ -350,9 +350,10 @@ What keeps it:
   slowest run used more than a third, or that ran into its allowance; and a "UI-test durations" table in the job
   summary. It never fails the job: the warning is the prompt to split the test or make it do less, on its own branch,
   as for a flaky test (CLAUDE.md, "Flaky tests are bugs"). `Tests/ScriptTests/test_test_durations.py` tests it.
-- The sharing test was split into `testCreateRenameAndShareAVault` and `testInviteWithAVaultSharingCode`, and the
-  tour into its eight parts (§5.1). That a vault renamed before it was shared keeps its name once a member has joined,
-  which only the one long test showed, is checked by the session's tests instead, on the member's device too
+- The sharing test was split into `testCreateRenameAndShareAVault` and `testInviteWithAVaultSharingCode`, and the tour
+  into its nine parts (§5.1); the third part, vaults and the invitation, measured 160 to 271 s on its first runs, so the
+  full codes went to a part of their own. That a vault renamed before it was shared keeps its name once a member has
+  joined, which only the one long test showed, is checked by the session's tests instead, on the member's device too
   (`SharedVaultScenarioTests.renamedBeforeSharing`).
 
 ## 6. Adversarial security tests (explicit requirements)
