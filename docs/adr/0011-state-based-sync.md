@@ -742,8 +742,8 @@ transport, unreported), and Info findings K6-3 (an error taken for the bytes' fr
 deferral or a storage failure to the keyring's failure, which stops the sync with nothing saved, and a test pins it
 (`intrinsicPlacementErrorKeepsTheEntryStashed`) for PR #25, whose `band(of:)` passes errors through; K6-4's gaps are
 closed with tests where they exist here (`catchAllStashIntoState` was already killed here, where an unknown store error
-reaches that arm). K6-2, K6-5's test name and K6-6 concern PR #25's stop reporting and are its own. On the band
-keyring's branch (the merge of this sixteenth round), K6-2 is fixed by making every record store call of a pull or a
+reaches that arm). K6-2, K6-5's test name and K6-6 concern PR #25's stop reporting and are its own. In PR #25 (the
+merge of this sixteenth round), K6-2 is fixed by making every record store call of a pull or a
 publish report an error of no known type as a stop (`stored`, `StoreStop`; `StorageFailure` is still thrown), K6-3 and
 K6-6 by taking every answer about the current key that is neither a deferral, a stop nor a storage failure for the
 keyring's failure (`aboutTheCurrentKey`, `placedBand`: the stash join's and `settle`'s placements and every
@@ -1816,7 +1816,9 @@ it (review K8-2's open item; merge gate r1 on PR #25, finding 2): the directory 
 pass stops before listing (a publish at its own question), or defers the band part-way, and nothing is remembered.
 Merge gate r2 on PR #25 closed the two cases left of that rule: no account row at `verifyBand` is
 `trustedKeyUnavailable` too, never `untrustedAuthor` (finding 4), and a lock during `currentKeyID`'s directory read is
-`locked` (finding 5).
+`locked` (finding 5). Merge gate r3 made the lock win whatever the interrupted await answered (finding 1): a store
+error at the directory read, the shared-vault check's `notPermitted` and the device key's signature or `keyMissing` at
+`signBand` are `locked` after a lock; only a `StorageFailure` stays itself, fatal.
 
 ## Deferred: retired-ID clean-up
 Decision 1 first let an administrator remove a retired ID's bands: hand on what the cleaner joined from them, rewrite

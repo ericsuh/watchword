@@ -79,14 +79,19 @@ actor DirectoryReadStore: RecordStore {
     let base = InMemoryRecordStore()
     private var failing = false
     private var hook: (@Sendable () async -> Void)?
+    private var hookError: (any Error & Sendable)?
 
     func setFailing(_ failing: Bool) {
         self.failing = failing
     }
 
-    /// Runs `hook` once, at the next read of the vault directory, before the rows are returned.
-    func onNextDirectoryRead(_ hook: @escaping @Sendable () async -> Void) {
+    /// Runs `hook` once, at the next read of the vault directory, before the rows are returned; with `error`, that read
+    /// then throws it in place of the rows (merge gate r3 on PR #25, finding 1).
+    func onNextDirectoryRead(
+        _ hook: @escaping @Sendable () async -> Void, thenThrowing error: (any Error & Sendable)? = nil
+    ) {
         self.hook = hook
+        hookError = error
     }
 
     func loadAccount() async throws -> AccountRecord? { await base.loadAccount() }
@@ -95,8 +100,10 @@ actor DirectoryReadStore: RecordStore {
         if kind == .vaultDirectory {
             if failing { throw Unreadable() }
             if let hook {
-                self.hook = nil
+                let error = hookError
+                (self.hook, hookError) = (nil, nil)
                 await hook()
+                if let error { throw error }
             }
         }
         return await base.records(in: vaultID, kind: kind)
@@ -195,6 +202,41 @@ actor ProbedSharingState: SharingStateStore {
 
     func setValue(_ value: [UInt8]?, for key: SharingStateKey, vaultID: UUID) async throws {
         await base.setValue(value, for: key, vaultID: vaultID)
+    }
+}
+
+/// A `DeviceKeyStore` over `FakeDeviceKeyStore` that can run a hook inside the next signature, before it answers, and
+/// then throw in place of it (merge gate r3 on PR #25, finding 1): what `signBand` meets when something runs on the
+/// session's actor while it waits on the device key. No test sleeps.
+actor SignHookDeviceKeys: DeviceKeyStore {
+    let base = FakeDeviceKeyStore()
+    private var hook: (run: @Sendable () async -> Void, error: (any Error & Sendable)?)?
+
+    /// Runs `hook` once, inside the next signature, before it answers; with `error`, that signature then throws it.
+    func onNextSign(_ hook: @escaping @Sendable () async -> Void, thenThrowing error: (any Error & Sendable)? = nil) {
+        self.hook = (hook, error)
+    }
+
+    func createDevice(accountID: UUID) async throws -> DeviceIdentity {
+        try await base.createDevice(accountID: accountID)
+    }
+    func create(accountID: UUID, deviceID: UUID) async throws -> DevicePublicKey {
+        try await base.create(accountID: accountID, deviceID: deviceID)
+    }
+    func publicKey(accountID: UUID, deviceID: UUID) async throws -> DevicePublicKey? {
+        try await base.publicKey(accountID: accountID, deviceID: deviceID)
+    }
+    func sign(_ prepared: [UInt8], accountID: UUID, deviceID: UUID) async throws -> [UInt8] {
+        if let hook {
+            self.hook = nil
+            await hook.run()
+            if let error = hook.error { throw error }
+        }
+        return try await base.sign(prepared, accountID: accountID, deviceID: deviceID)
+    }
+    func delete(accountID: UUID) async throws { await base.delete(accountID: accountID) }
+    func delete(accountID: UUID, deviceID: UUID) async throws {
+        await base.delete(accountID: accountID, deviceID: deviceID)
     }
 }
 
@@ -687,6 +729,109 @@ struct VaultBandKeyringTests {
             _ = try await fixture.keyring.currentKeyID(vaultID: fixture.work)
         }
         #expect(await session.keys == nil)
+    }
+
+    /// Merge gate r3 on PR #25, finding 1: a `lock()` that lands while `currentKeyID` reads the directory wins whatever
+    /// the read then answers, an error included (§7.6, §7.11): a store error of a type the port does not name, which
+    /// is otherwise `SyncKeyringError.other`, a stop, is `locked`. Until r3 only `trustedKeyUnavailable` read the keys
+    /// again, and the pass was reported `stoppedBy == .other` with the session locked. A `StorageFailure` stays itself,
+    /// lock or not: it stops the sync (the engine's `isFatal`, which it asks first). The threat is none: a lock (the
+    /// person, or auto-lock) racing a sync, reported wrongly.
+    @Test("a lock that lands while currentKeyID's directory read fails wins: locked; a storage failure stays fatal")
+    func lockDuringFailedDirectoryCheck() async throws {
+        do {
+            let fixture = try await UnreadMarkers.make()
+            let session = fixture.vault.session
+            // Markers and sharing state loaded, so the next directory read is the listing check.
+            #expect(try await fixture.keyring.currentKeyID(vaultID: fixture.work) == fixture.workKey)
+            await fixture.store.onNextDirectoryRead({}, thenThrowing: DirectoryReadStore.Unreadable())
+            await #expect(throws: SyncKeyringError.other) {
+                _ = try await fixture.keyring.currentKeyID(vaultID: fixture.work)
+            }
+            #expect(await session.keys != nil)
+            await fixture.store.onNextDirectoryRead(
+                { await session.lock() }, thenThrowing: DirectoryReadStore.Unreadable())
+            await #expect(throws: SyncKeyringError.locked) {
+                _ = try await fixture.keyring.currentKeyID(vaultID: fixture.work)
+            }
+            #expect(await session.keys == nil)
+        }
+        do {
+            let fixture = try await UnreadMarkers.make()
+            let session = fixture.vault.session
+            let failure = RecordStoreError.malformedRow("vault directory")
+            #expect(try await fixture.keyring.currentKeyID(vaultID: fixture.work) == fixture.workKey)
+            await fixture.store.onNextDirectoryRead({}, thenThrowing: failure)
+            await #expect(throws: failure) { _ = try await fixture.keyring.currentKeyID(vaultID: fixture.work) }
+            #expect(await session.keys != nil)
+            await fixture.store.onNextDirectoryRead({ await session.lock() }, thenThrowing: failure)
+            await #expect(throws: failure, "fatal, lock or not") {
+                _ = try await fixture.keyring.currentKeyID(vaultID: fixture.work)
+            }
+            #expect(await session.keys == nil)
+        }
+    }
+
+    /// Merge gate r3 on PR #25, finding 1, at the shared-vault check every keyed operation makes first (`bandKeys`): a
+    /// `lock()` that lands while it reads the account's markers wins over the answer the check then gives from what
+    /// was loaded before the lock (`lock()` clears neither the markers nor the sharing state). Here the sharing state
+    /// lists Work (for bands, listed is shared), so the answer is `notPermitted`; with the lock it is `locked`. Until
+    /// r3 only `trustedKeyUnavailable` read the keys again. The threat is none: a lock racing a sync, reported wrongly.
+    @Test("a lock that lands during the shared-vault check wins over the check's own refusal: locked")
+    func lockDuringSharingCheckThatRefuses() async throws {
+        for index in 0..<5 {
+            let state = InMemorySharingStateStore()
+            let fixture = try await UnreadMarkers.make(sharing: state, loadingState: false)
+            let session = fixture.vault.session
+            await state.setValue([1, 2, 3], for: .ledger, vaultID: fixture.work)
+            await session.loadSharedVaultsIfNeeded()
+            #expect(await session.sharing.loaded)
+            #expect(await session.sharing.listedVaults.contains(fixture.work))
+            let (name, operation) = fixture.operations()[index]
+            await session.forgetSharedMarkersForTesting()
+            await #expect(throws: SyncKeyringError.notPermitted(fixture.work), "\(name)") { try await operation() }
+            await session.forgetSharedMarkersForTesting()
+            await fixture.store.onNextDirectoryRead { await session.lock() }
+            await #expect(throws: SyncKeyringError.locked, "\(name)") { try await operation() }
+            #expect(await session.keys == nil, "\(name)")
+        }
+    }
+
+    /// Merge gate r3 on PR #25, finding 1, at `signBand`'s last suspension: the device key's signature, which the
+    /// account key's precedes. A `lock()` that lands while the device key signs is `locked`, whether the device key
+    /// then signed or answered that it is missing (otherwise `untrustedAuthor`), as §7.11 says of every key operation:
+    /// the keys are read after its last suspension. Until r3 the signature came back, or `untrustedAuthor`. No key is
+    /// touched after the lock either way; the report is what changes. The threat is none: a lock racing a publish.
+    @Test("a lock that lands while signBand waits on the device key wins, whatever the device key answered: locked")
+    func lockDuringDeviceSignature() async throws {
+        let deviceKeys = SignHookDeviceKeys()
+        let vault = TestVault(deviceKeys: deviceKeys)
+        try await vault.createAccount()
+        let session = vault.session
+        let vaultID = try #require(await session.personalVaultID)
+        let deviceID = try #require(await session.account?.deviceID)
+        let keyring = VaultBandKeyring(session: session)
+        let location = BandLocation(vaultID: vaultID, device: deviceID, index: 3)
+        let message = BandObject.signedMessage(name: location.name, envelope: [1, 2, 3])
+
+        // The device key's own answer, with no lock.
+        await deviceKeys.onNextSign({}, thenThrowing: DeviceKeyError.keyMissing)
+        await #expect(throws: SyncKeyringError.untrustedAuthor(deviceID)) {
+            _ = try await keyring.signBand(message, author: deviceID)
+        }
+        // A lock while the device key signs: locked, whether it then signed...
+        await deviceKeys.onNextSign({ await session.lock() })
+        await #expect(throws: SyncKeyringError.locked) { _ = try await keyring.signBand(message, author: deviceID) }
+        #expect(await session.keys == nil)
+        // ...or answered that the key is missing.
+        try await session.unlock(password: TestVault.password)
+        await deviceKeys.onNextSign({ await session.lock() }, thenThrowing: DeviceKeyError.keyMissing)
+        await #expect(throws: SyncKeyringError.locked) { _ = try await keyring.signBand(message, author: deviceID) }
+        #expect(await session.keys == nil)
+        // Unlocked and left alone, the band is signed and verifies.
+        try await session.unlock(password: TestVault.password)
+        let signature = try await keyring.signBand(message, author: deviceID)
+        try await keyring.verifyBand(signature, over: message, author: deviceID, vaultID: vaultID)
     }
 
     /// Review K2-2: a session that has not configured sharing cannot read the sharing state, so with the markers

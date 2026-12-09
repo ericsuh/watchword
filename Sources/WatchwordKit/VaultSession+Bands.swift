@@ -128,17 +128,31 @@ extension VaultSession {
     }
 
     /// The keys and the account after the shared-vault check, with no suspension between reading them and the caller's
-    /// use of them. A lock that lands during the check is `locked`, not the `trustedKeyUnavailable` of the state it
-    /// left unloaded.
+    /// use of them. A lock that lands during the check is `locked`, whatever the check then answers
+    /// (`bandAnswer(after:)`): not the `trustedKeyUnavailable` of the state it left unloaded, nor the `notPermitted` of
+    /// markers or a sharing state loaded before the lock, which `lock()` clears neither of (merge gate r3 on PR #25,
+    /// finding 1).
     private func bandKeys(_ vaultID: UUID) async throws -> (UnlockedKeys, AccountRecord) {
         let (_, account) = try syncKeys()
         do {
             try await refuseSharedBands(vaultID, personalVaultID: account.personalVaultID)
-        } catch SyncKeyringError.trustedKeyUnavailable {
-            _ = try syncKeys()
-            throw SyncKeyringError.trustedKeyUnavailable
+        } catch {
+            throw bandAnswer(after: error)
         }
         return try syncKeys()
+    }
+
+    /// What a key operation of the band keyring throws when an await on its path threw `error` (§7.6; merge gate r3
+    /// on PR #25, finding 1): the keys are read again, so a `lock()` that landed during the await is
+    /// `SyncKeyringError.locked`, whatever the await answered (the keyring's own `trustedKeyUnavailable`,
+    /// `notPermitted` or `untrustedAuthor`, or a store error mapped to `SyncKeyringError.other`). A lock always wins,
+    /// as at every suspension of the session, and the engine reports it as `locked`, never as a stop. The one
+    /// exception is a `StorageFailure`, thrown as it is: a failure of local storage stops the sync whatever else
+    /// happened (the engine's `isFatal`, which it asks before anything else), and a lock does not turn it into a
+    /// deferral.
+    func bandAnswer(after error: any Error) -> any Error {
+        if error is any StorageFailure { return error }
+        return (try? syncKeys()) == nil ? SyncKeyringError.locked : error
     }
 
     /// The key bands of `vaultID` are sealed under now. A vault the account's directory does not list is
@@ -146,16 +160,16 @@ extension VaultSession {
     /// this before it lists anything, so its pass over such a vault stops there, reported, and a publish stops at it
     /// too. The directory is read after the shared-vault check, and the keys again after the read (§7.6), whatever it
     /// answered: a lock that lands during the read is `locked`, not the `trustedKeyUnavailable` of the listing it
-    /// read, as in `bandKeys` (merge gate r2 on PR #25, finding 5). The Personal vault, which `vaultDirectory` always
-    /// lists, is not read for.
+    /// read (merge gate r2 on PR #25, finding 5) nor the `SyncKeyringError.other` of a store error the read then met
+    /// (merge gate r3, finding 1), as in `bandKeys` (`bandAnswer(after:)`); a `StorageFailure` is thrown as it is. The
+    /// Personal vault, which `vaultDirectory` always lists, is not read for.
     func bandCurrentKeyID(vaultID: UUID) async throws -> UUID {
         let (_, listing) = try await bandKeys(vaultID)
         if vaultID != listing.personalVaultID {
             do {
                 try await requireBandDirectoryListing(vaultID, account: listing)
-            } catch SyncKeyringError.trustedKeyUnavailable {
-                _ = try syncKeys()
-                throw SyncKeyringError.trustedKeyUnavailable
+            } catch {
+                throw bandAnswer(after: error)
             }
         }
         let (keys, account) = try syncKeys()
@@ -240,6 +254,11 @@ extension VaultSession {
 
     /// Signs a band twice, the account's Ed25519 key and this device's own, under `SignatureDomain.syncBand` (§7.11).
     /// The keyring signs only a band named after this device, of a vault it holds a key for, and only as itself.
+    ///
+    /// The device key signs after the account key, across a suspension (`dualSignature`), and the keys are read again
+    /// after it, whatever it answered (merge gate r3 on PR #25, finding 1): a `lock()` that lands while the device key
+    /// signs is `locked`, whether the device key then signed or answered that it is missing (`untrustedAuthor`
+    /// otherwise). No key is used after that suspension either way; what changes is the report.
     func bandSign(_ message: [UInt8], author: UUID) async throws -> [UInt8] {
         guard let location = Self.bandLocation(signedIn: message) else {
             throw SyncKeyringError.untrustedAuthor(author)
@@ -248,11 +267,16 @@ extension VaultSession {
         guard author == account.deviceID, location.device == author,
             currentVaultKey(location.vaultID, keys: keys, account: account) != nil
         else { throw SyncKeyringError.untrustedAuthor(author) }
+        let signature: [UInt8]
         do {
-            return try await dualSignature(message, domain: .syncBand, keys: keys, account: account)
+            signature = try await dualSignature(message, domain: .syncBand, keys: keys, account: account)
         } catch DeviceKeyError.keyMissing {
-            throw SyncKeyringError.untrustedAuthor(author)
+            throw bandAnswer(after: SyncKeyringError.untrustedAuthor(author))
+        } catch {
+            throw bandAnswer(after: error)
         }
+        _ = try syncKeys()
+        return signature
     }
 
     /// A store error met by a band call, as the band engine must read it (review K8-2; docs/02-architecture.md §7.11):

@@ -1721,10 +1721,16 @@ ADR 0011 proposes state sync in band files beside the log; phase 1 built `BandSy
 log's keyring (`VaultSyncAdapter`, §7.6), in `VaultSession+Bands.swift`. It is a type of its own because the band port's
 registry reads throw and the log's `SyncKeyring.retiredAuthors` does not, and one type cannot witness both (the merge of
 PR #24's round 20, review K10-1). Nothing in `VaultSession` runs a band engine yet; the engine switch is a later slice.
-Built and tested on Linux only (swift-crypto over BoringSSL, ADR 0006).
+Its suites run on both CI legs over CryptoKit, and on Linux over swift-crypto (ADR 0006), where a pass is evidence
+about the logic only.
 
 - **One adapter, the same rules.** It holds the session and never a key; every key operation reads the keys after its
-  last suspension and throws `SyncKeyringError.locked` once `lock()` has run.
+  last suspension and throws `SyncKeyringError.locked` once `lock()` has run, whatever that suspension answered: a
+  value, the keyring's own answer (`trustedKeyUnavailable`, `notPermitted`, `untrustedAuthor`) or a store error mapped
+  to `SyncKeyringError.other` (`bandAnswer(after:)`: the shared-vault check, the directory check and the device key's
+  signature; merge gate r3 on PR #25, finding 1). A lock always wins, and the engine reports it as `locked`, never as
+  a stop. The one exception is a `StorageFailure`, thrown as it is, lock or not: it stops the sync (the engine's
+  `isFatal`, asked first).
 - **Sealing.** `RecordCipher` under the vault key, in the context the engine derives from the band's location
   (`BandLocation.envelopeContext`: the device as record ID, the counter as record version, format, count and index in
   `schemaVersion`, kind `syncBand`). A band is sealed only under the vault's *current* key: a context naming any
@@ -1785,7 +1791,8 @@ Built and tested on Linux only (swift-crypto over BoringSSL, ADR 0006).
   (`unlistedVaultStopsAndNeverRefusesTheOwnBand`). The engine switch is still to
   run no band engine for such a vault (ADR 0011, "Phase 2 needs"), as defence in depth. A `lock()` that lands while
   `currentKeyID` reads the directory is `locked`, as at every other suspension, not the `trustedKeyUnavailable` of the
-  listing it read (merge gate r2 on PR #25, finding 5). The account row is not in the epoch either: with none (A8
+  listing it read (merge gate r2 on PR #25, finding 5) nor the `other` of a store error the read then met (merge gate
+  r3, finding 1); a `StorageFailure` stays fatal. The account row is not in the epoch either: with none (A8
   deleted it), `verifyBand` has no registry or account key to trust and answers `trustedKeyUnavailable`, as for a
   registry that cannot be evaluated, never `untrustedAuthor` (merge gate r2, finding 4; unreachable through the engine
   today, whose first question needs an unlocked session, which holds the account).
