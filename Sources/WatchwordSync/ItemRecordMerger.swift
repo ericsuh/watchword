@@ -10,6 +10,14 @@ import WatchwordStore
 /// `WatchwordTestSupport.FakeSyncKeyring`. Both throw `SyncKeyringError.locked` when no key is resident.
 public protocol ItemSealer: Sendable {
     func openItem(_ row: StoredRecord) async throws -> Item
+    /// Opens `row` as `openItem` does, with the same failures, to judge whether it opens, and moves nothing this device
+    /// writes from: the version may be stored nowhere. A band merger admits every version it does not hold byte for
+    /// byte (`BandRecordMerger.admit`), including ones it then keeps aside and, in the stash join and the parking of an
+    /// own band's versions, ones out of U5's reach, up to the ceiling. The production sealer's `openItem` raises the
+    /// session's write clock to the version it opens, so admitting through it lifted this device's next edit above
+    /// every other device's reach; this leaves the clock as it found it, as the log engine's judge does (review finding
+    /// S62; merge gate r3 on PR #24). No default: a sealer that fell back to `openItem` would bring the hazard back.
+    func admitItem(_ row: StoredRecord) async throws -> Item
     func sealItem(_ item: Item) async throws -> StoredRecord
     /// Whether `error`, thrown by `openItem`, says the row itself does not open: its envelope, its AEAD, its payload's
     /// decoding, or the identity it decodes to. Anything else (a key not held, the vault locked, a failure of the

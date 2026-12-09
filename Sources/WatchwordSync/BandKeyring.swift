@@ -57,11 +57,14 @@ public protocol BandKeyring: Sendable {
     func trustedAuthors(vaultID: UUID) async throws -> Set<UUID>
 
     /// What this device checks a band of `vaultID` against, as opaque bytes compared for equality only: the registry
-    /// entries it trusts and those it shows revoked, and the IDs of the vault keys it holds. It changes whenever any of
-    /// them does. A band refused for its bytes (a bad signature by a known author, a failed AEAD, a malformed payload)
-    /// is not fetched again while its token and this stay as they were, and is fetched again once either moves (review
-    /// finding 2). Needs no key; phase 2's keyring hashes the registry anchor and the key IDs. Leaving the keys out
-    /// while locked costs a refetch at most. Throws as `retiredAuthors` does.
+    /// entries it trusts and those it shows revoked, the IDs of the vault keys it holds, and every value of the
+    /// keyring's own that its refusals for the bytes depend on (a signature's format and bounds, a domain, a
+    /// derivation's label: merge gate r3 on PR #24, whose `BandRefusalInputs` holds the engine's own). It changes
+    /// whenever any of them does. A band refused for its bytes (a bad signature by a known author, a failed AEAD, a
+    /// malformed payload) is not fetched again while its token and this stay as they were, and is fetched again once
+    /// either moves (review finding 2). Needs no key; the production keyring hashes the registry, the key IDs and its
+    /// refusal inputs (`VaultBandKeyring`, `BandKeyringRefusalInputs`). Leaving the keys out while locked costs a
+    /// refetch at most. Throws as `retiredAuthors` does.
     func verificationEpoch(vaultID: UUID) async throws -> [UInt8]
 }
 
@@ -111,11 +114,13 @@ extension ItemRecordMerger: BandRecordMerger {
     public var admissionEpoch: [UInt8] { get async { await sealer.admissionEpoch } }
 
     /// Only a failure the sealer says is the row's (`ItemSealer.rowDoesNotOpen`), or an item that is not the one its
-    /// row names, is `doesNotOpen`; everything else passes through as the reader's own (review finding K4-1).
+    /// row names, is `doesNotOpen`; everything else passes through as the reader's own (review finding K4-1). Opened
+    /// through `ItemSealer.admitItem`, which moves nothing this device writes from: what is admitted may be stored
+    /// nowhere (merge gate r3 on PR #24, the S62 failure).
     public func admit(_ record: StoredRecord) async throws {
         let opened: (id: UUID, vaultID: UUID)
         do {
-            let item = try await sealer.openItem(record)
+            let item = try await sealer.admitItem(record)
             opened = (item.id, item.vaultID)
         } catch let error where sealer.rowDoesNotOpen(error) {
             throw BandAdmissionError.doesNotOpen(record.recordID)

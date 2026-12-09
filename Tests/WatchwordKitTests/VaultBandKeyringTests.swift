@@ -822,8 +822,10 @@ struct VaultBandKeyringTests {
 
     /// Review K1-3: every part of the epoch's documented encoding, rebuilt here from the registry as evaluated and the
     /// store's rows. A revocation moves the registry's heads as well as its revoked list, and a key wrap comes with no
-    /// registry change, so only this shows the revoked IDs are in the epoch at all.
-    @Test("the verification epoch is the documented encoding of the registry and the vault's key wraps")
+    /// registry change, so only this shows the revoked IDs are in the epoch at all. Since PR #24's merge-gate round 3
+    /// (item 12 of its merge checklist), the keyring's own refusal inputs follow the key wraps, rebuilt here from the
+    /// constants themselves, and the label is v2.
+    @Test("the verification epoch is the documented encoding of the registry, the key wraps and the refusal inputs")
     func verificationEpochEncoding() async throws {
         let pair = try await BandKeyringPair.make()
         try await pair.a.session.revokeDevice(
@@ -839,7 +841,7 @@ struct VaultBandKeyringTests {
         func ordered(_ parts: [[UInt8]]) -> [UInt8] {
             parts.sorted { $0.lexicographicallyPrecedes($1) }.flatMap { $0 }
         }
-        var message = Array("WW-sync-band-epoch-v1".utf8) + pair.vaultID.byteArray
+        var message = Array("WW-sync-band-epoch-v2".utf8) + pair.vaultID.byteArray
         message += [1] + state.genesis.bytes + state.credential.id.bytes
         message += count(state.heads.count) + ordered(state.heads.map(\.bytes))
         message += count(state.devices.count)
@@ -850,8 +852,93 @@ struct VaultBandKeyringTests {
             })
         message += count(state.revoked.count) + ordered(state.revoked.keys.map(\.byteArray))
         message += count(wraps.count) + ordered(wraps.map(\.byteArray))
+        let label = Array("WW-sync-band-v1".utf8)
+        let inputs =
+            [DualSignature.version, SignatureDomain.syncBand.rawValue] + count(64) + count(128)
+            + count(label.count) + label
+        message += count(inputs.count) + inputs
         let epoch = try await pair.keyringA.verificationEpoch(vaultID: pair.vaultID)
         #expect(epoch == ObjectDigest(hashing: message).bytes)
+    }
+
+    /// Merge gate r3 on PR #24, item 12 of its merge checklist, at the production keyring. The threat is none: an
+    /// honest upgrade among the account's devices (a reader older than the writer). The band engine remembers a band
+    /// refused for its bytes until its token or its refusal epoch moves, and takes the keyring's `authenticationFailed`
+    /// and `untrustedAuthor`, and the `wrongBand` its digest decides, for the bytes. Those depend on values of the
+    /// keyring's own (what `DualSignature.decode` accepts, the band signature domain, the band-key label), so a later
+    /// build that moved one, say a longer device signature let through, left a band refused under the old value unread
+    /// after the upgrade, until its writer wrote it again, and never once the writer was revoked. Now each input moves
+    /// the keyring's epoch: every variant encodes to bytes of its own, and the epoch over the same registry and key
+    /// wraps differs under each.
+    @Test("each of the band keyring's refusal inputs moves its verification epoch")
+    func keyringRefusalInputsMoveTheEpoch() async throws {
+        let pair = try await BandKeyringPair.make()
+        let base = BandKeyringRefusalInputs()
+        var variants: [BandKeyringRefusalInputs] = [base]
+        func vary(_ change: (inout BandKeyringRefusalInputs) -> Void) {
+            var inputs = base
+            change(&inputs)
+            variants.append(inputs)
+        }
+        vary { $0.dualSignatureVersion += 1 }
+        vary { $0.accountSignatureLength += 1 }
+        vary { $0.maximumDeviceSignatureLength += 1 }
+        vary { $0.signatureDomain = SignatureDomain.logSegment.rawValue }
+        vary { $0.bandKeyInfo = Array("WW-sync-band-v2".utf8) }
+        vary { $0.bandKeyInfo += [0] }
+        // The same number under the other length, and a byte moved from the label into the lengths' place.
+        vary {
+            ($0.accountSignatureLength, $0.maximumDeviceSignatureLength) =
+                ($0.maximumDeviceSignatureLength, $0.accountSignatureLength)
+        }
+        vary { $0.bandKeyInfo = [] }
+        #expect(Set(variants).count == variants.count, "two variants are the same inputs")
+        #expect(Set(variants.map(\.bytes)).count == variants.count, "an input does not move the bytes")
+        let session = pair.a.session
+        var epochs: Set<[UInt8]> = []
+        for inputs in variants {
+            epochs.insert(try await session.bandVerificationEpoch(vaultID: pair.vaultID, inputs: inputs))
+        }
+        #expect(epochs.count == variants.count, "an input does not move the epoch")
+        #expect(
+            try await pair.keyringA.verificationEpoch(vaultID: pair.vaultID)
+                == (try await session.bandVerificationEpoch(vaultID: pair.vaultID, inputs: base)),
+            "the keyring's epoch is over the build's inputs")
+    }
+
+    /// Merge gate r3 on PR #24, item 12, the other half: the inputs are the values the keyring's checks enforce, read
+    /// from the same constants, not copies beside them. A dual signature one byte over the device bound, or of the next
+    /// version, or with no device signature at all, is refused by `DualSignature.decode`, and one at the bound is read;
+    /// a band signed under another domain is refused by `verifyBand`; and the label is the one the band digest's
+    /// derivation uses (its known answers are `BandKeysTests`').
+    @Test("the band keyring's refusal inputs are the values its checks enforce")
+    func keyringRefusalInputsAreTheValuesEnforced() async throws {
+        let inputs = BandKeyringRefusalInputs()
+        #expect(inputs.dualSignatureVersion == DualSignature.version)
+        #expect(inputs.signatureDomain == SignatureDomain.syncBand.rawValue)
+        #expect(inputs.bandKeyInfo == BandKeys.bandKeyInfo && inputs.bandKeyInfo == Array("WW-sync-band-v1".utf8))
+        let account = [UInt8](repeating: 1, count: inputs.accountSignatureLength)
+        let atBound =
+            [inputs.dualSignatureVersion] + account
+            + [UInt8](repeating: 2, count: inputs.maximumDeviceSignatureLength)
+        let decoded = try #require(DualSignature.decode(atBound))
+        #expect(decoded.account == account && decoded.device.count == inputs.maximumDeviceSignatureLength)
+        #expect(DualSignature.decode(atBound + [2]) == nil, "one byte over the device bound")
+        #expect(DualSignature.decode([inputs.dualSignatureVersion] + account) == nil, "no device signature")
+        #expect(DualSignature.decode([inputs.dualSignatureVersion &+ 1] + Array(atBound.dropFirst())) == nil)
+
+        let pair = try await BandKeyringPair.make()
+        let band = try await pair.bandOfB()
+        try await pair.keyringA.verifyBand(
+            band.signature, over: band.message, author: BandKeyringPair.deviceB, vaultID: pair.vaultID)
+        let accountB = try #require(await pair.b.session.account)
+        let keys = try #require(await pair.b.session.keys)
+        let other = try await pair.b.session.dualSignature(
+            band.message, domain: .logSegment, keys: keys, account: accountB)
+        await #expect(throws: SyncKeyringError.authenticationFailed) {
+            try await pair.keyringA.verifyBand(
+                other, over: band.message, author: BandKeyringPair.deviceB, vaultID: pair.vaultID)
+        }
     }
 
     @Test("a shared vault is refused by name for every band operation; another own vault is not")

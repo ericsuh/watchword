@@ -3,11 +3,11 @@ import Testing
 import WatchwordEnvelope
 import WatchwordModel
 import WatchwordStore
-import WatchwordSync
 import WatchwordTestSupport
 
 @testable import WatchwordCrypto
 @testable import WatchwordKit
+@testable import WatchwordSync
 
 // The band engine's threats against the production band keyring (docs/adr/0011-state-based-sync.md, "Phase 2 needs";
 // docs/02-architecture.md §7.11): `VaultSession` sealing bands with AES-GCM under the vault key and signing them with
@@ -984,10 +984,92 @@ extension AdversarialVaultSyncTests {
         #expect(await merger.admissionEpoch == codec)
         let state = try #require(await states.loadBandState(vaultID: f.vaultID))
         #expect(Array(state.refusalEpoch.suffix(codec.count + 1)) == [0xFC] + codec, "the epoch ends with the codec's")
+        // The whole layout, built as "sync state (prototype)"'s `refusalEpochHoldsEveryInput` builds it (merge gate r3,
+        // item 12): the production keyring's epoch (which holds its own refusal inputs), 0xFE, the engine's
+        // `BandRefusalInputs`, 0xFC, the admission.
+        let configuration = BandSyncConfiguration(schemaVersions: [.item: ItemCodec.schemaVersion])
+        let keyringEpoch = try await f.keyringA.verificationEpoch(vaultID: f.vaultID)
+        #expect(keyringEpoch == (try await f.a.session.bandVerificationEpoch(vaultID: f.vaultID)))
+        #expect(
+            state.refusalEpoch
+                == keyringEpoch + [0xFE] + BandRefusalInputs(configuration: configuration).bytes + [0xFC] + codec)
 
         let rows = try await f.a.store.records(in: f.vaultID, kind: .item)
         var over = try #require(rows.first { $0.recordID == itemID })
         over.envelope += [UInt8](repeating: 0, count: ItemCodec.maximumEnvelopeLength + 1 - over.envelope.count)
         await #expect(throws: BandAdmissionError.doesNotOpen(itemID)) { try await merger.admit(over) }
+    }
+}
+
+/// The merge gate's review of PR #24, round 3 (S62's failure in the band merger), on the production band keyring. In
+/// the suite "sync with real keys".
+extension AdversarialVaultSyncTests {
+    /// Merge gate r3 on PR #24, item 11 of its merge checklist, through the band engine over the production keyring and
+    /// merger. The threat: whoever can write one of this device's bands with its own keys (a device of the account
+    /// running a modified client that holds them, or this device's own earlier copy restored from elsewhere) puts in it
+    /// a version far above anything held, here 2^40. A pull keeps it aside as out of reach (U5), and its retry leaves
+    /// it there; an own band's version that stays out of reach is then admitted, before it is parked for the band, so
+    /// that only a version that opens is carried on (decision 7, review finding R18-3). Admission opened it through the
+    /// session's `openItem`, which raises the write clock (`highestVersionSeen`) to the version opened: this device's
+    /// next edit would have been 2^40 + 1, out of every other device's reach, for a version it stored nowhere. Now
+    /// `ItemRecordMerger.admit` opens through `ItemSealer.admitItem`, in production under `withoutRaisingWriteClock`:
+    /// the version is opened and parked, nothing is stored, the clock stays, and the next save is one above the last.
+    @Test("a version the band engine admits out of reach, at the parking of an own band's versions, leaves the clock")
+    func bandAdmissionLeavesTheWriteClock() async throws {
+        let (f, _) = try await Self.bandFixture()
+        let deviceA = try #require(await f.a.store.loadAccount()?.deviceID)
+        let before = try await f.a.session.save(Item(vaultID: f.vaultID, title: "Before", scopes: [], fields: []))
+        try await f.engineA.sync()
+        let clock = try #require(await f.a.session.highestVersionSeen[f.vaultID])
+        #expect(clock == before.version)
+
+        // One of A's own bands, as A wrote it, and a record ID that falls in it.
+        let ownBands = await f.bandsOf(deviceA)
+        let (name, bytes) = try #require(ownBands.min { $0.key < $1.key })
+        let location = try #require(BandLocation(name: name))
+        let object = try BandObject.parse(bytes)
+        let header = try EnvelopeHeader.parse(object.envelope, expecting: .syncBand).header
+        let context = location.envelopeContext(
+            keyID: header.keyID, bandCount: object.bandCount, counter: object.counter)
+        var payload = try BandPayload.parse(
+            try await f.keyringA.openBand(object.envelope, context: context), allowedKinds: [.item])
+        var generator = SeededGenerator(seed: 0x24E3_0011)
+        var plantedID = UUID()
+        repeat {
+            plantedID = BandHousehold.randomID(using: &generator)
+        } while BandFormat.band(
+            ofDigest: try await f.keyringA.bandDigest(of: plantedID, vaultID: f.vaultID, keyID: header.keyID),
+            bandCount: object.bandCount) != location.index
+
+        // The version at 2^40, sealed by B's session (the same vault key), so that nothing A does before the pull
+        // moves A's clock.
+        let planted = Item(
+            id: plantedID, vaultID: f.vaultID, title: "Planted", scopes: [], fields: [], version: 1 << 40)
+        let row = try await VaultSyncAdapter(session: f.b.session).sealItem(planted)
+        payload.records.append(BandRecord(key: row.key, row: row, erasure: nil))
+        payload.counter = object.counter + 1
+        payload.counters[location.index] = payload.counter
+        let forged = location.envelopeContext(
+            keyID: header.keyID, bandCount: object.bandCount, counter: payload.counter)
+        let envelope = try await f.keyringA.sealBand(payload.encoded(), context: forged)
+        let signature = try await f.keyringA.signBand(
+            BandObject.signedMessage(name: name, envelope: envelope), author: deviceA)
+        await f.bands.tamper(
+            name,
+            contents: BandObject(
+                bandCount: object.bandCount, counter: payload.counter, signature: signature, envelope: envelope
+            ).serialized())
+
+        let report = try await f.engineA.pull()
+        #expect(report.stoppedBy == nil && !report.locked)
+        #expect(report.recordsRefused.contains(BandRejection(name: name, reason: .versionOutOfReach(plantedID))))
+        #expect(try await f.a.store.record(row.key) == nil, "the planted version was stored")
+        let stash = try #require(
+            try await f.engineA.currentState().stash[
+                StashKey(recordID: plantedID, rawKind: EnvelopeKind.item.rawValue, carriedBy: deviceA)])
+        #expect(!stash.opened.isEmpty, "the version was not admitted at the parking")
+        #expect(await f.a.session.highestVersionSeen[f.vaultID] == clock)
+        let after = try await f.a.session.save(Item(vaultID: f.vaultID, title: "After", scopes: [], fields: []))
+        #expect(after.version == before.version + 1)
     }
 }

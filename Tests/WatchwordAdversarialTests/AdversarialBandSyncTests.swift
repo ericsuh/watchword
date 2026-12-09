@@ -261,6 +261,59 @@ struct AdversarialBandSyncTests {
         #expect(try await a.state().accepted[name] != nil)
     }
 
+    /// Merge gate r3 on PR #24, M1's shape for the band's own checks. The threat is none: an honest upgrade among the
+    /// account's devices (a reader older than the writer). A band refused for its bytes is remembered under its token
+    /// and the refusal epoch, and read again only when one moves; the epoch held the band format, the kinds, the band
+    /// limit and the merger's admission, but not every value such a refusal is checked against: not the envelope
+    /// header version, the caps of an entry's envelope and erasure summary, the signature allowance or the kind ranges,
+    /// and U5's ceiling only by the convention that it moves with the band format. A later build that moved one of
+    /// those left the band unread after the upgrade until its writer wrote it again, and never once the writer was
+    /// revoked, losing a version the reader's quarantine had no room for (R8-1's residual). Now the stored epoch is
+    /// exactly the keyring's, every input (`BandRefusalInputs`) and the merger's admission, and a reader whose ceiling
+    /// rises reads again the band it refused for a version above the old one.
+    @Test(
+        "the refusal epoch holds every value a refusal is checked against, and a band refused under one is read again")
+    func refusalEpochHoldsEveryInput() async throws {
+        let household = await H.make(2)
+        let (a, b) = (household.devices[0], household.devices[1])
+        try await household.settle()
+        var generator = SeededGenerator(seed: 0x24E3)
+        let id = H.randomID(using: &generator)
+        let saved = try await b.save(H.login(id, title: "B's item"))
+        try await b.sync()
+        let engine = { (ceiling: UInt64) in
+            H.engine(of: a, transport: household.base) { $0.maximumVersion = ceiling }
+        }
+        // A reader whose ceiling is below the version refuses it for its bytes, and remembers the band refused.
+        let older = engine(saved.version - 1)
+        let first = try await older.pull()
+        #expect(first.recordsRefused.map(\.reason) == [.versionAboveCeiling(id)])
+        let name = try #require(first.recordsRefused.first?.name)
+        var state = try await older.currentState()
+        #expect(state.refused[name] != nil && state.accepted[name] == nil)
+        #expect(await a.store.record(RecordKey(recordID: id, kind: .item)) == nil)
+        var configuration = BandSyncConfiguration(schemaVersions: BandTestClient.schemaVersions, bandCount: a.bandCount)
+        configuration.maximumVersion = saved.version - 1
+        let admission = await FakeItemMerger(keyring: a.keyring).admissionEpoch
+        let keyringEpoch = await a.keyring.verificationEpoch(vaultID: H.vault)
+        #expect(
+            state.refusalEpoch
+                == keyringEpoch + [0xFE] + BandRefusalInputs(configuration: configuration).bytes + [0xFC] + admission)
+        #expect(try await older.pull().fetched == 0)
+
+        // The reader's build raises the ceiling: the epoch moves, the band is read again, and the version joins.
+        let newer = engine(1 << 62)
+        let upgraded = try await newer.pull()
+        #expect(upgraded.fetched >= 1 && upgraded.recordsRefused.isEmpty)
+        #expect(try await a.store.record(RecordKey(recordID: id, kind: .item))?.version == saved.version)
+        state = try await newer.currentState()
+        #expect(state.accepted[name] != nil && state.refused[name] == nil)
+        configuration.maximumVersion = 1 << 62
+        #expect(
+            state.refusalEpoch
+                == keyringEpoch + [0xFE] + BandRefusalInputs(configuration: configuration).bytes + [0xFC] + admission)
+    }
+
     /// The review's PoC7 (finding 8). A device of the account (a buggy client) signs a band holding a record entry for
     /// one ID with the envelope sealed for another, of a record the reader does not hold, so no merge would open it.
     /// The entry's own context check refuses it, and the test names that reason, so that removing the check (which the

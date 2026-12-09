@@ -20,12 +20,51 @@ public enum BandKeyringError: Error, Equatable, Sendable {
     case notABand(EnvelopeKind)
 }
 
+/// Every value of the band keyring's own that a refusal the band engine takes for the bytes is checked against
+/// (`BandSyncEngine.isIntrinsic`: `authenticationFailed`, `untrustedAuthor`, and `wrongBand`, which follows from the
+/// keyring's digest), read from the constants the checks read, so that the keyring's verification epoch moves when one
+/// of them does (merge gate r3 on PR #24, item 12 of its merge checklist: the engine's own values are
+/// `BandRefusalInputs`, the keyring's are here). Without them a later build that, say, let a longer device signature
+/// through would leave a band refused under the old bound unread after the upgrade, M1's failure at the keyring.
+///
+/// - `DualSignature.version`, `accountSignatureLength` and `maximumDeviceSignatureLength`: what `DualSignature.decode`
+///   accepts (`verifyBand`'s `authenticationFailed`).
+/// - `SignatureDomain.syncBand`'s raw value: the domain a band's signatures are checked under.
+/// - `BandKeys.bandKeyInfo`: the band-key label, which names the band digest's derivation, so where a record falls
+///   (`wrongBand`).
+///
+/// Not here, and why: the registry (who may write, their keys, the account key) and the vault's key wraps, which the
+/// epoch holds as state (`bandVerificationEpoch`); the envelope cap `openBand` opens under (`RecordCipher.open`'s
+/// default, `Envelope.maximumLength`) and the envelope version, which are the engine's (`BandRefusalInputs`); a band
+/// name's grammar, the band format's (its version is the engine's); a key held for another vault, fixed for the key
+/// (S38); and the signature primitives' own grammar (Ed25519, P-256 in low-S raw form, `DeviceSignatures`' prefix),
+/// which a change would reach only as a new device key algorithm (in the registry's part) or a new
+/// `DualSignature.version` (here). A vault the account's directory does not list is refused as `untrustedAuthor`
+/// from state the epoch does not hold: ADR 0011's "Phase 2 needs" (review K8-2) keeps the engine from running for it.
+struct BandKeyringRefusalInputs: Hashable, Sendable {
+    var dualSignatureVersion = DualSignature.version
+    var accountSignatureLength = DualSignature.accountSignatureLength
+    var maximumDeviceSignatureLength = DualSignature.maximumDeviceSignatureLength
+    var signatureDomain = SignatureDomain.syncBand.rawValue
+    var bandKeyInfo = BandKeys.bandKeyInfo
+
+    /// The version and domain bytes, each length as four big-endian bytes, then the label preceded by its length: fixed
+    /// widths and one length-prefixed field last, so two inputs that differ never give the same bytes.
+    var bytes: [UInt8] {
+        func count(_ n: Int) -> [UInt8] {
+            (0..<4).map { UInt8(truncatingIfNeeded: n >> (24 - 8 * $0)) }
+        }
+        return [dualSignatureVersion, signatureDomain] + count(accountSignatureLength)
+            + count(maximumDeviceSignatureLength) + count(bandKeyInfo.count) + bandKeyInfo
+    }
+}
+
 // The session as the band engine's keyring (ADR 0011, "Phase 2 needs"; §7.11), called by `VaultBandKeyring`. The same
 // rules as the log's keyring above (§7.6): every key operation reads the keys with `syncKeys()` *after* its last
 // suspension, so a `lock()` that lands meanwhile wins (`SyncKeyringError.locked`); verification needs public keys only.
 extension VaultSession {
     /// The label, and so the version, of the verification epoch's encoding (`bandVerificationEpoch`).
-    static let bandEpochLabel = Array("WW-sync-band-epoch-v1".utf8)
+    static let bandEpochLabel = Array("WW-sync-band-epoch-v2".utf8)
 
     /// How long the band keyring waits before it reads a sharing state that did not load again (review K2-3).
     static let bandSharingRetryInterval: TimeInterval = 60
@@ -147,6 +186,8 @@ extension VaultSession {
         guard vaultKey.vaultID == context.vaultID else { throw SyncKeyringError.authenticationFailed }
         let plaintext: SecureBytes
         do {
+            // Under `RecordCipher.open`'s default cap, `Envelope.maximumLength`, which the engine's refusal epoch holds
+            // (`BandRefusalInputs`), as it holds the header version: a refusal here moves with neither unseen.
             plaintext = try RecordCipher.open(envelope, context: context, key: vaultKey.key)
         } catch {
             throw SyncKeyringError.authenticationFailed
@@ -338,13 +379,17 @@ extension VaultSession {
     /// What a band of `vaultID` is checked against, as 32 opaque bytes (`BandKeyring.verificationEpoch`; review finding
     /// 2): SHA-256 over `bandEpochLabel ‖ vaultID`, then the registry as evaluated (its genesis entry, the credential
     /// entry followed, its heads sorted, every registered device's ID, algorithm and public key sorted by ID, and the
-    /// revoked IDs sorted), then the IDs of the vault's key wraps in the local store, sorted. Each list is preceded by
-    /// its count. Every part is public and needs no key, so the epoch is the same locked and unlocked; it moves with
-    /// every registry entry applied (a device added or revoked, a credential change) and every key wrap added, and with
-    /// nothing else. A registry or key-wrap read that fails throws (`bandRegistry`, `bandStoreRead`; review K10-1):
-    /// until then it gave a single zero byte in the registry's place, or no key wraps, an epoch that reset what the
-    /// engine had refused for the bytes, from a read that said nothing.
-    func bandVerificationEpoch(vaultID: UUID) async throws -> [UInt8] {
+    /// revoked IDs sorted), then the IDs of the vault's key wraps in the local store, sorted, then the keyring's own
+    /// refusal inputs (`BandKeyringRefusalInputs`; merge gate r3 on PR #24, which moved the label to v2). Each list,
+    /// and the inputs, is preceded by its count. Every part is public and needs no key, so the epoch is the same locked
+    /// and unlocked; it moves with every registry entry applied (a device added or revoked, a credential change), every
+    /// key wrap added, and every build that changes an input, and with nothing else. A registry or key-wrap read that
+    /// fails throws (`bandRegistry`, `bandStoreRead`; review K10-1): until then it gave a single zero byte in the
+    /// registry's place, or no key wraps, an epoch that reset what the engine had refused for the bytes, from a read
+    /// that said nothing. `inputs` is for tests; the keyring passes the build's.
+    func bandVerificationEpoch(
+        vaultID: UUID, inputs: BandKeyringRefusalInputs = BandKeyringRefusalInputs()
+    ) async throws -> [UInt8] {
         var message = Self.bandEpochLabel + Self.bytes(vaultID)
         func count(_ n: Int) -> [UInt8] {
             (0..<4).map { UInt8(truncatingIfNeeded: n >> (24 - 8 * $0)) }
@@ -364,6 +409,8 @@ extension VaultSession {
         let keyIDs = try await bandStoreRead({ try await store.records(in: vaultID, kind: .vaultKeyWrap) })
             .map(\.recordID)
         message += count(keyIDs.count) + keyIDs.sorted { $0.precedes($1) }.flatMap(Self.bytes)
+        let refusalInputs = inputs.bytes
+        message += count(refusalInputs.count) + refusalInputs
         return ObjectDigest(hashing: message).bytes
     }
 }

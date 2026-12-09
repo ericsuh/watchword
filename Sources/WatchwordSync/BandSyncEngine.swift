@@ -57,6 +57,75 @@ public struct BandSyncConfiguration: Sendable {
     public var maximumBandLength = BandFormat.maximumBandLength
 }
 
+/// Every value a refusal of a band or record for its bytes (`BandSyncEngine.isIntrinsic`) is checked against, besides
+/// the keyring's verification epoch and the merger's admission, read from the constants and settings the checks
+/// themselves read (merge gate r3 on PR #24: the refusal epoch held the band format, the kinds, the band limit and the
+/// admission, and missed the envelope header version, the entry and erasure caps, the ceiling and the kind ranges, so
+/// a later build that moved one of those without a band-format bump left a band refused under it unread after the
+/// upgrade, M1's failure). Derived, not asserted beside them: a change to any of these moves the epoch by itself.
+///
+/// - The band and envelope formats' versions (`BandFormat.version`, `EnvelopeHeader.currentVersion`): what no value
+///   names (each format's grammar: magic, field layout, flags, the canonical AAD) changes only with one of them.
+/// - The envelope cap (`Envelope.maximumLength`, `tooLarge`) and the container's signature allowance
+///   (`BandObject.maximumSignatureLength`, `signatureTooLong`), directly and not only through the default band limit.
+/// - The band limit (`overLengthLimit`), the caps of an entry's envelope and erasure summary
+///   (`SyncPayload.maximumEntryEnvelopeLength` and `maximumErasureLength`: `entryTooLarge`, `erasureTooLarge`, and
+///   `checkRecord`'s parse), and U5's ceiling (`maximumVersion`, `versionAboveCeiling`).
+/// - The record kinds a band may hold (`BandPayload.recordKinds`, `notARecordKind`), the raw values a reader passes
+///   over unknown (`EnvelopeKind.ignorableRawValues`, `unsupportedRecordKind`), and the kinds carried with their
+///   schema versions (a record's context).
+///
+/// Not here: the band count, which is fixed for the state (a different one is `bandCountChanged`, the state refused),
+/// so it cannot move under a remembered refusal.
+struct BandRefusalInputs: Hashable, Sendable {
+    var bandFormat: UInt8
+    var envelopeVersion: UInt16
+    var maximumEnvelopeLength: Int
+    var maximumSignatureLength: Int
+    var maximumBandLength: Int
+    var maximumEntryEnvelopeLength: Int
+    var maximumErasureLength: Int
+    var maximumVersion: UInt64
+    var recordKinds: Set<UInt8>
+    var ignorableKinds: ClosedRange<UInt8>
+    var schemaVersions: [UInt8: UInt64]
+
+    init(configuration: BandSyncConfiguration) {
+        bandFormat = BandFormat.version
+        envelopeVersion = EnvelopeHeader.currentVersion
+        maximumEnvelopeLength = Envelope.maximumLength
+        maximumSignatureLength = BandObject.maximumSignatureLength
+        maximumBandLength = configuration.maximumBandLength
+        maximumEntryEnvelopeLength = SyncPayload.maximumEntryEnvelopeLength
+        maximumErasureLength = SyncPayload.maximumErasureLength
+        maximumVersion = configuration.maximumVersion
+        recordKinds = Set(BandPayload.recordKinds.map(\.rawValue))
+        ignorableKinds = EnvelopeKind.ignorableRawValues
+        schemaVersions = Dictionary(
+            uniqueKeysWithValues: configuration.schemaVersions.map { ($0.key.rawValue, $0.value) })
+    }
+
+    /// The format byte, every number as eight little-endian bytes, then each set counted and in order, so that the
+    /// encoding is injective and two inputs that differ never give the same bytes.
+    var bytes: [UInt8] {
+        var out: [UInt8] = [bandFormat]
+        for value in [
+            UInt64(envelopeVersion), UInt64(clamping: maximumEnvelopeLength), UInt64(clamping: maximumSignatureLength),
+            UInt64(clamping: maximumBandLength), UInt64(clamping: maximumEntryEnvelopeLength),
+            UInt64(clamping: maximumErasureLength), maximumVersion,
+        ] {
+            out += SyncPayload.littleEndian(value)
+        }
+        out += [ignorableKinds.lowerBound, ignorableKinds.upperBound]
+        out += SyncPayload.littleEndian(UInt64(recordKinds.count)) + recordKinds.sorted()
+        out += SyncPayload.littleEndian(UInt64(schemaVersions.count))
+        for (kind, version) in schemaVersions.sorted(by: { $0.key < $1.key }) {
+            out += [kind] + SyncPayload.littleEndian(version)
+        }
+        return out
+    }
+}
+
 public enum BandSyncError: Error, Equatable, Sendable {
     /// `sync`, `pull`, `publish` or `erase` was called while another of them was running.
     case syncInProgress
@@ -948,9 +1017,11 @@ public actor BandSyncEngine {
     ///
     /// An entry with a live version not yet opened here (`StashedEntries.opened`) is admitted first, before U5's reach
     /// check, and marked opened once it opens: only an entry marked opened goes into this device's bands (decision 7;
-    /// review finding R10-1). One whose admission fails for a reason of this device's own (`admissionFailed`) stays,
-    /// not marked opened, named in `recordsRefused`, held from every write of its band (`unopenedHeld`), and admitted
-    /// again at the next pull. A write
+    /// review finding R10-1), and one out of reach is still handed on there. Admission stores nothing and moves nothing
+    /// this device writes from (`ItemSealer.admitItem`: merge gate r3 on PR #24, where a version admitted here up to
+    /// U5's ceiling raised the session's write clock), so the order costs nothing. One whose admission fails for a
+    /// reason of this device's own (`admissionFailed`) stays, not marked opened, named in `recordsRefused`, held from
+    /// every write of its band (`unopenedHeld`), and admitted again at the next pull. A write
     /// that holds an entry leaves it out without a mark that brings it back (its dirty mark is spent, and its fit no
     /// longer counts the entry, so `handOnWaiting` may be cleared), so wherever `handOn` takes the entry (its carrier
     /// is this device or a device retired here, `handsOn`), its band under the current key is marked dirty when it
@@ -1140,20 +1211,20 @@ public actor BandSyncEngine {
         }
     }
 
-    /// What a band is checked against (`BandSyncState.refusalEpoch`): the keyring's verification epoch, the band
-    /// format, each kind this device carries with its schema version, the band limit, and the merger's admission
-    /// (`BandRecordMerger.admissionEpoch`). Every input of a refusal for the bytes (`isIntrinsic`) is one of these, so
-    /// a band remembered refused is read again whenever the answer could change (review finding R20-1). U5's ceiling is
-    /// a constant of the band format (review finding R19-4), so it moves with `BandFormat.version`.
+    /// What a band is checked against (`BandSyncState.refusalEpoch`): the keyring's verification epoch (registry, keys
+    /// and the keyring's own refusal inputs, `BandKeyring.verificationEpoch`), every value of the formats and settings
+    /// a refusal is checked against (`BandRefusalInputs`: the band and envelope format versions, the envelope,
+    /// signature, band, entry and erasure caps, U5's ceiling, the kind ranges and the kinds carried with their schema
+    /// versions), and the merger's admission (`BandRecordMerger.admissionEpoch`). A refusal for the bytes
+    /// (`isIntrinsic`) depends on nothing else but the band count, fixed for the state, and the formats' grammar, which
+    /// moves only with their versions: so a band remembered refused is read again whenever the answer could change
+    /// (review finding R20-1; merge gate r3 on PR #24, which found the header version, the entry and erasure caps and
+    /// the ceiling missing, the last held only by the convention that it moves with `BandFormat.version`, R19-4). The
+    /// limit a copy is read under is among the inputs (review finding R8-4): a reader whose limit rises reads again the
+    /// bands it refused as over it.
     private func verificationEpoch() async throws -> [UInt8] {
         var epoch = try await registry { try await keyring.verificationEpoch(vaultID: vaultID) }
-        epoch += [0xFE, BandFormat.version]
-        for (kind, version) in configuration.schemaVersions.sorted(by: { $0.key.rawValue < $1.key.rawValue }) {
-            epoch += [kind.rawValue] + SyncPayload.littleEndian(version)
-        }
-        // The limit a copy is read under (review finding R8-4): a reader whose limit rises reads again the bands it
-        // refused as over it.
-        epoch += [0xFD] + SyncPayload.littleEndian(UInt64(clamping: configuration.maximumBandLength))
+        epoch += [0xFE] + BandRefusalInputs(configuration: configuration).bytes
         // The merger's admission (review finding R20-1): a band refused for a version that did not open is read again
         // once it could open (a codec upgrade), so that "refused for its bytes" holds only while nothing that decided
         // it has moved. Last, so that its length needs no prefix.
@@ -1660,6 +1731,7 @@ public actor BandSyncEngine {
         // What an own band held that stays out of reach, or that its retry refused for a reason of this device's own or
         // one that may be the reader's (`recordDoesNotOpen`), is kept for the band too: parked once it opens (decision
         // 7: a version that does not open is never carried on), kept unopened where it does not (review finding R18-3).
+        // Admitted out of reach on purpose: admission moves nothing this device writes from (merge gate r3 on PR #24).
         var next = state
         var parked = false
         var unopenedRoom: StashShare?

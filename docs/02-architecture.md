@@ -1753,10 +1753,21 @@ Built and tested on Linux only (swift-crypto over BoringSSL, ADR 0006).
   of a device's bands changed when, and their sizes) made persistent per record (review K1-4).
 - **Trusted and retired authors** come from the registry as evaluated (§7.8): the devices registered and not revoked,
   and the revoked ones.
-- **Verification epoch.** SHA-256 over a label, the vault ID, the evaluated registry (genesis, the credential entry
-  followed, the heads, each registered device's ID and key, the revoked IDs) and the IDs of the vault's key wraps in
-  the local store. All public: the epoch is the same locked and unlocked and on every device with the same registry,
-  moves with every registry entry applied and every key wrap added, and carries no key material.
+- **Verification epoch.** SHA-256 over a label (`WW-sync-band-epoch-v2`), the vault ID, the evaluated registry (genesis,
+  the credential entry followed, the heads, each registered device's ID and key, the revoked IDs), the IDs of the
+  vault's key wraps in the local store, and the keyring's own refusal inputs (`BandKeyringRefusalInputs`: the dual
+  signature's version, account length and device bound as `DualSignature.decode` checks them, the band signature
+  domain's raw value, and the band-key label, which names the digest's derivation and so where a record falls). All
+  public: the epoch is the same locked and unlocked and on every device with the same registry and build, moves with
+  every registry entry applied, every key wrap added and every build that changes an input, and carries no key
+  material. The inputs are PR #24's merge-gate round 3 applied to this keyring: the band engine remembers a band refused
+  for its bytes until its token or its refusal epoch moves, so every value a refusal the engine takes for the bytes
+  depends on must be in that epoch; the engine's own are its `BandRefusalInputs`, after this keyring's epoch and 0xFE,
+  and the merger's admission comes last, after 0xFC. Left out on purpose: the envelope cap and header version `openBand`
+  opens under (the engine's inputs hold both), a band name's grammar (the band format's version), a key held for
+  another vault (fixed for the key, S38), the signature primitives' grammar (reached only through a new device key
+  algorithm, in the registry, or a new `DualSignature.version`), and whether the account's directory lists the vault,
+  state the epoch does not hold, for which the engine is not to run at all (ADR 0011, "Phase 2 needs", review K8-2).
 - **Shared vaults are refused** (`SyncKeyringError.notPermitted`, the port's own word for a vault it does not serve) by
   every keyed operation and by `verifyBand`, and list no trusted authors: a shared vault's objects are judged write by
   write against its chain (§8.10), and bands there need ADR 0011's write admission (decision 3) and P4, not built.

@@ -959,6 +959,14 @@ extension VaultSession {
         return try openItem(row, keys: keys)
     }
 
+    /// `syncOpenItem` for a band merger's admission (`ItemSealer.admitItem`): the version is opened to be judged and
+    /// may be stored nowhere, so the write clock is left as it was found (`withoutRaisingWriteClock`, review finding
+    /// S62; merge gate r3 on PR #24). Synchronous, so no `lock()` or merge lands in between.
+    func syncAdmitItem(_ row: StoredRecord) throws -> Item {
+        let (keys, _) = try syncKeys()
+        return try withoutRaisingWriteClock(row.vaultID) { try openItem(row, keys: keys) }
+    }
+
     func syncSealItem(_ item: Item) throws -> StoredRecord {
         let (keys, record) = try syncKeys()
         guard let vaultKey = currentVaultKey(item.vaultID, keys: keys, account: record) else {
@@ -1319,6 +1327,11 @@ struct VaultSyncAdapter: SyncKeyring, ItemSealer {
 
     func openItem(_ row: StoredRecord) async throws -> Item {
         try await session.syncOpenItem(row)
+    }
+
+    /// As `openItem`, leaving the session's write clock where it was (merge gate r3 on PR #24).
+    func admitItem(_ row: StoredRecord) async throws -> Item {
+        try await session.syncAdmitItem(row)
     }
 
     /// The failures of `openItem` that are the row's (review finding K4-1): those of the envelope, the AEAD

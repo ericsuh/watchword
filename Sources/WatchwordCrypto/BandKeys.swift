@@ -20,7 +20,9 @@ import SecureMemory
 /// `package`, not `public`: the session is the only caller, and the band key is an escape of key material from a vault
 /// key. It is derived per call and zeroised before the call returns, so a lock has nothing of it to zeroise.
 package enum BandKeys {
-    static let bandKeyInfo = Array("WW-sync-band-v1".utf8)
+    /// The derivation's label, and so its version: `package` so that the band keyring's verification epoch holds it
+    /// (`BandKeyringRefusalInputs`), since a record's band, and so a `wrongBand` refusal, follows from it.
+    package static let bandKeyInfo = Array("WW-sync-band-v1".utf8)
 
     /// The band key of `vaultKey`. The caller zeroises the buffer.
     package static func bandKey(vaultKey: VaultKey) -> SecureBytes {

@@ -418,6 +418,44 @@ struct AdversarialVaultSyncTests {
         }
     }
 
+    /// Merge-gate review r3 on PR #24: the S62 failure, in the band merger. Threat: a trusted device of the account
+    /// (an insider holding every key; in phase 2 any member, under decision 3's trust) publishes in its band an item
+    /// version far above anything held, here 2^40, which a band reader admits and then stores nowhere: the stash join
+    /// and the parking of an own band's versions admit before U5's reach check (on purpose: only an entry marked opened
+    /// is handed on in this device's bands, and one out of reach still is), and every join admits a version it does
+    /// not hold byte for byte, including one it then keeps aside. Admission opened through `openItem`, which raises the
+    /// session's write clock (`highestVersionSeen`) to the version opened, so this device's next edit was written at
+    /// 2^40 + 1: out of every other device's reach for as long as their stores stay below it, and, for a version at the
+    /// ceiling, above it, refused by every reader for its bytes. Admission now opens through `ItemSealer.admitItem`,
+    /// which leaves the clock as it found it, as the log engine's judge does (`withoutRaisingWriteClock`); the same
+    /// row opened by the log engine's route still raises it, so the check is not vacuous.
+    @Test("admitting a band version stores nothing and leaves the write clock where it was")
+    func admissionLeavesTheWriteClock() async throws {
+        let f = try await Self.fixture()
+        var planted = Item(vaultID: f.vaultID, title: "Planted", scopes: [], fields: [])
+        planted.version = 1 << 40
+        let row = try await VaultSyncAdapter(session: f.a.session).sealItem(planted)
+        let adapter = VaultSyncAdapter(session: f.b.session)
+        let merger = ItemRecordMerger(sealer: adapter, deviceID: Self.deviceB)
+        let before = try await f.b.session.save(Item(vaultID: f.vaultID, title: "Before", scopes: [], fields: []))
+        let clock = await f.b.session.highestVersionSeen[f.vaultID]
+        #expect(clock == before.version)
+
+        try await merger.admit(row)
+        #expect(try await f.b.store.record(row.key) == nil, "admission stored the version")
+        #expect(await f.b.session.highestVersionSeen[f.vaultID] == clock)
+        var altered = row
+        altered.envelope[altered.envelope.count - 1] ^= 0x01
+        await #expect(throws: BandAdmissionError.doesNotOpen(row.recordID)) { try await merger.admit(altered) }
+        #expect(await f.b.session.highestVersionSeen[f.vaultID] == clock)
+        let after = try await f.b.session.save(Item(vaultID: f.vaultID, title: "After", scopes: [], fields: []))
+        #expect(after.version == before.version + 1)
+
+        // The log engine's open (a merge, whose result is stored) is unchanged: it raises the clock.
+        _ = try await adapter.openItem(row)
+        #expect(await f.b.session.highestVersionSeen[f.vaultID] == 1 << 40)
+    }
+
     /// Threat: an insider device signs an object in another device's stream. The keyring refuses to sign as anyone
     /// but this device; `insiderCannotWriteAsAnotherDevice` shows a device that signs anyway is refused by the
     /// others, because each device's signature is checked against its own key in the registry (D9).
