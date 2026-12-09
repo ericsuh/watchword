@@ -4,6 +4,7 @@ What is at stake: when a UI test fails in CI, the element tree its helpers attac
 job log is the only place a reader without Xcode can see it. The helper must print every text attachment, skip
 pictures, stay within its caps, and take nothing in the export on trust (it is a test run's output)."""
 
+import gzip
 import json
 import os
 import subprocess
@@ -15,6 +16,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import support  # noqa: E402
 
 HELPER = os.path.join(support.ROOT, "mise-tasks", "app", "diagnose-attachments.py")
+SPINDUMP_ROWS = 600
 
 
 class DiagnoseAttachmentsTests(unittest.TestCase):
@@ -71,6 +73,40 @@ class DiagnoseAttachmentsTests(unittest.TestCase):
         )
         self.assertFalse(os.path.exists(outside))
         self.assertIn("no text attachments", self.run_helper())
+
+    def spindump(self):
+        lines = ["Date/Time:        2026-12-08 06:05:08 +0000", ""]
+        lines += ["Process:          SpringBoard [101]", "  Thread 0x1    1001 samples", "  1001  springboard_frame", ""]
+        lines += ["Process:          Watchword [29844]", "  Thread 0x2    DispatchQueue \"com.apple.main-thread\"(1)"]
+        lines += [f"  1001  app_frame_{n}" for n in range(SPINDUMP_ROWS)]
+        lines += ["", "Process:          WatchwordUITests-Runner [9767]", "  1001  runner_frame", ""]
+        # Large enough that the whole is never printed as text.
+        lines += [f"Process:          filler{n} [{n}]\n  frame" for n in range(80000)]
+        return ("\n".join(lines) + "\n").encode()
+
+    def test_a_spindump_prints_the_app_processes_only(self):
+        self.write("spindump.txt", self.spindump())
+        self.manifest([{"exportedFileName": "spindump.txt", "suggestedHumanReadableName": "spindump.txt"}])
+        output = self.run_helper()
+        self.assertIn(": spindump.txt: Process:          Watchword [29844]", output)
+        self.assertIn('DispatchQueue "com.apple.main-thread"', output)
+        self.assertIn("app_frame_398\n", output)
+        self.assertNotIn("app_frame_399\n", output)
+        self.assertNotIn("springboard_frame", output)
+        self.assertNotIn("runner_frame", output)
+        self.assertNotIn("filler", output)
+
+    def test_a_compressed_spindump_is_read_too(self):
+        self.write("spindump.gz", gzip.compress(self.spindump()))
+        self.manifest([{"exportedFileName": "spindump.gz", "suggestedHumanReadableName": "spindump"}])
+        self.assertIn("app_frame_0\n", self.run_helper())
+
+    def test_a_large_attachment_that_is_no_spindump_is_named(self):
+        self.write("video.mp4", b"\0" * 1000)
+        self.manifest([{"exportedFileName": "video.mp4", "suggestedHumanReadableName": "screen recording.mp4"}])
+        output = self.run_helper()
+        self.assertIn("attachment screen recording.mp4 (1000 bytes) not shown", output)
+        self.assertIn("no text attachments", output)
 
     def test_an_unreadable_manifest_prints_nothing_and_succeeds(self):
         self.write("manifest.json", b"{not json")

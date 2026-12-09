@@ -5,15 +5,25 @@ Usage: python3 -I diagnose-attachments.py <export directory> <bundle name>
 Reads the export's manifest.json and prints every attachment that is text (a .txt name, or bytes that decode as
 UTF-8 without NUL), one GitHub Actions group each, under its test's name. Each is cut to PER_ATTACHMENT lines and
 the whole to TOTAL lines, so a runaway tree cannot bury the rest of the log. Never fails: the job has already failed.
+
+A spindump (XCUITest takes one when a UI query times out, docs/04-test-plan.md §5) is too large to print whole: of it,
+only the processes of the app under test are printed (`Process:` blocks whose name starts with "Watchword", the UI-test
+runner aside), SPINDUMP_LINES lines each, since what the app's main thread was doing is what says why it did not answer
+the query. Any other attachment too large or not text is named with its size, so a reader knows it is there.
 """
 
+import gzip
 import json
 import os
+import re
 import sys
 
 PER_ATTACHMENT = 300
 TOTAL = 3000
 MAX_BYTES = 2 << 20
+SPINDUMP_LINES = 400
+SPINDUMP_MAX_BYTES = 256 << 20
+PROCESS = re.compile(r"^Process:\s+(\S.*?)\s+\[\d+\]")
 
 
 def text_of(path):
@@ -31,6 +41,33 @@ def text_of(path):
         return data.decode("utf-8")
     except UnicodeDecodeError:
         return None
+
+
+def app_processes(path):
+    """[(process line, [lines])] of a spindump's app processes, each cut to SPINDUMP_LINES; [] if it is not one."""
+    try:
+        if os.path.islink(path) or not os.path.isfile(path) or os.path.getsize(path) > SPINDUMP_MAX_BYTES:
+            return []
+        with open(path, "rb") as probe:
+            compressed = probe.read(2) == b"\x1f\x8b"
+        opener = gzip.open if compressed else open
+        found = []
+        current = None
+        with opener(path, "rt", encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                line = line.rstrip("\n")
+                match = PROCESS.match(line)
+                if match:
+                    name = match.group(1)
+                    keep = name.startswith("Watchword") and not name.endswith("-Runner")
+                    current = (line, []) if keep else None
+                    if current:
+                        found.append(current)
+                elif current is not None and len(current[1]) < SPINDUMP_LINES:
+                    current[1].append(line)
+        return found
+    except (OSError, EOFError, ValueError):
+        return []
 
 
 def entries(export_dir):
@@ -71,6 +108,20 @@ def main(arguments):
             continue
         text = text_of(path)
         if text is None:
+            processes = app_processes(path)
+            for process, lines in processes:
+                budget = min(SPINDUMP_LINES, TOTAL - printed)
+                if budget <= 0:
+                    break
+                print(f"::group::{bundle}: {test_name}: {name}: {process.strip()} (first {min(budget, len(lines))} lines)")
+                for line in lines[:budget]:
+                    print(line)
+                print("::endgroup::")
+                printed += min(budget, len(lines))
+                shown += 1
+            if not processes and os.path.isfile(path) and not os.path.islink(path):
+                size = os.path.getsize(path)
+                print(f"{bundle}: {test_name}: attachment {name} ({size} bytes) not shown: not text, or too large")
             continue
         lines = text.splitlines()
         budget = min(PER_ATTACHMENT, TOTAL - printed)

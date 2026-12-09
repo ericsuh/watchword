@@ -142,12 +142,31 @@ with password re-entry, import of 1PUX/CSV fixtures.
   found and dismissed (a dozen queries each time). A stalled query is also an error of its own: after three
   30-second attempts XCUITest records "Failed to get matching snapshots: Timed out while evaluating UI query." as a
   failure of the test (the tour failed that way looking for a Settings row, the app idle, nothing it checks wrong).
-  So every read the helpers make, and the lookup that begins a tap or typing, goes through `UIQuery.tolerating`
-  (`Apps/UITests/Shared/UIQuery.swift`: `isPresent`, `canBeHit`, `appears(within:)`, `disappears(within:)`,
-  `enterText`, and `click` on iOS): that one message is taken as expected and the read made again, at most twice,
-  with a `UI-test note:` line each time; any other failure is recorded as ever, and a query still unanswered after
-  the retries fails the test saying so. `app:diagnose` prints the 150 lines of the session log before a query's
-  timeout, which is where XCUITest says what it saw while it waited. The long tests
+  Three rules keep a slow simulator from turning that into a hang (iOS legs killed at their 600 s allowance, 1800 s
+  for the tour, and the runner restarted, losing the report; `ios-sim-ui-query-stall-hang`):
+  - **A lookup names the element type it expects.** A query for any element (`descendants(matching: .any)`) took
+    three times a typed one on CI simulators (median 1.5 s against 0.5 s over 24 passing iOS legs), drew most of the
+    "Timed out while evaluating UI query" stalls, and a tap on an element found that way makes a second, typed lookup
+    before the touch: together a third of the iOS UI tests' time. `tap`, `tapWhenEnabled`, `openScreen`,
+    `runPeerHook`, `syncNow` and `chooseExportKind` look for buttons (every target of theirs is one, on both
+    platforms), `enter` for a text field unless told `.secureTextField`, and a caller that knows a plain button,
+    single-line field or `Text` passes it (`element(_:as:)`, `reveal(_:as:)`, `waitForText(_:in:as:)`). Every other
+    lookup by identifier uses the type that identifier was first seen with in the run, learnt from the snapshot
+    `reveal` takes anyway (`ElementTypes`, `Apps/UITests/Shared/UIQuery.swift`; iOS), and asks for any element only
+    for one not yet seen. Prefix predicates (`identifier BEGINSWITH`) stay untyped: the rows they find are typed
+    differently by platform.
+  - **No timed wait for what may simply be out of view.** `reveal` waits two seconds for an absent element only where
+    its screen may still be arriving (`.anywhere`); for a row the caller places above or below the fold (`.top`,
+    `.below`: Settings' rows) absence means out of view, and it scrolls at once. That wait had failed about two
+    hundred times over 24 passing iOS legs, each with XCUITest's triage of a failed wait on top.
+  - **A stalled query is reported once, where it happens.** XCUITest has already tried three times, 30 s each,
+    before it records the timeout; the helpers no longer take that failure as expected and ask again (they did,
+    through `UIQuery.tolerating`, up to nine 30-second attempts for one read, which ran tests into their allowance
+    instead of failing at the step that stalled). Every UI-test class sets `continueAfterFailure = false`, so the
+    test ends there with its `STEP` line and the tree. `app:diagnose` prints the 150 lines of the session log before
+    a query's timeout, which is where XCUITest says what it saw while it waited.
+
+  The long tests
   (the tour, import and export, sharing, devices, the quarantine) print `STEP <time> [<test>] <step>` before each step
   (`XCTestCase.step`), which `app:diagnose` gathers at the end of a failed job's log (below). Sheets the account screens open close by clearing
   their presenting state, not through `dismiss`, which did not close a sheet over a sheet on macOS. The macOS window

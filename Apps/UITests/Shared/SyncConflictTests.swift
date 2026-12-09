@@ -28,7 +28,7 @@ final class SyncConflictTests: XCTestCase {
         app.closeSettings()
 
         // Meanwhile it is renamed here too, before this device has seen the other rename.
-        let row = app.descendants(matching: .any)["items.row.Library"].firstMatch
+        let row = app.element("items.row.Library")
         XCTAssertTrue(row.appears(within: 10))
         row.click()
         XCTAssertTrue(app.buttons["detail.edit"].firstMatch.appears(within: 10), app.debugDescription)
@@ -50,7 +50,7 @@ final class SyncConflictTests: XCTestCase {
         ).firstMatch
         XCTAssertTrue(renamed.appears(within: 10), app.debugDescription)
         renamed.click()
-        let conflicts = app.descendants(matching: .any)["detail.conflicts"].firstMatch
+        let conflicts = app.element("detail.conflicts")
         XCTAssertTrue(conflicts.appears(within: 10), app.debugDescription)
         let shown = app.staticTexts["conflict.Title.0.value"].displayedText
         let other = app.staticTexts["conflict.Title.1.value"].displayedText
@@ -95,7 +95,7 @@ extension XCUIApplication {
         field.click()
         field.enterText(title)
         buttons["edit.save"].click()
-        XCTAssertTrue(descendants(matching: .any)["items.row.\(title)"].appears(within: 10))
+        XCTAssertTrue(element("items.row.\(title)").appears(within: 10))
     }
 
     func openSettings() {
@@ -110,7 +110,7 @@ extension XCUIApplication {
     /// an account row had scrolled it down (its top rows are then out of the hierarchy).
     func syncNow(expecting: String = "sent", file: StaticString = #filePath, line: UInt = #line) {
         showSettings(file: file, line: line)
-        reveal("settings.syncNow", at: .top, file: file, line: line).click()
+        reveal("settings.syncNow", as: .button, at: .top, file: file, line: line).click()
         let status = staticTexts.matching(identifier: "settings.syncStatus").matching(
             NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", expecting, expecting)
         ).firstMatch
