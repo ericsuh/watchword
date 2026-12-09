@@ -35,4 +35,4 @@ arguments=(--results "$usage_results" --timeout "$usage_timeout" --reserve-gb "$
 [ "${usage_clean_slots:-false}" = true ] && arguments+=(--clean-slots)
 [ "${usage_dry_run:-false}" = true ] && arguments+=(--dry-run)
 # exec, so Ctrl-C and SIGTERM reach mutate.py itself, which stops its builds and puts its slots back to HEAD.
-PYTHONDONTWRITEBYTECODE=1 exec python3 -I "$(dirname "${BASH_SOURCE[0]}")/mutate.py" "${arguments[@]}"
+exec python3 -I -B "$(dirname "${BASH_SOURCE[0]}")/mutate.py" "${arguments[@]}"

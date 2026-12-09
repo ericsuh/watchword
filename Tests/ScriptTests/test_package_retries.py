@@ -8,8 +8,10 @@ The fixtures' console lines and xUnit files are trimmed from a real run (Swift 6
 --xunit-output`, two planted failures): Swift Testing writes `<file stem>-swift-testing.xml`, one `<testsuite>` per
 test product, and its console names a test only by its display name."""
 
+import contextlib
 import datetime
 import importlib.util
+import io
 import json
 import os
 import re
@@ -177,6 +179,16 @@ class PackageTestRetryTests(PackageRetryTestCase):
         self.assertIn("Flaky tests (passed only on retry)", summary)
         self.assertIn("`WatchwordSyncTests.AutoSyncPolicyTests/unlock()`: known flake, root cause `claude/flake-unlock`",
                       summary)
+
+    def test_the_re_run_writes_no_bytecode_beside_the_scripts(self):
+        """rerun.py loads known_flakes.py by path; under `python3 -I` only -B keeps that import from writing
+        mise-tasks/test/__pycache__ (merge-gate review of PR #26, round 3)."""
+        tasks = self.copy_of_tasks("test")
+        runs = [first_run_failing_unlock(), retry_run((UNLOCK, UNLOCK_TITLE, "Automatic sync policy", True))]
+        result = self.task(os.path.join(tasks, "test", "_default"), runs)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("passed only on retry (a known flake", result.stdout)
+        self.assertNoBytecode(tasks)
 
     def test_a_retried_pass_of_a_test_not_on_the_list_fails_and_says_what_to_do(self):
         """A new flake blocks the pull request that met it (merge-gate review of PR #26: otherwise a flake the pull
@@ -494,9 +506,16 @@ class KnownFlakesListTests(support.ScriptTestCase):
 
     def test_the_checked_in_list_parses_and_names_a_root_cause_for_each_test(self):
         entries = self.module.load(KNOWN_FLAKES)
-        self.assertTrue(entries)
         for identifier in entries:
             self.assertFalse(self.module.is_adversarial(identifier), identifier)
+        # In date as of the day it was last written, whatever today is: whether it is in date today is
+        # `audit:known-flakes`'s to say, in the lint job, never a script test's, which would turn red on a fixed day
+        # whatever the change under test (merge-gate review of PR #26, round 3). An empty list is a valid one.
+        if entries:
+            written = max(entry.renewed or entry.added for entry in entries.values())
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(self.module.check(KNOWN_FLAKES, now=written), 0)
+            self.assertIn("none older than 14 days", output.getvalue())
 
     def test_entries_and_their_matches(self):
         entries = self.load(f"# a comment\n\nWatchwordSyncTests.A/b(_:) claude/flake-b added={TODAY}\n"
@@ -528,7 +547,7 @@ class KnownFlakesListTests(support.ScriptTestCase):
         fresh = self.write("fresh.txt", f"WatchwordSyncTests.A/b() claude/a added={TODAY}\n")
         stale = self.write("stale.txt", f"WatchwordSyncTests.A/b() claude/a added={days_ago(15)}\n")
         broken = self.write("broken.txt", "WatchwordSyncTests.A/b() claude/a\n")
-        script = [sys.executable, "-I", KNOWN_FLAKES_MODULE, "check"]
+        script = [sys.executable, "-I", "-B", KNOWN_FLAKES_MODULE, "check"]
         result = self.run_process(script + [fresh])
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("1 entries, none older than 14 days", result.stdout)
@@ -541,10 +560,9 @@ class KnownFlakesListTests(support.ScriptTestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("expected", result.stdout)
         self.assertEqual(self.run_process(script).returncode, 2)
-        self.assertEqual(self.run_process(script + [KNOWN_FLAKES]).returncode, 0, "the checked-in list is in date")
         with open(os.path.join(support.ROOT, "mise.toml"), encoding="utf-8") as handle:
             tasks = handle.read()
-        self.assertIn('run = "PYTHONDONTWRITEBYTECODE=1 python3 -I mise-tasks/test/known_flakes.py check '
+        self.assertIn('run = "python3 -I -B mise-tasks/test/known_flakes.py check '
                       'mise-tasks/test/known-flakes.txt"', tasks)
         self.assertRegex(tasks, r'\[tasks\.audit\]\n[^\[]*depends = \[[^\]]*"audit:known-flakes"')
 
@@ -589,7 +607,7 @@ class RerunHelperTests(support.ScriptTestCase):
         self.write("run.xunit-swift-testing.xml", swift_testing)
         if xctest is not None:
             self.write("run.xunit.xml", xctest)
-        return self.run_process([sys.executable, "-I", RERUN, "plan", "--log", log, "--xunit",
+        return self.run_process([sys.executable, "-I", "-B", RERUN, "plan", "--log", log, "--xunit",
                                  self.path("run.xunit.xml"), "--ids", self.path("ids.txt")])
 
     def test_nested_types_match_either_separator(self):

@@ -17,18 +17,20 @@ issue fixing its root cause:
 
 Where it reads, both, and it believes neither alone: the result bundle's test tree (Xcode 16's `xcresulttool get
 test-results tests`), where a test case's runs are its `Repetition` (or `Test Case Run`) nodes and a test with a failed
-run and a passed run passed only on its retry, whatever order the runs are listed in; and xcodebuild's own output:
-`Test Case '-[Module.Class test]' failed (…)` and `Test case 'Class.test()' failed on '…' (…)`, the same per test (a
-hang or a crash counts as a failure of the test that was running). app:test calls this only for a run with retries on,
-and whether a retry happened is what the two sources are there to say, so both are required: a tree that is missing
-(xcresulttool failed), is not JSON, holds no test case, or holds a node type outside Xcode's schema (a format this
-parser does not know), and an output that is missing or names no test's result, each fails the run, whatever the
-other source says (merge-gate review of PR #26, round 2: either alone let a format change pass a retried test in
-silence). The report is their union. Where they disagree about a test both mention (one shows it failing then
-passing, the other does not), the run fails: a parser that misreads Xcode's tree must not become "no test passed only
-on retry". A test the output never mentions is no disagreement: Swift Testing's lines name a test by its display name,
-which is not an identifier, so the output is read for XCTest's lines only (the app's UI tests are XCTest). Identifiers
-are compared with the output's newer form, `Class/test()`, standing for the tree's `Bundle/Class/test()`.
+run and a passed run passed only on its retry, whatever order the runs are listed in; and xcodebuild's own output: `Test
+Case '-[Module.Class test]' failed (…)` and `Test case 'Class.test()' failed on '…' (…)`, the same per test (a hang or a
+crash counts as a failure of the test that was running). app:test calls this only for a run with retries on, and whether
+a retry happened is what the two sources are there to say, so both are required: a tree that is missing (xcresulttool
+failed), is not JSON, holds no test case, or holds a node type outside Xcode's schema (a format this parser does not
+know: the error names each such type and where it is), and an output that is missing or names no test's result, each
+fails the run, whatever the other source says (merge-gate review of PR #26, round 2: either alone let a format change
+pass a retried test in silence). Every report prints the tree's node types and its skeleton (type, result, identifier,
+name; nothing else) as JSON lines, so a CI log holds a real tree of the Xcode it ran. The report is their union. Where
+they disagree about a test both mention (one shows it failing then passing, the other does not), the run fails: a parser
+that misreads Xcode's tree must not become "no test passed only on retry". A test the output never mentions is no
+disagreement: Swift Testing's lines name a test by its display name, which is not an identifier, so the output is read
+for XCTest's lines only (the app's UI tests are XCTest). Identifiers are compared with the output's newer form,
+`Class/test()`, standing for the tree's `Bundle/Class/test()`.
 
 Everything read is a test run's output: files are capped, links are not followed, identifiers are cut to one line
 and escaped before they reach a workflow command or Markdown. Exits 0 when both sources were read, they agree, and
@@ -61,12 +63,23 @@ MAX_LOG_BYTES = 256 << 20
 MAX_IDENTIFIER = 300
 RUN_NODES = ("Repetition", "Test Case Run")
 BUNDLE_NODES = ("Unit test bundle", "UI test bundle")
-# Every node type of Xcode's schema for `xcresulttool get test-results tests` (Xcode 16 and later). A node of any other
-# type means the format moved, and a retry may sit under it unseen: the tree is then not read at all.
+# Every node type of Apple's published schemas for `xcresulttool get test-results tests` (the JSON schema `xcrun
+# xcresulttool get test-results tests --help` prints; app:test asks for no --schema-version, so it gets the tool's
+# newest). Schema 0.1.0 (Xcode 16) has the first 16; a later one adds `Skip Message` (an XCTSkip's reason: the iOS
+# legs run AutoFillSettingsTests, which skips) and `Expected Failure` (UIQuery's XCTExpectFailure). No real tree was
+# reachable when this list was written (merge-gate review of PR #26, round 3): the copies of the schemas it follows are
+# public, 0.1.0 in nehcuh/cmspark (companion/tests/fixtures/workspace-ui-705/xcresult-schema-0.1.0/tests.json) and in
+# the enums of a7ex/xcresultparser, diogot/swift-xcresult-parser and XCTestHTMLReport, the later one in
+# trunk-io/analytics-cli (xcresult/xcrun-xcresulttool-get-test-results-tests-json-schema.json) and
+# codemagic-ci-cd/cli-tools (src/codemagic/models/xctests/xcresult/xcresult.py). A node of any other type means the
+# format moved, and a retry may sit under it unseen: the tree is then not read at all, and the error names the type
+# and where it is. Every report prints the tree's node types and a skeleton of it (main), so a CI log is a fixture.
 NODE_TYPES = frozenset((
     "Test Plan", "Unit test bundle", "UI test bundle", "Test Suite", "Test Case", "Device", "Test Plan Configuration",
     "Arguments", "Repetition", "Test Case Run", "Failure Message", "Source Code Reference", "Attachment",
-    "Expression", "Test Value", "Runtime Warning"))
+    "Expression", "Test Value", "Runtime Warning", "Skip Message", "Expected Failure"))
+MAX_SKELETON = 64 << 10
+MAX_UNKNOWN_SHOWN = 5
 # `Test Case '-[WatchwordUITests.OnboardingTests testUnlock]' failed (12.3 seconds).`
 LEGACY = re.compile(r"Test Case '-\[([^\s.\]]+)\.([^\s\]]+) ([^\s\]]+)\]' (passed|failed) \(")
 # `Test case 'OnboardingTests.testUnlock()' failed on 'My Mac - Watchword (123)' (12.3 seconds)`
@@ -88,24 +101,85 @@ def readable(path, limit):
         return False
 
 
-def from_tests(path):
-    """The identifiers of tests whose runs include a failure and a pass, or None if the file cannot be read or is not
-    a tree this parser knows: no test case in it, or a node whose type is not in Xcode's schema."""
+def load_tree(path):
+    """The tree xcresulttool printed, or None if it cannot be read or is not a JSON object with a `testNodes` list."""
     if not readable(path, MAX_TESTS_BYTES):
         return None
     try:
         with open(path, encoding="utf-8") as handle:
             document = json.load(handle)
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return None
     if not isinstance(document, dict) or not isinstance(document.get("testNodes"), list):
         return None
+    return document
+
+
+def children_of(node):
+    children = node.get("children")
+    return children if isinstance(children, list) else []
+
+
+def label(node):
+    name = node.get("name") if isinstance(node.get("name"), str) else ""
+    return one_line(f"{node.get('nodeType')} \"{name[:60]}\"")
+
+
+def survey(document):
+    """({node type: count}, [unknown node: its type and where it is in the tree]) over every node of the tree."""
+    inventory, unknown = {}, []
+    stack = [(node, f"testNodes[{index}]") for index, node in reversed(list(enumerate(document["testNodes"])))]
+    while stack:
+        node, where = stack.pop()
+        if not isinstance(node, dict):
+            unknown.append(f"a node that is not an object, at {where}")
+            continue
+        kind = node.get("nodeType")
+        inventory[str(kind)] = inventory.get(str(kind), 0) + 1
+        here = f"{where} > {label(node)}"
+        if kind not in NODE_TYPES:
+            unknown.append(f"node type {one_line(repr(kind))} at {here}")
+        stack.extend((child, here) for child in reversed(children_of(node)))
+    return inventory, unknown
+
+
+def skeleton(node):
+    """The node with only what says what the tree is made of: its type, result, identifier and name (cut short), and
+    its children's skeletons."""
+    if not isinstance(node, dict):
+        return "(not an object)"
+    kept = {}
+    for key in ("nodeType", "result", "nodeIdentifier", "name"):
+        value = node.get(key)
+        if value is not None:
+            kept[key] = value[:100] if isinstance(value, str) else value
+    if isinstance(node.get("children"), list):
+        kept["children"] = [skeleton(child) for child in node["children"]]
+    return kept
+
+
+def from_tests(path):
+    """The identifiers of tests whose runs include a failure and a pass, or None if the file cannot be read or is not
+    a tree this parser knows: no test case in it, or a node whose type is not in Xcode's schema."""
+    document = load_tree(path)
+    if document is None:
+        return None
+    flaky, problems = examine(document)
+    return None if problems else flaky
+
+
+def examine(document):
+    """(identifiers of tests whose runs include a failure and a pass, [why the tree is not one this parser knows]):
+    every node whose type is outside NODE_TYPES, named with its place in the tree, or no test case at all."""
+    _, unknown = survey(document)
+    if unknown:
+        more = f", and {len(unknown) - MAX_UNKNOWN_SHOWN} more" if len(unknown) > MAX_UNKNOWN_SHOWN else ""
+        return [], [f"it holds a node type outside Xcode's published schemas: "
+                    f"{'; '.join(unknown[:MAX_UNKNOWN_SHOWN])}{more}"]
     flaky, cases = [], 0
     stack = [(node, "") for node in reversed(document["testNodes"])]
     while stack:
         node, bundle = stack.pop()
-        if not isinstance(node, dict) or node.get("nodeType") not in NODE_TYPES:
-            return None
         kind, children = node.get("nodeType"), node.get("children")
         children = children if isinstance(children, list) else []
         if kind in BUNDLE_NODES and isinstance(node.get("name"), str):
@@ -115,8 +189,6 @@ def from_tests(path):
             outcomes, runs = set(), list(children)
             while runs:
                 run = runs.pop()
-                if not isinstance(run, dict) or run.get("nodeType") not in NODE_TYPES:
-                    return None
                 if run.get("nodeType") in RUN_NODES:
                     outcomes.add(run.get("result"))
                 more = run.get("children")
@@ -128,7 +200,7 @@ def from_tests(path):
                     flaky.append(f"{bundle}/{name}" if bundle else name)
             continue
         stack.extend((child, bundle) for child in reversed(children))
-    return flaky if cases else None
+    return flaky, [] if cases else ["it holds no test case"]
 
 
 def from_log(path):
@@ -200,6 +272,28 @@ def combine(tree, log):
     return union, disagreements
 
 
+def report_tree(platform, document):
+    """Prints what the tree is made of, on every report: its node types with their counts, and its skeleton as one
+    JSON line (64 KB at most), so that a CI log holds a real tree of the Xcode it ran, a fixture for this parser,
+    where the uploaded artifact cannot be fetched (merge-gate review of PR #26, round 3)."""
+    inventory, _ = survey(document)
+    print(f"{platform}: result bundle tree node types: {inert_json(inventory)}")
+    try:
+        text = inert_json({"testNodes": [skeleton(node) for node in document["testNodes"]]})
+    except RecursionError:
+        text = None
+    if text is None or len(text) > MAX_SKELETON:
+        print(f"{platform}: result bundle tree skeleton not printed: larger than {MAX_SKELETON} bytes")
+    else:
+        print(f"{platform}: result bundle tree skeleton: {text}")
+
+
+def inert_json(value):
+    """value as one line of JSON in which no `::` appears (written `:\\u003a`, the same JSON), so that nothing a test
+    named can look like a workflow command, wherever it lands in the line."""
+    return json.dumps(value, sort_keys=True).replace("::", ":\\u003a")
+
+
 def one_line(text):
     text = re.sub(r"[\x00-\x1f\x7f]", " ", text)
     return text if len(text) <= MAX_IDENTIFIER else text[:MAX_IDENTIFIER] + "…"
@@ -220,13 +314,20 @@ def main(arguments):
     options = parser.parse_args(arguments)
     platform = one_line(options.platform)
 
-    tree = from_tests(options.tests) if options.tests else None
+    document = load_tree(options.tests) if options.tests else None
+    tree, problems = None, []
+    if document is not None:
+        report_tree(platform, document)
+        tree, problems = examine(document)
+        tree = None if problems else tree
     log = from_log(options.log)
     unread = []
-    if tree is None:
+    if document is None:
         unread.append(f"the result bundle's test tree could not be read (xcresulttool failed: see "
-                      f"{platform}.tests.err) or is in a form this report does not know (no test case, or a node type "
-                      f"outside Xcode's schema: compare {platform}.tests.json with flaky-tests.py)")
+                      f"{platform}.tests.err; or its output is not a JSON object with a testNodes list)")
+    elif problems:
+        unread.append(f"the result bundle's test tree could not be read: {'; '.join(problems)} (compare "
+                      f"{platform}.tests.json with flaky-tests.py's NODE_TYPES)")
     if log is None:
         unread.append("xcodebuild's output is missing or names no test's result")
     if unread:

@@ -1388,34 +1388,40 @@ skipped this step kept adding bugs to the mechanisms they introduced; rounds tha
   adversarial suite ran read the first run, and an adversarial suite that failed there is an error whatever its re-run
   showed. The app report (`mise-tasks/app/flaky-tests.py`) reads the result bundle's tree and xcodebuild's output
   together and fails where they disagree, and where either cannot be read or is in a form it does not know (a node
-  type outside Xcode's schema, no test case, no XCTest result line): neither is trusted alone.
+  type outside Xcode's published schemas, named with where it is in the tree; no test case; no XCTest result line):
+  neither is trusted alone. Every run prints the tree's node types and skeleton to the log, so a CI log holds a real
+  tree; the node-type list stays unproven until the app-test legs pass with it.
 - **Mutation checks** run with `mise run test:mutate <mutants.json>`, never by editing a checkout: an agent that
   mutated a worktree in place and was interrupted (a container restart) left the mutant there. The file lists each
   mutant's `name`, `file`, exact `find` (it must match exactly once in HEAD's file, or the mutant is an ERROR), `replace`
   and the `filter` (a `swift test --filter` regex) that should kill it. Each runs in a slot, a copy of HEAD under
   `${XDG_CACHE_HOME:-~/.cache}/watchword-mutate-slots/<repository>-<hash>/`, shared by the repository's worktrees,
   `--jobs N` at a time (default half the cores, at most 4). Every filter is first run unmutated (its baseline, always):
-  a mutant whose baseline failed is an ERROR, never a kill. A mutant is KILLED only when the test run's xUnit files name
-  a failed test the filter selects that is not a known flake; a crash, a failure only of other tests or of known flakes
-  is an ERROR, and a timeout with no failed test named a TIMEOUT. Results: KILLED, SURVIVED, BUILD-FAILED (the
-  compiler's refusal is not a kill), TIMEOUT and ERROR, as a table and `mutation-results.json`; exit 0 only if every
-  mutant was KILLED, 1 if any survived or reached no verdict (`--report-only` exits 0 once the results are written), 2
-  for a bad request, 3 if the checkout changed (the results file and its logs, where asked to write them, aside). The
-  tool removes and writes only what it made, by construction rather than by checks on what it is given: the slots live
-  in a private directory (mode 0700, the user's, under ancestors no other user can write; anything else is refused, and
-  the place is not an option), a slot is removed or reset only if it carries the tool's marker and its checkout and
-  `.build` are real directories (a link there makes the slot half made, and it is made again, the link unlinked and
-  never followed), files are created with `O_EXCL | O_NOFOLLOW`, no directory but a slot is ever removed, lock files
-  are never unlinked, and a slots directory that is, holds or is inside the checkout, its git directory or a worktree is
-  refused. The results go only to a new file or over the tool's own earlier results (it carries `"tool"`), never in a
-  git directory, over a tracked path or through a link, and a logs directory is emptied only if a run made it (its
-  marker, and nothing but a run's files). Slots made under `$TMPDIR` before round 2 are not found: remove them by hand.
-  Slots are kept warm between runs and locked while one uses them: a `.build` moved to another path rebuilds
-  everything, so a new slot pays one full build (4 to 5 minutes on four cores) and a warm one only the incremental
-  build of the mutated module and its dependents (6 to 20 s a mutant in `WatchwordSync`); on four cores two warm slots
-  ran nine mutants 1.4 to 1.7 times as fast as one. Each slot is put back to HEAD before and after each mutant and after
-  an interruption. A clone's slots number at most what its concurrent runs needed at once (about 1.3 GB each); `mise
-  run test:mutate --clean-slots`, from any worktree, reclaims the disk, and exits 1 naming any slot it could not remove.
+  a mutant whose baseline failed is an ERROR, never a kill. Verdicts come from the run's xUnit files alone, never the
+  console. A mutant is KILLED only when they name a failed test the filter selects that is not a known flake: a crash
+  SwiftPM names as a test's failure (XCTest under `--parallel`) is a kill, since that test passed on HEAD; a crash it
+  names no test for (Swift Testing's file is cut off), a failure only of other tests or of known flakes, a filter whose
+  files name no passed test, and a run that passed fewer of the baseline's tests are ERRORs, and a timeout with no
+  failed test named a TIMEOUT. SURVIVED needs exit 0 and every test the baseline passed passed again. Results: KILLED,
+  SURVIVED, BUILD-FAILED (the compiler's refusal is not a kill), TIMEOUT and ERROR, as a table and
+  `mutation-results.json`; exit 0 only if every mutant was KILLED, 1 if any survived or reached no verdict
+  (`--report-only` exits 0 once the results are written), 2 for a bad request, 3 if the checkout changed (the results
+  file and its logs, where asked to write them, aside). The tool removes and writes only what it made, by construction
+  rather than by checks on what it is given: the slots live in a private directory (mode 0700, the user's, under
+  ancestors no other user can write; anything else is refused, and the place is not an option), a slot is removed or
+  reset only if it carries the tool's marker and its checkout and `.build` are real directories (a link there makes the
+  slot half made, and it is made again, the link unlinked and never followed), files are created with `O_EXCL |
+  O_NOFOLLOW`, no directory but a slot is ever removed, lock files are never unlinked, and a slots directory that is,
+  holds or is inside the checkout, its git directory or a worktree is refused. The results go only to a new file or over
+  the tool's own earlier results (it carries `"tool"`), never in a git directory, over a tracked path or through a link,
+  and a logs directory is emptied only if a run made it (its marker, JSON naming the tool and the user, verified like a
+  slot's, and nothing but a run's files). Slots made under `$TMPDIR` before round 2 are not found: remove them by hand.
+  Slots are kept warm between runs and locked while one uses them: a `.build` moved to another path rebuilds everything,
+  so a new slot pays one full build (4 to 5 minutes on four cores) and a warm one only the incremental build of the
+  mutated module and its dependents (6 to 20 s a mutant in `WatchwordSync`); on four cores two warm slots ran nine
+  mutants 1.4 to 1.7 times as fast as one. Each slot is put back to HEAD before and after each mutant and after an
+  interruption. A clone's slots number at most what its concurrent runs needed at once (about 1.3 GB each); `mise run
+  test:mutate --clean-slots`, from any worktree, reclaims the disk, and exits 1 naming any slot it could not remove.
 - **Swift Testing** for new suites: `@Suite("display name")`, `@Test("behaviour sentence", arguments:)`.
   Parameterised tests over two sequences use `zip(a, b)`, not two `arguments:` labels.
 - **XCTest** survives in `WatchwordMatchingTests` only. Both frameworks must keep executing tests —

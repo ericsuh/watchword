@@ -33,7 +33,7 @@ retry_failed_tests() {
   local log="$1" label="$2" flaky="$3" stem="${1%.log}" here filter status=0
   shift 3
   here="$(dirname "${BASH_SOURCE[0]}")"
-  if ! filter=$(python3 -I "$here/rerun.py" plan --log "$log" --xunit "$stem.xunit.xml" --ids "$stem.retry-ids.txt")
+  if ! filter=$(python3 -I -B "$here/rerun.py" plan --log "$log" --xunit "$stem.xunit.xml" --ids "$stem.retry-ids.txt")
   then
     echo "::error::$label failed, and the failure is not pinned to named tests, so nothing was re-run"
     return 1
@@ -42,7 +42,7 @@ retry_failed_tests() {
   sed 's/^/  /' "$stem.retry-ids.txt"
   swift test "$@" --skip-build --filter "$filter" --xunit-output "$stem.retry.xunit.xml" 2>&1 \
     | tee "$stem.retry.log" || status=$?
-  python3 -I "$here/rerun.py" report --ids "$stem.retry-ids.txt" --log "$stem.retry.log" \
+  python3 -I -B "$here/rerun.py" report --ids "$stem.retry-ids.txt" --log "$stem.retry.log" \
     --xunit "$stem.retry.xunit.xml" --status "$status" --label "$label" --out "$flaky" \
     --known-flakes "${usage_known_flakes:-$here/known-flakes.txt}"
 }

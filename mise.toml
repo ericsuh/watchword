@@ -55,7 +55,7 @@ run = ".github/scripts/assert-no-dependencies.sh"
 
 [tasks."audit:known-flakes"]
 description = "Fail on a known-flakes entry older than 14 days: fix the flake's root cause, or renew the entry with a reason"
-run = "PYTHONDONTWRITEBYTECODE=1 python3 -I mise-tasks/test/known_flakes.py check mise-tasks/test/known-flakes.txt"
+run = "python3 -I -B mise-tasks/test/known_flakes.py check mise-tasks/test/known-flakes.txt"
 
 [tasks."audit:unsafe"]
 description = "Fail on unsafe constructs outside SecureMemory, including ones the compiler does not flag"

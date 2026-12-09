@@ -43,8 +43,9 @@ it is run from, and every mutant starts from HEAD. So:
     files;
   - the results file is written only where nothing is, or over a results file this tool wrote (a regular file owned
     by the user, carrying `"tool": "watchword test:mutate"`), never in a git directory (an ancestor named `.git` or
-    holding `HEAD`, `objects` and `refs`), by creating a file beside it and renaming it into place; the logs directory
-    is made by the run, or is one that carries the tool's marker (`.watchword-mutate-logs`) and holds only a run's
+    holding `HEAD`, `objects` and `refs`), by creating a file beside it (`mkstemp`) and renaming it into place; the
+    logs directory is made by the run, or is one whose marker (`.watchword-mutate-logs`) is checked as a slot's is (a
+    regular file of the user's, not a link, whose JSON names the tool and the user's uid) and that holds only a run's
     files, which are removed one by one. Neither may be a tracked path.
 - Why warm slots: a build is keyed by absolute paths. Measured with Swift 6.4 on Linux (Swift Build), a `.build`
   copied to another path rebuilds every task (about 790 to 1,300 of them, 3 to 7.5 minutes on four cores), and a
@@ -81,15 +82,23 @@ it is run from, and every mutant starts from HEAD. So:
   under one core busy (98 s of CPU in 122 s), so a second job runs beside it nearly free; the gain is capped by the
   shared cores and by the warm-up (9 to 17 s a slot, a build of HEAD after the last run's last mutant). So the
   default is cpus / 2: two jobs on four cores, whose first run pays two full builds at once.
-- Results: KILLED (the test run's xUnit files name a failed test that the filter selects and the known-flakes list,
-  mise-tasks/test/known-flakes.txt, does not name), SURVIVED (the filter's tests passed), BUILD-FAILED (the compiler
-  refused the mutant: not a kill), TIMEOUT (the tests ran past --timeout with no failed test named: a hang is not a
-  named failure), ERROR (no unique match, a filter that ran no test, a failed baseline, a slot that would not build
-  HEAD, no disk, an interruption, and a test run that failed without naming a failed test of the filter that is not a
-  known flake: a crash, the test runner's own failure, or a known flake). `swift test` runs with `--parallel
-  --xunit-output`, as `mise run test` does: without `--parallel` SwiftPM writes no XCTest xUnit file (Swift 6.4.1,
-  measured), and the files are read with rerun.py's reader. Every filter is first run unmutated (its baseline, always;
-  the `--baseline` flag is accepted and changes nothing): a mutant whose baseline failed is an ERROR, not a kill.
+- Results, from the test run's xUnit files alone (the console is not read: under `--parallel` a passing XCTest run
+  prints only `[1/1] Testing <test>`, merge-gate review of PR #26, round 3): KILLED (they name a failed test that the
+  filter selects and the known-flakes list, mise-tasks/test/known-flakes.txt, does not name), SURVIVED (exit 0, no
+  failed test, and every test the filter's baseline passed named as passed again), BUILD-FAILED (the compiler refused
+  the mutant: not a kill), TIMEOUT (the tests ran past --timeout with no failed test named: a hang is not a named
+  failure), ERROR (no unique match, a filter that ran no test (its files name no test that passed), a failed baseline,
+  a run naming fewer passed tests than its baseline, a slot that would not build HEAD, no disk, an interruption, and a
+  test run that failed without naming a failed test of the filter that is not a known flake: a crash SwiftPM could not
+  attribute, the test runner's own failure, or a known flake). A crash SwiftPM names as a failed test is a kill: under
+  `--parallel` each XCTest test runs in a process of its own, and its crash is recorded as that test's failure, which
+  is what a kill is (the test that passed on HEAD failed on the mutant); a Swift Testing crash ends the run with its
+  file cut off and no test named, an ERROR. `swift test` runs with `--parallel --xunit-output`, as `mise run test`
+  does: without `--parallel` SwiftPM writes no XCTest xUnit file (Swift 6.4.1, measured), and the files are read with
+  rerun.py's reader. Every filter is first run unmutated (its baseline, always; the `--baseline` flag is accepted and
+  changes nothing): a mutant whose baseline failed is an ERROR, not a kill, and the baseline's detail counts the
+  XCTest and Swift Testing tests that passed, since which frameworks a filter was meant to reach cannot be read from
+  a run.
 - The checkout's `git status --porcelain` (less the results file and logs directory, which the run was asked to
   write) and the mutated files' SHA-256 are compared before and after (exit 3 if they differ). On exit, Ctrl-C,
   SIGTERM and SIGHUP every child process group is killed, the slots are put back to HEAD's sources and their locks
@@ -151,9 +160,13 @@ BUILT_WITH = "built-with.json"  # the build flags of the slot's last warm-up
 # checkout lost it, `.git` included). Only the user can write in the private root, so only the user can forge it.
 MARKER = "watchword-mutate-slot.json"
 TOOL = "watchword test:mutate"
-# The marker of a logs directory a run made, and what a run writes in it: the only entries an existing one may hold to
-# be emptied and used again.
+# The marker of a logs directory a run made (JSON naming the tool and the user's uid, checked as a slot's marker is:
+# merge-gate review of PR #26, round 3, emptied a directory of the user's that held an empty file of that name), and
+# what a run writes in it: the only entries an existing one may hold to be emptied and used again.
 LOGS_MARKER = ".watchword-mutate-logs"
+# What round 2 wrote there, accepted (and rewritten as JSON) so that a logs directory of a run in flight when round 3
+# landed is not refused: it names the tool, and is checked as a file the same way.
+LOGS_MARKER_ROUND_2 = b"watchword test:mutate: logs of one run, replaced by the next\n"
 LOG_NAME = re.compile(r"^(baseline-[0-9]+|mutant-[A-Za-z0-9][A-Za-z0-9._-]{0,79})(\.log|\.xml|-swift-testing\.xml)$")
 MAX_RESULTS_BYTES = 64 << 20
 
@@ -169,8 +182,6 @@ BUILD_FLAGS = build_flags(platform.system())
 NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
 KEYS = {"name", "file", "find", "replace", "filter"}
 GIB = 1 << 30
-# `swift test` exits 0 when a filter matches nothing, so a pass counts only beside one of these.
-TESTS_RAN = re.compile(r"Test run with [1-9][0-9]* tests?|Executed [1-9][0-9]* tests?")
 
 
 class Refused(Exception):
@@ -573,6 +584,7 @@ class Runner:
         self.slots = []
         self.free_slots = queue.Queue()
         self.baseline = {}
+        self.baseline_tests = {}  # filter -> {framework: tests its baseline passed}
         self.blobs = {}
         self.disk_stop = None
 
@@ -894,56 +906,67 @@ class Runner:
         cpus = max(1, (os.cpu_count() or 2) // self.options.jobs)
         return self.run(["swift", "build", "--build-tests", "-j", str(cpus), *BUILD_FLAGS], checkout, log)
 
-    def build_and_test(self, checkout, filter, log):
-        """(status, detail, build seconds, test seconds) for the slot as it stands. KILLED only when the test run's
-        xUnit files name a failed test the filter selects that is not a known flake (merge-gate review of PR #26,
-        round 2: a crash, a timeout or a known flake recorded a kill no test made)."""
+    def build_and_test(self, checkout, filter, log, expected=None):
+        """(status, detail, build seconds, test seconds, {framework: tests that passed}) for the slot as it stands.
+        KILLED only when the test run's xUnit files name a failed test the filter selects that is not a known flake
+        (merge-gate review of PR #26, round 2: a timeout or a known flake recorded a kill no test made); SURVIVED only
+        when they name every test of expected (the baseline's) as passed again (round 3)."""
         status, build_seconds = self.build(checkout, log)
         if status != 0:
-            return BUILD_FAILED, f"swift build exited {status}", build_seconds, 0.0
+            return BUILD_FAILED, f"swift build exited {status}", build_seconds, 0.0, {}
         xunit = os.path.splitext(log)[0] + ".xml"
         for path in (xunit, rerun.swift_testing_file(xunit)):
             with contextlib.suppress(FileNotFoundError):
                 os.unlink(path)
-        before = os.path.getsize(log)
         status, test_seconds = self.run(
             ["swift", "test", "--skip-build", "--parallel", *BUILD_FLAGS, "--filter", filter, "--xunit-output", xunit],
             checkout, log, timeout=self.options.timeout)
-        verdict, detail = self.verdict(filter, status, xunit, log, before)
-        return verdict, detail, build_seconds, test_seconds
+        verdict, detail, passed = self.verdict(filter, status, xunit, expected)
+        return verdict, detail, build_seconds, test_seconds, passed
 
-    def verdict(self, filter, status, xunit, log, before):
-        """(status, detail) of a test run from its exit status (None: timed out), its xUnit files and its output."""
-        failed = []
-        for path in (xunit, rerun.swift_testing_file(xunit)):
+    def verdict(self, filter, status, xunit, expected=None):
+        """(status, detail, {framework: tests that passed}) of a test run from its exit status (None: timed out) and its
+        xUnit files alone. Under `--parallel` a passing XCTest run prints only `[1/1] Testing <test>` (Swift 6.4.1), so
+        the console says nothing reliable about what ran (merge-gate review of PR #26, round 3): a run ran the filter
+        when its files name a test that passed. A crash SwiftPM names as a failed test (XCTest under `--parallel`: one
+        process per test) is that test's failure, so a kill; one it cannot name (Swift Testing: the run ends and its
+        file is cut off) is an ERROR."""
+        failed, passed = [], {}
+        for framework, path in (("XCTest", xunit), ("Swift Testing", rerun.swift_testing_file(xunit))):
             try:
                 cases = rerun.read_cases(path)
             except rerun.Unaccounted as error:
-                return ERROR, f"the test run's xUnit file cannot be read: {error}"
+                return ERROR, f"the test run's xUnit file cannot be read: {error}", {}
             failed += [f"{classname}/{name}" for classname, name, outcome in cases or () if outcome == "failed"]
+            passed[framework] = {f"{classname}/{name}" for classname, name, outcome in cases or ()
+                                 if outcome == "passed"}
         selected = [test for test in failed if selects(filter, test)]
         flakes = [test for test in selected if known_flakes.find(self.flakes, test) is not None]
         kills = [test for test in selected if test not in flakes]
         if kills and status != 0:
             more = f" and {len(kills) - 3} more" if len(kills) > 3 else ""
-            return KILLED, f"failed: {', '.join(kills[:3])}{more}"
+            return KILLED, f"failed: {', '.join(kills[:3])}{more}", passed
         if status is None:
-            return TIMEOUT, f"timed out after {self.options.timeout} s, no failed test named: a hang is not a kill"
+            return TIMEOUT, (f"timed out after {self.options.timeout} s, no failed test named: a hang is not a "
+                             "kill"), passed
         if status != 0:
             if flakes:
-                return ERROR, f"only known flakes failed ({', '.join(flakes[:3])}): not a kill"
+                return ERROR, f"only known flakes failed ({', '.join(flakes[:3])}): not a kill", passed
             if failed:
-                return ERROR, f"the failed tests are not the filter's ({', '.join(failed[:3])}): not a kill"
-            return ERROR, (f"swift test exited {status} and named no failed test (a crash, or the test runner's own "
-                           "failure): not a kill")
+                return ERROR, f"the failed tests are not the filter's ({', '.join(failed[:3])}): not a kill", passed
+            return ERROR, (f"swift test exited {status} and named no failed test (a crash it could not attribute, or "
+                           "the test runner's own failure): not a kill"), passed
         if failed:
-            return ERROR, f"swift test exited 0, but its xUnit files name failed tests ({', '.join(failed[:3])})"
-        with open(log, "rb") as handle:
-            handle.seek(before)
-            output = handle.read().decode(errors="replace")
-        if not TESTS_RAN.search(output):
-            return ERROR, "the filter ran no test"
-        return SURVIVED, "the filter's tests passed"
+            return ERROR, (f"swift test exited 0, but its xUnit files name failed tests "
+                           f"({', '.join(failed[:3])})"), passed
+        if not any(passed.values()):
+            return ERROR, "the filter ran no test (its xUnit files name no test that passed)", passed
+        missing = sorted(set().union(*(expected or {}).values()) - set().union(*passed.values()))
+        if missing:
+            more = f" and {len(missing) - 3} more" if len(missing) > 3 else ""
+            return ERROR, (f"ran {len(missing)} fewer tests than its baseline ({', '.join(missing[:3])}{more} did not "
+                           "pass again): not a survival"), passed
+        return SURVIVED, "the filter's tests passed", passed
 
     def logfile(self, kind, name):
         return os.path.join(self.logs, f"{kind}-{name}.log")
@@ -954,9 +977,17 @@ class Runner:
         try:
             self.check_disk()
             with self.slot(log) as slot:
-                status, detail, build, test = self.build_and_test(slot.checkout, filter, log)
-            result.update(passed=status == SURVIVED, detail="passed" if status == SURVIVED else detail,
-                          build_seconds=round(build, 1), test_seconds=round(test, 1), slot=slot.number)
+                status, detail, build, test, passed = self.build_and_test(slot.checkout, filter, log)
+            if status == SURVIVED:
+                # What a mutant's run must name as passed again to survive, and what reached each framework: which
+                # frameworks a filter was meant to reach cannot be read from a run, so the counts are shown instead.
+                self.baseline_tests[filter] = passed
+                counts = {framework: len(tests) for framework, tests in passed.items()}
+                detail = (f"passed: {counts.get('XCTest', 0)} XCTest, {counts.get('Swift Testing', 0)} Swift "
+                          "Testing tests")
+                result["tests"] = counts
+            result.update(passed=status == SURVIVED, detail=detail, build_seconds=round(build, 1),
+                          test_seconds=round(test, 1), slot=slot.number)
         except Interrupted:
             result["detail"] = self.disk_stop or "interrupted"
         except Exception as error:  # noqa: BLE001 - reported, never swallowed
@@ -980,7 +1011,8 @@ class Runner:
                 mutated = original.replace(mutant["find"].encode(), mutant["replace"].encode(), 1)
                 with open(os.path.join(slot.checkout, mutant["file"]), "wb") as handle:
                     handle.write(mutated)
-                status, detail, build, test = self.build_and_test(slot.checkout, mutant["filter"], log)
+                status, detail, build, test, _ = self.build_and_test(slot.checkout, mutant["filter"], log,
+                                                                     self.baseline_tests.get(mutant["filter"]))
             result.update(status=status, detail=detail, build_seconds=round(build, 1), test_seconds=round(test, 1))
         except Interrupted:
             result.update(status=ERROR, detail=self.disk_stop or "interrupted")
@@ -1113,9 +1145,31 @@ def foreign_results(path):
     return None
 
 
+def logs_marker(logs):
+    """Whether logs holds this tool's marker: a regular file of the user's (not a link, at most 4 KB, opened without
+    following one) whose JSON names the tool and the user's uid, or round 2's line."""
+    path = os.path.join(logs, LOGS_MARKER)
+    try:
+        status = os.lstat(path)
+        if not stat.S_ISREG(status.st_mode) or status.st_uid != os.getuid() or status.st_size > 4096:
+            return False
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), "rb") as handle:
+            data = handle.read(4097)
+    except OSError:
+        return False
+    if data == LOGS_MARKER_ROUND_2:
+        return True
+    try:
+        marker = json.loads(data.decode("utf-8"))
+    except ValueError:
+        return False
+    return isinstance(marker, dict) and marker.get("tool") == TOOL and marker.get("uid") == os.getuid()
+
+
 def foreign_logs(logs):
     """None if the logs directory may be used (nothing there, or one a run made: a real directory of the user's
-    holding the tool's marker and nothing but a run's files, none a link), else why not."""
+    holding the tool's marker, checked as logs_marker says, and nothing but a run's files, none a link), else why
+    not."""
     try:
         status = os.lstat(logs)
     except FileNotFoundError:
@@ -1125,6 +1179,9 @@ def foreign_logs(logs):
     entries = os.listdir(logs)
     if LOGS_MARKER not in entries:
         return f"has no {LOGS_MARKER} (it is not a logs directory test:mutate made)"
+    if not logs_marker(logs):
+        return (f"has a {LOGS_MARKER} that test:mutate did not write (it must be a regular file of the user's whose "
+                f'JSON names "{TOOL}" and the user\'s uid)')
     for entry in entries:
         try:
             regular = stat.S_ISREG(os.lstat(os.path.join(logs, entry)).st_mode)
@@ -1171,10 +1228,16 @@ def prepare_logs(logs):
         for entry in os.listdir(logs):
             if entry != LOGS_MARKER:
                 os.unlink(os.path.join(logs, entry))
+        create_file(os.path.join(logs, LOGS_MARKER), logs_marker_data())  # round 2's line becomes JSON
         return
     os.makedirs(os.path.dirname(logs), exist_ok=True)
     os.mkdir(logs, 0o755)
-    create_file(os.path.join(logs, LOGS_MARKER), f"{TOOL}: logs of one run, replaced by the next\n".encode())
+    create_file(os.path.join(logs, LOGS_MARKER), logs_marker_data())
+
+
+def logs_marker_data():
+    return (json.dumps({"tool": TOOL, "uid": os.getuid(), "about": "logs of one run, replaced by the next"}) +
+            "\n").encode()
 
 
 def write_results(results_path, report):
@@ -1188,13 +1251,20 @@ def write_results(results_path, report):
         print(text)
         return False
     directory, name = os.path.split(results_path)
-    temporary = os.path.join(directory, f".{name}.{os.getpid()}.tmp")
-    with contextlib.suppress(FileNotFoundError):
-        os.unlink(temporary)
-    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
-    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-        handle.write(text)
-    os.replace(temporary, results_path)
+    # A name nobody else holds (`mkstemp`: O_EXCL, random), so nothing already there is unlinked or written through,
+    # and removed again unless the rename took it (merge-gate review of PR #26, round 3).
+    descriptor, temporary = tempfile.mkstemp(dir=directory, prefix=f".{name}.", suffix=".tmp")
+    renamed = False
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        os.chmod(temporary, 0o644)
+        os.replace(temporary, results_path)
+        renamed = True
+    finally:
+        if not renamed:
+            with contextlib.suppress(OSError):
+                os.unlink(temporary)
     return True
 
 

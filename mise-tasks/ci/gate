@@ -92,7 +92,7 @@ fi
 #                     filter, only `test --filter=<pattern> --log test-output.log`: no coverage, audit or build step
 #   test:adversarial  adversarial-tests
 #   build:strict      strict-memory-safety: `build:strict --require --verbose`, then audit:unsafe
-#   lint              lint: `lint`, then `test:scripts`, `audit:actions` and `audit:mise-pins`
+#   lint              lint: `lint`, then `test:scripts`, `audit:actions`, `audit:mise-pins` and `audit:known-flakes`
 #   app:test          app-tests: `app:test <platform> --results TestResults` (with `--repeat=<n>` if given: n runs and
 #                     no retry, where ci.yml retries a failed test once), then `app:diagnose` if it failed, without
 #                     the best-effort AutoFill step. `all` runs both schemes in one job, and ios every iOS UI test in
@@ -133,6 +133,7 @@ case "$gate" in
     step test:scripts
     step audit:actions
     step audit:mise-pins
+    step audit:known-flakes
     ;;
   app:test)
     options=()

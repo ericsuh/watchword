@@ -9,8 +9,10 @@ made again once from an empty .build and is otherwise an ERROR, never a BUILD-FA
 and the lock files SwiftPM leaves beside them; the checkout's `git status` and the mutated files are the same
 afterwards, or the run says so (exit 3); a `find` that does not match exactly once, a compiler's refusal, a filter that
 runs nothing and a failing baseline are never read as a kill or a survival; a kill is a failed test the filter selects,
-named in the run's xUnit files, never a crash, a timeout or a known flake; nothing outside what the tool made is removed
-or written, whatever links are planted in a slot, and the results go only to a new file or the tool's own. Whether a
+named in the run's xUnit files (an XCTest crash SwiftPM names is one), never an unnamed crash, a timeout or a known
+flake, and a survival needs every test the baseline passed to pass again, judged on real `swift test --parallel` output
+too (REAL_RUNS); nothing outside what the tool made is removed or written, whatever links are planted in a slot, and the
+results go only to a new file or the tool's own, the logs only to a directory carrying the tool's marker. Whether a
 real `.build` builds incrementally in a slot was measured, not tested (mutate.py's comment has the numbers)."""
 
 import contextlib
@@ -137,6 +139,244 @@ finish(0)
 '''
 
 
+# Real output of `swift test --skip-build --parallel --filter <f> --xunit-output <file>` (Swift 6.4.1 on Linux, a
+# package with one XCTest test, MiniTests.XT/testAnswer, and one Swift Testing test, MiniTests.ST/answerIsRight(), both
+# checking answer() == 42): (exit status, console, <file>, <file stem>-swift-testing.xml), verbatim but for the
+# checkout's path and a crash's backtraces. `head` passes; `wrong` makes answer() 41; `crash` makes it `fatalError`.
+# Filters: MiniTests.XT (xct-*), MiniTests.ST (st-*), NoSuchTest (none), MiniTests.XT|MiniTests.ST (both-head). Under
+# `--parallel` a passing XCTest run prints nothing but `[1/1] Testing …` (merge-gate review of PR #26, round 3), an
+# XCTest crash is named as that test's failure, and a Swift Testing crash leaves its file cut off.
+REAL_RUNS = {
+    'xct-head': (
+        0,
+        '[1/1] Testing MiniTests.XT/testAnswer\n',
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '\n'
+        '<testsuites>\n'
+        '<testsuite name="TestResults" errors="0" tests="1" failures="0" time="0.026822889">\n'
+        '<testcase classname="MiniTests.XT" name="testAnswer" time="0.026822889">\n'
+        '</testcase>\n'
+        '</testsuite>\n'
+        '</testsuites>\n',
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<testsuites>\n'
+        '  <testsuite name="TestResults" errors="0" tests="0" failures="0" skipped="0" time="7.2224e-05">\n'
+        '\n'
+        '  </testsuite>\n'
+        '</testsuites>\n',
+    ),
+    'xct-wrong': (
+        1,
+        '[1/1] Testing MiniTests.XT/testAnswer\n'
+        "Test Suite 'Selected tests' started at 2026-12-09 05:30:19.767\n"
+        "Test Suite 'XT' started at 2026-12-09 05:30:19.774\n"
+        "Test Case 'XT.testAnswer' started at 2026-12-09 05:30:19.774\n"
+        '/work/Mini/Tests/MiniTests/XT.swift:4: error: XT.testAnswer : '
+        'XCTAssertEqual failed: ("41") is not equal to ("42") - \n'
+        "Test Case 'XT.testAnswer' failed (0.001 seconds)\n"
+        "Test Suite 'XT' failed at 2026-12-09 05:30:19.775\n"
+        '\t Executed 1 test, with 1 failure (0 unexpected) in 0.001 (0.001) seconds\n'
+        "Test Suite 'Selected tests' failed at 2026-12-09 05:30:19.775\n"
+        '\t Executed 1 test, with 1 failure (0 unexpected) in 0.001 (0.001) seconds\n'
+        '\n'
+        'Note: Some test targets reported failures:\n'
+        '  - MiniTests (XCTest)\n',
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '\n'
+        '<testsuites>\n'
+        '<testsuite name="TestResults" errors="0" tests="1" failures="1" time="0.015772551">\n'
+        '<testcase classname="MiniTests.XT" name="testAnswer" time="0.015772551">\n'
+        '<failure message="failure"></failure>\n'
+        '</testcase>\n'
+        '</testsuite>\n'
+        '</testsuites>\n',
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<testsuites>\n'
+        '  <testsuite name="TestResults" errors="0" tests="0" failures="0" skipped="0" time="6.7216e-05">\n'
+        '\n'
+        '  </testsuite>\n'
+        '</testsuites>\n',
+    ),
+    'xct-crash': (
+        1,
+        "error: Process '/work/Mini/.build/out/Products/Debug-linux-x86_64/MiniTests-test-runner "
+        "MiniTests.XT/testAnswer' exited with unexpected signal code 4\n"
+        '[1/1] Testing MiniTests.XT/testAnswer\n'
+        "Test Suite 'Selected tests' started at 2026-12-09 05:30:21.200\n"
+        "Test Suite 'XT' started at 2026-12-09 05:30:21.201\n"
+        "Test Case 'XT.testAnswer' started at 2026-12-09 05:30:21.201\n"
+        'Mini/Mini.swift:5: Fatal error: boom\n'
+        '\n'
+        '*** Signal 4: Backtracing from 0x7f907ed09fbf... done ***\n'
+        '\n'
+        '*** Program crashed: Illegal instruction at 0x00007f907ed09fbf ***\n'
+        '[thread backtraces, registers and images trimmed]\n'
+        'Note: Some test targets reported failures:\n'
+        '  - MiniTests (XCTest)\n',
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '\n'
+        '<testsuites>\n'
+        '<testsuite name="TestResults" errors="0" tests="1" failures="1" time="1.197439407">\n'
+        '<testcase classname="MiniTests.XT" name="testAnswer" time="1.197439407">\n'
+        '<failure message="failure"></failure>\n'
+        '</testcase>\n'
+        '</testsuite>\n'
+        '</testsuites>\n',
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<testsuites>\n'
+        '  <testsuite name="TestResults" errors="0" tests="0" failures="0" skipped="0" time="6.8083e-05">\n'
+        '\n'
+        '  </testsuite>\n'
+        '</testsuites>\n',
+    ),
+    'st-head': (
+        0,
+        '◇ Test run started.\n'
+        '↳ Testing Library Version: 6.4.1 (804dc4530ef3666)\n'
+        '↳ Target Platform: x86_64-unknown-linux-gnu\n'
+        '◇ Suite ST started.\n'
+        '◇ Test answerIsRight() started.\n'
+        '✔ Test answerIsRight() passed after 0.001 seconds.\n'
+        '✔ Suite ST passed after 0.001 seconds.\n'
+        '✔ Test run with 1 test in 1 suite passed after 0.001 seconds.\n',
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '\n'
+        '<testsuites>\n'
+        '<testsuite name="TestResults" errors="0" tests="0" failures="0" time="0.0">\n'
+        '</testsuite>\n'
+        '</testsuites>\n',
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<testsuites>\n'
+        '  <testsuite name="TestResults" errors="0" tests="1" failures="0" skipped="0" time="0.000967272">\n'
+        '    <testcase classname="MiniTests.ST" name="answerIsRight()" time="0.00041684" />\n'
+        '  </testsuite>\n'
+        '</testsuites>\n',
+    ),
+    'st-wrong': (
+        1,
+        '◇ Test run started.\n'
+        '↳ Testing Library Version: 6.4.1 (804dc4530ef3666)\n'
+        '↳ Target Platform: x86_64-unknown-linux-gnu\n'
+        '◇ Suite ST started.\n'
+        '◇ Test answerIsRight() started.\n'
+        '✘ Test answerIsRight() recorded an issue at ST.swift:4:32: Expectation failed: answer() == 42\n'
+        '↳ answer() == 42 → false\n'
+        '↳   answer() → 41\n'
+        '✘ Test answerIsRight() failed after 0.001 seconds with 1 issue.\n'
+        '✘ Suite ST failed after 0.001 seconds with 1 issue.\n'
+        '✘ Test run with 1 test in 1 suite failed after 0.001 seconds with 1 issue.\n'
+        'Note: Some test targets reported failures:\n'
+        '  - MiniTests (Swift Testing)\n',
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '\n'
+        '<testsuites>\n'
+        '<testsuite name="TestResults" errors="0" tests="0" failures="0" time="0.0">\n'
+        '</testsuite>\n'
+        '</testsuites>\n',
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<testsuites>\n'
+        '  <testsuite name="TestResults" errors="0" tests="1" failures="1" skipped="0" time="0.001419259">\n'
+        '    <testcase classname="MiniTests.ST" name="answerIsRight()" time="0.000887383" >\n'
+        '      <failure message="Expectation failed: answer() == 42 (error)" />\n'
+        '    </testcase>\n'
+        '  </testsuite>\n'
+        '</testsuites>\n',
+    ),
+    'st-crash': (
+        1,
+        '◇ Test run started.\n'
+        '↳ Testing Library Version: 6.4.1 (804dc4530ef3666)\n'
+        '↳ Target Platform: x86_64-unknown-linux-gnu\n'
+        '◇ Suite ST started.\n'
+        '◇ Test answerIsRight() started.\n'
+        'Mini/Mini.swift:5: Fatal error: boom\n'
+        'swift-runtime: failed to suspend thread 19651 retrying...\n'
+        '\n'
+        '*** Signal 4: Backtracing from 0x7fb64b309fbf... done ***\n'
+        '\n'
+        '*** Program crashed: Illegal instruction at 0x00007fb64b309fbf ***\n'
+        '[thread backtraces, registers and images trimmed]\n'
+        'Note: Some test targets reported failures:\n'
+        '  - MiniTests (Swift Testing)\n',
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '\n'
+        '<testsuites>\n'
+        '<testsuite name="TestResults" errors="0" tests="0" failures="0" time="0.0">\n'
+        '</testsuite>\n'
+        '</testsuites>\n',
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<testsuites>\n',
+    ),
+    'none': (
+        0,
+        'warning: No matching test cases were run\n',
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '\n'
+        '<testsuites>\n'
+        '<testsuite name="TestResults" errors="0" tests="0" failures="0" time="0.0">\n'
+        '</testsuite>\n'
+        '</testsuites>\n',
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<testsuites>\n'
+        '  <testsuite name="TestResults" errors="0" tests="0" failures="0" skipped="0" time="0.002589882">\n'
+        '\n'
+        '  </testsuite>\n'
+        '</testsuites>\n',
+    ),
+    'both-head': (
+        0,
+        '[1/1] Testing MiniTests.XT/testAnswer\n'
+        '◇ Test run started.\n'
+        '↳ Testing Library Version: 6.4.1 (804dc4530ef3666)\n'
+        '↳ Target Platform: x86_64-unknown-linux-gnu\n'
+        '◇ Suite ST started.\n'
+        '◇ Test answerIsRight() started.\n'
+        '✔ Test answerIsRight() passed after 0.001 seconds.\n'
+        '✔ Suite ST passed after 0.001 seconds.\n'
+        '✔ Test run with 1 test in 1 suite passed after 0.001 seconds.\n',
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '\n'
+        '<testsuites>\n'
+        '<testsuite name="TestResults" errors="0" tests="1" failures="0" time="0.034207959">\n'
+        '<testcase classname="MiniTests.XT" name="testAnswer" time="0.034207959">\n'
+        '</testcase>\n'
+        '</testsuite>\n'
+        '</testsuites>\n',
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<testsuites>\n'
+        '  <testsuite name="TestResults" errors="0" tests="1" failures="0" skipped="0" time="0.000955483">\n'
+        '    <testcase classname="MiniTests.ST" name="answerIsRight()" time="0.000424118" />\n'
+        '  </testsuite>\n'
+        '</testsuites>\n',
+    ),
+}
+
+# `swift`, replaying REAL_RUNS: the run named for the filter in $STUB_HOME/real.json, HEAD's or the mutated one.
+REAL_SWIFT = r'''#!/usr/bin/env python3
+import hashlib, json, os, sys
+home = os.environ["STUB_HOME"]
+arguments = sys.argv[1:]
+with open(os.path.join(home, "calls.jsonl"), "a", encoding="utf-8") as log:
+    log.write(json.dumps({"arguments": arguments, "cwd": os.getcwd()}) + "\n")
+if arguments[0] == "build":
+    print("Build complete!")
+    sys.exit(0)
+with open(os.path.join(home, "real.json"), encoding="utf-8") as handle:
+    real = json.load(handle)
+thing = open("Sources/Lib/Thing.swift", encoding="utf-8").read()
+mutated = hashlib.sha256(thing.encode()).hexdigest() != os.environ["STUB_HEAD_THING"]
+selected = arguments[arguments.index("--filter") + 1]
+status, console, xctest, testing = real["runs"][real["plan"][selected]["mutated" if mutated else "head"]]
+xunit = arguments[arguments.index("--xunit-output") + 1]
+stem, extension = os.path.splitext(xunit)
+for path, text in ((xunit, xctest), (stem + "-swift-testing" + extension, testing)):
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write(text)
+sys.stdout.write(console)
+sys.exit(status)
+'''
+
+
 def mutant(name, find, replace, filter="Lib", file=THING):
     return {"name": name, "file": file, "find": find, "replace": replace, "filter": filter}
 
@@ -195,7 +435,7 @@ class MutateTaskTestCase(support.ScriptTestCase):
         else:
             self.write("mutants.json", json.dumps({"mutants": mutants}) if isinstance(mutants, list) else mutants)
             given = [self.path("mutants.json")]
-        command = [sys.executable, "-I", self.script, *given, "--results", self.path("results.json"),
+        command = [sys.executable, "-I", "-B", self.script, *given, "--results", self.path("results.json"),
                    "--reserve-gb", "0", "--copy-size-gb", "0.001", *options]
         environment = {**self.environment, "TMPDIR": self.temporary, "XDG_CACHE_HOME": self.cache,
                        "STUB_HOME": self.home, "STUB_SOURCE": os.path.join(self.checkout, "README.md"),
@@ -286,7 +526,8 @@ class MutateTaskTests(MutateTaskTestCase):
         details = {entry["name"]: entry["detail"] for entry in self.results()["mutants"]}
         self.assertEqual(details["not-unique"], "find matches 2 times in HEAD's file, not once")
         self.assertEqual(details["no-match"], "find matches 0 times in HEAD's file, not once")
-        self.assertEqual(details["ran-nothing"], "the filter's baseline did not pass unmutated: the filter ran no test")
+        self.assertEqual(details["ran-nothing"], "the filter's baseline did not pass unmutated: the filter ran no test "
+                         "(its xUnit files name no test that passed)")
         self.assertIn("::error::1 mutants survived: survived", result.stdout)
         self.assertIn("::error::4 mutants reached no verdict: build-failed (BUILD-FAILED), not-unique (ERROR), "
                       "no-match (ERROR), ran-nothing (ERROR)", result.stdout)
@@ -615,6 +856,21 @@ class MutantsFileTests(MutateTaskTestCase):
         with open(os.path.join(TASKS, "mutate"), encoding="utf-8") as handle:
             self.assertNotIn("slots-dir", handle.read(), "the slots' place is not an option (round 2)")
 
+    def test_the_task_writes_no_bytecode_beside_the_scripts(self):
+        """mutate.py loads rerun.py and known_flakes.py by path; under `python3 -I` PYTHONDONTWRITEBYTECODE is
+        ignored, so the wrapper passes -B (merge-gate review of PR #26, round 3)."""
+        tasks = self.copy_of_tasks("test")
+        self.write("mutants.json", json.dumps({"mutants": [mutant("once", "return 42  // ANSWER", "return 41")]}))
+        result = subprocess.run(
+            ["bash", os.path.join(tasks, "test", "mutate")], cwd=self.checkout, capture_output=True, text=True,
+            check=False,
+            env={**self.environment, "TMPDIR": self.temporary, "usage_mutants": self.path("mutants.json"),
+                 "usage_results": self.path("results.json"), "usage_timeout": "60", "usage_reserve_gb": "0",
+                 "usage_copy_size_gb": "0.001", "usage_dry_run": "true", "usage_jobs": "1"},
+        )  # fmt: skip
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNoBytecode(tasks)
+
 
 class SlotSafetyTests(MutateTaskTestCase):
     """The tool removes only what it made (merge-gate review of PR #26: a slots directory that held the checkout lost
@@ -908,6 +1164,82 @@ class KillEvidenceTests(MutateTaskTestCase):
         self.assertTrue(selects("(", "LibTests.Outer/check()"), "a regex Python cannot read is swift's to judge")
 
 
+class RealOutputTests(MutateTaskTestCase):
+    """The verdicts on what `swift test --parallel` really writes (REAL_RUNS), not on a stand-in's idea of it. At
+    4a0733c an XCTest-only filter's baseline was "the filter ran no test", because only `[1/1] Testing …` is printed
+    when XCTest tests pass under `--parallel`, so no mutant on it could be judged (merge-gate review of PR #26, round
+    3). The xUnit files are now the one source: a run ran its filter when they name a test that passed."""
+
+    def setUp(self):
+        super().setUp()
+        self.install("swift", REAL_SWIFT)
+
+    def run_real(self, plan, *mutants):
+        with open(os.path.join(self.home, "real.json"), "w", encoding="utf-8") as handle:
+            json.dump({"runs": REAL_RUNS, "plan": plan}, handle)
+        result = self.mutate(list(mutants), "--report-only")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        details = {entry["name"]: entry["detail"] for entry in self.results()["mutants"]}
+        baselines = {entry["filter"]: entry["detail"] for entry in self.results()["baseline"]}
+        return self.statuses(), details, baselines
+
+    def test_an_xctest_only_filter_is_judged(self):
+        statuses, details, baselines = self.run_real(
+            {"MiniTests.XT": {"head": "xct-head", "mutated": "xct-wrong"},
+             "MiniTests\\.XT": {"head": "xct-head", "mutated": "xct-head"}},
+            mutant("wrong", "return 42  // ANSWER", "return 41", filter="MiniTests.XT"),
+            mutant("same", "return 42  // ANSWER", "return 42", filter="MiniTests\\.XT"),
+        )  # fmt: skip
+        self.assertEqual(statuses, {"wrong": "KILLED", "same": "SURVIVED"})
+        self.assertEqual(details["wrong"], "failed: MiniTests.XT/testAnswer")
+        self.assertEqual(baselines["MiniTests.XT"], "passed: 1 XCTest, 0 Swift Testing tests")
+
+    def test_a_swift_testing_only_filter_is_judged(self):
+        statuses, details, baselines = self.run_real(
+            {"MiniTests.ST": {"head": "st-head", "mutated": "st-wrong"},
+             "MiniTests\\.ST": {"head": "st-head", "mutated": "st-head"}},
+            mutant("wrong", "return 42  // ANSWER", "return 41", filter="MiniTests.ST"),
+            mutant("same", "return 42  // ANSWER", "return 42", filter="MiniTests\\.ST"),
+        )  # fmt: skip
+        self.assertEqual(statuses, {"wrong": "KILLED", "same": "SURVIVED"})
+        self.assertEqual(details["wrong"], "failed: MiniTests.ST/answerIsRight()")
+        self.assertEqual(baselines["MiniTests.ST"], "passed: 0 XCTest, 1 Swift Testing tests")
+
+    def test_a_filter_that_matches_nothing_ran_no_test(self):
+        statuses, details, baselines = self.run_real(
+            {"NoSuchTest": {"head": "none", "mutated": "none"}},
+            mutant("nothing", "return 42  // ANSWER", "return 41", filter="NoSuchTest"),
+        )  # fmt: skip
+        self.assertEqual(statuses, {"nothing": "ERROR"})
+        self.assertEqual(baselines["NoSuchTest"], "the filter ran no test (its xUnit files name no test that passed)")
+
+    def test_a_run_that_names_fewer_tests_than_its_baseline_is_no_survival(self):
+        """A mixed filter whose XCTest half stopped running (a toolchain that skipped XCTest discovery did that, round
+        1) would otherwise pass as a survivor on its Swift Testing half alone."""
+        statuses, details, baselines = self.run_real(
+            {"MiniTests.XT|MiniTests.ST": {"head": "both-head", "mutated": "st-head"}},
+            mutant("half", "return 42  // ANSWER", "return 42", filter="MiniTests.XT|MiniTests.ST"),
+        )  # fmt: skip
+        self.assertEqual(statuses, {"half": "ERROR"})
+        self.assertEqual(details["half"], "ran 1 fewer tests than its baseline (MiniTests.XT/testAnswer did not pass "
+                         "again): not a survival")
+        self.assertEqual(baselines["MiniTests.XT|MiniTests.ST"], "passed: 1 XCTest, 1 Swift Testing tests")
+
+    def test_a_crash_swiftpm_names_is_a_kill_and_one_it_cannot_is_an_error(self):
+        """Under `--parallel` an XCTest test runs in a process of its own, and SwiftPM records its crash as that test's
+        failure: the selected test failed on the mutant after passing on its baseline, which is a kill. A Swift Testing
+        crash ends the whole run, its file cut off and no test named: an ERROR."""
+        statuses, details, baselines = self.run_real(
+            {"MiniTests.XT": {"head": "xct-head", "mutated": "xct-crash"},
+             "MiniTests.ST": {"head": "st-head", "mutated": "st-crash"}},
+            mutant("xctest-crash", "return 42  // ANSWER", "fatalError()", filter="MiniTests.XT"),
+            mutant("testing-crash", "return 42  // ANSWER", "fatalError() ", filter="MiniTests.ST"),
+        )  # fmt: skip
+        self.assertEqual(statuses, {"xctest-crash": "KILLED", "testing-crash": "ERROR"})
+        self.assertEqual(details["xctest-crash"], "failed: MiniTests.XT/testAnswer")
+        self.assertIn("the test run's xUnit file cannot be read", details["testing-crash"])
+
+
 class SlotLockTests(MutateTaskTestCase):
     """Lock files are never unlinked, so every run that opens `slot-<n>.lock` locks one inode (merge-gate review of PR
     #26: a lock unlinked while held let two runs hold one slot)."""
@@ -1047,6 +1379,61 @@ class ResultsPathTests(MutateTaskTestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertTrue(module.write_results(self.path("fresh.json"), {"tool": module.TOOL, "mutants": []}))
         self.assertEqual(json.loads(self.read("fresh.json"))["tool"], module.TOOL)
+
+    def test_the_temporary_results_file_is_its_own_and_never_left_behind(self):
+        """Merge-gate review of PR #26, round 3: a file at `.<name>.<pid>.tmp` was unlinked unchecked, and an
+        interruption could leave the temporary file. It is now made by `mkstemp` and removed unless renamed."""
+        module = load_module()
+        planted = self.write(os.path.join("files", f".late.json.{os.getpid()}.tmp"), "someone else's\n")
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertTrue(module.write_results(self.path("files", "late.json"), {"tool": module.TOOL, "mutants": []}))
+        self.assertEqual(self.read("files", os.path.basename(planted)), "someone else's\n")
+        expected = sorted([os.path.basename(planted), "late.json"])
+        self.assertEqual(sorted(os.listdir(self.path("files"))), expected)
+        with mock.patch.object(module.os, "replace", side_effect=OSError("interrupted")):
+            with self.assertRaises(OSError):
+                module.write_results(self.path("files", "other.json"), {"tool": module.TOOL, "mutants": []})
+        self.assertEqual(sorted(os.listdir(self.path("files"))), expected, "a failed write leaves no temporary file")
+
+    def test_a_logs_marker_the_tool_did_not_write_empties_nothing(self):
+        """Merge-gate review of PR #26, round 3, its demonstration: `victim/notes.logs/` held an empty
+        `.watchword-mutate-logs` and a `baseline-1.log` with "precious" in it, and `--results victim/notes.json`
+        replaced the file. A marker now counts only as a regular file of the user's whose JSON names the tool and the
+        user's uid."""
+        self.write(os.path.join("victim", "notes.logs", ".watchword-mutate-logs"), "")
+        self.write(os.path.join("victim", "notes.logs", "baseline-1.log"), "precious\n")
+        self.assert_refused(self.path("victim", "notes.json"), "has a .watchword-mutate-logs that test:mutate did "
+                            "not write")
+        self.assertEqual(self.read("victim", "notes.logs", "baseline-1.log"), "precious\n")
+        module = load_module()
+        marker = self.path("victim", "notes.logs", ".watchword-mutate-logs")
+        for content in ('{"tool": "something else", "uid": %d}' % os.getuid(),
+                        '{"tool": "%s", "uid": %d}' % (module.TOOL, os.getuid() + 1),
+                        '{"tool": "%s"}' % module.TOOL, "not json"):
+            with self.subTest(content=content):
+                with open(marker, "w", encoding="utf-8") as handle:
+                    handle.write(content)
+                self.assert_refused(self.path("victim", "notes.json"), "that test:mutate did not write")
+                self.assertEqual(self.read("victim", "notes.logs", "baseline-1.log"), "precious\n")
+        os.unlink(marker)
+        self.write("real-marker", '{"tool": "%s", "uid": %d}' % (module.TOOL, os.getuid()))
+        os.symlink(self.path("real-marker"), marker)
+        self.assert_refused(self.path("victim", "notes.json"), "that test:mutate did not write")
+        self.assertEqual(self.read("victim", "notes.logs", "baseline-1.log"), "precious\n")
+
+    def test_its_own_marker_and_round_2_s_are_accepted(self):
+        """A logs directory of a run in flight when round 3 landed carries round 2's line: it is used again, and its
+        marker rewritten as JSON."""
+        self.mutate(self.KILLED)
+        module = load_module()
+        marker = self.path("results.logs", ".watchword-mutate-logs")
+        self.assertEqual(json.loads(self.read("results.logs", ".watchword-mutate-logs")),
+                         {"tool": module.TOOL, "uid": os.getuid(), "about": "logs of one run, replaced by the next"})
+        with open(marker, "wb") as handle:
+            handle.write(module.LOGS_MARKER_ROUND_2)
+        result = self.mutate(self.KILLED)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(json.loads(self.read("results.logs", ".watchword-mutate-logs"))["tool"], module.TOOL)
 
     def test_a_logs_directory_a_run_did_not_make_is_not_emptied(self):
         self.write(os.path.join("elsewhere.logs", "notes.txt"), "mine\n")

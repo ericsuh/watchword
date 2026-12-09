@@ -121,7 +121,7 @@ report_flaky() { # report_flaky <name>: the tests of <results>/<name>.xcresult t
   local name="$1" tests=() here
   here="$(dirname "${BASH_SOURCE[0]}")"
   if [ -s "$results/$name.tests.json" ]; then tests=(--tests "$results/$name.tests.json"); fi
-  python3 -I "$here/flaky-tests.py" --platform "$name" --log "$results/$name.log" --out "$results/flaky-tests.txt" \
+  python3 -I -B "$here/flaky-tests.py" --platform "$name" --log "$results/$name.log" --out "$results/flaky-tests.txt" \
     --known-flakes "${usage_known_flakes:-$here/../test/known-flakes.txt}" ${tests[@]+"${tests[@]}"}
 }
 

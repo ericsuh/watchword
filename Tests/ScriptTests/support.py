@@ -201,6 +201,22 @@ class ScriptTestCase(unittest.TestCase):
     def path(self, *parts):
         return os.path.join(self.scratch, *parts)
 
+    def copy_of_tasks(self, *directories):
+        """Copies mise-tasks/<directory> for each directory into the scratch directory, for a test that must see
+        what a run leaves beside the scripts (the real tree's __pycache__ may already hold what this run would
+        write)."""
+        for directory in directories:
+            shutil.copytree(os.path.join(ROOT, "mise-tasks", directory), self.path("mise-tasks", directory),
+                            ignore=shutil.ignore_patterns("__pycache__"))
+        return self.path("mise-tasks")
+
+    def assertNoBytecode(self, root):
+        """Under `python3 -I`, PYTHONDONTWRITEBYTECODE is ignored (-I implies -E): a task that loads a module by path
+        must pass -B, or the import writes __pycache__ beside the scripts (merge-gate review of PR #26, round 3)."""
+        written = [os.path.join(where, name) for where, names, _ in os.walk(root) for name in names
+                   if name == "__pycache__"]
+        self.assertEqual(written, [], "a task wrote bytecode beside its scripts")
+
     def install(self, name, text):
         """Puts an executable stand-in called name on PATH."""
         target = os.path.join(self.bin, name)

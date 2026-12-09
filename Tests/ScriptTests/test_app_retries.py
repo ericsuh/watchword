@@ -13,6 +13,7 @@ checked by a run on a Mac (mac-run.yml)."""
 import datetime
 import json
 import os
+import re
 import sys
 import unittest
 
@@ -167,6 +168,9 @@ class AppTestRetryTests(AppTaskTestCase):
     def test_a_failed_test_is_retried_once(self):
         result = self.run_tests()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        # flaky-tests.py loads known_flakes.py by path: -B, or the report writes __pycache__ beside the scripts
+        # (PYTHONDONTWRITEBYTECODE is ignored under -I; merge-gate review of PR #26, round 3).
+        self.assertNoBytecode(self.path("mise-tasks"))
         (call,) = self.xcodebuild_test_calls()
         self.assertIn("-retry-tests-on-failure", call)
         self.assertEqual(call[call.index("-test-iterations") + 1], "2")
@@ -265,7 +269,7 @@ class AppTestRetryTests(AppTaskTestCase):
         result = self.run_tests(tests=None)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("::error title=Flaky test::macOS: could not tell which tests passed only on retry: the result "
-                      "bundle's test tree could not be read (xcresulttool failed: see macOS.tests.err)", result.stdout)
+                      "bundle's test tree could not be read (xcresulttool failed: see macOS.tests.err;", result.stdout)
         self.assertIn(f"::error title=Flaky test::macOS: {UNLOCK} passed only on retry, by the one source that could "
                       "be read, which is not trusted alone", result.stdout)
         self.assertNotIn("::warning", result.stdout, "a listed flake does not count either")
@@ -402,7 +406,7 @@ class FlakyHelperTests(support.ScriptTestCase):
         if tests is not None:
             arguments += ["--tests", self.write("tests.json", tests if isinstance(tests, str) else json.dumps(tests))]
         environment.setdefault("GITHUB_STEP_SUMMARY", self.path("summary.md"))
-        return self.run_process([sys.executable, "-I", FLAKY_HELPER, *arguments], **environment)
+        return self.run_process([sys.executable, "-I", "-B", FLAKY_HELPER, *arguments], **environment)
 
     def flaky(self):
         return self.read("flaky.txt") if os.path.exists(self.path("flaky.txt")) else ""
@@ -470,6 +474,58 @@ class FlakyHelperTests(support.ScriptTestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertNotIn("no test passed only on retry", result.stdout)
 
+    def test_a_skipped_test_and_an_expected_failure_are_read(self):
+        """Merge-gate review of PR #26, round 3: the allow-list held schema 0.1.0's 16 node types, but app:test asks for
+        no --schema-version, and Apple's later published schema adds `Skip Message` and `Expected Failure` (copies in
+        trunk-io/analytics-cli and codemagic-ci-cd/cli-tools). The iOS legs run a test that XCTSkips
+        (AutoFillSettingsTests) and UIQuery's XCTExpectFailure, so a tree with them must be read, not refused."""
+        skipped = case("testEnableAutoFillProvider()")
+        skipped["result"] = "Skipped"
+        skipped["children"] = [{"nodeType": "Skip Message", "name": "The AutoFill extension answers requests from "
+                                "milestone 5; nothing to enable yet."}]
+        unlock = case("testUnlock()", "Failed", "Passed")
+        unlock["children"][1]["children"] = [{"nodeType": "Expected Failure", "name": "The simulator's accessibility "
+                                              "service did not answer a query in time"}]
+        result = self.helper(tree(skipped, unlock))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.flaky(), f"macOS: {UNLOCK}\n")
+
+    def test_an_unknown_node_type_is_named_with_where_it_is(self):
+        """A CI failure on a format this parser does not know says which type, and where, at once."""
+        node = case("testUnlock()", "Failed", "Passed", kind="Attempt")
+        result = self.helper(tree(node, case("testCreate()")))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("the result bundle's test tree could not be read: it holds a node type outside Xcode's "
+                      "published schemas: node type 'Attempt' at testNodes[0] > Test Plan \"Watchword-macOS\" > UI "
+                      "test bundle \"WatchwordMacUITests\" > Test Suite \"OnboardingTests\" > Test Case "
+                      "\"testUnlock()\" > Attempt \"Run 1\"; node type 'Attempt' at", result.stdout)
+        self.assertIn("(compare macOS.tests.json with flaky-tests.py's NODE_TYPES)", result.stdout)
+
+    def test_every_report_prints_the_tree_s_node_types_and_skeleton(self):
+        """So that the next CI log is a real tree of the Xcode it ran, a fixture, even where its artifact cannot be
+        fetched; the skeleton keeps a node's type, result, identifier and name, and nothing else."""
+        node = case("testUnlock()", "Failed", "Passed")
+        node["durationInSeconds"] = 3.1
+        node["children"][0]["children"][0]["sourceLocation"] = {"filePath": "/Users/runner/x.swift", "lineNumber": 4}
+        result = self.helper(tree(node, case("testCreate()")))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        lines = result.stdout.splitlines()
+        (types,) = [line for line in lines if line.startswith("macOS: result bundle tree node types: ")]
+        self.assertEqual(json.loads(types.split(": ", 2)[2]), {
+            "Failure Message": 1, "Repetition": 2, "Test Case": 2, "Test Plan": 1, "Test Suite": 1,
+            "UI test bundle": 1})  # fmt: skip
+        (line,) = [line for line in lines if line.startswith("macOS: result bundle tree skeleton: ")]
+        skeleton = json.loads(line.split(": ", 2)[2])
+        expected = tree(node, case("testCreate()"))
+        del expected["devices"], expected["testPlanConfigurations"]
+        del expected["testNodes"][0]["children"][0]["children"][0]["children"][0]["durationInSeconds"]
+        del expected["testNodes"][0]["children"][0]["children"][0]["children"][0]["children"][0]["children"][0][
+            "sourceLocation"]
+        self.assertEqual(skeleton, expected)
+        result = self.helper(tree(case("testUnlock()", "Failed", "Passed", kind="Attempt")))
+        self.assertIn("macOS: result bundle tree node types: ", result.stdout, "printed when the tree is refused too")
+        self.assertIn('"Attempt": 2', result.stdout)
+
     def test_a_name_cannot_start_a_workflow_command_of_its_own(self):
         node = case("testUnlock()", "Failed", "Passed")
         node["nodeIdentifier"] = "OnboardingTests/testUnlock()\n::error::forged\r%0A"
@@ -479,6 +535,7 @@ class FlakyHelperTests(support.ScriptTestCase):
         self.assertEqual(len(warnings), 1, result.stdout)
         self.assertTrue(warnings[0].startswith("::error title=Flaky test::"), warnings)
         self.assertNotIn("::error::", result.stdout.replace(warnings[0], ""))
+        self.assertNotIn("::", result.stdout.replace(warnings[0], ""), "nor in the tree's skeleton")
         self.assertIn("%250A", warnings[0], "a literal %0A in the name is not read back as a newline")
         self.assertEqual(len(self.flaky().splitlines()), 1)
 
@@ -544,6 +601,18 @@ class GateRepeatTests(support.ScriptTestCase):
                 self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
                 self.assertIn(f"::error::--repeat applies only to app:test, not {gate}", result.stdout)
                 self.assertEqual(self.mise_calls(), [])
+
+    def test_the_lint_gate_runs_what_the_lint_job_runs(self):
+        """docs/09 §5: each gate runs its ci.yml job's steps. Merge-gate review of PR #26, round 3: ci.yml's lint job
+        gained `audit:known-flakes` and the gate did not, so a mac-run `lint` passed with an entry CI fails on."""
+        with open(os.path.join(support.ROOT, ".github", "workflows", "ci.yml"), encoding="utf-8") as handle:
+            workflow = handle.read()
+        job = workflow[workflow.index("\n  lint:\n"):workflow.index("\n  app-tests:\n")]
+        steps = re.findall(r"^\s+run: mise run (.+)$", job, flags=re.MULTILINE)
+        self.assertIn("audit:known-flakes", steps)
+        result = self.gate(gate="lint")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.mise_calls(), [f"run {step}" for step in steps])
 
     def test_mac_run_passes_the_input_through_env_as_one_word(self):
         with open(MAC_RUN, encoding="utf-8") as handle:
