@@ -257,6 +257,28 @@ class HostHealthTests(support.ScriptTestCase):
         self.record()
         self.assertFalse(os.path.exists(self.path("sudo.log")))
 
+    # A command that records each run, as whom, and fails, as a `sample -mayDie` of a process that exited does.
+    FAILS = '#!/bin/sh\nprintf "%s\\n" "${AS_ROOT:-user} $*" >> "$HOME/runs.log"\nexit 3\n'
+
+    def as_root(self, sudo):
+        self.install("sudo", sudo)
+        self.install("failing", self.FAILS)
+        script = 'source "$RECORDER"; status=0; host_health_as_root failing one two || status=$?; echo "status $status"'
+        result = self.run_process(["bash", "-c", script], RECORDER=RECORDER, GITHUB_ACTIONS="true")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        with open(self.path("runs.log"), encoding="utf-8") as handle:
+            return result.stdout.splitlines()[-1], handle.read().splitlines()
+
+    def test_a_root_run_that_failed_is_not_run_again_as_the_user(self):
+        """Round 5 ran `sudo -n <command>` and, when that returned nonzero, the command again unprivileged: a root
+        `sample` of a process that exited, or a `launchctl print` that found nothing, ran twice on a loaded host, and
+        the census printed launchctl's error twice. The command runs once, and its status is returned."""
+        sudo = '#!/bin/sh\n[ "$1" = -n ] || exit 1\nshift\n[ "$1" = true ] && exit 0\nAS_ROOT=root exec "$@"\n'
+        self.assertEqual(self.as_root(sudo), ("status 3", ["root one two"]))
+
+    def test_a_refused_sudo_runs_the_command_once_as_the_user(self):
+        self.assertEqual(self.as_root("#!/bin/sh\nexit 1\n"), ("status 3", ["user one two"]))
+
     def test_a_census_names_whole_command_lines_once_the_tests_run(self):
         lines = self.record()
         start = next(index for index, line in enumerate(lines) if line.startswith("::group::iOS: census at "))
@@ -486,6 +508,24 @@ class HostHealthTests(support.ScriptTestCase):
         for notice in notices[2:]:
             self.assertTrue(notice.endswith("; no failing step ran in it"), notice)
         self.assertFalse(any("failing step of" in notice for notice in notices), notices)
+
+    def test_a_test_case_another_case_started_after_holds_its_gaps(self):
+        """A case can end with neither a result nor xcodebuild's "Restarting …" line: the next `Test Case … started`
+        line is the first sign it is over. It ended with no result, at the line before, and a gap inside it is named
+        so; a gap only in the case that followed, which passed, held no failing step. The other ways a case ends (its
+        result, the restart line, the end of the output) have tests of their own."""
+        cut = [f"Test Case '{self.CREATE}' started (Iteration 1 of 5).",
+               "    t =     0.34s Open com.ericsuh.Watchword",
+               *(f"    t =   1{index:02d}.00s Tap \"step.{index}\" Button" for index in range(10))]  # fmt: skip
+        text, (ended, passed) = self.output(cut, self.passing())
+        record = (self.line("21:00:00", 2) + self.line("21:03:00", ended - 2)  # inside the case that ended so
+                  + self.line("21:03:10", ended + 3) + self.line("21:06:10", passed))  # inside the next, which passed
+        notices = self.gaps(record, text)
+        self.assertEqual(len(notices), 2, notices)
+        self.assertTrue(notices[0].endswith("; VaultSharingTests/testCreateRenameShareAndInviteWithAVaultSharingCode,"
+                                            " which ended with no result (its allowance ran out or its runner died),"
+                                            " ran in it"), notices[0])  # fmt: skip
+        self.assertTrue(notices[1].endswith("; no failing step ran in it"), notices[1])
 
     def test_a_test_case_the_output_ends_in_holds_its_gap(self):
         """A runner that died with no restart leaves its case open at the end of the output: it ended there."""

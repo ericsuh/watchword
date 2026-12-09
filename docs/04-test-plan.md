@@ -178,8 +178,8 @@ with password re-entry, import of 1PUX/CSV fixtures.
     autocorrection, prediction and spell checking are off (the tests type exact values). Every value is read back;
     a write that fails, a value that reads back otherwise, or a boot that does not finish fails the iOS leg as
     `iOS(device)` before any test runs. This is hygiene, not a measured mitigation: the introduction's stack appears
-    in no failure since, but ten of the twenty runs with the preset failed (nine with the same UI-query timeout, one
-    past its allowance), and no runs without it were measured beside them.
+    in no failure since, but ten of the twenty-one runs with the preset failed (nine with the same UI-query timeout,
+    one past its allowance; every run on record had it), and no runs without it were measured beside them.
   - with `--host-record`, records the host from the build to the end of the tests (`mise-tasks/app/host-health.sh`).
     Only when asked: it is instrumentation whose own effect on the stalls it studies is not measured (its `sample`s
     suspend the app's threads to read them), so `ci:gate` passes it for iOS, and a mac-run dispatch records, while
@@ -227,13 +227,19 @@ with password re-entry, import of 1PUX/CSV fixtures.
   - ends the recorder and everything it started (one process group, the heartbeat included: `sudo` relays the signal
     to the root `sample`) and prints the record, with a line saying when the heartbeat beat and its longest silence, as
     collapsed groups in the job log, where the failures are read (an artifact is not readable from a cloud session),
-    whichever way the leg ends. `sudo -n` is tried only on CI (`GITHUB_ACTIONS`), never on a developer's Mac.
+    whichever way the leg ends. `sudo -n` is tried only on CI (`GITHUB_ACTIONS`), never on a developer's Mac, and a
+    reading taken through it runs once: as the user only when sudo itself is refused, never again after a root run
+    that failed.
   - `app:diagnose` names a failure of the simulator itself as one, before the summary, and only where it explains a
     failure (`diagnose-infrastructure.py`, which reads xcodebuild's output, `<platform>.log`, chosen by name, never
     the host record or its heartbeat): a runtime or device lost under the run ("simulator runtime is not available",
     "Unable to locate launchd_sim", "Invalid device state", Mach's "(ipc/mig) server died") is attributed to the test
-    whose result follows it, and is `::error title=Simulator infrastructure::` if that test's last result is a failure
-    or no result follows, a `::notice` if the test recovered (the job failed for something else). A runner that
+    case open when it appears (from its `started` line to its result, xcodebuild's "Restarting after unexpected exit
+    …", the next `started` line or the end of the output; one closed with no result ended with no result, a failure),
+    never to the next test with a result, which across a restart is another test. It is
+    `::error title=Simulator infrastructure::` if that test's last case failed or ended with no result, a `::notice`
+    if the test recovered (the job failed for something else). One with no case open is an error if no case began
+    after it or no test failed, and otherwise a notice that no test was running. A runner that
     "never finished bootstrapping" is named the same way under `title=UI-test runner died loading`, for what
     xcodebuild says and no more: xcodebuild prints that for any runner that dies before its first test, whatever
     killed it, code the runner loads included, so the annotation points at the runner's crash report (printed above
@@ -304,7 +310,8 @@ with password re-entry, import of 1PUX/CSV fixtures.
   (xcodebuild: "exceeded execution time allowance of 10 minutes"), reached its `Tear Down`, and xcodebuild restarted the
   runner with no result line; three of the four gaps fell inside it. The app's sample, taken at 21:03:50 during that
   query, has its main thread waiting for events in 1112 of 1491 samples and evaluating XCUITest's query in 378, of
-  which 155 were in `writev` under `_os_log_impl_mirror_to_stderr`: XCTest's own log lines about the accessibility
+  which 155 were under `_os_log_impl_mirror_to_stderr`, 142 of them in `writev` (the rest in `mach_msg` beneath it;
+  counted in the sample as printed, which is cut at 250 lines): XCTest's own log lines about the accessibility
   attributes it read, mirrored to the app's standard error. Join passed five of five. The gap notices at 540d79e said
   "no failing step ran in it" of all four, because the iteration had no `failed` line; the three inside it now name it
   as a case that ended with no result (above).
@@ -333,15 +340,19 @@ with password re-entry, import of 1PUX/CSV fixtures.
 
   **Open.** This work is instrumentation (the host record, the classifier, the spindump and attachment printing) and one
   hygiene preset; it reduces nothing on record and does not close `ios-sim-ui-query-stall-hang` or
-  `ios-runner-bootstrap-stall`. Their root cause is not known. What lets an iOS leg pass despite the query stall is
-  app:test's one retry of a failed test (on main since #26, only for a test that `known-flakes.txt` names); nothing lets
-  one pass when the runner dies before its first test. Open:
+  `ios-runner-bootstrap-stall`. Their root cause is not known. Merging it changes no outcome of the flaky iOS tests
+  that anything on record shows: nothing in it retries, skips, waits longer or relaxes a check, the recorder runs only
+  on mac-run dispatches, and the preset's effect was never measured (ten of the twenty-one runs with it failed). It is
+  instrumentation, not the branch that fixes them, so no `known-flakes.txt` entry names it as one. What lets an iOS
+  leg pass despite the query stall is app:test's one retry of a failed test (on main since #26, only for a test that
+  `known-flakes.txt` names); nothing lets one pass when the runner dies before its first test. Open:
   - what makes the recorder's readings (`ps` of what the kernel keeps for every process, `vm_stat`, `sysctl`,
     `iostat`), and at times a loop of `date` and `sleep`, take seconds to minutes on these runners, with processes in
     uninterruptible wait and gigabytes of swap; the runner's dyld two minutes for an accessibility bundle; and whether
     that is the cause of the queries that time out (the app evaluating a query with almost no CPU). Not known.
   - whether the app's standard error, to which XCTest's log lines about each attribute it reads are mirrored, is a
-    write that blocks during a query (155 of 378 samples in one, above). Not tried.
+    write that blocks during a query (in one, above, 155 of 378 samples under `_os_log_impl_mirror_to_stderr`, 142 of
+    them in `writev`). Not tried.
   - whether the recorder changes the failure rate. It now runs only on mac-run dispatches, but no runs of the same tests
     with and without it have been compared.
   - the breadth of the queries that time out. `app.buttons["accept.confirmScan"]` (through `tapWhenEnabled`) and

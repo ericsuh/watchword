@@ -139,9 +139,15 @@ host_health_finish() {
 }
 
 # host_health_as_root <command...>: as root with `sudo -n` on CI, where the runners have passwordless sudo, otherwise
-# as the user. Never on a developer's Mac: a cached sudo there must not turn a test run into a root one.
+# as the user. Never on a developer's Mac: a cached sudo there must not turn a test run into a root one. The command
+# runs once: unprivileged only when sudo itself is refused (`sudo -n true`), never again after a root run that failed
+# (a `sample -mayDie` of a process that exited, a `launchctl print` that found nothing), which on a loaded host would
+# double the work and print the error twice. Its status is the command's.
 host_health_as_root() {
-  if [ "${GITHUB_ACTIONS:-}" = true ] && sudo -n "$@"; then return 0; fi
+  if [ "${GITHUB_ACTIONS:-}" = true ] && sudo -n true > /dev/null 2>&1; then
+    sudo -n "$@"
+    return
+  fi
   "$@"
 }
 

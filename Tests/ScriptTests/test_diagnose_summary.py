@@ -309,8 +309,80 @@ class DiagnoseTaskTests(support.ScriptTestCase):
         self.assertEqual(self.infrastructure(log), [self.RUNNER_DIED + ", during ATests.testA, which failed without"
                                                     " running to its end"])  # fmt: skip
 
+    RUNTIME = ("title=Simulator infrastructure::iOS: the simulator's runtime or device was lost under the run"
+               " (CoreSimulator, outside this repository)")  # fmt: skip
+
+    def test_a_loss_in_a_case_the_runner_restarted_out_of_is_that_case_s(self):
+        """Review r3 of this branch, its log as given: testA held the signature and ended with no result when
+        xcodebuild restarted the runner; testB, the next test with a result, passed. 542f918 gave the signature to
+        testB, as a notice that it "does not explain this job's failure", and so sent the reader away from testA, the
+        job's failure. It is testA's, an error, and testB is not named."""
+        log = ("Test Case '-[WatchwordUITests.VaultSharingTests testA]' started.\n"
+               "Testing failed: Invalid device state\n"
+               "Restarting after unexpected exit, crash, or test timeout in VaultSharingTests.testA(); summary will"
+               " include totals from previous launches.\n"
+               "Test Case '-[WatchwordUITests.VaultSharingTests testB]' started.\n"
+               "Test Case '-[WatchwordUITests.VaultSharingTests testB]' passed (12.000 seconds).\n")  # fmt: skip
+        self.assertEqual(self.infrastructure(log), [
+            f"::error {self.RUNTIME}, during VaultSharingTests.testA, which ended with no result: that failure is the"
+            " simulator's, not the test's"])  # fmt: skip
+        # The restart line closed testA: the same signature after it, while xcodebuild relaunched the runner, was
+        # during no test, and testA's own failure (no result) is there to explain the job's.
+        moved = log.splitlines(keepends=True)
+        moved[1], moved[2] = moved[2], moved[1]
+        self.assertEqual(self.infrastructure("".join(moved)), [
+            f"::notice {self.RUNTIME}, outside any test case: no test was running, so it explains no test's"
+            " failure"])  # fmt: skip
+
+    def test_a_loss_in_a_case_the_next_case_s_start_ended_is_that_case_s(self):
+        """A case can end with neither a result nor a restart line: the next `started` line is the first sign."""
+        log = ("Test case 'VaultSharingTests.testA()' started\n"
+               "Unable to locate launchd_sim\n"
+               "Test case 'VaultSharingTests.testB()' started\n"
+               "Test case 'VaultSharingTests.testB()' passed on 'iPhone' (12.0 seconds)\n")  # fmt: skip
+        self.assertEqual(self.infrastructure(log), [
+            f"::error {self.RUNTIME}, during VaultSharingTests.testA, which ended with no result: that failure is the"
+            " simulator's, not the test's"])  # fmt: skip
+        # And testB's start opened testB: the same signature after it is testB's, which passed.
+        moved = log.splitlines(keepends=True)
+        moved[1], moved[2] = moved[2], moved[1]
+        self.assertEqual(self.infrastructure("".join(moved)), [
+            f"::notice {self.RUNTIME}, during VaultSharingTests.testB, which passed: it does not explain this job's"
+            " failure"])  # fmt: skip
+
+    def test_a_loss_in_the_case_the_output_ends_in_ends_the_run(self):
+        """A runner that died with no restart leaves its case open at the end: it ended the run, so the record a run
+        took is pointed at."""
+        self.write("TestResults/iOS.host.log", "")
+        log = ("Test Case '-[WatchwordUITests.ATests testA]' started.\n"
+               "Test Case '-[WatchwordUITests.ATests testA]' passed (1.000 seconds).\n"
+               "Test Case '-[WatchwordUITests.ATests testB]' started.\n"
+               "(ipc/mig) server died\n")  # fmt: skip
+        self.assertEqual(self.infrastructure(log), [
+            f"::error {self.RUNTIME}, during ATests.testB, which ended with no result: that failure is the"
+            " simulator's, not the test's (the host record above shows the host's state then)"])  # fmt: skip
+
+    def test_a_runner_that_died_between_cases_is_no_later_case_s(self):
+        """The runner died before its first case and xcodebuild restarted it; a later test failed for itself. The old
+        rule gave the signature to the next test with a result; no test was running, and another failed."""
+        log = ("Early unexpected exit, operation never finished bootstrapping - restart will be attempted\n"
+               "Test Case '-[WatchwordUITests.ATests testA]' started.\n"
+               "Test Case '-[WatchwordUITests.ATests testA]' passed (1.000 seconds).\n"
+               "Test Case '-[WatchwordUITests.ATests testB]' started.\n"
+               "Test Case '-[WatchwordUITests.ATests testB]' failed (1.000 seconds).\n")  # fmt: skip
+        (line,) = self.infrastructure(log)
+        self.assertTrue(line.startswith("::notice title=UI-test runner died loading::"), line)
+        self.assertTrue(line.endswith(", outside any test case: no test was running, so it explains no test's"
+                                      " failure"), line)  # fmt: skip
+        # With no test failing, nothing else in the output explains the job's failure: an error.
+        (line,) = self.infrastructure(log.replace("testB]' failed", "testB]' passed"))
+        self.assertTrue(line.startswith("::error title=UI-test runner died loading::"), line)
+        self.assertTrue(line.endswith(", outside any test case, and no test in this output failed: nothing else here"
+                                      " explains this job's failure"), line)  # fmt: skip
+
     def test_a_name_that_is_not_an_identifier_is_not_repeated(self):
-        log = "Invalid device state\nTest case 'ATests.test::error::x()' failed on 'iPhone' (1.0 seconds)\n"
+        log = ("Test case 'ATests.test::error::x()' started\nInvalid device state\n"
+               "Test case 'ATests.test::error::x()' failed on 'iPhone' (1.0 seconds)\n")  # fmt: skip
         (line,) = self.infrastructure(log)
         self.assertIn("during a test, which failed", line)
         self.assertNotIn("::error::x", line)
