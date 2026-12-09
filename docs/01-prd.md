@@ -41,6 +41,8 @@ schedule.
 - Enterprise features (SSO, SCIM, audit log export, admin policies).
 - Storing arbitrary documents or large attachments.
 - Read-only membership of a shared vault (ADR 0011: every member of a shared vault may write; see 5.4).
+  *Decided, not yet implemented:* until the pull request that implements ADR 0011's decision 4, the build still
+  offers a read-only role, kept by the transport and the clients and not by cryptography (F4.5).
 
 ## 3. Users and scenarios
 
@@ -144,6 +146,9 @@ Requirement IDs are stable and referenced from the test plan.
 
 - F4.1 A vault owner can invite another Watchword user by Apple ID (CloudKit) to a shared vault. Every
   member may read and write it; there is no read-only permission (ADR 0011).
+  *Decided (ADR 0011, decision 4, owner decision of 2026-12-07), not yet implemented:* it lands with the pull
+  request that implements decision 4 (ADR 0011, "Role checks in the session"). Until then the build invites with
+  `read-write` or `read-only` permission, and the tests check that.
 - F4.2 On accepting an invitation the invitee must verify the owner's key fingerprint (short safety
   number or QR) out of band before the vault key is accepted; the owner likewise verifies the
   invitee's before wrapping the vault key to them.
@@ -157,11 +162,19 @@ Requirement IDs are stable and referenced from the test plan.
 - F4.5 Every member of a shared vault is trusted like the owner's own devices (ADR 0011, owner decision of
   2026-12-07). Removing a member, or a member leaving, takes effect from the key rotation onwards: what the
   member wrote before that stays, attributed in history and revertible like any edit. The UI must say so.
+  *Decided (ADR 0011, decisions 3 and 4), not yet implemented:* it lands with the pull requests that implement
+  them. Until then the build keeps the earlier rule: read-only is enforced by the transport (CloudKit `readOnly`
+  participant permission) and by the client, it is **not** cryptographic, and the UI must say so; and a former member's
+  writes count only inside the write cut of the record that ended their permission (`02-architecture.md` §8.7).
 - F4.6 Per-item sharing is expressed as "move to a shared vault" so that the sharing model has one
   mechanism.
 - F4.7 Any member of a shared vault can rename it; concurrent renames merge as any description does
   (ADR 0011). Administrators exist only to manage membership (F4.3). A vault that is not shared, and the
   Personal vault, are renamed by their account as before.
+  *Decided (ADR 0011, decision 4), not yet implemented:* it lands with the pull request that implements decision 4.
+  Until then only a shared vault's owner or an administrator can rename it; a member who may otherwise write
+  cannot. Like read-only, the rule is kept by every member's client (which refuses its own account's rename and
+  counts nobody else's that breaks it), not by cryptography (`02-architecture.md` §8.7).
 
 ### 5.5 Unlock, lock, and local protection (F5)
 
