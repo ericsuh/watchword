@@ -134,9 +134,10 @@ class RequiredChecksTests(support.ScriptTestCase):
     NEVER_RAN = "never ran: it was cancelled with no runner and no step"
     SUPERSEDED = "this run is superseded, so there is nothing to re-run here"
     RERUN = "re-run the failed jobs"
-    CAPACITY = "no newer push cancelled them: either GitHub-hosted runner capacity did"
-    UNLESS = "Unless someone cancelled it on purpose, re-run the failed jobs"
-    UNKNOWN = "this branch's runs could not be listed, so the gate cannot tell which"
+    CAPACITY = "no newer push cancelled them: GitHub-hosted runner capacity did"
+    OLDER_RERUN = "a re-run of an older run of this branch did"
+    UNLESS = "This is the branch's newest run: unless someone cancelled it on purpose, re-run the failed jobs"
+    UNKNOWN = "this run's branch could not be read or its runs listed, so the gate cannot tell which"
     OTHERS_PASSED = "Every other job succeeded, but"
     NONE_RAN = "No job of this run ran: all"
     NEVER_GOT_A_RUNNER = "never got a runner"
@@ -147,27 +148,34 @@ class RequiredChecksTests(support.ScriptTestCase):
         return self.jobs(**{name: ("completed", "cancelled", False) for name in self.expected})
 
     @staticmethod
-    def run_entry(run_id, started, event="pull_request", repository=REPO, branch=BRANCH):
-        return {"id": run_id, "run_started_at": started, "created_at": started, "event": event, "head_branch": branch,
+    def run_entry(run_id, started, event="pull_request", repository=REPO, branch=BRANCH, created=None, attempt=1):
+        """A run as the API describes it. `started` is `run_started_at`, which a re-run resets; `created` is the
+        run's `created_at` in a listing (the same as `started` unless given), which a re-run keeps."""
+        return {"id": run_id, "run_attempt": attempt, "run_started_at": started, "created_at": created or started,
+                "event": event, "head_branch": branch,
                 "head_repository": None if repository is None else {"full_name": repository}}
 
-    def check_with_runs(self, jobs, runs=(), own=None, omit=()):
+    def check_with_runs(self, jobs, runs=(), own=None, omit=(), attempt=1):
         """The listing, then this attempt as `actions/runs/{id}/attempts/{n}` describes it (a pull request run on
         BRANCH unless `own` says otherwise), then the branch's runs of the workflow: this one and `runs`. `omit` leaves
-        "attempt" or "runs" unanswered, as a request that fails."""
+        "attempt" or "runs" unanswered, as a request that fails. For a later attempt the attempt endpoint's
+        `created_at` is the attempt's, as GitHub gives it (run 43819230576: 06:47:44 for attempt 1, 07:56:57 for
+        attempt 2), and the listing's is the run's."""
         own = own or self.run_entry(44175108735, STARTED)
-        attempt = dict(own, workflow_id=WORKFLOW_ID)
+        listing = LISTING.replace("/attempts/1/", f"/attempts/{attempt}/")
+        endpoint = ATTEMPT.replace("/attempts/1", f"/attempts/{attempt}")
+        described = dict(own, workflow_id=WORKFLOW_ID, run_attempt=attempt, created_at=own["run_started_at"])
         # A run with no branch is answered as a request for branch "-" would be, listing it: the step must not ask.
         branch = own["head_branch"] or "-"
         branch_runs = f"{RUNS}?{urllib.parse.urlencode([('branch', branch), ('per_page', '100')])}"
         responses = {
-            LISTING: self.page(jobs),
-            ATTEMPT: attempt,
+            listing: self.page(jobs),
+            endpoint: described,
             branch_runs: {"total_count": len(runs) + 1, "workflow_runs": [*runs, own]},
         }
         for name in omit:
-            del responses[{"attempt": ATTEMPT, "runs": branch_runs}[name]]
-        return self.run_step(responses)
+            del responses[{"attempt": endpoint, "runs": branch_runs}[name]]
+        return self.run_step(responses, RUN_ATTEMPT=str(attempt))
 
     def assert_no_rerun_advice(self, result):
         self.assertNotIn(self.RERUN, result.stdout)
@@ -178,7 +186,7 @@ class RequiredChecksTests(support.ScriptTestCase):
         self.assert_fails(
             result,
             f'::error::Job "{CANCELLED_LEG}" {self.NEVER_RAN}',
-            f"::error::{self.OTHERS_PASSED} 1 {self.NEVER_GOT_A_RUNNER}, and no newer run",
+            f"::error::{self.OTHERS_PASSED} 1 {self.NEVER_GOT_A_RUNNER}, and this workflow has no newer run",
             self.CAPACITY,
             '"The job was not acquired by Runner of type hosted"',
             self.UNLESS,
@@ -221,7 +229,7 @@ class RequiredChecksTests(support.ScriptTestCase):
         result = self.check_with_runs(self.all_unrun(), [newer])
         self.assert_fails(
             result,
-            "::error::Run 48088235999 of this workflow, for the same branch, started after this one did",
+            "::error::Run 48088235999 of this workflow, for the same branch, was created after this one",
             self.SUPERSEDED,
             "run 48088235999 is the one that counts",
             "is not a job that passed",
@@ -237,8 +245,10 @@ class RequiredChecksTests(support.ScriptTestCase):
         result = self.check_with_runs(self.all_unrun())
         self.assert_fails(
             result,
-            f"::error::{self.NONE_RAN} {len(self.expected)} were cancelled before they got a runner, and no newer run",
+            f"::error::{self.NONE_RAN} {len(self.expected)} were cancelled before they got a runner, and this workflow"
+            " has no newer run",
             self.CAPACITY,
+            self.OLDER_RERUN,
             "or a person cancelled the run",
             self.UNLESS,
         )
@@ -271,12 +281,19 @@ class RequiredChecksTests(support.ScriptTestCase):
     def test_when_the_runs_cannot_be_listed_both_causes_are_named(self):
         """The gate asks the API twice more; if it cannot tell, it names both causes, the words on the job's page that
         tell them apart and the remedy of each, and says it could not tell. The verdict is red either way."""
-        attempt_without_branch = self.run_entry(44175108735, STARTED, branch=None)
+        later = "2026-11-17T21:30:00Z"
         cases = {
             "this attempt not answered": {"omit": ("attempt",)},
             "the branch's runs not answered": {"omit": ("runs",)},
             "this run not on the page": {"own": self.run_entry(44175108735, STARTED), "drop_self": True},
-            "this attempt has no branch": {"own": attempt_without_branch},
+            "this attempt has no branch": {"own": self.run_entry(44175108735, STARTED, branch=None), "asks": False},
+            # A deleted fork: no head repository. Another run without one, on a branch of the same name, is not the
+            # same head, and a missing field matches nothing.
+            "this attempt has no head repository": {
+                "own": self.run_entry(44175108735, STARTED, repository=None),
+                "runs": [self.run_entry(44200000001, later, repository=None)],
+                "asks": False,
+            },
         }
         for label, case in cases.items():
             for jobs, lead in ((self.all_unrun(), self.NONE_RAN), (self.jobs(**{CANCELLED_LEG: ("completed",
@@ -290,34 +307,42 @@ class RequiredChecksTests(support.ScriptTestCase):
                         }
                         result = self.run_step(responses)
                     else:
-                        result = self.check_with_runs(jobs, own=case.get("own"), omit=case.get("omit", ()))
+                        result = self.check_with_runs(
+                            jobs, case.get("runs", ()), own=case.get("own"), omit=case.get("omit", ())
+                        )
                     self.assert_fails(
                         result,
                         lead,
                         self.UNKNOWN,
                         '"The job was not acquired by Runner of type hosted": re-run the failed jobs',
-                        '"Canceling since a higher priority waiting request ... exists": nothing to re-run',
+                        '"Canceling since a higher priority waiting request ... exists": if the branch has a newer run'
+                        " there is nothing to re-run, see that run; if not, re-run the failed jobs",
                         "is not a job that passed",
                     )
                     self.assertNotIn(self.UNLESS, result.stdout)
                     self.assertNotIn(self.SUPERSEDED, result.stdout)
                     self.assertNotIn(self.OLD_HEADLINE, result.stdout)
+                    if case.get("asks") is False:
+                        self.assertEqual([call["path"] for call in self.calls()], [LISTING, ATTEMPT])
 
     def test_only_a_later_run_of_the_same_branch_and_kind_supersedes(self):
         """What the concurrency group (`CI-<ref>`) would not have cancelled this run for does not count: an earlier
-        run, another fork's branch of the same name, a push or dispatch where this is a pull request, this run itself,
-        and an answer that is not an id and a time. Each alone leaves the gate saying no newer run has started."""
+        run, even one re-run since (its `run_started_at` is then later than this run's), another fork's branch of the
+        same name, a push or dispatch where this is a pull request, this run itself, and an id that is not one. Each
+        alone leaves the gate saying the branch has no newer run."""
         unrun = self.jobs(**{CANCELLED_LEG: ("completed", "cancelled", False)})
         later = "2026-11-17T21:30:00Z"
         others = [
             self.run_entry(44100000000, "2026-11-17T20:00:00Z"),
+            self.run_entry(44100000001, later, created="2026-11-17T20:00:00Z", attempt=2),
             self.run_entry(44200000001, later, repository="someone/watchword"),
             self.run_entry(44200000002, later, event="push"),
             self.run_entry(44200000003, later, event="workflow_dispatch"),
             self.run_entry(44175108735, later),
             self.run_entry("44200000004; echo", later),
-            self.run_entry(44200000005, "tomorrow"),
-            self.run_entry(44200000006, STARTED),
+            self.run_entry("044200000005", later),
+            self.run_entry("4417510873", later),
+            self.run_entry(None, later),
         ]
         result = self.check_with_runs(unrun, others)
         self.assert_fails(result, self.CAPACITY, self.UNLESS)
@@ -325,6 +350,59 @@ class RequiredChecksTests(support.ScriptTestCase):
         result = self.check_with_runs(unrun, [*others, self.run_entry(44200000007, later)])
         self.assert_fails(result, "Run 44200000007 of this workflow", self.SUPERSEDED)
         self.assert_no_rerun_advice(result)
+
+    # "Newer" is by run id, which a re-run keeps. By `run_started_at`, which GitHub resets on every re-run, both of
+    # the next two cases came out backwards (merge-gate review of PR #29, round 2), and 6 of the 25 superseded attempts
+    # of 2026-11-06 to 12-07 no longer read as superseded once their superseding run had been re-run
+    # (docs/08-repository-hardening.md §5).
+
+    def test_an_old_run_re_run_since_does_not_supersede_the_newest(self):
+        """Run A of the branch, superseded long ago, is re-run while this run (B, the branch's newest) queues. A's
+        re-run joins the concurrency group and cancels B's queued jobs, and A's attempt 2 has started after B did. B
+        is the head the pull request needs: the gate must tell its reader to re-run it, not point at A."""
+        old = self.run_entry(44100000000, "2026-11-17T21:10:00Z", created="2026-11-17T08:00:00Z", attempt=2)
+        for jobs, lead in ((self.all_unrun(), self.NONE_RAN), (self.jobs(**{CANCELLED_LEG: ("completed",
+                "cancelled", False)}), self.OTHERS_PASSED)):
+            with self.subTest(lead=lead):
+                result = self.check_with_runs(jobs, [old])
+                self.assert_fails(result, lead, self.CAPACITY, self.OLDER_RERUN, self.UNLESS)
+                self.assertNotIn(self.SUPERSEDED, result.stdout)
+                self.assertNotIn("Run 44100000000", result.stdout)
+
+    def test_a_re_run_of_an_obsolete_run_is_superseded_by_the_run_created_after_it(self):
+        """This attempt is attempt 2 of run B, made after the branch's newer run C was created and started. C's
+        `run_started_at` is earlier than this attempt's start, and the attempt endpoint's `created_at` is this
+        attempt's own; only the id says C is newer. Advising a re-run here would spend the macOS jobs on a commit
+        nobody wants and, rejoining the group, cancel C if it is still running."""
+        own = self.run_entry(44175108735, "2026-11-17T23:00:00Z", created=STARTED, attempt=2)
+        newer = self.run_entry(44200000001, "2026-11-17T21:30:00Z")
+        result = self.check_with_runs(self.all_unrun(), [newer], own=own, attempt=2)
+        self.assert_fails(
+            result,
+            "::error::Run 44200000001 of this workflow, for the same branch, was created after this one",
+            self.SUPERSEDED,
+            "whatever cancelled its jobs",
+            "run 44200000001 is the one that counts",
+        )
+        self.assert_no_rerun_advice(result)
+        self.assertNotIn(self.NONE_RAN, result.stdout)
+        self.assertEqual(
+            [call["path"] for call in self.calls()],
+            [LISTING.replace("/attempts/1/", "/attempts/2/"), f"{ATTEMPT[:-1]}2",
+             f"{RUNS}?branch=claude%2Fa-branch&per_page=100"],
+        )
+
+    def test_a_run_created_in_the_same_second_with_a_greater_id_is_newer(self):
+        """Times have a second's resolution; two pushes in one second tie by time and not by id."""
+        unrun = self.jobs(**{CANCELLED_LEG: ("completed", "cancelled", False)})
+        result = self.check_with_runs(unrun, [self.run_entry(44175108736, STARTED)])
+        self.assert_fails(result, "Run 44175108736 of this workflow", self.SUPERSEDED)
+        self.assert_no_rerun_advice(result)
+        # Ids of different lengths compare as numbers, not as text.
+        result = self.check_with_runs(unrun, [self.run_entry(9175108735, STARTED)])
+        self.assertNotIn(self.SUPERSEDED, result.stdout)
+        result = self.check_with_runs(unrun, [self.run_entry(100000000000, STARTED)])
+        self.assert_fails(result, "Run 100000000000 of this workflow", self.SUPERSEDED)
 
     def test_a_fork_s_run_and_a_push_run_are_superseded_by_their_own_kind(self):
         later = "2026-11-17T21:30:00Z"
@@ -475,7 +553,15 @@ class RequiredChecksTests(support.ScriptTestCase):
         self.assert_fails(self.check(jobs), unknown, 'Expected job "App tests (macOS)" once')
 
     def test_values_that_are_not_what_they_should_be_check_nothing(self):
-        values = (("RUN_ID", "1; echo"), ("RUN_ATTEMPT", ""), ("REPO", "ericsuh/watchword/../other"), ("RUN_ID", ""))
+        values = (
+            ("RUN_ID", "1; echo"),
+            ("RUN_ATTEMPT", ""),
+            ("REPO", "ericsuh/watchword/../other"),
+            ("RUN_ID", ""),
+            # Ids are compared by length and then digit by digit, so a leading zero would make a smaller id look
+            # larger; GitHub never sends one.
+            ("RUN_ID", "044175108735"),
+        )
         for name, value in values:
             with self.subTest(variable=name, value=value):
                 result = self.check(self.jobs(), **{name: value})
