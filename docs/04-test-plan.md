@@ -179,17 +179,17 @@ with password re-entry, import of 1PUX/CSV fixtures.
     scrolling is not touched; and its whole frame inside the window kept clear of its edges (the home indicator's band),
     scrolled there once if not, or the step fails. The touch goes to the track at 85% of the control's width; then the
     value must read on within five seconds, or the step fails with the tree and both frames printed. Evidence: touches
-    made within a second of the onboarding's keyboard going left the switch off (CI runs 43866587923, 44653388266). At
-    rest, a touch at the middle of the control (where an off switch's knob ends, on the line between its halves)
-    missed twice in about 36 onboardings (runs 48027662761 and 48045993369, the latter by coordinate, five seconds
-    after the screen arrived), while the 97 touches of the older helper at the trailing part of the track in 24
-    passing legs all took, in the same frames. A touch that takes leaves the app re-rendering for 2.3 to 2.6 s and one
-    that misses idle after about a second, which is how each was counted. The switch's place near the window's foot
-    is the same in every hit and miss, so it does not explain the misses by itself; the frame check is a precondition,
-    not the cause. The likely mechanism, which the logs cannot show: a switch that reads a touch as a drag decides by
-    the half it ends in, so a touch on the line between the halves can leave it off, and one in the "on" half turns
-    it on either way. Two misses in 36 against none in 97 is weak evidence (p about 0.07); the repeat runs that check
-    this helper are the rest of it.
+    made within a second of the onboarding's keyboard going left the switch off (CI runs 43866587923, 44653388266):
+    that is what the rest check answers. At rest, a touch at the middle of the control still missed twice in about 36
+    onboardings (runs 48027662761 and 48045993369, the latter five seconds after the screen arrived, frames at rest,
+    no keyboard, the app idle before it); a touch that takes leaves the app re-rendering for 2.3 to 2.6 s, one that
+    misses idle after about a second, which is how each touch was counted. Neither the point touched nor the switch's
+    place near the window's foot is the cause: a diagnostic on the same screen (run 48163435916, not merged) made 251
+    single touches at rest, at the knob, the middle and the track, with the form unscrolled (the switch 37 pt above
+    the window's foot, as in onboarding) and scrolled (91 pt higher), and every one took. **The cause of the two
+    at-rest misses is open.** The track (where the older helper's 97 touches all took) and the edge check are kept as
+    preconditions, not as the fix; a miss still fails the step at once with the frames and the tree, and is not
+    retried.
   - **Keys go only to a field that holds keyboard focus** (`focus`, and through it `typeText(_:into:as:)`, `enter`,
     `replaceText`). The field is revealed, tapped once only if it does not hold the focus (a tap on a focused iOS
     field moves the caret), and the focus is waited for, or the step fails with the tree: no second tap, and no keys

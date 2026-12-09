@@ -582,13 +582,12 @@ extension XCUIApplication {
     ///
     /// Why each part (docs/04-test-plan.md §5). Touches made while the onboarding's keyboard was still going, within a
     /// second of the screen arriving, left the switch off (CI runs 43866587923, 44653388266): hence at rest. At rest, a
-    /// touch at the middle of the control missed twice in about 36 onboardings (runs 48027662761, 48045993369), the
-    /// app idle a second after it as it is only when nothing changed; the 97 touches of the older helper, at the
-    /// trailing part of the track, all took (by the same sign: the app busy re-rendering for 2.3 to 2.6 s after each),
-    /// in frames identical to the misses'. An off switch's middle is the trailing edge of its knob and the line between
-    /// its halves; the likely mechanism (not shown by the logs) is that a switch decides a touch it reads as a drag by
-    /// the half the touch ends in, and a touch in the "on" half turns it on read either way. One touch, then the value:
-    /// no second touch. A switch already on is left on.
+    /// touch at the middle of the control still missed twice in about 36 onboardings (runs 48027662761, 48045993369),
+    /// the app idle a second after it as it is only when nothing changed. A diagnostic of 251 touches at rest on the
+    /// same screen (run 48163435916), at the knob, the middle and the track, near the window's foot and higher up,
+    /// missed none, so neither the point nor the place explains those two: their cause is open. The track (where the
+    /// older helper's 97 touches all took) and the edge check are kept as preconditions. One touch, then the value: no
+    /// second touch. A switch already on is left on.
     func turnOn(_ identifier: String, file: StaticString = #filePath, line: UInt = #line) {
         let toggle = reveal(identifier, as: .switch, file: file, line: line)
         if toggle.isOn { return }
