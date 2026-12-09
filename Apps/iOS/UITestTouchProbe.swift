@@ -15,7 +15,10 @@
     /// binding changing, the screen appearing and going). The record lists the windows, the app's state and the safe
     /// area too, and is read through the accessibility label of a one-point view (`AccessibilityID.Debug.touchRecord`),
     /// which is set as things happen rather than computed when read, so reading it costs the app nothing and a touch
-    /// makes nothing render.
+    /// makes nothing render. A touch that reached the switch and changed nothing needs one step more: which of the
+    /// recognizers it was delivered to acted on it (each one's actions, by state), what the switch itself did with it
+    /// (its control events), and whether the form under it was scrolling (its offset and whether it was tracking,
+    /// dragging or decelerating at the touch's start and end).
     @MainActor
     final class UITestTouchRecord {
         static let shared = UITestTouchRecord()
@@ -24,9 +27,11 @@
         private var touchesSeen = 0
         private weak var probe: UIView?
         private var watching = false
+        private let watchedControls = NSHashTable<UISwitch>.weakObjects()
 
-        /// The most recent events the label keeps: one touch is two (its start and its end), and a note or two.
-        private static let kept = 10
+        /// The most recent events the label keeps: one touch is two (its start and its end), the recognizers that
+        /// acted on it and the switch's control events, and a note or two.
+        private static let kept = 30
 
         /// Starts recording into `probe`'s label, watching `window` and every other window of the app's scenes, now
         /// and as they appear.
@@ -63,6 +68,13 @@
         func note(_ text: String) {
             guard AppEnvironment.isUITestLaunch else { return }
             append("note t=\(Self.time(ProcessInfo.processInfo.systemUptime)) \(text)")
+            // A screen's views need not be in a window yet when it appears: the windows are swept again on the main
+            // queue's next turn, so that what the screen shows is watched before a test touches it.
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    for window in Self.windows { UITestTouchRecord.shared.watchViews(in: window) }
+                }
+            }
         }
 
         fileprivate func record(_ phase: String, _ touches: Set<UITouch>, by observer: UIGestureRecognizer) {
@@ -71,19 +83,84 @@
                 let point = touch.location(in: touch.window)
                 let view = touch.view
                 var inSwitch = false
+                var scrollView: UIScrollView?
                 var ancestor = view
-                while let current = ancestor, !inSwitch {
-                    inSwitch = current is UISwitch
+                while let current = ancestor {
+                    if current is UISwitch { inSwitch = true }
+                    if scrollView == nil, let scrolling = current as? UIScrollView { scrollView = scrolling }
                     ancestor = current.superview
                 }
-                let recognizers = (touch.gestureRecognizers ?? []).filter { $0 !== observer }
-                    .map { Self.name(of: $0) }.joined(separator: ", ")
+                let delivered = (touch.gestureRecognizers ?? []).filter { $0 !== observer }
+                // Recognizers are normally watched before the touch, when a note or an earlier event swept the
+                // windows (`watchViews`); one met here for the first time is watched now, and an action it sent before
+                // this observer was given the touch is not in the record.
+                for recognizer in delivered { watch(recognizer) }
+                if let window = touch.window { watchViews(in: window) }
+                let recognizers =
+                    phase == "began"
+                    ? "recognizers [\(delivered.map { Self.name(of: $0) }.joined(separator: ", "))]"
+                    : "\(delivered.count) recognizers"
+                let scroll =
+                    scrollView.map {
+                        "scroll y \(Self.number($0.contentOffset.y))\($0.isTracking ? " tracking" : "")"
+                            + "\($0.isDragging ? " dragging" : "")\($0.isDecelerating ? " decelerating" : "")"
+                    } ?? "no scroll view"
                 append(
                     "\(phase) t=\(Self.time(touch.timestamp)) at (\(Self.number(point.x)), \(Self.number(point.y))) "
                         + "window \(touch.window.map { Self.name(of: $0) } ?? "none") view "
-                        + "\(view.map { Self.name(of: $0) } ?? "none") inSwitch \(inSwitch) recognizers [\(recognizers)]"
+                        + "\(view.map { Self.name(of: $0) } ?? "none") inSwitch \(inSwitch) \(scroll) \(recognizers)"
                 )
             }
+        }
+
+        /// Adds the record's action to `recognizer` (adding it again is ignored), so that every state it moves to that
+        /// sends actions (began, changed, ended, cancelled) is recorded.
+        private func watch(_ recognizer: UIGestureRecognizer) {
+            recognizer.addTarget(UITestTouchActions.shared, action: #selector(UITestTouchActions.recognizerActed(_:)))
+        }
+
+        /// Watches every recognizer of every view in `window`, and adds the record's actions to every switch there
+        /// not yet watched: its touch-down, touch-up, cancel and value-changed events.
+        private func watchViews(in window: UIWindow) {
+            var views: [UIView] = [window]
+            while let view = views.popLast() {
+                views.append(contentsOf: view.subviews)
+                for recognizer in view.gestureRecognizers ?? [] where !(recognizer is UITestTouchObserver) {
+                    watch(recognizer)
+                }
+                guard let control = view as? UISwitch, !watchedControls.contains(control) else { continue }
+                watchedControls.add(control)
+                let actions = UITestTouchActions.shared
+                control.addTarget(actions, action: #selector(UITestTouchActions.touchDown(_:)), for: .touchDown)
+                control.addTarget(actions, action: #selector(UITestTouchActions.touchUpInside(_:)), for: .touchUpInside)
+                control.addTarget(
+                    actions, action: #selector(UITestTouchActions.touchUpOutside(_:)), for: .touchUpOutside)
+                control.addTarget(actions, action: #selector(UITestTouchActions.touchCancel(_:)), for: .touchCancel)
+                control.addTarget(actions, action: #selector(UITestTouchActions.valueChanged(_:)), for: .valueChanged)
+            }
+        }
+
+        /// A recognizer's action. A change (a drag moving) is not recorded: a drag sends dozens, and the record keeps
+        /// the touch's start and end and what began, ended or cancelled.
+        fileprivate func acted(_ recognizer: UIGestureRecognizer) {
+            let state: String
+            switch recognizer.state {
+            case .possible: state = "possible"
+            case .began: state = "began"
+            case .changed: return
+            case .ended: state = "ended"
+            case .cancelled: state = "cancelled"
+            case .failed: state = "failed"
+            @unknown default: state = "unknown"
+            }
+            let view = recognizer.view.map { Self.name(of: $0) } ?? "none"
+            append(
+                "acted t=\(Self.time(ProcessInfo.processInfo.systemUptime)) \(Self.name(of: recognizer)) on \(view) "
+                    + state)
+        }
+
+        fileprivate func control(_ event: String, _ control: UISwitch) {
+            append("switch t=\(Self.time(ProcessInfo.processInfo.systemUptime)) \(event) isOn \(control.isOn)")
         }
 
         fileprivate func observe(_ window: UIWindow) {
@@ -130,6 +207,24 @@
         private static func number(_ value: CGFloat) -> String { "\((value * 10).rounded() / 10)" }
 
         private static func time(_ uptime: TimeInterval) -> String { "\((uptime * 100).rounded() / 100)" }
+    }
+
+    /// The target of the record's actions: recognizers' state changes and a switch's control events.
+    @MainActor
+    final class UITestTouchActions: NSObject {
+        static let shared = UITestTouchActions()
+
+        @objc func recognizerActed(_ recognizer: UIGestureRecognizer) { UITestTouchRecord.shared.acted(recognizer) }
+
+        @objc func touchDown(_ control: UISwitch) { UITestTouchRecord.shared.control("touchDown", control) }
+
+        @objc func touchUpInside(_ control: UISwitch) { UITestTouchRecord.shared.control("touchUpInside", control) }
+
+        @objc func touchUpOutside(_ control: UISwitch) { UITestTouchRecord.shared.control("touchUpOutside", control) }
+
+        @objc func touchCancel(_ control: UISwitch) { UITestTouchRecord.shared.control("touchCancel", control) }
+
+        @objc func valueChanged(_ control: UISwitch) { UITestTouchRecord.shared.control("valueChanged", control) }
     }
 
     /// Records every touch delivered to its window and recognises nothing: it cancels, delays and excludes no touch and

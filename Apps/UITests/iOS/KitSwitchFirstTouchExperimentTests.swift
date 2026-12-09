@@ -1,23 +1,29 @@
 import XCTest
 
 /// An experiment, not for merge: removed in the commit after its runs (docs/04-test-plan.md §5, the fourth rule). The
-/// first touch on the onboarding kit switch misses about one time in ten on a CI simulator; every later touch on the
-/// same screen took, at any point and for any length of press. Each sample here is one fresh launch and onboarding, and
-/// one touch on the switch made as `turnOn` makes it (at rest, 85% of the control's width), in one of three arms taken
-/// in turn, so that runner load falls on all three alike:
+/// first touch on the onboarding kit switch misses about one time in ten on a CI simulator. Each sample here is one
+/// fresh launch and onboarding, and one touch on the switch made as `turnOn` makes it (at rest, 85% of the control's
+/// width), in one of four arms taken in turn, so that runner load falls on all of them alike:
 ///
 /// - `first`: the switch where onboarding leaves it, near the window's foot, and the first touch since the kit appeared.
-/// - `afterNeutralTouch`: one tap on the Secret Key's text first (a touch that changes nothing), then the same touch at
-///   the same place. Differs from `first` only in not being the first touch.
-/// - `raised`: one bounded drag first (`drag(_:by:)`), moving the switch as far towards the window's middle as the form
-///   scrolls, then the touch. Differs from `afterNeutralTouch` only in where the switch is.
+/// - `draggedBack`: one bounded drag (`drag(_:by:)`) moving the switch as far towards the window's middle as the form
+///   scrolls, and one back, so that it is touched where `first` touches it, after the form has been dragged and later.
+/// - `lateNeutral`: three taps on the Secret Key's text first (touches that change nothing, and take about as long as
+///   the drags), then the touch where `first` makes it. Not dragged, but as late.
+/// - `raised`: one bounded drag first, then the touch with the switch higher up.
 ///
-/// A miss does not fail the sample: it is counted, with the app's touch record before and after and both trees. Run it
-/// with `--repeat`; a stalled query still ends the run.
+/// The first run (at 6aa3048: `first`, one neutral tap, `raised`) missed 1 in 14, 2 in 13 and 0 in 13, and every miss
+/// was a touch that reached the switch and changed nothing; `raised` was also the latest touch after the kit appeared.
+/// These arms separate the place, a drag of the form before the touch, and the time since the screen appeared.
+///
+/// A miss does not fail the sample: it is counted, with the app's touch record before and after (now with the
+/// recognizers that acted and the switch's control events) and both trees. Run it with `--repeat`; a stalled query
+/// still ends the run.
 final class KitSwitchFirstTouchExperimentTests: XCTestCase {
     enum Arm: String, CaseIterable {
         case first
-        case afterNeutralTouch
+        case draggedBack
+        case lateNeutral
         case raised
     }
 
@@ -47,8 +53,15 @@ final class KitSwitchFirstTouchExperimentTests: XCTestCase {
         switch arm {
         case .first:
             break
-        case .afterNeutralTouch:
-            secretKey.tap()
+        case .draggedBack:
+            if let frame = app.presentFrame(of: control) {
+                app.drag(row, by: frame.midY - app.frame.midY)
+                if let raised = app.settledFrame(of: control, identifier: "kit.confirmSaved") {
+                    app.drag(row, by: raised.midY - frame.midY)
+                }
+            }
+        case .lateNeutral:
+            for _ in 0..<3 { secretKey.tap() }
         case .raised:
             if let frame = app.presentFrame(of: control) {
                 app.drag(row, by: frame.midY - app.frame.midY)
