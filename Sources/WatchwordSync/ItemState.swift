@@ -348,9 +348,12 @@ struct ItemState {
 
         init(_ device: UUID) {
             let u = device.uuid
-            func word(_ bytes: UInt8...) -> UInt64 { bytes.reduce(0) { $0 << 8 | UInt64($1) } }
-            high = word(u.0, u.1, u.2, u.3, u.4, u.5, u.6, u.7)
-            low = word(u.8, u.9, u.10, u.11, u.12, u.13, u.14, u.15)
+            high =
+                UInt64(u.0) << 56 | UInt64(u.1) << 48 | UInt64(u.2) << 40 | UInt64(u.3) << 32
+                | UInt64(u.4) << 24 | UInt64(u.5) << 16 | UInt64(u.6) << 8 | UInt64(u.7)
+            low =
+                UInt64(u.8) << 56 | UInt64(u.9) << 48 | UInt64(u.10) << 40 | UInt64(u.11) << 32
+                | UInt64(u.12) << 24 | UInt64(u.13) << 16 | UInt64(u.14) << 8 | UInt64(u.15)
         }
 
         static func < (lhs: DeviceKey, rhs: DeviceKey) -> Bool {
