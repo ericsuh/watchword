@@ -1,0 +1,266 @@
+"""The fuzz fallback's time rules (`WatchwordFuzz mutate`, docs/04-test-plan.md §6.8), and the `fuzz` gate's failure
+summary.
+
+Where the toolchain has no libFuzzer runtime (Xcode 27), `mise run fuzz` falls back to `WatchwordFuzz mutate`, and the
+nightly job's length is whatever that run's clock says. Two rules bound it: an input that takes longer than the timeout
+is a finding, written out; and one still running some seconds after that is ended with the process by a watchdog
+thread, which names it (a corpus seed with its path, or a mutation with its number) and says how to run it again under
+the same bound. Building the harness takes minutes, so these tests compile only the file that holds those rules,
+`Fuzz/Sources/WatchwordFuzz/Mutate.swift` (Foundation and Synchronization alone), beside a small driver whose stand-in
+target sleeps for the number of milliseconds an input spells. The watchdog is about wall-clock time, so the inputs
+really sleep: about seven seconds in all, with the grace shortened from the task's 10 seconds to 300 milliseconds.
+
+The compile needs `swiftc`, which nothing else in test:scripts does: these tests skip without it, except under GitHub
+Actions, where the `lint` job runs on Xcode and a skip would be a gate that tests nothing."""
+
+import os
+import platform
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import support  # noqa: E402
+
+MUTATE = os.path.join(support.ROOT, "Fuzz", "Sources", "WatchwordFuzz", "Mutate.swift")
+GATE = os.path.join(support.ROOT, "mise-tasks", "ci", "gate")
+
+# `driver parse <budget> <options and paths>` prints what `Budget` and `MutateOptions` made of them, or the error.
+# `driver run <budget> <seed> <grace ms> <mutations> <options and paths>` runs `MutateRun` over the corpus files named,
+# with mutations that cycle through the comma-separated list; every input is the number of milliseconds the stand-in
+# target sleeps on it.
+DRIVER = r"""
+import Foundation
+
+@main
+enum Driver {
+    static func main() {
+        var arguments = Array(CommandLine.arguments.dropFirst())
+        let mode = arguments.removeFirst()
+        guard let budget = Budget(arguments.removeFirst()) else {
+            print("bad budget")
+            exit(2)
+        }
+        if mode == "parse" {
+            do {
+                let options = try MutateOptions(arguments)
+                let timeout = options.timeout.map { String($0) } ?? "none"
+                print("\(budget) timeout=\(timeout) prefix=\(options.artifactPrefix ?? "none") paths=\(options.paths)")
+            } catch {
+                print(error)
+                exit(2)
+            }
+            return
+        }
+        let seed = UInt64(arguments.removeFirst())!
+        let grace = Duration.milliseconds(Int(arguments.removeFirst())!)
+        let mutations = arguments.removeFirst().split(separator: ",").map { Array($0.utf8) }
+        let options = try! MutateOptions(arguments)
+        let corpus = options.paths.map { (path: $0, bytes: Array(FileManager.default.contents(atPath: $0)!)) }
+        var made = 0
+        var run = MutateRun(target: "stand-in", budget: budget, seed: seed, options: options)
+        run.grace = grace
+        let passed = run.run(
+            corpus: corpus,
+            next: {
+                defer { made += 1 }
+                return mutations[made % mutations.count]
+            },
+            through: { bytes in
+                Thread.sleep(forTimeInterval: Double(String(decoding: bytes, as: UTF8.self))! / 1000)
+            })
+        exit(passed ? 0 : 1)
+    }
+}
+"""
+
+
+class FuzzFallbackTests(support.ScriptTestCase):
+    @classmethod
+    def setUpClass(cls):
+        compiler = shutil.which("swiftc")
+        if compiler is None:
+            if os.environ.get("GITHUB_ACTIONS") == "true":
+                raise AssertionError("swiftc is not on PATH, and CI must run the fuzz fallback's tests")
+            raise unittest.SkipTest("swiftc is not on PATH")
+        cls.build = tempfile.mkdtemp(prefix="watchword-script-test-fuzz-")
+        cls.addClassCleanup(shutil.rmtree, cls.build, ignore_errors=True)
+        with open(os.path.join(cls.build, "Driver.swift"), "w", encoding="utf-8") as handle:
+            handle.write(DRIVER)
+        cls.driver = os.path.join(cls.build, "driver")
+        command = [compiler, "-parse-as-library", "-o", cls.driver, MUTATE, os.path.join(cls.build, "Driver.swift")]
+        if sys.platform == "darwin":
+            # The harness's own floor (Fuzz/Package.swift), whatever the compiler would assume: `Atomic` needs macOS 15.
+            command += ["-target", f"{platform.machine()}-apple-macosx15.0"]
+        done = subprocess.run(
+            command,
+            cwd=cls.build,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if done.returncode != 0:
+            raise AssertionError(f"the driver did not compile:\n{done.stdout}{done.stderr}")
+
+    def corpus(self, *sleeps):
+        """Corpus files, one per input, each spelling the milliseconds the stand-in sleeps on it."""
+        return [self.write(os.path.join("corpus", f"seed-{index}"), str(sleep)) for index, sleep in enumerate(sleeps)]
+
+    def drive(self, *arguments):
+        """Runs the driver, and returns what it did and how many seconds it took."""
+        began = time.monotonic()
+        done = self.run_process([self.driver, *arguments])
+        return done, time.monotonic() - began
+
+    def test_budgets_and_options_are_parsed_or_refused(self):
+        accepted = {
+            ("112s", "--timeout", "30", "--artifact-prefix", "artifacts/csv-", "Fuzz/Corpus/csv"): (
+                'seconds(112) timeout=30 prefix=artifacts/csv- paths=["Fuzz/Corpus/csv"]'
+            ),
+            ("1000", "a", "b"): 'mutations(1000) timeout=none prefix=none paths=["a", "b"]',
+            ("0", "a"): 'mutations(0) timeout=none prefix=none paths=["a"]',
+        }
+        for arguments, parsed in accepted.items():
+            done, _ = self.drive("parse", *arguments)
+            self.assertEqual((done.returncode, done.stdout.strip()), (0, parsed), arguments)
+        refused = [
+            ("s", "a"),
+            ("-1s", "a"),
+            ("1.5s", "a"),
+            ("-3", "a"),
+            ("1m", "a"),
+            ("1s", "--timeout", "0", "a"),
+            ("1s", "--timeout", "-1", "a"),
+            ("1s", "--timeout", "x", "a"),
+            ("1s", "a", "--timeout"),
+            ("1s", "a", "--artifact-prefix"),
+            ("1s",),
+            ("1s", "--timeout", "30"),
+        ]
+        for arguments in refused:
+            done, _ = self.drive("parse", *arguments)
+            self.assertEqual(done.returncode, 2, arguments)
+            self.assertIn(done.stdout.strip(), ("bad budget", "bad arguments"), arguments)
+
+    def test_a_run_longer_than_the_limit_is_not_ended_while_each_input_returns_in_time(self):
+        """The watchdog's limit is per input: two seconds of quick inputs outlast the 1.3 s limit and pass."""
+        seeds = self.corpus(0)
+        done, took = self.drive("run", "2s", "7", "300", "100", "--timeout", "1", *seeds)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.stderr, "")
+        self.assertRegex(done.stdout, r"^stand-in: replayed 1 inputs, then [0-9]+ mutations \(seed 7\) in 2\.[0-9]+s")
+        self.assertGreater(took, 2)
+
+    def test_a_seed_slower_than_the_timeout_is_a_finding_written_out_with_a_bounded_replay(self):
+        seeds = self.corpus(0, 1200)
+        prefix = self.path("artifacts", "stand-in-")
+        os.makedirs(self.path("artifacts"))
+        done, _ = self.drive(
+            "run", "30s", "7", "5000", "0", "--timeout", "1", "--artifact-prefix", prefix, *seeds
+        )
+        self.assertEqual(done.returncode, 1)
+        artifact = prefix + "timeout-seed-1"
+        self.assertRegex(
+            done.stderr,
+            r"^stand-in: corpus seed 1 \(" + re.escape(seeds[1]) + r"\) took 1\.[0-9]+s, past the timeout of 1s \("
+            + re.escape(artifact)
+            + r"\)\. Replay it, bounded by the same timeout: WatchwordFuzz mutate stand-in 0 7 --timeout 1 "
+            + re.escape(artifact)
+            + "\n$",
+        )
+        with open(artifact, encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), "1200")
+        self.assertNotIn("mutations", done.stdout)
+
+    def test_a_seed_that_does_not_return_is_ended_named_and_replayed_alone(self):
+        seeds = self.corpus(0, 60000)
+        prefix = self.path("stand-in-")
+        done, took = self.drive("run", "30s", "7", "300", "0", "--timeout", "1", "--artifact-prefix", prefix, *seeds)
+        self.assertEqual(done.returncode, 1)
+        self.assertLess(took, 10)
+        self.assertEqual(
+            done.stderr,
+            f"stand-in: corpus seed 1 ({seeds[1]}) is still running 1.3s after it began, past the timeout of 1s: an "
+            "input that does not return is a finding. Replay it, bounded by the same timeout: WatchwordFuzz mutate "
+            f"stand-in 0 7 --timeout 1 {seeds[1]}\n",
+        )
+        self.assertFalse([name for name in os.listdir(self.scratch) if name.startswith("stand-in-")])
+
+    def test_a_mutation_that_does_not_return_is_ended_named_and_replayed_by_count(self):
+        """With a time budget: the third mutation hangs, and the replay's count runs the two before it, then it."""
+        seeds = self.corpus(0, 5)
+        done, took = self.drive("run", "30s", "7", "300", "0,0,60000", "--timeout", "1", *seeds)
+        self.assertEqual(done.returncode, 1)
+        self.assertLess(took, 10)
+        self.assertEqual(
+            done.stderr,
+            "stand-in: mutation 2 (random seed 7) is still running 1.3s after it began, past the timeout of 1s: an "
+            "input that does not return is a finding. Replay it, bounded by the same timeout: WatchwordFuzz mutate "
+            f"stand-in 3 7 --timeout 1 {seeds[0]} {seeds[1]}\n",
+        )
+
+    def test_a_replay_by_count_is_bounded_too(self):
+        """The command a hang prints is itself watched: with a timeout, a count budget ends a hang as a time budget
+        does."""
+        seeds = self.corpus(0)
+        done, took = self.drive("run", "1000000000", "7", "300", "0,60000", "--timeout", "1", *seeds)
+        self.assertEqual(done.returncode, 1)
+        self.assertLess(took, 10)
+        self.assertIn("stand-in: mutation 1 (random seed 7) is still running 1.3s after it began", done.stderr)
+        self.assertIn("WatchwordFuzz mutate stand-in 2 7 --timeout 1 " + seeds[0] + "\n", done.stderr)
+
+
+class FuzzGateSummaryTests(support.ScriptTestCase):
+    """`ci:gate fuzz`, as mac-run.yml runs it, against a stand-in `mise` that prints a failed fallback run's lines.
+    Whoever reads a Mac run may see only the log's tail, so the summary must carry the lines that name the inputs, not
+    only the `::error::` line that names the targets. The lines' wording is the one FuzzFallbackTests pins."""
+
+    FINDINGS = [
+        "amplify: corpus seed 3 (Fuzz/Corpus/amplify/cxf-items) took 31.2s, past the timeout of 30s "
+        "(artifacts/amplify-timeout-seed-3). Replay it, bounded by the same timeout: WatchwordFuzz mutate amplify 0 1 "
+        "--timeout 30 artifacts/amplify-timeout-seed-3",
+        "csv: mutation 4021 (random seed 1) is still running 40.0s after it began, past the timeout of 30s: an input "
+        "that does not return is a finding. Replay it, bounded by the same timeout: WatchwordFuzz mutate csv 4022 1 "
+        "--timeout 30 Fuzz/Corpus/csv",
+    ]
+
+    def gate(self, xcode):
+        lines = ["===== replay and mutate amplify (112s) ====="] + self.FINDINGS
+        lines.append("::error::Fuzz targets with findings: amplify csv (inputs in artifacts/)")
+        script = "#!/bin/sh\necho \"$*\" >> \"$STUB_LOG\"\n"
+        script += "".join(f"echo '{line}'\n" for line in lines) + "exit 1\n"
+        self.install("mise", script)
+        return self.run_process(
+            ["bash", GATE],
+            STUB_LOG=self.path("mise.log"),
+            usage_gate="fuzz",
+            usage_platform="macos",
+            usage_appearance="light",
+            usage_device="iphone",
+            usage_xcode=xcode,
+            usage_log=self.path("gate.log"),
+        )
+
+    def test_a_failed_fuzz_gate_ends_with_the_lines_that_name_the_inputs(self):
+        done = self.gate("27.0")
+        self.assertEqual(done.returncode, 1)
+        self.assertEqual(self.read("mise.log"), "run fuzz --max-total-time 1800\n")
+        header = "=== Failure summary: mise run fuzz --max-total-time 1800 (exit 1) ==="
+        self.assertIn(header, done.stdout)
+        summary = done.stdout.split(header, 1)[1].strip().splitlines()
+        error = "::error::Fuzz targets with findings: amplify csv (inputs in artifacts/)"
+        self.assertEqual(summary, self.FINDINGS + [error])
+
+    def test_the_fuzz_gate_is_refused_on_xcode_16_4(self):
+        done = self.gate("16.4")
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("security-nightly.yml runs fuzz on Xcode 27.0 (xcode-27) only", done.stdout)
+        self.assertFalse(os.path.exists(self.path("mise.log")))
+
+
+if __name__ == "__main__":
+    unittest.main()

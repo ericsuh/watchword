@@ -1,0 +1,250 @@
+#if !WATCHWORD_LIBFUZZER
+    import Foundation
+    import Synchronization
+
+    // The fallback's run (`WatchwordFuzz mutate`, docs/04-test-plan.md §6.8): its arguments, and the corpus replay
+    // and mutations under libFuzzer's two time rules. It needs only Foundation and Synchronization, so
+    // Tests/ScriptTests/test_fuzz_fallback.py compiles this file alone beside a stand-in target that sleeps, and runs
+    // the timeout and the watchdog in CI without building the harness.
+
+    struct Usage: Error, CustomStringConvertible {
+        var description: String { "bad arguments" }
+    }
+
+    /// How long `mutate` runs: a number of mutations, which replays exactly, or seconds of wall-clock time (`112s`, a
+    /// sixteenth of the nightly's 1800), which is what `mise run fuzz` passes. A count is no time budget: an input of
+    /// `amplify` costs several thousand times one of `csv`, so the count the task once derived from its budget ran
+    /// `amplify` for 86 minutes and the nightly job into its 90-minute timeout on a slow runner.
+    enum Budget: Equatable {
+        case mutations(Int)
+        case seconds(Int)
+
+        init?(_ text: String) {
+            if text.hasSuffix("s") {
+                guard let seconds = Int(text.dropLast()), seconds >= 0 else { return nil }
+                self = .seconds(seconds)
+            } else {
+                guard let mutations = Int(text), mutations >= 0 else { return nil }
+                self = .mutations(mutations)
+            }
+        }
+
+        func allowsAnother(after mutations: Int, elapsed: Duration) -> Bool {
+            switch self {
+            case .mutations(let limit): mutations < limit
+            case .seconds(let limit): elapsed < .seconds(limit)
+            }
+        }
+    }
+
+    /// `mutate`'s options, then the corpus paths.
+    struct MutateOptions {
+        /// libFuzzer's `-timeout`, in seconds: an input that takes longer is a finding, written to `artifactPrefix`,
+        /// and one still running 10 seconds after that is ended with the process.
+        var timeout: Int?
+        var artifactPrefix: String?
+        var paths: [String] = []
+
+        init(_ arguments: [String]) throws {
+            var remaining = arguments[...]
+            while let argument = remaining.popFirst() {
+                switch argument {
+                case "--timeout":
+                    guard let value = remaining.popFirst(), let seconds = Int(value), seconds > 0 else {
+                        throw Usage()
+                    }
+                    timeout = seconds
+                case "--artifact-prefix":
+                    guard let value = remaining.popFirst() else { throw Usage() }
+                    artifactPrefix = value
+                default:
+                    paths.append(argument)
+                }
+            }
+            guard !paths.isEmpty else { throw Usage() }
+        }
+    }
+
+    /// One `mutate` run of one target.
+    struct MutateRun {
+        var target: String
+        var budget: Budget
+        var seed: UInt64
+        var options: MutateOptions
+        /// How long past the timeout an input may run before the watchdog ends the process: 10 seconds, so that a run
+        /// with a time budget ends within its share plus the timeout plus 10 seconds. The script test shortens it.
+        var grace = Duration.seconds(10)
+
+        /// Replays `corpus` through `body`, then the mutations `next` makes until `budget` is spent; false when an
+        /// input ran past the timeout (a finding, as under libFuzzer). The clock is read before every input, so a time
+        /// budget is overrun by at most one input, and with a timeout the watchdog bounds that input.
+        func run(corpus: [(path: String, bytes: [UInt8])], next: () -> [UInt8], through body: ([UInt8]) -> Void)
+            -> Bool
+        {
+            var inputs = TimedInputs(
+                watch: InputWatch(
+                    target: target, seed: seed, corpus: corpus.map(\.path), paths: options.paths,
+                    timeout: options.timeout),
+                artifactPrefix: options.artifactPrefix, grace: grace)
+            defer { inputs.finish() }
+            // The whole corpus, whatever the budget: it is the regression check.
+            for (index, (_, bytes)) in corpus.enumerated() where !inputs.run(index, bytes, through: body) {
+                return false
+            }
+            var mutations = 0
+            while budget.allowsAnother(after: mutations, elapsed: inputs.elapsed) {
+                guard inputs.run(corpus.count + mutations, next(), through: body) else { return false }
+                mutations += 1
+            }
+            print(
+                "\(target): replayed \(corpus.count) inputs, then \(mutations) mutations (seed \(seed)) in "
+                    + "\(seconds(inputs.elapsed))s; slowest input \(seconds(inputs.slowest))s")
+            return true
+        }
+    }
+
+    /// Runs inputs one at a time and times each: one that takes longer than the timeout is reported and written out.
+    struct TimedInputs {
+        let watch: InputWatch
+        let artifactPrefix: String?
+        let grace: Duration
+        private var watching = false
+        private(set) var slowest = Duration.zero
+
+        init(watch: InputWatch, artifactPrefix: String?, grace: Duration) {
+            self.watch = watch
+            self.artifactPrefix = artifactPrefix
+            self.grace = grace
+        }
+
+        var elapsed: Duration { watch.start.duration(to: watch.clock.now) }
+
+        /// Runs `bytes`, the input at `position` (see `InputWatch.position`), through `body`; false when it took longer
+        /// than the timeout, after reporting it and writing it out.
+        mutating func run(_ position: Int, _ bytes: [UInt8], through body: ([UInt8]) -> Void) -> Bool {
+            let began = watch.clock.now
+            watch.began.store(nanoseconds(watch.start.duration(to: began)), ordering: .relaxed)
+            watch.position.store(position, ordering: .releasing)
+            if !watching, let timeout = watch.timeout {
+                watching = true
+                watch.startWatchdog(after: .seconds(timeout) + grace)
+            }
+            body(bytes)
+            let took = began.duration(to: watch.clock.now)
+            slowest = max(slowest, took)
+            guard let timeout = watch.timeout, took > .seconds(timeout) else { return true }
+            var message = "\(watch.target): \(watch.name(of: position)) took \(seconds(took))s, past the timeout of "
+            message += "\(timeout)s"
+            var replay = watch.replay(of: position)
+            if let prefix = artifactPrefix {
+                let kind = position < watch.corpus.count ? "seed" : "mutation"
+                let path = "\(prefix)timeout-\(kind)-\(watch.index(of: position))"
+                if (try? Data(bytes).write(to: URL(fileURLWithPath: path))) != nil {
+                    message += " (\(path))"
+                    replay = watch.replay(file: path)
+                }
+            }
+            message += ". Replay it, bounded by the same timeout: \(replay)\n"
+            FileHandle.standardError.write(Data(message.utf8))
+            return false
+        }
+
+        /// No input is running any more: the watchdog stands down.
+        func finish() {
+            watch.position.store(.max, ordering: .releasing)
+        }
+    }
+
+    /// Which input is running, published for a watchdog thread, because the thread that runs an input cannot report
+    /// on itself while it is stuck; and what each input is called and how it is replayed.
+    final class InputWatch: Sendable {
+        let target: String
+        let seed: UInt64
+        /// The corpus files in the order they are replayed.
+        let corpus: [String]
+        /// The paths `mutate` was given. A replay of a mutation needs them again: mutations are drawn from the files
+        /// under them.
+        let paths: [String]
+        let timeout: Int?
+        let clock = ContinuousClock()
+        let start: ContinuousClock.Instant
+        /// The input running: below `corpus.count`, that corpus seed; from there on, mutation `position -
+        /// corpus.count`; `Int.max` once the run is over.
+        let position = Atomic<Int>(-1)
+        /// When it began, in nanoseconds after `start`. Stored before `position` (releasing), so a watchdog that has
+        /// loaded a position (acquiring) loads that input's start or a later one, never an earlier: it can end an
+        /// input late by a sleep's slack, never early.
+        let began = Atomic<Int>(0)
+
+        init(target: String, seed: UInt64, corpus: [String], paths: [String], timeout: Int?) {
+            self.target = target
+            self.seed = seed
+            self.corpus = corpus
+            self.paths = paths
+            self.timeout = timeout
+            start = clock.now
+        }
+
+        func index(of position: Int) -> Int {
+            position < corpus.count ? position : position - corpus.count
+        }
+
+        func name(of position: Int) -> String {
+            position < corpus.count
+                ? "corpus seed \(position) (\(corpus[position]))"
+                : "mutation \(position - corpus.count) (random seed \(seed))"
+        }
+
+        /// A `mutate` command that runs the input at `position` again, last, under the same timeout. A mutation's
+        /// count runs the mutations before it first, because each is drawn from the same seeded stream; a corpus seed
+        /// is replayed alone, as a corpus of one with no mutations.
+        func replay(of position: Int) -> String {
+            guard position >= corpus.count else { return replay(file: corpus[position]) }
+            let count = position - corpus.count + 1
+            return "WatchwordFuzz mutate \(target) \(count) \(seed)\(timeoutOption) \(paths.joined(separator: " "))"
+        }
+
+        func replay(file: String) -> String {
+            "WatchwordFuzz mutate \(target) 0 \(seed)\(timeoutOption) \(file)"
+        }
+
+        private var timeoutOption: String { timeout.map { " --timeout \($0)" } ?? "" }
+
+        /// Starts a thread that ends the process, naming the input, should one still be running `limit` after it
+        /// began. So with a time budget a run ends within its share plus `limit`, and a replay by count cannot hang.
+        func startWatchdog(after limit: Duration) {
+            Thread.detachNewThread { [self] in
+                while true {
+                    let running = position.load(ordering: .acquiring)
+                    if running == .max { return }
+                    let due = Duration.nanoseconds(began.load(ordering: .relaxed)) + limit
+                    let left = due - start.duration(to: clock.now)
+                    if left > .zero {
+                        Thread.sleep(forTimeInterval: seconds(left))
+                    } else if position.load(ordering: .acquiring) == running {
+                        FileHandle.standardError.write(
+                            Data(
+                                """
+                                \(target): \(name(of: running)) is still running \(seconds(limit))s after it began, \
+                                past the timeout of \(timeout ?? 0)s: an input that does not return is a finding. \
+                                Replay it, bounded by the same timeout: \(replay(of: running))
+
+                                """.utf8))
+                        exit(1)
+                    }
+                }
+            }
+        }
+    }
+
+    /// Seconds, to the millisecond.
+    func seconds(_ duration: Duration) -> Double {
+        let (seconds, attoseconds) = duration.components
+        return (Double(seconds) + Double(attoseconds / 1_000_000_000_000_000) / 1000)
+    }
+
+    func nanoseconds(_ duration: Duration) -> Int {
+        let (seconds, attoseconds) = duration.components
+        return Int(seconds) * 1_000_000_000 + Int(attoseconds / 1_000_000_000)
+    }
+#endif

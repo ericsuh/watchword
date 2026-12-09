@@ -56,108 +56,14 @@
             }
         }
 
-        struct Usage: Error, CustomStringConvertible {
-            var description: String { "bad arguments" }
-        }
-
         struct UnknownTarget: Error, CustomStringConvertible {
             var name: String
             var description: String { "no target named \(name)" }
         }
 
-        /// How long `mutate` runs: a number of mutations (`240000`), which replays exactly, or seconds of wall-clock
-        /// time (`112s`), which is what `mise run fuzz` passes. A count is no time budget: one input of `amplify`
-        /// costs a thousand times one of `csv`, so the count the task once derived from its budget ran `amplify` for
-        /// 86 minutes and the nightly job into its 90-minute timeout on a slow runner.
-        enum Budget {
-            case mutations(Int)
-            case seconds(Int)
-
-            init?(_ text: String) {
-                if text.hasSuffix("s") {
-                    guard let seconds = Int(text.dropLast()), seconds >= 0 else { return nil }
-                    self = .seconds(seconds)
-                } else {
-                    guard let mutations = Int(text), mutations >= 0 else { return nil }
-                    self = .mutations(mutations)
-                }
-            }
-
-            func allowsAnother(after mutations: Int, elapsed: Duration) -> Bool {
-                switch self {
-                case .mutations(let limit): mutations < limit
-                case .seconds(let limit): elapsed < .seconds(limit)
-                }
-            }
-        }
-
-        /// `mutate`'s options, then the corpus paths.
-        struct MutateOptions {
-            /// libFuzzer's `-timeout`: an input that takes longer is a finding, written to `artifactPrefix`.
-            var timeout: Duration?
-            var artifactPrefix: String?
-            var paths: [String] = []
-
-            init(_ arguments: [String]) throws {
-                var remaining = arguments[...]
-                while let argument = remaining.popFirst() {
-                    switch argument {
-                    case "--timeout":
-                        guard let value = remaining.popFirst(), let seconds = Int(value), seconds > 0 else {
-                            throw Usage()
-                        }
-                        timeout = .seconds(seconds)
-                    case "--artifact-prefix":
-                        guard let value = remaining.popFirst() else { throw Usage() }
-                        artifactPrefix = value
-                    default:
-                        paths.append(argument)
-                    }
-                }
-                guard !paths.isEmpty else { throw Usage() }
-            }
-        }
-
-        /// Replays the corpus through `target`, then mutates it until `budget` is spent; false when an input ran past
-        /// the timeout (a finding, as under libFuzzer). The clock is read before every input, so a time budget is
-        /// overrun by at most one input, which the timeout bounds; and with both, a deadline thread ends the process
-        /// should an input never return at all, so `mise run fuzz` finishes in its budget on any runner.
+        /// Replays the corpus through `target`, then mutates it until `budget` is spent (`MutateRun`); false on a
+        /// finding.
         private static func mutate(_ target: FuzzTarget, budget: Budget, seed: UInt64, options: MutateOptions) -> Bool {
-            let clock = ContinuousClock()
-            let start = clock.now
-            if case .seconds(let seconds) = budget, let timeout = options.timeout {
-                let name = target.rawValue
-                let limit = Duration.seconds(seconds) + timeout + .seconds(10)
-                Thread.detachNewThread {
-                    Thread.sleep(forTimeInterval: Replay.seconds(limit))
-                    FileHandle.standardError.write(
-                        Data(
-                            """
-                            \(name): still running \(Replay.seconds(limit))s after it started, past its budget and the \
-                            per-input timeout: an input that does not return is a finding (seed \(seed); replay the \
-                            mutations by count to find it)
-
-                            """.utf8))
-                    exit(1)
-                }
-            }
-            var slowest = Duration.zero
-            /// Runs one input; false when it took longer than the timeout, after writing it out.
-            func run(_ bytes: [UInt8], _ label: String) -> Bool {
-                let began = clock.now
-                target.run(bytes)
-                let took = began.duration(to: clock.now)
-                slowest = max(slowest, took)
-                guard let timeout = options.timeout, took > timeout else { return true }
-                var message = "\(target.rawValue): \(label) took \(Replay.seconds(took))s, past the timeout of "
-                message += "\(Replay.seconds(timeout))s"
-                if let prefix = options.artifactPrefix {
-                    let path = "\(prefix)timeout-\(label.replacingOccurrences(of: " ", with: "-"))"
-                    message += (try? Data(bytes).write(to: URL(fileURLWithPath: path))) != nil ? " (\(path))" : ""
-                }
-                FileHandle.standardError.write(Data((message + "\n").utf8))
-                return false
-            }
             let corpus: [(path: String, bytes: [UInt8])]
             do {
                 corpus = try files(under: options.paths)
@@ -165,26 +71,9 @@
                 FileHandle.standardError.write(Data("\(error)\n".utf8))
                 return false
             }
-            // The whole corpus, whatever the budget: it is the regression check.
-            for (index, (_, bytes)) in corpus.enumerated() where !run(bytes, "seed \(index)") {
-                return false
-            }
             var mutator = Mutator(seed: seed, corpus: corpus.map(\.bytes))
-            var mutations = 0
-            while budget.allowsAnother(after: mutations, elapsed: start.duration(to: clock.now)) {
-                guard run(mutator.next(), "mutation \(mutations)") else { return false }
-                mutations += 1
-            }
-            print(
-                "\(target.rawValue): replayed \(corpus.count) inputs, then \(mutations) mutations (seed \(seed)) in "
-                    + "\(seconds(start.duration(to: clock.now)))s; slowest input \(seconds(slowest))s")
-            return true
-        }
-
-        /// Seconds, to the millisecond.
-        static func seconds(_ duration: Duration) -> Double {
-            let (seconds, attoseconds) = duration.components
-            return (Double(seconds) + Double(attoseconds / 1_000_000_000_000_000) / 1000)
+            let run = MutateRun(target: target.rawValue, budget: budget, seed: seed, options: options)
+            return run.run(corpus: corpus, next: { mutator.next() }, through: target.run)
         }
 
         private static func target(_ name: String) throws -> FuzzTarget {

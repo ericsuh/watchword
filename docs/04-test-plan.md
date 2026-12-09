@@ -1461,15 +1461,29 @@ finding on any toolchain, and mutates a corpus blindly; the task falls back to t
 the toolchain has no libFuzzer runtime (`--require` fails instead).
 
 The time budget is a bound on the run, in both modes: `mise run fuzz --max-total-time <T>` ends within `T` plus the
-builds plus at most 40 seconds a target, whatever the runner's speed. Each target stops at its share of `T` by a
-monotonic clock, read before every input, never after a count of inputs: an input of `amplify` costs a thousand times
-one of `csv`, and the count the fallback once derived from the budget (2,000 a second) ran `amplify` alone for 86
-minutes, so the nightly job finished at 82 to 90 minutes and was cancelled at its 90-minute limit on nine nights of
-the same commit. An input that runs past the per-input timeout (30 seconds, libFuzzer's `-timeout`) is a finding in
-the fallback as under libFuzzer, written to `artifacts/<target>-timeout-…`, and a target that has not returned by its
-share plus the timeout plus 10 seconds is ended and reported, so a hang is a finding and never a job timeout. The
-fallback's mutations are a sequence fixed by `--seed`; the budget decides only how far along it a run gets, so a trap
-there replays by running that seed for a count (`WatchwordFuzz mutate <target> <count> <seed> <corpus>`).
+builds plus a bounded overrun a target, whatever the runner's speed. Each target stops at its share of `T` by a
+monotonic clock, read before every input, never after a count of inputs: an input of `amplify` costs several thousand
+times one of `csv` (24 ms against 4.5 µs on a Mac runner), and the count the fallback once derived from the budget
+(2,000 a second) ran `amplify` alone for 86 minutes, so the nightly job finished at 82 to 90 minutes and was cancelled
+at its 90-minute limit on nine nights of the same commit. An input that runs past the per-input timeout (30 seconds,
+libFuzzer's `-timeout`) is a finding in the fallback as under libFuzzer, written to `artifacts/<target>-timeout-…`. The
+overrun differs by mode. In the fallback a watchdog thread ends the process when an input is still running 10 seconds
+after the timeout, so a target ends within its share plus 40 seconds; the input it ends is named (a corpus seed with
+its path, or a mutation with its number), because a hung input never returns to be written out. Under libFuzzer the
+timeout is checked by an alarm every `timeout/2 + 1` seconds, so a unit that starts just before the share ends can run
+about 46 seconds before it is ended: under a minute a target. Either way a hang is a finding and never a job timeout.
+
+The fallback's mutations are a sequence fixed by `--seed`; the budget decides only how far along it a run gets. Every
+replay it suggests is bounded by the same timeout, so a replay of a hang ends too: a corpus seed or a timeout artifact
+replays alone (`WatchwordFuzz mutate <target> 0 <seed> --timeout 30 <file>`), and a mutation by a count that runs the
+mutations before it and then it (`WatchwordFuzz mutate <target> <n + 1> <seed> --timeout 30 <corpus>`), which the
+timeout or hang message prints in full. A trap prints no count, so it replays with a count larger than any run reaches
+(a 112-second share reaches up to 89 million), and the run stops at the trap (`mise-tasks/fuzz` has the command). The
+fallback's time rules are tested without building the harness: `test:scripts` compiles the file that holds them
+(`Fuzz/Sources/WatchwordFuzz/Mutate.swift`) beside a stand-in target that sleeps, and checks the parsing of budgets
+and options, a slow seed written out, a hung seed and a hung mutation ended and named with their replay commands, a
+replay by count ended in the same way, and a long run of quick inputs left alone
+[`Tests/ScriptTests/test_fuzz_fallback.py`].
 
 Item payloads are JSON decoded by
 Foundation after authentication (§5), so there is no CBOR item decoder to fuzz; the canonical CBOR encoder
@@ -1763,7 +1777,10 @@ run, and its strict build skips with a warning on a compiler older than Swift 6.
   planted bypass, and a manifest that reads its environment or leaves Swift 6 mode); the app tasks with a stand-in
   `xcodebuild` that checks packages out with real git (no build unless the checkouts are the pinned commits,
   unchanged; every call given the source-packages directory; a Release product holding a Debug-only marker); and `cloud-setup.sh` with stand-ins for `curl` and `gpg`
-  (a tarball that does not verify installs nothing and tries nothing else). The job then runs the two audits that
+  (a tarball that does not verify installs nothing and tries nothing else). They also compile the fuzz fallback's
+  time rules with `swiftc` beside a stand-in target that sleeps (§6.8; the one script test that needs a compiler,
+  skipped without one except under GitHub Actions), and run `ci:gate fuzz` against a stand-in `mise` (the failure
+  summary carries the lines that name a slow or hung input). The job then runs the two audits that
   need no build [`lint`, `test:scripts`, `audit:actions`, `audit:mise-pins`].
 - `app-tests`: `xcodebuild test` for the macOS app and the iOS simulator on `xcode-27`: one leg for macOS, and the
   iOS UI tests split over four legs that run side by side, because one simulator running them all took longer than a

@@ -14,8 +14,13 @@
 #   swift build --package-path Fuzz -c release --product WatchwordFuzz
 #   Fuzz/.build/release/WatchwordFuzz replay <target> artifacts/<file>
 #
-# The fallback's mutations are a sequence fixed by --seed; a trap there is reproduced by running the same seed for a
-# count of mutations instead of a time (`WatchwordFuzz mutate <target> 10000000 <seed> Fuzz/Corpus/<target>`).
+# A timeout artifact (artifacts/<target>-timeout-…) is replayed with a bound, so that a hang ends:
+# `WatchwordFuzz mutate <target> 0 1 --timeout 30 artifacts/<file>` replays that one file under the per-input timeout.
+#
+# The fallback's mutations are a sequence fixed by --seed. A trap there prints no count, so it is reproduced by running
+# the same seed for a count larger than any run reaches (a 112 s share reaches up to 89 million) and letting the run
+# stop at the trap: `WatchwordFuzz mutate <target> 1000000000 <seed> --timeout 30 Fuzz/Corpus/<target>`. An input past
+# the timeout, or one that never returns, prints its own replay command, with the exact count.
 set -euo pipefail
 
 if [ ! -d Fuzz ]; then
@@ -80,10 +85,11 @@ else
   fi
   echo "::warning::$message; replaying the seed corpus and mutating it blindly instead. That is a regression check, not fuzzing."
   # Each target stops at its share by the clock, as under libFuzzer, never after a count of inputs: one input of
-  # `amplify` costs a thousand times one of `csv`, and the count this once passed (2000 a second of budget) ran
+  # `amplify` costs several thousand times one of `csv`, and the count this once passed (2000 a second of budget) ran
   # `amplify` alone for 86 minutes, into the nightly job's 90-minute timeout on any runner a little slower. The clock is
-  # read before every input; an input past libFuzzer's -timeout is a finding written to artifacts/, and one that never
-  # returns is ended by the tool's deadline (share + timeout + 10 s), so the run's length does not depend on the runner.
+  # read before every input; an input past libFuzzer's -timeout is a finding written to artifacts/, and one still
+  # running 10 s after that is ended by the tool's watchdog and named, so a target ends within its share + 40 s and the
+  # run's length does not depend on the runner.
   for name in "${targets[@]}"; do
     echo "===== replay and mutate $name (${per_target}s) ====="
     "$replay" mutate "$name" "${per_target}s" "$usage_seed" --timeout 30 --artifact-prefix "artifacts/$name-" \
