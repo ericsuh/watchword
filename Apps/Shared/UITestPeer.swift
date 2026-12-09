@@ -54,6 +54,21 @@
                 board: board)
         }
 
+        /// Why a step of the household could not be taken: each fails the UI-test hook that asked for it
+        /// (`AppModel.runHook`), never returns as if it had been done.
+        enum Failure: Error {
+            /// The other device has no live item to edit.
+            case noItemToEdit
+            /// The other person is at no vault sharing code session.
+            case noSession
+            /// Their screen shows no six digits yet.
+            case noCodeShown
+            /// No invitation has reached them through the session.
+            case noInvitation
+            /// They have started no session for a vault of their own.
+            case noVaultOfTheirOwn
+        }
+
         private var password: String {
             ProcessInfo.processInfo.environment[Self.passwordVariable] ?? ""
         }
@@ -91,7 +106,9 @@
         func makeImplausibleEdit(kit: EmergencyKit) async throws {
             let peer = try await enrolled(kit: kit)
             try await peer.sync()
-            guard var item = try await peer.items().items.first(where: { !$0.isTrashed }) else { return }
+            guard var item = try await peer.items().items.first(where: { !$0.isTrashed }) else {
+                throw Failure.noItemToEdit
+            }
             for round in 0..<40 {
                 item.notes = "Edited elsewhere, \(round + 1) times"
                 item = try await peer.save(item)
@@ -148,10 +165,11 @@
         }
 
         /// The six digits their screen shows now, after looking for the app's next message.
-        func memberCode() async throws -> String? {
+        func memberCode() async throws -> String {
             let member = try await householdMember()
-            guard await member.sharingCodeStatus() != nil else { return nil }
-            return try await member.refreshSharingCodeSession().ownCode
+            guard await member.sharingCodeStatus() != nil else { throw Failure.noSession }
+            guard let code = try await member.refreshSharingCodeSession().ownCode else { throw Failure.noCodeShown }
+            return code
         }
 
         /// They type the six digits the app's screen shows.
@@ -164,7 +182,7 @@
         /// They accept the invitation the app sent inside the session, and sync.
         func memberAcceptsSessionInvitation() async throws {
             let member = try await householdMember()
-            guard let invitation = try await member.sharingCodeInvitation() else { return }
+            guard let invitation = try await member.sharingCodeInvitation() else { throw Failure.noInvitation }
             try await member.acceptInvitation(invitation)
             try await member.sync()
         }
@@ -196,9 +214,9 @@
 
         /// They invite the app's account to their vault inside the session, and sync.
         func memberInvites() async throws {
-            guard let memberVaultID else { return }
+            guard let memberVaultID else { throw Failure.noVaultOfTheirOwn }
             let member = try await householdMember()
-            guard let checked = await member.sharingCodeStatus() else { return }
+            guard let checked = await member.sharingCodeStatus() else { throw Failure.noSession }
             _ = try await member.inviteThroughSharingCode(to: memberVaultID, as: .readWrite, checked: checked)
             try await member.sync()
         }

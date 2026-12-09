@@ -59,7 +59,8 @@ final class AppModel {
         /// The number of UI-test hook runs started in this launch: every hook button's accessibility value, so that a
         /// test knows which run its tap begins.
         private(set) var uiTestHookRuns = 0
-        /// Where the last hook run has got to: the status line's accessibility value (`AccessibilityID.Debug.HookReport`).
+        /// Where the last hook run has got to: the status line's accessibility value
+        /// (`AccessibilityID.Debug.HookReport`).
         private(set) var uiTestHookReport: AccessibilityID.Debug.HookReport?
         private var uiTestSharing: SharingSettings?
         /// The last invitation the app issued, for the hook that has the other person accept it.
@@ -442,7 +443,7 @@ final class AppModel {
             _ body: @escaping @Sendable (UITestPeer, EmergencyKit) async throws -> Void
         ) async {
             await runHook(hook, done: done) {
-                guard let uiTestPeer = self.uiTestPeer, let session = self.session else { throw UITestHookError.noPeer }
+                let (uiTestPeer, session) = try self.uiTestPeerAndSession()
                 let kit = try await self.uiTestKit(session)
                 try await body(uiTestPeer, kit)
             }
@@ -477,6 +478,8 @@ final class AppModel {
             case noPeer
             /// The household's acceptance with no invitation issued as text yet.
             case noInvitation
+            /// The scanner stand-in found nothing on the other person's screen to scan.
+            case nothingToScan
         }
 
         /// The kit for the other device, opened with the password the test launched with, or the one the other device
@@ -490,21 +493,20 @@ final class AppModel {
             }
         }
 
-        /// The other person's account ID, for the invite screen to fill in.
-        func householdAccountID() async -> String? {
-            guard let uiTestPeer, let session else { return nil }
-            do {
-                return try await uiTestPeer.householdAccountID(publishing: session.publicKeyBundle()).uuidString
-            } catch {
-                show(error)
-                return nil
+        /// The other person's account ID, for the invite screen's full code (`AccessibilityID.Invite.uiTestFill`):
+        /// `fill` puts it in the field before the run reports `succeeded`.
+        func uiTestFillHouseholdAccount(then fill: @MainActor (String) -> Void) async {
+            await runHook(AccessibilityID.Invite.uiTestFill, done: "Filled in their account ID.") {
+                let (uiTestPeer, session) = try self.uiTestPeerAndSession()
+                let accountID = try await uiTestPeer.householdAccountID(publishing: session.publicKeyBundle())
+                fill(accountID.uuidString)
             }
         }
 
         /// The other person accepts the last invitation the app issued as text.
         func householdAcceptsInvitation() async {
             await runHook(AccessibilityID.Debug.householdAccept, done: "The other person accepted the invitation.") {
-                guard let uiTestPeer = self.uiTestPeer, let session = self.session else { throw UITestHookError.noPeer }
+                let (uiTestPeer, session) = try self.uiTestPeerAndSession()
                 guard let invitation = self.uiTestInvitation else { throw UITestHookError.noInvitation }
                 try await uiTestPeer.acceptInvitation(invitation, appBundle: session.publicKeyBundle())
             }
@@ -512,65 +514,95 @@ final class AppModel {
 
         // MARK: The other person at a vault sharing code session (`UITestPeer`)
 
-        func uiTestMemberJoins(number: String) async {
-            guard let uiTestPeer, let session else { return }
-            await perform { try await uiTestPeer.memberJoins(number: number, appBundle: session.publicKeyBundle()) }
-        }
+        // Each is a hook (`runHook`): its button is a `UITestHookButton`, and what the screen does with the result
+        // (`then`) runs inside the run, so that `succeeded` means the screen has it, not only the other person.
 
-        func uiTestMemberScanPayload() async -> String? {
-            guard let uiTestPeer, let session else { return nil }
-            do {
-                return try await uiTestPeer.memberScanPayload(appBundle: session.publicKeyBundle())
-            } catch {
-                show(error)
-                return nil
+        /// They type the vault sharing code the app shows; `then` looks again for their answer.
+        func uiTestMemberJoins(number: String, then screen: @MainActor () async -> Void) async {
+            let done = "The household member typed the vault sharing code."
+            await runHook(AccessibilityID.Debug.memberJoins, done: done) {
+                let (uiTestPeer, session) = try self.uiTestPeerAndSession()
+                try await uiTestPeer.memberJoins(number: number, appBundle: session.publicKeyBundle())
+                await screen()
             }
         }
 
-        func uiTestMemberCode() async -> String? {
-            guard let uiTestPeer else { return nil }
-            do {
-                return try await uiTestPeer.memberCode()
-            } catch {
-                show(error)
-                return nil
+        /// The scanner stand-in (`ScanCodeButton`, iOS): `payload` is what the other person's screen shows, and
+        /// `scanned` hands it to the screen as the camera would. A screen with nothing to scan fails the run.
+        func uiTestScan(
+            _ payload: @MainActor () async throws -> String?, then scanned: @MainActor (String) async -> Void
+        ) async {
+            await runHook(AccessibilityID.Debug.scanMember, done: "Scanned their screen.") {
+                guard let shown = try await payload() else { throw UITestHookError.nothingToScan }
+                await scanned(shown)
             }
         }
 
+        /// What the other person's screen shows for the app to scan (`UITestPeer.memberScanPayload`).
+        func uiTestMemberScanPayload() async throws -> String? {
+            let (uiTestPeer, session) = try uiTestPeerAndSession()
+            return try await uiTestPeer.memberScanPayload(appBundle: session.publicKeyBundle())
+        }
+
+        /// The six digits their screen shows now, handed to `fill` for the screen's field.
+        func uiTestMemberCode(then fill: @MainActor (String) -> Void) async {
+            let done = "Filled in the confirmation code from their screen."
+            await runHook(AccessibilityID.Debug.fillMemberCode, done: done) {
+                let (uiTestPeer, _) = try self.uiTestPeerAndSession()
+                let code = try await uiTestPeer.memberCode()
+                fill(code)
+            }
+        }
+
+        /// They type the six digits the app's screen shows.
         func uiTestMemberTypes(code: String) async {
-            guard let uiTestPeer else { return }
-            await perform { try await uiTestPeer.memberTypes(code: code) }
+            let done = "The household member typed the confirmation code."
+            await runHook(AccessibilityID.Debug.memberTypes, done: done) {
+                let (uiTestPeer, _) = try self.uiTestPeerAndSession()
+                try await uiTestPeer.memberTypes(code: code)
+            }
         }
 
         func uiTestMemberAcceptsSessionInvitation() async {
             let done = "The other person accepted the invitation."
             await runHook(AccessibilityID.Debug.memberAcceptsSession, done: done) {
-                guard let uiTestPeer = self.uiTestPeer else { throw UITestHookError.noPeer }
+                let (uiTestPeer, _) = try self.uiTestPeerAndSession()
                 try await uiTestPeer.memberAcceptsSessionInvitation()
             }
         }
 
-        func uiTestMemberStartsSession() async -> (number: String, payload: String)? {
-            guard let uiTestPeer, let session else { return nil }
-            do {
-                return try await uiTestPeer.memberStartsSession(appBundle: session.publicKeyBundle())
-            } catch {
-                show(error)
-                return nil
+        /// They share a vault of their own and start a session; `show` puts its number and QR code's payload on the
+        /// screen.
+        func uiTestMemberStartsSession(then show: @MainActor (_ number: String, _ payload: String) -> Void) async {
+            let done = "The household member started a vault sharing code session."
+            await runHook(AccessibilityID.Debug.memberStarts, done: done) {
+                let (uiTestPeer, session) = try self.uiTestPeerAndSession()
+                let started = try await uiTestPeer.memberStartsSession(appBundle: session.publicKeyBundle())
+                show(started.number, started.payload)
             }
         }
 
-        func uiTestMemberInvites() async {
-            guard let uiTestPeer else { return }
-            await perform { try await uiTestPeer.memberInvites() }
+        /// They invite the app's account inside the session; `then` looks again for the invitation.
+        func uiTestMemberInvites(then screen: @MainActor () async -> Void) async {
+            await runHook(AccessibilityID.Debug.memberInvites, done: "The household member sent the invitation.") {
+                let (uiTestPeer, _) = try self.uiTestPeerAndSession()
+                try await uiTestPeer.memberInvites()
+                await screen()
+            }
+        }
+
+        /// The household and the app's session, or the reason a hook cannot run: not a `--uitest` launch with a vault.
+        private func uiTestPeerAndSession() throws -> (UITestPeer, VaultSession) {
+            guard let uiTestPeer, let session else { throw UITestHookError.noPeer }
+            return (uiTestPeer, session)
         }
     #endif
 
     /// What the scanner stand-in reads in a `--uitest` launch (the household member's screen); `nil` in every other
     /// build, where only the camera scans.
-    func uiTestScanPayload() async -> String? {
+    func uiTestScanPayload() async throws -> String? {
         #if DEBUG
-            return await uiTestMemberScanPayload()
+            return try await uiTestMemberScanPayload()
         #else
             return nil
         #endif

@@ -119,13 +119,13 @@ struct ScanCodeButton: View {
     let title: String
     let accessibilityID: String
     /// What the household member's screen shows, for the stand-in.
-    let uiTestPayload: @MainActor () async -> String?
+    let uiTestPayload: @MainActor () async throws -> String?
     let onScan: @MainActor (String) async -> Void
     @Environment(AppModel.self) private var app
     @State private var scanning = false
 
     init(
-        title: String, accessibilityID: String, uiTestPayload: @escaping @MainActor () async -> String?,
+        title: String, accessibilityID: String, uiTestPayload: @escaping @MainActor () async throws -> String?,
         onScan: @escaping @MainActor (String) async -> Void
     ) {
         self.title = title
@@ -150,11 +150,13 @@ struct ScanCodeButton: View {
             // iPhone and iPad only, like the camera it stands in for: a Mac scans nothing, so a UI test of a scan on a
             // Mac would test a path no Mac has.
             #if DEBUG && os(iOS)
+                // A UI-test hook (`AppModel.uiTestScan`): it reports its run, and nothing to scan fails it.
                 if app.uiTestPeer != nil {
-                    Button("Scan the household member's screen (UI test)") {
-                        Task { if let payload = await uiTestPayload() { await onScan(payload) } }
+                    UITestHookButton(
+                        "Scan the household member's screen (UI test)", hook: AccessibilityID.Debug.scanMember
+                    ) {
+                        await app.uiTestScan(uiTestPayload, then: onScan)
                     }
-                    .accessibilityIdentifier(AccessibilityID.Debug.scanMember)
                 }
             #endif
         }

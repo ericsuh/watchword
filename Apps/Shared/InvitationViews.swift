@@ -41,6 +41,10 @@ struct InviteView: View {
                 if let confirmation { ownCode(confirmation) }
                 issued(code)
             }
+            #if DEBUG
+                // What the last UI-test hook did, after the step whose hooks ran it (docs/04-test-plan.md §5).
+                UITestHookStatusSection()
+            #endif
             // On every step, both sides: what the other person compares with what their device names (V34).
             if let check = model.ownAccountCheck {
                 Section {
@@ -108,13 +112,11 @@ struct InviteView: View {
                     .accessibilityIdentifier(AccessibilityID.Invite.checkAgain)
                 #if DEBUG
                     if app.uiTestPeer != nil {
-                        Button("The household member types this code (UI test)") {
-                            Task {
-                                await app.uiTestMemberJoins(number: number)
-                                await model.refresh()
-                            }
+                        UITestHookButton(
+                            "The household member types this code (UI test)", hook: AccessibilityID.Debug.memberJoins
+                        ) {
+                            await app.uiTestMemberJoins(number: number) { await model.refresh() }
                         }
-                        .accessibilityIdentifier(AccessibilityID.Debug.memberJoins)
                     }
                 #endif
             }
@@ -135,14 +137,15 @@ struct InviteView: View {
                 .accessibilityIdentifier(AccessibilityID.Invite.confirmCode)
             ScanCodeButton(
                 title: "Scan Their Screen", accessibilityID: AccessibilityID.Invite.scan,
-                uiTestPayload: { await app.uiTestScanPayload() },
+                uiTestPayload: { try await app.uiTestScanPayload() },
                 onScan: { await model.cameraScanned($0) })
             #if DEBUG
                 if app.uiTestPeer != nil {
-                    Button("Fill in the household member's code (UI test)") {
-                        Task { model.typedCode = await app.uiTestMemberCode() ?? "" }
+                    UITestHookButton(
+                        "Fill in the household member's code (UI test)", hook: AccessibilityID.Debug.fillMemberCode
+                    ) {
+                        await app.uiTestMemberCode { model.typedCode = $0 }
                     }
-                    .accessibilityIdentifier(AccessibilityID.Debug.fillMemberCode)
                 }
             #endif
         } header: {
@@ -160,10 +163,11 @@ struct InviteView: View {
                 .accessibilityIdentifier(AccessibilityID.Invite.ownCode)
             #if DEBUG
                 if app.uiTestPeer != nil {
-                    Button("The household member types this code (UI test)") {
-                        Task { await app.uiTestMemberTypes(code: code) }
+                    UITestHookButton(
+                        "The household member types this code (UI test)", hook: AccessibilityID.Debug.memberTypes
+                    ) {
+                        await app.uiTestMemberTypes(code: code)
                     }
-                    .accessibilityIdentifier(AccessibilityID.Debug.memberTypes)
                 }
             #endif
         } header: {
@@ -209,10 +213,9 @@ struct InviteView: View {
                 .accessibilityIdentifier(AccessibilityID.Invite.lookUp)
             #if DEBUG
                 if app.uiTestPeer != nil {
-                    Button("Use the UI-test household member") {
-                        Task { model.accountText = await app.householdAccountID() ?? "" }
+                    UITestHookButton("Use the UI-test household member", hook: AccessibilityID.Invite.uiTestFill) {
+                        await app.uiTestFillHouseholdAccount { model.accountText = $0 }
                     }
-                    .accessibilityIdentifier(AccessibilityID.Invite.uiTestFill)
                 }
             #endif
         } footer: {
@@ -315,15 +318,10 @@ struct InviteView: View {
                 .accessibilityIdentifier(AccessibilityID.Invite.sent)
                 #if DEBUG
                     if app.uiTestPeer != nil {
-                        Button("The household member joins (UI test)") {
-                            Task { await app.uiTestMemberAcceptsSessionInvitation() }
-                        }
-                        .accessibilityIdentifier(AccessibilityID.Debug.memberAcceptsSession)
-                        .accessibilityValue("\(app.uiTestHookRuns)")
-                        if let status = app.uiTestPeerStatus {
-                            Text(status).font(.footnote).foregroundStyle(.secondary)
-                                .accessibilityIdentifier(AccessibilityID.Debug.peerStatus)
-                                .accessibilityValue(app.uiTestHookReport?.value ?? "")
+                        UITestHookButton(
+                            "The household member joins (UI test)", hook: AccessibilityID.Debug.memberAcceptsSession
+                        ) {
+                            await app.uiTestMemberAcceptsSessionInvitation()
                         }
                     }
                 #endif
@@ -423,6 +421,10 @@ struct AcceptInvitationView: View {
             case .compareOwner(let comparison):
                 compareOwner(comparison)
             }
+            #if DEBUG
+                // What the last UI-test hook did, after the step whose hooks ran it (docs/04-test-plan.md §5).
+                UITestHookStatusSection()
+            #endif
             // On every step, both sides: what the other person compares with what their device names (V34).
             if let check = model.ownAccountCheck {
                 Section {
@@ -474,15 +476,14 @@ struct AcceptInvitationView: View {
                     onScan: { await model.cameraScanned($0) })
                 #if DEBUG
                     if app.uiTestPeer != nil {
-                        Button("The household member starts sharing (UI test)") {
-                            Task {
-                                if let started = await app.uiTestMemberStartsSession() {
-                                    model.numberText = started.number
-                                    uiTestPayload = started.payload
-                                }
+                        UITestHookButton(
+                            "The household member starts sharing (UI test)", hook: AccessibilityID.Debug.memberStarts
+                        ) {
+                            await app.uiTestMemberStartsSession { number, payload in
+                                model.numberText = number
+                                uiTestPayload = payload
                             }
                         }
-                        .accessibilityIdentifier(AccessibilityID.Debug.memberStarts)
                     }
                 #endif
             } header: {
@@ -516,10 +517,11 @@ struct AcceptInvitationView: View {
             QRCodeView(text: payload)
             #if DEBUG
                 if app.uiTestPeer != nil {
-                    Button("The household member types this code (UI test)") {
-                        Task { await app.uiTestMemberTypes(code: code) }
+                    UITestHookButton(
+                        "The household member types this code (UI test)", hook: AccessibilityID.Debug.memberTypes
+                    ) {
+                        await app.uiTestMemberTypes(code: code)
                     }
-                    .accessibilityIdentifier(AccessibilityID.Debug.memberTypes)
                 }
             #endif
         } header: {
@@ -543,10 +545,11 @@ struct AcceptInvitationView: View {
                 .accessibilityIdentifier(AccessibilityID.Accept.confirmCode)
             #if DEBUG
                 if app.uiTestPeer != nil {
-                    Button("Fill in the household member's code (UI test)") {
-                        Task { model.typedCode = await app.uiTestMemberCode() ?? "" }
+                    UITestHookButton(
+                        "Fill in the household member's code (UI test)", hook: AccessibilityID.Debug.fillMemberCode
+                    ) {
+                        await app.uiTestMemberCode { model.typedCode = $0 }
                     }
-                    .accessibilityIdentifier(AccessibilityID.Debug.fillMemberCode)
                 }
             #endif
         } header: {
@@ -582,13 +585,10 @@ struct AcceptInvitationView: View {
                 .accessibilityIdentifier(AccessibilityID.Accept.awaitingInvitation)
             #if DEBUG
                 if app.uiTestPeer != nil {
-                    Button("The household member sends the invitation (UI test)") {
-                        Task {
-                            await app.uiTestMemberInvites()
-                            await model.refresh()
-                        }
+                    let title = "The household member sends the invitation (UI test)"
+                    UITestHookButton(title, hook: AccessibilityID.Debug.memberInvites) {
+                        await app.uiTestMemberInvites { await model.refresh() }
                     }
-                    .accessibilityIdentifier(AccessibilityID.Debug.memberInvites)
                 }
             #endif
         }
@@ -683,7 +683,7 @@ struct MemberVerificationView: View {
                         .accessibilityIdentifier(AccessibilityID.MemberCheck.confirm)
                     ScanCodeButton(
                         title: "Scan Their Screen", accessibilityID: AccessibilityID.MemberCheck.scan,
-                        uiTestPayload: { await app.uiTestScanPayload() },
+                        uiTestPayload: { try await app.uiTestScanPayload() },
                         onScan: { await model.cameraScanned($0) })
                 } header: {
                     Text("Their confirmation code")
@@ -732,6 +732,10 @@ struct MemberVerificationView: View {
                     Banner(text: message).accessibilityIdentifier(AccessibilityID.MemberCheck.failed)
                 }
             }
+            #if DEBUG
+                // What the last UI-test hook did, after the step whose hooks ran it (docs/04-test-plan.md §5).
+                UITestHookStatusSection()
+            #endif
             // On every step, both sides: what the other person compares with what their device names (V34).
             if let check = model.ownAccountCheck {
                 Section {

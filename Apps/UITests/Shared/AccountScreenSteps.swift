@@ -541,7 +541,10 @@ extension XCUIApplication {
             return
         }
         button.click()
-        let start = waitForHookReport(identifier, after: runs, timeout: 10) { _ in true }
+        // Before the start, the line is scrolled for only once the button's count has risen: a run has begun, so there
+        // is a line to find. After it, the run is known to have begun.
+        let start = waitForHookReport(
+            identifier, after: runs, timeout: 10, begun: { self.hasStarted(button, after: runs) }, until: { _ in true })
         guard let started = start.report else {
             attachTree("start \(identifier)", target: identifier)
             XCTFail(
@@ -549,7 +552,8 @@ extension XCUIApplication {
                     + "\(start.description)", file: file, line: line)
             return
         }
-        let end = waitForHookReport(identifier, after: started.run - 1, timeout: 20) { $0.phase != .started }
+        let end = waitForHookReport(
+            identifier, after: started.run - 1, timeout: 20, begun: { true }, until: { $0.phase != .started })
         switch end.report?.phase {
         case .succeeded? where end.label.contains(text):
             return
@@ -577,11 +581,19 @@ extension XCUIApplication {
     }
 
     /// Polls the status line (`AccessibilityID.Debug.peerStatus`, one snapshot every quarter of a second) until it
-    /// reports a run of `hook` begun after `runs` runs for which `until` holds, or `timeout` passes. The line sits below
-    /// the hooks in their form; while it is not in the hierarchy (a form that builds only the rows near the visible
-    /// area), the form is scrolled on, at most four times, as `waitForText` does.
+    /// reports a run of `hook` begun after `runs` runs for which `until` holds, or `timeout` passes. The line is the
+    /// last row of Settings' hook section, and on a sharing screen a section of its own after the step's sections
+    /// (`UITestHookStatusSection`), whatever step a run moves the screen to; it is drawn once a hook has run in this
+    /// launch.
+    ///
+    /// The form is scrolled on, at most four times, only for a line that should be there and is not in the hierarchy (a
+    /// form that builds only the rows near the visible area): one absent once `begun` says a hook run has begun, so the
+    /// line has a status to show. A line absent before that does not exist yet (no hook has run in this launch), and
+    /// one that is there but gave no snapshot is a query that did not answer: both are polled again, never scrolled
+    /// for, since a swipe would move the form for nothing and could leave the next step's row under the bar (review of
+    /// PR #32).
     private func waitForHookReport(
-        _ hook: String, after runs: Int, timeout: TimeInterval,
+        _ hook: String, after runs: Int, timeout: TimeInterval, begun: () -> Bool,
         until: (AccessibilityID.Debug.HookReport) -> Bool
     ) -> HookStatus {
         let line = staticTexts[AccessibilityID.Debug.peerStatus].firstMatch
@@ -589,16 +601,18 @@ extension XCUIApplication {
         var seen = HookStatus()
         var scrolls = 0
         repeat {
-            if line.isPresent, let snapshot = try? line.snapshot() {
-                seen.label = snapshot.label
-                seen.value = (snapshot.value as? String) ?? ""
-                if let report = AccessibilityID.Debug.HookReport(value: seen.value),
-                    report.isRun(of: hook, after: runs), until(report)
-                {
-                    seen.report = report
-                    return seen
+            if line.isPresent {
+                if let snapshot = try? line.snapshot() {
+                    seen.label = snapshot.label
+                    seen.value = (snapshot.value as? String) ?? ""
+                    if let report = AccessibilityID.Debug.HookReport(value: seen.value),
+                        report.isRun(of: hook, after: runs), until(report)
+                    {
+                        seen.report = report
+                        return seen
+                    }
                 }
-            } else if scrolls < 4 {
+            } else if scrolls < 4, begun() {
                 scrolls += 1
                 scroll(towardsEnd: true, to: AccessibilityID.Debug.peerStatus)
                 continue
@@ -606,6 +620,14 @@ extension XCUIApplication {
             _ = XCTWaiter().wait(for: [XCTestExpectation(description: "a quarter of a second")], timeout: 0.25)
         } while Date() < deadline
         return seen
+    }
+
+    /// Whether a hook run has begun since `button` said `runs`: its value, the launch's count of runs, has risen. A
+    /// button no longer there (the run moved its screen on) has begun one.
+    private func hasStarted(_ button: XCUIElement, after runs: Int) -> Bool {
+        guard button.isPresent else { return true }
+        guard let snapshot = try? button.snapshot() else { return false }
+        return ((snapshot.value as? String).flatMap { Int($0) } ?? 0) > runs
     }
 
     /// An item with a website, a user name and a password typed in (or generated when `password` is nil).
