@@ -1387,9 +1387,15 @@ never strands `main` waiting on a check that no longer reports. It needs every o
 `needs.*.result`, which reads `success` for a matrix job whose leg was cancelled before it ran (run 44175108735,
 `docs/06-adversarial-review.md` Z119): its inline `gh api` step (`actions: read`, no checkout) lists every job of the
 run attempt and fails unless each but itself (recognised by its name, `SELF`) is completed and successful and the names
-are exactly `EXPECTED`. A job cancelled with no runner and no step (GitHub-hosted macOS capacity: "not acquired by
-Runner of type hosted") fails it too, named as one that never ran, and when only such jobs did not succeed the gate
-says to re-run the failed jobs: that is runner supply, not a flaky test (`docs/08-repository-hardening.md` §5). A job or matrix leg added, renamed or removed in `ci.yml` is added to `EXPECTED` and `needs:` in
+are exactly `EXPECTED`. A job cancelled with no runner and no step fails it too, named as one that never ran; that
+listing is the same whether GitHub never gave it a runner ("not acquired by Runner of type hosted"), a newer push
+superseded the run (`cancel-in-progress`), or a person cancelled it, and only the annotations (`checks: read`, not
+granted) tell them apart. So, once failed, the step asks for the branch's runs of the workflow: with one started after
+this attempt it says the run is superseded and that there is nothing to re-run; with none, and only never-ran jobs
+failing, it names runner capacity or a person's cancel and says to re-run unless someone cancelled it; if it cannot
+look, it names both causes and how to tell them. It never advises re-running a superseded run, never says "every
+other job succeeded" when none did, and the verdict stays red whatever it finds (`docs/08-repository-hardening.md`
+§5). A job or matrix leg added, renamed or removed in `ci.yml` is added to `EXPECTED` and `needs:` in
 the same change; `test_required_checks.py` fails until it is. Everything Xcode-, AppKit- or
 screen-dependent runs on `xcode-27`; only the Xcode 16.4 floor leg stays on `macos-15`. Each step after checkout and Xcode selection is
 `mise run <task>`; put new CI logic in a task, not inline in a workflow. `security-nightly.yml` — long randomised

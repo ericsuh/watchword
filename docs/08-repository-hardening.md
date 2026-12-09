@@ -268,14 +268,43 @@ is why this job, alone in `ci.yml`, has `actions: read` (`07-supply-chain.md` §
 attempt's listing, which in that run's attempt 2 listed every job, the ones carried over included; GitHub's REST
 description does not say so, and if a later attempt ever listed less, the gate would fail, not pass.
 
-A job that never got a runner tested nothing, so it fails the gate like any other, but the gate names it apart: a job
-listed as `completed`, `cancelled`, with no `runner_name` and no steps "never ran", and when such jobs are the only ones
-that did not succeed (every other job passed and the listing is whole) the last error says so and says to re-run the
-failed jobs. A job that had a runner or ran a step is never put there. From 2026-11-06 to 12-07, 23 macOS jobs
-(17 in `ci.yml`, 11 of those the `macos-15` floor leg) waited 16 to 70 minutes and were cancelled with the annotation
-"The job was not acquired by Runner of type hosted even after multiple attempts", and eight of the 21 re-runs in that
-time were for that alone. Nothing in the repository can give a job a runner: the words are there so that such a run is
-re-run at once and nobody looks for a flaky test in it. The wording changes nothing about what passes.
+A job cancelled with no runner and no step tested nothing, so it fails the gate like any other, but the gate names it
+apart: a job listed as `completed`, `cancelled`, with no `runner_name` and no steps "never ran". A job that had a runner
+or ran a step is never put there. Three causes list such a job exactly alike: GitHub never gave it a runner (the job's
+page says "The job was not acquired by Runner of type hosted even after multiple attempts"), a newer push cancelled the
+run while the job queued (`ci.yml`'s `concurrency` group with `cancel-in-progress`: "Canceling since a higher priority
+waiting request for CI-refs/pull/N/merge exists"), or a person cancelled it. The first wants the failed jobs re-run; the
+second must not be re-run, since that spends up to twelve macOS jobs on a commit nobody wants and, rejoining the same
+group, is likely to cancel the newer run. Only the annotations tell the three apart, and reading them needs `checks: read`, which
+the job does not have and was not given for words alone.
+
+So when a job of the run was cancelled, the gate asks two more questions it can answer with `actions: read`: this
+attempt (`actions/runs/{id}/attempts/{n}`: its workflow, start and head repository and branch), then the workflow's
+runs of that branch (`actions/workflows/{id}/runs?branch=...`), for another run of the same head repository, branch
+and kind (pull request, or push and dispatch) that started after this attempt did. Being superseded is exactly that,
+so a superseded run always has one, and with one the gate says the run is superseded, there is nothing to re-run and
+which run counts, whatever cancelled the jobs. Matching head repository and branch is at least as wide as the
+concurrency group, so a superseding run is not missed; a newer run of another pull request from the same head branch
+counts too, which can only make the gate say "superseded" where a re-run would have helped, never the reverse. With no
+newer run, and only never-ran jobs failing (every other job passed and the listing is whole), the last error says that
+no newer push cancelled them, names runner capacity and a person's cancel, with the words on the job's page, and says
+to re-run the failed jobs unless someone cancelled the run on purpose; it says "every other job succeeded" only when
+one did, and "no job of this run ran" when none did. If either request fails, the branch is unknown or the page does
+not reach this run, it names both causes, each with its page's words and its remedy, and says it cannot tell. The words
+change nothing about what passes: the questions are asked only once the step has failed, and it exits 1 after them
+whatever they return.
+
+The figures behind this, from the REST API (`gh api`), for runs created 2026-11-06 to 2026-12-07 inclusive, UTC
+(`actions/runs?created=2026-11-06..2026-12-07`, 452 runs of every workflow), each run's `jobs?filter=all`, and the
+check-run annotations of every job listed `completed`, `cancelled`, with no runner and no steps (113): 23 were "not
+acquired" (17 in `ci.yml`, 10 of those the `macos-15` floor leg; 2 in `security-nightly.yml`; 4 CodeQL), after 15 to 70
+minutes in the queue; 87 were cancelled by a newer push; 3 by a person or a bot. The window had 20 re-runs (the sum of
+`run_attempt - 1`), 9 of them of a `ci.yml` run whose attempt 1 had a not-acquired job. Of the 39 `ci.yml` attempts with
+such a job, all 25 with a newer-push cancel had a newer run of the same head repository and branch started after the
+attempt and before `Required checks` started; the 10 with only not-acquired jobs and no later push had none; in 4 more
+(3 not acquired, 1 a person's cancel) a newer push came before the gate ran, so there "superseded" is the remedy, not
+the cause. Nothing in the repository can give a job a runner: the words are there so that a run is re-run at once when
+it should be, never when it was superseded, and so that nobody looks for a flaky test in either.
 
 The
 individual jobs still show as their own checks on a pull request; they are not listed here because
