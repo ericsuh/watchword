@@ -22,8 +22,9 @@
     /// windows, the app's state and the safe area too, and is read through the accessibility label of a one-point view
     /// (`AccessibilityID.Debug.touchRecord`), which is set as things happen rather than computed when read, so reading
     /// it costs the app nothing and a touch makes nothing render. That record is what separated the misses from the
-    /// hits: on every missed tap no recognizer acted at all, the switch's own included, and a press held 0.3 s never
-    /// missed. Why UIKit drops the shorter touch is not known (`turnOn`, docs/04-test-plan.md §5, open).
+    /// hits: on every missed tap no recognizer of the switch or the form acted, the switch's own included, and a press
+    /// held 0.3 s never missed. Why UIKit drops the shorter touch is not known (`turnOn`, docs/04-test-plan.md §5,
+    /// open).
     @MainActor
     final class UITestTouchRecord {
         static let shared = UITestTouchRecord()

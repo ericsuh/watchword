@@ -584,22 +584,27 @@ extension XCUIApplication {
     ///
     /// Why a held press (docs/04-test-plan.md §5). XCUITest's tap lifts after 60 to 70 ms. On the first touch a switch
     /// in a form receives, such a tap often reaches the switch and changes nothing: in the app's own record of those
-    /// misses the touch began and ended on the switch, not cancelled, and no gesture recognizer acted on it, the
-    /// switch's own included, where on every hit the switch's recognizer acted at the lift. The misses came at any
-    /// place on screen, after a drag of the form or none, early or late (experiment runs 48252090581 and 48252094153:
-    /// 13 in 63). A press held 0.3 s, at the same point and on the same first touch, took 23 times in 23, against 7
-    /// misses in 24 taps (runs 48265633562, 48265637209), and 51 times in 51 in the UI tests' own first touches since.
-    /// The length of the touch is what separated the misses from the hits; why UIKit drops a shorter first touch is not
-    /// known, and is open (§5). It is not that the press outlasts the form's touch-duration observer: one held press
-    /// whose observer gave up only 0.32 s in, after the lift, took all the same. Earlier, touches made while the
-    /// onboarding's keyboard was still going left the switch off (CI runs 43866587923, 44653388266): hence at rest.
+    /// misses the touch began and ended on the switch, not cancelled, and no recognizer of the switch or the form acted
+    /// on it, the switch's own included, where on every hit the switch's recognizer acted at the lift. The misses came
+    /// at any place on screen, after a drag of the form or none, early or late (experiment runs 48252090581 and
+    /// 48252094153: 13 in 63). A press held 0.3 s, at the same point and on the same first touch, took 23 times in 23,
+    /// against 7 misses in 24 taps (runs 48265633562, 48265637209), and 51 times in 51 in the UI tests' own first
+    /// touches since. The length of the touch is what separated the misses from the hits; why UIKit drops a shorter
+    /// first touch is not known, and is open (§5). It is not that the press outlasts the form's touch-duration
+    /// observer: one held press whose observer gave up only 0.32 s in, after the lift, took all the same.
+    ///
+    /// **A mitigation of the test only.** A first touch of a person's length is dropped too: presses of 0.11 to 0.12 s
+    /// missed 3 times in 17 (runs 48349339258, 48349345132, against 4 taps in 17; 0.15 s, none in 16). So the switch
+    /// may ignore a person's first tap, a possible defect of the app that §5 lists as open, and this press, unlike a
+    /// person's tap, cannot show it. Earlier, touches made while the onboarding's keyboard was still going left the
+    /// switch off (CI runs 43866587923, 44653388266): hence at rest.
     ///
     /// The touch is bracketed by the app's own record of what it received (`touchRecord`: each touch, the recognizers
     /// that acted and their states at its end, the switch's control events and the kit screen's binding), printed
     /// before the settle and after the value, when the run asked for the record (`launchForUITest`; off by default),
-    /// and a miss also prints SpringBoard's tree (`attachSystemTree`). A miss in which nothing acted is a missed touch;
-    /// one whose record shows the switch's `valueChanged` and the binding is a value read that did not come back in
-    /// time.
+    /// and a miss also prints SpringBoard's tree (`attachSystemTree`). A miss in which nothing of the switch or the
+    /// form acted is a missed touch; one whose record shows the switch's `valueChanged` and the binding is a value read
+    /// that did not come back in time.
     func turnOn(_ identifier: String, file: StaticString = #filePath, line: UInt = #line) {
         let toggle = reveal(identifier, as: .switch, file: file, line: line)
         if toggle.isOn { return }
@@ -647,8 +652,9 @@ extension XCUIApplication {
     }
 
     /// How long `turnOn` holds a switch (iOS), where a tap lifts after 60 to 70 ms; see `turnOn`. An empirical value,
-    /// not one derived from a known mechanism: presses held from 0.3 to 1.5 s all turned the switch, first touches and
-    /// later ones (runs 48265633562, 48265637209, 48196612603).
+    /// not one derived from a known mechanism: the longest first touch seen to miss lasted 0.12 s, and presses held
+    /// from 0.3 to 1.5 s all turned the switch, first touches (74 of 74) and later ones (runs 48265633562,
+    /// 48265637209, 48196612603, and the UI tests at baaf91b). 0.15 s took 16 of 16, too few to call it safe.
     private static let switchPress: TimeInterval = 0.3
 
     /// The app's own record of the touches it received, its windows, its state and its notes
@@ -657,7 +663,7 @@ extension XCUIApplication {
     /// so instead of failing the step.
     func touchRecord() -> String {
         #if os(iOS)
-            // Off unless the run asked for it (`launchForUITest`), and then no query is made at all.
+            // A launch without the record (the run did not ask for it, `launchForUITest`) costs no query here.
             guard recordsTouches else {
                 return "off (TEST_RUNNER_\(Self.touchRecordVariable)=1 records the touches of a run)"
             }
