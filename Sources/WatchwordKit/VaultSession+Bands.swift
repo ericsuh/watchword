@@ -262,8 +262,9 @@ extension VaultSession {
     /// a retired carrier look live to the band engine's stash join. The engine takes every error from them but a
     /// `StorageFailure` for the keyring's failure, a stop. None of them is this keyring's own `locked`: the registry
     /// needs public state only, so a `locked` met here is the store's, which is not this keyring's (K7-1) and maps to
-    /// `.other` like any store error. The engine's registry wrapper is expected to defer the keyring's own waits in
-    /// round 21 of PR #24 (review R20-2); nothing here converts one.
+    /// `.other` like any store error. The keyring's own wait is the one exception, `bandRegistryWait`: a registry the
+    /// Keychain withholds while the device is locked is `SyncKeyringError.locked`, which the engine reports as a wait
+    /// (review R20-2, round 21 of PR #24).
     func bandRegistry() async throws -> (AccountRecord, RegistryView) {
         guard let account = try await bandStoreRead({ try await loadAccount() }) else {
             throw VaultError.deviceRegistryUnavailable
@@ -271,18 +272,45 @@ extension VaultSession {
         do {
             return (account, try await registry(account))
         } catch VaultError.deviceRegistryUnavailable {
+            try await bandRegistryWait(accountID: account.accountID)
             throw VaultError.deviceRegistryUnavailable
         } catch {
             throw Self.bandStoreError(error)
         }
     }
 
+    /// Throws `SyncKeyringError.locked` where a registry could not be evaluated because the Keychain refuses what it is
+    /// evaluated from while the device is locked (`KeychainError.interactionNotAllowed`): the anchor, and with no keys
+    /// resident the account signing key's copy; both are `WhenPasscodeSetThisDeviceOnly`, so the Keychain refuses them
+    /// whenever the device is locked, the vault unlocked or not. That is a wait like the vault's own lock, so the band
+    /// engine reports `locked` and saves nothing, never a keyring failure (`.other`) (review R20-2;
+    /// docs/02-architecture.md §7.11). Returns otherwise, and the caller's `deviceRegistryUnavailable` stands. The
+    /// session's `registry(_:)` reads both through `try?` and is shared with the log keyring, so the reason is asked
+    /// again here rather than changed there.
+    func bandRegistryWait(accountID: UUID) async throws {
+        var items: [KeychainItem] = [.deviceRegistryAnchor(accountID: accountID)]
+        if keys == nil { items.append(.accountSigningKey(accountID: accountID)) }
+        for item in items {
+            do {
+                try await keychain.read(item, prompt: "")?.zeroise()
+            } catch KeychainError.interactionNotAllowed {
+                throw SyncKeyringError.locked
+            } catch {
+                continue
+            }
+        }
+    }
+
     /// The devices revoked from the account (`syncRetiredAuthors`, a shared vault's by its own rule), read through
-    /// `bandRegistry`'s mapping: a registry that cannot be read throws, never "nothing retired" (review K10-1).
+    /// `bandRegistry`'s mapping: a registry that cannot be read throws, never "nothing retired" (review K10-1), and one
+    /// the Keychain withholds while the device is locked is `SyncKeyringError.locked` (`bandRegistryWait`).
     func bandRetiredAuthors(vaultID: UUID) async throws -> Set<UUID> {
         do {
             return try await syncRetiredAuthors(vaultID: vaultID)
         } catch VaultError.deviceRegistryUnavailable {
+            if let account = try await bandStoreRead({ try await loadAccount() }) {
+                try await bandRegistryWait(accountID: account.accountID)
+            }
             throw VaultError.deviceRegistryUnavailable
         } catch {
             throw Self.bandStoreError(error)
@@ -293,8 +321,9 @@ extension VaultSession {
     /// the registry or the vault directory cannot be read (`bandRegistry`, `bandStoreRead`; review K10-1): until then a
     /// failed read listed nobody. Two definite answers list nobody: a vault the directory does not list (no device
     /// writes bands of it here), and one `refuseSharedBands` refuses (a shared vault, `notPermitted`; or not yet known
-    /// whether shared, `trustedKeyUnavailable`). Both fail closed (no carrier counts as live, so no entry leaves for
-    /// one), and the pass's first question (`currentKeyID`) has already answered the same for the vault.
+    /// whether shared, `trustedKeyUnavailable`). Both fail closed (no other device's bands are listed; since round 21
+    /// of PR #24 no entry leaves a stash slot on this answer either), and the pass's first question (`currentKeyID`)
+    /// has already answered the same for the vault.
     func bandTrustedAuthors(vaultID: UUID) async throws -> Set<UUID> {
         let (account, view) = try await bandRegistry()
         guard try await bandStoreRead({ try await vaultDirectory(account) })[vaultID] != nil else { return [] }

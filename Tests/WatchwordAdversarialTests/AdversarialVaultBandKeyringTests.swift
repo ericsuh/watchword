@@ -876,3 +876,86 @@ extension AdversarialVaultSyncTests {
         #expect(try await keyring.retiredAuthors(vaultID: personal).contains(Self.deviceB))
     }
 }
+
+/// Round 21 of PR #24 (review R20-2) at the production band keyring: a registry read the Keychain refuses because the
+/// device is locked. In the suite "sync with real keys".
+extension AdversarialVaultSyncTests {
+    /// What the session holds when the Keychain withholds the registry's items (`KeychainError.interactionNotAllowed`:
+    /// they are `WhenPasscodeSetThisDeviceOnly`, unreadable while the device is locked).
+    enum KeychainWithheld: String, CaseIterable, Sendable {
+        /// Relaunched and never unlocked: the anchor and the account signing key's copy are both refused.
+        case neverUnlocked
+        /// Unlocked, its keys resident, and the device locked since: the anchor is refused, and the account key comes
+        /// from the keyset.
+        case keysResident
+    }
+
+    /// Threat: none from an adversary; a device locked by its owner, which a background sync meets every night. The
+    /// registry is evaluated from the Keychain's anchor and, with no keys resident, its copy of the account signing
+    /// key, and the Keychain refuses both while the device is locked. The session's `registry(_:)` reads them through
+    /// `try?` and answers `deviceRegistryUnavailable`, which the band engine takes for the keyring's failure: before
+    /// this merge a locked device reported a stop (`.other`) at its registry reads, where round 21 says a wait must be
+    /// reported as a wait (R20-2). The adapter asks the Keychain again (`bandRegistryWait`) and throws
+    /// `SyncKeyringError.locked`: each of the three registry reads throws it, the pull and the sync report `locked`
+    /// with nothing named, refused, written or saved, and once the device unlocks the same engine pulls. With the keys
+    /// resident the pull reaches the registry reads (the current key is held), so this is the case that failed before:
+    /// `stoppedBy == .other`. A registry that cannot be evaluated for any other reason stays a stop
+    /// (`registryLapseStopsThePullAndKeepsTheRetiredSlot`).
+    @Test(
+        "a registry the Keychain withholds while the device is locked is a wait: reported locked, and nothing saved",
+        arguments: KeychainWithheld.allCases)
+    func registryTheKeychainWithholdsIsAWait(withheld: KeychainWithheld) async throws {
+        let first = TestVault()
+        try await first.createAccount()
+        let personal = try #require(await first.session.personalVaultID)
+        let account = try #require(await first.session.account)
+        let stateStore = InMemoryBandStateStore()
+        let bands = InMemoryBandTransport()
+        func engine(_ vault: TestVault) -> BandSyncEngine {
+            BandSyncEngine(
+                vaultID: personal, deviceID: account.deviceID, store: vault.store, stateStore: stateStore,
+                transport: bands, keyring: VaultBandKeyring(session: vault.session),
+                merger: ItemRecordMerger(sealer: VaultSyncAdapter(session: vault.session), deviceID: account.deviceID),
+                configuration: BandSyncConfiguration(schemaVersions: [.item: ItemCodec.schemaVersion]))
+        }
+        _ = try await first.session.save(Item(vaultID: personal, title: "X", scopes: [], fields: []))
+        let published = try await engine(first).sync()
+        #expect(published.stoppedBy == nil && !published.bandsWritten.isEmpty)
+        _ = try await first.session.save(Item(vaultID: personal, title: "W", scopes: [], fields: []))
+        await first.session.lock()
+
+        let vault = first.relaunched()
+        if withheld == .keysResident { try await vault.session.unlock(password: TestVault.password) }
+        let keyring = VaultBandKeyring(session: vault.session)
+        let synced = engine(vault)
+        await vault.keychain.refuseUntilFirstUnlock([
+            .deviceRegistryAnchor(accountID: account.accountID), .accountSigningKey(accountID: account.accountID),
+        ])
+        await vault.session.invalidateRegistry()
+        let state = try await synced.currentState()
+        let objects = await bands.allObjects
+
+        let reads: [(String, @Sendable () async throws -> Void)] = [
+            ("retiredAuthors", { _ = try await keyring.retiredAuthors(vaultID: personal) }),
+            ("trustedAuthors", { _ = try await keyring.trustedAuthors(vaultID: personal) }),
+            ("verificationEpoch", { _ = try await keyring.verificationEpoch(vaultID: personal) }),
+        ]
+        for (name, read) in reads {
+            await #expect(throws: SyncKeyringError.locked, "\(name)") { try await read() }
+        }
+        for report in [try await synced.pull(), try await synced.sync()] {
+            #expect(report.locked && report.stoppedBy == nil)
+            #expect(report.rejected.isEmpty && report.recordsRefused.isEmpty && report.bandsWritten.isEmpty)
+        }
+        #expect(try await synced.currentState() == state, "nothing is saved after the wait")
+        #expect(await bands.allObjects == objects)
+
+        // The device unlocks: the Keychain reads again, and the same engine pulls and publishes W.
+        await vault.keychain.refuseUntilFirstUnlock([])
+        if withheld == .neverUnlocked { try await vault.session.unlock(password: TestVault.password) }
+        for (_, read) in reads { try await read() }
+        let resumed = try await synced.sync()
+        #expect(resumed.stoppedBy == nil && !resumed.locked)
+        #expect(!resumed.bandsWritten.isEmpty)
+    }
+}

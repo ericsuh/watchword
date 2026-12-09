@@ -723,22 +723,22 @@ public actor BandSyncEngine {
 
     // MARK: - Registry
 
-    /// The registry's answers through the keyring, classified once (review finding K10-1): a failure of local storage
-    /// (or any fatal error) passes through, and anything else is the keyring's failure, `SyncKeyringError.other`, the
-    /// stop this branch reports where the base throws `keyringFailure` (`endsPass`, `stoppedBy == .other`). As round 20
-    /// has it, a wait (`locked`, `trustedKeyUnavailable`, `unknownKey`) from a registry read is that failure too, never
-    /// a deferral (the registry needs public state only, and `currentKeyID` answers for the vault first); PR #24's
-    /// review R20-2 expects round 21 to defer waits here as `band(of:)` does, so the production keyring passes its own
-    /// `locked` through unconverted and no test pins a wait here as a stop. Every caller
-    /// asks before its copy of the state changes and reports the stop (the pull, the stash join and `fetchAndJoin`;
-    /// a publish's `handOn` through `keyed`), so the stop changes nothing. Never an empty answer for one that could
-    /// not be read: an empty `retiredAuthors` made every retired carrier look live, and the stash join let a revoked
-    /// device's version go to bands nobody fetches again. PR #25's production keyring answered that way (`try?`) until
-    /// review K10-1; it throws now (`VaultBandKeyring`).
+    /// The registry's answers through the keyring, classified once, as `band(of:)` classifies the band digest (review
+    /// findings K10-1 and R20-2, the merge of PR #24's round 21): a failure of local storage (or any fatal error)
+    /// passes through, and so does a wait (the vault locked, a trusted key or a key not held yet: `defers`); anything
+    /// else is the keyring's failure, `SyncKeyringError.other`, the stop this branch reports where the base throws
+    /// `keyringFailure` (`endsPass`, `stoppedBy == .other`). What a wait becomes is the reader's (`askRegistry`, and a
+    /// publish's `handOn` through `keyed`): the vault locked is reported as locked, `trustedKeyUnavailable` is a stop
+    /// that names itself, a key not held is thrown as it is; never another failure. Every caller reads before its step
+    /// changes anything, so nothing is saved after a stop or a wait, and what the steps before it saved stands. Never an
+    /// empty answer for one that could not be read: an empty `retiredAuthors` made every retired carrier look live, and
+    /// the stash join let a revoked device's version go to bands nobody fetches again. PR #25's production keyring
+    /// answered that way (`try?`) until review K10-1; it throws now (`VaultBandKeyring`), and throws `locked` where its
+    /// Keychain withholds while the device is locked.
     private func registry<T: Sendable>(_ read: () async throws -> T) async throws -> T {
         do {
             return try await read()
-        } catch let error where Self.isFatal(error) {
+        } catch let error where Self.isFatal(error) || Self.defers(error) {
             throw error
         } catch {
             throw SyncKeyringError.other
@@ -753,17 +753,19 @@ public actor BandSyncEngine {
         try await registry { try await keyring.trustedAuthors(vaultID: vaultID) }
     }
 
-    /// A registry read where no catch site reports a stop (the pull, the stash join, `fetchAndJoin`): the stop is
-    /// reported (`stoppedBy`, `.other`) and `nil` ends the caller's pass before its state changes; a fatal error passes
-    /// through. Never an empty answer in its place (review finding K10-1).
+    /// A registry read of a pull (its own three, the stash join's, `fetchAndJoin`'s), its answer classified as a
+    /// publish's keyring call classifies it (`keyed`; review finding R20-2, the merge of PR #24's round 21): a fatal
+    /// error and a key not held (`unknownKey`) are thrown as they are; the vault locked is thrown too, to `pull`, which
+    /// reports it (`locked`) with nothing saved after it, as the base does; the keyring's stop, or a trusted key not
+    /// held yet (`stopsBeforeListing`), is reported as `stoppedBy` naming the answer (`.other` for the keyring's failure,
+    /// `.trustedKeyUnavailable` for that wait, never one taken for the other), and `nil` ends the caller's pass before
+    /// its state changes. Never an empty answer in its place (review finding K10-1).
     private func askRegistry<T: Sendable>(
         report: inout BandSyncReport, _ read: () async throws -> T
     ) async throws -> T? {
         do {
             return try await read()
-        } catch let error where Self.isFatal(error) {
-            throw error
-        } catch {
+        } catch let error where Self.stopsBeforeListing(error) {
             report.stoppedBy = Self.stopReason(error)
             return nil
         }
@@ -803,16 +805,22 @@ public actor BandSyncEngine {
         }
     }
 
-    /// A pull (`pullBands`), with a record store error that ends the pass met where no catch site encloses it (a
-    /// `StoreStop`: U5's high water, a band's commit) reported as the stop it is, never thrown (review K6-2). The saved
-    /// state is as it was committed before the band in hand, as at every stop: a commit is all or nothing, and the
-    /// state is saved only after it.
+    /// A pull (`pullBands`), with two errors met where no catch site encloses them reported, never thrown. A record
+    /// store error that ends the pass (a `StoreStop`: U5's high water, a band's commit) is the stop it is (review K6-2):
+    /// the saved state is as it was committed before the band in hand, as at every stop, since a commit is all or
+    /// nothing and the state is saved only after it. A lock is reported as locked (review finding R20-2, the merge of
+    /// PR #24's round 21): a registry read's (the pull's own, the stash join's, the fetch's: `askRegistry` throws it
+    /// here), or one any step lets through; every save the pull made before it was of a complete state, nothing is
+    /// saved after it, and `sync()` publishes nothing after it. A lock a step meets and reports itself (a merger's, a
+    /// key's) keeps that step's handling: what it joined is committed and saved (K5-2).
     private func pull(state: inout BandSyncState) async throws -> BandSyncReport {
         var report = BandSyncReport()
         do {
             try await pullBands(state: &state, report: &report)
         } catch is StoreStop {
             if report.stoppedBy == nil { report.stoppedBy = .other }
+        } catch SyncKeyringError.locked {
+            report.locked = true
         }
         return report
     }
@@ -827,11 +835,12 @@ public actor BandSyncEngine {
         // here that works locked and tells "locked" from "not served", as `verifyBand` does.
         // A key not held yet is read on; any answer the port does not give is a stop (`askCurrentKey`, review K6-6).
         guard try await askCurrentKey(beforeListing: true, report: &report) != nil else { return }
-        // The registry's three answers, all asked before the state changes (review finding K10-1): one that cannot be
-        // read stops the pull here, reported, with nothing reset, listed or fetched.
+        // The registry first, all of it, before anything changes (review findings K10-1 and R20-2): one that cannot be
+        // read stops the pull here, reported (`askRegistry`), with nothing reset, listed or fetched, and a lock there is
+        // thrown to `pull`, which reports it.
         guard let retired = try await askRegistry(report: &report, { try await retiredAuthors() }),
-            let epoch = try await askRegistry(report: &report, { try await verificationEpoch() }),
-            let trusted = try await askRegistry(report: &report, { try await trustedAuthors() })
+            let trusted = try await askRegistry(report: &report, { try await trustedAuthors() }),
+            let epoch = try await askRegistry(report: &report, { try await verificationEpoch() })
         else { return }
         // What was refused for its bytes is looked at again once what it was checked against has changed.
         if state.refusalEpoch != epoch {
@@ -922,18 +931,19 @@ public actor BandSyncEngine {
     /// before), and the versions an own band carries beside the store's (review findings R6-1, R6-2), through the path
     /// every record of a band takes: its own context and U5's bounds, opening, the merge, one commit conditional on the
     /// rows read. A record joined leaves the stash: that join is what ends a carry. One refused for its bytes is kept
-    /// aside in the quarantine with its carrier. From a live carrier's slot it leaves too (its carrier's bands keep it,
-    /// R8-1). From a slot this device writes into its bands (its own, or a retired carrier's: `handsOn`), or keeps
-    /// under a device ID this state was loaded under before (`formerDevices`, a restore's own slots, whose marks say
-    /// that ID's bands lack the entry: review finding R19-1), it leaves only for a refusal of its bytes alone
-    /// (`refusesTheEntry`), once the quarantine holds it and unless marked opened (`unstashRefused`, review finding
-    /// R18-1), so that it is never written under this device's signature (review Info F, decision 7); refused for a
-    /// reason that may be the reader's (it does not open here, a later schema), it may be a genuine version (R10-6,
-    /// R11-3), and stays, held from the bands, admitted again at the next pull. One refused for a reason of this
+    /// aside in the quarantine with its carrier. From any slot, whoever its carrier (review finding R20-1: this
+    /// device's own, a retired carrier's, a former device ID's, R19-1, and a live carrier's alike), it leaves only for a
+    /// refusal of its bytes alone (`refusesTheEntry`), once the quarantine holds it and unless marked opened
+    /// (`unstashRefused`, review finding R18-1), so that it is never written under this device's signature (review Info
+    /// F, decision 7); refused for a reason that may be the reader's (it does not open here, a later schema), it may be
+    /// a genuine version (R10-6, R11-3), and stays, held from the bands this device writes, admitted again at the next
+    /// pull. Until round 21 a live carrier's left for its carrier's bands (R8-1), on the premise that they are fetched
+    /// again; an accepted band is not, until its token moves, and never once its carrier is revoked. One refused for a
+    /// reason of this
     /// device's own (a merge that failed, a version out of reach, the vault locked) stays, is tried again at the next
     /// pull, and is carried beside the store's row in this device's band where its carrier is this device or one
-    /// retired here (`handOnSlots`). Every carrier's entries are joined, a live device's included, which stands in for
-    /// fetching its bands again.
+    /// retired here (`handOnSlots`). Every carrier's entries are joined, a live device's included: what is in a slot
+    /// comes back from the slot, never by a band being read again.
     ///
     /// An entry with a live version not yet opened here (`StashedEntries.opened`) is admitted first, before U5's reach
     /// check, and marked opened once it opens: only an entry marked opened goes into this device's bands (decision 7;
@@ -981,12 +991,9 @@ public actor BandSyncEngine {
         guard !learned.isEmpty else { return }
         guard let currentKey = try await askCurrentKey(report: &report) else { return }
         // Asked before `next` is taken (review finding K10-1): a registry that cannot be read stops the join, reported,
-        // with nothing joined, refused or handed on. The carriers positively known live: only theirs leave for their
-        // own bands (R8-1).
-        guard let retired = try await askRegistry(report: &report, { try await retiredAuthors() }),
-            let trusted = try await askRegistry(report: &report, { try await trustedAuthors() })
-        else { return }
-        let live = trusted.subtracting(retired)
+        // with nothing joined, refused or handed on. Only the retired carriers are asked for (`handsOn`): no entry leaves
+        // a slot on the registry's answer (review finding R20-1, the merge of PR #24's round 21).
+        guard let retired = try await askRegistry(report: &report, { try await retiredAuthors() }) else { return }
         let highWater = try await vaultHighWater(state)
         var next = state
         var working = Working(erasures: state.erasures)
@@ -1041,21 +1048,14 @@ public actor BandSyncEngine {
                 report.recordsRefused.append(BandRejection(name: name, reason: Self.reason(error)))
                 if Self.isIntrinsic(error) {
                     keepAside(record, carriedBy: key.carriedBy, state: &next, report: &report)
-                    if handsOn(key.carriedBy, retired: retired) || next.formerDevices.contains(key.carriedBy) {
-                        // An entry this device writes into its bands, or keeps under a device ID this state was loaded
-                        // under before (a restore's: its marks say that ID's bands lack it, review finding R19-1),
-                        // leaves only for a refusal of its bytes alone, once the quarantine holds it, and never one
-                        // marked opened (review finding R18-1): one refused for a reason that may be the reader's
-                        // stays, held from the bands, and is admitted again next pull.
-                        if Self.refusesTheEntry(error) {
-                            Self.unstashRefused(record, carriers: [key.carriedBy], in: &next)
-                        }
-                    } else if live.contains(key.carriedBy) {
-                        // A live carrier's: its bands are on the transport, fetched while it is trusted (R8-1). Only
-                        // one the registry lists trusted and not retired (review finding K10-1): a carrier it does not
-                        // list either way keeps the entry, admitted again next pull, so no answer of the registry's
-                        // that is wrong or missing lets a version go to bands nobody fetches.
-                        Self.unstash(kept, at: key, in: &next)
+                    // Whoever carried it (review finding R20-1): an entry leaves a slot only for a refusal of its bytes
+                    // alone, once the quarantine holds it, and never one marked opened (review finding R18-1). One
+                    // refused for a reason that may be the reader's stays, held from the bands where this device hands
+                    // them on, and is admitted again next pull. A live carrier's too: round 8 let it go "to its bands"
+                    // (R8-1), but an accepted band is not read again until its token moves, nor ever once its carrier
+                    // is revoked, so nothing brought it back.
+                    if Self.refusesTheEntry(error) {
+                        Self.unstashRefused(record, carriers: [key.carriedBy], in: &next)
                     }
                 }
             }
@@ -1084,8 +1084,8 @@ public actor BandSyncEngine {
 
     /// Takes a record refused for its bytes alone (`refusesTheEntry`) out of every slot whose entries this device
     /// writes into its bands, its own and each retired carrier's (`handsOn`; review findings R17-3 and R18-4), so that
-    /// no build signs and hands on what no reader would pass (departure 7), and out of a former device ID's slot by the
-    /// stash join, on the same terms (review finding R19-1). Only once the quarantine holds those bytes, and never from
+    /// no build signs and hands on what no reader would pass (departure 7), and out of any other carrier's slot by the
+    /// stash join, on the same terms (review findings R19-1 and R20-1). Only once the quarantine holds those bytes, and never from
     /// a slot where they are marked opened (review finding R18-1): a version leaves this device only by the invariant's
     /// exits, and the stash, the quarantine and the band are where it may live, so past the quarantine's share the
     /// entry stays, marked, and the report counts it (`quarantineFull`).
@@ -1139,7 +1139,10 @@ public actor BandSyncEngine {
     }
 
     /// What a band is checked against (`BandSyncState.refusalEpoch`): the keyring's verification epoch, the band
-    /// format, each kind this device carries with its schema version, and the band limit.
+    /// format, each kind this device carries with its schema version, the band limit, and the merger's admission
+    /// (`BandRecordMerger.admissionEpoch`). Every input of a refusal for the bytes (`isIntrinsic`) is one of these, so
+    /// a band remembered refused is read again whenever the answer could change (review finding R20-1). U5's ceiling is
+    /// a constant of the band format (review finding R19-4), so it moves with `BandFormat.version`.
     private func verificationEpoch() async throws -> [UInt8] {
         var epoch = try await registry { try await keyring.verificationEpoch(vaultID: vaultID) }
         epoch += [0xFE, BandFormat.version]
@@ -1149,6 +1152,10 @@ public actor BandSyncEngine {
         // The limit a copy is read under (review finding R8-4): a reader whose limit rises reads again the bands it
         // refused as over it.
         epoch += [0xFD] + SyncPayload.littleEndian(UInt64(clamping: configuration.maximumBandLength))
+        // The merger's admission (review finding R20-1): a band refused for a version that did not open is read again
+        // once it could open (a codec upgrade), so that "refused for its bytes" holds only while nothing that decided it
+        // has moved. Last, so that its length needs no prefix.
+        epoch += [0xFC] + (await merger.admissionEpoch)
         return epoch
     }
 
@@ -1502,6 +1509,21 @@ public actor BandSyncEngine {
                                 if !report.deferred.contains(location.name) { report.deferred.append(location.name) }
                             }
                         }
+                        // A former device ID's band is this installation's own for a version refused for a reason that
+                        // may be the reader's (review finding R20-3, as R19-1 for its slot): kept in that ID's slot,
+                        // unopened and marked, within the share of unopened versions, and past it the band is not
+                        // remembered, so it is read again. Left to the quarantine alone, it was gone from the device
+                        // past the quarantine's share, and in any case once the person retires the old ID, whose bands
+                        // are never read again.
+                        if location.device != deviceID, next.formerDevices.contains(location.device),
+                            Self.isIntrinsic(error), !Self.refusesTheEntry(error),
+                            !keepUnopened(
+                                record, carriedBy: location.device, room: &unopenedRoom, revokedCount: revokedCount,
+                                state: &next, report: &report)
+                        {
+                            held = true
+                            if !report.deferred.contains(location.name) { report.deferred.append(location.name) }
+                        }
                         if location.device == deviceID, !Self.isIntrinsic(error) {
                             if recordOpened {
                                 Self.park(record, carriedBy: deviceID, in: &next)
@@ -1777,19 +1799,22 @@ public actor BandSyncEngine {
     }
 
     /// Keeps an own band's version this device has not opened in the stash (`stashUnopened`) while the share of such
-    /// versions has room (review finding R13-2), and returns whether it is kept. One already kept costs nothing. Where it
+    /// versions has room (review finding R13-2), and returns whether it is kept. Under `carrier` where given: a former
+    /// device ID of this installation's, whose band is this installation's own for such a version (review finding
+    /// R20-3). One already kept costs nothing. Where it
     /// is not kept, it is named (`ownStashFull`) and the caller holds the band, K4-1's hold: the band is not written
     /// over the copy that holds the version, so nothing is lost, nothing unopened is signed, and the version is tried
     /// again at the band's next join. `room` is what the share has left, counted once (`unopenedRoom(revokedCount:state:)`)
     /// and then kept here, so that a band of many such versions costs one pass over the stash.
     private func keepUnopened(
-        _ record: BandRecord, room: inout StashShare?, revokedCount: Int, state: inout BandSyncState,
-        report: inout BandSyncReport
+        _ record: BandRecord, carriedBy carrier: UUID? = nil, room: inout StashShare?, revokedCount: Int,
+        state: inout BandSyncState, report: inout BandSyncReport
     ) -> Bool {
+        let carrier = carrier ?? deviceID
         let entry = OpaqueBandRecord(record)
         // Kept already, and marked already as a version this device could not join: at the load if it was there then,
         // or by `stashUnopened` or `park` since (`settleMarks`, review findings K6-1 and R16-1).
-        if state.stash[StashKey(record, carriedBy: deviceID)]?.records.contains(entry) == true { return true }
+        if state.stash[StashKey(record, carriedBy: carrier)]?.records.contains(entry) == true { return true }
         var left = room ?? unopenedRoom(revokedCount: revokedCount, state: state)
         guard left.entries >= 1, left.bytes >= entry.storedLength else {
             room = left
@@ -1799,28 +1824,30 @@ public actor BandSyncEngine {
         left.entries -= 1
         left.bytes -= entry.storedLength
         room = left
-        Self.stashUnopened(record, carriedBy: deviceID, in: &state)
+        Self.stashUnopened(record, carriedBy: carrier, in: &state)
         return true
     }
 
     /// What the share of this device's unopened versions has left, in entries and bytes (review finding R13-2): the
     /// share is `maximumStashedPerDevice` and `maximumStashedBytesPerDevice` times `(1 + R)^2`, R the devices revoked
-    /// here, less the entries not marked opened, of kinds this device carries, that the stash keeps under this device.
-    /// What a revoked carrier's hand-on can bring into it is at most that carrier's own share, `(1 + R)` times the
-    /// bound (`keep`), and there are R of them, so the share holds every one of them and this device's own `(1 + R)`
-    /// besides (a second installation, A8, a failure of the reader's own): a revoked member never reaches the hold. A
-    /// bound that overflows leaves room unbounded. Counting passes over the whole stash, once per band that needs room:
-    /// a band held past the share needs it at every fetch, and a `sync()` fetches it twice (the pull, since a held band
-    /// is not remembered, and the publish's join, since it stays dirty), so while the hold lasts each sync costs two
-    /// passes, two downloads and two joins of the band (review findings R14-5 and R15-2); one whose pull locked or
-    /// stopped publishes nothing, and costs one of each.
+    /// here, less the entries not marked opened, of kinds this device carries, that the stash keeps under this device or
+    /// a former device ID of this installation's (`formerDevices`, review finding R20-3: one installation's share).
+    /// What a revoked carrier's hand-on can bring into it is at most that carrier's own share, `(1 + R)` times the bound
+    /// (`keep`), and there are R of them, so the share holds every one of them and this device's own `(1 + R)` besides
+    /// (a second installation, A8, a failure of the reader's own): a revoked member never reaches the hold. A bound that
+    /// overflows leaves room unbounded. Counting passes over the whole stash, once per band that needs room: a band
+    /// held past the share needs it at every fetch, and a `sync()` fetches it twice (the pull, since a held band is not
+    /// remembered, and the publish's join, since it stays dirty), so while the hold lasts each sync costs two passes,
+    /// two downloads and two joins of the band (review findings R14-5 and R15-2); one whose pull locked or stopped
+    /// publishes nothing, and costs one of each.
     private func unopenedRoom(revokedCount: Int, state: BandSyncState) -> StashShare {
         let (shares, sharesOverflow) = (1 + revokedCount).multipliedReportingOverflow(by: 1 + revokedCount)
         let (entryLimit, entryOverflow) = configuration.maximumStashedPerDevice.multipliedReportingOverflow(by: shares)
         let (byteLimit, byteOverflow) = configuration.maximumStashedBytesPerDevice.multipliedReportingOverflow(
             by: shares)
         var used = StashShare()
-        for (key, kept) in state.stash where key.carriedBy == deviceID && carriedKind(key.rawKind) != nil {
+        let installation = state.formerDevices.union([deviceID])
+        for (key, kept) in state.stash where installation.contains(key.carriedBy) && carriedKind(key.rawKind) != nil {
             for entry in kept.records where !kept.opened.contains(entry) {
                 used.entries += 1
                 used.bytes += entry.storedLength
@@ -2165,7 +2192,8 @@ public actor BandSyncEngine {
     }
 
     /// Whether this device's bands carry what `carrier`'s entries in the stash hold (`handOn`): its own, and a device
-    /// retired here, whose bands nobody reads any more. A live carrier's entries stay on its own bands (lazy writing).
+    /// retired here, whose bands nobody reads any more. A live carrier's entries are not written into this device's
+    /// bands (lazy writing); those its slot here keeps stay there until they join (review finding R20-1).
     /// The one test of it, so that what a write takes and what an opening marks dirty cannot differ (review finding
     /// R11-1).
     private func handsOn(_ carrier: UUID, retired: Set<UUID>) -> Bool {

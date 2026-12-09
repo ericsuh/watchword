@@ -115,6 +115,8 @@ struct BandRetirementTests {
             if remote.kind == .scanStatus { return remote.version > local.version ? .adoptRemote : .keepLocal }
             return try await base.merge(local: local, remote: remote)
         }
+        var admissionEpoch: [UInt8] { get async { await base.admissionEpoch } }
+
         func admit(_ record: StoredRecord) async throws {
             if record.kind == .scanStatus { return }
             try await base.admit(record)

@@ -145,6 +145,9 @@ struct StoppingMerger: BandRecordMerger {
         try await base.merge(local: local, remote: remote)
     }
 
+    /// The base's (review finding R20-1): stopping changes nothing a version's opening depends on.
+    var admissionEpoch: [UInt8] { get async { await base.admissionEpoch } }
+
     func admit(_ record: StoredRecord) async throws {
         try await stop.check(record.recordID)
         try await base.admit(record)
@@ -939,5 +942,95 @@ struct BandKeyringStopTests {
         #expect(again.stoppedBy == nil && !again.locked, "\(label)")
         #expect(await reader.store.record(RecordKey(recordID: id, kind: .item)) != nil, "\(label)")
         if question == .publish { #expect(!again.bandsWritten.isEmpty, "\(label)") }
+    }
+}
+
+/// A band merger with a fixed admission epoch, over the item merger: what a routed kind's codec version would answer.
+private struct EpochMerger: BandRecordMerger {
+    let base: FakeItemMerger
+    let epoch: [UInt8]
+
+    func merge(local: StoredRecord, remote: StoredRecord) async throws -> MergeDecision {
+        try await base.merge(local: local, remote: remote)
+    }
+
+    var admissionEpoch: [UInt8] { epoch }
+
+    func admit(_ record: StoredRecord) async throws {
+        try await base.admit(record)
+    }
+
+    func erasureSummary(of record: StoredRecord) async throws -> [UInt8] {
+        try await base.erasureSummary(of: record)
+    }
+
+    func resolveErasure(_ summary: [UInt8], of record: StoredRecord, above version: UInt64) async throws
+        -> ErasureDecision
+    {
+        try await base.resolveErasure(summary, of: record, above: version)
+    }
+
+    func joinErasureSummaries(_ first: [UInt8], _ second: [UInt8], kind: EnvelopeKind) async throws -> [UInt8] {
+        try await base.joinErasureSummaries(first, second, kind: kind)
+    }
+}
+
+/// A merger the log can use and bands cannot: no `admit`, so no admission epoch.
+private struct LogOnlyMerger: RecordMerger {
+    let base: FakeItemMerger
+
+    func merge(local: StoredRecord, remote: StoredRecord) async throws -> MergeDecision {
+        try await base.merge(local: local, remote: remote)
+    }
+
+    func erasureSummary(of record: StoredRecord) async throws -> [UInt8] {
+        try await base.erasureSummary(of: record)
+    }
+
+    func resolveErasure(_ summary: [UInt8], of record: StoredRecord, above version: UInt64) async throws
+        -> ErasureDecision
+    {
+        try await base.resolveErasure(summary, of: record, above: version)
+    }
+
+    func joinErasureSummaries(_ first: [UInt8], _ second: [UInt8], kind: EnvelopeKind) async throws -> [UInt8] {
+        try await base.joinErasureSummaries(first, second, kind: kind)
+    }
+}
+
+@Suite("Kind-routing merger: the admission epoch")
+struct KindRoutingAdmissionEpochTests {
+    /// The merge of PR #24's round 21 (review finding R20-1): every merger answers what its admissions depend on, the
+    /// routing one included, so that once phase 2 routes bands through it a routed codec's upgrade still reads again
+    /// the bands refused for not opening. Its epoch moves with any routed merger's, says which kind each part is
+    /// for, and is prefix-free: moving bytes from one kind's epoch to the next kind's changes it.
+    @Test("a kind-routing merger's epoch moves with each routed merger's and keeps their boundaries")
+    func epochFollowsTheRoutedMergers() async {
+        let keys = FakeAccountKeys()
+        let item = FakeItemMerger(keyring: FakeSyncKeyring(deviceID: UUID(), keys: keys))
+        func routing(_ itemEpoch: [UInt8], _ scanEpoch: [UInt8]) -> KindRoutingMerger {
+            KindRoutingMerger([
+                .item: EpochMerger(base: item, epoch: itemEpoch),
+                .scanStatus: EpochMerger(base: item, epoch: scanEpoch),
+            ])
+        }
+        let (first, second) = (EnvelopeKind.item.rawValue, EnvelopeKind.scanStatus.rawValue)
+        #expect(first < second)
+        #expect(
+            await routing([0x01], [0x02, 0x03]).admissionEpoch
+                == [first, 0, 0, 0, 1, 0x01, second, 0, 0, 0, 2, 0x02, 0x03])
+        let epochs = [
+            await routing([0x01], [0x02]).admissionEpoch,
+            await routing([0x01], [0x03]).admissionEpoch,
+            await routing([0x02], [0x02]).admissionEpoch,
+            await routing([0x01, 0x02], []).admissionEpoch,
+            await routing([0x01], [0x02, 0x00]).admissionEpoch,
+        ]
+        #expect(Set(epochs).count == epochs.count)
+        #expect(await routing([0x01], [0x02]).admissionEpoch == epochs[0], "the same mergers, the same epoch")
+        // The item merger routed as it is gives its own constant; a merger with no admission (a log-only one) adds its
+        // kind and a zero length.
+        #expect(await KindRoutingMerger([.item: item]).admissionEpoch == [first, 0, 0, 0, 1, 0x01])
+        #expect(await KindRoutingMerger([.item: LogOnlyMerger(base: item)]).admissionEpoch == [first, 0, 0, 0, 0])
     }
 }

@@ -321,6 +321,8 @@ public struct FakeItemMerger: BandRecordMerger {
         try await base.merge(local: local, remote: remote)
     }
 
+    public var admissionEpoch: [UInt8] { get async { await base.admissionEpoch } }
+
     public func admit(_ record: StoredRecord) async throws {
         try await base.admit(record)
     }

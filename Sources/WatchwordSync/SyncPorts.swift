@@ -112,6 +112,26 @@ public struct KindRoutingMerger: RecordMerger {
         guard let merger = mergers[kind] else { throw NoMerger(kind: kind) }
         return try await merger.joinErasureSummaries(first, second, kind: kind)
     }
+
+    /// What its routed mergers' admissions depend on (`BandRecordMerger.admissionEpoch`; review finding R20-1, the
+    /// merge of PR #24's round 21): for each kind it routes, in raw-value order, the kind's raw value, the length of
+    /// its merger's admission epoch as four bytes (big-endian), then those bytes. A merger that is not a
+    /// `BandRecordMerger` has no admission, so its length is zero. Prefix-free, so no two routings give the same bytes,
+    /// and it moves whenever a routed merger's epoch does (`ItemRecordMerger`'s is constant: its codec's changes move
+    /// `ItemCodec.schemaVersion`, which the engine's epoch holds). It is ready for the band engine: `KindRoutingMerger`
+    /// is not a `BandRecordMerger` yet, since that needs an `admit` that routes, which phase 2 adds with scan status
+    /// and vault metadata in the bands (ADR 0011, "Phase 2 needs").
+    public var admissionEpoch: [UInt8] {
+        get async {
+            var epoch: [UInt8] = []
+            for (kind, merger) in mergers.sorted(by: { $0.key.rawValue < $1.key.rawValue }) {
+                let bytes = await (merger as? any BandRecordMerger)?.admissionEpoch ?? []
+                let length = UInt32(clamping: bytes.count)
+                epoch += [kind.rawValue] + (0..<4).map { UInt8(truncatingIfNeeded: length >> (24 - 8 * $0)) } + bytes
+            }
+            return epoch
+        }
+    }
 }
 
 /// What to do when a remote version of a record meets the local one.

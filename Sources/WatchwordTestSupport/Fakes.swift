@@ -66,6 +66,7 @@ public actor FakeKeychain: KeychainStore {
     public private(set) var prompts: [String] = []
     private var readHook: (@Sendable (KeychainItem) async -> Void)?
     private var storeHook: (@Sendable (KeychainItem) async -> Void)?
+    private var refusedUntilFirstUnlock: Set<KeychainItem> = []
     private var heldPrompts: [AsyncStream<Void>.Continuation] = []
     private var heldWaiters: [CheckedContinuation<Void, Never>] = []
     /// Prompts that went up and never ended (`BiometricOutcome.neverReturns`), counted from the start.
@@ -80,6 +81,7 @@ public actor FakeKeychain: KeychainStore {
 
     public func read(_ item: KeychainItem, prompt: String) async throws -> SecureBytes? {
         if let readHook { await readHook(item) }
+        if refusedUntilFirstUnlock.contains(item) { throw KeychainError.interactionNotAllowed }
         guard case .quickUnlockKey = item else {
             return items[item].map { SecureBytes(copying: $0) }
         }
@@ -118,6 +120,13 @@ public actor FakeKeychain: KeychainStore {
     /// write to the store, in the middle of an operation that is waiting on the Keychain. `nil` removes it.
     public func onRead(_ hook: (@Sendable (KeychainItem) async -> Void)?) {
         readHook = hook
+    }
+
+    /// Makes every read of `items` throw `KeychainError.interactionNotAllowed`, as the real Keychain does for an item
+    /// whose accessibility class needs the device unlocked, before the first unlock after boot. An empty set reads
+    /// them again. Stores are unaffected.
+    public func refuseUntilFirstUnlock(_ items: Set<KeychainItem>) {
+        refusedUntilFirstUnlock = items
     }
 
     /// As `onRead`, at the start of every store, before the item is written.

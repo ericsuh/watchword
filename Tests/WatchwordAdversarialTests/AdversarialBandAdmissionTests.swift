@@ -20,6 +20,8 @@ private struct ForeignAdmitMerger: BandRecordMerger {
         try await base.merge(local: local, remote: remote)
     }
 
+    var admissionEpoch: [UInt8] { get async { await base.admissionEpoch } }
+
     func admit(_ record: StoredRecord) async throws {
         if await switchboard.fails(record.recordID) { throw ReadersOwnFailure() }
         try await base.admit(record)
@@ -105,6 +107,8 @@ private struct ScriptedMerger: BandRecordMerger {
         if await merging.fails(local.recordID) { throw mergeError }
         return try await base.merge(local: local, remote: remote)
     }
+
+    var admissionEpoch: [UInt8] { get async { await base.admissionEpoch } }
 
     func admit(_ record: StoredRecord) async throws {
         if await admitting.fails(record.recordID) { throw admitError }

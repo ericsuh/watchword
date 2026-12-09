@@ -1823,12 +1823,15 @@ Built and tested on Linux only (swift-crypto over BoringSSL, ADR 0006).
   only that copy held after a rollback (A8). The registry's three reads (`trustedAuthors`, `verificationEpoch`,
   `retiredAuthors`) throw since the merge of PR #24's round 20 (review K10-1): the store's errors mapped the same way,
   and a registry that cannot be evaluated (no account, an anchor or signing key unreadable, a row the anchor names
-  missing) `VaultError.deviceRegistryUnavailable`. They used to answer a failed read with nothing (`try?`), and
-  "nothing retired" made a retired carrier look live, so the stash join let its version go to bands nobody fetches
-  again. The engine takes any error from them but a `StorageFailure` for the keyring's failure (`registry(_:)`,
-  `.other`), asked before the pass's state changes and reported as a stop: the pull's three before the refusal epoch
-  resets anything, the stash join's before its copy of the state, `fetchAndJoin`'s before the band loop, a publish's
-  hand-on through `keyed`.
+  missing) `VaultError.deviceRegistryUnavailable`, but for one wait: where the Keychain withholds the anchor or the
+  account key's copy because the device is locked (`KeychainError.interactionNotAllowed`), the read throws
+  `SyncKeyringError.locked` (`bandRegistryWait`, the merge of PR #24's round 21, R20-2), which the engine reports as
+  locked, with nothing saved, the vault's keys resident or not. They used to answer a failed read with nothing (`try?`),
+  and "nothing retired" made a retired carrier look live, so the stash join let its version go to bands nobody fetches
+  again. The engine takes any error from them but a `StorageFailure` or a wait for the keyring's failure
+  (`registry(_:)`, `.other`), asked before the pass's state changes and reported as a stop: the pull's three before the
+  refusal epoch resets anything, the stash join's before its copy of the state, `fetchAndJoin`'s before the band loop, a
+  publish's hand-on through `keyed`.
   (Review K6-2: an error of no known type used to stop the pass at the join's read and be thrown at every
   other call, while the docs said both. Review K7-1: an error of a known type kept that type's meaning, so at a join's
   read an own band's version was refused for its bytes and, with the quarantine full, lost, or stashed for a "lock",
