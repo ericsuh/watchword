@@ -127,7 +127,8 @@ save_test_tree() {
 report_durations() { # report_durations <name>: each test run of <results>/<name>.log against its allowance
   local name="$1"
   python3 -I "$(dirname "${BASH_SOURCE[0]}")/test-durations.py" --platform "$name" --log "$results/$name.log" \
-    --out "$results/test-durations.txt" --default-allowance 600 || echo "::warning::test-durations.py failed for $name"
+    --out "$results/test-durations.txt" --default-allowance 600 --maximum-allowance 600 \
+    || echo "::warning::test-durations.py failed for $name"
 }
 
 report_flaky() { # report_flaky <name>: the tests of <results>/<name>.xcresult that failed, then passed on the retry

@@ -214,7 +214,12 @@ with password re-entry, import of 1PUX/CSV fixtures.
   (no peer, no invitation) is a failure now. `runHook` (and `runPeerHook`, from any screen) waits for the button to be
   enabled, reads the count, taps, and then waits for a report of a later run: none within 10 s is "the tap did not
   start it", a report of `failed` fails with the app's own words, and `started` that never ends fails as a hook that
-  had not finished. Each timeout is only a bound on a hang; the test proceeds the moment the app reports. The keyboard is not part of that frame, so a row under it passed as on
+  had not finished. Each timeout is only a bound on a hang; the test proceeds the moment the app reports. Sync Now
+  is followed the same way (`syncNow(expecting:)`): in a `--uitest` launch its accessibility value is the number of
+  syncs the app has finished (`AppModel.uiTestSyncsFinished`, counted after the sync's status line is stored), read
+  before the one tap; the step goes on only once it has risen, and only then is the status line judged. Matching the
+  line alone could match the previous sync's, still on screen right after the tap ("." after a "." sync), and go on
+  before this sync had run, with the next tap landing while the app was busy (review of PR #33, M2). The keyboard is not part of that frame, so a row under it passed as on
   screen and was not hittable (the export report's Save File… after the password was typed): once the quick check
   fails, `reveal` puts away a keyboard that covers the target or that a row below the fold would scroll under
   (Return, else a downward swipe), and the password screens (export, restore, a device's removal) end editing when
@@ -241,11 +246,14 @@ with password re-entry, import of 1PUX/CSV fixtures.
 
 `ScreenshotTourTests` (`Apps/UITests/Shared`, iOS simulator and macOS) goes through every flow the app has and
 attaches a picture of each major screen, so the screens can be audited by eye and a pull request that changes the UI
-can carry fresh ones. It is end-to-end tests in their own right: `app:test`, and so `ci.yml`'s `app-tests` job, runs
+can carry fresh ones. Its parts are end-to-end tests in their own right: `app:test`, and so `ci.yml`'s `app-tests` job, runs
 them with the other UI tests, and a flow that breaks fails there.
 
-- **Its parts.** The tour is one test per flow, `testTour1ItemsLockAndConflict` to
-  `testTour9PasswordChangedAndDevices` (XCTest runs them in that order, the order of their names), each from a launch
+- **Its parts.** The tour is one test per flow, `testTour01ItemsLockAndConflict` to
+  `testTour09PasswordChangedAndDevices` (XCTest runs them in the order of their names, which the two-digit numbers
+  make numeric, so a tenth part runs after the ninth; `test:scripts` checks the names run from 1 to `parts` with no
+  gap, each beginning the part its name says; the set's order comes from the number in each part's index, not from
+  the order the parts ran in), each from a launch
   of its own with the setup its flow needs (an account, an item, a first sync, as the other UI tests make them), and
   each under the same 600 s allowance as every other test. It was one test through every flow in one launch, with an
   allowance of 1800 s, until it took 43 to 79 % of that on the iOS legs and the sharing test, the same flows in
@@ -280,8 +288,8 @@ them with the other UI tests, and a flow that breaks fails there.
   `WatchwordPresentationTests`.
 - **Adding a screen** is one line where the tour reaches it: `Screens.capture("vault-list", in: app, showing:
   "…")`. Names are lower-case words joined by hyphens and unique across the tour; the number comes from the order of
-  capture, part by part, so a screen added in the middle renumbers the later ones. A new flow is a new part (a
-  `testTour<n>…` test and `parts` raised), not more steps in one that is near a third of its allowance. Every milestone that adds a screen adds it to the tour
+  capture, part by part, so a screen added in the middle renumbers the later ones (`test:scripts` refuses a name
+  captured in two places). A new flow is a new part (a `testTour<nn>…` test and `parts` raised), not more steps in one that is near a third of its allowance. Every milestone that adds a screen adds it to the tour
   (AutoFill settings is still to come).
 - **No sleeping.** A capture follows a tap or keystroke (XCUITest waits for the app to be idle around those, which
   covers a sheet or a push animating in) or a wait for the element that proves the screen is complete (the editor's
@@ -304,16 +312,18 @@ them with the other UI tests, and a flow that breaks fails there.
   the selected Xcode's `xcresulttool export attachments`, and writes `Screenshots/<set>/<NN-name>.png`, `index.md`,
   `index.html` (a contact sheet over the files beside it) and `Screenshots/watchword-screens-<set>.png` (every
   screen in one picture, each under its name, drawn by the task's own helper from `sips` thumbnails). The parts'
-  lists are put in part order and their screens numbered again across the tour; of a part listed twice (a retry, a
-  repeat) the longer list counts, and parts that disagree on how many there are, or a name two parts use, are
-  refused. It fails if the tour failed, if a part's index is absent (that part stopped part way), if a listed screen
+  lists are put in part order and their screens numbered again across the tour; a part listed twice (a retry, a
+  repeat) lists the same screens each time, and two different lists for one part number (two tests that say they are
+  the same part), parts that disagree on how many there are, or a name two parts use, are refused. It fails if the tour failed, if a part's index is absent (that part stopped part way), if a listed screen
   has no picture, if a
   picture is not a PNG or is one flat colour, or if the pictures are not in the appearance the set was asked for.
 - **Only a complete set is a set.** A capture that fails in any of those ways writes nothing to
   `Screenshots/<set>/`, no contact sheet, and announces no screen names to the workflow. What there is goes to
   `Screenshots/<set>-incomplete/`: the pictures, an `index.md` and `index.html` that begin by saying the set is
   incomplete and why and that keep the tour's own numbering (a missing screen is a row that says so, not a gap
-  closed up), and, when the tour stopped part way, XCUITest's own screenshots of the failure as `failure-<n>.png`.
+  closed up), what a part that did not finish captured before it stopped (under its part's own name, unnumbered,
+  after the listed screens), and, when the tour stopped part way, XCUITest's own screenshots of the failure as
+  `failure-<n>.png`.
   The job summary gets the same statement instead of an index.
 - **Appearance and device.** The task tells the tour which appearance its set is in, and the tour launches the app
   with `--uitest-appearance=light` or `=dark` (Debug only, beside `--uitest`), which fixes the appearance whatever
@@ -343,16 +353,22 @@ went on focus checks that could not succeed (§5) and about a second each on wai
 What keeps it:
 
 - `allowance(_:)` (`Apps/UITests/Shared/UIQuery.swift`) sets a test's allowance and prints `ALLOWANCE <s> [<test>]`;
-  `app:test` sets the default and the ceiling to 600 s, so no test can give itself more.
+  `app:test` sets the default and the ceiling to 600 s, so no test can run longer. Because xcodebuild clamps quietly,
+  a larger number is refused where it is written (`allowance(_:)` fails the test), and the report measures every run
+  against `min(printed, 600)`, the limit it really had, and warns about a printed number above the ceiling. Nothing
+  else may set `executionTimeAllowance` (`test:scripts` checks the sources), so every test's allowance is printed.
 - `app:test` runs `mise-tasks/app/test-durations.py` after each scheme's tests: each run's duration against its
   allowance, with its top-level activities and its queries at any depth (the measure of a step's work), on standard
   output and in `TestResults/test-durations.txt`; a `::warning title=UI test near its allowance::` for a test whose
-  slowest run used more than a third, or that ran into its allowance; and a "UI-test durations" table in the job
-  summary. It never fails the job: the warning is the prompt to split the test or make it do less, on its own branch,
+  slowest run used more than a third, that ran into its allowance, or one of whose runs ended with no result (the
+  runner restarted with no `exceeded` line, so its duration is unknown and nothing shows a margin); and a "UI-test
+  durations" table in the job summary. It never fails the job: the warning is the prompt to split the test or make it do less, on its own branch,
   as for a flaky test (CLAUDE.md, "Flaky tests are bugs"). `Tests/ScriptTests/test_test_durations.py` tests it.
 - The sharing test was split into `testCreateRenameAndShareAVault` and `testInviteWithAVaultSharingCode`, and the tour
   into its nine parts (§5.1); the third part, vaults and the invitation, measured 160 to 271 s on its first runs, so the
-  full codes went to a part of their own. That a vault renamed before it was shared keeps its name once a member has
+  full codes went to a part of their own. After that it took 160 to 215 s on the iOS simulator (runs 48203356492 and
+  48203381479): typically under the line, its slowest run over it, so it is the part to split next if its typical run
+  reaches 200 s. That a vault renamed before it was shared keeps its name once a member has
   joined, which only the one long test showed, is checked by the session's tests instead, on the member's device too
   (`SharedVaultScenarioTests.renamedBeforeSharing`).
 

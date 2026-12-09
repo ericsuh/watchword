@@ -104,19 +104,61 @@ extension XCUIApplication {
         XCTAssertTrue(buttons["settings.syncNow"].appears(within: 10), debugDescription)
     }
 
-    /// Taps Sync Now and waits for a status that mentions `expecting`.
-    /// From anywhere: an account screen is closed and Settings opened first, and Settings scrolled back to the top if
-    /// an account row had scrolled it down (its top rows are then out of the hierarchy).
+    /// Taps Sync Now, follows the sync that tap started to its end, and requires its status line to mention
+    /// `expecting`. From anywhere: an account screen is closed and Settings opened first, and Settings scrolled back
+    /// to the top if an account row had scrolled it down (its top rows are then out of the hierarchy).
+    ///
+    /// The sync is followed as `runHook` follows a hook (docs/04-test-plan.md §5): the button's value is the number of
+    /// syncs the app has finished (`AppModel.uiTestSyncValue`), read before the one tap, and the step goes on only
+    /// once it has risen, by which time the app has stored this sync's status line. Matching the line alone could
+    /// match the previous sync's, still in the hierarchy right after the tap ("." after a "." sync, "sent" after a
+    /// sync that also sent), and return before this sync had run, with the next tap landing while the app was busy
+    /// (review of PR #33, M2). Each way it can go wrong fails as itself: the button stayed disabled, it has no count,
+    /// the sync did not finish (a hang guard of 20 s, the status wait it replaces), or it finished and says something
+    /// else.
     func syncNow(expecting: String = "sent", file: StaticString = #filePath, line: UInt = #line) {
         showSettings(file: file, line: line)
-        reveal("settings.syncNow", as: .button, at: .top, file: file, line: line).click()
-        let status = staticTexts.matching(identifier: "settings.syncStatus").matching(
-            NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", expecting, expecting)
-        ).firstMatch
-        if !status.appears(within: 20) {
-            attachTree("sync expecting \(expecting)", target: "settings.syncStatus")
-            XCTFail("no sync status containing \(expecting)", file: file, line: line)
+        let button = reveal("settings.syncNow", as: .button, at: .top, file: file, line: line)
+        guard waitUntilEnabled(button, timeout: 15) else {
+            attachTree("sync expecting \(expecting)", target: "settings.syncNow")
+            XCTFail(
+                "settings.syncNow stayed disabled: the app is still busy with something else", file: file, line: line)
+            return
         }
+        guard let finished = syncsFinished(button) else {
+            attachTree("sync expecting \(expecting)", target: "settings.syncNow")
+            XCTFail("settings.syncNow does not say how many syncs have finished (its value)", file: file, line: line)
+            return
+        }
+        button.click()
+        let deadline = Date().addingTimeInterval(20)
+        while (syncsFinished(button) ?? finished) <= finished {
+            guard Date() < deadline else {
+                attachTree("sync expecting \(expecting)", target: "settings.syncStatus")
+                XCTFail(
+                    "the sync the tap started (after \(finished) finished) had not finished after 20 s",
+                    file: file, line: line)
+                return
+            }
+            _ = XCTWaiter().wait(for: [XCTestExpectation(description: "a quarter of a second")], timeout: 0.25)
+        }
+        // The line was stored before the count rose: this look waits only for the hierarchy to show it.
+        let status = staticTexts.matching(identifier: "settings.syncStatus").firstMatch
+        var said = "nothing (no status line)"
+        if status.appears(within: 5), let snapshot = try? status.snapshot() {
+            let value = (snapshot.value as? String) ?? ""
+            if snapshot.label.contains(expecting) || value.contains(expecting) { return }
+            said = "'\(snapshot.label.isEmpty ? value : snapshot.label)'"
+        }
+        let error = staticTexts["error"].firstMatch
+        let failure = error.isPresent ? "; the error reads '\(error.displayedText)'" : ""
+        attachTree("sync expecting \(expecting)", target: "settings.syncStatus")
+        XCTFail("the sync finished and its status reads \(said), not \(expecting)\(failure)", file: file, line: line)
+    }
+
+    /// The number of syncs the app has finished, from Sync Now's value; nil if it carries none.
+    private func syncsFinished(_ button: XCUIElement) -> Int? {
+        (button.value as? String).flatMap { Int($0) }
     }
 
     /// On iPhone the list and the detail are one navigation stack, and Settings lives on the list. On iPad and the

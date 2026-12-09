@@ -100,8 +100,23 @@ extension XCTestCase {
     /// duration report reads to measure each run against the allowance it had (`mise-tasks/app/test-durations.py`,
     /// docs/04-test-plan.md §5.2). A test's typical duration on the slowest CI leg stays within a third of this; a
     /// test that needs more is split into tests that each prove one flow, and this number is never raised to make room.
-    func allowance(_ seconds: TimeInterval) {
+    ///
+    /// More than `maximumAllowance` is refused here, where it is written: xcodebuild holds every test to app:test's
+    /// `-maximum-test-execution-time-allowance` whatever it sets, so a larger number would only make the report measure
+    /// the run against a limit it never had (review of PR #33, M1). The test then fails in `setUp` and runs under the
+    /// default. This is the one place an allowance is set (`test:scripts` checks that nothing else assigns
+    /// `executionTimeAllowance`), so every test's allowance is printed.
+    func allowance(_ seconds: TimeInterval, file: StaticString = #filePath, line: UInt = #line) {
+        guard seconds > 0, seconds <= Self.maximumAllowance else {
+            XCTFail(
+                "allowance(\(seconds)) is outside 0 to \(Int(Self.maximumAllowance)) s, app:test's ceiling: a test "
+                    + "that needs more is split, never given more (docs/04-test-plan.md §5.2)", file: file, line: line)
+            return
+        }
         executionTimeAllowance = seconds
         print("ALLOWANCE \(Int(seconds)) [\(name)]")
     }
+
+    /// app:test's `-maximum-test-execution-time-allowance` (`mise-tasks/app/test`), the most any test can have.
+    static var maximumAllowance: TimeInterval { 600 }
 }

@@ -6,13 +6,15 @@ import XCTest
 /// flow breaks the tour in the ordinary CI job.
 ///
 /// The tour is one test per flow, its parts, each from a launch of its own, in the order the screens are numbered
-/// (XCTest runs a class's tests in the order of their names): the item flows, the lock and the conflict; the
-/// quarantine; vaults, sharing and the invitation; the full codes; joining the other person's vault; the security
-/// report; import; export, backup and restore; and a password changed elsewhere and the device removed for it. One test
-/// once went through all of them in one launch, and on the iOS legs it took 43 to 79 % of its 1800-second allowance
-/// (and the sharing test, the same flows in small, ran past its 600 s): a test that long keeps no margin
-/// (docs/04-test-plan.md §5.2). A part sets up what its flow needs itself, as the other UI tests do (an account, an
-/// item, a first sync), so that what each one pictures and asserts does not depend on another part having run.
+/// (XCTest runs a class's tests in the order of their names, and each part's two-digit number keeps that order
+/// numeric; `app:screenshots` orders the parts by the number in their indexes, whatever order they ran in): the item
+/// flows, the lock and the conflict; the quarantine; vaults, sharing and the invitation; the full codes; joining the
+/// other person's vault; the security report; import; export, backup and restore; and a password changed elsewhere and
+/// the device removed for it. One test once went through all of them in one launch, and on the iOS legs it took 43 to
+/// 79 % of its 1800-second allowance (and the sharing test, the same flows in small, ran past its 600 s): a test that
+/// long keeps no margin (docs/04-test-plan.md §5.2). A part sets up what its flow needs itself, as the other UI tests do
+/// (an account, an item, a first sync), so that what each one pictures and asserts does not depend on another part
+/// having run.
 ///
 /// The app is launched with `--uitest` (in-memory ports, an account this test creates), and the other device and the
 /// other person are the in-process `UITestPeer`, as in `SyncConflictTests` and the account-screen tests. Nothing real
@@ -21,7 +23,9 @@ import XCTest
 /// To add a screen, drive the app to it in its part and add one `Screens.capture` line. Capture right after a tap or a
 /// keystroke where there is one, because XCUITest waits for animations to finish around those; after something that
 /// only appears (a sheet closing, the result of an unlock), wait for the element that proves the screen is complete.
-/// A new part is a test named `testTour<n>…`, with `parts` raised to match.
+/// A new part is a test named `testTour<nn>…`, its number in two digits so that XCTest, which runs a class's tests in
+/// the order of their names, runs a tenth part after the ninth (`test:scripts` checks the names and numbers), with
+/// `parts` raised to match.
 final class ScreenshotTourTests: XCTestCase {
     /// How many parts the tour has: each part's index says it is one of these, and `app:screenshots` holds the set
     /// incomplete until every one of them has listed its screens.
@@ -53,7 +57,7 @@ final class ScreenshotTourTests: XCTestCase {
     /// Onboarding, the Emergency Kit, two items, the trash, a lock with a wrong password, Settings, and an item renamed
     /// on two devices with both names offered (PRD F1, F7.6).
     @MainActor
-    func testTour1ItemsLockAndConflict() throws {
+    func testTour01ItemsLockAndConflict() throws {
         Screens.begin(part: 1, of: Self.parts)
         let password = OnboardingAndUnlockTests.password
         let app = XCUIApplication()
@@ -203,7 +207,7 @@ final class ScreenshotTourTests: XCTestCase {
     /// A version the other device wrote far above anything seen, held aside and listed (PRD F7.7; U5): the other
     /// device writes into the Personal vault, as in `QuarantineTests`.
     @MainActor
-    func testTour2Quarantine() throws {
+    func testTour02Quarantine() throws {
         let app = launchedPart(2)
         app.addItem(title: "Library")
         app.openSettings()
@@ -225,7 +229,7 @@ final class ScreenshotTourTests: XCTestCase {
     /// Vaults, sharing one and inviting the other person with a vault sharing code, who joins (PRD F2.1, F4.1, F4.2;
     /// ADR 0010).
     @MainActor
-    func testTour3VaultsAndInvitation() throws {
+    func testTour03VaultsAndInvitation() throws {
         let app = launchedPart(3)
         // The other person checks the owner's signatures against its registry, which the first sync publishes; with
         // nothing to send yet, its line may say only "Up to date.", and every line ends in a full stop.
@@ -291,7 +295,7 @@ final class ScreenshotTourTests: XCTestCase {
     /// The full codes, the fallback when a session cannot be had: the other person's looked up from an invitation to a
     /// shared vault, and this account's own (PRD F4.2; ADR 0010).
     @MainActor
-    func testTour4FullCodes() throws {
+    func testTour04FullCodes() throws {
         let app = launchedPart(4)
         app.openSettings()
         app.syncNow(expecting: ".")
@@ -316,6 +320,11 @@ final class ScreenshotTourTests: XCTestCase {
         app.tap(AccessibilityID.Debug.fillMemberCode)
         app.tapWhenEnabled(AccessibilityID.Invite.confirmCode)
         XCTAssertTrue(app.element(AccessibilityID.Invite.ownCode).appears(within: 15), app.debugDescription)
+        // What the lookup below relies on, said here rather than left to its setup: the match pinned them, so the
+        // session is at the role step (`chooseRole`), inviting the account it checked. If the app ever pins only once
+        // both sides have typed, this part fails here, at its setup, not in what it is about (review of PR #33, I3).
+        app.waitForText("Inviting the account", in: AccessibilityID.Invite.invitee, timeout: 10)
+        XCTAssertTrue(app.element(AccessibilityID.Invite.role).appears(within: 5), app.debugDescription)
         app.closeScreen()
         step("their full code, behind the start screen's secondary action")
         app.openScreen(AccessibilityID.Settings.vaults)
@@ -341,7 +350,7 @@ final class ScreenshotTourTests: XCTestCase {
     /// Joining the other person's vault with a vault sharing code, or with an invitation sent as text (PRD F4.2; ADR
     /// 0010).
     @MainActor
-    func testTour5JoiningAnotherPersonsVault() throws {
+    func testTour05JoiningAnotherPersonsVault() throws {
         let app = launchedPart(5)
         app.openSettings()
         app.syncNow(expecting: ".")
@@ -382,7 +391,7 @@ final class ScreenshotTourTests: XCTestCase {
 
     /// Two items sharing a breached password, and the report after a check (PRD F9.1–F9.3).
     @MainActor
-    func testTour6SecurityReport() throws {
+    func testTour06SecurityReport() throws {
         let app = launchedPart(6)
         step("the security report")
         app.addLogin(title: "Forum", host: "forum.example", username: "pat", password: "password")
@@ -399,7 +408,7 @@ final class ScreenshotTourTests: XCTestCase {
 
     /// An import with a duplicate of an item the vault holds, and the merge it offers (PRD F8.1–F8.3).
     @MainActor
-    func testTour7Import() throws {
+    func testTour07Import() throws {
         let app = launchedPart(7)
         app.addLogin(title: "Library", host: "citylibrary.org", username: "pat", password: nil)
         step("import")
@@ -427,7 +436,7 @@ final class ScreenshotTourTests: XCTestCase {
 
     /// A plaintext export's report, a backup, and its restore (PRD F8.4, F8.5).
     @MainActor
-    func testTour8ExportBackupAndRestore() throws {
+    func testTour08ExportBackupAndRestore() throws {
         let app = launchedPart(8)
         app.addLogin(title: "Library", host: "citylibrary.org", username: "pat", password: nil)
         step("export, backup and restore")
@@ -469,7 +478,7 @@ final class ScreenshotTourTests: XCTestCase {
     /// The other device changes the password; this one is told, takes the account back with the password it has,
     /// and removes that device with a new password (PRD F10.1, F10.2; docs/02-architecture.md §7.8).
     @MainActor
-    func testTour9PasswordChangedAndDevices() throws {
+    func testTour09PasswordChangedAndDevices() throws {
         let app = launchedPart(9)
         let password = OnboardingAndUnlockTests.password
         app.openSettings()

@@ -344,11 +344,14 @@ wrote. It is how a session without a Mac checks a screen it added to the tour, a
 `-f device=ipad` for the other sets. The pull request's head must be the dispatched commit. (GitHub accepted that
 dispatch before the file was on `main`, because the workflow had already run once for the pull request.)
 
-A capture is mostly the build and, on iOS, the simulator's first boot on a fresh runner. Measured on `xcode-27`
-over the runs so far: three to five minutes for the macOS job, and nine to seventeen for the iOS simulator job
-(one took 17 min 15 s, of which the capture step was 16 min 21 s). The tour itself runs for about a minute and a
-half on macOS and up to three on the simulator (162 s in that run). Budget twenty minutes before deciding an iOS
-capture is stuck, and do not dispatch the same request again while one is queued or running.
+Since the tour became nine parts, each with a launch and an account of its own (`04-test-plan.md` §5.1), it is most
+of a capture. Measured on `xcode-27` (runs 48203381479 and 48203377883): on the iOS simulator the parts took 1138 s
+together (59 to 215 s each), and the capture step 27 minutes, about two of them the build and six the simulator's
+boot and the app's install; on macOS the parts took about 400 s together (31 to 61 s each), and an `app:test macos`
+gate step, every UI test and the tour, 17 minutes. Budget forty minutes from the job's start before deciding an iOS
+capture is stuck, and twenty for macOS; the job's own limit is 60 minutes. A run can also wait an hour or more for a
+runner before it starts (48203381479 waited 71 minutes): that is the queue, not the capture, and the job's start time
+says which. Do not dispatch the same request again while one is queued or running.
 
 What it is not:
 

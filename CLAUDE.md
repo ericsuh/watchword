@@ -86,15 +86,20 @@ of 16 (so the peer's version lands in the quarantine), breach checks answered in
 buttons that stand in for the system file picker (a sample CSV, the last exported archive). Account screens open from
 Settings in sheets of their own, each with a Done button (`screen.done`). UI tests find elements by `AccessibilityID`
 (`Apps/Shared/AccessibilityID.swift`, compiled into the UI-test bundles too); the identifiers are stable, so rename one
-only with every test that names it. `ScreenshotTourTests` is the screenshot tour: one pass through every flow that
-attaches a picture of each major screen (`Screens.capture("name", in: app)`, numbered in capture order, the app's window
-on macOS and the screen on iOS). A new screen is one `Screens.capture` line where the tour reaches it; capture after a
-tap or keystroke, or after waiting for the element that proves the screen is complete, never after a sleep. `app:test`
-runs the tour as an ordinary end-to-end test; `app:screenshots` runs it alone and writes
-`Screenshots/<set>/<NN-name>.png`, `index.md`, `index.html` and `Screenshots/watchword-screens-<set>.png` (every screen
-in one picture), failing on a missing or blank picture or a set in the wrong appearance. Only a complete set is written
-there: anything less goes to `Screenshots/<set>-incomplete/`, whose index says first what is wrong, with XCUITest's own
-failure screenshots. `--uitest-appearance=light` or `=dark` (Debug only, with `--uitest`) draws the app in that
+only with every test that names it. `ScreenshotTourTests` is the screenshot tour: one test per flow, its parts
+(`testTour01…` to `testTour09…`, two digits so that XCTest's order by name is their numeric order, each from a launch
+of its own with the setup its flow needs, and each under the same 600 s allowance as every other UI test), which between
+them attach a picture of each major screen (`Screens.capture("name", in: app)`, numbered in capture order within a part
+and again across the tour by `app:screenshots`, in the order of the part numbers; the app's window on macOS and the
+screen on iOS). A new screen is one `Screens.capture` line where its part reaches it, with a name unique across the
+tour; a new flow is a new part (`testTour<nn>…`, with `ScreenshotTourTests.parts` raised to match; `test:scripts` checks
+the names, numbers and screen names). Capture after a tap or keystroke, or after waiting for the element that proves the
+screen is complete, never after a sleep. `app:test` runs the parts as ordinary end-to-end tests; `app:screenshots` runs
+them alone and writes `Screenshots/<set>/<NN-name>.png`, `index.md`, `index.html` and
+`Screenshots/watchword-screens-<set>.png` (every screen in one picture), failing on a missing or blank picture or a set
+in the wrong appearance. Only a complete set (every part's index present, every listed screen pictured) is written
+there: anything less goes to `Screenshots/<set>-incomplete/`, whose index says first what is wrong, with what the
+unfinished parts captured and XCUITest's own failure screenshots. `--uitest-appearance=light` or `=dark` (Debug only, with `--uitest`) draws the app in that
 appearance whatever the machine's is; the task passes one for every set, so `Screenshots/macos` is light on a Mac in
 Dark Mode. macOS UI tests also need "automation mode" enabled on the machine, which needs an administrator; CI runners
 have it. Real Keychain round trips need a signed, entitled process, so `swift test` and CI skip them.
@@ -1425,7 +1430,8 @@ skipped this step kept adding bugs to the mechanisms they introduced; rounds tha
   `screenshots.yml` and `ci.yml`'s `Required checks`, and the supply-chain gates themselves (`audit:actions`, the adversarial-suite check,
   `audit:mise-pins`, `assert-no-dependencies.sh` with its `Apps/project.yml` allowlist, `assert-unsafe-confined.sh`'s
   test-hook check, the app tasks' resolved-package
-  check, `app:release` and `app:test`'s retry and flaky-test report, `ci:gate`'s `--repeat`, the package tests' re-run
+  check, `app:release` and `app:test`'s retry, flaky-test report and duration report (with what it relies on in the
+  UI tests' sources: allowances, the tour's part names), `ci:gate`'s `--repeat`, the package tests' re-run
   of failed tests (`rerun.sh`, `rerun.py`) and the suite check across it, `test:mutate`,
   `cloud-setup.sh`), each run
   as it is against stand-ins for `gh`, `curl`, `mise`, `xcrun`, `sips`, `swift`, `xcodebuild` and `gpg`. Standard library

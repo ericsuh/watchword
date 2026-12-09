@@ -61,6 +61,10 @@ final class AppModel {
         private(set) var uiTestHookRuns = 0
         /// Where the last hook run has got to: the status line's accessibility value (`AccessibilityID.Debug.HookReport`).
         private(set) var uiTestHookReport: AccessibilityID.Debug.HookReport?
+        /// The number of syncs `syncNow()` has finished in this launch, whatever their outcome: Settings' Sync Now
+        /// button's accessibility value in a `--uitest` launch, so that a test reads it before its tap and knows its
+        /// own sync has finished, its status line set, when it rises (`uiTestSyncValue`; docs/04-test-plan.md §5).
+        private(set) var uiTestSyncsFinished = 0
         private var uiTestSharing: SharingSettings?
         /// The last invitation the app issued, for the hook that has the other person accept it.
         var uiTestInvitation: Invitation?
@@ -104,6 +108,17 @@ final class AppModel {
     }
 
     var syncStatus: String? { lastSync?.headline }
+
+    /// Settings' Sync Now button's accessibility value: in a `--uitest` launch of a Debug build the number of syncs
+    /// finished (`uiTestSyncsFinished`), so a UI test follows its own sync to its end as `runHook` follows a hook;
+    /// otherwise empty, so VoiceOver reads the button as before (docs/04-test-plan.md §5).
+    var uiTestSyncValue: String {
+        #if DEBUG
+            return uiTestPeer != nil ? "\(uiTestSyncsFinished)" : ""
+        #else
+            return ""
+        #endif
+    }
 
     func start() async {
         // Before anything is shown (AppEnvironment.make has swept once already, before the session was built). Once
@@ -369,6 +384,10 @@ final class AppModel {
     }
 
     func syncNow() async {
+        #if DEBUG
+            // Last, after the summary (or the error) is stored and the items reloaded: a rise means this sync is over.
+            defer { uiTestSyncsFinished += 1 }
+        #endif
         guard let session, session.isSyncConfigured else { return }
         lastSync = nil
         // `didLock` clears the summary (Z176), and a lock that lands during the awaits below has done so already: a

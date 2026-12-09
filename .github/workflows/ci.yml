@@ -194,8 +194,13 @@ jobs:
     # needs this whole job: the legs can be renamed, added or removed without touching branch protection.
     name: App tests (${{ matrix.name }})
     runs-on: xcode-27
-    # A leg's limit is its tests' allowances (`app:test`: 600 s a test, each of the tour's parts one) plus a build and
-    # headroom.
+    # Two bounds, neither raised to make room (docs/04-test-plan.md §5.2). Each test's execution-time allowance
+    # (`app:test`: 600 s, which is also the ceiling) is the per-test bound: a test that hangs fails alone, with a
+    # report. A leg's timeout is the backstop: the leg's typical total (a build, the simulator's boot, and its tests at
+    # their typical durations, each at most a third of its allowance) plus headroom. It is not the sum of the
+    # allowances, which no leg could wait for: a leg whose every test stalled runs into this instead. The diagnose
+    # step below runs on that cancellation too, and prints whatever the leg's results hold by then. A leg that nears
+    # its limit has its tests split or moved to a leg of their own, never a longer limit.
     timeout-minutes: ${{ matrix.timeout }}
     permissions:
       contents: read
@@ -264,9 +269,10 @@ jobs:
 
       # Puts the failed run's summary, runner logs and crash reports into this log, which is readable without
       # downloading the result bundle or having Xcode's xcresulttool, and ends it with each failed test's last STEP
-      # lines and a one-line "UI-test summary".
+      # lines and a one-line "UI-test summary". Also when the leg was cancelled, as one that runs into its timeout is,
+      # so a timed-out leg prints what it has (a bundle xcodebuild was stopped before writing is reported as none).
       - name: mise run app:diagnose TestResults
-        if: failure()
+        if: failure() || cancelled()
         run: mise run app:diagnose TestResults
 
       # Enabling a third-party AutoFill provider from automation is unreliable on the simulator;

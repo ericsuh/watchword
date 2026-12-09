@@ -1,7 +1,8 @@
 """Reports how long each UI test of one app:test run took against its execution-time allowance (data, not a task).
 
 Usage: python3 -I test-durations.py --platform <name> --log <xcodebuild output> --out <test-durations.txt>
-                                    [--default-allowance <seconds>] [--warn-share <fraction>]
+                                    [--default-allowance <seconds>] [--maximum-allowance <seconds>]
+                                    [--warn-share <fraction>]
 
 The rule (docs/04-test-plan.md §5.2): every UI test keeps a real margin under its allowance on the slowest CI leg, its
 typical duration at most about a third of the allowance. A test drifting towards its allowance passes until the day
@@ -13,16 +14,19 @@ beside its allowance here, where it can be seen while there is still a margin:
   used, how many top-level XCUITest activities (`t = …s <activity>` lines) it made, and how many accessibility queries
   at any depth (`Find the …`, `Checking existence of …`, …), the measure of the query work a test does;
 - `::warning title=UI test near its allowance::<platform>: <test> took …`, once per test, for a test whose slowest run
-  used more than --warn-share of its allowance (a third by default, the rule's line);
+  used more than --warn-share of its allowance (a third by default, the rule's line), that ran into its allowance, or
+  one of whose runs ended with no result (its duration unknown, so nothing says it kept the margin);
+- the same warning, once per test, for a test that printed an allowance above --maximum-allowance;
 - a "UI-test durations" section appended to $GITHUB_STEP_SUMMARY, when it is set.
 
 Where it reads: xcodebuild's output, which app:test keeps beside the bundle (<results>/<platform>.log). A run begins
 at `Test Case '-[Module.Class test]' started` and ends at its `passed`/`failed (N seconds)` line (a `skipped` one is
-left out), at `exceeded
-execution time allowance` (counted as the whole allowance), or at the runner's restart (no duration: counted as
-unknown). Its allowance is the one the test printed (`ALLOWANCE <seconds> [-[Class test]]`, from `allowance(_:)` in
-Apps/UITests/Shared/UIQuery.swift), or --default-allowance (app:test's `-default-test-execution-time-allowance`) for a
-test that printed none.
+left out), at `exceeded execution time allowance` (counted as the whole allowance), or at the runner's restart (no
+duration: counted as unknown). Its allowance is the one the test printed (`ALLOWANCE <seconds> [-[Class test]]`, from
+`allowance(_:)` in Apps/UITests/Shared/UIQuery.swift), or --default-allowance (app:test's
+`-default-test-execution-time-allowance`) for a test that printed none, and never more than --maximum-allowance
+(app:test's `-maximum-test-execution-time-allowance`): xcodebuild holds every test to that ceiling whatever it asked
+for, so a printed 1800 is measured against 600, the limit the run really had.
 
 Everything read is a test run's output: the file is capped, links are not followed, names are cut to one line and
 escaped before they reach a workflow command or Markdown. Exits 0 unless its arguments are wrong: the exit status of
@@ -64,7 +68,7 @@ class Run:
         self.exceeded = False
         self.activities = 0
         self.queries = 0
-        self.allowance = None
+        self.allowance = None  # as printed, before the ceiling
 
 
 def one_line(text):
@@ -152,10 +156,11 @@ def main(arguments):
     parser.add_argument("--log", required=True)
     parser.add_argument("--out", required=True)
     parser.add_argument("--default-allowance", type=int, default=600)
+    parser.add_argument("--maximum-allowance", type=int, default=600)
     parser.add_argument("--warn-share", type=float, default=1 / 3)
     options = parser.parse_args(arguments)
-    if options.default_allowance <= 0 or not 0 < options.warn_share <= 1:
-        parser.error("--default-allowance must be positive and --warn-share in (0, 1]")
+    if options.default_allowance <= 0 or options.maximum_allowance <= 0 or not 0 < options.warn_share <= 1:
+        parser.error("--default-allowance and --maximum-allowance must be positive and --warn-share in (0, 1]")
     platform = one_line(options.platform)
 
     runs = read_runs(options.log)
@@ -170,7 +175,8 @@ def main(arguments):
     lines, worst, order = [], {}, []
     for run in runs:
         name = one_line(run.name)
-        allowance = run.allowance or options.default_allowance
+        asked = run.allowance or options.default_allowance
+        allowance = min(asked, options.maximum_allowance)
         if run.exceeded:
             took, share, said = allowance, None, f"exceeded its {describe(allowance)} allowance"
         elif run.duration is None:
@@ -181,7 +187,7 @@ def main(arguments):
         lines.append(f"{platform}: {name} {said}, {run.activities} activities, {run.queries} queries")
         if name not in worst:
             worst[name] = {"took": [], "allowance": allowance, "share": 0.0, "exceeded": False, "activities": [],
-                           "queries": []}
+                           "queries": [], "unknown": 0, "asked": None}
             order.append(name)
         entry = worst[name]
         entry["allowance"] = allowance
@@ -191,6 +197,10 @@ def main(arguments):
             entry["took"].append(took)
         if run.exceeded:
             entry["exceeded"] = True
+        elif run.duration is None:
+            entry["unknown"] += 1
+        if asked > options.maximum_allowance:
+            entry["asked"] = max(entry["asked"] or 0, asked)
         if share is not None:
             entry["share"] = max(entry["share"], share)
 
@@ -202,16 +212,30 @@ def main(arguments):
     for line in lines:
         print(f"  {line}")
 
-    over = [name for name in order if worst[name]["exceeded"] or worst[name]["share"] > options.warn_share]
+    over = [name for name in order
+            if worst[name]["exceeded"] or worst[name]["share"] > options.warn_share or worst[name]["unknown"]]
     for name in over:
         entry = worst[name]
         if entry["exceeded"]:
             detail = f"exceeded its {describe(entry['allowance'])} allowance"
-        else:
+        elif entry["share"] > options.warn_share:
             detail = (f"took {describe(max(entry['took']))} of its {describe(entry['allowance'])} allowance "
                       f"({entry['share']:.0%})")
+        else:
+            runs_said = "a run" if entry["unknown"] == 1 else f"{entry['unknown']} runs"
+            detail = (f"ended with no result ({runs_said}: the runner restarted or the log stops); its duration is "
+                      f"unknown, so nothing shows it kept its margin under its {describe(entry['allowance'])} allowance")
         print(f"::warning title=UI test near its allowance::{command_data(platform)}: {command_data(name)} {detail}; "
               f"the rule is at most {options.warn_share:.0%} (docs/04-test-plan.md §5.2)")
+    # A number above the ceiling is refused where it is written (`allowance(_:)`); one that got through anyway is
+    # said here, because the run was measured against the ceiling, not against what the test asked for.
+    for name in order:
+        entry = worst[name]
+        if entry["asked"] is not None:
+            print(f"::warning title=UI test near its allowance::{command_data(platform)}: {command_data(name)} "
+                  f"printed an allowance of {describe(entry['asked'])}, above xcodebuild's ceiling of "
+                  f"{describe(options.maximum_allowance)}, so it is measured against the ceiling, the limit it had; "
+                  "the allowance is never raised (docs/04-test-plan.md §5.2)")
 
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
@@ -219,14 +243,19 @@ def main(arguments):
             handle.write(f"\n### UI-test durations: {platform}\n\n")
             handle.write(f"Each test against its execution-time allowance. The rule is at most "
                          f"{options.warn_share:.0%} (docs/04-test-plan.md §5.2); "
-                         f"{len(over)} of {len(order)} tests went over it.\n\n")
+                         f"{len(over)} of {len(order)} tests went over it or ended with no result.\n\n")
             handle.write("| Test | Runs | Typical | Slowest | Allowance | Slowest share | Activities | Queries |\n")
             handle.write("|---|---|---|---|---|---|---|---|\n")
             for name in order:
                 entry = worst[name]
                 typical = describe(statistics.median(entry["took"])) if entry["took"] else "?"
                 slowest = describe(max(entry["took"])) if entry["took"] else "?"
-                share = "exceeded" if entry["exceeded"] else f"{entry['share']:.0%}"
+                if entry["exceeded"]:
+                    share = "exceeded"
+                elif not entry["took"]:
+                    share = "unknown"
+                else:
+                    share = f"{entry['share']:.0%}"
                 mark = " ⚠" if name in over else ""
                 handle.write(f"| `{name.replace('`', chr(39)).replace('|', '/')}`{mark} | {len(entry['activities'])} "
                              f"| {typical} | {slowest} | {describe(entry['allowance'])} | {share} "

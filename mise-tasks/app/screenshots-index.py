@@ -13,13 +13,16 @@
 # The tour says what to expect: its `screens-index` attachment lists every screen it captured, `name<TAB>caption`
 # per line. The tour is several tests, its parts (docs/04-test-plan.md §5.1), and each part attaches its own index,
 # first a `part<TAB>n<TAB>count` line and then its screens numbered from one; the screens are put in part order and
-# numbered again across the tour, and a part that attached no index is missing from the set. (An index with no part
-# line is part 1 of 1.) A set is complete only if every part's list is present, every screen on it has a PNG that is
+# numbered again across the tour (by the number in the header, so part 10 follows part 9), and a part that attached no
+# index is missing from the set. A part attached twice (a retry, a repeat) attaches the same list each time; two lists
+# for one part number that differ are two tests claiming one part, a hard failure. (An index with no part line is
+# part 1 of 1.) A set is complete only if every part's list is present, every screen on it has a PNG that is
 # a PNG and is not one flat colour, and the pictures are in the appearance (light or dark) the set was asked for, if
 # one was. Anything less is never written to <output>, so nothing that looks like a set can be an incomplete one. It
 # goes to <incomplete> instead, for whoever has to work out what went wrong: the pictures there are, an index.md and
-# index.html that begin by saying what is missing and keep the tour's own numbering, and, when the tour (or a part of
-# it) stopped part way, XCUITest's own screenshots of the failure. The exit status is then 1.
+# index.html that begin by saying what is missing and keep the tour's own numbering, every capture of a part that did
+# not finish (unnumbered, after the listed screens), and, when the tour (or a part of it) stopped part way, XCUITest's
+# own screenshots of the failure. The exit status is then 1.
 #
 # Everything in the export comes from a test run, so it is treated as input, not as trusted text: names must match
 # NAME before they become file names, captions are length-limited and escaped, and nothing is read outside the
@@ -123,9 +126,10 @@ def load_manifest(export_dir):
 def listed_screens(attachments):
     """([(name, caption, label)], missing) from the tour's index attachments: every part's screens in part order, each
     `name` numbered across the whole tour and `label` the name its part gave the screen's PNG, and the numbers of the
-    parts that attached no index. Of several indexes of one part (a retried or repeated part), the longest counts.
-    (None, []) if there is no index at all, which is a tour that stopped part way. An index that cannot be used is a
-    hard failure."""
+    parts that attached no index. Several indexes of one part (a retried or repeated part) must be identical: a part
+    attaches its index as its last step, so a retry or a repeat lists the same screens, and two lists that differ are
+    two tests that say they are the same part. (None, []) if there is no index at all, which is a tour that stopped
+    part way. An index that cannot be used is a hard failure."""
     indexes = [path for label, _, path, _ in attachments if label == INDEX_LABEL]
     if not indexes:
         return None, []
@@ -146,8 +150,9 @@ def listed_screens(attachments):
         count = total
         if len(lines) > MAX_SCREENS:
             fail(f"the screens index lists {len(lines)} screens; expected between 1 and {MAX_SCREENS}")
-        if number not in parts or len(lines) > len(parts[number]):
-            parts[number] = lines
+        if number in parts and parts[number] != lines:
+            fail(f"two tests say they are part {number} of the tour, with different screens")
+        parts[number] = lines
     screens, seen = [], set()
     for number in sorted(parts):
         for line in parts[number]:
@@ -468,8 +473,8 @@ def main():
     if missing:
         problems.append(
             f"part{'s' if len(missing) > 1 else ''} {', '.join(str(number) for number in missing)} of the tour did not "
-            "finish (no screens index), so the set lacks its screens and the others are numbered without them; the "
-            "failure is in the xcodebuild output"
+            "finish (no screens index), so the set lacks its screens and the others are numbered without them; what "
+            "it captured before it stopped follows them, unnumbered; the failure is in the xcodebuild output"
         )
     if finished and arguments.tour_failed:
         problems.append("the tour's run failed although it listed its screens; the failure is in the xcodebuild output")
@@ -480,6 +485,18 @@ def main():
         )
         captured = sorted({label for label, _, _, _ in pictures if NAME.fullmatch(label)})
         listed = [(name, "", name) for name in captured[:MAX_SCREENS]]
+    unfinished = []
+    if missing:
+        # What the parts that did not finish captured before they stopped: every NAME-shaped picture whose screen no
+        # listed entry is (by its name without the part's number), the latest of each, unnumbered.
+        claimed = {name[3:] for name, _, _ in listed}
+        latest = {}
+        for label, _, path, timestamp in pictures:
+            if NAME.fullmatch(label) and label[3:] not in claimed and (
+                label not in latest or timestamp >= latest[label][1]
+            ):
+                latest[label] = (path, timestamp)
+        unfinished = [(label, latest[label][0]) for label in sorted(latest)][: max(0, MAX_SCREENS - len(listed))]
     if not finished:
         # XCUITest's own pictures of the moment it failed, oldest first.
         others = sorted((p for p in pictures if not NAME.fullmatch(p[0])), key=lambda p: p[3])
@@ -521,6 +538,13 @@ def main():
                 f"{'dark' if middle < 0.5 else 'light'} (brightness {middle:.2f}): the app followed the machine's"
             )
     last_captured = [entry for entry in entries if entry["grid"] is not None][-1:]
+    for label, candidate in unfinished:
+        size = png_size(candidate)
+        if size is not None:
+            entry = {"position": "–", "name": label, "caption": "", "file": f"{label}.png"}
+            entry.update(size=size, source=candidate, grid=luminance_grid(candidate, size))
+            entry["problem"] = "captured by a part that did not finish"
+            entries.append(entry)
     failures = []
     for name, caption, candidate in extras:
         size = png_size(candidate)
