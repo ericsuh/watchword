@@ -344,9 +344,13 @@ it was read (Y32).
 The adversarial suite asserts this cost as counted work (`MergeWork`), never as time, which measured the machine's
 load as much as the merge. There is one implementation of each step and it takes the caller's counter: a counter is
 made only by a public entry point (`ItemMerge.merge`, `stamped`, `resolve`, `settle`, `canonical`, `NoteText.ordered`,
-...), which makes one and calls the counted function, and no counted function calls an entry point. The suite reads
-`Sources/WatchwordSync` to hold both rules, since a step that called an uncounted copy of itself did its work off the
-books with every count in bounds (review of PR #31). What is counted:
+...), which makes one and calls the counted function, and no counted function uses an entry point except in a call
+that passes its counter on. The suite reads `Sources/WatchwordSync` to hold both rules, since a step that called an
+uncounted copy of itself did its work off the books with every count in bounds (review of PR #31), as did one that
+held an entry point by reference and called it later (`let union = NoteText.merge`, round 2): a use of an entry point
+that is not a call, qualified (`Self.`, `NoteText.`, `ItemMerge.`, `ItemState.`) or bare where the file binds no value
+of that name, is refused too, and the suite checks that the reading refuses each such bypass in snippets
+(`sourceCheckFlagsBypasses`). What is counted:
 
 - *note lines*: each line read, given to the ordering, placed, popped and checked for a cycle; each copy and text
   piece joined; each line an edit splits and compares, and each cell of its table; each line written out as text;
@@ -365,9 +369,15 @@ within *n* log *n* of the lines and text pieces, and everything else is at most 
 sorting. On a record twice the size every count grows at most 2.5 times and the read's checks at most 4.5 times
 (pairwise, no worse), for the merge, a resolution, an edit and a deletion applied; the walks are held to their bound
 only, since a walk's length depends on how hashing numbers the devices, except on a record whose vectors all name the
-same devices, where it must grow with them and no faster. The counts see only what is charged: a new loop over the
-item's parts that charges nothing is invisible to them, and the source check holds the plumbing (who makes a counter,
-who passes it on), not the charging, so a review of a new step asks what it charges. Counting found one step that was
+same devices, where it must grow with them and no faster. The counts are exact functions of the record, so the
+records need only be large enough for a pairwise or quadratic step to outgrow the linear ones: the counted checks run
+on records an eighth of the payload limit's size and twice that, and the nightly run (`WATCHWORD_LONG_TESTS`) repeats
+them at the payload limit and twice it; each record at the payload limit is merged once in every run, for what the
+merge must keep. (At full size, the doubled records made the suite the longest step of the slowest CI leg.) The counts
+see only what is charged: a new loop over the item's parts that charges nothing is invisible to them, and the source
+check holds the plumbing (who makes a counter, who passes it on), not the charging, so a review of a new step asks what
+it charges. For Y32's step alone there is a lower bound as well: a merge of copies of one line ID charges at least what
+joining them does, so a fold of them that does the join off the books fails it. Counting found one step that was
 not linear: an edit of a group retained each superseded value after recomputing the coverage of the group's discards,
 so a record with thousands of each cost their product; the coverage is now computed once per group. The laws forbid
 truncating instead: "keep the first *k*" is not associative.

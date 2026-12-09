@@ -96,8 +96,12 @@ struct AdversarialItemMergeTests {
     /// clock: a time limit measured how busy the machine was as much as the merge, failing a correct merge under load
     /// and passing a regressed one on an idle machine. Each cost test checks the counts against a stated function of
     /// the input and against the counts on an input twice the size, so a step that grows faster than it may fails on
-    /// every machine, every run. That the counts are honest — nothing the merge does escapes them — is
-    /// `countedWorkHasNoBypass`'s.
+    /// every machine, every run. The counts are exact functions of the input, so the inputs need only be large enough
+    /// to tell the growth rates apart: the counted checks run on records an eighth of the payload limit's size and
+    /// twice that (`costScales`), and the payload limit itself in one merge per record, checked for what it keeps.
+    /// The counts see only charged work: `countedWorkHasNoBypass` holds the plumbing (who makes a counter, who passes
+    /// it on), not the charging, so a self-contained helper that charges nothing is invisible to both, and a review
+    /// of a new step asks what it charges (docs/10-sync-correctness.md §6).
     static func countedMerge(_ a: Item, _ b: Item) -> (merged: Item, work: MergeWork) {
         var work = MergeWork()
         let merged = ItemMerge.merge(a, origin: origin(a), b, origin: origin(b), work: &work)
@@ -124,6 +128,12 @@ struct AdversarialItemMergeTests {
         let settlement = ItemMerge.settle(item, origin: origin(item), against: ItemErasures([erasure]), work: &work)
         return (settlement, work)
     }
+
+    /// What the payload-limit sizes of a cost test's records are divided by for its counted checks: an eighth, which
+    /// is large enough for a pairwise or `n²` step to outgrow every linear one and small enough that the doubled
+    /// records stay quick (a record twice the payload limit, merged pairwise, took minutes in a debug build). The
+    /// nightly run (`WATCHWORD_LONG_TESTS`) also runs them at the payload limit and twice it.
+    static var costScales: [Int] { TestEnvironment.isLongRun ? [8, 1] : [8] }
 
     /// Whether a count grew as a linear or `n log n` step may when its input doubled: at most two and a half times.
     static func growsLinearly(_ count: Int, doubled: Int) -> Bool {
@@ -263,69 +273,142 @@ struct AdversarialItemMergeTests {
     }
 
     /// Threat: none from a record itself; this guards the guard. The bounds on counted work stand for what the
-    /// insider's record (A4, any payload within the limit) costs only if nothing the merge does escapes the count. A
-    /// step that called an uncounted copy of itself, or an entry point that makes and discards its own counter, would
-    /// do its work off the books: folding copies of one note line through such a copy brought back Y32's quadratic
-    /// join with every count in bounds and every ratio linear (review of PR #31). So the module's sources are read,
-    /// and two rules are held: a `MergeWork` is made only in a public or package declaration (an entry point), and
-    /// every declaration that takes `work: inout MergeWork` passes it on in each call of an entry point it makes, so
-    /// that the call is the counted overload, or would not compile.
-    @Test("the merge's counted work has no uncounted path: counters are made only at entry points, and passed on")
+    /// insider's record (A4, any payload within the limit) costs only if the merge's steps charge the counter they are
+    /// given. A step that called an uncounted copy of itself, or an entry point that makes and discards its own
+    /// counter, would do its work off the books: folding copies of one note line through such a copy brought back
+    /// Y32's quadratic join with every count in bounds and every ratio linear (review of PR #31), and so would a
+    /// function reference to an entry point (`let union = NoteText.merge`, `.map(NoteText.ordered)`: review of PR
+    /// #31, round 2). So the module's sources are read, and two rules are held (`SourceScan.check`): a `MergeWork` is
+    /// made only in a public or package declaration (an entry point), and every declaration that takes
+    /// `work: inout MergeWork` uses an entry point only in calls that pass it on, so that the call is the counted
+    /// overload, or would not compile. This holds the plumbing, not the charging: a self-contained helper that does
+    /// its work without charging it makes no counter and calls no entry point, and is invisible here and to the count
+    /// bounds (docs/10-sync-correctness.md §6). `linesUnderOneID`'s lower bound on what joining the copies charges is
+    /// the one guard against that for Y32's step.
+    @Test("the merge's counters are made only at entry points, and every use of an entry point passes one on")
     func countedWorkHasNoBypass() throws {
         let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("Sources/WatchwordSync")
-        let files = try FileManager.default.contentsOfDirectory(atPath: sources.path).filter { $0.hasSuffix(".swift") }
-        var declarations: [SourceScan.Declaration] = []
-        var counters: [(file: String, offset: Int, enclosing: SourceScan.Declaration?)] = []
-        for file in files.sorted() {
-            let scan = SourceScan(try String(contentsOf: sources.appendingPathComponent(file), encoding: .utf8))
-            let found = scan.declarations(file: file)
-            declarations += found
-            for offset in scan.occurrences(of: "MergeWork()") {
-                // The innermost declaration whose body holds it.
-                let enclosing = found.filter { $0.body.contains(offset) }.min { $0.body.count < $1.body.count }
-                counters.append((file, offset, enclosing))
-            }
+        let names = try FileManager.default.contentsOfDirectory(atPath: sources.path).filter { $0.hasSuffix(".swift") }
+        let files = try names.sorted().map {
+            (name: $0, source: try String(contentsOf: sources.appendingPathComponent($0), encoding: .utf8))
         }
-
-        // A counter is made only at an entry point.
-        #expect(!counters.isEmpty, "no counter found: the scan no longer reads the sources")
-        for counter in counters {
-            #expect(
-                counter.enclosing?.isEntryPoint == true,
-                "\(counter.file): a MergeWork made in \(counter.enclosing?.name ?? "no declaration"), not an entry point"
-            )
-        }
-        // Entry points: what makes a counter, and what calls one without passing a counter on.
-        var entryPoints = Set(declarations.filter(\.makesCounter).map(\.name))
-        var grew = true
-        while grew {
-            grew = false
-            for declaration in declarations where !entryPoints.contains(declaration.name) {
-                if declaration.calls.contains(where: { entryPoints.contains($0.name) && !$0.passesCounter }) {
-                    entryPoints.insert(declaration.name)
-                    grew = true
-                }
-            }
-        }
-        // Counted declarations pass their counter to every entry point they call.
-        let counted = declarations.filter(\.isCounted)
-        for declaration in counted {
-            for call in declaration.calls where entryPoints.contains(call.name) && !call.passesCounter {
-                Issue.record("\(declaration.file): \(declaration.name) calls \(call.name)(\(call.arguments)) uncounted")
-            }
-        }
+        let findings = SourceScan.check(files)
+        for violation in findings.violations { Issue.record("\(violation)") }
         // The scan found what it is about, so a reading that stopped matching fails rather than passes.
+        #expect(findings.counters > 0, "no counter found: the scan no longer reads the sources")
         let expectedCounted: Set = [
             "ItemState", "joined", "maximal", "item", "arranged", "shown", "retain", "coverage", "ordered", "merge",
             "join", "read", "edit", "initial", "commonLines", "stamped", "resolve", "settle", "sortedCanonically",
         ]
-        #expect(expectedCounted.isSubset(of: Set(counted.map(\.name))), "\(Set(counted.map(\.name)))")
+        #expect(expectedCounted.isSubset(of: findings.counted), "\(findings.counted)")
         let expectedEntryPoints: Set = [
             "ordered", "merge", "text", "initial", "read", "edit", "stamped", "resolve", "canonical", "effectiveClock",
             "isCovered", "settle", "attributedValues", "reattributed", "conflicts",
         ]
-        #expect(expectedEntryPoints.isSubset(of: entryPoints), "\(entryPoints)")
+        #expect(expectedEntryPoints.isSubset(of: findings.entryPoints), "\(findings.entryPoints)")
+    }
+
+    /// A module of two entry points and their counted forms, as `NoteText` has them, with a counted `union` whose body
+    /// is `union`, and a counted `ItemState.joined` whose body is `joined`.
+    static func sourceFixture(union: String, joined: String) -> [(name: String, source: String)] {
+        let noteText = """
+            public enum NoteText {
+                public static func merge(_ a: [NoteLine], _ b: [NoteLine]) -> [NoteLine] {
+                    var work = MergeWork()
+                    return merge(a, b, work: &work)
+                }
+
+                static func merge(_ a: [NoteLine], _ b: [NoteLine], work: inout MergeWork) -> [NoteLine] {
+                    ordered(a + b, work: &work)
+                }
+
+                public static func ordered(_ lines: [NoteLine]) -> [NoteLine] {
+                    var work = MergeWork()
+                    return ordered(lines, work: &work)
+                }
+
+                static func ordered(_ lines: [NoteLine], work: inout MergeWork) -> [NoteLine] {
+                    work.lineSteps += lines.count
+                    return lines.sorted { $0.id < $1.id }
+                }
+            }
+
+            extension NoteText {
+                static func union(_ lists: [[NoteLine]], work: inout MergeWork) -> [NoteLine] {
+                    \(union)
+                }
+            }
+            """
+        let itemState = """
+            struct ItemState {
+                var lines: [NoteLine]
+
+                func joined(_ other: ItemState, work: inout MergeWork) -> ItemState {
+                    var result = self
+                    \(joined)
+                    return result
+                }
+            }
+            """
+        return [("NoteText.swift", noteText), ("ItemState.swift", itemState)]
+    }
+
+    /// Threat: as `countedWorkHasNoBypass`'s. A check that only ever passes shows nothing: these snippets are the
+    /// bypasses it exists to refuse — a direct call of the uncounted entry point, the review's mutant M2 (a function
+    /// reference to it, called later), the reference passed to `reduce` and `map`, qualified or bare, and a counter
+    /// made in an internal function — and one that passes the counter on, which it must let through. A scanner that
+    /// stopped seeing calls or references would pass the module's sources and fail here.
+    @Test("the source check refuses every way of using an entry point without its counter, and passes the counted one")
+    func sourceCheckFlagsBypasses() {
+        let countedUnion = "lists.reduce([]) { merge($0, $1, work: &work) }"
+        let countedJoin = "result.lines = NoteText.merge(lines, other.lines, work: &work)"
+        let passing = SourceScan.check(Self.sourceFixture(union: countedUnion, joined: countedJoin))
+        #expect(passing.violations.isEmpty, "\(passing.violations)")
+        #expect(passing.counters == 2)
+        #expect(passing.entryPoints == ["merge", "ordered"], "\(passing.entryPoints)")
+        #expect(passing.counted == ["merge", "ordered", "union", "joined"], "\(passing.counted)")
+
+        let bypasses: [(name: String, union: String, joined: String, flagged: String)] = [
+            ("a direct call", countedUnion, "result.lines = NoteText.merge(lines, other.lines)", "joined uses merge("),
+            (
+                "M2, a reference called later", countedUnion,
+                """
+                let union: ([NoteLine], [NoteLine]) -> [NoteLine] = NoteText.merge
+                if lines != other.lines { result.lines = union(lines, other.lines) }
+                """,
+                "joined uses a reference to merge"
+            ),
+            (
+                "a qualified reference to reduce", countedUnion,
+                "result.lines = [lines, other.lines].reduce([], NoteText.merge)", "joined uses a reference to merge"
+            ),
+            (
+                "a qualified reference to map", countedUnion,
+                "result.lines = [lines + other.lines].map(NoteText.ordered).last ?? []",
+                "joined uses a reference to ordered"
+            ),
+            ("a bare reference", "lists.reduce([], merge)", countedJoin, "union uses a reference to merge"),
+            (
+                "a reference through Self", "lists.reduce([], Self.merge)", countedJoin,
+                "union uses a reference to merge"
+            ),
+            (
+                "a bare reference bound to a name", "let fold = merge\nreturn lists.reduce([], fold)", countedJoin,
+                "union uses a reference to merge"
+            ),
+            (
+                "a counter made in an internal function",
+                "var counter = MergeWork()\nreturn lists.reduce([]) { merge($0, $1, work: &counter) }", countedJoin,
+                "a MergeWork made in union"
+            ),
+        ]
+        for bypass in bypasses {
+            let findings = SourceScan.check(Self.sourceFixture(union: bypass.union, joined: bypass.joined))
+            #expect(
+                findings.violations.contains { $0.contains(bypass.flagged) },
+                "\(bypass.name): \(findings.violations)")
+        }
     }
 
     // MARK: - Counters
@@ -611,7 +694,10 @@ struct AdversarialItemMergeTests {
     /// per pair of distinct vectors of a group (values sharing a vector are one vector), each check walking at most
     /// both vectors, each vector laid out once per read and join, everything else a constant number of times per part
     /// of the item up to sorting; and on a record with twice the values (or twice the devices per vector) the checks
-    /// grow as pairs do and everything else as the payload does.
+    /// grow as pairs do and everything else as the payload does. The counts are exact functions of the record, so
+    /// they are taken on records an eighth of the payload limit's size and twice that (`costScales`; the nightly run
+    /// adds the payload limit), where a pairwise or `n²` step already outgrows the linear ones; each record at the
+    /// payload limit is merged once, for what the merge must keep.
     @Test("a record full of conflicting values merges quickly, and loses none of an honest device's")
     func enormousMetadata() throws {
         let base = Self.base()
@@ -623,49 +709,60 @@ struct AdversarialItemMergeTests {
             ("one vector", { Self.sharingOneVector(base, values: $0) }, 2_800),
             ("discards", { Self.withDiscards(base, values: $0) }, 2_000),
         ]
-        var counted: [String: (once: MergeWork, doubled: MergeWork)] = [:]
+        // At the payload limit: the merge keeps every value of the honest device's.
         for (name, record, count) in records {
             let hostile = record(count)
             let size = try ItemCodec.encode(hostile).count
             #expect(size > 700_000 && size <= 1 << 20, "\(name): close to the payload limit (\(size) bytes)")
-            let (merged, operations) = Self.operations(honest, hostile)
-            let doubled = Self.operations(honest, record(2 * count)).operations
-            for (operation, twice) in zip(operations, doubled) {
-                Self.expectWithinBounds(operation.work, operation.items, "\(name), \(operation.name)")
-                Self.expectWithinBounds(twice.work, twice.items, "\(name), \(operation.name), doubled")
-                Self.expectGrowth(operation.work, twice.work, "\(name), \(operation.name)")
+            let merged = Self.merge(honest, hostile)
+            #expect(merged.field(.password)?.value == "changed-meanwhile", "\(name)")
+            #expect(
+                Self.fieldValues(merged).isSuperset(of: ["pat", "changed-meanwhile", "honest-password"]), "\(name)")
+        }
+
+        for scale in Self.costScales {
+            var counted: [String: (once: MergeWork, doubled: MergeWork)] = [:]
+            for (name, record, count) in records {
+                let (hostile, label) = (record(count / scale), "\(name), 1/\(scale)")
+                let (merged, operations) = Self.operations(honest, hostile)
+                let doubled = Self.operations(honest, record(2 * (count / scale))).operations
+                for (operation, twice) in zip(operations, doubled) {
+                    Self.expectWithinBounds(operation.work, operation.items, "\(label), \(operation.name)")
+                    Self.expectWithinBounds(twice.work, twice.items, "\(label), \(operation.name), doubled")
+                    Self.expectGrowth(operation.work, twice.work, "\(label), \(operation.name)")
+                }
+                counted[name] = (operations[0].work, doubled[0].work)
+
+                // The laws, on the merge and resolution just counted: no further merge of the record's size.
+                #expect(merged == Self.merge(hostile, honest), "\(label)")
+                #expect(Self.merge(merged, hostile) == merged && Self.merge(merged, merged) == merged, "\(label)")
+                #expect(merged.field(.password)?.value == "changed-meanwhile", "\(label)")
+                // Still an item a person can edit and resolve.
+                let resolved = operations[1].items[1]
+                #expect(!resolved.hasConflicts, "\(label)")
+                #expect(Self.merge(resolved, hostile) == resolved, "\(label): resolved for good")
             }
-            counted[name] = (operations[0].work, doubled[0].work)
 
-            #expect(merged == Self.merge(hostile, honest))
-            #expect(Self.merge(merged, hostile) == merged && Self.merge(merged, merged) == merged)
-            #expect(merged.field(.password)?.value == "changed-meanwhile")
-            #expect(Self.fieldValues(merged).isSuperset(of: ["pat", "changed-meanwhile", "honest-password"]))
-            // Still an item a person can edit and resolve.
-            let group = Self.hostileGroup(hostile)
-            let resolved = Self.countedResolve(merged, group, at: 9_001).resolved
-            #expect(!resolved.hasConflicts)
-            #expect(Self.merge(resolved, hostile) == resolved, "resolved for good")
+            // Twice the devices in every vector: the same checks, the layout grows with the vectors. Where the
+            // vectors name the same devices (`chain`), each check that finds a value covered walks both to the end,
+            // so the walk grows with the vectors, and no faster (the rest of the item's checks walk a fixed few
+            // entries).
+            for name in ["deep", "chain"] {
+                let (once, doubled) = try #require(counted[name])
+                #expect(doubled.readComparisons == once.readComparisons, "\(name), 1/\(scale)")
+                #expect(doubled.joinComparisons == once.joinComparisons, "\(name), 1/\(scale)")
+            }
+            let (once, doubled) = try #require(counted["chain"])
+            #expect(
+                doubled.entriesWalked > once.entriesWalked
+                    && Self.growsLinearly(once.entriesWalked, doubled: doubled.entriesWalked),
+                "chain, 1/\(scale): \(once.entriesWalked) entries walked, then \(doubled.entriesWalked) doubled")
+            // Twice the values under one vector: no more checks, and the layout as before (one vector is one vector).
+            let shared = try #require(counted["one vector"])
+            #expect(shared.doubled.readComparisons == shared.once.readComparisons)
+            #expect(shared.doubled.joinComparisons == shared.once.joinComparisons)
+            #expect(shared.doubled.packedEntries == shared.once.packedEntries)
         }
-
-        // Twice the devices in every vector: the same checks, the layout grows with the vectors. Where the vectors
-        // name the same devices (`chain`), each check that finds a value covered walks both to the end, so the walk
-        // grows with the vectors, and no faster (the rest of the item's checks walk a fixed few entries).
-        for name in ["deep", "chain"] {
-            let (once, doubled) = try #require(counted[name])
-            #expect(doubled.readComparisons == once.readComparisons, "\(name)")
-            #expect(doubled.joinComparisons == once.joinComparisons, "\(name)")
-        }
-        let (once, doubled) = try #require(counted["chain"])
-        #expect(
-            doubled.entriesWalked > once.entriesWalked
-                && Self.growsLinearly(once.entriesWalked, doubled: doubled.entriesWalked),
-            "chain: \(once.entriesWalked) entries walked, then \(doubled.entriesWalked) for twice the devices")
-        // Twice the values under one vector: no more checks, and the layout as before (one vector is one vector).
-        let shared = try #require(counted["one vector"])
-        #expect(shared.doubled.readComparisons == shared.once.readComparisons)
-        #expect(shared.doubled.joinComparisons == shared.once.joinComparisons)
-        #expect(shared.doubled.packedEntries == shared.once.packedEntries)
     }
 
     /// The merge of `honest` and `hostile`, and what four operations cost: the merge, then on its result a
@@ -777,31 +874,58 @@ struct AdversarialItemMergeTests {
     /// device ten to twenty seconds of CPU *every time it read the item* (optimised), and a few hundred of them kept
     /// sync busy for an hour (review finding Y32). Reading must stay linear in the payload, up to a sort: its work is
     /// counted (`MergeWork`: every copy and text piece joined, every line ordered, read and written) against a stated
-    /// bound and against a record with twice the copies, not timed.
+    /// bound and against a record with twice the copies, not timed, on records an eighth of the payload limit's size
+    /// (`costScales`; the record at the payload limit is merged once, for the lines it must keep). And the count must
+    /// hold the join itself (`joinCharge`): a fold that joined the copies through a helper that charges nothing
+    /// would keep every count in bounds and every ratio linear (review of PR #31, round 2, mutant M1).
     @Test("a record full of note lines under one ID, or a few, is read in linear time and loses no honest line")
     func linesUnderOneID() throws {
         let base = Self.base()
         let honest = Self.edit(base, by: Self.honest, at: 2) { $0.notes += "\nfourth" }
         for ids in [1, 5] {
+            // At the payload limit: every line kept, and still an item a person can edit.
             let hostile = Self.copiesOfIDs(base, ids: ids, lines: 6_000)
             let size = try ItemCodec.encode(hostile).count
             #expect(size > 700_000, "close to the payload limit (\(size) bytes)")
-            let (merged, work) = Self.countedMerge(honest, hostile)
-            let doubled = Self.copiesOfIDs(base, ids: ids, lines: 12_000)
-            let doubledWork = Self.countedMerge(honest, doubled).work
-            Self.expectWithinBounds(work, [honest, hostile], "\(ids) IDs")
-            Self.expectWithinBounds(doubledWork, [honest, doubled], "\(ids) IDs, doubled")
-            Self.expectGrowth(work, doubledWork, "\(ids) IDs")
-            #expect(merged == Self.merge(hostile, honest))
-            #expect(Self.merge(merged, hostile) == merged && Self.merge(merged, merged) == merged)
+            let merged = Self.merge(honest, hostile)
             let lines = Set(NoteText.lines(of: merged.notes))
             #expect(lines.isSuperset(of: ["first", "second", "third", "fourth", "t0", "t5999"]))
             #expect(lines.count == 6_004 && merged.noteLines.count == honest.noteLines.count + ids)
-            // Still an item a person can edit.
             let edited = Self.edit(merged, by: Self.honest, at: 4) {
                 $0.notes = $0.notes.replacingOccurrences(of: "fourth", with: "4th")
             }
             #expect(NoteText.lines(of: edited.notes).contains("4th"))
+
+            for scale in Self.costScales {
+                let label = "\(ids) IDs, 1/\(scale)"
+                let small = Self.copiesOfIDs(base, ids: ids, lines: 6_000 / scale)
+                let (merged, work) = Self.countedMerge(honest, small)
+                let doubled = Self.copiesOfIDs(base, ids: ids, lines: 2 * (6_000 / scale))
+                let doubledWork = Self.countedMerge(honest, doubled).work
+                Self.expectWithinBounds(work, [honest, small], label)
+                Self.expectWithinBounds(doubledWork, [honest, doubled], "\(label), doubled")
+                Self.expectGrowth(work, doubledWork, label)
+                for (count, item) in [(work.lineSteps, small), (doubledWork.lineSteps, doubled)] {
+                    #expect(
+                        count >= Self.joinCharge(item), "\(label): \(count) line steps, the join alone charges more")
+                }
+                #expect(merged == Self.merge(small, honest), "\(label)")
+                #expect(Self.merge(merged, small) == merged && Self.merge(merged, merged) == merged, "\(label)")
+                #expect(Set(NoteText.lines(of: merged.notes)).count == 6_000 / scale + 4, "\(label)")
+            }
+        }
+    }
+
+    /// What joining the copies of each note-line ID of `item` charges (`NoteText.join(_:work:)`): each copy, each piece
+    /// of text it splits off, and the sort of the distinct pieces. Reading `item` joins them, so a merge of it charges
+    /// at least this. A lower bound, unlike the others: it fails when charged work goes missing, which is what an
+    /// uncounted fold of the copies (Y32 brought back off the books) does.
+    static func joinCharge(_ item: Item) -> Int {
+        Dictionary(grouping: item.noteLines, by: \.id).values.filter { $0.count > 1 }.reduce(0) { total, copies in
+            let pieces = copies.flatMap {
+                $0.text.utf8.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: false)
+            }
+            return total + copies.count + pieces.count + MergeWork.sorting(Set(pieces.map(Array.init)).count)
         }
     }
 
@@ -1401,9 +1525,9 @@ struct AdversarialItemMergeTests {
 }
 
 /// A reading of Swift source just deep enough for `countedWorkHasNoBypass`: comments and string literals blanked
-/// (an interpolation stays code), braces matched, and each function's and initialiser's signature, body and calls
-/// found. It is not a parser: what it cannot read it reports nothing about, which the test's own expectations about
-/// what it found turn into a failure.
+/// (an interpolation stays code), braces matched, and each function's and initialiser's signature, body, calls and
+/// references found. It is not a parser: what it cannot read it reports nothing about, which the test's own
+/// expectations about what it found, and the snippets it must flag (`sourceCheckFlagsBypasses`), turn into a failure.
 struct SourceScan {
     /// A function or initialiser with a body.
     struct Declaration {
@@ -1421,14 +1545,33 @@ struct SourceScan {
         var isCounted: Bool { signature.contains("work: inout MergeWork") }
     }
 
-    /// A call, unqualified or qualified by `Self` or one of the merge's types (other receivers are values, whose
-    /// methods are another type's), with its arguments' text.
+    /// A use of a function: a call, unqualified or qualified by `Self` or one of the merge's types (other receivers
+    /// are values, whose methods are another type's), with its arguments' text; or a reference to one that is not
+    /// called where it is named (`= NoteText.merge`, `.map(NoteText.ordered)`, a bare `merge` passed as a value),
+    /// which is called later, by whatever it was handed to, without a counter.
     struct Call {
         let name: String
         let arguments: String
+        let isReference: Bool
 
-        var passesCounter: Bool { arguments.contains("work:") }
+        var passesCounter: Bool { !isReference && arguments.contains("work:") }
+        var description: String { isReference ? "a reference to \(name)" : "\(name)(\(arguments))" }
     }
+
+    /// What `check` found.
+    struct Findings {
+        /// Each counter made outside an entry point, and each use of an entry point by a counted declaration that does
+        /// not pass the counter on.
+        var violations: [String] = []
+        /// The names of the counted declarations and of the entry points, and the number of counters, so that a test
+        /// can tell a scan that found what it is about from one that stopped reading.
+        var counted: Set<String> = []
+        var entryPoints: Set<String> = []
+        var counters = 0
+    }
+
+    /// The qualifiers whose members are the merge's own functions.
+    static let qualifiers: Set = ["Self", "NoteText", "ItemMerge", "ItemState"]
 
     /// The source with every comment and string literal's text replaced by spaces.
     let code: [UInt8]
@@ -1513,13 +1656,34 @@ struct SourceScan {
             || (byte >= UInt8(ascii: "0") && byte <= UInt8(ascii: "9")) || byte == UInt8(ascii: "_")
     }
 
+    static func isSpace(_ byte: UInt8) -> Bool {
+        byte == UInt8(ascii: " ") || byte == UInt8(ascii: "\n")
+    }
+
     /// The identifier that ends just before `end`, skipping spaces, and where it starts.
     func identifier(endingBefore end: Int) -> (name: String, start: Int)? {
         var end = end
-        while end > 0, code[end - 1] == UInt8(ascii: " ") || code[end - 1] == UInt8(ascii: "\n") { end -= 1 }
+        while end > 0, Self.isSpace(code[end - 1]) { end -= 1 }
         var start = end
         while start > 0, Self.isIdentifier(code[start - 1]) { start -= 1 }
         return start < end ? (text(start..<end), start) : nil
+    }
+
+    /// The identifiers in `range`, each with where it starts and ends.
+    func identifiers(in range: Range<Int>) -> [(name: String, start: Int, end: Int)] {
+        var result: [(String, Int, Int)] = []
+        var index = range.lowerBound
+        while index < range.upperBound {
+            guard Self.isIdentifier(code[index]), index == 0 || !Self.isIdentifier(code[index - 1]) else {
+                index += 1
+                continue
+            }
+            var end = index
+            while end < range.upperBound, Self.isIdentifier(code[end]) { end += 1 }
+            result.append((text(index..<end), index, end))
+            index = end
+        }
+        return result
     }
 
     /// The offset just past the bracket that closes the one at `open`.
@@ -1535,9 +1699,63 @@ struct SourceScan {
         return code.count
     }
 
+    /// Every name the source binds as a value anywhere: after `let`, `var` and `for` (tuples included), a closure's
+    /// parameters (`{ a, b in`), and a function's or initialiser's parameters, labels included. A bare name that is
+    /// none of these can only be a function; one that is any of them, anywhere in the file, is not taken for one.
+    var boundNames: Set<String> {
+        var names: Set<String> = []
+        let words = identifiers(in: 0..<code.count)
+        for (position, word) in words.enumerated() {
+            switch word.name {
+            case "let", "var", "for":
+                var next = word.end
+                while next < code.count, Self.isSpace(code[next]) { next += 1 }
+                if next < code.count, code[next] == UInt8(ascii: "(") {
+                    let close = closing(next, UInt8(ascii: "("), UInt8(ascii: ")"))
+                    names.formUnion(identifiers(in: next..<close).map(\.name))
+                } else if position + 1 < words.count, words[position + 1].start == next {
+                    names.insert(words[position + 1].name)
+                }
+            case "in":
+                // A closure's parameters: everything between its brace and `in`, on one line.
+                let line = (code[..<word.start].lastIndex(of: UInt8(ascii: "\n")) ?? -1) + 1
+                guard let brace = code[line..<word.start].lastIndex(of: UInt8(ascii: "{")) else { continue }
+                let parameters = text((brace + 1)..<word.start)
+                let allowed = parameters.utf8.allSatisfy {
+                    Self.isIdentifier($0) || $0 == UInt8(ascii: " ") || $0 == UInt8(ascii: ",")
+                        || $0 == UInt8(ascii: "(") || $0 == UInt8(ascii: ")")
+                }
+                if allowed { names.formUnion(identifiers(in: (brace + 1)..<word.start).map(\.name)) }
+            case "func", "init":
+                // Each parameter's label and name: what comes before the colon in each part of the list.
+                guard let open = code[word.end...].firstIndex(of: UInt8(ascii: "(")) else { continue }
+                let close = closing(open, UInt8(ascii: "("), UInt8(ascii: ")"))
+                var depth = 0
+                var beforeColon = true
+                var part = open + 1
+                for index in (open + 1)..<max(open + 1, close - 1) {
+                    switch code[index] {
+                    case UInt8(ascii: "("), UInt8(ascii: "["), UInt8(ascii: "<"): depth += 1
+                    case UInt8(ascii: ")"), UInt8(ascii: "]"), UInt8(ascii: ">"): depth -= 1
+                    case UInt8(ascii: ":") where depth == 0 && beforeColon:
+                        names.formUnion(identifiers(in: part..<index).map(\.name))
+                        beforeColon = false
+                    case UInt8(ascii: ",") where depth == 0:
+                        beforeColon = true
+                        part = index + 1
+                    default: break
+                    }
+                }
+            default: break
+            }
+        }
+        return names
+    }
+
     /// Every function and initialiser with a body.
     func declarations(file: String) -> [Declaration] {
         var result: [Declaration] = []
+        let bound = boundNames
         // Open braces: where each one's header starts, and where it is.
         var open: [(header: Int, brace: Int)] = []
         var headerStart = 0
@@ -1555,7 +1773,7 @@ struct SourceScan {
                 result.append(
                     Declaration(
                         file: file, name: name, signature: text(line..<block.brace), body: body,
-                        makesCounter: text(body).contains("MergeWork()"), calls: calls(in: body)))
+                        makesCounter: text(body).contains("MergeWork()"), calls: calls(in: body, bound: bound)))
             }
         }
         return result
@@ -1591,34 +1809,80 @@ struct SourceScan {
         return nil
     }
 
-    /// The calls in `range` this test checks.
-    func calls(in range: Range<Int>) -> [Call] {
+    /// The calls and references in `range` this test checks. A name followed by `(` is a call. A name not followed
+    /// by `(` is a reference if it is qualified by one of `qualifiers`, or if it is bare, not a label (`name:`), not
+    /// a receiver (`name.`), not declared here (`func name`), and not one of `bound`.
+    func calls(in range: Range<Int>, bound: Set<String>) -> [Call] {
         var result: [Call] = []
-        var index = range.lowerBound
-        while index < range.upperBound {
-            guard Self.isIdentifier(code[index]), index == 0 || !Self.isIdentifier(code[index - 1]) else {
-                index += 1
-                continue
-            }
-            var end = index
-            while end < range.upperBound, Self.isIdentifier(code[end]) { end += 1 }
-            let name = text(index..<end)
-            var next = end
+        for word in identifiers(in: range) {
+            var next = word.end
             while next < range.upperBound, code[next] == UInt8(ascii: " ") { next += 1 }
-            defer { index = end }
-            guard next < range.upperBound, code[next] == UInt8(ascii: "(") else { continue }
-            var before = index
-            while before > 0, code[before - 1] == UInt8(ascii: " ") { before -= 1 }
-            if before > 0, code[before - 1] == UInt8(ascii: ".") {
-                guard let qualifier = identifier(endingBefore: before - 1),
-                    ["Self", "NoteText", "ItemMerge", "ItemState"].contains(qualifier.name)
+            var before = word.start
+            while before > 0, Self.isSpace(code[before - 1]) { before -= 1 }
+            let qualified = before > 0 && code[before - 1] == UInt8(ascii: ".")
+            if qualified {
+                guard let qualifier = identifier(endingBefore: before - 1), Self.qualifiers.contains(qualifier.name)
                 else { continue }
-            } else if let previous = identifier(endingBefore: index), previous.name == "func" {
+            } else if let previous = identifier(endingBefore: word.start), previous.name == "func" {
                 continue
             }
-            let close = closing(next, UInt8(ascii: "("), UInt8(ascii: ")"))
-            result.append(Call(name: name, arguments: text((next + 1)..<max(next + 1, close - 1))))
+            if next < range.upperBound, code[next] == UInt8(ascii: "(") {
+                let close = closing(next, UInt8(ascii: "("), UInt8(ascii: ")"))
+                result.append(
+                    Call(name: word.name, arguments: text((next + 1)..<max(next + 1, close - 1)), isReference: false))
+                continue
+            }
+            if !qualified {
+                let following = next < range.upperBound ? code[next] : UInt8(ascii: " ")
+                guard following != UInt8(ascii: ":"), following != UInt8(ascii: "."), !bound.contains(word.name)
+                else { continue }
+            }
+            result.append(Call(name: word.name, arguments: "", isReference: true))
         }
         return result
+    }
+
+    /// The source check of `countedWorkHasNoBypass` over `files` (name, source): a `MergeWork` is made only in a
+    /// public or package declaration (an entry point), and a declaration that takes `work: inout MergeWork` uses an
+    /// entry point only in calls that pass the counter on. An entry point is a declaration that makes a counter, or
+    /// one that uses an entry point without passing a counter (it does that work uncounted).
+    static func check(_ files: [(name: String, source: String)]) -> Findings {
+        var findings = Findings()
+        var declarations: [Declaration] = []
+        for (file, source) in files {
+            let scan = SourceScan(source)
+            let found = scan.declarations(file: file)
+            declarations += found
+            for offset in scan.occurrences(of: "MergeWork()") {
+                findings.counters += 1
+                // The innermost declaration whose body holds it.
+                let enclosing = found.filter { $0.body.contains(offset) }.min { $0.body.count < $1.body.count }
+                if enclosing?.isEntryPoint != true {
+                    findings.violations.append(
+                        "\(file): a MergeWork made in \(enclosing?.name ?? "no declaration"), not an entry point")
+                }
+            }
+        }
+        var entryPoints = Set(declarations.filter(\.makesCounter).map(\.name))
+        var grew = true
+        while grew {
+            grew = false
+            for declaration in declarations where !entryPoints.contains(declaration.name) {
+                if declaration.calls.contains(where: { entryPoints.contains($0.name) && !$0.passesCounter }) {
+                    entryPoints.insert(declaration.name)
+                    grew = true
+                }
+            }
+        }
+        let counted = declarations.filter(\.isCounted)
+        for declaration in counted {
+            for call in declaration.calls where entryPoints.contains(call.name) && !call.passesCounter {
+                findings.violations.append(
+                    "\(declaration.file): \(declaration.name) uses \(call.description) without passing its counter")
+            }
+        }
+        findings.counted = Set(counted.map(\.name))
+        findings.entryPoints = entryPoints
+        return findings
     }
 }

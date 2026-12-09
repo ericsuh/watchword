@@ -542,8 +542,11 @@ struct ItemState {
 ///
 /// There is one implementation of each step, and it takes the counter: a `MergeWork` is made only by a public entry
 /// point (`ItemMerge.merge`, `NoteText.ordered`, ...), which makes one, calls the counted function and discards the
-/// count, and no counted function calls an entry point. So nothing a merge does is off the books, and production pays
-/// an integer add per step. The adversarial suite reads this module's sources to hold both halves of that.
+/// count, and no counted function uses an entry point but in a call that passes its counter on (a function reference
+/// to one cannot). Production pays an integer add per step. The adversarial suite reads this module's sources to hold
+/// both halves of that: the plumbing, not the charging. A step is counted only if it charges what it does, and a
+/// self-contained helper that charges nothing is invisible to the source check and to the count bounds alike, so a new
+/// step is reviewed for what it charges.
 struct MergeWork: Hashable, Sendable {
     /// Note lines: each line read, given to, placed, popped and checked for a cycle while ordering
     /// (`NoteText.ordered(_:work:)`); each copy and text piece joined (`NoteText.join(_:work:)`); each line split,
