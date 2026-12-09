@@ -5,7 +5,7 @@
 #USAGE flag "--list" help="Print the target names and exit"
 #USAGE flag "--corpus <dir>" default="corpus" help="Working corpus directory, one subdirectory per target, created if missing and grown by the run. The committed seeds in Fuzz/Corpus are read as well and never written"
 #USAGE flag "--require" help="Fail when the toolchain has no libFuzzer runtime, instead of falling back to replaying the seeds and mutating them blindly"
-#USAGE flag "--seed <number>" default="1" help="Seed for the fallback's mutations (the libFuzzer run chooses its own and prints it). The sequence is fixed by the seed, the number tried by the time budget"
+#USAGE flag "--seed <number>" default="1" help="Seed for the fallback's mutations (the libFuzzer run chooses its own and prints it). The sequence is fixed by the seed and the committed corpus (replay on the same commit), the number tried by the time budget"
 #USAGE flag "--max-len <bytes>" default="65536" help="Longest input libFuzzer generates. The default keeps a run in the parsers; raise it (with --target) to look for cost that only shows on large files"
 #
 # docs/04-test-plan.md §6.8. The harness is the package in Fuzz/ (its manifest says why it is a package of its own).
@@ -17,15 +17,19 @@
 # A timeout artifact (artifacts/<target>-timeout-…) is replayed with a bound, so that a hang ends:
 # `WatchwordFuzz mutate <target> 0 1 --timeout 30 artifacts/<file>` replays that one file under the per-input timeout.
 #
-# The fallback's mutations are a sequence fixed by --seed; each target's log header names its share and seed. A trap
-# there prints no count, so it is reproduced by running the same seed for ten times the share and letting the run stop
-# at the trap: `WatchwordFuzz mutate <target> <10 x share>s <seed> --timeout 30 Fuzz/Corpus/<target>` (1120s for a
-# 112 s share). The original trapped inside its share, so on a machine at least a tenth as fast the replay passes the
-# same point in the sequence. A trap that reproduces ends the replay as it ended the run: killed by the same signal
-# (exit status above 128), after the same crash output. One that does not ends at the time bound with the line a run
-# with no findings prints, `<target>: replayed <n> inputs, then <m> mutations (seed <seed>) in <t>s; slowest input
-# <s>s`, and exit status 0: the trap depended on something the replay does not repeat (memory, the machine). An input
-# past the timeout, or one that never returns, prints its own replay command, with the exact count.
+# The fallback's mutations are a sequence fixed by --seed and the corpus they are drawn from, so a replay runs from
+# the repository root on the run's commit, with its Fuzz/Corpus/<target>; each target's log header names its share
+# and seed. A trap there prints no count, so it is reproduced by running the same seed for ten times the share and
+# letting the run stop at the trap: `WatchwordFuzz mutate <target> <10 x share>s <seed> --timeout 30
+# Fuzz/Corpus/<target>` (1120s for a 112 s share). The original trapped inside its share, so on a machine at least a
+# tenth as fast the replay passes the same point in the sequence. A trap that reproduces ends the replay as it ended
+# the run: killed by the same signal (exit status above 128), after the same crash output. One that does not ends at
+# the time bound with the line a run with no findings prints, `<target>: replayed <n> inputs, then <m> mutations (seed
+# <seed>) in <t>s; slowest input <s>s`, and exit status 0: the trap depended on something the replay does not repeat
+# (memory, the machine). A path that names no input (one that does not exist, or a directory with no file directly
+# inside it) stops `replay` and `mutate` with exit status 2 before anything runs, so a replay from the wrong directory
+# cannot pass by running nothing. An input past the timeout, or one that never returns, prints its own replay
+# command, with the exact count.
 set -euo pipefail
 
 if [ ! -d Fuzz ]; then
@@ -93,8 +97,9 @@ else
   # `amplify` costs several thousand times one of `csv`, and the count this once passed (2000 a second of budget) ran
   # `amplify` alone for 86 minutes, into the nightly job's 90-minute timeout on any runner a little slower. The clock is
   # read before every input; an input past libFuzzer's -timeout is a finding written to artifacts/, and one still
-  # running 10 s after that is ended by the tool's watchdog and named, so a target ends within its share + 40 s and the
-  # run's length does not depend on the runner.
+  # running 10 s after that is ended by the tool's watchdog and named, so the run's length does not depend on the
+  # runner: once its corpus has replayed (in full, each seed under the same bound; today's corpora take well under a
+  # second), a target ends within its share + 40 s.
   for name in "${targets[@]}"; do
     echo "===== replay and mutate $name (${per_target}s, seed $usage_seed) ====="
     "$replay" mutate "$name" "${per_target}s" "$usage_seed" --timeout 30 --artifact-prefix "artifacts/$name-" \

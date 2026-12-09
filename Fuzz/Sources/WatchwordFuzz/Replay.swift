@@ -29,17 +29,18 @@
                     }
                     print("\(target.rawValue): replayed \(inputs.count) inputs")
                 case "mutate":
-                    guard arguments.count >= 5, let budget = Budget(arguments[2]), let seed = UInt64(arguments[3])
-                    else { throw Usage() }
+                    guard arguments.count >= 2 else { throw Usage() }
                     let target = try target(arguments[1])
-                    let options = try MutateOptions(Array(arguments[4...]))
-                    if !mutate(target, budget: budget, seed: seed, options: options) { exit(1) }
+                    if try !mutate(target, arguments: Array(arguments[2...])) { exit(1) }
                 case "seeds":
                     guard arguments.count == 2 else { throw Usage() }
                     try writeSeeds(to: URL(fileURLWithPath: arguments[1], isDirectory: true))
                 default:
                     throw Usage()
                 }
+            } catch let error as InputPathError {
+                FileHandle.standardError.write(Data("\(error)\n".utf8))
+                exit(2)
             } catch {
                 FileHandle.standardError.write(
                     Data(
@@ -61,44 +62,18 @@
             var description: String { "no target named \(name)" }
         }
 
-        /// Replays the corpus through `target`, then mutates it until `budget` is spent (`MutateRun`); false on a
-        /// finding.
-        private static func mutate(_ target: FuzzTarget, budget: Budget, seed: UInt64, options: MutateOptions) -> Bool {
-            let corpus: [(path: String, bytes: [UInt8])]
-            do {
-                corpus = try files(under: options.paths)
-            } catch {
-                FileHandle.standardError.write(Data("\(error)\n".utf8))
-                return false
-            }
-            var mutator = Mutator(seed: seed, corpus: corpus.map(\.bytes))
-            let run = MutateRun(target: target.rawValue, budget: budget, seed: seed, options: options)
+        /// Replays the corpus through `target`, then mutates it until the budget is spent (`MutateRun`); false on a
+        /// finding. Throws, before any input runs, when the arguments are bad or the corpus cannot be read.
+        private static func mutate(_ target: FuzzTarget, arguments: [String]) throws -> Bool {
+            let run = try MutateRun(target: target.rawValue, arguments: arguments)
+            let corpus = try files(under: run.options.paths)
+            var mutator = Mutator(seed: run.seed, corpus: corpus.map(\.bytes))
             return run.run(corpus: corpus, next: { mutator.next() }, through: target.run)
         }
 
         private static func target(_ name: String) throws -> FuzzTarget {
             guard let target = FuzzTarget(rawValue: name) else { throw UnknownTarget(name: name) }
             return target
-        }
-
-        /// The files named, and the files directly inside the directories named, in a stable order.
-        private static func files(under paths: [String]) throws -> [(path: String, bytes: [UInt8])] {
-            var found: [(String, [UInt8])] = []
-            for path in paths {
-                var isDirectory: ObjCBool = false
-                guard FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory) else { continue }
-                let names =
-                    isDirectory.boolValue
-                    ? try FileManager.default.contentsOfDirectory(atPath: path).sorted().map { path + "/" + $0 }
-                    : [path]
-                for name in names {
-                    var isNested: ObjCBool = false
-                    guard FileManager.default.fileExists(atPath: name, isDirectory: &isNested), !isNested.boolValue
-                    else { continue }
-                    found.append((name, Array(try Data(contentsOf: URL(fileURLWithPath: name)))))
-                }
-            }
-            return found
         }
 
         /// Writes one valid input for each binary format into `<directory>/<target>/`, built with the formats' own

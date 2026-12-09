@@ -57,7 +57,7 @@ mise run app:diagnose [TestResults]                    # a failed run's summary,
 mise run app:screenshots [ios|macos]                   # the screenshot tour: Screenshots/<set>/*.png, index and a one-PNG contact sheet; --appearance dark, --device ipad
 mise run app:test-keychain --team <ID>                 # real Keychain round trip, signed with your team (local only)
 mise run clean                                         # .build, generated project, logs, result bundles
-mise run ci:gate <gate> [--filter=…] [--platform …]   # one gate as its ci.yml job runs it, plus a failure summary: what mac-run.yml runs (app:screenshots too)
+mise run ci:gate <gate> [--filter=…] [--platform …]   # one gate as its ci.yml job runs it, plus a failure summary: what mac-run.yml runs (app:screenshots and fuzz too)
 ```
 
 The root `Package.resolved` does not govern an Xcode build, and Xcode writes none of its own for this project. So every
@@ -412,10 +412,12 @@ An import file is hostile (adversary A7); `docs/02-architecture.md` §14 is the 
   fuzz and adversarial suites assume linear work.
 - Exporters return plaintext bytes and a report and do nothing else. Password re-entry, file protection and the OS
   Credential Exchange calls belong to the session and the apps.
-- The fuzz harness is its own package (`Fuzz/`, built only by `mise run fuzz`) so the shipped manifest never mentions
-  it; libFuzzer's entry point in `Fuzz/Sources/WatchwordFuzz/LibFuzzerEntry.swift` is the one pointer outside
-  `SecureMemory`, and both tripwires hold it there. A new parser of hostile bytes gets a target in `FuzzTarget` and a
-  seed in `Fuzz/Corpus/<target>/`.
+- The fuzz harness is its own package (`Fuzz/`) so the shipped manifest never mentions it. The package is built only
+  by `mise run fuzz`; `test:scripts` compiles `Fuzz/Sources/WatchwordFuzz/Mutate.swift` alone with `swiftc`, so that
+  file imports only Foundation and Synchronization. libFuzzer's entry point in
+  `Fuzz/Sources/WatchwordFuzz/LibFuzzerEntry.swift` is the one pointer outside `SecureMemory`, and both tripwires hold
+  it there. A new parser of hostile bytes gets a target in `FuzzTarget` and a seed in `Fuzz/Corpus/<target>/` (the
+  fallback refuses a corpus directory with no file in it).
 
 ### `SyncEngine` invariants
 

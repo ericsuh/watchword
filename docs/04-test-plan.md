@@ -1468,31 +1468,41 @@ times one of `csv` (24 ms against 4.5 µs on a Mac runner), and the count the fa
 at its 90-minute limit on nine nights of the same commit. An input that runs past the per-input timeout (30 seconds,
 libFuzzer's `-timeout`) is a finding in the fallback as under libFuzzer, written to `artifacts/<target>-timeout-…`. The
 overrun differs by mode. In the fallback a watchdog thread ends the process when an input is still running 10 seconds
-after the timeout, so a target ends within its share plus 40 seconds; the input it ends is named (a corpus seed with
-its path, or a mutation with its number), because a hung input never returns to be written out. Under libFuzzer the
-timeout is checked by an alarm every `timeout/2 + 1` seconds, so a unit that starts just before the share ends can run
-about 46 seconds before it is ended: under a minute a target. Either way a hang is a finding and never a job timeout.
+after the timeout, so once its corpus has replayed a target ends within its share plus 40 seconds; the input it ends is
+named (a corpus seed with its path, or a mutation with its number), because a hung input never returns to be written
+out. The corpus replays in full whatever the share, because it is the regression check, each seed under the same
+40-second bound; the bound above leaves it out because today's corpora (at most 8 seeds, none slower than a second on a
+Mac runner) replay well inside a share, and would need restating for a corpus that does not. Under libFuzzer the timeout
+is checked by an alarm every `timeout/2 + 1` seconds, so a unit that starts just before the share ends can run about 46
+seconds before it is ended: under a minute a target. Either way a hang is a finding and never a job timeout.
 
-The fallback's mutations are a sequence fixed by `--seed`; the budget decides only how far along it a run gets. Every
-replay it suggests is bounded by the same timeout, so a replay of a hang ends too: a corpus seed or a timeout artifact
-replays alone (`WatchwordFuzz mutate <target> 0 <seed> --timeout 30 <file>`), and a mutation by a count that runs the
-mutations before it and then it (`WatchwordFuzz mutate <target> <n + 1> <seed> --timeout 30 <corpus>`), which the
-timeout or hang message prints in full. A trap prints no count, so it replays by time: the same seed, which each
-target's log header names beside its share, for ten times the share, and the run stops at the trap (`mise-tasks/fuzz`
-has the command). The original trapped inside its share, so on a machine at least a tenth as fast the replay passes
-that point in the sequence. A trap that reproduces ends the replay as it ended the run, killed by the same signal; one
-that does not ends at the time bound with the line a run with no findings prints (`<target>: replayed <n> inputs, then
-<m> mutations (seed <seed>) in <t>s; …`) and exit status 0, so it depended on something the replay does not repeat. A
-count larger than any run reaches would replay a reproducible trap as well, but when nothing traps it does not end in
-any useful time (about 24 ms an input of `amplify`). The fallback's time rules are tested without building the
-harness: `test:scripts` compiles the file that holds them (`Fuzz/Sources/WatchwordFuzz/Mutate.swift`) beside a
-stand-in target that sleeps, and checks the parsing of budgets and options, the watchdog's grace of 10 seconds (the
-other tests shorten it), a slow seed written out, a hung seed and a hung mutation ended and named with their replay
-commands, a replay by count ended in the same way, and a long run of quick inputs left alone; each run is given its
-expected duration plus five seconds, so a broken time rule fails its test by name instead of hanging the job. And it
-runs `mise-tasks/fuzz` itself against a stand-in `swift`, `swiftc` and harness, and pins each target's fallback call
-to a time budget (`mutate <target> <share>s <seed> --timeout 30 --artifact-prefix artifacts/<target>-
-Fuzz/Corpus/<target>`), the line whose count form caused the timeouts [`Tests/ScriptTests/test_fuzz_fallback.py`].
+The fallback's mutations are a sequence fixed by `--seed` and the corpus they are drawn from (the files under
+`Fuzz/Corpus/<target>`, in order), so a replay runs from the repository root on the run's commit; the budget decides
+only how far along it a run gets. Every replay it suggests is bounded by the same timeout, so a replay of a hang ends
+too: a corpus seed or a timeout artifact replays alone (`WatchwordFuzz mutate <target> 0 <seed> --timeout 30 <file>`),
+and a mutation by a count that runs the mutations before it and then it (`WatchwordFuzz mutate <target> <n + 1> <seed>
+--timeout 30 <corpus>`), which the timeout or hang message prints in full. A trap prints no count, so it replays by
+time: the same seed, which each target's log header names beside its share, for ten times the share, and the run stops
+at the trap (`mise-tasks/fuzz` has the command). The original trapped inside its share, so on a machine at least a tenth
+as fast the replay passes that point in the sequence. A trap that reproduces ends the replay as it ended the run, killed
+by the same signal; one that does not ends at the time bound with the line a run with no findings prints (`<target>:
+replayed <n> inputs, then <m> mutations (seed <seed>) in <t>s; …`) and exit status 0, so it depended on something the
+replay does not repeat. That reading needs the replay to have run the inputs it names, so `replay` and `mutate` refuse a
+path that names none, with exit status 2 and the path before any input runs: one that does not exist, or a directory
+with no file directly inside it (empty, or holding only subdirectories, as an unzipped download can). A file is one
+input whatever its length. A replay run from the wrong directory, or against an artifact laid out differently, fails by
+name instead of running nothing and passing. A count larger than any run reaches would replay a reproducible trap as
+well, but when nothing traps it does not end in any useful time (about 24 ms an input of `amplify`). The fallback's time
+rules are tested without building the harness: `test:scripts` compiles the file that holds them
+(`Fuzz/Sources/WatchwordFuzz/Mutate.swift`) beside a stand-in target that sleeps, and checks the parsing of budgets and
+options, the watchdog's grace of 10 seconds (in the run built by the initialiser `mutate` uses; the other tests shorten
+it), a path that names no input refused before any input runs, a slow seed written out, a hung seed and a hung mutation
+ended and named with their replay commands, a replay by count ended in the same way, and a long run of quick inputs left
+alone; each run is given its expected duration plus five seconds, so a broken time rule fails its test by name instead
+of hanging the job. And it runs `mise-tasks/fuzz` itself against a stand-in `swift`, `swiftc` and harness, and pins each
+target's fallback call to a time budget (`mutate <target> <share>s <seed> --timeout 30 --artifact-prefix
+artifacts/<target>- Fuzz/Corpus/<target>`), the line whose count form caused the timeouts
+[`Tests/ScriptTests/test_fuzz_fallback.py`].
 
 Item payloads are JSON decoded by
 Foundation after authentication (§5), so there is no CBOR item decoder to fuzz; the canonical CBOR encoder

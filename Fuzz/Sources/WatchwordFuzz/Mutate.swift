@@ -2,10 +2,10 @@
     import Foundation
     import Synchronization
 
-    // The fallback's run (`WatchwordFuzz mutate`, docs/04-test-plan.md §6.8): its arguments, and the corpus replay
-    // and mutations under libFuzzer's two time rules. It needs only Foundation and Synchronization, so
-    // Tests/ScriptTests/test_fuzz_fallback.py compiles this file alone beside a stand-in target that sleeps, and runs
-    // the timeout and the watchdog in CI without building the harness.
+    // The fallback's run (`WatchwordFuzz mutate`, docs/04-test-plan.md §6.8): its arguments, the inputs it reads, and
+    // the corpus replay and mutations under libFuzzer's two time rules. It needs only Foundation and Synchronization,
+    // so Tests/ScriptTests/test_fuzz_fallback.py compiles this file alone beside a stand-in target that sleeps, and
+    // runs the timeout and the watchdog in CI without building the harness.
 
     struct Usage: Error, CustomStringConvertible {
         var description: String { "bad arguments" }
@@ -65,15 +65,67 @@
         }
     }
 
+    /// A path given to `replay` or `mutate` that names no input: one that does not exist, or a directory with no file
+    /// directly inside it. Refused, with exit status 2, before any input runs: a replay run from the wrong directory,
+    /// or against an artifact laid out differently once downloaded, would otherwise run nothing and exit 0, which is
+    /// what a trap that does not reproduce ends with (docs/04-test-plan.md §6.8).
+    struct InputPathError: Error, CustomStringConvertible {
+        var path: String
+        var problem: String
+        var description: String { "\(path): \(problem)" }
+    }
+
+    /// The inputs under `paths`, in a stable order: a file named is one input, whatever its length (an empty input is
+    /// an input, and libFuzzer writes them out too); a directory named gives the files directly inside it, sorted.
+    /// Every path must give at least one (`InputPathError`), so an exit status of 0 always means the inputs named ran.
+    /// `replay` and `mutate` both read their inputs this way.
+    func files(under paths: [String]) throws -> [(path: String, bytes: [UInt8])] {
+        var found: [(path: String, bytes: [UInt8])] = []
+        for path in paths {
+            var isDirectory: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory) else {
+                throw InputPathError(path: path, problem: "no such file or directory")
+            }
+            let names =
+                isDirectory.boolValue
+                ? try FileManager.default.contentsOfDirectory(atPath: path).sorted().map { path + "/" + $0 }
+                : [path]
+            let before = found.count
+            for name in names {
+                var isNested: ObjCBool = false
+                guard FileManager.default.fileExists(atPath: name, isDirectory: &isNested), !isNested.boolValue
+                else { continue }
+                found.append((name, Array(try Data(contentsOf: URL(fileURLWithPath: name)))))
+            }
+            guard found.count > before else { throw InputPathError(path: path, problem: "no files directly inside it") }
+        }
+        return found
+    }
+
     /// One `mutate` run of one target.
     struct MutateRun {
         var target: String
         var budget: Budget
         var seed: UInt64
         var options: MutateOptions
-        /// How long past the timeout an input may run before the watchdog ends the process: 10 seconds, so that a run
-        /// with a time budget ends within its share plus the timeout plus 10 seconds. The script test shortens it.
+        /// How long past the timeout an input may run before the watchdog ends the process: 10 seconds, so that once
+        /// the corpus has replayed, a run with a time budget ends within its share plus the timeout plus 10 seconds.
+        /// The corpus itself replays in full whatever the budget, each seed bounded the same way; today's corpora (at
+        /// most 8 seeds, none slower than a second) replay well inside a share. `init(target:arguments:)` leaves it
+        /// at this default, which is what `mutate` runs with; only the script test shortens it afterwards.
         var grace = Duration.seconds(10)
+
+        /// `mutate`'s arguments after the target: `<budget> <seed> [options] <paths>`. The one way a run is built, by
+        /// `mutate` and by the script test alike, so the run the test reads is the run `mutate` makes.
+        init(target: String, arguments: [String]) throws {
+            guard arguments.count >= 3, let budget = Budget(arguments[0]), let seed = UInt64(arguments[1]) else {
+                throw Usage()
+            }
+            self.target = target
+            self.budget = budget
+            self.seed = seed
+            options = try MutateOptions(Array(arguments[2...]))
+        }
 
         /// Replays `corpus` through `body`, then the mutations `next` makes until `budget` is spent; false when an
         /// input ran past the timeout (a finding, as under libFuzzer). The clock is read before every input, so a time
@@ -228,7 +280,8 @@
         private var timeoutOption: String { timeout.map { " --timeout \($0)" } ?? "" }
 
         /// Starts a thread that ends the process, naming the input, should one still be running `limit` after it
-        /// began. So with a time budget a run ends within its share plus `limit`, and a replay by count cannot hang.
+        /// began. So no input runs longer than `limit`: once the corpus has replayed, a run with a time budget ends
+        /// within its share plus `limit`, and a replay by count cannot hang.
         func startWatchdog(after limit: Duration) {
             Thread.detachNewThread { [self] in
                 while true {

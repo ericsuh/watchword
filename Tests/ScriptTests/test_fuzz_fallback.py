@@ -35,11 +35,13 @@ FUZZ = os.path.join(support.ROOT, "mise-tasks", "fuzz")
 # What a driver run may take beyond the seconds its test expects: process start-up and sleep slack on a loaded runner.
 SLACK = 5
 
-# `driver parse <budget> <options and paths>` prints what `Budget` and `MutateOptions` made of them, and the grace of a
-# `MutateRun` built as `mutate` builds it, or the error.
-# `driver run <budget> <seed> <grace ms> <mutations> <options and paths>` runs `MutateRun` over the corpus files named,
-# with mutations that cycle through the comma-separated list; every input is the number of milliseconds the stand-in
-# target sleeps on it.
+# `driver parse <budget> <seed> <options and paths>` prints the `MutateRun` that `mutate` would build from those
+# arguments (`MutateRun(target:arguments:)`, grace included), or the error.
+# `driver run <budget> <seed> <grace ms> <mutations> <options and paths>` builds the run the same way, shortens its
+# grace, reads the corpus as `mutate` does (`files(under:)`) and runs it, with mutations that cycle through the
+# comma-separated list; every input is the number of milliseconds the stand-in target sleeps on it. Arguments `mutate`
+# would refuse, or a path that names no input, print the error and exit 2 before any input runs, as `WatchwordFuzz`
+# does.
 DRIVER = r"""
 import Foundation
 
@@ -48,32 +50,33 @@ enum Driver {
     static func main() {
         var arguments = Array(CommandLine.arguments.dropFirst())
         let mode = arguments.removeFirst()
-        guard let budget = Budget(arguments.removeFirst()) else {
-            print("bad budget")
-            exit(2)
-        }
         if mode == "parse" {
             do {
-                let options = try MutateOptions(arguments)
+                let run = try MutateRun(target: "stand-in", arguments: arguments)
+                let options = run.options
                 let timeout = options.timeout.map { String($0) } ?? "none"
-                let grace = shown(MutateRun(target: "stand-in", budget: budget, seed: 0, options: options).grace)
                 print(
-                    "\(budget) timeout=\(timeout) prefix=\(options.artifactPrefix ?? "none") paths=\(options.paths) "
-                        + "grace=\(grace)")
+                    "\(run.budget) seed=\(run.seed) timeout=\(timeout) prefix=\(options.artifactPrefix ?? "none") "
+                        + "paths=\(options.paths) grace=\(shown(run.grace))")
             } catch {
                 print(error)
                 exit(2)
             }
             return
         }
-        let seed = UInt64(arguments.removeFirst())!
-        let grace = Duration.milliseconds(Int(arguments.removeFirst())!)
-        let mutations = arguments.removeFirst().split(separator: ",").map { Array($0.utf8) }
-        let options = try! MutateOptions(arguments)
-        let corpus = options.paths.map { (path: $0, bytes: Array(FileManager.default.contents(atPath: $0)!)) }
-        var made = 0
-        var run = MutateRun(target: "stand-in", budget: budget, seed: seed, options: options)
+        let grace = Duration.milliseconds(Int(arguments.remove(at: 2))!)
+        let mutations = arguments.remove(at: 2).split(separator: ",").map { Array($0.utf8) }
+        var run: MutateRun
+        let corpus: [(path: String, bytes: [UInt8])]
+        do {
+            run = try MutateRun(target: "stand-in", arguments: arguments)
+            corpus = try files(under: run.options.paths)
+        } catch {
+            FileHandle.standardError.write(Data("\(error)\n".utf8))
+            exit(2)
+        }
         run.grace = grace
+        var made = 0
         let passed = run.run(
             corpus: corpus,
             next: {
@@ -81,7 +84,7 @@ enum Driver {
                 return mutations[made % mutations.count]
             },
             through: { bytes in
-                Thread.sleep(forTimeInterval: Double(String(decoding: bytes, as: UTF8.self))! / 1000)
+                Thread.sleep(forTimeInterval: (Double(String(decoding: bytes, as: UTF8.self)) ?? 0) / 1000)
             })
         exit(passed ? 0 : 1)
     }
@@ -141,37 +144,64 @@ class FuzzFallbackTests(support.ScriptTestCase):
         return done, time.monotonic() - began
 
     def test_budgets_and_options_are_parsed_or_refused(self):
-        """And the watchdog's grace is 10 seconds as `mutate` runs it. The other tests shorten it, so this is the one
-        place its default is checked: with the task's `--timeout 30` (pinned below) it makes a target's bound its share
-        plus 40 seconds."""
+        """And the watchdog's grace is 10 seconds in the run `mutate` builds: the driver builds it with the same
+        initialiser, and `mutate` changes nothing on it afterwards. The other tests shorten it, so this is the one place
+        its default is checked: with the task's `--timeout 30` (pinned below) it makes a target's bound, once the
+        corpus has replayed, its share plus 40 seconds."""
         accepted = {
-            ("112s", "--timeout", "30", "--artifact-prefix", "artifacts/csv-", "Fuzz/Corpus/csv"): (
-                'seconds(112) timeout=30 prefix=artifacts/csv- paths=["Fuzz/Corpus/csv"] grace=10.000s'
+            ("112s", "1", "--timeout", "30", "--artifact-prefix", "artifacts/csv-", "Fuzz/Corpus/csv"): (
+                'seconds(112) seed=1 timeout=30 prefix=artifacts/csv- paths=["Fuzz/Corpus/csv"] grace=10.000s'
             ),
-            ("1000", "a", "b"): 'mutations(1000) timeout=none prefix=none paths=["a", "b"] grace=10.000s',
-            ("0", "a"): 'mutations(0) timeout=none prefix=none paths=["a"] grace=10.000s',
+            ("1000", "7", "a", "b"): 'mutations(1000) seed=7 timeout=none prefix=none paths=["a", "b"] grace=10.000s',
+            ("0", "0", "a"): 'mutations(0) seed=0 timeout=none prefix=none paths=["a"] grace=10.000s',
         }
         for arguments, parsed in accepted.items():
             done, _ = self.drive("parse", *arguments)
             self.assertEqual((done.returncode, done.stdout.strip()), (0, parsed), arguments)
         refused = [
-            ("s", "a"),
-            ("-1s", "a"),
-            ("1.5s", "a"),
-            ("-3", "a"),
-            ("1m", "a"),
-            ("1s", "--timeout", "0", "a"),
-            ("1s", "--timeout", "-1", "a"),
-            ("1s", "--timeout", "x", "a"),
-            ("1s", "a", "--timeout"),
-            ("1s", "a", "--artifact-prefix"),
-            ("1s",),
-            ("1s", "--timeout", "30"),
+            ("s", "1", "a"),
+            ("-1s", "1", "a"),
+            ("1.5s", "1", "a"),
+            ("-3", "1", "a"),
+            ("1m", "1", "a"),
+            ("1s", "x", "a"),
+            ("1s", "-1", "a"),
+            ("1s", "1", "--timeout", "0", "a"),
+            ("1s", "1", "--timeout", "-1", "a"),
+            ("1s", "1", "--timeout", "x", "a"),
+            ("1s", "1", "a", "--timeout"),
+            ("1s", "1", "a", "--artifact-prefix"),
+            ("1s", "1"),
+            ("1s", "a"),
+            ("1s", "1", "--timeout", "30"),
         ]
         for arguments in refused:
             done, _ = self.drive("parse", *arguments)
-            self.assertEqual(done.returncode, 2, arguments)
-            self.assertIn(done.stdout.strip(), ("bad budget", "bad arguments"), arguments)
+            self.assertEqual((done.returncode, done.stdout.strip()), (2, "bad arguments"), arguments)
+
+    def test_a_path_that_names_no_input_is_refused_before_any_input_runs(self):
+        """A replay run from the wrong directory, or against an artifact laid out differently once downloaded, must not
+        run nothing and pass: exit status 0 is what a trap that did not reproduce ends with (docs/04-test-plan.md
+        §6.8). So a path that does not exist, and a directory with no file directly inside it (empty, or holding only
+        a subdirectory, as an unzipped download can), stop the command with status 2 and the path, even beside a path
+        that does name inputs. A file is one input whatever its length, so an empty one is replayed."""
+        seeds = self.corpus(0)
+        os.makedirs(self.path("empty"))
+        os.makedirs(self.path("nested", "artifacts"))
+        self.write(os.path.join("nested", "artifacts", "stand-in-timeout-seed-0"), "0")
+        refused = {
+            "artifacts/stand-in-timeout-seed-3": "no such file or directory",
+            "empty": "no files directly inside it",
+            "nested": "no files directly inside it",
+        }
+        for path, problem in refused.items():
+            for paths in ([path], [*seeds, path]):
+                done, _ = self.drive("run", "0", "7", "300", "0", "--timeout", "1", *paths)
+                self.assertEqual((done.returncode, done.stdout, done.stderr), (2, "", f"{path}: {problem}\n"), paths)
+        self.write("blank", "")
+        done, _ = self.drive("run", "0", "7", "300", "0", "--timeout", "1", "blank", "corpus")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertTrue(done.stdout.startswith("stand-in: replayed 2 inputs, then 0 mutations"), done.stdout)
 
     def test_a_run_longer_than_the_limit_is_not_ended_while_each_input_returns_in_time(self):
         """The watchdog's limit is per input: two seconds of quick inputs outlast the 1.3 s limit and pass."""
@@ -318,8 +348,9 @@ class FuzzTaskFallbackTests(support.ScriptTestCase):
 
 class FuzzGateSummaryTests(support.ScriptTestCase):
     """`ci:gate fuzz`, as mac-run.yml runs it, against a stand-in `mise` that prints a failed fallback run's lines.
-    Whoever reads a Mac run may see only the log's tail, so the summary must carry the lines that name the inputs, not
-    only the `::error::` line that names the targets. The lines' wording is the one FuzzFallbackTests pins."""
+    Whoever reads a Mac run may see only the log's tail, so the summary must carry the lines that name the inputs (and
+    a corpus path that names none), not only the `::error::` line that names the targets. The lines' wording is the one
+    FuzzFallbackTests pins."""
 
     FINDINGS = [
         "amplify: corpus seed 3 (Fuzz/Corpus/amplify/cxf-items) took 31.200s, past the timeout of 30s "
@@ -328,11 +359,12 @@ class FuzzGateSummaryTests(support.ScriptTestCase):
         "csv: mutation 4021 (random seed 1) is still running 40.000s after it began, past the timeout of 30s: an input "
         "that does not return is a finding. Replay it, bounded by the same timeout: WatchwordFuzz mutate csv 4022 1 "
         "--timeout 30 Fuzz/Corpus/csv",
+        "Fuzz/Corpus/zip: no files directly inside it",
     ]
 
     def gate(self, xcode):
         lines = ["===== replay and mutate amplify (112s, seed 1) ====="] + self.FINDINGS
-        lines.append("::error::Fuzz targets with findings: amplify csv (inputs in artifacts/)")
+        lines.append("::error::Fuzz targets with findings: amplify csv zip (inputs in artifacts/)")
         script = "#!/bin/sh\necho \"$*\" >> \"$STUB_LOG\"\n"
         script += "".join(f"echo '{line}'\n" for line in lines) + "exit 1\n"
         self.install("mise", script)
@@ -354,7 +386,7 @@ class FuzzGateSummaryTests(support.ScriptTestCase):
         header = "=== Failure summary: mise run fuzz --max-total-time 1800 (exit 1) ==="
         self.assertIn(header, done.stdout)
         summary = done.stdout.split(header, 1)[1].strip().splitlines()
-        error = "::error::Fuzz targets with findings: amplify csv (inputs in artifacts/)"
+        error = "::error::Fuzz targets with findings: amplify csv zip (inputs in artifacts/)"
         self.assertEqual(summary, self.FINDINGS + [error])
 
     def test_the_fuzz_gate_is_refused_on_xcode_16_4(self):

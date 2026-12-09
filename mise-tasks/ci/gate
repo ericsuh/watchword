@@ -173,6 +173,6 @@ fi
 if [ -n "$failed" ]; then
   echo
   echo "=== Failure summary: $failed ==="
-  grep -E "error:|✘|FAILED|Failing tests|failed after|\*\* TEST FAILED|^UI-test summary:|^[[:space:]]+[A-Za-z]+Tests[./]|past the timeout|still running" "$log" | tail -n 80 || true
+  grep -E "error:|✘|FAILED|Failing tests|failed after|\*\* TEST FAILED|^UI-test summary:|^[[:space:]]+[A-Za-z]+Tests[./]|past the timeout|still running|: no such file or directory$|: no files directly inside it$" "$log" | tail -n 80 || true
 fi
 exit "$status"
