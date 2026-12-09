@@ -2,7 +2,8 @@
 mise-tasks/app/flaky-tests.py), with `--no-retry` and `--repeat`, and their way through `ci:gate` and mac-run.yml.
 
 The policy (CLAUDE.md, "Flaky tests are bugs"): a retry is a safety net, so a test that needed it must be impossible to
-miss. These tests run the task as it is, with a stand-in `xcodebuild` that prints a run's output and a stand-in `xcrun`
+miss, and its pass counts only for a test the known-flakes list names with its root-cause branch. The report reads the
+result bundle's tree and xcodebuild's output together and fails where they disagree. These tests run the task as it is, with a stand-in `xcodebuild` that prints a run's output and a stand-in `xcrun`
 whose `xcresulttool get test-results tests` answers with a fixture of the test tree. The fixtures hold the three cases
 that matter: a test that failed and then passed (flaky), one that failed twice (a failure, not a flake) and one that
 passed at once. What Xcode 16.4 and 27 really print and write is only checked by a run on a Mac (mac-run.yml)."""
@@ -20,6 +21,11 @@ FLAKY_HELPER = os.path.join(support.ROOT, "mise-tasks", "app", "flaky-tests.py")
 GATE = os.path.join(support.ROOT, "mise-tasks", "ci", "gate")
 MAC_RUN = os.path.join(support.ROOT, ".github", "workflows", "mac-run.yml")
 UNLOCK = "WatchwordMacUITests/OnboardingTests/testUnlock()"
+# The list the tests run with: the fixtures' flaky tests, with made-up root-cause branches.
+KNOWN = (f"{UNLOCK} claude/flake-unlock\n"
+         "WatchwordUITests/OnboardingTests/testUnlock() claude/flake-unlock\n"
+         "WatchwordUITests/VaultSharingTests/testCreateAndInvite() claude/flake-ios-sim-host-stall\n"
+         "WatchwordUITests/VaultSharingTests/testJoin() claude/flake-ios-sim-host-stall\n")
 
 # `xcrun xcresulttool get test-results tests --path <bundle> --compact`: prints $STUB_TESTS_JSON's file, or fails when
 # it is unset, as an xcresulttool that cannot read the bundle does. Anything else (simctl) succeeds. Every call is
@@ -69,6 +75,7 @@ def tree(*cases, bundle="WatchwordMacUITests"):
 
 
 # The fixture: testUnlock failed, then passed on its retry; testWrongPassword failed both times; testCreate passed.
+# LEGACY_LOG and CURRENT_LOG say the same of the same tests.
 THREE = tree(case("testUnlock()", "Failed", "Passed"), case("testWrongPassword()", "Failed", "Failed"),
              case("testCreate()"))
 
@@ -86,6 +93,15 @@ Test Case '-[WatchwordMacUITests.OnboardingTests testWrongPassword]' failed (1.0
 
 Failing tests:
 \tOnboardingTests.testWrongPassword()
+"""
+
+# What xcodebuild says of a run in which testWrongPassword failed twice and testCreate passed: nothing retried.
+CONSISTENT_LOG = """Test Case '-[WatchwordMacUITests.OnboardingTests testCreate]' started.
+Test Case '-[WatchwordMacUITests.OnboardingTests testCreate]' passed (1.204 seconds).
+Test Case '-[WatchwordMacUITests.OnboardingTests testWrongPassword]' started.
+Test Case '-[WatchwordMacUITests.OnboardingTests testWrongPassword]' failed (1.010 seconds).
+Test Case '-[WatchwordMacUITests.OnboardingTests testWrongPassword]' started.
+Test Case '-[WatchwordMacUITests.OnboardingTests testWrongPassword]' failed (1.002 seconds).
 """
 
 CURRENT_LOG = """Test case 'OnboardingTests.testCreate()' passed on 'My Mac - Watchword (4242)' (1.2 seconds)
@@ -123,11 +139,13 @@ class AppTestRetryTests(AppTaskTestCase):
         self.write("xcrun.log", "")
         self.write("summary.md", "")
         self.write("output.txt", LEGACY_LOG)
+        self.write("known-flakes.txt", KNOWN)
 
     def run_tests(self, tests=THREE, platform="macos", **environment):
         if tests is not None:
             environment["STUB_TESTS_JSON"] = self.write("tests.json", json.dumps(tests))
         environment.setdefault("usage_results", "TestResults")
+        environment.setdefault("usage_known_flakes", self.path("known-flakes.txt"))
         environment = {key: value for key, value in environment.items() if value is not None}
         return self.task("test", usage_platform=platform, STUB_OUTPUT=self.path("output.txt"),
                          STUB_XCRUN_LOG=self.path("xcrun.log"), GITHUB_STEP_SUMMARY=self.path("summary.md"),
@@ -150,11 +168,55 @@ class AppTestRetryTests(AppTaskTestCase):
     def test_a_test_that_passed_only_on_its_retry_is_reported_three_ways(self):
         result = self.run_tests()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn(f"::warning title=Flaky test::macOS: {UNLOCK} passed only on retry", result.stdout)
+        self.assertIn(f"::warning title=Flaky test::macOS: {UNLOCK} passed only on retry (a known flake; root cause: "
+                      "claude/flake-unlock)", result.stdout)
         self.assertEqual(self.flaky_file(), f"macOS: {UNLOCK}\n")
         summary = self.read("summary.md")
         self.assertIn("### Flaky tests (passed only on retry): macOS", summary)
-        self.assertIn(f"- `{UNLOCK}`", summary)
+        self.assertIn(f"- `{UNLOCK}`: known flake, root cause `claude/flake-unlock`", summary)
+        self.assertIn("read from the result bundle and xcodebuild's output", result.stdout)
+
+    def test_a_retried_pass_of_a_test_not_on_the_list_fails_the_run_and_says_what_to_do(self):
+        """A new flake blocks the pull request that met it, reported all the same (merge-gate review of PR #26)."""
+        self.write("known-flakes.txt", "# nothing listed\n")
+        result = self.run_tests()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(f"::error title=Flaky test::macOS: {UNLOCK} passed only on retry, which does not count: it is "
+                      f"not in {self.path('known-flakes.txt')}. Fix it at its root cause, or add it there with the "
+                      "branch or issue that fixes it", result.stdout)
+        self.assertIn("::error::App tests failed: macOS", result.stdout)
+        self.assertEqual(self.flaky_file(), f"macOS: {UNLOCK}\n")
+        self.assertIn(f"- `{UNLOCK}`: **not listed: fails the run**", self.read("summary.md"))
+
+    def test_the_checked_in_list_is_the_default(self):
+        result = self.run_tests(usage_known_flakes=None)
+        self.assertEqual(result.returncode, 1, "testUnlock is not in mise-tasks/test/known-flakes.txt")
+        self.assertIn("it is not in " + os.path.realpath(self.path("mise-tasks", "test", "known-flakes.txt")), result.stdout)
+
+    def test_a_bundle_that_misses_a_retry_the_output_shows_fails_closed(self):
+        """The review's false negative: a tree that parses but does not show the retry. The output's evidence is
+        reported, and the disagreement fails the run."""
+        result = self.run_tests(tests=tree(case("testUnlock()"), case("testWrongPassword()", "Failed", "Failed"),
+                                           case("testCreate()")))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("xcodebuild's output shows WatchwordMacUITests/OnboardingTests/testUnlock() failing, then "
+                      "passing; the result bundle does not", result.stdout)
+        self.assertEqual(self.flaky_file(), f"macOS: {UNLOCK}\n")
+
+    def test_an_output_that_contradicts_the_bundle_fails_closed(self):
+        self.write("output.txt", LEGACY_LOG.replace("testUnlock]' passed", "testUnlock]' failed"))
+        result = self.run_tests()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(f"the result bundle shows {UNLOCK} failing, then passing; xcodebuild's output does not",
+                      result.stdout)
+
+    def test_a_test_the_output_never_names_is_no_disagreement(self):
+        """Swift Testing's lines name display names only, so the output is silent about such a test."""
+        flaky = case("swiftTestingCase()", "Failed", "Passed")
+        self.write("known-flakes.txt", KNOWN + "WatchwordMacUITests/OnboardingTests/swiftTestingCase() #9\n")
+        result = self.run_tests(tests=tree(*THREE["testNodes"][0]["children"][0]["children"][0]["children"], flaky))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("swiftTestingCase() passed only on retry (a known flake", result.stdout)
 
     def test_a_test_that_failed_twice_or_passed_at_once_is_not_called_flaky(self):
         result = self.run_tests()
@@ -171,14 +233,18 @@ class AppTestRetryTests(AppTaskTestCase):
         self.assertEqual(self.flaky_file(), f"macOS: {UNLOCK}\n")
 
     def test_no_flaky_test_leaves_an_empty_list_and_no_warning(self):
+        self.write("output.txt", CONSISTENT_LOG)
         result = self.run_tests(tests=tree(case("testCreate()"), case("testWrongPassword()", "Failed", "Failed")))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.flaky_file(), "")
         self.assertNotIn("::warning", result.stdout)
         self.assertEqual(self.read("summary.md"), "")
-        self.assertIn("macOS: no test passed only on retry (read from the result bundle)", result.stdout)
+        self.assertIn("macOS: no test passed only on retry (read from the result bundle and xcodebuild's output)",
+                      result.stdout)
 
     def test_an_earlier_run_s_list_does_not_survive(self):
         self.write(os.path.join("TestResults", "flaky-tests.txt"), "macOS: SomethingOld/testOld()\n")
+        self.write("output.txt", CONSISTENT_LOG)
         self.run_tests(tests=tree(case("testCreate()")))
         self.assertEqual(self.flaky_file(), "")
         self.write(os.path.join("TestResults", "flaky-tests.txt"), "macOS: SomethingOld/testOld()\n")
@@ -207,19 +273,19 @@ class AppTestRetryTests(AppTaskTestCase):
                          "macOS: WatchwordUITests/VaultSharingTests/testJoin()\n")
         self.assertNotIn("testScan", self.flaky_file())
 
-    def test_nothing_readable_is_a_warning_not_a_clean_bill(self):
+    def test_nothing_readable_fails_rather_than_passing_as_a_clean_bill(self):
         """No tree from the bundle, and an xcodebuild output with no test's result in it: nobody can say that no
-        test needed its retry, so the task says it cannot tell."""
+        test needed its retry, so the run fails closed."""
         self.write("output.txt", "** TEST SUCCEEDED **\n")
         result = self.run_tests(tests=None)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("::warning title=Flaky test::macOS: could not tell which tests passed only on retry",
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("::error title=Flaky test::macOS: could not tell which tests passed only on retry",
                       result.stdout)
         self.assertNotIn("no test passed only on retry", result.stdout)
 
     def test_without_results_the_retries_are_still_read(self):
         result = self.task("test", usage_platform="macos", STUB_OUTPUT=self.path("output.txt"),
-                           STUB_XCRUN_LOG=self.path("xcrun.log"),
+                           STUB_XCRUN_LOG=self.path("xcrun.log"), usage_known_flakes=self.path("known-flakes.txt"),
                            STUB_TESTS_JSON=self.write("t.json", json.dumps(THREE)))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn(f"::warning title=Flaky test::macOS: {UNLOCK} passed only on retry", result.stdout)
@@ -246,6 +312,7 @@ class AppTestRetryTests(AppTaskTestCase):
             with self.subTest(options=options):
                 self.write("tests.json", raw)
                 result = self.task("test", usage_platform="macos", usage_results="TestResults",
+                                   usage_known_flakes=self.path("known-flakes.txt"),
                                    STUB_OUTPUT=self.path("output.txt"), STUB_XCRUN_LOG=self.path("xcrun.log"),
                                    STUB_TESTS_JSON=self.path("tests.json"), GITHUB_STEP_SUMMARY=self.path("summary.md"),
                                    **options)  # fmt: skip
@@ -299,7 +366,8 @@ class FlakyHelperTests(support.ScriptTestCase):
 
     def helper(self, tests=None, log="", **environment):
         self.write("summary.md", "")
-        arguments = ["--platform", "macOS", "--log", self.write("run.log", log), "--out", self.path("flaky.txt")]
+        arguments = ["--platform", "macOS", "--log", self.write("run.log", log), "--out", self.path("flaky.txt"),
+                     "--known-flakes", self.write("known-flakes.txt", KNOWN)]
         if tests is not None:
             arguments += ["--tests", self.write("tests.json", tests if isinstance(tests, str) else json.dumps(tests))]
         environment.setdefault("GITHUB_STEP_SUMMARY", self.path("summary.md"))
@@ -333,10 +401,10 @@ class FlakyHelperTests(support.ScriptTestCase):
         node = case("testUnlock()", "Failed", "Passed")
         node["nodeIdentifier"] = "OnboardingTests/testUnlock()\n::error::forged\r%0A"
         result = self.helper(tree(node))
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(result.returncode, 1, "not on the list")
         warnings = [line for line in result.stdout.splitlines() if line.startswith("::")]
         self.assertEqual(len(warnings), 1, result.stdout)
-        self.assertTrue(warnings[0].startswith("::warning title=Flaky test::"), warnings)
+        self.assertTrue(warnings[0].startswith("::error title=Flaky test::"), warnings)
         self.assertNotIn("::error::", result.stdout.replace(warnings[0], ""))
         self.assertIn("%250A", warnings[0], "a literal %0A in the name is not read back as a newline")
         self.assertEqual(len(self.flaky().splitlines()), 1)

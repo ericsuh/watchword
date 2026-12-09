@@ -44,7 +44,7 @@ public func again(_ x: Int) -> Int {
 
 # `swift build --build-tests …` and `swift test --skip-build … --filter <f>`, in a copy. It reads
 # Sources/Lib/Thing.swift there: BREAK does not compile; a test run of filter Lib fails on KILLME, Unmutated fails on anything but HEAD's file,
-# NoTests runs nothing, a build fails while .build/out/poison exists in the copy, Block waits until it is killed (after writing $STUB_HOME/started), Dirty writes a stray file and
+# NoTests runs nothing, a build fails while .build/out/poison exists in the copy, Block (on anything but HEAD's file, so its baseline passes) waits until it is killed (after writing $STUB_HOME/started), Dirty writes a stray file and
 # changes a tracked one in the copy, Touch changes the checkout itself ($STUB_SOURCE). Each call is recorded in
 # $STUB_HOME/calls.jsonl with what the copy held, and a file named like SwiftPM's locks is left in $TMPDIR.
 FAKE_SWIFT = r'''#!/usr/bin/env python3
@@ -77,7 +77,7 @@ selected = arguments[arguments.index("--filter") + 1]
 if selected == "NoTests":
     print("Test run with 0 tests in 0 suites passed after 0.001 seconds.")
     sys.exit(0)
-if selected == "Block":
+if selected == "Block" and hashlib.sha256(thing.encode()).hexdigest() != os.environ["STUB_HEAD_THING"]:
     open(os.path.join(home, "started"), "w").close()
     os.mkfifo(os.path.join(home, "never"))
     open(os.path.join(home, "never")).read()  # blocks: nobody opens the other end
@@ -211,14 +211,18 @@ class MutateTaskTests(MutateTaskTestCase):
         details = {entry["name"]: entry["detail"] for entry in self.results()["mutants"]}
         self.assertEqual(details["not-unique"], "find matches 2 times in HEAD's file, not once")
         self.assertEqual(details["no-match"], "find matches 0 times in HEAD's file, not once")
-        self.assertEqual(details["ran-nothing"], "the filter ran no test")
+        self.assertEqual(details["ran-nothing"], "the filter's baseline did not pass unmutated: the filter ran no test")
         self.assertIn("::error::1 mutants survived: survived", result.stdout)
+        self.assertIn("::error::4 mutants reached no verdict: build-failed (BUILD-FAILED), not-unique (ERROR), "
+                      "no-match (ERROR), ran-nothing (ERROR)", result.stdout)
         self.assertTrue(self.results()["source_unchanged"])
         self.assert_at_rest()
 
     def test_a_build_failure_runs_no_test(self):
-        self.mutate([mutant("build-failed", "return 42  // ANSWER", "BREAK")])
-        self.assertEqual([call["arguments"][0] for call in self.calls()], ["build", "build"], "warm-up, then mutant")
+        result = self.mutate([mutant("build-failed", "return 42  // ANSWER", "BREAK")])
+        self.assertEqual([call["arguments"][0] for call in self.calls()], ["build", "build", "test", "build"],
+                         "warm-up, the filter's baseline (build, test), then the mutant's build and no test")
+        self.assertEqual(result.returncode, 1, "a compiler's refusal is no kill: the check did not pass")
 
     def test_report_only_does_not_fail_on_a_survivor(self):
         result = self.mutate([mutant("survived", "return 42  // ANSWER", "return 42  // still")], "--report-only")
@@ -231,10 +235,11 @@ class MutateTaskTests(MutateTaskTestCase):
 
     def test_the_copies_are_of_head_outside_the_checkout_and_seeded_with_dependencies_only(self):
         self.mutate([mutant("killed", "return 42  // ANSWER", "return 41  // KILLME")])
-        warm_up, build, test = self.calls()
+        warm_up, baseline_build, baseline_test, build, test = self.calls()
+        self.assertEqual(baseline_test["thing"], self.head_thing, "the baseline runs the filter on HEAD")
         self.assertEqual(warm_up["thing"], self.head_thing, "a slot's first build in a run is of HEAD")
         temporary = os.path.realpath(self.temporary) + os.sep
-        for call in (warm_up, build, test):
+        for call in (warm_up, baseline_build, baseline_test, build, test):
             self.assertTrue(os.path.realpath(call["cwd"]).startswith(temporary), call["cwd"])
             self.assertEqual(os.path.basename(call["cwd"]), "Package", "the package keeps its directory's name")
             self.assertTrue(call["seeded"], "the dependency checkouts are copied from the checkout's .build")
@@ -269,15 +274,20 @@ class MutateTaskTests(MutateTaskTestCase):
         self.assert_at_rest()
 
     def test_a_failing_baseline_is_not_read_as_kills(self):
-        result = self.mutate([
-            mutant("would-be-killed", "return 42  // ANSWER", "return 41", filter="AlwaysFails"),
-            mutant("killed", "return 42  // ANSWER", "return 41  // KILLME", filter="Unmutated"),
-        ], "--baseline")  # fmt: skip
-        self.assertEqual(self.statuses(), {"would-be-killed": "ERROR", "killed": "KILLED"})
-        baseline = {entry["filter"]: entry["passed"] for entry in self.results()["baseline"]}
-        self.assertEqual(baseline, {"AlwaysFails": False, "Unmutated": True})
-        self.assertIn("baseline AlwaysFails:", result.stdout)
-        self.assert_at_rest()
+        """The baseline runs whether or not `--baseline` is given (merge-gate review of PR #26: without it, a known
+        flake or a broken filter in the filter's tests recorded a kill that never happened)."""
+        for options in ((), ("--baseline",)):
+            with self.subTest(options=options):
+                result = self.mutate([
+                    mutant("would-be-killed", "return 42  // ANSWER", "return 41", filter="AlwaysFails"),
+                    mutant("killed", "return 42  // ANSWER", "return 41  // KILLME", filter="Unmutated"),
+                ], *options)  # fmt: skip
+                self.assertEqual(self.statuses(), {"would-be-killed": "ERROR", "killed": "KILLED"})
+                baseline = {entry["filter"]: entry["passed"] for entry in self.results()["baseline"]}
+                self.assertEqual(baseline, {"AlwaysFails": False, "Unmutated": True})
+                self.assertIn("baseline AlwaysFails:", result.stdout)
+                self.assertEqual(result.returncode, 1, "an ERROR is no kill")
+                self.assert_at_rest()
 
     def test_a_change_to_the_checkout_during_the_run_is_caught(self):
         result = self.mutate([mutant("touch", "return 42  // ANSWER", "return 41", filter="Touch")])
@@ -336,14 +346,14 @@ class MutateTaskTests(MutateTaskTestCase):
         self.assertEqual([slot["created"] for slot in self.results()["slots"]], [False])
         self.assertIn("(1 warm, 0 new)", result.stdout)
         self.assertIn("Warm slots kept for the next run", result.stdout)
-        warm_up, build = [call for call in self.calls()[first:] if call["arguments"][0] == "build"]
+        warm_up, _, build = [call for call in self.calls()[first:] if call["arguments"][0] == "build"]
         self.assertEqual(os.path.realpath(warm_up["cwd"]), os.path.realpath(checkout), "the same slot, at its path")
         self.assertEqual(warm_up["thing"], self.head_thing)
         self.assertFalse(warm_up["stray"])
         expected = THING_TEXT.replace("public func again", "public func thrice")
         self.assertEqual(build["thing"], hashlib.sha256(expected.encode()).hexdigest())
         with open(os.path.join(checkout, ".build", "out", "built"), encoding="utf-8") as handle:
-            self.assertEqual(handle.read().count("built"), 4, "the build output was kept, not made again")
+            self.assertEqual(handle.read().count("built"), 6, "the build output was kept, not made again")
         self.assert_at_rest()
 
     def test_a_slot_another_run_holds_is_never_used(self):
@@ -373,7 +383,8 @@ class MutateTaskTests(MutateTaskTestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.statuses(), {"second": "KILLED"})
         calls = [call["arguments"][0] for call in self.calls()[first:]]
-        self.assertEqual(calls, ["build", "build", "build", "test"], "warm-up, again from empty, mutant, test")
+        self.assertEqual(calls, ["build", "build", "build", "test", "build", "test"],
+                         "warm-up, again from empty, baseline, mutant")
         self.assertFalse(os.path.exists(os.path.join(build, "out", "poison")))
         self.assertTrue(self.calls()[-1]["seeded"], "the seeded dependencies are kept")
 
@@ -390,13 +401,13 @@ class MutateTaskTests(MutateTaskTestCase):
         result = self.mutate([mutant("second", "return 42  // ANSWER", "return 40  // KILLME")], "--jobs", "1")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         with open(marker, encoding="utf-8") as handle:
-            self.assertEqual(handle.read().count("built"), 2, "emptied: only this run's warm-up and mutant built")
+            self.assertEqual(handle.read().count("built"), 3, "emptied: only this run's warm-up, baseline and mutant")
         self.assertTrue(self.calls()[-1]["seeded"], "the seeded dependencies are kept")
         first = len(self.calls())
         self.mutate([mutant("third", "return 42  // ANSWER", "return 39  // KILLME")], "--jobs", "1")
         with open(marker, encoding="utf-8") as handle:
-            self.assertEqual(handle.read().count("built"), 4, "the same flags: kept")
-        self.assertEqual(len(self.calls()) - first, 3)
+            self.assertEqual(handle.read().count("built"), 6, "the same flags: kept")
+        self.assertEqual(len(self.calls()) - first, 5)
 
     def test_a_slot_that_will_not_build_head_is_an_error_not_a_build_failure(self):
         with open(os.path.join(self.checkout, THING), "a", encoding="utf-8") as handle:
@@ -411,22 +422,34 @@ class MutateTaskTests(MutateTaskTestCase):
         for entry in self.results()["mutants"]:
             self.assertIn("HEAD does not build in slot 1", entry["detail"])
         self.assertEqual(len(self.builds()), 2, "tried twice, then given up for the run")
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(result.returncode, 1, "no mutant killed is no pass (merge-gate review of PR #26)")
+        self.assertIn("::error::2 mutants reached no verdict: one (ERROR), two (ERROR)", result.stdout)
+        reported = self.mutate([mutant("one", "return 42  // ANSWER", "return 41  // KILLME")], "--report-only")
+        self.assertEqual(reported.returncode, 0, "--report-only reports, whatever the statuses")
+        self.assertEqual(self.statuses(), {"one": "ERROR"})
 
     def test_clean_slots_removes_the_slots_and_swiftpm_lock_files(self):
         self.mutate([mutant(f"m{n}", "return 42  // ANSWER", f"return {n}  // KILLME") for n in range(2)],
                     "--jobs", "2")
         self.assertTrue(any(name.endswith(".build.lock") for name in os.listdir(self.temporary)))
+        directory = self.slots_dir()
         result = self.mutate(None, "--clean-slots")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("Removed 2 warm slots", result.stdout)
-        self.assertEqual(os.listdir(self.temporary), [], "the slots, their locks and SwiftPM's lock files are gone")
+        self.assert_only_lock_files_left(directory, 2)
+
+    def assert_only_lock_files_left(self, directory, count):
+        """The slots and SwiftPM's lock files are gone; the slots' own lock files stay, since unlinking one a run may
+        have opened would let two runs hold one slot."""
+        self.assertEqual(os.listdir(self.temporary), ["watchword-mutate-slots"])
+        self.assertEqual(os.listdir(os.path.dirname(directory)), [os.path.basename(directory)])
+        self.assertEqual(sorted(os.listdir(directory)), [f"slot-{n}.lock" for n in range(1, count + 1)])
 
     def test_clean_slots_after_a_run(self):
         result = self.mutate([mutant("killed", "return 42  // ANSWER", "return 41  // KILLME")], "--clean-slots")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.statuses(), {"killed": "KILLED"})
-        self.assertEqual(os.listdir(self.temporary), [])
+        self.assert_only_lock_files_left(self.slots_dir(), 1)
 
 
 class DiskStopTests(support.ScriptTestCase):
@@ -435,6 +458,8 @@ class DiskStopTests(support.ScriptTestCase):
         directory = self.path("slots")
         for number in (1, 2):
             os.makedirs(os.path.join(directory, f"slot-{number}", "Package"))
+            with open(os.path.join(directory, f"slot-{number}", module.MARKER), "w", encoding="utf-8") as handle:
+                json.dump({"tool": module.TOOL, "repository": None}, handle)
         open(os.path.join(directory, "slot-1", module.READY), "w").close()  # warm; slot 2 is this run's own
         runner = module.Runner(None, self.path("Package"), "HEAD", {}, self.path("logs"))
         runner.take_slots(directory, 1, new=False)
@@ -443,7 +468,7 @@ class DiskStopTests(support.ScriptTestCase):
         runner.disk_stop = "stopped: 2.9 GB free, below the 3.0 GB reserve"
         runner.release_slots()
         self.assertTrue(os.path.isdir(os.path.join(directory, "slot-1")))
-        self.assertEqual(sorted(os.listdir(directory)), ["slot-1", "slot-1.lock"])
+        self.assertEqual(sorted(os.listdir(directory)), ["slot-1", "slot-1.lock", "slot-2.lock"])
 
 
 class MutantsFileTests(MutateTaskTestCase):
@@ -496,6 +521,9 @@ class MutantsFileTests(MutateTaskTestCase):
         self.assertRegex(result.stdout, r"once\s+READY")
         slots = self.path("slots")
         os.makedirs(os.path.join(slots, "slot-1", "Package"))
+        module = load_module()
+        with open(os.path.join(slots, "slot-1", module.MARKER), "w", encoding="utf-8") as handle:
+            json.dump({"tool": module.TOOL, "repository": None}, handle)
         result = subprocess.run(
             ["bash", os.path.join(TASKS, "mutate")], cwd=self.checkout, capture_output=True, text=True, check=False,
             env={**self.environment, "TMPDIR": self.temporary, "usage_results": self.path("results.json"),
@@ -504,7 +532,191 @@ class MutantsFileTests(MutateTaskTestCase):
         )  # fmt: skip
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("Removed 1 warm slots", result.stdout)
-        self.assertFalse(os.path.exists(slots))
+        self.assertEqual(os.listdir(slots), ["slot-1.lock"])
+
+
+class SlotSafetyTests(MutateTaskTestCase):
+    """The tool removes only what it made (merge-gate review of PR #26: a slots directory that held the checkout lost
+    it, `.git` included, through both a run's re-make of a half-made slot and `--clean-slots`)."""
+
+    def move_checkout(self, *parts):
+        """Moves the test's repository to scratch/<parts...>, where a slot would be."""
+        target = self.path(*parts)
+        os.makedirs(os.path.dirname(target))
+        os.rename(self.checkout, target)
+        self.checkout = target
+
+    def assert_checkout_intact(self):
+        self.assertTrue(os.path.isdir(os.path.join(self.checkout, ".git")))
+        self.assertEqual(support.git(self.checkout, "status", "--porcelain"), "")
+        with open(os.path.join(self.checkout, THING), encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), THING_TEXT)
+
+    def test_a_run_whose_slots_directory_holds_the_checkout_is_refused(self):
+        """The review's first reproduction: the checkout at X/slot-1/Package, run with --slots-dir X, was deleted."""
+        self.move_checkout("X", "slot-1", "Package")
+        result = self.mutate([mutant("killed", "return 42  // ANSWER", "return 41  // KILLME")],
+                             "--slots-dir", self.path("X"))
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("is, holds or is inside", result.stdout)
+        self.assertEqual(self.calls(), [], "nothing was built")
+        self.assert_checkout_intact()
+        self.assertEqual(sorted(os.listdir(self.path("X"))), ["slot-1"], "no lock file, no slot")
+
+    def test_clean_slots_in_a_directory_that_holds_the_checkout_is_refused(self):
+        """The review's second reproduction: `--clean-slots --slots-dir Y` with the checkout at Y/slot-2/Package
+        said "Removed 1 warm slots", and the checkout was gone."""
+        self.move_checkout("Y", "slot-2", "Package")
+        result = self.mutate(None, "--clean-slots", "--slots-dir", self.path("Y"))
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertNotIn("Removed", result.stdout)
+        self.assert_checkout_intact()
+
+    def test_a_slots_directory_inside_the_checkout_or_its_git_directory_is_refused(self):
+        for inside in (("slots",), (".git", "slots"), ()):
+            with self.subTest(inside=inside):
+                result = self.mutate([mutant("killed", "return 42  // ANSWER", "return 41  // KILLME")],
+                                     "--slots-dir", os.path.join(self.checkout, *inside))
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertEqual(self.calls(), [])
+                self.assert_checkout_intact()
+
+    def test_a_slot_without_the_marker_is_neither_used_nor_removed(self):
+        """A `slot-1` the tool did not make (no marker): a run makes slot 2 beside it, and clean leaves it."""
+        slots = self.path("slots")
+        foreign = os.path.join(slots, "slot-1", "Package")
+        os.makedirs(foreign)
+        self.write(os.path.join("slots", "slot-1", "Package", "keep.txt"), "someone's\n")
+        self.write(os.path.join("slots", "slot-1", "ready"), "")
+        result = self.mutate([mutant("killed", "return 42  // ANSWER", "return 41  // KILLME")], "--slots-dir", slots)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual([(s["slot"], s["created"]) for s in self.results()["slots"]], [(2, True)])
+        cleaned = self.mutate(None, "--clean-slots", "--slots-dir", slots)
+        self.assertIn("Removed 1 warm slots", cleaned.stdout)
+        self.assertIn("Left alone: slot-1", cleaned.stdout)
+        self.assertEqual(self.read("slots", "slot-1", "Package", "keep.txt"), "someone's\n")
+        self.assertFalse(os.path.exists(os.path.join(slots, "slot-2")))
+
+    def test_a_half_made_slot_of_another_tool_s_kind_is_not_made_again_over(self):
+        """A `slot-<n>` that is a link to elsewhere counts as not the tool's: never followed, never removed."""
+        slots = self.path("slots")
+        os.makedirs(slots)
+        elsewhere = self.path("elsewhere")
+        os.makedirs(elsewhere)
+        self.write(os.path.join("elsewhere", "keep.txt"), "kept\n")
+        os.symlink(elsewhere, os.path.join(slots, "slot-1"))
+        result = self.mutate([mutant("killed", "return 42  // ANSWER", "return 41  // KILLME")], "--slots-dir", slots)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual([s["slot"] for s in self.results()["slots"]], [2])
+        self.mutate(None, "--clean-slots", "--slots-dir", slots)
+        self.assertEqual(self.read("elsewhere", "keep.txt"), "kept\n")
+        self.assertTrue(os.path.islink(os.path.join(slots, "slot-1")))
+
+
+class SlotLockTests(MutateTaskTestCase):
+    """Lock files are never unlinked, so every run that opens `slot-<n>.lock` locks one inode (merge-gate review of PR
+    #26: a lock unlinked while held let two runs hold one slot)."""
+
+    def test_a_run_that_opened_the_lock_before_a_clean_still_excludes_every_other(self):
+        module = load_module()
+        self.mutate([mutant("killed", "return 42  // ANSWER", "return 41  // KILLME")], "--jobs", "1")
+        lock = os.path.join(self.slots_dir(), "slot-1.lock")
+        opened_before = os.open(lock, os.O_RDWR)  # run B opens the file...
+        try:
+            removed, kept, foreign = module.clean_slots(self.slots_dir())  # ...a clean runs...
+            self.assertEqual((removed, kept, foreign), ([1], [], []))
+            fcntl.flock(opened_before, fcntl.LOCK_EX | fcntl.LOCK_NB)  # ...and B locks after it
+            self.assertIsNone(module.try_lock(lock), "run C cannot lock slot 1 while B holds it")
+        finally:
+            os.close(opened_before)
+        descriptor = module.try_lock(lock)
+        self.assertIsNotNone(descriptor)
+        os.close(descriptor)
+
+    def test_a_slots_directory_removed_meanwhile_is_made_again(self):
+        """Another run's clean removes the directory while it is empty; a run taking a slot then makes it again."""
+        module = load_module()
+        directory = self.path("gone", "slots")
+        descriptor = module.try_lock(os.path.join(directory, "slot-1.lock"))
+        self.assertIsNotNone(descriptor)
+        os.close(descriptor)
+
+
+class ResultsPathTests(MutateTaskTestCase):
+    """The run may write its results inside the checkout where asked: that is not "the checkout changed" (exit 3), but
+    it may not write over a tracked file or remove a directory it did not write."""
+
+    def test_results_inside_the_checkout_that_git_does_not_ignore(self):
+        result = self.mutate([mutant("killed", "return 42  // ANSWER", "return 41  // KILLME")],
+                             "--results", os.path.join(self.checkout, "out", "res.json"))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        with open(os.path.join(self.checkout, "out", "res.json"), encoding="utf-8") as handle:
+            report = json.load(handle)
+        self.assertTrue(report["source_unchanged"])
+        self.assertTrue(os.path.isfile(os.path.join(self.checkout, "out", "res.logs", "mutant-killed.log")))
+
+    def test_a_change_beside_the_results_is_still_caught(self):
+        result = self.mutate([mutant("touch", "return 42  // ANSWER", "return 41", filter="Touch")],
+                             "--results", os.path.join(self.checkout, "out", "res.json"))
+        self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+
+    def test_a_tracked_results_path_is_refused(self):
+        for path in ("README.md", "Sources.json"):  # the second's logs directory, Sources.logs, is tracked
+            with self.subTest(path=path):
+                if path == "Sources.json":
+                    os.makedirs(os.path.join(self.checkout, "Sources.logs"), exist_ok=True)
+                    self.write(os.path.join("Package", "Sources.logs", "mine.txt"), "mine\n")
+                    support.git(self.checkout, "add", "Sources.logs")
+                    support.git(self.checkout, "commit", "-q", "-m", "a tracked directory named like the logs")
+                result = self.mutate([mutant("killed", "return 42  // ANSWER", "return 41  // KILLME")],
+                                     "--results", os.path.join(self.checkout, path))
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertIn("a file the checkout tracks", result.stdout)
+                self.assertEqual(support.git(self.checkout, "status", "--porcelain"), "")
+
+    def test_a_logs_directory_holding_anything_else_is_not_removed(self):
+        self.write(os.path.join("elsewhere.logs", "notes.txt"), "mine\n")
+        result = self.mutate([mutant("killed", "return 42  // ANSWER", "return 41  // KILLME")],
+                             "--results", self.path("elsewhere.json"))
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertEqual(self.read("elsewhere.logs", "notes.txt"), "mine\n")
+        self.assertEqual(self.calls(), [])
+
+    def test_a_previous_run_s_logs_are_replaced(self):
+        self.mutate([mutant("first", "return 42  // ANSWER", "return 41  // KILLME")])
+        result = self.mutate([mutant("second", "return 42  // ANSWER", "return 40  // KILLME")])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(sorted(os.listdir(self.path("results.logs"))), ["baseline-1.log", "mutant-second.log"])
+
+
+class SharedSlotsTests(MutateTaskTestCase):
+    """Slots are keyed by repository, so its worktrees share them and a removed worktree leaves none behind."""
+
+    def test_a_second_worktree_finds_the_first_worktree_s_slot_warm(self):
+        self.mutate([mutant("first", "return 42  // ANSWER", "return 41  // KILLME")], "--jobs", "1")
+        directory = self.slots_dir()
+        worktree = self.path("Other")
+        support.git(self.checkout, "worktree", "add", "-q", "--detach", worktree)
+        main = self.checkout
+        self.checkout = worktree
+        try:
+            result = self.mutate([mutant("second", "return 42  // ANSWER", "return 40  // KILLME")], "--jobs", "1")
+        finally:
+            self.checkout = main
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("(1 warm, 0 new)", result.stdout)
+        self.assertEqual(self.slots_dir(), directory, "one set of slots for the repository")
+        self.assertEqual(self.results()["slots"][0]["path"], os.path.join(directory, "slot-1", "Package"))
+
+    def test_a_slot_of_another_repository_is_not_used_warm(self):
+        module = load_module()
+        self.mutate([mutant("first", "return 42  // ANSWER", "return 41  // KILLME")], "--jobs", "1")
+        marker = os.path.join(self.slots_dir(), "slot-1", module.MARKER)
+        with open(marker, "w", encoding="utf-8") as handle:
+            json.dump({"tool": module.TOOL, "repository": "/elsewhere/.git"}, handle)
+        result = self.mutate([mutant("second", "return 42  // ANSWER", "return 40  // KILLME")], "--jobs", "1")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual([(s["slot"], s["created"]) for s in self.results()["slots"]], [(2, True)])
 
 
 class BuildFlagsTests(unittest.TestCase):

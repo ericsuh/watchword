@@ -1,0 +1,12 @@
+# The tests whose pass on a retry may leave a run green (CLAUDE.md, "Flaky tests are bugs"), read by `mise run test`
+# (rerun.py) and `mise run app:test` (app/flaky-tests.py) through known_flakes.py. A test that passed only on its retry
+# and is not here fails the run: fix it at its root cause, or add it here, in the same pull request, with the branch
+# or issue that fixes it. Remove its line in the pull request that lands that fix. Every retried pass is reported
+# either way (a `Flaky test` annotation and a section of the job summary).
+#
+# One line each: `<test identifier> <root cause>`. The identifier is what the report prints: a package test's
+# `Module.Type/function(labels:)`, an app test's `Bundle/Class/test()`. The root cause is a branch
+# (`claude/flake-…`), `#<issue>` or an issue or pull request URL. An adversarial (WatchwordAdversarialTests) test can
+# never be listed: a re-run never passes a security test.
+WatchwordSyncTests.LongRunningItemMergeLawTests/randomHistories(_:) claude/flake-item-merge-law-note
+WatchwordSyncTests.LongRunningSyncSimulationTests/convergence(_:) claude/flake-sync-simulation-copy-precondition

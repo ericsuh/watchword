@@ -19,9 +19,17 @@ The rule (CLAUDE.md, "Tests", "Mutation checks"; docs/04-test-plan.md §7): a mu
 it is run from, and every mutant starts from HEAD. So:
 
 - Mutants run in slots: copies of HEAD (`git archive`) under --slots-dir, by default
-  $TMPDIR/watchword-mutate-slots/<checkout's directory name>-<hash of its path>/slot-<n>/<checkout's directory name>
-  (Swift Build takes the package name from the directory). A slot is kept after the run, warm, with its own `.build`
-  at a path that never changes, and is used again by later runs of the same checkout: `--clean-slots` removes them.
+  $TMPDIR/watchword-mutate-slots/<repository>-<hash of its git common directory>/slot-<n>/<repository>, <repository>
+  being the main worktree's directory name (Swift Build takes the package name from the directory). A slot is kept
+  after the run, warm, with its own `.build` at a path that never changes, and is used again by later runs from any
+  worktree of the same repository (each resets it to its own HEAD, by blob): so a removed worktree leaves nothing, and
+  the slots of a clone number at most what its concurrent runs ever needed at once (each at most --jobs), about 1.3 GB
+  each. `--clean-slots` from any worktree removes them.
+- The tool removes only what it made. A slots directory that is, holds or is inside the checkout, the repository's git
+  directory or any of its worktrees is refused (exit 2), for a run and for `--clean-slots`. The first file of a new
+  slot is its marker (`watchword-mutate-slot.json`, naming the tool and the repository), and a `slot-<n>` without it
+  is never used, reset or removed. The results file and logs directory may not be tracked paths, and an existing logs
+  directory is removed only if it holds nothing but a run's logs.
 - Why warm slots: a build is keyed by absolute paths. Measured with Swift 6.4 on Linux (Swift Build), a `.build`
   copied to another path rebuilds every task (about 790 to 1,300 of them, 3 to 7.5 minutes on four cores), and a
   copied clang module cache fails the build outright ("was compiled with module cache path ..."). So a new slot is
@@ -36,7 +44,9 @@ it is run from, and every mutant starts from HEAD. So:
   warm-up that fails (a build a kill left half written) is made again once from an empty `.build` (the seeded
   dependencies kept) before the slot is given up: a slot's own trouble is an ERROR, never a mutant's BUILD-FAILED.
 - Each slot has a lock (`slot-<n>.lock`, `flock`), held for the whole run and released by the system if the run is
-  killed, so two runs never share a slot: a run takes the free warm slots first, then makes new ones.
+  killed, so two runs never share a slot: a run takes the free warm slots first, then makes new ones. Lock files are
+  never unlinked: a run that opened one before another unlinked it would lock an orphan while a third locked the new
+  file, and both would use the slot.
 - Builds use `-debug-info-format none` (and `--disable-index-store` on macOS only: on Linux SwiftPM discovers the XCTest
   tests through the index store, `build_flags`) and `-j <cpus / jobs>`, so concurrent slots do not each claim every
   core.
@@ -57,15 +67,18 @@ it is run from, and every mutant starts from HEAD. So:
   default is cpus / 2: two jobs on four cores, whose first run pays two full builds at once.
 - Results: KILLED (the filter's tests failed or timed out), SURVIVED (they passed), BUILD-FAILED (the compiler
   refused the mutant: not a kill), ERROR (no unique match, a filter that ran no test, a failed baseline, a slot that
-  would not build HEAD, no disk, an interruption). `--baseline` first runs each filter unmutated; a mutant whose
-  baseline failed is an ERROR, not a kill.
-- The checkout's `git status --porcelain` and the mutated files' SHA-256 are compared before and after (exit 3 if
-  they differ). On exit, Ctrl-C, SIGTERM and SIGHUP every child process group is killed, the slots are put back to
-  HEAD's sources and their locks released; after a stop for disk space the slots the run made are removed.
+  would not build HEAD, no disk, an interruption). Every filter is first run unmutated (its baseline, always; the
+  `--baseline` flag is accepted and changes nothing): a mutant whose baseline failed is an ERROR, not a kill, so a
+  known flake or a broken filter never records a kill that did not happen.
+- The checkout's `git status --porcelain` (less the results file and logs directory, which the run was asked to
+  write) and the mutated files' SHA-256 are compared before and after (exit 3 if they differ). On exit, Ctrl-C,
+  SIGTERM and SIGHUP every child process group is killed, the slots are put back to HEAD's sources and their locks
+  released; after a stop for disk space the slots the run made are removed.
 
-Exit status: 0, or 1 if a mutant SURVIVED or none could run (0 for survivors with --report-only), 2 for a bad
-request, 3 if the checkout changed, 4 if the run stopped because the disk fell below the reserve (a watcher checks
-every two seconds and kills every build), 130 when interrupted.
+Exit status: 0 only if every mutant was KILLED; 1 if any SURVIVED or reached no verdict (ERROR, BUILD-FAILED), or if
+no mutant could run at all; with --report-only, 0 once the results are written, whatever the mutants' statuses. Then,
+whatever --report-only says: 2 for a bad request, 3 if the checkout changed, 4 if the run stopped because the disk
+fell below the reserve (a watcher checks every two seconds and kills every build), 130 when interrupted.
 Standard library only; Python 3.9 (what Xcode's command line tools bring).
 """
 
@@ -94,6 +107,13 @@ READY = "ready"  # written into a slot once its copy and its seed are complete
 SEED_STATE = "seed-workspace-state.json"  # the seed's workspace-state.json when the slot was seeded
 SEEDED = ("checkouts", "repositories", "workspace-state.json", "artifacts")
 BUILT_WITH = "built-with.json"  # the build flags of the slot's last warm-up
+# The first file written into a new slot, before anything else: what makes a `slot-<n>` directory this tool's to remove
+# or reset. A `slot-<n>` without it is never touched (merge-gate review of PR #26: a slots directory that held the
+# checkout lost it, `.git` included).
+MARKER = "watchword-mutate-slot.json"
+TOOL = "watchword test:mutate"
+# What a run writes in its logs directory, and the only entries an existing one may hold to be removed.
+LOG_NAME = re.compile(r"^(baseline-[0-9]+|mutant-[A-Za-z0-9][A-Za-z0-9._-]{0,79})\.log$")
 
 
 def build_flags(system):
@@ -197,10 +217,66 @@ def plan_jobs(requested, cpus, free, copy_size, reserve, tasks, warm=0):
     return jobs, None
 
 
-def default_slots_dir(source):
-    name = os.path.basename(source.rstrip("/"))
-    digest = hashlib.sha256(os.path.realpath(source).encode()).hexdigest()[:12]
+def repository(source):
+    """(key, name): the real path of the repository's git common directory, which every worktree of it shares, and the
+    name a slot's copy takes (the main worktree's directory name, so that every worktree's runs build one package
+    path)."""
+    common = os.path.realpath(os.path.join(source, git(source, "rev-parse", "--git-common-dir").strip()))
+    if os.path.basename(common) == ".git":
+        return common, os.path.basename(os.path.dirname(common))
+    return common, os.path.basename(source.rstrip("/"))
+
+
+def default_slots_dir(key, name):
+    """Keyed by repository, not by checkout: worktrees share one set of slots (each run resets a slot to its own HEAD,
+    by blob), so a removed worktree leaves nothing behind, and `--clean-slots` from any worktree reaches them all."""
+    digest = hashlib.sha256(key.encode()).hexdigest()[:12]
     return os.path.join(tempfile.gettempdir(), SLOTS_PARENT, f"{name}-{digest}")
+
+
+def protected_paths(source, key):
+    """The checkout, the repository's git directory and every worktree of it: what no slots directory may be, hold, or
+    be inside."""
+    paths = {os.path.realpath(source), key}
+    for line in git(source, "worktree", "list", "--porcelain").splitlines():
+        if line.startswith("worktree "):
+            paths.add(os.path.realpath(line[len("worktree "):]))
+    return sorted(paths)
+
+
+def inside(path, directory):
+    return path == directory or path.startswith(directory.rstrip(os.sep) + os.sep)
+
+
+def check_slots_dir(slots_dir, source, key):
+    """Refused unless the slots directory and every protected path are apart: neither is, or is inside, the other."""
+    slots = os.path.realpath(slots_dir)
+    for path in protected_paths(source, key):
+        if inside(slots, path) or inside(path, slots):
+            raise Refused(f"--slots-dir {slots_dir} is, holds or is inside {path} (the checkout, its repository or one "
+                          "of its worktrees): slots are removed and rewritten, so they live apart from all of them")
+
+
+def slot_marker(home):
+    """The marker of a slot this tool made at home, or None: home must be a real directory (not a link) holding the
+    marker as a regular file that names this tool."""
+    try:
+        if not os.path.isdir(home) or os.path.islink(home):
+            return None
+        path = os.path.join(home, MARKER)
+        if os.path.islink(path) or not os.path.isfile(path) or os.path.getsize(path) > 4096:
+            return None
+        with open(path, encoding="utf-8") as handle:
+            marker = json.load(handle)
+    except (OSError, ValueError):
+        return None
+    return marker if isinstance(marker, dict) and marker.get("tool") == TOOL else None
+
+
+def owned(home, key=None):
+    """Whether home is a slot this tool made (for key's repository, when key is given)."""
+    marker = slot_marker(home)
+    return marker is not None and (key is None or marker.get("repository") == key)
 
 
 def disk_used(path):
@@ -217,8 +293,17 @@ def describe_size(kilobytes):
 
 
 def try_lock(path):
-    """An open descriptor holding an exclusive flock on path, or None if another process holds it."""
-    descriptor = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
+    """An open descriptor holding an exclusive flock on path, or None if another process holds it. Lock files are
+    never unlinked (every opener of `slot-<n>.lock` shares one inode, so flock excludes); a directory another run's
+    `--clean-slots` removed while it was empty is made again."""
+    for attempt in range(3):
+        try:
+            descriptor = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
+            break
+        except FileNotFoundError:
+            if attempt == 2:
+                raise
+            os.makedirs(os.path.dirname(path), exist_ok=True)
     try:
         fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
@@ -255,12 +340,14 @@ def remove_lock_leftovers(path):
 
 
 def clean_slots(directory):
-    """Removes every slot under directory that no run holds; returns (removed, kept) slot numbers."""
-    removed, kept = [], []
+    """Removes every slot under directory that no run holds and that this tool made (its marker); returns (removed,
+    kept, foreign) slot numbers. Lock files stay: unlinking one a run may have opened would let two runs lock one
+    slot."""
+    removed, kept, foreign = [], [], []
     try:
         names = os.listdir(directory)
     except OSError:
-        return removed, kept
+        return removed, kept, foreign
     numbers = set()
     for name in names:
         match = SLOT.match(name[:-5] if name.endswith(".lock") else name)
@@ -274,22 +361,37 @@ def clean_slots(directory):
             continue
         try:
             slot = os.path.join(directory, f"slot-{number}")
-            if os.path.isdir(slot):
+            if owned(slot):  # checked under the lock, just before the removal
                 for checkout in os.listdir(slot):
                     remove_lock_leftovers(os.path.join(slot, checkout))
                 shutil.rmtree(slot, ignore_errors=True)
                 removed.append(number)
-            os.remove(lock)
+            elif os.path.lexists(slot):
+                foreign.append(number)
         finally:
             os.close(descriptor)
     for path in (directory, os.path.dirname(directory)):
         with contextlib.suppress(OSError):
             os.rmdir(path)  # only if empty
-    return removed, kept
+    return removed, kept, foreign
 
 
-def source_state(source, files):
-    status = git(source, "status", "--porcelain=v1", "--untracked-files=all", data=True)
+def source_state(source, files, outputs=()):
+    """The checkout's `git status` (less the paths under outputs, relative to the checkout: what this run was asked to
+    write there) and the mutated files' hashes."""
+    entries = git(source, "status", "--porcelain=v1", "-z", "--untracked-files=all", data=True).split(b"\0")
+    excluded = [output.encode() for output in outputs]
+    status, index = [], 0
+    while index < len(entries):
+        entry, index = entries[index], index + 1
+        if not entry:
+            continue
+        paths = [entry[3:]]
+        if entry[:1] in (b"R", b"C") and index < len(entries):  # a rename or copy: its source follows
+            paths.append(entries[index])
+            index += 1
+        if not all(any(path == out or path.startswith(out + b"/") for out in excluded) for path in paths):
+            status.append(b"\0".join([entry] + paths[1:]))
     hashes = {}
     for file in files:
         try:
@@ -311,8 +413,10 @@ class Slot:
 
 
 class Runner:
-    def __init__(self, options, source, head, tree, logs):
+    def __init__(self, options, source, head, tree, logs, key=None, name=None):
         self.options, self.source, self.head, self.tree, self.logs = options, source, head, tree, logs
+        self.key = key  # the repository a slot must be marked for to be used warm (None: any)
+        self.name = name or os.path.basename(source.rstrip("/"))
         self.stopping = threading.Event()
         self.lock = threading.Lock()
         self.children = set()
@@ -367,26 +471,37 @@ class Runner:
 
     # Slots.
 
+    def state(self, home):
+        """"warm" (this tool's, this repository's, complete), "half" (this tool's, to make again), "absent", or
+        "foreign": anything else at the name, which is never used or removed."""
+        if not os.path.lexists(home):
+            return "absent"
+        if not owned(home, self.key):
+            return "foreign"
+        return "warm" if os.path.exists(os.path.join(home, READY)) else "half"
+
     def take_slots(self, directory, count, new):
         """Locks up to count more slots: warm ones (complete, and free) if new is False, otherwise ones to make (a
-        number nobody uses, or a slot a killed run left half made)."""
+        number nobody uses, or a slot of this tool's a killed run left half made). What a number holds is checked
+        again once its lock is held: another run may have removed or made it in between."""
         os.makedirs(directory, exist_ok=True)
-        name = os.path.basename(self.source.rstrip("/"))
         held = {slot.number for slot in self.slots}
         existing = slot_numbers(directory)
+        wanted = ("half", "absent") if new else ("warm",)
         taken = 0
         for number in existing + [n for n in range(1, 1000) if n not in existing]:
             if taken == count:
                 break
-            if number in held:
-                continue
-            complete = os.path.exists(os.path.join(directory, f"slot-{number}", READY))
-            if complete == new:
+            home = os.path.join(directory, f"slot-{number}")
+            if number in held or self.state(home) not in wanted:
                 continue
             descriptor = try_lock(os.path.join(directory, f"slot-{number}.lock"))
             if descriptor is None:
                 continue
-            self.slots.append(Slot(number, directory, name, descriptor))
+            if self.state(home) not in wanted:
+                os.close(descriptor)
+                continue
+            self.slots.append(Slot(number, directory, self.name, descriptor))
             taken += 1
 
     def release_slots(self):
@@ -394,12 +509,11 @@ class Runner:
         stop for disk space, the slots this run made are removed instead: they are what it added to the disk."""
         for slot in self.slots:
             if self.disk_stop and slot.created:
-                for checkout in (os.listdir(slot.home) if os.path.isdir(slot.home) else []):
-                    remove_lock_leftovers(os.path.join(slot.home, checkout))
-                shutil.rmtree(slot.home, ignore_errors=True)
-                with contextlib.suppress(OSError):
-                    os.remove(os.path.join(os.path.dirname(slot.home), f"slot-{slot.number}.lock"))
-            elif os.path.exists(os.path.join(slot.home, READY)):
+                if owned(slot.home):  # its lock file stays (clean_slots says why)
+                    for checkout in os.listdir(slot.home):
+                        remove_lock_leftovers(os.path.join(slot.home, checkout))
+                    shutil.rmtree(slot.home, ignore_errors=True)
+            elif owned(slot.home) and os.path.exists(os.path.join(slot.home, READY)):
                 with contextlib.suppress(Exception):
                     self.reset(slot.checkout)
             os.close(slot.descriptor)
@@ -450,9 +564,17 @@ class Runner:
             return True
 
     def prepare(self, slot, log):
-        """Makes the slot if it is new or was left half made, reseeds it if the dependencies changed."""
-        if not os.path.exists(os.path.join(slot.home, READY)):
-            shutil.rmtree(slot.home, ignore_errors=True)
+        """Makes the slot if it is new or was left half made, reseeds it if the dependencies changed. The marker is the
+        first thing a new slot holds, and a slot is removed only if it carries it."""
+        state = self.state(slot.home)
+        if state == "foreign":
+            raise RuntimeError(f"{slot.home} is not a slot test:mutate made; it is left alone")
+        if state != "warm":
+            if state == "half":
+                shutil.rmtree(slot.home)
+            os.makedirs(slot.home)
+            with open(os.path.join(slot.home, MARKER), "w", encoding="utf-8") as handle:
+                json.dump({"tool": TOOL, "repository": self.key, "slot": slot.number}, handle)
             os.makedirs(slot.checkout)
             archive = subprocess.Popen(["git", "-C", self.source, "archive", "--format=tar", self.head],
                                        stdout=subprocess.PIPE, start_new_session=True)
@@ -536,7 +658,10 @@ class Runner:
         return changed, extra
 
     def reset(self, checkout):
-        """Brings the slot's sources back to HEAD, then checks that it is there."""
+        """Brings the slot's sources back to HEAD, then checks that it is there. Only in a slot this tool made: it
+        removes every file HEAD lacks."""
+        if not owned(os.path.dirname(checkout)):
+            raise RuntimeError(f"{os.path.dirname(checkout)} is not a slot test:mutate made; it is left alone")
         changed, extra = self.differences(checkout)
         for path in extra:
             os.remove(os.path.join(checkout, path))
@@ -579,7 +704,7 @@ class Runner:
             yield slot
         finally:
             with contextlib.suppress(Exception):
-                if os.path.exists(os.path.join(slot.home, READY)):
+                if owned(slot.home) and os.path.exists(os.path.join(slot.home, READY)):
                     self.reset(slot.checkout)
             self.free_slots.put(slot)
 
@@ -648,8 +773,10 @@ class Runner:
         log = self.logfile("mutant", mutant["name"])
         result = {key: mutant[key] for key in ("name", "file", "filter")}
         result["log"] = os.path.basename(log)
-        if self.options.baseline and not self.baseline.get(mutant["filter"], {}).get("passed"):
-            result.update(status=ERROR, detail="the filter's baseline did not pass unmutated")
+        baseline = self.baseline.get(mutant["filter"], {})
+        if not baseline.get("passed"):
+            result.update(status=ERROR, detail="the filter's baseline did not pass unmutated: "
+                                               f"{baseline.get('detail', 'it did not run')}")
             return result
         try:
             self.check_disk()
@@ -722,10 +849,35 @@ def parse(arguments):
 
 def report_clean(directory):
     size = disk_used(directory) if os.path.isdir(directory) else 0
-    removed, kept = clean_slots(directory)
+    removed, kept, foreign = clean_slots(directory)
     print(f"Removed {len(removed)} warm slots under {directory} ({describe_size(size)} before)")
     if kept:
         print(f"Kept slots {', '.join(map(str, kept))}: a run is using them")
+    if foreign:
+        print(f"Left alone: {', '.join(f'slot-{n}' for n in foreign)} under {directory}, which test:mutate did not "
+              "make (no marker)")
+
+
+def check_outputs(source, tree, results_path, logs):
+    """The results file and logs directory, relative to the checkout when they are inside it ([] when not), refused if
+    either is, or holds, a tracked path, or if the logs directory holds anything a run would not have written there
+    (it is removed and made again)."""
+    outputs, root = [], os.path.realpath(source)
+    tracked = set(tree) | {path for path in git(source, "ls-files", "-z").split("\0") if path}
+    for path in (results_path, logs):
+        real = os.path.realpath(path)
+        if inside(real, root):
+            relative = os.path.relpath(real, root)
+            if relative == "." or any(t == relative or t.startswith(relative + "/") for t in tracked):
+                raise Refused(f"{path} is, or holds, a file the checkout tracks; write the results elsewhere")
+            outputs.append(relative)
+    if os.path.lexists(logs):
+        if os.path.islink(logs) or not os.path.isdir(logs) or not all(
+                LOG_NAME.match(entry) and os.path.isfile(os.path.join(logs, entry)) and
+                not os.path.islink(os.path.join(logs, entry)) for entry in os.listdir(logs)):
+            raise Refused(f"{logs} exists and holds what a run of test:mutate would not have written there; it is "
+                          "removed before a run, so move it or name other --results")
+    return outputs
 
 
 def main(arguments):
@@ -736,7 +888,13 @@ def main(arguments):
     except Refused as error:
         print(f"::error::{error}")
         return 2
-    options.slots_dir = os.path.abspath(options.slots_dir) if options.slots_dir else default_slots_dir(source)
+    try:
+        key, name = repository(source)
+        options.slots_dir = os.path.abspath(options.slots_dir) if options.slots_dir else default_slots_dir(key, name)
+        check_slots_dir(options.slots_dir, source, key)
+    except Refused as error:
+        print(f"::error::{error}")
+        return 2
     if not options.mutants:
         report_clean(options.slots_dir)
         return 0
@@ -773,17 +931,24 @@ def main(arguments):
         print(table(rows, ("mutant", "status", "detail")))
         return 1 if results else 0
 
-    filters = sorted({m["filter"] for m in runnable}) if options.baseline else []
+    # Every filter runs unmutated first: a filter whose tests fail without the mutant would otherwise record a kill that
+    # never happened (`--baseline` is accepted, and changes nothing).
+    filters = sorted({m["filter"] for m in runnable})
     if not runnable:
         print(table([(r["name"], r["status"], r["detail"]) for r in results.values()], ("mutant", "status", "detail")))
         print("::error::no mutant can run")
         return 1
     results_path = os.path.abspath(options.results)
     logs = os.path.splitext(results_path)[0] + ".logs"
+    try:
+        outputs = check_outputs(source, tree, results_path, logs)
+    except Refused as error:
+        print(f"::error::{error}")
+        return 2
     shutil.rmtree(logs, ignore_errors=True)
     os.makedirs(logs)
-    before = source_state(source, files)
-    runner = Runner(options, source, head, tree, logs)
+    before = source_state(source, files, outputs)
+    runner = Runner(options, source, head, tree, logs, key=key, name=name)
     tasks = max(1, len(runnable), len(filters))
     wanted = max(1, min(options.jobs or default_jobs(os.cpu_count()), tasks))
     disk = os.path.dirname(options.slots_dir)
@@ -839,7 +1004,7 @@ def main(arguments):
         runner.release_slots()
         for name in (m["name"] for m in mutants):
             results.setdefault(name, {"name": name, "status": ERROR, "detail": "interrupted before it ran"})
-        after = source_state(source, files)
+        after = source_state(source, files, outputs)
         unchanged = after == before
         report = {
             "head": head,
@@ -878,11 +1043,17 @@ def main(arguments):
     if runner.disk_stop:
         print(f"::error::{runner.disk_stop}")
         return 4
+    # Exit 0 only for a run that killed every mutant: a mutant that survived, or that reached no verdict (ERROR,
+    # BUILD-FAILED), is a check not passed, and whoever reads only `$?` must see that (merge-gate review of PR #26).
     survived = [r["name"] for r in report["mutants"] if r["status"] == SURVIVED]
-    if survived and not options.report_only:
+    undecided = [f"{r['name']} ({r['status']})" for r in report["mutants"] if r["status"] in (ERROR, BUILD_FAILED)]
+    if options.report_only:
+        return 0
+    if survived:
         print(f"::error::{len(survived)} mutants survived: {', '.join(survived)}")
-        return 1
-    return 0
+    if undecided:
+        print(f"::error::{len(undecided)} mutants reached no verdict: {', '.join(undecided)}")
+    return 1 if survived or undecided else 0
 
 
 if __name__ == "__main__":

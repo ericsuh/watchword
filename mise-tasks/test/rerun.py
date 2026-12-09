@@ -4,10 +4,15 @@
     python3 -I rerun.py plan --log <first run's output> --xunit <its --xunit-output file> --ids <file to write>
     python3 -I rerun.py report --ids <file> --log <re-run's output> --xunit <its --xunit-output file>
                                --status <re-run's exit status> --label <name> --out <flaky-tests.txt>
+                               --known-flakes <known-flakes.txt>
 
 The rule (CLAUDE.md, "Flaky tests are bugs"): package tests flake too (a month of runs found four), so a failed test
-is run once more, alone, and the task passes if it passes then; but every test that needed the re-run is reported,
-the same three ways as the app tests' retry: a `::warning title=Flaky test::<id> passed only on retry` line, a
+is run once more, alone. A pass then leaves the task green only for a test the known-flakes list
+(known-flakes.txt, read through known_flakes.py) names with the branch or issue fixing its root cause; any other
+test that passed only on its re-run fails the task, and an adversarial (WatchwordAdversarialTests) test always does:
+its re-run is diagnosis ("failed, then passed alone"), never a pass, because a nondeterministic failure of a security
+test may be the violation it exists to catch. Every test that needed the re-run is reported, listed or not, the same
+three ways as the app tests' retry: a `Flaky test` annotation (`::warning` for a listed test, `::error` otherwise), a
 "Flaky tests (passed only on retry)" section in $GITHUB_STEP_SUMMARY, and the --out file. A second failure fails.
 
 `plan` names the failed tests from the xUnit files `swift test --xunit-output <file>` writes: <file> for XCTest and
@@ -21,16 +26,30 @@ one test failed, and no more than --max (20) did: more is a breakage, not a flak
 something else failed would pass and hide the rest.
 
 `report` reads the re-run's xUnit files: each identifier must be there and have passed (not failed, not skipped), the
-re-run must have exited 0 and every Swift Testing run in it finished. Exit 0 then, after reporting; 1 otherwise,
-naming what failed again.
+re-run must have exited 0 and every Swift Testing run in it finished. Exit 0 then, after reporting, if every retried
+test is listed in --known-flakes and none is adversarial; 1 otherwise, naming what failed again or why a pass does not
+count. A list that cannot be read or parsed is an error, never an empty list.
 Standard library only; Python 3.9.
 """
 
 import argparse
+import importlib.util
 import os
 import re
 import sys
 import xml.etree.ElementTree as ElementTree
+
+
+def load_known_flakes_module():
+    """known_flakes.py beside this file, by path: under `python3 -I` the script's directory is not on sys.path."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "known_flakes.py")
+    specification = importlib.util.spec_from_file_location("known_flakes", path)
+    module = importlib.util.module_from_spec(specification)
+    specification.loader.exec_module(module)
+    return module
+
+
+known_flakes = load_known_flakes_module()
 
 MAX_XML_BYTES = 64 << 20
 MAX_LOG_BYTES = 256 << 20
@@ -193,17 +212,46 @@ def report(arguments):
     with open(arguments.out, "a", encoding="utf-8") as handle:
         for test in passed:
             handle.write(f"{arguments.label}: {test}\n")
+    try:
+        entries = known_flakes.load(arguments.known_flakes)
+        problem = None
+    except known_flakes.ListError as error:
+        entries, problem = {}, str(error)
+    listed, refused = [], []
     for test in passed:
-        print(f"::warning title=Flaky test::{command_data(f'{arguments.label}: {test} passed only on retry')}")
+        cause = known_flakes.root_cause(entries, test)
+        if known_flakes.is_adversarial(test):
+            refused.append((test, "an adversarial (security) test: it failed, then passed when run alone, and a re-run "
+                                  "never passes a security test. Find the root cause: a nondeterministic failure here "
+                                  "may be the violation the test checks for"))
+        elif cause is None:
+            listing = os.path.normpath(arguments.known_flakes)
+            refused.append((test, f"it is not in {listing}. Fix it at its root cause, or add it there with the "
+                                  "branch or issue that fixes it (CLAUDE.md, \"Flaky tests are bugs\")"))
+        else:
+            listed.append((test, cause))
+    if problem:
+        print(f"::error::{command_data(f'{arguments.label}: the known-flakes list cannot be used: {problem}')}")
+    for test, cause in listed:
+        message = f"{arguments.label}: {test} passed only on retry (a known flake; root cause: {cause})"
+        print(f"::warning title=Flaky test::{command_data(message)}")
+    for test, reason in refused:
+        message = f"{arguments.label}: {test} passed only on retry, which does not count: {reason}"
+        print(f"::error title=Flaky test::{command_data(message)}")
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
         with open(summary, "a", encoding="utf-8") as handle:
             handle.write(f"### Flaky tests (passed only on retry): {arguments.label}\n\n")
-            handle.write("A flaky test is a bug: fix it at its root cause (CLAUDE.md, \"Flaky tests are bugs\").\n\n")
-            for test in passed:
-                handle.write(f"- `{test}`\n")
+            handle.write("A flaky test is a bug: fix it at its root cause (CLAUDE.md, \"Flaky tests are bugs\"). A "
+                         "retried pass counts only for a test in the known-flakes list, never an adversarial one.\n\n")
+            for test, cause in listed:
+                handle.write(f"- `{test}`: known flake, root cause `{cause}`\n")
+            for test, _ in refused:
+                adversarial = known_flakes.is_adversarial(test)
+                kind = "adversarial: fails the run" if adversarial else "not listed: fails the run"
+                handle.write(f"- `{test}`: **{kind}**\n")
             handle.write("\n")
-    return 0
+    return 1 if refused else 0
 
 
 def main(arguments):
@@ -221,6 +269,7 @@ def main(arguments):
     reporting.add_argument("--status", type=int, required=True)
     reporting.add_argument("--label", required=True)
     reporting.add_argument("--out", required=True)
+    reporting.add_argument("--known-flakes", required=True)
     options = parser.parse_args(arguments)
     return plan(options) if options.command == "plan" else report(options)
 

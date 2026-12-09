@@ -2,11 +2,11 @@
 #MISE description="Mutation check: each mutant of a mutants file in a warm copy of HEAD outside the checkout, N at a time"
 #USAGE arg "[mutants]" help="JSON: {\"mutants\": [{\"name\", \"file\", \"find\", \"replace\", \"filter\"}]}; `find` must match exactly once in HEAD's file, `filter` is the `swift test --filter` regex that should kill it. Omit it with --clean-slots to only remove the slots"
 #USAGE flag "--jobs <n>" help="Mutants at once, each in its own slot (a new slot pays one full build, a warm one only incremental builds); default cpus / 2 (1 to 4), lowered to what the free disk holds"
-#USAGE flag "--baseline" help="First run each filter unmutated; a mutant whose baseline failed is an ERROR, not a kill"
-#USAGE flag "--report-only" help="Exit 0 even if a mutant survived (still non-zero for a bad request or a changed checkout)"
+#USAGE flag "--baseline" help="Accepted and changes nothing: every filter is run unmutated first, and a mutant whose baseline failed is an ERROR, not a kill"
+#USAGE flag "--report-only" help="Exit 0 once the results are written, whatever the mutants' statuses (still non-zero for a bad request, a changed checkout, a disk stop or an interruption). Without it, any mutant not KILLED exits 1"
 #USAGE flag "--results <file>" default="mutation-results.json" help="Where to write the JSON results; the logs go to <file without .json>.logs/"
 #USAGE flag "--seed-build <dir>" help="A .build to copy the dependency checkouts from (default: this checkout's own)"
-#USAGE flag "--slots-dir <dir>" help="Where the warm slots live (default: $TMPDIR/watchword-mutate-slots/<checkout>-<hash of its path>)"
+#USAGE flag "--slots-dir <dir>" help="Where the warm slots live (default: $TMPDIR/watchword-mutate-slots/<repository>-<hash of its git directory>, shared by its worktrees). Refused if it is, holds or is inside the checkout, the repository's git directory or a worktree"
 #USAGE flag "--clean-slots" help="Remove the warm slots (after the run, or at once with no mutants file); they are kept otherwise, for the next run"
 #USAGE flag "--timeout <seconds>" default="1800" help="Per mutant's test run; a run that takes longer is killed and counts as KILLED"
 #USAGE flag "--reserve-gb <gb>" default="3" help="Free space to leave on the temporary directory's disk"
@@ -17,10 +17,12 @@
 # is interrupted (a container restart did this once) leaves the mutant in a real worktree. This task never writes to
 # the checkout: every mutant is applied in a slot, a copy of HEAD under $TMPDIR put back to HEAD's sources before and
 # after each mutant, and the checkout's `git status` and the mutated files' hashes are checked unchanged afterwards.
-# Slots are kept warm between runs (a .build moved to another path is a full rebuild, so a new slot costs one; a warm
-# one only the incremental build of the mutated module and its dependents) and locked while a run uses them;
-# `--clean-slots` (or `mise run clean`) reclaims the disk. mutate.py's comment has the rest: what is copied and why,
-# the statuses (KILLED, SURVIVED, BUILD-FAILED, ERROR) and the exit codes. Linux and macOS, python3 3.9 or later.
+# Slots are kept warm between runs, shared by the repository's worktrees (a .build moved to another path is a full
+# rebuild, so a new slot costs one; a warm one only the incremental build of the mutated module and its dependents) and
+# locked while a run uses them; `--clean-slots` (or `mise run clean`) reclaims the disk, removing only slots the tool
+# marked as its own. It exits 0 only when every mutant was KILLED. mutate.py's comment has the rest: what is copied and
+# why, the statuses (KILLED, SURVIVED, BUILD-FAILED, ERROR), the baseline and the exit codes. Linux and macOS, python3
+# 3.9 or later.
 set -euo pipefail
 
 arguments=(--results "$usage_results" --timeout "$usage_timeout" --reserve-gb "$usage_reserve_gb"

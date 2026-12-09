@@ -55,6 +55,10 @@ class AppTaskTestCase(support.ScriptTestCase):
         self.write("stub.log", "")
         os.makedirs(self.path("Apps", "Watchword.xcodeproj"))
         shutil.copytree(TASKS, self.path("mise-tasks", "app"))
+        # app:test's flaky-test report reads the known-flakes list and its parser from mise-tasks/test.
+        os.makedirs(self.path("mise-tasks", "test"))
+        for name in ("known_flakes.py", "known-flakes.txt"):
+            shutil.copy(os.path.join(os.path.dirname(TASKS), "test", name), self.path("mise-tasks", "test", name))
         os.makedirs(self.path(".github", "scripts"))
         shutil.copy(PICK_SIMULATOR, self.path(".github", "scripts", "pick-simulator.sh"))
         self.tripwire = support.pinned_tripwire(self, self.sources)
@@ -261,12 +265,15 @@ class ResolvedPackagesTests(AppTaskTestCase):
         self.assertEqual(self.actions(), ["-resolvePackageDependencies"])
 
     def test_passing_tests_do_not_excuse_another_commit(self):
-        result = self.task("test", usage_platform="macos")
+        # A passing run as xcodebuild prints it: the flaky-test report fails a run whose results it cannot read.
+        output = self.write(
+            "output.txt", "Test Case '-[WatchwordMacUITests.OnboardingTests testCreate]' passed (1.2 seconds).\n")
+        result = self.task("test", usage_platform="macos", STUB_OUTPUT=output)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.actions(), ["-resolvePackageDependencies", "test"])
         self.write("stub.log", "")
         newer = self.sources.plan(swift_asn1=self.sources.at("swift-asn1", 1))
-        result = self.task("test", usage_platform="macos", STUB_REBUILT=newer)
+        result = self.task("test", usage_platform="macos", STUB_REBUILT=newer, STUB_OUTPUT=output)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertEqual(self.actions(), ["-resolvePackageDependencies", "test"])
         self.assertIn("::error::App tests failed: packages(not the pinned commits)", result.stdout)
