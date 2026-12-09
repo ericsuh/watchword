@@ -312,10 +312,10 @@ gate reads one page of 100 and says no newer run is listed, or names the one tha
 whole listing: it holds at least the answer's `total_count` different runs (a run listed twice counts once), this run
 among them. Otherwise a branch with more runs than a page could, listed oldest first, show this run and 99 older ones
 and keep every newer run on the next page. With a newer run on a page that is not the whole listing, the gate says the
-branch's newest run counts, that one or one created after it. No branch has come near a page: on 2026-12-09 the busiest
-branches had 73, 45 and 25 `ci.yml` runs and `main` 20 (`actions/workflows/{id}/runs?branch=...&per_page=1`,
-`total_count`), so reading every page would add requests and a bound of its own for a case that has not arisen, where
-saying it cannot tell advises nothing wrong.
+branch's newest run of the same head repository and kind counts, that one or one created after it. No branch has come
+near a page: on 2026-12-09 the busiest branches had 73, 45 and 25 `ci.yml` runs and `main` 20
+(`actions/workflows/{id}/runs?branch=...&per_page=1`, `total_count`), so reading every page would add requests and a
+bound of its own for a case that has not arisen, where saying it cannot tell advises nothing wrong.
 
 Two more things stand between "no newer run is listed" and "there is no newer run", and GitHub promises neither, so the
 gate says only the first. The listing must be current when the gate reads it: the REST description counts `branch`

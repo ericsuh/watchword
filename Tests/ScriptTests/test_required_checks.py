@@ -168,7 +168,10 @@ class RequiredChecksTests(support.ScriptTestCase):
         " or the pull request or branch shows a newer run than this one"
     )
     CERTAIN = ("this workflow has no newer run", "This is the branch's newest run", "so no newer push cancelled them")
-    NEWEST_LISTED = "it is the newest run listed for this branch"
+    # "Newer" is matched on head repository and kind as well as branch, so the newest run named is the newest of those,
+    # not of the branch: a greater id of another kind may be listed (merge-gate review of PR #29, round 8).
+    SAME = "from the same head repository and of the same kind (pull request, or push and dispatch)"
+    NEWEST_LISTED = f"it is the newest run listed for this branch {SAME}"
     # When the gate cannot tell, it says why, in words true of that case (merge-gate review of PR #29, round 5: one
     # sentence said "could not be read or its runs listed" when the runs were listed and this run was not among them),
     # and names a person's cancel as the no-newer-run verdict does.
@@ -539,8 +542,10 @@ class RequiredChecksTests(support.ScriptTestCase):
         """GitHub does not document the order of a workflow's runs (newest first today). With two runs of the branch
         newer than this one, the gate named the first newer one listed, so a listing oldest first sent the reader to a
         run that was itself superseded (merge-gate review of PR #29, round 5). It names the greatest id, whatever the
-        order: every permutation of an older run, two newer ones and this one, then a newer id of another length and a
-        greater id of another kind (a push, which is not this pull request's group), in several orders."""
+        order: every permutation of an older run, two newer ones and this one, then a newer id of another length and
+        greater ids of another kind (a push and a dispatch, which are not this pull request's group), in several
+        orders. The run named is then not the newest listed for the branch, so the gate says which runs it is the
+        newest of (merge-gate review of PR #29, round 8, whose proof of concept listed a dispatch)."""
         unrun = self.jobs(**{CANCELLED_LEG: ("completed", "cancelled", False)})
         own = self.run_entry(44175108735, STARTED)
         older = self.run_entry(44100000000, "2026-11-17T20:00:00Z")
@@ -556,7 +561,8 @@ class RequiredChecksTests(support.ScriptTestCase):
                 self.assert_no_rerun_advice(result)
         longer = self.run_entry(100000000000, "2026-11-17T23:00:00Z")
         push = self.run_entry(200000000000, "2026-11-17T23:30:00Z", event="push")
-        runs = [between, newest, longer, push, older, own]
+        dispatch = self.run_entry(300000000000, "2026-11-17T23:45:00Z", event="workflow_dispatch")
+        runs = [between, newest, longer, push, dispatch, older, own]
         shuffled = [runs, runs[::-1]]
         for seed in range(3):
             order = list(runs)
@@ -565,8 +571,8 @@ class RequiredChecksTests(support.ScriptTestCase):
         for listed in shuffled:
             with self.subTest(order=[run["id"] for run in listed]):
                 result = self.check_with_runs(unrun, listed=listed)
-                self.assertIn("run 100000000000 is the one that counts", self.errors(result)[0])
-                for other in ("44175108740", "44175108799", "200000000000"):
+                self.assertIn(f"run 100000000000 is the one that counts: {self.NEWEST_LISTED}", self.errors(result)[0])
+                for other in ("44175108740", "44175108799", "200000000000", "300000000000"):
                     self.assertNotIn(other, result.stdout)
 
     def test_a_page_that_is_not_the_whole_listing_never_says_this_is_the_newest(self):
@@ -637,8 +643,8 @@ class RequiredChecksTests(support.ScriptTestCase):
                 self.assertTrue(errors[0].startswith("Run 44175108799 of this workflow, for the same"), errors[0])
                 self.assertIn(self.SUPERSEDED, errors[0])
                 self.assertIn(
-                    "the branch's newest run is the one that counts, run 44175108799 or one created after it"
-                    f" ({why})",
+                    f"the one that counts is the branch's newest run {self.SAME}, run 44175108799 or one created after"
+                    f" it ({why})",
                     errors[0],
                 )
                 self.assertNotIn("run 44175108799 is the one that counts", result.stdout)

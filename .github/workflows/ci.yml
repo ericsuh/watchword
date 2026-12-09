@@ -339,11 +339,11 @@ jobs:
           exit 1
 
       # Every job of this run attempt, as the API lists them: one entry for each matrix leg, whatever became of it.
-      # This job checks nothing out, so the few lines of `gh api` are inline, as in screenshots.yml's two such jobs;
-      # the repository, run id and attempt reach the script only through `env:`, checked for shape before use, and the
-      # only other values any request takes are a workflow id and branch from the API's answer about this attempt
-      # (below, where they are checked). `mise run test:scripts` runs the script as it is here against a stand-in `gh`
-      # (Tests/ScriptTests/test_required_checks.py).
+      # This job checks nothing out, by design, so no mise task can run in it and its script is inline, however long,
+      # as are screenshots.yml's two such jobs'. The repository, run id and attempt reach the script only through
+      # `env:`, checked for shape before use, and the only other values any request takes are a workflow id and
+      # branch from the API's answer about this attempt (below, where they are checked). `mise run test:scripts` runs
+      # the script as it is here against a stand-in `gh` (Tests/ScriptTests/test_required_checks.py).
       #
       # EXPECTED is every other job's name as GitHub reports it, one a line: a job's `name:` with each matrix leg's
       # values filled in. It is what catches a leg GitHub never created (a mistyped `include`) and a listing that
@@ -553,10 +553,13 @@ jobs:
             verdict=$generic
             # Jobs with no runner: cancelled (`unrun`) or not yet started (`waiting`), each named apart in its line.
             idle=$((unrun + waiting))
+            # What "newer" is matched on, so that neither verdict calls a run the branch's newest when the page lists a
+            # greater id of another kind or head repository (merge-gate review of PR #29, round 8).
+            same="from the same head repository and of the same kind (pull request, or push and dispatch)"
             if [ -n "$newer" ] && [ -z "$unknown" ]; then
-              verdict="Run $newer of this workflow, for the same branch, was created after this one: this run is superseded, so there is nothing to re-run here, whatever cancelled its jobs, and run $newer is the one that counts: it is the newest run listed for this branch"
+              verdict="Run $newer of this workflow, for the same branch, was created after this one: this run is superseded, so there is nothing to re-run here, whatever cancelled its jobs, and run $newer is the one that counts: it is the newest run listed for this branch $same"
             elif [ -n "$newer" ]; then
-              verdict="Run $newer of this workflow, for the same branch, was created after this one: this run is superseded, so there is nothing to re-run here, whatever cancelled its jobs, and the branch's newest run is the one that counts, run $newer or one created after it ($unknown)"
+              verdict="Run $newer of this workflow, for the same branch, was created after this one: this run is superseded, so there is nothing to re-run here, whatever cancelled its jobs, and the one that counts is the branch's newest run $same, run $newer or one created after it ($unknown)"
             elif [ "$idle" -gt 0 ] && [ "$broken" -eq 0 ] && [ "$other" -eq 0 ]; then
               if [ "$succeeded" -gt 0 ]; then
                 lead="Every other job succeeded, but $idle never got a runner"
