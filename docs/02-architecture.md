@@ -1981,8 +1981,9 @@ about the logic only.
   (`checkedBand`), so no port reaches it: defence in depth, and the test runs the two arms that remain. Of the merge of
   PR #24's fifteenth round: PR #24's test, run once per arm, is the one kept; its store-failure case throws
   `mergeFailed` here, where PR #24's store threw an error of no known type, which here would stop the sync before the
-  arm (`unclassifiedStoreFailureStopsBeforeTheShare`); since review K7-1 the case is `knownErrorBeforeAdmission` and the
-  digest throws it, the store's error being a stop too; and every case also checks that the
+  arm (`unclassifiedStoreFailureStopsBeforeTheShare`); from review K7-1 until the merge of PR #24's round 20 the case
+  was `knownErrorBeforeAdmission`, which the digest threw, the store's error being a stop too (round 20 removed it, and
+  `knownKeyringErrorBeforeAdmissionStopsTheSync` pins what replaced it); and every case also checks that the
   pass neither stopped nor locked (the test is `unclassifiedStoreFailureStopsBeforeTheShare` since review K6-5, which
   found its old name, "holds the band", describing what it does not). Of the merge of PR #24's sixteenth round:
   its K6-1 (`StashedEntries.unjoined`, kept by `keep`, `park`, `stashUnopened` and `unstash`) merged as it is, and

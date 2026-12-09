@@ -748,9 +748,9 @@ publish report an error of no known type as a stop (`stored`, `StoreStop`; `Stor
 K6-6 by taking every answer about the current key that is neither a deferral, a stop nor a storage failure for the
 keyring's failure (`aboutTheCurrentKey`, `placedBand`: the stash join's and `settle`'s placements and every
 `currentKeyID`), K6-5 by renaming the test `unclassifiedStoreFailureStopsBeforeTheShare`, and K6-4's gaps by
-`knownStoreErrorBeforeAdmissionStashesTheVersion` (now `knownKeyringErrorBeforeAdmissionStashesTheVersion`) and a
-check that a parking lock names its band in `deferred`;
-`parkingLockKeepsJoined` stays equivalent. A sixteenth review
+`knownStoreErrorBeforeAdmissionStashesTheVersion` (later renamed `knownKeyringErrorBeforeAdmissionStashesTheVersion`,
+and replaced at the merge of round 20 below by `knownKeyringErrorBeforeAdmissionStopsTheSync`) and a check that a
+parking lock names its band in `deferred`; the mutant `parkingLockKeepsJoined` stays equivalent. A sixteenth review
 (R16, of that fix) found one Low, R16-1 (the fix marked an entry the earlier build took from a copy of its own band only
 in a pull or when a copy met it, so an upgraded build that published before it pulled wrote the band without such an
 entry left out for room, unmarked, and a downgrade lost it), and Info findings R16-2 (a planted mark added its entry to
