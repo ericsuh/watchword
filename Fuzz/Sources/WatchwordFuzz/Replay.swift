@@ -13,7 +13,7 @@
     enum Replay {
         static func main() {
             let arguments = Array(CommandLine.arguments.dropFirst())
-            do {
+            let status = exitStatus {
                 switch arguments.first {
                 case "list":
                     for target in FuzzTarget.allCases {
@@ -31,44 +31,26 @@
                 case "mutate":
                     guard arguments.count >= 2 else { throw Usage() }
                     let target = try target(arguments[1])
-                    if try !mutate(target, arguments: Array(arguments[2...])) { exit(1) }
+                    return try mutate(
+                        target: target.rawValue, arguments: Array(arguments[2...]),
+                        mutations: { seed, corpus in
+                            var mutator = Mutator(seed: seed, corpus: corpus)
+                            return { mutator.next() }
+                        }, through: target.run)
                 case "seeds":
                     guard arguments.count == 2 else { throw Usage() }
                     try writeSeeds(to: URL(fileURLWithPath: arguments[1], isDirectory: true))
                 default:
                     throw Usage()
                 }
-            } catch let error as InputPathError {
-                FileHandle.standardError.write(Data("\(error)\n".utf8))
-                exit(2)
-            } catch {
-                FileHandle.standardError.write(
-                    Data(
-                        """
-                        \(error)
-                        usage: WatchwordFuzz list
-                               WatchwordFuzz replay <target> <file or directory>...
-                               WatchwordFuzz mutate <target> <runs | <seconds>s> <seed> [--timeout <seconds>]
-                                   [--artifact-prefix <prefix>] <file or directory>...
-                               WatchwordFuzz seeds <corpus directory>
-
-                        """.utf8))
-                exit(2)
+                return true
             }
+            exit(status.rawValue)
         }
 
         struct UnknownTarget: Error, CustomStringConvertible {
             var name: String
             var description: String { "no target named \(name)" }
-        }
-
-        /// Replays the corpus through `target`, then mutates it until the budget is spent (`MutateRun`); false on a
-        /// finding. Throws, before any input runs, when the arguments are bad or the corpus cannot be read.
-        private static func mutate(_ target: FuzzTarget, arguments: [String]) throws -> Bool {
-            let run = try MutateRun(target: target.rawValue, arguments: arguments)
-            let corpus = try files(under: run.options.paths)
-            var mutator = Mutator(seed: run.seed, corpus: corpus.map(\.bytes))
-            return run.run(corpus: corpus, next: { mutator.next() }, through: target.run)
         }
 
         private static func target(_ name: String) throws -> FuzzTarget {

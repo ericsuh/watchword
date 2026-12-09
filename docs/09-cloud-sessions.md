@@ -277,7 +277,7 @@ release-build job (the Release configuration built and read for Debug-only facil
 job's step. The exceptions: a filtered `test`
 runs only the matching tests, without coverage or the audit and build steps; `app:test` omits the iOS leg's
 best-effort AutoFill step; `fuzz` is the nightly's `fuzz --max-total-time 1800` (findings in the artifact's
-`artifacts/`, and a slow or hung input named, with its replay command, in the failure summary, as is a corpus path that names no input); and `check` has no `ci.yml` job, being `mise.toml`'s local aggregate. A request that
+`artifacts/`, and a slow or hung input named, with its replay command, in the failure summary, as is a corpus path that names no input; the summary's `::error::` lines sort the targets into findings, with the files each wrote, refusals and crashes); and `check` has no `ci.yml` job, being `mise.toml`'s local aggregate. A request that
 cannot mean what it says is refused before anything builds: a filter that starts with `-` or is given to a gate
 other than `test` and `app:test`, `app:test all` with a filter, `appearance` or `device` on any gate but
 `app:screenshots` (and `ipad` with `macos`), and on Xcode 16.4 any gate but `build` and `test`

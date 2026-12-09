@@ -1491,17 +1491,27 @@ replay does not repeat. That reading needs the replay to have run the inputs it 
 path that names none, with exit status 2 and the path before any input runs: one that does not exist, or a directory
 with no file directly inside it (empty, or holding only subdirectories, as an unzipped download can). A file is one
 input whatever its length. A replay run from the wrong directory, or against an artifact laid out differently, fails by
-name instead of running nothing and passing. A count larger than any run reaches would replay a reproducible trap as
+name instead of running nothing and passing. So the tool's exit status says how a command ended, and `mise run fuzz`
+reports each target that failed by it, in the mode that ran it, with the files its run wrote to `artifacts/` (those
+changed after the target began) or "nothing written". In the fallback, 1 is a finding (an input past the timeout is
+written out, one the watchdog ended only named), 2 a refusal (nothing ran), and death by a signal a trap, which writes
+nothing, so its line carries the replay by time; under libFuzzer, which writes the input before it exits, 70 is a
+timeout, 71 out of memory and 77 a crash, 1 an error of libFuzzer's own, and a signal one it has no handler for
+(SIGKILL). One `::error::` line each for findings, refusals, crashes and other failures; any of them fails the run, and
+a refused target is never called a finding with inputs in `artifacts/`. A count larger than any run reaches would replay a reproducible trap as
 well, but when nothing traps it does not end in any useful time (about 24 ms an input of `amplify`). The fallback's time
 rules are tested without building the harness: `test:scripts` compiles the file that holds them
 (`Fuzz/Sources/WatchwordFuzz/Mutate.swift`) beside a stand-in target that sleeps, and checks the parsing of budgets and
 options, the watchdog's grace of 10 seconds (in the run built by the initialiser `mutate` uses; the other tests shorten
-it), a path that names no input refused before any input runs, a slow seed written out, a hung seed and a hung mutation
+it), the exit statuses (the driver runs `mutate` through the same two functions `WatchwordFuzz` does, `mutate(target:
+arguments:…)` and `exitStatus(of:)`: 0 passed, 1 a finding, 2 a refusal or bad arguments), a path that names no input
+refused before any input runs, a slow seed written out, a hung seed and a hung mutation
 ended and named with their replay commands, a replay by count ended in the same way, and a long run of quick inputs left
 alone; each run is given its expected duration plus five seconds, so a broken time rule fails its test by name instead
 of hanging the job. And it runs `mise-tasks/fuzz` itself against a stand-in `swift`, `swiftc` and harness, and pins each
 target's fallback call to a time budget (`mutate <target> <share>s <seed> --timeout 30 --artifact-prefix
-artifacts/<target>- Fuzz/Corpus/<target>`), the line whose count form caused the timeouts
+artifacts/<target>- Fuzz/Corpus/<target>`), the line whose count form caused the timeouts, and how it reports targets
+that fail in either mode, by status and by the files written (an earlier run's files are not this run's)
 [`Tests/ScriptTests/test_fuzz_fallback.py`].
 
 Item payloads are JSON decoded by
@@ -1799,7 +1809,8 @@ run, and its strict build skips with a warning on a compiler older than Swift 6.
   (a tarball that does not verify installs nothing and tries nothing else). They also compile the fuzz fallback's
   time rules with `swiftc` beside a stand-in target that sleeps (§6.8; the one script test that needs a compiler,
   skipped without one except under GitHub Actions), and run `ci:gate fuzz` against a stand-in `mise` (the failure
-  summary carries the lines that name a slow or hung input). The job then runs the two audits that
+  summary carries the lines that name a slow or hung input, and those that sort the targets into findings, refusals and
+  crashes). The job then runs the two audits that
   need no build [`lint`, `test:scripts`, `audit:actions`, `audit:mise-pins`].
 - `app-tests`: `xcodebuild test` for the macOS app and the iOS simulator on `xcode-27`: one leg for macOS, and the
   iOS UI tests split over four legs that run side by side, because one simulator running them all took longer than a

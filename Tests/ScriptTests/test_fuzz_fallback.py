@@ -37,11 +37,12 @@ SLACK = 5
 
 # `driver parse <budget> <seed> <options and paths>` prints the `MutateRun` that `mutate` would build from those
 # arguments (`MutateRun(target:arguments:)`, grace included), or the error.
-# `driver run <budget> <seed> <grace ms> <mutations> <options and paths>` builds the run the same way, shortens its
-# grace, reads the corpus as `mutate` does (`files(under:)`) and runs it, with mutations that cycle through the
-# comma-separated list; every input is the number of milliseconds the stand-in target sleeps on it. Arguments `mutate`
-# would refuse, or a path that names no input, print the error and exit 2 before any input runs, as `WatchwordFuzz`
-# does.
+# `driver run <budget> <seed> <grace ms> <mutations> <options and paths>` is `WatchwordFuzz mutate stand-in <budget>
+# <seed> <options and paths>` as Replay.swift runs it, through the same two functions: `mutate(target:arguments:...)`
+# builds the run, reads the corpus and runs it, and `exitStatus(of:)` chooses the exit status (0 passed, 1 a finding,
+# 2 refused, with the path alone or the error and the usage text). Only the target differs (a stand-in that sleeps for
+# the milliseconds each input spells), and the mutations, which cycle through the comma-separated list, and the grace,
+# shortened.
 DRIVER = r"""
 import Foundation
 
@@ -66,27 +67,21 @@ enum Driver {
         }
         let grace = Duration.milliseconds(Int(arguments.remove(at: 2))!)
         let mutations = arguments.remove(at: 2).split(separator: ",").map { Array($0.utf8) }
-        var run: MutateRun
-        let corpus: [(path: String, bytes: [UInt8])]
-        do {
-            run = try MutateRun(target: "stand-in", arguments: arguments)
-            corpus = try files(under: run.options.paths)
-        } catch {
-            FileHandle.standardError.write(Data("\(error)\n".utf8))
-            exit(2)
+        let status = exitStatus {
+            try mutate(
+                target: "stand-in", arguments: arguments, grace: grace,
+                mutations: { _, _ in
+                    var made = 0
+                    return {
+                        defer { made += 1 }
+                        return mutations[made % mutations.count]
+                    }
+                },
+                through: { bytes in
+                    Thread.sleep(forTimeInterval: (Double(String(decoding: bytes, as: UTF8.self)) ?? 0) / 1000)
+                })
         }
-        run.grace = grace
-        var made = 0
-        let passed = run.run(
-            corpus: corpus,
-            next: {
-                defer { made += 1 }
-                return mutations[made % mutations.count]
-            },
-            through: { bytes in
-                Thread.sleep(forTimeInterval: (Double(String(decoding: bytes, as: UTF8.self)) ?? 0) / 1000)
-            })
-        exit(passed ? 0 : 1)
+        exit(status.rawValue)
     }
 }
 """
@@ -178,6 +173,25 @@ class FuzzFallbackTests(support.ScriptTestCase):
         for arguments in refused:
             done, _ = self.drive("parse", *arguments)
             self.assertEqual((done.returncode, done.stdout.strip()), (2, "bad arguments"), arguments)
+
+    def test_the_exit_status_is_the_tools_own(self):
+        """`mise-tasks/fuzz` reports each target by its status, so the status is the tool's, not the driver's: the
+        driver exits with what `exitStatus(of:)` returns for `mutate`, as `Replay.main` does. A run with no finding
+        passes (0); an input past the timeout is a finding (1); a path that names no input is refused (2, the path
+        alone), and so are arguments `mutate` cannot read (2, with the usage text). A corpus read error was once
+        reported as a finding, which the task would have called one."""
+        seeds = self.corpus(0)
+        done, _ = self.drive("run", "2", "7", "300", "0", "--timeout", "1", *seeds)
+        self.assertEqual((done.returncode, done.stderr), (0, ""), "passed")
+        done, _ = self.drive("run", "2", "7", "5000", "0,1200", "--timeout", "1", *seeds, expected=1.2)
+        self.assertEqual(done.returncode, 1, "a finding")
+        self.assertIn("stand-in: mutation 1 (random seed 7) took 1.", done.stderr)
+        done, _ = self.drive("run", "2", "7", "300", "0", "--timeout", "1", "missing")
+        self.assertEqual((done.returncode, done.stderr), (2, "missing: no such file or directory\n"), "refused")
+        done, _ = self.drive("run", "2", "x", "300", "0", *seeds)
+        self.assertEqual(done.returncode, 2, "bad usage")
+        self.assertTrue(done.stderr.startswith("bad arguments\nusage: WatchwordFuzz list\n"), done.stderr)
+        self.assertEqual(done.stdout, "")
 
     def test_a_path_that_names_no_input_is_refused_before_any_input_runs(self):
         """A replay run from the wrong directory, or against an artifact laid out differently once downloaded, must not
@@ -281,11 +295,34 @@ class FuzzTaskFallbackTests(support.ScriptTestCase):
     """`mise-tasks/fuzz` on a toolchain with no libFuzzer runtime, against a stand-in `swift`, `swiftc` and harness.
     The nightly's timeouts came from this call: it once passed a count of mutations derived from the budget, which an
     expensive target spent far past its share. A test of `mutate` alone cannot see the task go back to that, so this
-    one pins the call itself: a time budget of the target's share, the per-input timeout and the artifact prefix."""
+    one pins the call itself: a time budget of the target's share, the per-input timeout and the artifact prefix. And
+    it pins how the task reports a target that failed: by what its exit status means in the mode that ran it, naming
+    the files the run wrote to `artifacts/`, or saying it wrote none, never a finding's "inputs in artifacts/" for a
+    target that wrote nothing.
+
+    The stand-in harness ends each target as `STUB_RESULTS` says (`<target>=<status>[:<artifact>]`, space-separated;
+    0 for a target it does not name), writing `artifacts/<target>-<artifact>` first when one is named, in either mode:
+    `mutate` for the fallback, and the libFuzzer build's command line (target from `WATCHWORD_FUZZ_TARGET`)."""
 
     TARGETS = ["csv", "amplify"]
 
-    def fuzz(self, **environment):
+    HARNESS = (
+        "#!/bin/sh\n"
+        'case "$1" in\n'
+        "list) printf '%s\\n' $STUB_TARGETS; exit 0 ;;\n"
+        'mutate) echo "$*" >> "$STUB_LOG"; name=$2 ;;\n'
+        '*) [ -n "${WATCHWORD_FUZZ_TARGET:-}" ] || exit 2; echo "libfuzzer $WATCHWORD_FUZZ_TARGET $*" >> "$STUB_LOG"\n'
+        "   name=$WATCHWORD_FUZZ_TARGET ;;\n"
+        "esac\n"
+        "result=0\n"
+        "for rule in ${STUB_RESULTS:-}; do\n"
+        '  case "$rule" in "$name="*) result=${rule#*=} ;; esac\n'
+        "done\n"
+        'case "$result" in *:*) echo input > "artifacts/$name-${result#*:}"; result=${result%%:*} ;; esac\n'
+        'exit "$result"\n'
+    )
+
+    def fuzz(self, targets=None, libfuzzer=False, **environment):
         os.makedirs(self.path("Fuzz"))
         products = self.path("products")
         os.makedirs(products)
@@ -293,17 +330,13 @@ class FuzzTaskFallbackTests(support.ScriptTestCase):
             "swift",
             f"#!/bin/sh\nfor word in \"$@\"; do [ \"$word\" = --show-bin-path ] && echo '{products}'; done\nexit 0\n",
         )
-        self.install("swiftc", "#!/bin/sh\necho 'error: no such module: libFuzzer runtime' >&2\nexit 1\n")
+        if libfuzzer:
+            self.install("swiftc", "#!/bin/sh\nexit 0\n")
+        else:
+            self.install("swiftc", "#!/bin/sh\necho 'error: no such module: libFuzzer runtime' >&2\nexit 1\n")
         harness = os.path.join(products, "WatchwordFuzz")
         with open(harness, "w", encoding="utf-8") as handle:
-            handle.write(
-                "#!/bin/sh\n"
-                'case "$1" in\n'
-                f"list) printf '%s\\n' {' '.join(self.TARGETS)} ;;\n"
-                'mutate) echo "$*" >> "$STUB_LOG"; [ "$2" != "${STUB_FAIL:-}" ] ;;\n'
-                "*) exit 2 ;;\n"
-                "esac\n"
-            )
+            handle.write(self.HARNESS)
         os.chmod(harness, 0o755)
         defaults = {
             "usage_max_total_time": "10",
@@ -311,14 +344,18 @@ class FuzzTaskFallbackTests(support.ScriptTestCase):
             "usage_corpus": "corpus",
             "usage_max_len": "65536",
             "STUB_LOG": self.path("mutate.log"),
+            "STUB_TARGETS": " ".join(targets or self.TARGETS),
         }
         return self.run_process(["bash", FUZZ], **{**defaults, **environment})
 
-    def calls(self):
+    def calls(self, targets=None, share=5):
         return [
-            f"mutate {name} 5s 7 --timeout 30 --artifact-prefix artifacts/{name}- Fuzz/Corpus/{name}"
-            for name in self.TARGETS
+            f"mutate {name} {share}s 7 --timeout 30 --artifact-prefix artifacts/{name}- Fuzz/Corpus/{name}"
+            for name in targets or self.TARGETS
         ]
+
+    def errors(self, done):
+        return [line for line in done.stdout.splitlines() if line.startswith("::error::")]
 
     def test_each_target_is_mutated_for_its_share_of_the_time_under_the_timeout(self):
         done = self.fuzz()
@@ -332,12 +369,80 @@ class FuzzTaskFallbackTests(support.ScriptTestCase):
         self.assertEqual(headers, [f"===== replay and mutate {name} (5s, seed 7) =====" for name in self.TARGETS])
         self.assertTrue(done.stdout.endswith("No findings in: csv amplify\n"), done.stdout)
         self.assertTrue(os.path.isdir(self.path("artifacts")))
+        self.assertEqual(self.errors(done), [])
 
     def test_a_target_with_a_finding_fails_the_run_after_the_others_have_run(self):
-        done = self.fuzz(STUB_FAIL="csv")
+        done = self.fuzz(STUB_RESULTS="csv=1:timeout-seed-1")
         self.assertEqual(done.returncode, 1)
         self.assertEqual(self.read("mutate.log").splitlines(), self.calls())
-        self.assertIn("::error::Fuzz targets with findings: csv (inputs in artifacts/)", done.stdout)
+        self.assertEqual(
+            self.errors(done), ["::error::Fuzz targets with findings: csv (artifacts/csv-timeout-seed-1)"]
+        )
+
+    def test_each_failed_fallback_target_is_reported_by_what_its_exit_status_means(self):
+        """`WatchwordFuzz mutate` exits 1 on a finding, which writes the input out when it ran past the timeout and
+        writes nothing when the watchdog ended it; 2 when it refused to run (a path that names no input), which writes
+        nothing; and is killed by the signal of a trap, with no crash handler to write anything. Each is reported as
+        what it is, with the files written or "nothing written", and a trap with the replay by time that
+        `mise-tasks/fuzz`'s header describes (ten times the share, the same seed)."""
+        targets = ["csv", "amplify", "zip", "envelope", "host", "otpauth"]
+        results = "csv=1:timeout-mutation-4 amplify=1 zip=2 envelope=132 host=3"
+        done = self.fuzz(targets, STUB_RESULTS=results, usage_max_total_time="12")
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertEqual(self.read("mutate.log").splitlines(), self.calls(targets, share=2))
+        self.assertEqual(
+            self.errors(done),
+            [
+                "::error::Fuzz targets with findings: csv (artifacts/csv-timeout-mutation-4), amplify (nothing "
+                "written; the log names the input and its replay command)",
+                "::error::Fuzz targets refused before any input ran: zip (exit status 2, nothing written; the log "
+                "names the path or argument refused)",
+                "::error::Fuzz targets that crashed: envelope (signal 4, SIGILL, nothing written; replay it by time: "
+                "WatchwordFuzz mutate envelope 20s 7 --timeout 30 Fuzz/Corpus/envelope)",
+                "::error::Fuzz targets that failed: host (exit status 3, nothing written)",
+            ],
+        )
+        self.assertNotIn("No findings", done.stdout)
+
+    def test_each_failed_libfuzzer_target_is_reported_by_what_its_exit_status_means(self):
+        """libFuzzer writes the current input out and exits 77 on a crash, 70 on a timeout and 71 on running out of
+        memory; it exits 1 on an error of its own, and a signal it does not handle (the kernel's SIGKILL) ends it
+        before it can write anything."""
+        targets = ["csv", "amplify", "zip", "envelope", "host"]
+        results = "csv=77:crash-0a1b amplify=70:timeout-2c3d zip=71:oom-4e5f envelope=1 host=137"
+        done = self.fuzz(targets, libfuzzer=True, STUB_RESULTS=results)
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        log = self.read("mutate.log").splitlines()
+        self.assertEqual([line.split(" ")[:2] for line in log], [["libfuzzer", name] for name in targets])
+        self.assertIn("-max_total_time=2 -artifact_prefix=artifacts/csv- ", log[0])
+        self.assertEqual(
+            self.errors(done),
+            [
+                "::error::Fuzz targets with findings: csv (artifacts/csv-crash-0a1b), amplify "
+                "(artifacts/amplify-timeout-2c3d), zip (artifacts/zip-oom-4e5f)",
+                "::error::Fuzz targets that crashed: host (signal 9, SIGKILL, nothing written)",
+                "::error::Fuzz targets that failed: envelope (exit status 1, nothing written)",
+            ],
+        )
+
+    def test_an_artifact_left_by_an_earlier_run_is_not_reported_as_this_runs(self):
+        """Only what a target's run wrote is named: a local run can find `artifacts/` holding an earlier run's files.
+        One that the run writes again is its own, even under the same name."""
+        os.makedirs(self.path("artifacts"))
+        self.write(os.path.join("artifacts", "csv-timeout-seed-0"), "old")
+        self.write(os.path.join("artifacts", "amplify-timeout-seed-1"), "old")
+        old = time.time() - 60
+        for name in ("csv-timeout-seed-0", "amplify-timeout-seed-1"):
+            os.utime(self.path("artifacts", name), (old, old))
+        done = self.fuzz(STUB_RESULTS="csv=1 amplify=1:timeout-seed-1")
+        self.assertEqual(done.returncode, 1)
+        self.assertEqual(
+            self.errors(done),
+            [
+                "::error::Fuzz targets with findings: csv (nothing written; the log names the input and its replay "
+                "command), amplify (artifacts/amplify-timeout-seed-1)"
+            ],
+        )
 
     def test_the_fallback_is_refused_when_libfuzzer_is_required(self):
         done = self.fuzz(usage_require="true")
@@ -349,8 +454,9 @@ class FuzzTaskFallbackTests(support.ScriptTestCase):
 class FuzzGateSummaryTests(support.ScriptTestCase):
     """`ci:gate fuzz`, as mac-run.yml runs it, against a stand-in `mise` that prints a failed fallback run's lines.
     Whoever reads a Mac run may see only the log's tail, so the summary must carry the lines that name the inputs (and
-    a corpus path that names none), not only the `::error::` line that names the targets. The lines' wording is the one
-    FuzzFallbackTests pins."""
+    a corpus path that names none, and a trap's own message) as well as the `::error::` lines that sort the targets
+    into findings, refusals and crashes. The inputs' wording is the one FuzzFallbackTests pins, the targets' the one
+    FuzzTaskFallbackTests pins."""
 
     FINDINGS = [
         "amplify: corpus seed 3 (Fuzz/Corpus/amplify/cxf-items) took 31.200s, past the timeout of 30s "
@@ -360,11 +466,21 @@ class FuzzGateSummaryTests(support.ScriptTestCase):
         "that does not return is a finding. Replay it, bounded by the same timeout: WatchwordFuzz mutate csv 4022 1 "
         "--timeout 30 Fuzz/Corpus/csv",
         "Fuzz/Corpus/zip: no files directly inside it",
+        "Fatal error: Index out of range",
+    ]
+
+    # What mise-tasks/fuzz ends such a run with (FuzzTaskFallbackTests pins the wording).
+    ERRORS = [
+        "::error::Fuzz targets with findings: amplify (artifacts/amplify-timeout-seed-3), csv (nothing written; the "
+        "log names the input and its replay command)",
+        "::error::Fuzz targets refused before any input ran: zip (exit status 2, nothing written; the log names the "
+        "path or argument refused)",
+        "::error::Fuzz targets that crashed: envelope (signal 4, SIGILL, nothing written; replay it by time: "
+        "WatchwordFuzz mutate envelope 1120s 1 --timeout 30 Fuzz/Corpus/envelope)",
     ]
 
     def gate(self, xcode):
-        lines = ["===== replay and mutate amplify (112s, seed 1) ====="] + self.FINDINGS
-        lines.append("::error::Fuzz targets with findings: amplify csv zip (inputs in artifacts/)")
+        lines = ["===== replay and mutate amplify (112s, seed 1) ====="] + self.FINDINGS + self.ERRORS
         script = "#!/bin/sh\necho \"$*\" >> \"$STUB_LOG\"\n"
         script += "".join(f"echo '{line}'\n" for line in lines) + "exit 1\n"
         self.install("mise", script)
@@ -386,8 +502,7 @@ class FuzzGateSummaryTests(support.ScriptTestCase):
         header = "=== Failure summary: mise run fuzz --max-total-time 1800 (exit 1) ==="
         self.assertIn(header, done.stdout)
         summary = done.stdout.split(header, 1)[1].strip().splitlines()
-        error = "::error::Fuzz targets with findings: amplify csv zip (inputs in artifacts/)"
-        self.assertEqual(summary, self.FINDINGS + [error])
+        self.assertEqual(summary, self.FINDINGS + self.ERRORS)
 
     def test_the_fuzz_gate_is_refused_on_xcode_16_4(self):
         done = self.gate("16.4")

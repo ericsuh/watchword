@@ -2,13 +2,65 @@
     import Foundation
     import Synchronization
 
-    // The fallback's run (`WatchwordFuzz mutate`, docs/04-test-plan.md §6.8): its arguments, the inputs it reads, and
-    // the corpus replay and mutations under libFuzzer's two time rules. It needs only Foundation and Synchronization,
-    // so Tests/ScriptTests/test_fuzz_fallback.py compiles this file alone beside a stand-in target that sleeps, and
-    // runs the timeout and the watchdog in CI without building the harness.
+    // The fallback's run (`WatchwordFuzz mutate`, docs/04-test-plan.md §6.8): its arguments, the inputs it reads, the
+    // corpus replay and mutations under libFuzzer's two time rules, and the exit status every command ends with. It
+    // needs only Foundation and Synchronization, so Tests/ScriptTests/test_fuzz_fallback.py compiles this file alone
+    // beside a stand-in target that sleeps, and runs the timeout, the watchdog and the statuses in CI without building
+    // the harness.
 
     struct Usage: Error, CustomStringConvertible {
         var description: String { "bad arguments" }
+    }
+
+    let usageText = """
+        usage: WatchwordFuzz list
+               WatchwordFuzz replay <target> <file or directory>...
+               WatchwordFuzz mutate <target> <runs | <seconds>s> <seed> [--timeout <seconds>]
+                   [--artifact-prefix <prefix>] <file or directory>...
+               WatchwordFuzz seeds <corpus directory>
+
+        """
+
+    /// How a `WatchwordFuzz` command ends, which `mise-tasks/fuzz` reports each target by (docs/04-test-plan.md §6.8).
+    /// A trap is none of these: it ends the process by its signal, an exit status above 128, and writes nothing.
+    enum ExitStatus: Int32 {
+        /// Every input named ran, and none was a finding.
+        case passed = 0
+        /// An input ran past the timeout (written out, under an artifact prefix) or never returned (ended and named by
+        /// the watchdog, which exits with this status itself and writes nothing).
+        case finding = 1
+        /// Nothing ran and nothing was written: bad arguments, an unknown target, or a path that names no input.
+        case refused = 2
+    }
+
+    /// Runs one command of `WatchwordFuzz` and says how it ended: `passed` or `finding` as `command` returns true or
+    /// false, and `refused` when it throws, which it does before any input runs. A path that names no input is printed
+    /// alone, any other error with the usage text. The one place a status is chosen: `Replay.main` exits with this for
+    /// every command, and the script test runs `mutate` through it, so the statuses the test asserts are the tool's.
+    func exitStatus(of command: () throws -> Bool) -> ExitStatus {
+        do {
+            return try command() ? .passed : .finding
+        } catch let error as InputPathError {
+            FileHandle.standardError.write(Data("\(error)\n".utf8))
+        } catch {
+            FileHandle.standardError.write(Data("\(error)\n\(usageText)".utf8))
+        }
+        return .refused
+    }
+
+    /// `WatchwordFuzz mutate <target> <arguments>` once the target is known: builds the run
+    /// (`MutateRun(target:arguments:)`), reads its corpus (`files(under:)`), and runs it through `body` with the
+    /// mutations `mutations` draws from that corpus for the run's seed; false on a finding. Throws, before any input
+    /// runs, on bad arguments or a path that names no input. `Replay.main` and the script test both call it. `grace`
+    /// is the script test's alone (nil keeps the run's 10 seconds, which is what the tool runs with).
+    func mutate(
+        target: String, arguments: [String], grace: Duration? = nil,
+        mutations: (_ seed: UInt64, _ corpus: [[UInt8]]) -> () -> [UInt8], through body: ([UInt8]) -> Void
+    ) throws -> Bool {
+        var run = try MutateRun(target: target, arguments: arguments)
+        if let grace { run.grace = grace }
+        let corpus = try files(under: run.options.paths)
+        return run.run(corpus: corpus, next: mutations(run.seed, corpus.map(\.bytes)), through: body)
     }
 
     /// How long `mutate` runs: a number of mutations, which replays exactly, or seconds of wall-clock time (`112s`, a
@@ -112,7 +164,7 @@
         /// the corpus has replayed, a run with a time budget ends within its share plus the timeout plus 10 seconds.
         /// The corpus itself replays in full whatever the budget, each seed bounded the same way; today's corpora (at
         /// most 8 seeds, none slower than a second) replay well inside a share. `init(target:arguments:)` leaves it
-        /// at this default, which is what `mutate` runs with; only the script test shortens it afterwards.
+        /// at this default, which is what `mutate` runs with unless the script test passes a shorter one.
         var grace = Duration.seconds(10)
 
         /// `mutate`'s arguments after the target: `<budget> <seed> [options] <paths>`. The one way a run is built, by
@@ -307,7 +359,7 @@
                             bounded by the same timeout: \(replay(of: running))
 
                             """.utf8))
-                    _exit(1)
+                    _exit(ExitStatus.finding.rawValue)
                 }
             }
         }

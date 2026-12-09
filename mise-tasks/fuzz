@@ -30,6 +30,13 @@
 # inside it) stops `replay` and `mutate` with exit status 2 before anything runs, so a replay from the wrong directory
 # cannot pass by running nothing. An input past the timeout, or one that never returns, prints its own replay
 # command, with the exact count.
+#
+# A target that fails is reported by what its exit status means in the mode that ran it, with the files its run wrote
+# to artifacts/ (or "nothing written"): the fallback exits 1 on a finding (written out when an input ran past the
+# timeout, only named when the watchdog ended one that never returned), 2 when it refused to run anything (a path that
+# names no input, bad arguments), and dies by the signal of a trap, writing nothing; libFuzzer writes the input and
+# exits 70 on a timeout, 71 out of memory and 77 on a crash, 1 on an error of its own, and dies by a signal only where
+# it has no handler (SIGKILL). Any of them fails the run.
 set -euo pipefail
 
 if [ ! -d Fuzz ]; then
@@ -69,7 +76,50 @@ swiftc -sanitize=fuzzer -parse-as-library -o "$probe/probe" "$probe/probe.swift"
 mkdir -p artifacts
 per_target=$((usage_max_total_time / ${#targets[@]}))
 [ "$per_target" -ge 1 ] || per_target=1
-failed=()
+findings=() refused=() crashed=() failed=()
+
+# What a target's run wrote to artifacts/: the files changed after it began, so that neither an earlier run's files nor
+# a guess from the exit status is reported as this run's (a fallback finding writes the input only when it ran past
+# the timeout; libFuzzer writes nothing when no input was running). The marker sits beside artifacts/, on the same file
+# system, and file times move in ticks (a few milliseconds on Linux, whose clock for them is coarse): each target waits
+# for the tick after its marker's, so whatever it writes is newer than the marker, and what an earlier target wrote is
+# not.
+mkdir -p Fuzz/.build
+marker=Fuzz/.build/fuzz-target-began
+begin_target() {
+  touch "$marker"
+  until touch Fuzz/.build/fuzz-tick && [ -n "$(find Fuzz/.build/fuzz-tick -newer "$marker")" ]; do :; done
+}
+written() {
+  find artifacts -mindepth 1 -maxdepth 1 -type f -newer "$marker" | LC_ALL=C sort | paste -sd ' ' -
+}
+
+# Sorts a target by its exit status ($2) in the mode that ran it ($3: fallback or libfuzzer); see the header.
+sort_target() {
+  local name=$1 status=$2 mode=$3 files signal replay_by_time
+  [ "$status" -eq 0 ] && return 0
+  files=$(written)
+  if [ "$status" -gt 128 ]; then
+    signal=$(kill -l "$((status - 128))" 2> /dev/null || echo unknown)
+    signal="signal $((status - 128)), SIG${signal#SIG}"
+    if [ -n "$files" ]; then
+      crashed+=("$name ($signal; $files)")
+    elif [ "$mode" = fallback ]; then
+      # No crash handler in the fallback: the replay by time is the way back to the input (the header says why).
+      replay_by_time="WatchwordFuzz mutate $name $((per_target * 10))s $usage_seed --timeout 30 Fuzz/Corpus/$name"
+      crashed+=("$name ($signal, nothing written; replay it by time: $replay_by_time)")
+    else
+      crashed+=("$name ($signal, nothing written)")
+    fi
+  elif [ "$mode:$status" = fallback:2 ]; then
+    refused+=("$name (exit status 2, ${files:-nothing written}; the log names the path or argument refused)")
+  elif [ "$mode:$status" = fallback:1 ] || [ "$mode:$status" = libfuzzer:70 ] || [ "$mode:$status" = libfuzzer:71 ] \
+    || [ "$mode:$status" = libfuzzer:77 ]; then
+    findings+=("$name (${files:-nothing written; the log names the input and its replay command})")
+  else
+    failed+=("$name (exit status $status, ${files:-nothing written})")
+  fi
+}
 
 if [ "$libfuzzer" = true ]; then
   # Its own scratch path: the sanitised objects must not replace the replay build's.
@@ -81,10 +131,13 @@ if [ "$libfuzzer" = true ]; then
     echo "===== fuzz $name (${per_target}s) ====="
     mkdir -p "$usage_corpus/$name" "Fuzz/Corpus/$name"
     # Swift's own crash reporter is switched off so that libFuzzer's handler sees the trap and writes the input out.
+    begin_target
+    status=0
     SWIFT_BACKTRACE=enable=no WATCHWORD_FUZZ_TARGET="$name" "$fuzzer" "$usage_corpus/$name" "Fuzz/Corpus/$name" \
       -max_total_time="$per_target" -artifact_prefix="artifacts/$name-" -rss_limit_mb=4096 -timeout=30 \
       -max_len="$usage_max_len" -print_final_stats=1 \
-      || failed+=("$name")
+      || status=$?
+    sort_target "$name" "$status" libfuzzer
   done
 else
   message="This toolchain has no libFuzzer runtime ($(head -n 1 "$probe/log"))"
@@ -102,13 +155,27 @@ else
   # second), a target ends within its share + 40 s.
   for name in "${targets[@]}"; do
     echo "===== replay and mutate $name (${per_target}s, seed $usage_seed) ====="
+    begin_target
+    status=0
     "$replay" mutate "$name" "${per_target}s" "$usage_seed" --timeout 30 --artifact-prefix "artifacts/$name-" \
-      "Fuzz/Corpus/$name" || failed+=("$name")
+      "Fuzz/Corpus/$name" || status=$?
+    sort_target "$name" "$status" fallback
   done
 fi
 
-if [ "${#failed[@]}" -gt 0 ]; then
-  echo "::error::Fuzz targets with findings: ${failed[*]} (inputs in artifacts/)"
+# One line per kind of failure, each target with what its run wrote (bash 3.2: an empty array is not expanded).
+report() {
+  local heading=$1 line="" entry
+  shift
+  [ "$#" -gt 0 ] || return 0
+  for entry in "$@"; do line="${line:+$line, }$entry"; done
+  echo "::error::$heading: $line"
+}
+report "Fuzz targets with findings" ${findings[@]+"${findings[@]}"}
+report "Fuzz targets refused before any input ran" ${refused[@]+"${refused[@]}"}
+report "Fuzz targets that crashed" ${crashed[@]+"${crashed[@]}"}
+report "Fuzz targets that failed" ${failed[@]+"${failed[@]}"}
+if [ $((${#findings[@]} + ${#refused[@]} + ${#crashed[@]} + ${#failed[@]})) -gt 0 ]; then
   exit 1
 fi
 echo "No findings in: ${targets[*]}"
