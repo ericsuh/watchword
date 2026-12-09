@@ -22,9 +22,11 @@
 # (CLAUDE.md, "Flaky tests are bugs"): every test that failed and then did not (passed, or was skipped or an expected
 # failure) is reported by flaky-tests.py, from the result bundle (`xcresulttool get test-results tests`) and
 # xcodebuild's output together (the run fails where they disagree, and where either cannot be read or is in a form it
-# does not know): a `Flaky test` annotation each, a "Flaky tests (passed only on retry)" section in $GITHUB_STEP_SUMMARY
-# when it is set, and <results>/flaky-tests.txt, which CI uploads with the result bundles, beside the raw tree it was
-# read from (<results>/<platform>.tests.json, kept with --results whether retrying or not) and xcresulttool-version.txt.
+# does not know, except that a run xcodebuild failed in which neither names a test gets one plain line saying no test
+# ran, and fails on xcodebuild's status): a `Flaky test` annotation each, a "Flaky tests (passed only on retry)" section
+# in $GITHUB_STEP_SUMMARY when it is set, and <results>/flaky-tests.txt, which CI uploads with the result bundles,
+# beside the raw tree it was read from (<results>/<platform>.tests.json, kept with --results whether retrying or not)
+# and xcresulttool-version.txt.
 # The run passes on a retried test only if the known-flakes list (mise-tasks/test/known-flakes.txt) names it with
 # the branch or issue fixing its root cause, in an entry no more than 14 days old; any other fails it, with an error
 # saying to fix the test, list it or renew its entry.
@@ -97,7 +99,9 @@ run_tests() { # run_tests <action> <scheme> <destination> <result bundle name> <
   if [ -n "$results" ]; then save_test_tree "$name"; fi
   # Whether or not the run passed: a run that failed for one test can hold another that passed only on its retry. A
   # retried pass of a test the list does not name, or a report that cannot be trusted, fails the run.
-  if [ "$retrying" = true ]; then report_flaky "$name" || status=1; fi
+  # A run that failed with no test named in either source (it did not compile, or its runner never started) is
+  # said to be one in a plain line, not called a flaky-test problem; a run that passed must still be read.
+  if [ "$retrying" = true ]; then report_flaky "$name" "$status" || status=1; fi
   return "$status"
 }
 
@@ -117,13 +121,14 @@ save_test_tree() {
   fi
 }
 
-report_flaky() { # report_flaky <name>: the tests of <results>/<name>.xcresult that failed, then passed on the retry;
-  # non-zero unless each is a listed known flake and the bundle and the output agree
-  local name="$1" tests=() here
+report_flaky() { # report_flaky <name> <the test run's status>: the tests of <results>/<name>.xcresult that failed, then
+  # passed on the retry; non-zero unless each is a listed known flake and the bundle and the output agree
+  local name="$1" status="$2" tests=() here
   here="$(dirname "${BASH_SOURCE[0]}")"
   if [ -s "$results/$name.tests.json" ]; then tests=(--tests "$results/$name.tests.json"); fi
   python3 -I -B "$here/flaky-tests.py" --platform "$name" --log "$results/$name.log" --out "$results/flaky-tests.txt" \
-    --known-flakes "${usage_known_flakes:-$here/../test/known-flakes.txt}" ${tests[@]+"${tests[@]}"}
+    --known-flakes "${usage_known_flakes:-$here/../test/known-flakes.txt}" --xcodebuild-status "$status" \
+    ${tests[@]+"${tests[@]}"}
 }
 
 resolve_packages

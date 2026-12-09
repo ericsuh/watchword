@@ -356,6 +356,8 @@ if "-derivedDataPath" in arguments and os.environ.get("STUB_PRODUCTS"):
         os.makedirs(os.path.dirname(target), exist_ok=True)
         with open(target, "wb") as handle:
             handle.write(contents.encode("latin-1"))
+if arguments[0] in ("test", "test-without-building") and os.environ.get("STUB_TEST_EXIT"):
+    sys.exit(int(os.environ["STUB_TEST_EXIT"]))  # the tests fail, the build (build-for-testing) does not
 sys.exit(int(os.environ.get("STUB_EXIT", "0")))
 '''
 

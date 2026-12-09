@@ -1835,7 +1835,12 @@ run, and its strict build skips with a warning on a compiler older than Swift 6.
   report is the union of the tree and xcodebuild's output, and the leg fails where they disagree about a test both
   mention, and where either cannot be read or is in a form the report does not know: one real retried run has gone
   through both parsers (Mac run 48253798933, macOS on Xcode 27, which both read correctly), too little to trust either
-  alone, and what the readable one shows is still reported. A test needed
+  alone, and what the readable one shows is still reported. A run xcodebuild failed in which neither source names a
+  test (a scheme that did not compile, a runner that died bootstrapping) is not a flaky-test question: one plain line
+  says so, with no annotation, and the leg fails on xcodebuild's status (merge-gate review of PR #26, round 7). A
+  source names no test only in a form the report knows (no tree printed, or a known tree holding no test suite, case
+  or run; an output with no line of any test's activity), so a run that did run tests and whose format changed still
+  gets the errors, as does every run xcodebuild passed. A test needed
   the retry when it has a failed run and a run that did not fail, whatever that was (passed, skipped, an expected
   failure, any other result): only a failure makes a second run, so each is reported (merge-gate review of PR #26,
   round 4: a failure then a skip was in neither report). The list excuses only a retry that passed or ended as an
