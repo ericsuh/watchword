@@ -24,6 +24,7 @@ import io
 import json
 import os
 import platform
+import re
 import shutil
 import signal
 import subprocess
@@ -528,6 +529,11 @@ class MutateTaskTests(MutateTaskTestCase):
         self.assertEqual(details["no-match"], "find matches 0 times in HEAD's file, not once")
         self.assertEqual(details["ran-nothing"], "the filter's baseline did not pass unmutated: the filter ran no test "
                          "(its xUnit files name no test that passed)")
+        self.assertEqual({entry["name"]: entry.get("log") for entry in self.results()["mutants"]}, {
+            "killed": "mutant-1-killed.log", "survived": "mutant-2-survived.log",
+            "build-failed": "mutant-3-build-failed.log", "not-unique": None, "no-match": None,
+            "ran-nothing": "mutant-6-ran-nothing.log",
+        }, "each mutant's files are named by its place in the file, which no other mutant's can be")  # fmt: skip
         self.assertIn("::error::1 mutants survived: survived", result.stdout)
         self.assertIn("::error::4 mutants reached no verdict: build-failed (BUILD-FAILED), not-unique (ERROR), "
                       "no-match (ERROR), ran-nothing (ERROR)", result.stdout)
@@ -814,6 +820,9 @@ class MutantsFileTests(MutateTaskTestCase):
             ([], "between 1 and 500 mutants"),
             ('{"mutants": [], "extra": 1}', 'expected one object with one key, "mutants"'),
             ("not json", "cannot read"),
+            ([mutant("Same", "return 42  // ANSWER", "return 41"), mutant("x", "return 42  // ANSWER", "return 40"),
+              mutant("same", "return 42  // ANSWER", "return 39")],
+             "mutant 3: name 'same' differs only in case from mutant 1's; names must be unique ignoring case"),
         ]
         for mutants, message in cases:
             with self.subTest(message=message):
@@ -1132,8 +1141,8 @@ class KillEvidenceTests(MutateTaskTestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("reached no verdict: crash (ERROR), outside (ERROR), lies (ERROR)", result.stdout)
         logs = sorted(os.listdir(self.path("results.logs")))
-        self.assertIn("mutant-xctest.xml", logs)
-        self.assertIn("mutant-xctest-swift-testing.xml", logs)
+        self.assertIn("mutant-2-xctest.xml", logs)
+        self.assertIn("mutant-2-xctest-swift-testing.xml", logs)
 
     def test_a_known_flake_failing_is_not_a_kill(self):
         tasks = self.path("tasks")
@@ -1174,10 +1183,10 @@ class RealOutputTests(MutateTaskTestCase):
         super().setUp()
         self.install("swift", REAL_SWIFT)
 
-    def run_real(self, plan, *mutants):
+    def run_real(self, plan, *mutants, jobs=None):
         with open(os.path.join(self.home, "real.json"), "w", encoding="utf-8") as handle:
             json.dump({"runs": REAL_RUNS, "plan": plan}, handle)
-        result = self.mutate(list(mutants), "--report-only")
+        result = self.mutate(list(mutants), "--report-only", *(["--jobs", str(jobs)] if jobs else []))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         details = {entry["name"]: entry["detail"] for entry in self.results()["mutants"]}
         baselines = {entry["filter"]: entry["detail"] for entry in self.results()["baseline"]}
@@ -1224,6 +1233,34 @@ class RealOutputTests(MutateTaskTestCase):
         self.assertEqual(details["half"], "ran 1 fewer tests than its baseline (MiniTests.XT/testAnswer did not pass "
                          "again): not a survival")
         self.assertEqual(baselines["MiniTests.XT|MiniTests.ST"], "passed: 1 XCTest, 1 Swift Testing tests")
+
+    def test_each_mutant_is_judged_and_kept_from_files_of_its_own(self):
+        """Merge-gate review of PR #26, round 4, its reproduction: a mutant's files were `mutant-<name>.xml` and
+        `mutant-<name>-swift-testing.xml`, so mutant `a-swift-testing`'s XCTest file was mutant `a`'s Swift Testing
+        file. With two jobs the runs raced over it (one mutant could be judged from the other's file), and whichever
+        wrote last, one mutant's kept evidence was the other's. Each mutant's files now carry its place in the file."""
+        statuses, details, baselines = self.run_real(
+            {"MiniTests.ST": {"head": "st-head", "mutated": "st-wrong"},
+             "MiniTests.XT": {"head": "xct-head", "mutated": "xct-head"}},
+            mutant("a", "return 42  // ANSWER", "return 41", filter="MiniTests.ST"),
+            mutant("a-swift-testing", "return 42  // ANSWER", "return 42", filter="MiniTests.XT"),
+            jobs=2,
+        )  # fmt: skip
+        self.assertEqual(statuses, {"a": "KILLED", "a-swift-testing": "SURVIVED"})
+        stems = {entry["name"]: entry["log"][:-len(".log")] for entry in self.results()["mutants"]}
+
+        def cases(name):
+            return set(re.findall(r'<testcase classname="([^"]+)" name="([^"]+)"', self.read("results.logs", name)))
+
+        # Each mutant's files, found from its own result: its XCTest file and its Swift Testing file hold its run.
+        a, other = stems["a"], stems["a-swift-testing"]
+        self.assertEqual(cases(a + "-swift-testing.xml"), {("MiniTests.ST", "answerIsRight()")})
+        self.assertIn("<failure", self.read("results.logs", a + "-swift-testing.xml"), "a's own failed run")
+        self.assertEqual(cases(a + ".xml"), set())
+        self.assertEqual(cases(other + ".xml"), {("MiniTests.XT", "testAnswer")},
+                         "a-swift-testing's XCTest file holds its own passed run, not a's Swift Testing results")
+        self.assertEqual(cases(other + "-swift-testing.xml"), set())
+        self.assertEqual(stems, {"a": "mutant-1-a", "a-swift-testing": "mutant-2-a-swift-testing"})
 
     def test_a_crash_swiftpm_names_is_a_kill_and_one_it_cannot_is_an_error(self):
         """Under `--parallel` an XCTest test runs in a process of its own, and SwiftPM records its crash as that test's
@@ -1294,7 +1331,7 @@ class ResultsPathTests(MutateTaskTestCase):
             report = json.load(handle)
         self.assertTrue(report["source_unchanged"])
         self.assertEqual(report["tool"], load_module().TOOL)
-        self.assertTrue(os.path.isfile(os.path.join(self.checkout, "out", "res.logs", "mutant-killed.log")))
+        self.assertTrue(os.path.isfile(os.path.join(self.checkout, "out", "res.logs", "mutant-1-killed.log")))
 
     def test_a_change_beside_the_results_is_still_caught(self):
         result = self.mutate([mutant("touch", "return 42  // ANSWER", "return 41", filter="Touch")],
@@ -1461,8 +1498,27 @@ class ResultsPathTests(MutateTaskTestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(sorted(os.listdir(self.path("results.logs"))), [
             ".watchword-mutate-logs", "baseline-1-swift-testing.xml", "baseline-1.log", "baseline-1.xml",
-            "mutant-second-swift-testing.xml", "mutant-second.log", "mutant-second.xml",
+            "mutant-1-second-swift-testing.xml", "mutant-1-second.log", "mutant-1-second.xml",
         ])  # fmt: skip
+
+    def test_the_files_of_a_mutant_with_the_longest_name_are_a_run_s(self):
+        """`mutant-<n>-` and an 80-character name: a run's files, so the next run empties the directory."""
+        longest = [mutant("n" * 80, "return 42  // ANSWER", "return 41  // KILLME")]
+        self.mutate(longest)
+        self.assertIn("mutant-1-" + "n" * 80 + "-swift-testing.xml", os.listdir(self.path("results.logs")))
+        result = self.mutate(longest)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_a_logs_directory_of_a_run_before_round_4_is_emptied(self):
+        """Before round 4 a mutant's files were named `mutant-<name>.*`; a logs directory a run left then (its marker
+        the tool's) is emptied and used again, not refused."""
+        self.mutate([mutant("first", "return 42  // ANSWER", "return 41  // KILLME")])
+        for suffix in (".log", ".xml", "-swift-testing.xml"):
+            os.rename(self.path("results.logs", "mutant-1-first" + suffix),
+                      self.path("results.logs", "mutant-first" + suffix))
+        result = self.mutate([mutant("second", "return 42  // ANSWER", "return 40  // KILLME")])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("mutant-first.log", os.listdir(self.path("results.logs")))
 
 
 class SharedSlotsTests(MutateTaskTestCase):

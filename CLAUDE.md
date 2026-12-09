@@ -1389,12 +1389,16 @@ skipped this step kept adding bugs to the mechanisms they introduced; rounds tha
   showed. The app report (`mise-tasks/app/flaky-tests.py`) reads the result bundle's tree and xcodebuild's output
   together and fails where they disagree, and where either cannot be read or is in a form it does not know (a node
   type outside Xcode's published schemas, named with where it is in the tree; no test case; no XCTest result line):
-  neither is trusted alone. Every run prints the tree's node types and skeleton to the log, so a CI log holds a real
-  tree; the node-type list stays unproven until the app-test legs pass with it.
+  neither is trusted alone. A retried app test needed its retry when it failed and then did not fail, whether it passed,
+  was skipped or ended as an expected failure: only a failure makes a second run, so each is reported and counts only
+  if listed. Every run prints the tree's node types and skeleton to the log, so a CI log holds a real tree; the
+  node-type list, the shape of a retry in the tree and the output's line forms stay unproven until a Mac run retries a
+  test, and the package re-run, run for real only on Linux, until a macOS leg runs it.
 - **Mutation checks** run with `mise run test:mutate <mutants.json>`, never by editing a checkout: an agent that
   mutated a worktree in place and was interrupted (a container restart) left the mutant there. The file lists each
-  mutant's `name`, `file`, exact `find` (it must match exactly once in HEAD's file, or the mutant is an ERROR), `replace`
-  and the `filter` (a `swift test --filter` regex) that should kill it. Each runs in a slot, a copy of HEAD under
+  mutant's `name` (unique ignoring case), `file`, exact `find` (it must match exactly once in HEAD's file, or the mutant
+  is an ERROR), `replace` and the `filter` (a `swift test --filter` regex) that should kill it. Each runs in a slot, a
+  copy of HEAD under
   `${XDG_CACHE_HOME:-~/.cache}/watchword-mutate-slots/<repository>-<hash>/`, shared by the repository's worktrees,
   `--jobs N` at a time (default half the cores, at most 4). Every filter is first run unmutated (its baseline, always):
   a mutant whose baseline failed is an ERROR, never a kill. Verdicts come from the run's xUnit files alone, never the
@@ -1415,7 +1419,9 @@ skipped this step kept adding bugs to the mechanisms they introduced; rounds tha
   holds or is inside the checkout, its git directory or a worktree is refused. The results go only to a new file or over
   the tool's own earlier results (it carries `"tool"`), never in a git directory, over a tracked path or through a link,
   and a logs directory is emptied only if a run made it (its marker, JSON naming the tool and the user, verified like a
-  slot's, and nothing but a run's files). Slots made under `$TMPDIR` before round 2 are not found: remove them by hand.
+  slot's, and nothing but a run's files). A mutant's log and xUnit files there are `mutant-<n>-<name>.*`, n its place in
+  the file, so no two mutants share a file, whatever their names or the file system's case folding. Slots made under
+  `$TMPDIR` before round 2 are not found: remove them by hand.
   Slots are kept warm between runs and locked while one uses them: a `.build` moved to another path rebuilds everything,
   so a new slot pays one full build (4 to 5 minutes on four cores) and a warm one only the incremental build of the
   mutated module and its dependents (6 to 20 s a mutant in `WatchwordSync`); on four cores two warm slots ran nine

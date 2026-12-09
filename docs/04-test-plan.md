@@ -1750,8 +1750,12 @@ run, and its strict build skips with a warning on a compiler older than Swift 6.
   the first run: an adversarial suite that failed there is an error whatever its re-run showed (the re-run's pass is
   printed as diagnosis), as is one missing, skipped, or reported two ways. Both toolchains write the Swift Testing
   xUnit file the re-run needs: at b7aedac, `Package tests (Xcode 16.4 / macOS 15)` (job 147301930680) and mac-run
-  48014824309 printed `xUnit file written: test-output.xunit-swift-testing.xml`; a toolchain that wrote none would
-  not re-run a Swift Testing failure, which fails closed.
+  48014824309 (Xcode 16.4), and `Package tests (Xcode 27 / macOS 27)` (job 147301930652, Xcode 27.0, log lines
+  70807-70808), printed `xUnit file written: test-output.xunit.xml` and `xUnit file written:
+  test-output.xunit-swift-testing.xml`; a toolchain that wrote none would not re-run a Swift Testing failure, which
+  fails closed. The re-run itself has run for real only on Linux (Swift 6.4.1, a package with a failing-once test of
+  each framework and an adversarial one, merge-gate review of PR #26, round 4): it is unverified on macOS until a
+  macOS `package-tests` leg runs it at this branch's head.
 - `adversarial-tests`: the adversarial suite alone, so that a regression in the security suite is
   visible as its own red check; fails if any area's suite is missing, any of its tests skipped, or any failed: a
   failed test is re-run once, alone, for diagnosis only (`adversarial-flaky-tests.txt` names one that then passed),
@@ -1777,7 +1781,9 @@ run, and its strict build skips with a warning on a compiler older than Swift 6.
   output together, failing where they disagree, where either cannot be read or is in a form it does not know (every
   combination of a tree that is missing, not JSON, empty or of an unknown node type with an output that is missing,
   empty or names no XCTest result, and the review's `Attempt` nodes, each unknown type named with its place in the
-  tree; a skipped test and an expected failure, the two node types the newer schema adds, read), and on a retried
+  tree; a skipped test and an expected failure, the two node types the newer schema adds, read; a failure followed by
+  a skip, an expected failure or a run with no result, in the tree and in both forms of the output, reported and
+  refused unless listed, and a skip one source misses failing as a disagreement), and on a retried
   pass the known-flakes list does not name or names past its date, with `--no-retry`, `--repeat` and `ci:gate
   --repeat`); `test` and `test:adversarial` with a stand-in `swift` that prints a run's output and writes its xUnit
   files (the re-run selects exactly the failed tests and does not widen to the caller's filter, a pass only on the
@@ -1803,8 +1809,10 @@ run, and its strict build skips with a warning on a compiler older than Swift 6.
   file outside the checkout or a link, now refused; no directory removed but a slot; a removal that fails reported, exit
   1), and unmarked slots left alone; round 3's: a logs directory whose marker `test:mutate` did not write (the review's
   empty marker in a directory of the person's own) left alone, and the results' temporary file its own and never left
-  behind); and `cloud-setup.sh` with stand-ins for `curl` and `gpg` (a tarball that does not verify installs nothing and
-  tries nothing else). The job then runs the three audits that need no build, the last failing on a known-flakes entry
+  behind; round 4's: mutants `a` and `a-swift-testing` on real output, two at a time, each judged and kept from files
+  of its own (`mutant-<n>-<name>.*`, n its place in the file), and names equal ignoring case refused); and
+  `cloud-setup.sh` with stand-ins for `curl` and `gpg` (a tarball that does not verify installs nothing and tries
+  nothing else). The job then runs the three audits that need no build, the last failing on a known-flakes entry
   more than 14 days old [`lint`, `test:scripts`, `audit:actions`, `audit:mise-pins`, `audit:known-flakes`].
 - `app-tests`: `xcodebuild test` for the macOS app and the iOS simulator on `xcode-27`: one leg for macOS, and the
   iOS UI tests split over four legs that run side by side, because one simulator running them all took longer than a
@@ -1825,7 +1833,14 @@ run, and its strict build skips with a warning on a compiler older than Swift 6.
   passes on a retried pass only for a test the known-flakes list names, in date (as `package-tests` above). The
   report is the union of the tree and xcodebuild's output, and the leg fails where they disagree about a test both
   mention, and where either cannot be read or is in a form the report does not know: no real retried run has yet gone
-  through either parser, so neither is trusted alone, and what the readable one shows is still reported. The tree's
+  through either parser, so neither is trusted alone, and what the readable one shows is still reported. A test needed
+  the retry when it has a failed run and a run that did not fail, whatever that was (passed, skipped, an expected
+  failure, any other result): only a failure makes a second run, so a failure then a skip is reported and refused
+  unless listed, like a retried pass (merge-gate review of PR #26, round 4: it was in neither report). Unverified until
+  a Mac run retries a test: that Xcode 27 shows a retry as `Repetition` or `Test Case Run` nodes with these results,
+  and that its lines (a skip's `skipped (` or `skipped on '` included) match the readers; and until an `app-tests` leg
+  passes at this branch's head, that its output names XCTest results in a form they know (if not, the rule that an
+  output naming none fails the leg fails every leg, closed). The tree's
   node types are those of Xcode's published schemas for `get test-results tests` (16 in 0.1.0, 18 later: "Skip
   Message" and "Expected Failure"), taken from third-party copies of the schema because no real tree of this
   repository's could be reached when the list was written; every leg prints the tree's node types and skeleton to its

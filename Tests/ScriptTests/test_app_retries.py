@@ -184,7 +184,7 @@ class AppTestRetryTests(AppTaskTestCase):
         self.assertEqual(self.flaky_file(), f"macOS: {UNLOCK}\n")
         summary = self.read("summary.md")
         self.assertIn("### Flaky tests (passed only on retry): macOS", summary)
-        self.assertIn(f"- `{UNLOCK}`: known flake, root cause `claude/flake-unlock`", summary)
+        self.assertIn(f"- `{UNLOCK}` (passed only on retry): known flake, root cause `claude/flake-unlock`", summary)
         self.assertIn("read from the result bundle and xcodebuild's output", result.stdout)
 
     def test_a_retried_pass_of_a_test_not_on_the_list_fails_the_run_and_says_what_to_do(self):
@@ -197,7 +197,7 @@ class AppTestRetryTests(AppTaskTestCase):
                       "branch or issue that fixes it", result.stdout)
         self.assertIn("::error::App tests failed: macOS", result.stdout)
         self.assertEqual(self.flaky_file(), f"macOS: {UNLOCK}\n")
-        self.assertIn(f"- `{UNLOCK}`: **not listed: fails the run**", self.read("summary.md"))
+        self.assertIn(f"- `{UNLOCK}` (passed only on retry): **not listed: fails the run**", self.read("summary.md"))
 
     def test_the_checked_in_list_is_the_default(self):
         result = self.run_tests(usage_known_flakes=None)
@@ -210,16 +210,16 @@ class AppTestRetryTests(AppTaskTestCase):
         result = self.run_tests(tests=tree(case("testUnlock()"), case("testWrongPassword()", "Failed", "Failed"),
                                            case("testCreate()")))
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn("xcodebuild's output shows WatchwordMacUITests/OnboardingTests/testUnlock() failing, then "
-                      "passing; the result bundle does not", result.stdout)
+        self.assertIn("xcodebuild's output shows WatchwordMacUITests/OnboardingTests/testUnlock() failing, then not "
+                      "failing on its retry; the result bundle does not", result.stdout)
         self.assertEqual(self.flaky_file(), f"macOS: {UNLOCK}\n")
 
     def test_an_output_that_contradicts_the_bundle_fails_closed(self):
         self.write("output.txt", LEGACY_LOG.replace("testUnlock]' passed", "testUnlock]' failed"))
         result = self.run_tests()
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn(f"the result bundle shows {UNLOCK} failing, then passing; xcodebuild's output does not",
-                      result.stdout)
+        self.assertIn(f"the result bundle shows {UNLOCK} failing, then not failing on its retry; xcodebuild's output "
+                      "does not", result.stdout)
 
     def test_a_test_the_output_never_names_is_no_disagreement(self):
         """Swift Testing's lines name display names only, so the output is silent about such a test."""
@@ -305,7 +305,7 @@ class AppTestRetryTests(AppTaskTestCase):
         self.assertIn(f"::error title=Flaky test::macOS: {UNLOCK} passed only on retry, which does not count: "
                       f"{UNLOCK}: its known-flakes entry is 15 days old (added {old}), past the 14-day limit",
                       result.stdout)
-        self.assertIn(f"- `{UNLOCK}`: **expired entry: fails the run**", self.read("summary.md"))
+        self.assertIn(f"- `{UNLOCK}` (passed only on retry): **expired entry: fails the run**", self.read("summary.md"))
 
     def test_nothing_readable_fails_rather_than_passing_as_a_clean_bill(self):
         """No tree from the bundle, and an xcodebuild output with no test's result in it: nobody can say that no
@@ -489,6 +489,75 @@ class FlakyHelperTests(support.ScriptTestCase):
         result = self.helper(tree(skipped, unlock))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.flaky(), f"macOS: {UNLOCK}\n")
+
+    def test_a_failure_then_a_skip_or_an_expected_failure_needed_the_retry(self):
+        """Merge-gate review of PR #26, round 4: a test whose first run failed and whose retry was skipped (an XCTSkip a
+        failed first run can trigger) or ended as an expected failure was in neither report, and the leg could go green
+        with the failure absorbed. A test runs twice only because its first run failed, so any run after a failure that
+        did not fail means the test needed the retry: reported, and counted only for a listed test, as a retried pass
+        is. Both readers see it, in either form of xcodebuild's lines."""
+        legacy = ("Test Case '-[WatchwordMacUITests.OnboardingTests {0}]' failed (3.101 seconds).\n"
+                  "Test Case '-[WatchwordMacUITests.OnboardingTests {0}]' skipped (0.101 seconds).\n")
+        current = ("Test case 'OnboardingTests.{0}()' failed on 'My Mac - Watchword (4242)' (3.1 seconds)\n"
+                   "Test case 'OnboardingTests.{0}()' skipped on 'My Mac - Watchword (4242)' (0.1 seconds)\n")
+        for form, lines in (("legacy", legacy), ("current", current)):
+            with self.subTest(form=form, listed=True):
+                if os.path.exists(self.path("flaky.txt")):
+                    os.remove(self.path("flaky.txt"))
+                result = self.helper(tree(case("testUnlock()", "Failed", "Skipped")), log=lines.format("testUnlock"))
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn(f"::warning title=Flaky test::macOS: {UNLOCK} failed, then was skipped on its retry (a "
+                              "known flake; root cause: claude/flake-unlock)", result.stdout)
+                self.assertEqual(self.flaky(), f"macOS: {UNLOCK}\n")
+                self.assertIn(f"- `{UNLOCK}` (failed, then was skipped on its retry): known flake",
+                              self.read("summary.md"))
+            with self.subTest(form=form, listed=False):
+                os.remove(self.path("flaky.txt"))
+                result = self.helper(tree(case("testExport()", "Failed", "Skipped")), log=lines.format("testExport"))
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("::error title=Flaky test::macOS: WatchwordMacUITests/OnboardingTests/testExport() "
+                              "failed, then was skipped on its retry, which does not count: it is not in", result.stdout)
+                self.assertEqual(self.flaky(), "macOS: WatchwordMacUITests/OnboardingTests/testExport()\n")
+        os.remove(self.path("flaky.txt"))
+        expected = tree(case("testExport()", "Failed", "Expected Failure"))
+        result = self.helper(expected, log=LEGACY_LOG.replace("testUnlock", "testExport"))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("testExport() failed, then ended as an expected failure on its retry, which does not count",
+                      result.stdout)
+        os.remove(self.path("flaky.txt"))
+        unknown = case("testExport()", "Failed", "Passed")
+        del unknown["children"][1]["result"]
+        result = self.helper(tree(unknown), log=LEGACY_LOG.replace("testUnlock", "testExport"))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("testExport() failed, then ended as None on its retry, which does not count", result.stdout)
+
+    def test_a_test_skipped_without_a_failure_did_not_need_the_retry(self):
+        """AutoFillSettingsTests skips unconditionally: one run, skipped, no failure, nothing to report."""
+        skipped = case("testEnableAutoFillProvider()", "Skipped")
+        log = ("Test Case '-[WatchwordMacUITests.OnboardingTests testEnableAutoFillProvider]' skipped (0.4 seconds).\n"
+               + PASSING_LOG)
+        result = self.helper(tree(skipped, case("testCreate()")), log=log)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.flaky(), "")
+        self.assertIn("macOS: no test passed only on retry", result.stdout)
+
+    def test_a_skipped_retry_one_source_misses_fails_closed(self):
+        """The tree shows a failure and a skipped retry, and the output names only the failure (a skip line in a form
+        the reader does not know): a disagreement, and the run fails. The other way round too."""
+        only_failure = "Test Case '-[WatchwordMacUITests.OnboardingTests testUnlock]' failed (3.101 seconds).\n"
+        result = self.helper(tree(case("testUnlock()", "Failed", "Skipped")), log=only_failure)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(f"the result bundle shows {UNLOCK} failing, then not failing on its retry; xcodebuild's output "
+                      "does not", result.stdout)
+        both = only_failure + "Test Case '-[WatchwordMacUITests.OnboardingTests testUnlock]' skipped (0.1 seconds).\n"
+        result = self.helper(tree(case("testUnlock()", "Failed", "Failed")), log=both)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(f"xcodebuild's output shows {UNLOCK} failing, then not failing on its retry; the result bundle "
+                      "does not", result.stdout)
+        result = self.helper(None, log=both)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(f"::error title=Flaky test::macOS: {UNLOCK} failed, then was skipped on its retry, by the one "
+                      "source that could be read", result.stdout)
 
     def test_an_unknown_node_type_is_named_with_where_it_is(self):
         """A CI failure on a format this parser does not know says which type, and where, at once."""

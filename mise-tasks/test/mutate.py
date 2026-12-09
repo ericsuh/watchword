@@ -12,7 +12,8 @@ The mutants file is JSON, one object with one key:
                   "filter": "WatchwordSyncTests.ItemMergeTests"}]}
 
 `find` must occur exactly once (overlaps counted) in the file as HEAD has it; anything else is an ERROR for that
-mutant, never a guess. `filter` is the `swift test --filter` regex whose tests should kill the mutant.
+mutant, never a guess. `filter` is the `swift test --filter` regex whose tests should kill the mutant. Names are unique
+ignoring case (a file with two names that differ only in case is refused).
 
 The rule (CLAUDE.md, "Tests", "Mutation checks"; docs/04-test-plan.md §7): a mutation check never edits the checkout
 it is run from, and every mutant starts from HEAD. So:
@@ -46,7 +47,9 @@ it is run from, and every mutant starts from HEAD. So:
     holding `HEAD`, `objects` and `refs`), by creating a file beside it (`mkstemp`) and renaming it into place; the
     logs directory is made by the run, or is one whose marker (`.watchword-mutate-logs`) is checked as a slot's is (a
     regular file of the user's, not a link, whose JSON names the tool and the user's uid) and that holds only a run's
-    files, which are removed one by one. Neither may be a tracked path.
+    files, which are removed one by one. Neither may be a tracked path. A run's files there are named by their
+    baseline's or mutant's place, `baseline-<n>.*` and `mutant-<n>-<name>.*` (LOG_NAME), so no two share a file on a
+    case-sensitive or a case-insensitive file system, and each mutant is judged from its own run's files (round 4).
 - Why warm slots: a build is keyed by absolute paths. Measured with Swift 6.4 on Linux (Swift Build), a `.build`
   copied to another path rebuilds every task (about 790 to 1,300 of them, 3 to 7.5 minutes on four cores), and a
   copied clang module cache fails the build outright ("was compiled with module cache path ..."). So a new slot is
@@ -167,7 +170,14 @@ LOGS_MARKER = ".watchword-mutate-logs"
 # What round 2 wrote there, accepted (and rewritten as JSON) so that a logs directory of a run in flight when round 3
 # landed is not refused: it names the tool, and is checked as a file the same way.
 LOGS_MARKER_ROUND_2 = b"watchword test:mutate: logs of one run, replaced by the next\n"
-LOG_NAME = re.compile(r"^(baseline-[0-9]+|mutant-[A-Za-z0-9][A-Za-z0-9._-]{0,79})(\.log|\.xml|-swift-testing\.xml)$")
+# What a run writes in its logs directory: `<stem>.log`, `<stem>.xml` (XCTest) and `<stem>-swift-testing.xml` (Swift
+# Testing, SwiftPM's name beside the first), the stem `baseline-<n>` or `mutant-<n>-<name>`, n the filter's or the
+# mutant's place (merge-gate review of PR #26, round 4: with the name alone as the stem, mutant `X-swift-testing`'s
+# XCTest file was mutant `X`'s Swift Testing file, and on a case-insensitive file system `A` and `a` shared all three).
+# A file's name gives its kind and number, which no case folding changes, so no two baselines or mutants of a run can
+# share a file. `mutant-<name>` is what runs before round 4 wrote: accepted, so their logs directories are emptied.
+LOG_NAME = re.compile(r"^(baseline-[0-9]+|mutant-([1-9][0-9]{0,2}-)?[A-Za-z0-9][A-Za-z0-9._-]{0,79})"
+                      r"(\.log|\.xml|-swift-testing\.xml)$")
 MAX_RESULTS_BYTES = 64 << 20
 
 
@@ -221,7 +231,7 @@ def load_mutants(path, tree):
         raise Refused(f"cannot read {path}: {error}")
     if not isinstance(document, dict) or set(document) != {"mutants"} or not isinstance(document["mutants"], list):
         raise Refused(f'{path}: expected one object with one key, "mutants", a list')
-    mutants, names = document["mutants"], set()
+    mutants, names, folded = document["mutants"], set(), {}
     if not mutants or len(mutants) > 500:
         raise Refused(f"{path}: between 1 and 500 mutants, not {len(mutants)}")
     for number, mutant in enumerate(mutants, 1):
@@ -232,7 +242,13 @@ def load_mutants(path, tree):
             raise Refused(f"{where}: every value is a string")
         if not NAME.match(mutant["name"]) or mutant["name"] in names:
             raise Refused(f"{where}: name {mutant['name']!r} is not a unique [A-Za-z0-9._-] name of 1 to 80")
+        if mutant["name"].lower() in folded:
+            # Two names a case-insensitive file system (macOS's default) and a reader cannot tell apart are one
+            # mutant's name twice (merge-gate review of PR #26, round 4).
+            raise Refused(f"{where}: name {mutant['name']!r} differs only in case from mutant "
+                          f"{folded[mutant['name'].lower()]}'s; names must be unique ignoring case")
         names.add(mutant["name"])
+        folded[mutant["name"].lower()] = number
         file = mutant["file"]
         if file != os.path.normpath(file) or file.startswith(("/", "../")) or file not in tree:
             raise Refused(f"{where}: {file!r} is not a file HEAD tracks, written relative to the checkout")
@@ -995,8 +1011,10 @@ class Runner:
         self.baseline[filter] = result
         return result
 
-    def run_mutant(self, mutant, original):
-        log = self.logfile("mutant", mutant["name"])
+    def run_mutant(self, mutant, original, number):
+        """number: the mutant's place in the mutants file, which makes its files' stem `mutant-<number>-<name>` its own
+        (LOG_NAME)."""
+        log = self.logfile("mutant", f"{number}-{mutant['name']}")
         result = {key: mutant[key] for key in ("name", "file", "filter")}
         result["log"] = os.path.basename(log)
         baseline = self.baseline.get(mutant["filter"], {})
@@ -1387,7 +1405,9 @@ def main(arguments):
         if filters:
             for result in runner.pool([lambda f=f, n=n: runner.run_baseline(f, n) for n, f in enumerate(filters, 1)]):
                 print(f"baseline {result['filter']}: {result['detail']}")
-        for result in runner.pool([lambda m=m: runner.run_mutant(m, originals[m["file"]]) for m in runnable]):
+        places = {m["name"]: number for number, m in enumerate(mutants, 1)}
+        for result in runner.pool([lambda m=m: runner.run_mutant(m, originals[m["file"]], places[m["name"]])
+                                   for m in runnable]):
             results[result["name"]] = result
             print(f"{result['name']}: {result['status']} ({result['detail']})")
     except KeyboardInterrupt:

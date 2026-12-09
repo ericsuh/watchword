@@ -19,14 +19,15 @@
 # task fails unless they are the pinned commits, whatever the tests said.
 #
 # A failed test is run once more (`-retry-tests-on-failure -test-iterations 2`). The retry is a safety net, not a fix
-# (CLAUDE.md, "Flaky tests are bugs"): every test that failed and then passed is reported by flaky-tests.py, from the
-# result bundle (`xcresulttool get test-results tests`) and xcodebuild's output together (the run fails where they
-# disagree, and where either cannot be read or is in a form it does not know): a `Flaky test` annotation each, a "Flaky
-# tests (passed only on retry)" section in $GITHUB_STEP_SUMMARY when it is set, and <results>/flaky-tests.txt, which CI
-# uploads with the result bundles, beside the raw tree it was read from (<results>/<platform>.tests.json, kept with
-# --results whether retrying or not) and xcresulttool-version.txt. The run passes on a retried pass only for a test the
-# known-flakes list (mise-tasks/test/known-flakes.txt) names with the branch or issue fixing its root cause, in an entry
-# no more than 14 days old; any other fails it, with an error saying to fix the test, list it or renew its entry.
+# (CLAUDE.md, "Flaky tests are bugs"): every test that failed and then did not (passed, or was skipped or an expected
+# failure) is reported by flaky-tests.py, from the result bundle (`xcresulttool get test-results tests`) and
+# xcodebuild's output together (the run fails where they disagree, and where either cannot be read or is in a form it
+# does not know): a `Flaky test` annotation each, a "Flaky tests (passed only on retry)" section in $GITHUB_STEP_SUMMARY
+# when it is set, and <results>/flaky-tests.txt, which CI uploads with the result bundles, beside the raw tree it was
+# read from (<results>/<platform>.tests.json, kept with --results whether retrying or not) and xcresulttool-version.txt.
+# The run passes on a retried test only if the known-flakes list (mise-tasks/test/known-flakes.txt) names it with
+# the branch or issue fixing its root cause, in an entry no more than 14 days old; any other fails it, with an error
+# saying to fix the test, list it or renew its entry.
 # `--no-retry` runs once; `--repeat <n>` runs n times until the first failure (`-test-iterations n
 # -run-tests-until-failure`), for showing a flake and its fix on a Mac runner (`mise run ci:gate app:test --repeat`).
 # The package tests re-run a failed test once too, under the same list (`mise run test`, mise-tasks/test/rerun.sh).
