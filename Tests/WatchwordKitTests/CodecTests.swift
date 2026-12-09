@@ -64,17 +64,77 @@ struct ItemCodecTests {
         variant.fieldKinds.append("laterKind")
         variants.append(variant)
         variant = current
+        variant.groupValueCases.append("laterCase")
+        variants.append(variant)
+        variant = current
         variant.decodingRevision += 1
         variants.append(variant)
         #expect(Set(variants.map(\.epoch)).count == variants.count)
-        func admission(_ kinds: [String]) -> ItemCodec.Admission {
+        func admission(_ kinds: [String], _ cases: [String] = []) -> ItemCodec.Admission {
             ItemCodec.Admission(
                 schemaVersion: 1, maximumPayloadLength: 1, maximumEnvelopeLength: 1, fieldKinds: kinds,
-                decodingRevision: 1)
+                groupValueCases: cases, decodingRevision: 1)
         }
         #expect(admission(["ab", "c"]).epoch != admission(["a", "bc"]).epoch)
         #expect(admission(["b", "a"]).epoch == admission(["a", "b"]).epoch, "kinds are a set")
         #expect(admission(["a", "a"]).epoch == admission(["a"]).epoch, "kinds are a set")
+        #expect(admission([], ["ab", "c"]).epoch != admission([], ["a", "bc"]).epoch)
+        #expect(admission([], ["b", "a", "a"]).epoch == admission([], ["a", "b"]).epoch, "cases are a set")
+        #expect(admission(["a"], ["b"]).epoch != admission(["a", "b"]).epoch, "each list is counted")
+        #expect(admission(["a"], ["b"]).epoch != admission([], ["a", "b"]).epoch, "each list is counted")
+    }
+
+    /// One value of each case of `ItemGroupValue`. The switch over `ItemGroupValue.Kind` is exhaustive, and
+    /// `ItemGroupValue.kind` is too, so a case added to the enum does not compile until it has a `Kind`, and that
+    /// `Kind` does not compile here until it has a value.
+    static func groupValue(_ kind: ItemGroupValue.Kind) -> ItemGroupValue {
+        let field = Field(
+            id: UUID(uuidString: "F0000000-0000-4000-8000-0000000000AA")!, kind: .text, label: "L", value: "v",
+            meta: ["m": "n"])
+        switch kind {
+        case .title: return .title("Other")
+        case .scopes: return .scopes([ServiceScope(host: "example.org", excludedHosts: ["a.example.org"])])
+        case .tags: return .tags(["tag"])
+        case .archived: return .archived(true)
+        case .trashedAt: return .trashedAt(Date(timeIntervalSince1970: 1_800_000_003))
+        case .keptAfterDeletion: return .keptAfterDeletion(true)
+        case .excludedFromSuggestions: return .excludedFromSuggestions(true)
+        case .fieldOrder: return .fieldOrder([field.id])
+        case .field: return .field(field)
+        }
+    }
+
+    /// Merge-gate review of PR #24, round 2: a conflicting or retained value of a case this build does not have refuses
+    /// the whole item, so the cases are part of the admission, as the field kinds are (M1). A later build that adds a
+    /// case must move the epoch, or a band refused here for such an item stays unread after the upgrade. Every case
+    /// decodes inside an item's conflicts, is named in the admission by the key its coding writes, and an unknown case
+    /// is refused.
+    @Test("the admission names every case of a conflicting value the codec decodes")
+    func admissionNamesEveryConflictValueCase() throws {
+        let admission = ItemCodec.admission
+        #expect(admission.groupValueCases == ItemGroupValue.Kind.allCases.map(\.rawValue).sorted())
+        let stamp = GroupStamp(revision: Revision(version: 9, device: UUID()), seen: VersionVector())
+        for kind in ItemGroupValue.Kind.allCases {
+            let value = Self.groupValue(kind)
+            #expect(value.kind == kind)
+            let encoded = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(value))
+            guard case .object(let object) = encoded else {
+                Issue.record("\(kind) does not encode as an object")
+                continue
+            }
+            #expect(Array(object.keys) == [kind.rawValue], "the case's key is not its Kind's raw value")
+            #expect(admission.groupValueCases.contains(kind.rawValue), "\(kind) decodes but is not in the admission")
+            var item = Self.item
+            item.conflicts = [.title: [ConflictingValue(stamp: stamp, value: value)]]
+            item.retainedValues = [ConflictingValue(stamp: stamp, value: value)]
+            #expect(try ItemCodec.decode(ItemCodec.encode(item)) == item)
+        }
+        var item = Self.item
+        item.conflicts = [.title: [ConflictingValue(stamp: stamp, value: .title("Other"))]]
+        let text = String(decoding: try ItemCodec.encode(item).unprotectedCopy(), as: UTF8.self)
+        #expect(text.contains("\"value\":{\"title\":"))
+        let later = text.replacingOccurrences(of: "\"value\":{\"title\":", with: "\"value\":{\"laterCase\":")
+        #expect(throws: ItemCodecError.malformedPayload) { try ItemCodec.decode(Array(later.utf8)) }
     }
 
     /// Merge-gate finding M1: the admission is what the codec enforces, not a description beside it. Every field kind
@@ -120,7 +180,12 @@ struct ItemCodecTests {
         }
         let field = item.fields[0]
         item.revisions = [.title: stamp, .field(field.id): stamp]
-        item.conflicts = [.title: [ConflictingValue(stamp: stamp, value: .title("Other"))]]
+        // A conflict of every case, each under its own group, since the walk reads the first element of each array.
+        item.conflicts = Dictionary(
+            uniqueKeysWithValues: ItemGroupValue.Kind.allCases.map { kind in
+                let group = kind == .field ? ItemGroup.field(field.id) : ItemGroup(rawValue: kind.rawValue)
+                return (group, [ConflictingValue(stamp: stamp, value: Self.groupValue(kind))])
+            })
         item.retainedValues = [ConflictingValue(stamp: stamp, value: .field(field))]
         item.clock = seen
         let line = NoteLine.ID(revision: revision, index: 0, nonce: 7)
@@ -150,10 +215,52 @@ struct ItemCodecTests {
         }
         let expected: [UInt64: [String]] = [
             1: [
-                "archived", "conflicts.title.[].stamp", "conflicts.title.[].stamp.revision",
-                "conflicts.title.[].stamp.revision.device", "conflicts.title.[].stamp.revision.version",
-                "conflicts.title.[].stamp.seen", "conflicts.title.[].value", "conflicts.title.[].value.title",
-                "conflicts.title.[].value.title._0", "createdAt", "discards.title.[].revision.device",
+                "archived", "conflicts.archived.[].stamp", "conflicts.archived.[].stamp.revision",
+                "conflicts.archived.[].stamp.revision.device", "conflicts.archived.[].stamp.revision.version",
+                "conflicts.archived.[].stamp.seen", "conflicts.archived.[].value",
+                "conflicts.archived.[].value.archived", "conflicts.archived.[].value.archived._0",
+                "conflicts.excludedFromSuggestions.[].stamp", "conflicts.excludedFromSuggestions.[].stamp.revision",
+                "conflicts.excludedFromSuggestions.[].stamp.revision.device",
+                "conflicts.excludedFromSuggestions.[].stamp.revision.version",
+                "conflicts.excludedFromSuggestions.[].stamp.seen", "conflicts.excludedFromSuggestions.[].value",
+                "conflicts.excludedFromSuggestions.[].value.excludedFromSuggestions",
+                "conflicts.excludedFromSuggestions.[].value.excludedFromSuggestions._0",
+                "conflicts.field.F0000000-0000-4000-8000-000000000000.[].stamp",
+                "conflicts.field.F0000000-0000-4000-8000-000000000000.[].stamp.revision",
+                "conflicts.field.F0000000-0000-4000-8000-000000000000.[].stamp.revision.device",
+                "conflicts.field.F0000000-0000-4000-8000-000000000000.[].stamp.revision.version",
+                "conflicts.field.F0000000-0000-4000-8000-000000000000.[].stamp.seen",
+                "conflicts.field.F0000000-0000-4000-8000-000000000000.[].value",
+                "conflicts.field.F0000000-0000-4000-8000-000000000000.[].value.field",
+                "conflicts.field.F0000000-0000-4000-8000-000000000000.[].value.field._0.id",
+                "conflicts.field.F0000000-0000-4000-8000-000000000000.[].value.field._0.kind",
+                "conflicts.field.F0000000-0000-4000-8000-000000000000.[].value.field._0.label",
+                "conflicts.field.F0000000-0000-4000-8000-000000000000.[].value.field._0.meta",
+                "conflicts.field.F0000000-0000-4000-8000-000000000000.[].value.field._0.value",
+                "conflicts.fieldOrder.[].stamp", "conflicts.fieldOrder.[].stamp.revision",
+                "conflicts.fieldOrder.[].stamp.revision.device", "conflicts.fieldOrder.[].stamp.revision.version",
+                "conflicts.fieldOrder.[].stamp.seen", "conflicts.fieldOrder.[].value",
+                "conflicts.fieldOrder.[].value.fieldOrder", "conflicts.fieldOrder.[].value.fieldOrder._0",
+                "conflicts.keptAfterDeletion.[].stamp", "conflicts.keptAfterDeletion.[].stamp.revision",
+                "conflicts.keptAfterDeletion.[].stamp.revision.device",
+                "conflicts.keptAfterDeletion.[].stamp.revision.version", "conflicts.keptAfterDeletion.[].stamp.seen",
+                "conflicts.keptAfterDeletion.[].value", "conflicts.keptAfterDeletion.[].value.keptAfterDeletion",
+                "conflicts.keptAfterDeletion.[].value.keptAfterDeletion._0", "conflicts.scopes.[].stamp",
+                "conflicts.scopes.[].stamp.revision", "conflicts.scopes.[].stamp.revision.device",
+                "conflicts.scopes.[].stamp.revision.version", "conflicts.scopes.[].stamp.seen",
+                "conflicts.scopes.[].value", "conflicts.scopes.[].value.scopes", "conflicts.scopes.[].value.scopes._0",
+                "conflicts.scopes.[].value.scopes._0.[].excludedHosts", "conflicts.scopes.[].value.scopes._0.[].host",
+                "conflicts.scopes.[].value.scopes._0.[].includeSubdomains", "conflicts.tags.[].stamp",
+                "conflicts.tags.[].stamp.revision", "conflicts.tags.[].stamp.revision.device",
+                "conflicts.tags.[].stamp.revision.version", "conflicts.tags.[].stamp.seen", "conflicts.tags.[].value",
+                "conflicts.tags.[].value.tags", "conflicts.tags.[].value.tags._0", "conflicts.title.[].stamp",
+                "conflicts.title.[].stamp.revision", "conflicts.title.[].stamp.revision.device",
+                "conflicts.title.[].stamp.revision.version", "conflicts.title.[].stamp.seen",
+                "conflicts.title.[].value", "conflicts.title.[].value.title", "conflicts.title.[].value.title._0",
+                "conflicts.trashedAt.[].stamp", "conflicts.trashedAt.[].stamp.revision",
+                "conflicts.trashedAt.[].stamp.revision.device", "conflicts.trashedAt.[].stamp.revision.version",
+                "conflicts.trashedAt.[].stamp.seen", "conflicts.trashedAt.[].value",
+                "conflicts.trashedAt.[].value.trashedAt", "createdAt", "discards.title.[].revision.device",
                 "discards.title.[].revision.version", "discards.title.[].seen", "excludedFromSuggestions", "fields",
                 "fields.[].id", "fields.[].kind", "fields.[].label", "fields.[].meta", "fields.[].value", "history",
                 "history.[].fields", "history.[].fields.[].id", "history.[].fields.[].kind",

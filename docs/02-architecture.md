@@ -1732,6 +1732,11 @@ A shared vault has **members**, each an account with a role:
 | read-write | read and write items; not the vault's name |
 | read-only | read items. They hold the vault key like everyone else: this is a rule the clients keep, **not cryptography** (F4.5, §8.7) |
 
+This table and §8.7 describe the build as it is. ADR 0011's decision 4 (owner decision of 2026-12-07, proposed and not
+yet implemented) removes the read-only role and administrator-only naming: every member may write and rename, and
+administrators keep membership only. The PRD records it in F4.1, F4.5 and F4.7, each with the rule the build keeps
+until the pull request that implements the decision, which rewrites this section with it.
+
 Membership is a **chain of signed records**, one per change, each naming its epoch (the previous one plus one), the
 hash of its predecessor, the operation, the member list and vault key that result, and signed under
 `SignatureDomain.membership` by an account that was an administrator in the state before it. Two consequences of the
@@ -2156,6 +2161,10 @@ request, and so cannot keep a departing member's key current unnoticed (S24).
 **Per-item keys** were considered and rejected (`adr/0007-rotation-reencrypts-records.md`): rotation re-encrypts.
 
 ### 8.7 Permissions (F4.5)
+
+As built: read-only, write cuts and administrator-only naming are the rules F4.5 and F4.7 keep "until then"; ADR 0011
+(decisions 3 and 4, not yet implemented) replaces them with forward-only revocation and no role check on writes or
+names (§8.1).
 
 Two questions, both answered from a verified ledger.
 

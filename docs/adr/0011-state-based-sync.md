@@ -16,7 +16,8 @@ marked as such.
   vault password).
 - **No read-only access and no administrator-only naming.** Both are removed, not kept as rules of the user interface:
   every member may write, and any member may set the vault's description (decision 4). Administrators remain, for
-  membership only. The PRD is amended with this ADR (F4.1, F4.5, F4.7).
+  membership only. The PRD is amended with this ADR (F4.1, F4.5, F4.7), each requirement marked as decided but not
+  yet implemented, with the rule the build keeps until the pull request that implements decision 4.
 - **Banded files.** A fixed number of files group the records, as 1Password's OPVault did (decision 1).
 - **A restore registers a new device ID** (decision 2, variant (c)): each device keeps its hardware-bound key,
   `ThisDeviceOnly` as today, which leaves the Secure Enclave plan open.
@@ -387,14 +388,17 @@ question for §8.9). Committed device IDs (Z157) stay, because they are what tel
 - **No write cut on a change of role.** The cut on a demotion to read-write existed only to bound a former
   administrator's names (§8.7); with no role check on names, and no cut at all (decision 3), a change of role carries
   none.
-- **The PRD is amended in the same pull request as this ADR:** F4.1 (an invitation "with `read-write` or `read-only`
-  permission" becomes an invitation as a member, or by the owner as an administrator); F4.5 (read-only goes; what stays
-  is that who may write is membership, kept by the clients and the transport and not by cryptography beyond the key
-  rotation of F4.3); F4.7 (any member may rename a shared vault, and concurrent renames merge as other writes do); and
-  the non-goal "Cryptographic enforcement of *read-only* access" (`01-prd.md` §2), which goes with the role. With them,
-  `04-test-plan.md`'s rows for F4.x and F4.7, E2E-S4's read-only step, and its adversarial line "Read-only member's
-  writes are rejected by the transport fake and never merged".
-
+- **The PRD is amended in the same pull request as this ADR**, each amended requirement marked as decided but not yet
+  implemented and followed by the rule the build keeps until then (merge-gate review of PR #24, round 2): F4.1 (an
+  invitation "with `read-write` or `read-only` permission" becomes an invitation as a member, or by the owner as an
+  administrator); F4.5 (read-only goes; what stays is that who may write is membership, kept by the clients and the
+  transport and not by cryptography beyond the key rotation of F4.3); F4.7 (any member may rename a shared vault, and
+  concurrent renames merge as other writes do); and the non-goal "Cryptographic enforcement of *read-only* access"
+  (`01-prd.md` §2), which goes with the role. The pull request that implements this decision (the role checks under
+  "Role checks in the session", below) rewrites or retires, with the code, `04-test-plan.md`'s rows for F4.x and F4.7,
+  E2E-S4's read-only step and its adversarial line "Read-only member's writes are rejected by the transport fake and
+  never merged", and `02-architecture.md` §8.1 and §8.7; until then they describe and test the build as it is, and say
+  so.
 ## Consequences
 
 ### What becomes simpler
@@ -842,8 +846,14 @@ production `ItemCodec.admission.epoch`, over the schema version, the payload lim
 `admissionEpochIsTheCodecs`). Pinning the limits to `schemaVersion` instead was rejected: it would make a limit's rise a
 record-format migration, and a failing pin invites updating the pinned number. Only the decoding rules no value names
 are pinned, to `decodingRevision`, by a test of the keys whose absence refuses an item
-(`requiredKeysArePinnedToTheDecodingRevision`); a loosened check inside a custom decoder moves nothing unless its author
-raises the revision, the residual. R7-1, the earlier
+(`requiredKeysArePinnedToTheDecodingRevision`). The second merge-gate review (round 2, Low) found a closed vocabulary
+the epoch missed: `ItemGroupValue`, whose synthesised coding refuses an item holding a conflicting or retained value of
+a case the build lacks, so a case added by a later build moved nothing, and M1's loss recurred for conflict values. Its
+cases are now in the admission (`ItemCodec.Admission.groupValueCases`, from `ItemGroupValue.Kind.allCases`, kept
+complete by the exhaustive `ItemGroupValue.kind`; `admissionNamesEveryConflictValueCase`), and the required-keys walk
+covers every case's payload. `FieldKind` and `ItemGroupValue` are the only closed enums in the item's coding
+(`ItemGroup` is open). The residual: a decoding rule loosened inside a decoder, custom or synthesised, with no
+value, vocabulary or required key changing, moves nothing unless its author raises the revision. R7-1, the earlier
 Medium, is
 older than the seventh round: a publish sealed a band before measuring it at least since the fifth, and only this
 round's claims about the fit made it matter. After the fourth,
@@ -1510,9 +1520,10 @@ still holds everything it held; that needs a design.
   refusal epoch moves. R10-6's rule (any payload change an older codec cannot decode moves `ItemCodec.schemaVersion`)
   was a convention nothing enforced; since the merge gate (M1) the epoch holds the merger's admission derived from the
   codec itself (`ItemCodec.admission`: schema version, payload and envelope limits, field kinds, decoding revision), so
-  a limit raised or a kind added moves it with no schema change. What is left is a decoding rule loosened inside a
-  custom decoder with no value or required key changing: it moves the epoch only if its author raises
-  `ItemCodec.decodingRevision` (the codec's doc says so, and the required keys are pinned to it by a test).
+  a limit raised, a field kind or a conflicting value's case added (merge-gate round 2) moves it with no schema change.
+  What is left is a decoding rule loosened inside a decoder, custom or synthesised, with no value, vocabulary or
+  required key changing: it moves the epoch only if its author raises `ItemCodec.decodingRevision` (the codec's doc
+  says so, and the required keys, every case's included, are pinned to it by a test).
 
 **Open question 1, as built.** The prototype keeps `10-sync-correctness.md` §5's semantics. What holds, and is tested
 (`LongRunningBandSyncSimulationTests`): without permanent deletion, P1 exactly (every reader that folds the store's
