@@ -304,7 +304,22 @@ final class ScreenshotTourTests: XCTestCase {
         app.tap(AccessibilityID.Vault.share)
         app.confirm("Share")
         XCTAssertTrue(app.element(AccessibilityID.Vault.member("You")).appears(within: 10), app.debugDescription)
+        // The lookup below goes straight to the role only for someone this device has checked, as part 3's session
+        // checks the other person: so a session as far as their code matching (that pins them), left unsent.
+        step("the other person checked in a session")
+        app.tap(AccessibilityID.Vault.invite)
+        app.tap(AccessibilityID.Invite.startSession)
+        XCTAssertTrue(app.element(AccessibilityID.Invite.number).appears(within: 15), app.debugDescription)
+        app.tap(AccessibilityID.Debug.memberJoins)
+        XCTAssertTrue(
+            app.element(AccessibilityID.Invite.typedCode, as: .textField).appears(within: 15), app.debugDescription)
+        app.tap(AccessibilityID.Debug.fillMemberCode)
+        app.tapWhenEnabled(AccessibilityID.Invite.confirmCode)
+        XCTAssertTrue(app.element(AccessibilityID.Invite.ownCode).appears(within: 15), app.debugDescription)
+        app.closeScreen()
         step("their full code, behind the start screen's secondary action")
+        app.openScreen(AccessibilityID.Settings.vaults)
+        app.tap(AccessibilityID.Vaults.row("Household"))
         app.tap(AccessibilityID.Vault.invite)
         app.tap(AccessibilityID.Invite.fullCode)
         XCTAssertTrue(app.element(AccessibilityID.Invite.account).appears(within: 10), app.debugDescription)
