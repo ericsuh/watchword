@@ -955,6 +955,14 @@ extension VaultSession {
         return try openItem(row, keys: keys)
     }
 
+    /// `syncOpenItem` for a band merger's admission (`ItemSealer.admitItem`): the version is opened to be judged and
+    /// may be stored nowhere, so the write clock is left as it was found (`withoutRaisingWriteClock`, review finding
+    /// S62; merge gate r3 on PR #24). Synchronous, so no `lock()` or merge lands in between.
+    func syncAdmitItem(_ row: StoredRecord) throws -> Item {
+        let (keys, _) = try syncKeys()
+        return try withoutRaisingWriteClock(row.vaultID) { try openItem(row, keys: keys) }
+    }
+
     func syncSealItem(_ item: Item) throws -> StoredRecord {
         let (keys, record) = try syncKeys()
         guard let vaultKey = currentVaultKey(item.vaultID, keys: keys, account: record) else {
@@ -1311,6 +1319,32 @@ struct VaultSyncAdapter: SyncKeyring, ItemSealer {
 
     func openItem(_ row: StoredRecord) async throws -> Item {
         try await session.syncOpenItem(row)
+    }
+
+    /// As `openItem`, leaving the session's write clock where it was (merge gate r3 on PR #24).
+    func admitItem(_ row: StoredRecord) async throws -> Item {
+        try await session.syncAdmitItem(row)
+    }
+
+    /// The failures of `openItem` that are the row's (review finding K4-1): those of the envelope, the AEAD
+    /// (`RecordCipher.open`), the codec, an item that is not the one its row names, and a key ID this device holds for
+    /// another vault (`VaultError.recordMismatch`, review finding R10-2). `VaultError.unknownVault`, a key this device
+    /// does not hold at all, and a locked vault are the reader's own.
+    func rowDoesNotOpen(_ error: any Error) -> Bool {
+        Self.rowDoesNotOpen(error)
+    }
+
+    /// The item codec's admission (`ItemCodec.admission`): its limits, including the envelope cap `openItem` gives
+    /// `RecordCipher.open`, its field kinds and its decoding revision, so that a band refused for a version this build
+    /// could not open is read again by the build that can (review of PR #24, finding M1).
+    var admissionEpoch: [UInt8] { ItemCodec.admission.epoch }
+
+    static func rowDoesNotOpen(_ error: any Error) -> Bool {
+        if ItemSealerFailure.rowDoesNotOpen(error) || error is ItemCodecError { return true }
+        switch error {
+        case CryptoError.authenticationFailed, VaultError.recordMismatch: return true
+        default: return false
+        }
     }
 
     func openMetadata(_ row: StoredRecord) async throws -> VaultMetadata {

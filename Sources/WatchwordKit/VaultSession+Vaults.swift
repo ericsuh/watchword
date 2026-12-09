@@ -294,11 +294,14 @@ extension VaultSession {
     }
 
     /// Opens a vault's description. As for items, the context comes from the row, and what the plaintext says of
-    /// itself must equal the row.
+    /// itself must equal the row. A row of another kind, or filed under a record that is not its vault, is the row's
+    /// failure (`VaultError.recordMismatch`, as `VaultSyncAdapter.rowDoesNotOpen` reads it), never the reader's own: a
+    /// trusted writer can seal one with a context that matches its entry (review finding R11-4).
     func openMetadata(_ row: StoredRecord, keys: UnlockedKeys) throws -> VaultMetadata {
-        guard row.kind == .vaultMetadata, row.recordID == row.vaultID, let vaultKey = keys.vaultKeys[row.keyID],
-            vaultKey.vaultID == row.vaultID
-        else { throw VaultError.unknownVault(row.vaultID) }
+        guard row.kind == .vaultMetadata, row.recordID == row.vaultID else {
+            throw VaultError.recordMismatch(row.recordID)
+        }
+        let vaultKey = try Self.vaultKey(opening: row, keys: keys)
         let plaintext = try RecordCipher.open(
             row.envelope, context: Self.metadataContext(row), key: vaultKey.key,
             maximumLength: VaultMetadataCodec.maximumPayloadLength + 4096)

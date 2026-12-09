@@ -31,6 +31,11 @@ public enum EnvelopeKind: UInt8, Sendable, Hashable, CaseIterable {
     /// beside the item, under the item's record ID. A kind of its own, so a result can never be presented as an item
     /// version, or the reverse, and an item's history never holds one.
     case scanStatus = 10
+    /// One of a device's band files in state-based sync (docs/adr/0011-state-based-sync.md, decision 1): the device's
+    /// joined state of the records in one band, sealed under the vault key. A kind of its own, so a band can never be
+    /// presented as a log segment, a snapshot or a record, or the reverse. Critical (128 and above, ADR 0009): a
+    /// reader that does not know it must not pass a band over as advisory. Prototype phase 1; nothing writes it yet.
+    case syncBand = 128
 }
 
 /// What a sync reader that does not know a record kind does with a record of it (ADR 0009), in the spirit of X.509's
