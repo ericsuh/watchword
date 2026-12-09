@@ -2,7 +2,8 @@ import Foundation
 import Testing
 import WatchwordTestSupport
 
-/// The test support every asynchronous test waits with (CLAUDE.md, "Tests": a flaky test misses a checkpoint).
+/// The test support every asynchronous test waits with (CLAUDE.md, "Tests": a test that waits for asynchronous work
+/// waits on a checkpoint).
 /// `Checkpoint` must return once its work has passed it, however the two interleave, and must fail, not hang, when the
 /// work never does; `ManualClock` must behave as `Task.sleep` does, cancellation included, or a test driven by it
 /// waits for a timer that is gone. Every bound here is reached on a `ManualClock`: no test waits for time to pass. The

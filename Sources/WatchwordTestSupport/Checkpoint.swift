@@ -34,9 +34,9 @@ final class Locked<State: Sendable>: Sendable {
 }
 
 /// A point that asynchronous work passes, and that a test waits for, so the test acts only once the state it needs
-/// exists (CLAUDE.md, "Tests": a flaky test is one that misses a checkpoint). The work calls `pass()` where the state
-/// comes into being; the test calls `reached(_:)`. Never a poll: an exhausted `Task.yield()` loop let a test go on
-/// before the state existed, under load.
+/// exists (CLAUDE.md, "Tests": a test that waits for asynchronous work waits on a checkpoint). The work calls `pass()`
+/// where the state comes into being; the test calls `reached(_:)`. Never a poll: an exhausted `Task.yield()` loop let
+/// a test go on before the state existed, under load.
 ///
 /// The wait is bounded: a checkpoint not reached within the limit throws `Missed`, naming it and how far it got, so a
 /// regression fails the test instead of hanging it. The bound is never a wait for state, since a passing run never

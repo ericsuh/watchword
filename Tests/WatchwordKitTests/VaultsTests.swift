@@ -822,9 +822,16 @@ struct QuarantineIdentityTests {
         let vault = TestVault()
         try await vault.createAccount()
         let events = await vault.session.lockEvents()
-        var iterator = events.makeAsyncIterator()
+        let signalled = Checkpoint("a lock signalled to a listener")
+        let listener = Task {
+            for await _ in events {
+                signalled.pass()
+                return
+            }
+        }
+        defer { listener.cancel() }
         await vault.session.lock()
-        #expect(await iterator.next() != nil)
+        try await signalled.reached()
     }
 }
 

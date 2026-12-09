@@ -25,24 +25,6 @@
                 at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try Data([0]).write(to: FileSyncTransport.placeholderURL(for: url))
         }
-
-        /// The first `onChange` from a presenter, or `false` after `timeout` (a bound on waiting for an event, not a
-        /// delay the test depends on).
-        static func firstEvent(_ stream: AsyncStream<Void>, within timeout: Duration) async -> Bool {
-            await withTaskGroup(of: Bool.self) { group in
-                group.addTask {
-                    for await _ in stream { return true }
-                    return false
-                }
-                group.addTask {
-                    try? await Task.sleep(for: timeout)
-                    return false
-                }
-                let first = await group.next() ?? false
-                group.cancelAll()
-                return first
-            }
-        }
     }
 
     /// The coordinated iCloud Drive transport in a plain temporary directory (docs/02-architecture.md §7.3): the
@@ -118,12 +100,12 @@
         func presenter() async throws {
             let root = CoordinatedFixtures.temporaryRoot()
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-            let (stream, continuation) = AsyncStream.makeStream(of: Void.self)
-            let presenter = SyncFolderPresenter(root: root) { continuation.yield() }
+            let changed = Checkpoint("the folder presenter reported a change")
+            let presenter = SyncFolderPresenter(root: root) { changed.pass() }
             presenter.start()
             defer { presenter.stop() }
             try await CoordinatedFixtures.transport(root).create(SyncTransportContract.name, contents: [1])
-            #expect(await CoordinatedFixtures.firstEvent(stream, within: .seconds(10)))
+            try await changed.reached()
         }
 
         /// Another writer holds coordination of a file for as long as it likes (the iCloud daemon, another app, a
@@ -136,14 +118,16 @@
             let name = SyncTransportContract.name
             try await CoordinatedFixtures.transport(root).create(name, contents: [1])
             let url = try FileSyncTransport(root: root).fileURL(for: name)
-            let (held, holding) = AsyncStream.makeStream(of: Void.self)
+            let held = Checkpoint("another writer holds coordination of the file")
             let release = DispatchSemaphore(value: 0)
             let holder = NSFileCoordinator(filePresenter: nil)
             holder.coordinate(with: [.writingIntent(with: url, options: [])], queue: OperationQueue()) { _ in
-                holding.yield()
+                held.pass()
                 release.wait()
             }
-            #expect(await CoordinatedFixtures.firstEvent(held, within: .seconds(10)))
+            // Releases the holder on every exit, a missed checkpoint included; a second signal is never waited for.
+            defer { release.signal() }
+            try await held.reached()
             let impatient = CoordinatedFileSyncTransport(root: root, coordinationDeadline: {})
             await #expect(throws: SyncTransportError.objectUnreadable(name)) {
                 try await impatient.fetch(name, maximumLength: 10)

@@ -264,20 +264,19 @@ Fifteen shipped modules, dependency-ordered, plus test support:
   go with the keys and is stored after an await (a sync's summary) is stored only if no lock came between, by the
   session's own count (`VaultSession.lockCount`, moved in `lock()` itself; `LockSignal.mark`, `unchanged(since:in:)`),
   never by the signal's generation alone, which moves only when its watch runs (Z188).
-- **`WatchwordTestSupport`** — `SeededGenerator`, `RepeatingGenerator`, hex helpers, the nightly knobs, `Checkpoint`
-  and `ManualClock` (what asynchronous tests wait on), and the fakes (`FakeKeychain`, `FakeBiometricGate`, `FakeClock`, `FakeDeviceKeyStore`, `TestVault`, whose
-  `enrolledDevice` enrols a real second device over the transport; `RegistryFixture` for hand-built registry
-  entries; for sync `FakeSyncKeyring` over a keyed checksum that is not cryptography, `FakeItemMerger`,
-  `SyncTestClient`, `SimulatedServer`, `ResettableSyncTransport` (a store that can be reset as a CloudKit zone is,
-  and records every create), and `SyncTransportContract` (the transport contract, run against every
-  transport); for AutoFill `FakeCredentialVault`, `FakeCredentialIdentityPublisher`,
-  `AutoFillHarness` and the S1 to S4 items in `AutoFillFixtures`; for hygiene `FakeHTTPClient`, which records every
-  request, `RecordingPwnedRangeCache`, `SimulatedPwnedPasswords`, and `HygieneSessionFixture` (a session with hygiene
-  on); for sharing, with real keys, `HostileSharingStore`,
-  `SimulatedMember` (the reference for the integration's sync pass, §8.8), `SharingHousehold` and `ForgedRecord`, an
-  encoder of its own for records the module would never sign; for imports `ZIPFixture` and `DeflateFixture`, which
-  build the archives and streams no real writer produces). Test targets only; not a product, and no production target
-  may depend on it.
+- **`WatchwordTestSupport`** — `SeededGenerator`, `RepeatingGenerator`, hex helpers, the nightly knobs, `Checkpoint` and
+  `ManualClock` (what asynchronous tests wait on), and the fakes (`FakeKeychain`, `FakeBiometricGate`, `FakeClock`,
+  `FakeDeviceKeyStore`, `TestVault`, whose `enrolledDevice` enrols a real second device over the transport;
+  `RegistryFixture` for hand-built registry entries; for sync `FakeSyncKeyring` over a keyed checksum that is not
+  cryptography, `FakeItemMerger`, `SyncTestClient`, `SimulatedServer`, `ResettableSyncTransport` (a store that can be
+  reset as a CloudKit zone is, and records every create), and `SyncTransportContract` (the transport contract, run
+  against every transport); for AutoFill `FakeCredentialVault`, `FakeCredentialIdentityPublisher`, `AutoFillHarness` and
+  the S1 to S4 items in `AutoFillFixtures`; for hygiene `FakeHTTPClient`, which records every request,
+  `RecordingPwnedRangeCache`, `SimulatedPwnedPasswords`, and `HygieneSessionFixture` (a session with hygiene on); for
+  sharing, with real keys, `HostileSharingStore`, `SimulatedMember` (the reference for the integration's sync pass,
+  §8.8), `SharingHousehold` and `ForgedRecord`, an encoder of its own for records the module would never sign; for
+  imports `ZIPFixture` and `DeflateFixture`, which build the archives and streams no real writer produces). Test targets
+  only; not a product, and no production target may depend on it.
 
 `docs/02-architecture.md` §15 maps each module to its milestone; §14 describes import and export as built; §7.5
 describes sync as built, §7.6 the vault side (keyring, saves, state, conflict UI), §7.7 vaults, the account's objects
