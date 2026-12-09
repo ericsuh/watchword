@@ -34,9 +34,10 @@
 # A target that fails is reported by what its exit status means in the mode that ran it, with the files its run wrote
 # to artifacts/ (or "nothing written"): the fallback exits 1 on a finding (written out when an input ran past the
 # timeout, only named when the watchdog ended one that never returned), 2 when it refused to run anything (a path that
-# names no input, bad arguments), and dies by the signal of a trap, writing nothing; libFuzzer writes the input and
-# exits 70 on a timeout, 71 out of memory and 77 on a crash, 1 on an error of its own, and dies by a signal only where
-# it has no handler (SIGKILL). Any of them fails the run.
+# names no input, bad arguments), and dies by the signal of a trap, writing nothing; libFuzzer writes the running
+# input (if one is running) and exits 70 on a timeout, 71 out of memory and 77 on a crash, 1 on an error of its own,
+# and dies by a signal only where it has no handler (SIGKILL). Only the fallback prints a replay command. Any of them
+# fails the run.
 set -euo pipefail
 
 if [ ! -d Fuzz ]; then
@@ -115,7 +116,12 @@ sort_target() {
     refused+=("$name (exit status 2, ${files:-nothing written}; the log names the path or argument refused)")
   elif [ "$mode:$status" = fallback:1 ] || [ "$mode:$status" = libfuzzer:70 ] || [ "$mode:$status" = libfuzzer:71 ] \
     || [ "$mode:$status" = libfuzzer:77 ]; then
-    findings+=("$name (${files:-nothing written; the log names the input and its replay command})")
+    if [ "$mode" = fallback ]; then
+      findings+=("$name (${files:-nothing written; the log names the input and its replay command})")
+    else
+      # libFuzzer prints no replay command, and writes nothing when no input was running (DumpCurrentUnit).
+      findings+=("$name (${files:-nothing written; libFuzzer printed what it found in the log})")
+    fi
   else
     failed+=("$name (exit status $status, ${files:-nothing written})")
   fi

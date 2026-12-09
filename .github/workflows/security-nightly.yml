@@ -51,6 +51,9 @@ jobs:
     # Either way each target stops at its share of the 1800 s by the clock and a hung input is a
     # finding (docs/04-test-plan.md §6.8), so the job takes about 30 minutes plus the builds; the
     # timeout is for a runner that never comes back, not a budget the run is expected to approach.
+    # Even with the worst overrun §6.8 allows each target (175 s under libFuzzer, which checks
+    # its budget only between batches of up to five inputs; 40 s in the fallback), the job ends
+    # within about 83 minutes.
     name: Fuzz parsers
     runs-on: xcode-27
     timeout-minutes: 90

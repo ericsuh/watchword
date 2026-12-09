@@ -407,10 +407,11 @@ class FuzzTaskFallbackTests(support.ScriptTestCase):
     def test_each_failed_libfuzzer_target_is_reported_by_what_its_exit_status_means(self):
         """libFuzzer writes the current input out and exits 77 on a crash, 70 on a timeout and 71 on running out of
         memory; it exits 1 on an error of its own, and a signal it does not handle (the kernel's SIGKILL) ends it
-        before it can write anything."""
-        targets = ["csv", "amplify", "zip", "envelope", "host"]
-        results = "csv=77:crash-0a1b amplify=70:timeout-2c3d zip=71:oom-4e5f envelope=1 host=137"
-        done = self.fuzz(targets, libfuzzer=True, STUB_RESULTS=results)
+        before it can write anything. A finding with no input running writes nothing (`DumpCurrentUnit`), and
+        libFuzzer prints no replay command, so its line points at libFuzzer's output instead."""
+        targets = ["csv", "amplify", "zip", "otpauth", "envelope", "host"]
+        results = "csv=77:crash-0a1b amplify=70:timeout-2c3d zip=71:oom-4e5f otpauth=77 envelope=1 host=137"
+        done = self.fuzz(targets, libfuzzer=True, STUB_RESULTS=results, usage_max_total_time="12")
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
         log = self.read("mutate.log").splitlines()
         self.assertEqual([line.split(" ")[:2] for line in log], [["libfuzzer", name] for name in targets])
@@ -419,7 +420,8 @@ class FuzzTaskFallbackTests(support.ScriptTestCase):
             self.errors(done),
             [
                 "::error::Fuzz targets with findings: csv (artifacts/csv-crash-0a1b), amplify "
-                "(artifacts/amplify-timeout-2c3d), zip (artifacts/zip-oom-4e5f)",
+                "(artifacts/amplify-timeout-2c3d), zip (artifacts/zip-oom-4e5f), otpauth (nothing written; libFuzzer "
+                "printed what it found in the log)",
                 "::error::Fuzz targets that crashed: host (signal 9, SIGKILL, nothing written)",
                 "::error::Fuzz targets that failed: envelope (exit status 1, nothing written)",
             ],

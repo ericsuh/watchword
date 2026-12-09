@@ -29,7 +29,8 @@
         /// An input ran past the timeout (written out, under an artifact prefix) or never returned (ended and named by
         /// the watchdog, which exits with this status itself and writes nothing).
         case finding = 1
-        /// Nothing ran and nothing was written: bad arguments, an unknown target, or a path that names no input.
+        /// No input ran: bad arguments, an unknown target, or a path that names no input. (`replay` and `mutate` write
+        /// nothing then; `seeds` may have written some files before the error it stopped at.)
         case refused = 2
     }
 

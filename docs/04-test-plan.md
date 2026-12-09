@@ -1472,9 +1472,20 @@ after the timeout, so once its corpus has replayed a target ends within its shar
 named (a corpus seed with its path, or a mutation with its number), because a hung input never returns to be written
 out. The corpus replays in full whatever the share, because it is the regression check, each seed under the same
 40-second bound; the bound above leaves it out because today's corpora (at most 8 seeds, none slower than a second on a
-Mac runner) replay well inside a share, and would need restating for a corpus that does not. Under libFuzzer the timeout
-is checked by an alarm every `timeout/2 + 1` seconds, so a unit that starts just before the share ends can run about 46
-seconds before it is ended: under a minute a target. Either way a hang is a finding and never a job timeout.
+Mac runner) replay well inside a share, and would need restating for a corpus that does not. Under libFuzzer the overrun
+is larger, because neither limit is checked before every input (compiler-rt at llvm-project
+`eec153d7cb0fd334d6e1f71d66bbfa3619333809`, `compiler-rt/lib/fuzzer/`). The time budget is checked only between
+batches of up to `-mutate_depth` units, 5 by default (`FuzzerLoop.cpp:752`, `:900`; `FuzzerFlags.def:42`), in whole
+seconds with a strict `>` (`FuzzerInternal.h:52-55`). The timeout is checked by an alarm every `timeout/2 + 1` = 16
+seconds (`FuzzerUtilPosix.cpp:122`) that ends a unit only once it has seen 30 whole seconds (`FuzzerLoop.cpp:290-296`).
+So one unit runs at most about 46 seconds, but a batch can hold five slow units: the first can run just under 46
+seconds without an alarm seeing 30, and, the alarms being periodic, each of the next four just under 32, the last ended
+by the alarm. Once its corpus has replayed, a target ends within its share plus 46 + 4 × 32 + 1 = 175 seconds (the 1
+for the whole-second check), about three minutes. Either way a hang is a finding and never a job timeout. The nightly job's 90 minutes cover the worst
+case of either mode: its 1800 seconds give each of the 16 targets a share of 112, so the fuzzing ends within 16 × (112 +
+175) = 4,592 seconds (76.5 minutes) under libFuzzer and 16 × (112 + 40) = 2,432 (40.5 minutes) in the fallback, and the
+builds take about three minutes each (a fallback run whose targets used their shares took 32.5 minutes in all): about
+83 minutes at worst.
 
 The fallback's mutations are a sequence fixed by `--seed` and the corpus they are drawn from (the files under
 `Fuzz/Corpus/<target>`, in order), so a replay runs from the repository root on the run's commit; the budget decides
@@ -1495,7 +1506,8 @@ name instead of running nothing and passing. So the tool's exit status says how 
 reports each target that failed by it, in the mode that ran it, with the files its run wrote to `artifacts/` (those
 changed after the target began) or "nothing written". In the fallback, 1 is a finding (an input past the timeout is
 written out, one the watchdog ended only named), 2 a refusal (nothing ran), and death by a signal a trap, which writes
-nothing, so its line carries the replay by time; under libFuzzer, which writes the input before it exits, 70 is a
+nothing, so its line carries the replay by time; under libFuzzer, which writes the running input (if one is running)
+before it exits and prints no replay command, 70 is a
 timeout, 71 out of memory and 77 a crash, 1 an error of libFuzzer's own, and a signal one it has no handler for
 (SIGKILL). One `::error::` line each for findings, refusals, crashes and other failures; any of them fails the run, and
 a refused target is never called a finding with inputs in `artifacts/`. A count larger than any run reaches would replay a reproducible trap as
