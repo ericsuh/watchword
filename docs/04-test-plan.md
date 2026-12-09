@@ -209,16 +209,21 @@ with password re-entry, import of 1PUX/CSV fixtures.
     developer's Mac.
 
   What the record showed on `xcode-27` (December 2026, mac-run 48031241423 to 48062489994, eight runs, four failed;
-  then 48142992953 to 48143030319, seven more, three failed, and one whose runner never came):
+  then 48142992953 to 48143030319, seven more, three failed, and one whose runner never came; then 48240618621 to
+  48240637231, four more, two failed):
   a three-core, 7 GB virtual Mac whose load stays at 300 to 750 from the simulator's boot to the end, the simulator's
   processes using 100 to 280 % of the CPU. For the first minutes that is the iOS 27 runtime's first-boot work (the
   migration plugin, widget extensions, Health, Spotlight); then, throughout the tests, the two `diagnosticd`s (the
   simulator's and the host's, together 60 to 110 % in most lines) and `apsd`, and in bursts the runtime's poster,
   widget, Health and Shortcuts extensions of 200 to 330 MB each. Each of the seven failures was a UI query that timed
   out ("Failed to get matching snapshots") inside a time the record itself stopped: 99 s (after an earlier 193 s),
-  199 s, 107 s and 137 s in the first eight runs, 90 s, 97 s (after 55 s) and 77 s (after 41 s) in the next seven.
-  That is the context of each failure, not a sufficient cause: passing runs had gaps as long during their tests (200 s
-  in 48143013333, 90 and 103 s in 48143003399). The line that closed each of the first four gaps read 28 to 45 % free
+  199 s, 107 s and 137 s in the first eight runs, 90 s, 97 s (after 55 s) and 77 s (after 41 s) in the next seven,
+  222 s and 196 s in the last four (one in testJoinByScanningTheirScreen). That is the context of each failure, not a
+  sufficient cause: passing runs had gaps as long during their tests (200 s in 48143013333, 90 and 103 s in
+  48143003399, 224 s in 48240621790). In the last four, the first with the rule above, the two failures each carried
+  one `Host starved` warning, for the gap the query timed out in (09:17:25 in 196 s from 09:15:53; 07:39:46 in 222 s
+  from 07:39:07), the in-test gaps of the passing runs and of a passing test were notices, and the gaps of 68 to
+  166 s before the tests were not named. The line that closed each of the first four gaps read 28 to 45 % free
   and no swap: the swap and the low free memory recorded in some runs came later, once XCUITest's own spindump (55 to
   85 % CPU) and the recorder's samples were running, after the query had timed out, so they are partly the
   diagnostics' own load and not the cause.
@@ -235,8 +240,8 @@ with password re-entry, import of 1PUX/CSV fixtures.
   fewer times, none with a record gap). Four runs with `mdutil -a -i off` on CI (48143013333 to 48143030319): the
   record shows Spotlight gone (in a line's top five CPU 0 to 3 times a run, against 12 to 19 with it on; `mds_stores`
   never in the top five for memory, against 464 to 637 MB), and two of the four failed, both with a UI query that
-  timed out inside a record gap. With Spotlight on, one of the three runs that ran failed. Across both sets: on, 5 of
-  11 runs failed; off, 2 of 4. Spotlight is not necessary for the stall, and is left on. The one lever inside the
+  timed out inside a record gap. With Spotlight on, one of the three runs that ran failed. Across the three sets: on,
+  7 of 15 runs failed; off, 2 of 4. Spotlight is not necessary for the stall, and is left on. The one lever inside the
   repository not yet tried is the logging the two `diagnosticd`s reflect (less from the app under `--uitest`, or the
   simulator's log level); what holds the host otherwise is the runner image's iOS runtime on a three-core VM, outside
   the repository.
