@@ -194,7 +194,13 @@ jobs:
     # needs this whole job: the legs can be renamed, added or removed without touching branch protection.
     name: App tests (${{ matrix.name }})
     runs-on: xcode-27
-    # A leg's limit is its tests' allowances (`app:test`: 600 s a test, the tour 1800 s) plus a build and headroom.
+    # Two bounds, neither raised to make room (docs/04-test-plan.md §5.2). Each test's execution-time allowance
+    # (`app:test`: 600 s, which is also the ceiling) is the per-test bound: a test that hangs fails alone, with a
+    # report. A leg's timeout is the backstop: the leg's typical total (a build, the simulator's boot, and its tests at
+    # their typical durations, each at most a third of its allowance) plus headroom. It is not the sum of the
+    # allowances, which no leg could wait for: a leg whose every test stalled runs into this instead. The diagnose
+    # step below runs on that cancellation too, and prints whatever the leg's results hold by then. A leg that nears
+    # its limit has its tests split or moved to a leg of their own, never a longer limit.
     timeout-minutes: ${{ matrix.timeout }}
     permissions:
       contents: read
@@ -248,7 +254,10 @@ jobs:
       # An iOS leg passes its group as `--only-testing` or `--skip-testing` (comma-separated identifiers). A failed test
       # is retried once and the leg passes if the retry does, but each test that passed only on its retry is reported
       # (a `Flaky test` warning, a section of the job summary, TestResults/flaky-tests.txt in the artifact below): a
-      # flaky test is a bug to fix at its root cause (CLAUDE.md, "Flaky tests are bugs").
+      # flaky test is a bug to fix at its root cause (CLAUDE.md, "Flaky tests are bugs"). Each test's duration is set
+      # against its allowance (a `UI test near its allowance` warning above a third of it, a table in the job summary,
+      # TestResults/test-durations.txt): a test drifting towards its allowance is split or made to do less
+      # (docs/04-test-plan.md §5.2).
       - name: mise run app:test ${{ matrix.platform }}
         env:
           PLATFORM: ${{ matrix.platform }}
@@ -260,9 +269,10 @@ jobs:
 
       # Puts the failed run's summary, runner logs and crash reports into this log, which is readable without
       # downloading the result bundle or having Xcode's xcresulttool, and ends it with each failed test's last STEP
-      # lines and a one-line "UI-test summary".
+      # lines and a one-line "UI-test summary". Also when the leg was cancelled, as one that runs into its timeout is,
+      # so a timed-out leg prints what it has (a bundle xcodebuild was stopped before writing is reported as none).
       - name: mise run app:diagnose TestResults
-        if: failure()
+        if: failure() || cancelled()
         run: mise run app:diagnose TestResults
 
       # Enabling a third-party AutoFill provider from automation is unreliable on the simulator;
@@ -272,8 +282,8 @@ jobs:
         continue-on-error: true
         run: mise run app:test ios --only-testing WatchwordUITests/AutoFillSettingsTests
 
-      # TestResults holds each scheme's bundle and xcodebuild log, flaky-tests.txt, and the raw test tree it was read
-      # from (<platform>.tests.json) with xcresulttool-version.txt.
+      # TestResults holds each scheme's bundle and xcodebuild log, flaky-tests.txt, test-durations.txt, and the raw test
+      # tree flaky-tests.txt was read from (<platform>.tests.json) with xcresulttool-version.txt.
       - name: Upload result bundles
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

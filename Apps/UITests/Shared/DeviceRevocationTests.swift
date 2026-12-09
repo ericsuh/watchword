@@ -11,7 +11,7 @@ final class DeviceRevocationTests: XCTestCase {
     override func setUp() {
         continueAfterFailure = false
         // A hang fails with a report rather than eating the job (`app:test` turns the allowances on).
-        executionTimeAllowance = 600
+        allowance(600)
     }
 
     @MainActor
@@ -52,9 +52,9 @@ final class DeviceRevocationTests: XCTestCase {
             app.element(AccessibilityID.Devices.row(other)).appears(within: 10), app.debugDescription)
         XCTAssertTrue(app.element(AccessibilityID.Devices.thisDevice).isPresent, "this device is not marked")
         app.tap(AccessibilityID.Devices.revoke(other))
-        app.enter(password, into: AccessibilityID.Devices.current)
-        app.enter(Self.newPassword, into: AccessibilityID.Devices.new)
-        app.enter(Self.newPassword, into: AccessibilityID.Devices.confirmation)
+        app.enter(password, into: AccessibilityID.Devices.current, as: .secureTextField)
+        app.enter(Self.newPassword, into: AccessibilityID.Devices.new, as: .secureTextField)
+        app.enter(Self.newPassword, into: AccessibilityID.Devices.confirmation, as: .secureTextField)
         app.tap(AccessibilityID.Devices.confirm)
         app.waitForText("was removed", in: AccessibilityID.Devices.notice)
         XCTAssertTrue(app.buttons[AccessibilityID.Devices.confirm].disappears(within: 5), "still open")

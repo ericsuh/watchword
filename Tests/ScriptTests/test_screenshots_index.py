@@ -16,6 +16,12 @@ import support  # noqa: E402
 THREE = [("01-onboarding", "Choosing the password"), ("02-emergency-kit", "The kit"), ("03-item-list-empty", "Empty")]
 
 
+def part_index(number, count, *screens):
+    """The `screens-index` attachment of part `number` of `count`, its screens [(name, caption)] numbered from one."""
+    label, extension, data = support.index_attachment(*screens)
+    return label, extension, f"part\t{number}\t{count}\n".encode() + data
+
+
 def helper_module():
     spec = importlib.util.spec_from_file_location("screenshots_index", support.INDEX_HELPER)
     module = importlib.util.module_from_spec(spec)
@@ -233,6 +239,98 @@ class ScreenshotsIndexTests(support.ScriptTestCase):
         result = self.index(export)
         self.assertEqual(result.returncode, 1)
         self.assertIn("01-onboarding: listed by the tour, but the result bundle has no PNG", result.stdout)
+
+    def test_parts_are_put_in_order_and_numbered_across_the_tour(self):
+        """The tour is one test per flow (docs/04-test-plan.md §5.1, §5.2), each numbering its screens from one. The
+        set numbers them across the tour in part order, whatever order the parts ran or attached in, and a part
+        attached twice (a retry, a repeat) with the same list counts once."""
+        first = [("01-onboarding", "Choosing the password"), ("02-emergency-kit", "The kit")]
+        second = [("01-quarantine", "Held aside")]
+        quarantine = support.screen(shade=150)
+        attachments = (
+            [("01-quarantine", ".png", quarantine), part_index(2, 2, *second), part_index(2, 2, *second)]
+            + self.pictures(first)
+            + [part_index(1, 2, *first)]
+        )
+        result = self.index(self.export("export", attachments))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.read("names.txt"), "01-onboarding,02-emergency-kit,03-quarantine\n")
+        with open(self.path("Screenshots", "ios", "03-quarantine.png"), "rb") as handle:
+            self.assertEqual(handle.read(), quarantine)
+        listing = self.read("Screenshots", "ios", "index.md")
+        self.assertIn("3 screens, in the order the tour meets them.", listing)
+        self.assertIn("| 3 | `03-quarantine` | Held aside | 60 × 120 |", listing)
+
+    def test_a_tenth_part_follows_the_ninth(self):
+        """Parts are ordered by the number in their index's header, as numbers: part 10 is last, though `10` sorts
+        before `2` as text and it attached first (review of PR #33, I5)."""
+        screens = {number: [(f"01-screen-{number}", f"Part {number}")] for number in range(1, 11)}
+        attachments = []
+        for number in (10, 2, 1, 9, 3, 4, 5, 6, 7, 8):
+            attachments += [(f"01-screen-{number}", ".png", support.screen(shade=number * 20))]
+            attachments += [part_index(number, 10, *screens[number])]
+        result = self.index(self.export("export", attachments))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(
+            self.read("names.txt"), ",".join(f"{n:02d}-screen-{n}" for n in range(1, 11)) + "\n")
+
+    def test_a_part_that_listed_nothing_makes_the_set_incomplete(self):
+        """A part that failed attaches no index: the set lacks its screens, so it is not written where a set goes,
+        and what there is of it is kept: the failure's own pictures, and the screens the unfinished part captured
+        before it stopped, unnumbered after the listed ones (review of PR #33, L1). Of a screen captured twice (a
+        retry) the latest picture is kept."""
+        first, third = [("01-onboarding", "")], [("01-security-report", "")]
+        attachments = (
+            self.pictures(first)
+            + [part_index(1, 3, *first), ("01-vault-list", ".png", support.screen(shade=80))]
+            + [("01-vault-list", ".png", support.screen(shade=90))]
+            + [("Screenshot of the failure", ".png", support.screen(shade=200))]
+            + [("01-security-report", ".png", support.screen(shade=120)), part_index(3, 3, *third)]
+        )
+        result = self.index(self.export("export", attachments))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("::error::part 2 of the tour did not finish", result.stdout)
+        self.assertFalse(os.path.exists(self.path("Screenshots", "ios")))
+        self.assertFalse(os.path.exists(self.path("names.txt")))
+        self.assertEqual(
+            sorted(os.listdir(self.path("Screenshots", "ios-incomplete"))),
+            ["01-onboarding.png", "01-vault-list.png", "02-security-report.png", "failure-1.png", "index.html",
+             "index.md"],
+        )  # fmt: skip
+        listing = self.read("Screenshots", "ios-incomplete", "index.md")
+        self.assertIn("part 2 of the tour did not finish", listing)
+        self.assertIn("| – | `01-vault-list` |  | 60 × 120 | **captured by a part that did not finish** |", listing)
+        with open(self.path("Screenshots", "ios-incomplete", "01-vault-list.png"), "rb") as handle:
+            self.assertEqual(handle.read(), support.screen(shade=90))
+        self.assertEqual(result.stdout.count("::error::"), 1, result.stdout)
+
+    def test_parts_that_contradict_each_other_are_refused(self):
+        cases = (
+            ("beyond", [part_index(3, 2, ("01-onboarding", ""))], "says it is part 3 of 2"),
+            ("zero", [part_index(0, 2, ("01-onboarding", ""))], "says it is part 0 of 2"),
+            (
+                "counts",
+                [part_index(1, 2, ("01-onboarding", "")), part_index(2, 3, ("01-quarantine", ""))],
+                "disagree on how many parts",
+            ),
+            (
+                "two part 2s",
+                [part_index(1, 2, ("01-onboarding", "")), part_index(2, 2, ("01-quarantine", ""))]
+                + [part_index(2, 2, ("01-security-report", ""))],
+                "two tests say they are part 2 of the tour",
+            ),
+            (
+                "repeated",
+                [part_index(1, 2, ("01-onboarding", "")), part_index(2, 2, ("01-onboarding", ""))],
+                "unusable or repeated name: '01-onboarding'",
+            ),
+        )
+        for name, attachments, message in cases:
+            with self.subTest(case=name):
+                result = self.index(self.export(name, attachments))
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(message, result.stdout)
+                self.assertFalse(os.path.exists(self.path("Screenshots", "ios")))
 
     def test_without_sips_the_set_is_written_and_the_missing_checks_are_said(self):
         os.remove(os.path.join(self.bin, "sips"))

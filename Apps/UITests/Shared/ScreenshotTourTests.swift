@@ -1,27 +1,40 @@
 import XCTest
 
-/// The screenshot tour (docs/04-test-plan.md §5): one pass through every flow the app has, on iOS and macOS, that
+/// The screenshot tour (docs/04-test-plan.md §5): a pass through every flow the app has, on iOS and macOS, that
 /// attaches a picture of each major screen for a person to audit. `mise run app:screenshots` runs it and writes the
-/// pictures to `Screenshots/<platform>/`; `app:test` runs it too, as one more end-to-end test, so a change that
-/// breaks a flow breaks the tour in the ordinary CI job.
+/// pictures to `Screenshots/<platform>/`; `app:test` runs it too, as more end-to-end tests, so a change that breaks a
+/// flow breaks the tour in the ordinary CI job.
+///
+/// The tour is one test per flow, its parts, each from a launch of its own, in the order the screens are numbered
+/// (XCTest runs a class's tests in the order of their names, and each part's two-digit number keeps that order
+/// numeric; `app:screenshots` orders the parts by the number in their indexes, whatever order they ran in): the item
+/// flows, the lock and the conflict; the quarantine; vaults, sharing and the invitation; the full codes; joining the
+/// other person's vault; the security report; import; export, backup and restore; and a password changed elsewhere and
+/// the device removed for it. One test once went through all of them in one launch, and on the iOS legs it took 43 to
+/// 79 % of its 1800-second allowance (and the sharing test, the same flows in small, ran past its 600 s): a test that
+/// long keeps no margin (docs/04-test-plan.md §5.2). A part sets up what its flow needs itself, as the other UI tests do
+/// (an account, an item, a first sync), so that what each one pictures and asserts does not depend on another part
+/// having run.
 ///
 /// The app is launched with `--uitest` (in-memory ports, an account this test creates), and the other device and the
 /// other person are the in-process `UITestPeer`, as in `SyncConflictTests` and the account-screen tests. Nothing real
-/// is ever on screen. After the item flows and the conflict come vaults and sharing, the quarantine, the security
-/// report, import, export and restore, and last a password changed elsewhere and the device removed for it, which
-/// ends the other device's part (so it goes last).
+/// is ever on screen.
 ///
-/// To add a screen, drive the app to it here and add one `Screens.capture` line. Capture right after a tap or a
+/// To add a screen, drive the app to it in its part and add one `Screens.capture` line. Capture right after a tap or a
 /// keystroke where there is one, because XCUITest waits for animations to finish around those; after something that
 /// only appears (a sheet closing, the result of an unlock), wait for the element that proves the screen is complete.
+/// A new part is a test named `testTour<nn>…`, its number in two digits so that XCTest, which runs a class's tests in
+/// the order of their names, runs a tenth part after the ninth (`test:scripts` checks the names and numbers), with
+/// `parts` raised to match.
 final class ScreenshotTourTests: XCTestCase {
+    /// How many parts the tour has: each part's index says it is one of these, and `app:screenshots` holds the set
+    /// incomplete until every one of them has listed its screens.
+    static let parts = 9
+
     override func setUp() {
         continueAfterFailure = false
-        // A hang fails with a report rather than eating the job (`app:test` turns the allowances on). The tour
-        // is every flow at once.
-        executionTimeAllowance = 1800
-        // Each iteration of the test (a retry, a repeat) runs in this one process: the list of captures is the run's.
-        MainActor.assumeIsolated { Screens.begin() }
+        // A hang fails with a report rather than eating the job (`app:test` turns the allowances on).
+        allowance(600)
     }
 
     override func tearDown() {
@@ -29,8 +42,23 @@ final class ScreenshotTourTests: XCTestCase {
         super.tearDown()
     }
 
+    /// Starts part `number`: a launch for the tour with an account the test makes, past the onboarding that part 1
+    /// pictures. Each iteration of a part (a retry, a repeat) runs in this one process, so the list of captures is
+    /// begun here, the run's own.
     @MainActor
-    func testTourOfEveryScreen() throws {
+    private func launchedPart(_ number: Int) -> XCUIApplication {
+        Screens.begin(part: number, of: Self.parts)
+        step("launch")
+        let app = XCUIApplication.launchedWithAccount(arguments: Screens.launchArguments)
+        Screens.prepareDevice()
+        return app
+    }
+
+    /// Onboarding, the Emergency Kit, two items, the trash, a lock with a wrong password, Settings, and an item renamed
+    /// on two devices with both names offered (PRD F1, F7.6).
+    @MainActor
+    func testTour01ItemsLockAndConflict() throws {
+        Screens.begin(part: 1, of: Self.parts)
         let password = OnboardingAndUnlockTests.password
         let app = XCUIApplication()
         app.launchArguments = Screens.launchArguments
@@ -114,7 +142,7 @@ final class ScreenshotTourTests: XCTestCase {
         XCTAssertTrue(confirmTrash.appears(within: 10), app.debugDescription)
         Screens.capture("trash-confirmation", in: app, showing: "The confirmation before an item moves to the Trash")
         confirmTrash.click()
-        XCTAssertTrue(app.descendants(matching: .any)["detail.empty"].appears(within: 10))
+        XCTAssertTrue(app.element("detail.empty").appears(within: 10))
         XCTAssertTrue(app.itemRow("Garden club").disappears(within: 10), "the trashed item is still listed")
 
         // Locked, and a wrong password.
@@ -164,36 +192,50 @@ final class ScreenshotTourTests: XCTestCase {
         Screens.capture("item-list-conflict", in: app, showing: "The list marking an item changed on two devices")
         conflicted.click()
         XCTAssertTrue(
-            app.descendants(matching: .any)["detail.conflicts"].firstMatch.appears(within: 10),
+            app.element("detail.conflicts").appears(within: 10),
             app.debugDescription)
         XCTAssertTrue(app.buttons["conflict.Title.1"].firstMatch.appears(within: 10), app.debugDescription)
         Screens.capture("conflict-resolution", in: app, showing: "The item offering both names, one to keep")
         app.buttons["conflict.Title.1"].firstMatch.click()
         XCTAssertTrue(
-            app.descendants(matching: .any)["detail.conflicts"].firstMatch.disappears(within: 10),
+            app.element("detail.conflicts").disappears(within: 10),
             "the conflict is still shown")
-
-        // The quarantine before sharing, as in QuarantineTests: the other device then writes into the Personal vault
-        // alone.
-        step("tourQuarantine")
-        tourQuarantine(app)
-        step("tourVaultsAndSharing")
-        tourVaultsAndSharing(app)
-        step("tourSecurityReport")
-        tourSecurityReport(app)
-        step("tourImportExportAndRestore")
-        tourImportExportAndRestore(app)
-        step("tourPasswordChangeAndDevices")
-        tourPasswordChangeAndDevices(app, password: password)
 
         Screens.attachIndex()
     }
 
-    /// Vaults, sharing one and inviting the other person with a vault sharing code, who joins; the full code as the
-    /// fallback; and joining the other person's vault (PRD F2.1, F4.1, F4.2; ADR 0010).
+    /// A version the other device wrote far above anything seen, held aside and listed (PRD F7.7; U5): the other
+    /// device writes into the Personal vault, as in `QuarantineTests`.
     @MainActor
-    private func tourVaultsAndSharing(_ app: XCUIApplication) {
-        app.backToList()
+    func testTour02Quarantine() throws {
+        let app = launchedPart(2)
+        app.addItem(title: "Library")
+        app.openSettings()
+        app.syncNow()
+        step("the quarantine")
+        app.runPeerHook(AccessibilityID.Debug.peerImplausible, expecting: "implausible edit")
+        app.syncNow(expecting: "held for review")
+        app.openScreen(AccessibilityID.Settings.quarantine)
+        XCTAssertTrue(
+            app.element(AccessibilityID.Quarantine.row(0)).appears(within: 15), app.debugDescription)
+        Screens.capture("quarantine", in: app, showing: "A change held aside, with its item, vault and device")
+        app.tap(AccessibilityID.Quarantine.discard(0))
+        app.confirm("Discard")
+        XCTAssertTrue(app.element(AccessibilityID.Quarantine.empty).appears(within: 15), app.debugDescription)
+        app.closeScreen()
+        Screens.attachIndex()
+    }
+
+    /// Vaults, sharing one and inviting the other person with a vault sharing code, who joins (PRD F2.1, F4.1, F4.2;
+    /// ADR 0010).
+    @MainActor
+    func testTour03VaultsAndInvitation() throws {
+        let app = launchedPart(3)
+        // The other person checks the owner's signatures against its registry, which the first sync publishes; with
+        // nothing to send yet, its line may say only "Up to date.", and every line ends in a full stop.
+        app.openSettings()
+        app.syncNow(expecting: ".")
+        step("vaults, sharing and the invitation")
         app.openScreen(AccessibilityID.Settings.vaults)
         XCTAssertTrue(app.element(AccessibilityID.Vaults.row("Personal")).appears(within: 10))
         Screens.capture("vault-list", in: app, showing: "The vaults: Personal only, before any is created")
@@ -202,12 +244,13 @@ final class ScreenshotTourTests: XCTestCase {
         Screens.capture("vault-new", in: app, showing: "Naming a new vault")
         app.tap(AccessibilityID.Vaults.create)
         app.tap(AccessibilityID.Vaults.row("Household"))
-        XCTAssertTrue(app.element(AccessibilityID.Vault.share).appears(within: 10), app.debugDescription)
+        XCTAssertTrue(app.element(AccessibilityID.Vault.share, as: .button).appears(within: 10), app.debugDescription)
         Screens.capture("vault-detail", in: app, showing: "A vault of one's own, not shared yet")
         app.tap(AccessibilityID.Vault.share)
         app.confirm("Share")
         app.tap(AccessibilityID.Vault.invite)
-        XCTAssertTrue(app.element(AccessibilityID.Invite.startSession).appears(within: 10), app.debugDescription)
+        XCTAssertTrue(
+            app.element(AccessibilityID.Invite.startSession, as: .button).appears(within: 10), app.debugDescription)
         Screens.capture("invite-start", in: app, showing: "Inviting: what a vault sharing code session asks of both")
         app.tap(AccessibilityID.Invite.startSession)
         XCTAssertTrue(app.element(AccessibilityID.Invite.number).appears(within: 15), app.debugDescription)
@@ -215,8 +258,9 @@ final class ScreenshotTourTests: XCTestCase {
         Screens.capture(
             "invite-sharing-code", in: app, showing: "The vault sharing code and its QR code, for them to type or scan")
         app.tap(AccessibilityID.Debug.memberJoins)
-        XCTAssertTrue(app.element(AccessibilityID.Invite.typedCode).appears(within: 15), app.debugDescription)
-        app.element(AccessibilityID.Invite.typedCode).click()
+        XCTAssertTrue(
+            app.element(AccessibilityID.Invite.typedCode, as: .textField).appears(within: 15), app.debugDescription)
+        app.element(AccessibilityID.Invite.typedCode, as: .textField).click()
         Screens.capture(
             "invite-their-code", in: app, showing: "Their device answered: type the six digits on their screen")
         app.tap(AccessibilityID.Debug.fillMemberCode)
@@ -244,7 +288,47 @@ final class ScreenshotTourTests: XCTestCase {
         XCTAssertTrue(member.appears(within: 15), app.debugDescription)
         Screens.capture(
             "vault-members", in: app, showing: "The shared vault's members: the owner and the person invited")
-        // The full code, behind the start screen's secondary action.
+        app.closeScreen()
+        Screens.attachIndex()
+    }
+
+    /// The full codes, the fallback when a session cannot be had: the other person's looked up from an invitation to a
+    /// shared vault, and this account's own (PRD F4.2; ADR 0010).
+    @MainActor
+    func testTour04FullCodes() throws {
+        let app = launchedPart(4)
+        app.openSettings()
+        app.syncNow(expecting: ".")
+        step("a shared vault")
+        app.openScreen(AccessibilityID.Settings.vaults)
+        app.tap(AccessibilityID.Vaults.add)
+        app.enter("Household", into: AccessibilityID.Vaults.newName)
+        app.tap(AccessibilityID.Vaults.create)
+        app.tap(AccessibilityID.Vaults.row("Household"))
+        app.tap(AccessibilityID.Vault.share)
+        app.confirm("Share")
+        XCTAssertTrue(app.element(AccessibilityID.Vault.member("You")).appears(within: 10), app.debugDescription)
+        // The lookup below goes straight to the role only for someone this device has checked, as part 3's session
+        // checks the other person: so a session as far as their code matching (that pins them), left unsent.
+        step("the other person checked in a session")
+        app.tap(AccessibilityID.Vault.invite)
+        app.tap(AccessibilityID.Invite.startSession)
+        XCTAssertTrue(app.element(AccessibilityID.Invite.number).appears(within: 15), app.debugDescription)
+        app.tap(AccessibilityID.Debug.memberJoins)
+        XCTAssertTrue(
+            app.element(AccessibilityID.Invite.typedCode, as: .textField).appears(within: 15), app.debugDescription)
+        app.tap(AccessibilityID.Debug.fillMemberCode)
+        app.tapWhenEnabled(AccessibilityID.Invite.confirmCode)
+        XCTAssertTrue(app.element(AccessibilityID.Invite.ownCode).appears(within: 15), app.debugDescription)
+        // What the lookup below relies on, said here rather than left to its setup: the match pinned them, so the
+        // session is at the role step (`chooseRole`), inviting the account it checked. If the app ever pins only once
+        // both sides have typed, this part fails here, at its setup, not in what it is about (review of PR #33, I3).
+        app.waitForText("Inviting the account", in: AccessibilityID.Invite.invitee, timeout: 10)
+        XCTAssertTrue(app.element(AccessibilityID.Invite.role).appears(within: 5), app.debugDescription)
+        app.closeScreen()
+        step("their full code, behind the start screen's secondary action")
+        app.openScreen(AccessibilityID.Settings.vaults)
+        app.tap(AccessibilityID.Vaults.row("Household"))
         app.tap(AccessibilityID.Vault.invite)
         app.tap(AccessibilityID.Invite.fullCode)
         XCTAssertTrue(app.element(AccessibilityID.Invite.account).appears(within: 10), app.debugDescription)
@@ -252,7 +336,7 @@ final class ScreenshotTourTests: XCTestCase {
         app.tapWhenEnabled(AccessibilityID.Invite.lookUp)
         XCTAssertTrue(app.element(AccessibilityID.Invite.invitee).appears(within: 15), app.debugDescription)
         app.closeScreen()
-
+        step("this account's own")
         app.openScreen(AccessibilityID.Settings.vaults)
         app.tap(AccessibilityID.Vault.ownSafetyNumber)
         XCTAssertTrue(app.element(AccessibilityID.Vault.fingerprint).appears(within: 10))
@@ -260,13 +344,23 @@ final class ScreenshotTourTests: XCTestCase {
         Screens.capture(
             "own-full-code", in: app, showing: "This account's full vault sharing code and QR code, the fallback")
         app.closeScreen()
+        Screens.attachIndex()
+    }
 
-        // Joining the other person's vault.
+    /// Joining the other person's vault with a vault sharing code, or with an invitation sent as text (PRD F4.2; ADR
+    /// 0010).
+    @MainActor
+    func testTour05JoiningAnotherPersonsVault() throws {
+        let app = launchedPart(5)
+        app.openSettings()
+        app.syncNow(expecting: ".")
+        step("joining the other person's vault")
         app.openScreen(AccessibilityID.Settings.vaults)
         app.tap(AccessibilityID.Vaults.accept)
-        XCTAssertTrue(app.element(AccessibilityID.Accept.number).appears(within: 10), app.debugDescription)
+        XCTAssertTrue(
+            app.element(AccessibilityID.Accept.number, as: .textField).appears(within: 10), app.debugDescription)
         app.tap(AccessibilityID.Debug.memberStarts)
-        app.element(AccessibilityID.Accept.number).click()
+        app.element(AccessibilityID.Accept.number, as: .textField).click()
         Screens.capture("accept-number", in: app, showing: "Accepting: their vault sharing code, typed or scanned")
         app.tapWhenEnabled(AccessibilityID.Accept.joinWithNumber)
         XCTAssertTrue(app.element(AccessibilityID.Accept.ownCode).appears(within: 20), app.debugDescription)
@@ -278,8 +372,9 @@ final class ScreenshotTourTests: XCTestCase {
         app.tapWhenEnabled(AccessibilityID.Accept.confirmCode)
         XCTAssertTrue(app.element(AccessibilityID.Accept.awaitingInvitation).appears(within: 15), app.debugDescription)
         app.tap(AccessibilityID.Debug.memberInvites)
-        XCTAssertTrue(app.element(AccessibilityID.Accept.confirmText).appears(within: 20), app.debugDescription)
-        app.element(AccessibilityID.Accept.confirmText).click()
+        XCTAssertTrue(
+            app.element(AccessibilityID.Accept.confirmText, as: .staticText).appears(within: 20), app.debugDescription)
+        app.element(AccessibilityID.Accept.confirmText, as: .staticText).click()
         Screens.capture("accept-confirm", in: app, showing: "Their invitation arrived: join only on a yes")
         app.tap(AccessibilityID.Accept.join)
         XCTAssertTrue(app.element(AccessibilityID.Accept.joined).appears(within: 20), app.debugDescription)
@@ -291,28 +386,14 @@ final class ScreenshotTourTests: XCTestCase {
         app.element(AccessibilityID.Accept.code).click()
         Screens.capture("accept-invitation", in: app, showing: "The fallback: pasting an invitation sent as text")
         app.closeScreen()
-    }
-
-    /// A version the other device wrote far above anything seen, held aside and listed (PRD F7.7; U5).
-    @MainActor
-    private func tourQuarantine(_ app: XCUIApplication) {
-        app.runPeerHook(AccessibilityID.Debug.peerImplausible, expecting: "implausible edit")
-        app.syncNow(expecting: "held for review")
-        app.openScreen(AccessibilityID.Settings.quarantine)
-        XCTAssertTrue(
-            app.element(AccessibilityID.Quarantine.row(0)).appears(within: 15), app.debugDescription)
-        Screens.capture("quarantine", in: app, showing: "A change held aside, with its item, vault and device")
-        app.tap(AccessibilityID.Quarantine.discard(0))
-        app.confirm("Discard")
-        XCTAssertTrue(app.element(AccessibilityID.Quarantine.empty).appears(within: 15), app.debugDescription)
-        app.closeScreen()
+        Screens.attachIndex()
     }
 
     /// Two items sharing a breached password, and the report after a check (PRD F9.1–F9.3).
     @MainActor
-    private func tourSecurityReport(_ app: XCUIApplication) {
-        app.closeSettings()
-        app.backToList()
+    func testTour06SecurityReport() throws {
+        let app = launchedPart(6)
+        step("the security report")
         app.addLogin(title: "Forum", host: "forum.example", username: "pat", password: "password")
         app.addLogin(title: "Shop", host: "shop.example", username: "pat", password: "password")
         app.openScreen(AccessibilityID.Settings.hygiene)
@@ -322,11 +403,15 @@ final class ScreenshotTourTests: XCTestCase {
         Screens.capture(
             "security-report", in: app, showing: "The security report: a breached password, reused by two items")
         app.closeScreen()
+        Screens.attachIndex()
     }
 
-    /// An import with a duplicate, a plaintext export's report, a backup, and its restore (PRD F8.1–F8.5).
+    /// An import with a duplicate of an item the vault holds, and the merge it offers (PRD F8.1–F8.3).
     @MainActor
-    private func tourImportExportAndRestore(_ app: XCUIApplication) {
+    func testTour07Import() throws {
+        let app = launchedPart(7)
+        app.addLogin(title: "Library", host: "citylibrary.org", username: "pat", password: nil)
+        step("import")
         app.openScreen(AccessibilityID.Settings.importItems)
         XCTAssertTrue(app.element(AccessibilityID.Import.vault).appears(within: 10))
         Screens.capture("import", in: app, showing: "Importing: the vault and the other app's format")
@@ -346,15 +431,23 @@ final class ScreenshotTourTests: XCTestCase {
         app.waitForText("merged", in: AccessibilityID.Import.summary)
         Screens.capture("import-done", in: app, showing: "What the import did")
         app.tap(AccessibilityID.Import.done)
+        Screens.attachIndex()
+    }
 
+    /// A plaintext export's report, a backup, and its restore (PRD F8.4, F8.5).
+    @MainActor
+    func testTour08ExportBackupAndRestore() throws {
+        let app = launchedPart(8)
+        app.addLogin(title: "Library", host: "citylibrary.org", username: "pat", password: nil)
+        step("export, backup and restore")
         app.openScreen(AccessibilityID.Settings.export)
         XCTAssertTrue(app.element(AccessibilityID.Export.warning).appears(within: 10))
         Screens.capture("export", in: app, showing: "Export and backup, with the standing plaintext warning")
         app.chooseExportKind("applePasswordsCSV")
-        app.enter(OnboardingAndUnlockTests.password, into: AccessibilityID.Export.password)
+        app.enter(OnboardingAndUnlockTests.password, into: AccessibilityID.Export.password, as: .secureTextField)
         app.tap(AccessibilityID.Export.run)
-        app.waitForText("item(s) in the file", in: AccessibilityID.Export.count)
-        app.element(AccessibilityID.Export.count).click()
+        app.waitForText("item(s) in the file", in: AccessibilityID.Export.count, as: .staticText)
+        app.element(AccessibilityID.Export.count, as: .staticText).click()
         Screens.capture(
             "export-report", in: app, showing: "A plaintext export's report, shown before the file is saved")
         // The backup from a fresh export screen, as `ImportExportTests.testBackUpAndRestore` makes it: on iOS, the
@@ -364,27 +457,33 @@ final class ScreenshotTourTests: XCTestCase {
         app.openScreen(AccessibilityID.Settings.export)
         XCTAssertTrue(app.element(AccessibilityID.Export.warning).appears(within: 10))
         app.chooseExportKind("archive")
-        app.enter(OnboardingAndUnlockTests.password, into: AccessibilityID.Export.password)
-        app.enter("garden shed padlock", into: AccessibilityID.Export.passphrase)
-        app.enter("garden shed padlock", into: AccessibilityID.Export.passphraseConfirmation)
+        app.enter(OnboardingAndUnlockTests.password, into: AccessibilityID.Export.password, as: .secureTextField)
+        app.enter("garden shed padlock", into: AccessibilityID.Export.passphrase, as: .secureTextField)
+        app.enter("garden shed padlock", into: AccessibilityID.Export.passphraseConfirmation, as: .secureTextField)
         app.tap(AccessibilityID.Export.run)
-        app.waitForText("item(s) in the file", in: AccessibilityID.Export.count)
+        app.waitForText("item(s) in the file", in: AccessibilityID.Export.count, as: .staticText)
         app.closeScreen()
 
         app.openScreen(AccessibilityID.Settings.restore)
-        app.enter("garden shed padlock", into: AccessibilityID.Import.passphrase)
+        app.enter("garden shed padlock", into: AccessibilityID.Import.passphrase, as: .secureTextField)
         app.tap(AccessibilityID.Import.uiTestArchive)
         XCTAssertTrue(
             app.element(AccessibilityID.Import.archiveDate).appears(within: 20), app.debugDescription)
         app.element(AccessibilityID.Import.archiveDate).click()
         Screens.capture("restore-review", in: app, showing: "Restoring a backup: the date it was made, first")
         app.closeScreen()
+        Screens.attachIndex()
     }
 
     /// The other device changes the password; this one is told, takes the account back with the password it has,
     /// and removes that device with a new password (PRD F10.1, F10.2; docs/02-architecture.md §7.8).
     @MainActor
-    private func tourPasswordChangeAndDevices(_ app: XCUIApplication, password: String) {
+    func testTour09PasswordChangedAndDevices() throws {
+        let app = launchedPart(9)
+        let password = OnboardingAndUnlockTests.password
+        app.openSettings()
+        app.syncNow(expecting: ".")
+        step("the password changed elsewhere")
         app.runPeerHook(AccessibilityID.Debug.peerPassword, expecting: "password was changed")
         app.syncNow(expecting: "new account password")
         app.waitForText("changed on another device", in: AccessibilityID.Settings.syncNotice)
@@ -412,22 +511,23 @@ final class ScreenshotTourTests: XCTestCase {
             app.element(AccessibilityID.Devices.row(other)).appears(within: 15), app.debugDescription)
         Screens.capture("devices", in: app, showing: "The account's devices, with the other one's password change")
         app.tap(AccessibilityID.Devices.revoke(other))
-        app.enter(password, into: AccessibilityID.Devices.current)
-        app.enter(DeviceRevocationTests.newPassword, into: AccessibilityID.Devices.new)
-        app.enter(DeviceRevocationTests.newPassword, into: AccessibilityID.Devices.confirmation)
+        app.enter(password, into: AccessibilityID.Devices.current, as: .secureTextField)
+        app.enter(DeviceRevocationTests.newPassword, into: AccessibilityID.Devices.new, as: .secureTextField)
+        app.enter(DeviceRevocationTests.newPassword, into: AccessibilityID.Devices.confirmation, as: .secureTextField)
         Screens.capture("device-revoke", in: app, showing: "Removing a device, changing the password in the same step")
         app.tap(AccessibilityID.Devices.confirm)
         app.waitForText("was removed", in: AccessibilityID.Devices.notice)
         Screens.capture("devices-after-revoke", in: app, showing: "The other device removed")
         app.closeScreen()
+        Screens.attachIndex()
     }
 }
 
 extension XCUIApplication {
-    /// The list row of the item with this title. On macOS the identifier lands on each of the row's texts, so
-    /// callers click `firstMatch`.
+    /// The list row of the item with this title, the first element with its identifier (`element(_:as:)`): on macOS
+    /// the identifier lands on each of the row's texts and its icon.
     func itemRow(_ title: String) -> XCUIElement {
-        descendants(matching: .any)["items.row.\(title)"]
+        element("items.row.\(title)")
     }
 
     /// Dismisses Settings and waits until its sheet has gone, so whatever comes next is not pictured or tapped

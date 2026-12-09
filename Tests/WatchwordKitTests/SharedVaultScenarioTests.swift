@@ -129,6 +129,25 @@ struct SharedVaultScenarioTests {
         #expect(try await writer.session.item(id: library.id).notes == "Renew in March")
     }
 
+    /// The UI test that once covered this flow in one launch (rename, share, invite, join) was split so that each test
+    /// keeps a margin under its allowance (docs/04-test-plan.md §5.2); the combination is checked here instead, on the
+    /// member's device as well as the owner's.
+    @Test("a vault renamed before it is shared keeps its name on the owner's device and the member's once they join")
+    func renamedBeforeSharing() async throws {
+        let household = SharedVaultHousehold()
+        let owner = try await household.account(seed: 470)
+        let vaultID = try await owner.session.createVault(name: "Household").id
+        #expect(try await owner.session.renameVault(id: vaultID, to: "Family").name == "Family")
+        try await owner.session.shareVault(vaultID)
+        let member = try await household.account(seed: 487)
+        try await owner.invite(member, to: vaultID, as: .readWrite, owner: owner)
+        try await Self.syncAll([owner, member])
+        for account in [owner, member] {
+            #expect(try await account.session.vaults().first { $0.id == vaultID }?.name == "Family")
+            #expect(try await account.session.quarantinedVersions().isEmpty)
+        }
+    }
+
     @Test("a shared vault is renamed by its owner or an administrator; a member is refused, and the role decides")
     func renamingASharedVault() async throws {
         let household = SharedVaultHousehold()

@@ -10,7 +10,7 @@ final class OnboardingAndUnlockTests: XCTestCase {
     override func setUp() {
         continueAfterFailure = false
         // A hang fails with a report rather than eating the job (`app:test` turns the allowances on).
-        executionTimeAllowance = 600
+        allowance(600)
     }
 
     @MainActor
@@ -56,20 +56,20 @@ final class OnboardingAndUnlockTests: XCTestCase {
         app.textFields["edit.username"].enterText("pat")
         app.buttons["edit.generate"].click()
         app.buttons["edit.save"].click()
-        XCTAssertTrue(app.descendants(matching: .any)["items.row.Library"].appears(within: 10))
+        XCTAssertTrue(app.element("items.row.Library").appears(within: 10))
 
         // Lock, fail once, unlock.
         XCTAssertTrue(app.buttons["items.lock"].appears(within: 10), app.debugDescription)
         app.buttons["items.lock"].click()
         let unlock = app.secureTextFields["unlock.password"]
         XCTAssertTrue(unlock.appears(within: 10))
-        XCTAssertFalse(app.descendants(matching: .any)["items.row.Library"].isPresent, "locked vault still shows items")
+        XCTAssertFalse(app.element("items.row.Library").isPresent, "locked vault still shows items")
         unlock.click()
         unlock.enterText("not the password\n")
         XCTAssertTrue(app.staticTexts["error"].appears(within: 30))
         unlock.click()
         unlock.enterText(Self.password + "\n")
-        let row = app.descendants(matching: .any)["items.row.Library"]
+        let row = app.element("items.row.Library")
         XCTAssertTrue(row.appears(within: 30))
 
         // Move to Trash asks first: the toolbar button only opens the confirmation, and the item stays until the
@@ -84,9 +84,9 @@ final class OnboardingAndUnlockTests: XCTestCase {
             NSPredicate(format: "label == %@ AND identifier != %@", "Move to Trash", "detail.trash")
         ).firstMatch
         XCTAssertTrue(confirmTrash.appears(within: 10), app.debugDescription)
-        XCTAssertFalse(app.descendants(matching: .any)["detail.empty"].isPresent, "trashed before the confirmation")
+        XCTAssertFalse(app.element("detail.empty").isPresent, "trashed before the confirmation")
         confirmTrash.click()
-        XCTAssertTrue(app.descendants(matching: .any)["detail.empty"].appears(within: 10))
+        XCTAssertTrue(app.element("detail.empty").appears(within: 10))
         XCTAssertTrue(row.disappears(within: 10), "the trashed item is still listed")
     }
 }
@@ -135,10 +135,10 @@ extension XCUIElement {
     }
 
     #if os(iOS)
-        /// A tap, under the name macOS gives a click, through `UIQuery.tolerating`: the element is looked up before
-        /// the touch is sent, so a lookup that stalled can be made again without tapping twice.
+        /// A tap, under the name macOS gives a click. A lookup that stalls before the touch is sent fails the test
+        /// there, once (docs/04-test-plan.md §5).
         func click() {
-            UIQuery.tolerating("tap") { tap() }
+            tap()
         }
     #endif
 }

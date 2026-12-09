@@ -1,0 +1,255 @@
+"""app:test's report of each UI test's duration against its execution-time allowance (mise-tasks/app/test-durations.py,
+run by mise-tasks/app/test).
+
+The rule (docs/04-test-plan.md §5.2): every UI test keeps a real margin under its allowance on the slowest CI leg, its
+typical duration at most a third of the allowance. PR #32's sharing test ran into its 600 s allowance with every step
+succeeding: nothing said, while it took 300 to 400 s, that it had half its margin left. The report says it on every
+run, from xcodebuild's output, and never fails the task. These tests run the helper on made-up output in the forms
+Xcode 16.4 and 27 print, and the task as it is with a stand-in xcodebuild; what a real run prints is checked on a Mac
+(mac-run.yml)."""
+
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import support  # noqa: E402
+from test_app_retries import FAKE_XCRUN  # noqa: E402
+from test_app_tasks import AppTaskTestCase  # noqa: E402
+
+HELPER = os.path.join(support.ROOT, "mise-tasks", "app", "test-durations.py")
+
+# One iOS leg, trimmed: a test that printed its allowance and took 250 s (over a third), one that took 100 s with no
+# allowance line (the default), one skipped, one that ran into its allowance and passed on its retry, and a re-print
+# of a result line by the summary at the end, which is not a run.
+LOG = """Test Suite 'Selected tests' started at 2026-12-08 06:00:00.000.
+Test Case '-[WatchwordUITests.VaultSharingTests testInviteWithAVaultSharingCode]' started (Iteration 1 of 2).
+ALLOWANCE 600 [-[VaultSharingTests testInviteWithAVaultSharingCode]]
+STEP 2026-12-08T06:00:01Z [-[VaultSharingTests testInviteWithAVaultSharingCode]] launch
+    t =     0.01s Start Test at 2026-12-08 06:00:01.000
+    t =     0.20s Set Up
+    t =     1.00s Tap "vaults.add" Button
+    t =     1.01s     Wait for app to idle
+    t =     1.10s     Find the "vaults.add" Button
+    t =     1.50s     Check for interrupting elements affecting "vaults.add" Button
+    t =     2.00s Checking existence of `"vault.member.You" Any`
+    t =     2.40s Find the Target Application 'org.watchword'
+Test Case '-[WatchwordUITests.VaultSharingTests testInviteWithAVaultSharingCode]' passed (250.125 seconds).
+Test Case '-[WatchwordUITests.QuarantineTests testDiscardAHeldAsideVersion]' started (Iteration 1 of 2).
+    t =     0.50s Checking existence of `"quarantine.row.0" Any`
+Test Case '-[WatchwordUITests.QuarantineTests testDiscardAHeldAsideVersion]' passed (100.000 seconds).
+Test Case '-[WatchwordUITests.AutoFillSettingsTests testEnable]' started (Iteration 1 of 2).
+Test Case '-[WatchwordUITests.AutoFillSettingsTests testEnable]' skipped (2.000 seconds).
+Test Case '-[WatchwordUITests.DeviceRevocationTests testRevoke]' started (Iteration 1 of 2).
+ALLOWANCE 600 [-[DeviceRevocationTests testRevoke]]
+    t =   598.75s Checking existence of `"devices.confirm" Button`
+Test Case '-[WatchwordUITests.DeviceRevocationTests testRevoke]' exceeded execution time allowance of 10 minutes. \
+The test may have hung; check Xcode's test report for additional diagnostics.
+Restarting after unexpected exit, crash, or test timeout; summary will include totals from previous launches.
+Test Case '-[WatchwordUITests.DeviceRevocationTests testRevoke]' started (Iteration 2 of 2).
+ALLOWANCE 600 [-[DeviceRevocationTests testRevoke]]
+Test Case '-[WatchwordUITests.DeviceRevocationTests testRevoke]' passed (150.000 seconds).
+Failing tests:
+Test Case '-[WatchwordUITests.QuarantineTests testDiscardAHeldAsideVersion]' passed (100.000 seconds).
+** TEST SUCCEEDED **
+"""
+
+# Xcode 27's newer result lines, for a test that set a shorter allowance of its own.
+CURRENT_LOG = """Test Case '-[WatchwordUITests.OnboardingTests testUnlock]' started (Iteration 1 of 1).
+ALLOWANCE 300 [-[OnboardingTests testUnlock]]
+Test case 'OnboardingTests.testUnlock()' passed on 'iPhone 17 - Watchword (4242)' (90.5 seconds)
+"""
+
+
+class DurationHelperTests(support.ScriptTestCase):
+    def helper(self, log, *arguments, **environment):
+        self.write("summary.md", "")
+        environment.setdefault("GITHUB_STEP_SUMMARY", self.path("summary.md"))
+        command = [sys.executable, "-I", HELPER, "--platform", "iOS", "--log", self.write("run.log", log),
+                   "--out", self.path("durations.txt"), *arguments]  # fmt: skip
+        return self.run_process(command, **environment)
+
+    def warnings(self, result):
+        return [line for line in result.stdout.splitlines() if line.startswith("::")]
+
+    def test_each_run_is_set_against_its_allowance(self):
+        result = self.helper(LOG)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(
+            self.read("durations.txt").splitlines(),
+            [
+                "iOS: VaultSharingTests/testInviteWithAVaultSharingCode 250 s of 600 s (42%), 5 activities, 3 queries",
+                "iOS: QuarantineTests/testDiscardAHeldAsideVersion 100 s of 600 s (17%), 1 activities, 1 queries",
+                "iOS: DeviceRevocationTests/testRevoke exceeded its 600 s allowance, 1 activities, 1 queries",
+                "iOS: DeviceRevocationTests/testRevoke 150 s of 600 s (25%), 0 activities, 0 queries",
+            ],
+        )
+
+    def test_a_test_above_a_third_or_past_its_allowance_is_a_warning_once(self):
+        result = self.helper(LOG)
+        warnings = self.warnings(result)
+        self.assertEqual(len(warnings), 2, result.stdout)
+        self.assertTrue(
+            warnings[0].startswith(
+                "::warning title=UI test near its allowance::iOS: VaultSharingTests/testInviteWithAVaultSharingCode "
+                "took 250 s of its 600 s allowance (42%)"
+            ),
+            warnings,
+        )
+        self.assertIn("DeviceRevocationTests/testRevoke exceeded its 600 s allowance", warnings[1])
+        self.assertIn("docs/04-test-plan.md §5.2", warnings[1])
+
+    def test_the_threshold_is_the_rule_s_third_unless_told_otherwise(self):
+        self.assertEqual(len(self.warnings(self.helper(LOG, "--warn-share", "0.5"))), 1)
+        self.assertEqual(len(self.warnings(self.helper(LOG, "--warn-share", "0.1"))), 3)
+
+    def test_a_test_s_own_allowance_wins_over_the_default(self):
+        self.helper(CURRENT_LOG, "--default-allowance", "600")
+        self.assertEqual(
+            self.read("durations.txt"), "iOS: OnboardingTests/testUnlock 90 s of 300 s (30%), 0 activities, 0 queries\n"
+        )
+
+    def test_an_allowance_above_the_ceiling_is_measured_against_the_ceiling(self):
+        """xcodebuild holds every test to `-maximum-test-execution-time-allowance` (600 s in app:test) whatever it set,
+        so a test that printed 900 had 600: measured against 900 its 250 s would read 28 %, under the line, while it
+        used 42 % of the limit it really had (review of PR #33, M1). The printed number is warned about too."""
+        result = self.helper(LOG.replace("ALLOWANCE 600 [-[VaultSharingTests", "ALLOWANCE 900 [-[VaultSharingTests"))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("testInviteWithAVaultSharingCode 250 s of 600 s (42%)", self.read("durations.txt"))
+        warnings = self.warnings(result)
+        self.assertIn(
+            "VaultSharingTests/testInviteWithAVaultSharingCode took 250 s of its 600 s allowance (42%)", warnings[0])
+        printed = [line for line in warnings if "printed an allowance of 900 s" in line]
+        self.assertEqual(len(printed), 1, warnings)
+        self.assertIn("above xcodebuild's ceiling of 600 s", printed[0])
+        self.assertIn("| `VaultSharingTests/testInviteWithAVaultSharingCode` ⚠ | 1 | 250 s | 250 s | 600 s | 42% |",
+                      self.read("summary.md"))  # fmt: skip
+
+    def test_the_ceiling_can_be_set_and_bounds_the_default_too(self):
+        self.helper(CURRENT_LOG, "--maximum-allowance", "200")
+        self.assertIn("testUnlock 90 s of 200 s (45%)", self.read("durations.txt"))
+        os.remove(self.path("durations.txt"))
+        self.helper(LOG, "--default-allowance", "900", "--maximum-allowance", "300")
+        self.assertIn("QuarantineTests/testDiscardAHeldAsideVersion 100 s of 300 s (33%)", self.read("durations.txt"))
+
+    def test_a_run_that_ended_with_no_result_is_a_warning(self):
+        """A run the runner cut off with no result line and no `exceeded` line (a crash of the runner, or an allowance
+        kill whose line is missing) has no duration: nothing shows it kept its margin, so it is warned about rather
+        than left as a "?" in the table (review of PR #33, L4)."""
+        log = (
+            "Test Case '-[WatchwordUITests.QuarantineTests testDiscardAHeldAsideVersion]' started (Iteration 1 of 1).\n"
+            "ALLOWANCE 600 [-[QuarantineTests testDiscardAHeldAsideVersion]]\n"
+            "    t =     0.50s Checking existence of `\"quarantine.row.0\" Any`\n"
+            "Restarting after unexpected exit, crash, or test timeout; summary will include totals from previous "
+            "launches.\n"
+            "Test Case '-[WatchwordUITests.OnboardingTests testUnlock]' started (Iteration 1 of 1).\n"
+            "Test Case '-[WatchwordUITests.OnboardingTests testUnlock]' passed (90.000 seconds).\n"
+        )
+        result = self.helper(log)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(
+            "iOS: QuarantineTests/testDiscardAHeldAsideVersion ended with no result (allowance 600 s)",
+            self.read("durations.txt"),
+        )
+        warnings = self.warnings(result)
+        self.assertEqual(len(warnings), 1, result.stdout)
+        self.assertIn("QuarantineTests/testDiscardAHeldAsideVersion ended with no result (a run", warnings[0])
+        self.assertIn("its duration is unknown", warnings[0])
+        summary = self.read("summary.md")
+        self.assertIn("1 of 2 tests went over it or ended with no result.", summary)
+        self.assertIn("| `QuarantineTests/testDiscardAHeldAsideVersion` ⚠ | 1 | ? | ? | 600 s | unknown |", summary)
+
+    def test_the_summary_has_a_row_per_test(self):
+        self.helper(LOG)
+        summary = self.read("summary.md")
+        self.assertIn("### UI-test durations: iOS", summary)
+        self.assertIn("2 of 3 tests went over it or ended with no result.", summary)
+        self.assertIn("| `VaultSharingTests/testInviteWithAVaultSharingCode` ⚠ | 1 | 250 s | 250 s | 600 s | 42% | 5 | 3 |",
+                      summary)  # fmt: skip
+        self.assertIn("| `DeviceRevocationTests/testRevoke` ⚠ | 2 | 375 s | 600 s | 600 s | exceeded | 0 | 0 |", summary)
+        self.assertIn("| `QuarantineTests/testDiscardAHeldAsideVersion` | 1 | 100 s |", summary)
+        self.assertNotIn("AutoFillSettingsTests", summary)
+
+    def test_lines_append_to_the_file_the_task_empties(self):
+        self.helper(LOG)
+        self.helper(CURRENT_LOG)
+        self.assertEqual(len(self.read("durations.txt").splitlines()), 5)
+
+    def test_a_name_cannot_start_a_workflow_command_of_its_own(self):
+        forged = "x%0A::error::forged"
+        log = LOG.replace("testInviteWithAVaultSharingCode", forged)
+        result = self.helper(log)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(len(self.warnings(result)), 2, result.stdout)
+        self.assertFalse([line for line in result.stdout.splitlines() if line.startswith("::error")], result.stdout)
+        self.assertIn("x%250A::error::forged", self.warnings(result)[0])
+
+    def test_an_unreadable_log_is_a_warning_and_no_failure(self):
+        self.write("summary.md", "")
+        result = self.run_process([sys.executable, "-I", HELPER, "--platform", "iOS", "--log", self.path("absent.log"),
+                                   "--out", self.path("durations.txt")])  # fmt: skip
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("could not read xcodebuild's output", result.stdout)
+        self.assertFalse(os.path.exists(self.path("durations.txt")))
+
+    def test_wrong_arguments_are_refused(self):
+        for arguments in (["--default-allowance", "0"], ["--maximum-allowance", "0"], ["--warn-share", "0"],
+                          ["--warn-share", "2"]):  # fmt: skip
+            with self.subTest(arguments=arguments):
+                self.assertEqual(self.helper(LOG, *arguments).returncode, 2)
+
+
+class AppTestDurationTests(AppTaskTestCase):
+    """The task: after each scheme's tests, whatever their result, with the output kept."""
+
+    def setUp(self):
+        super().setUp()
+        self.install("xcrun", FAKE_XCRUN)
+        self.write("xcrun.log", "")
+        self.write("summary.md", "")
+        self.write("output.txt", LOG)
+
+    def run_task(self, **environment):
+        environment.setdefault("usage_simulator", "0000-SIM")
+        return self.task("test", usage_platform="ios", STUB_OUTPUT=self.path("output.txt"),
+                         STUB_XCRUN_LOG=self.path("xcrun.log"), GITHUB_STEP_SUMMARY=self.path("summary.md"),
+                         **environment)  # fmt: skip
+
+    def test_the_task_writes_the_report_beside_the_bundles(self):
+        self.write("TestResults/test-durations.txt", "an earlier run's line\n")
+        result = self.run_task(usage_results="TestResults")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        lines = self.read("TestResults", "test-durations.txt").splitlines()
+        self.assertEqual(len(lines), 4, lines)
+        self.assertTrue(all(line.startswith("iOS: ") for line in lines), lines)
+        self.assertIn("::warning title=UI test near its allowance::iOS: VaultSharingTests/", result.stdout)
+        self.assertIn("### UI-test durations: iOS", self.read("summary.md"))
+
+    def test_a_repeat_is_reported_too(self):
+        result = self.run_task(usage_results="TestResults", usage_repeat="3")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(len(self.read("TestResults", "test-durations.txt").splitlines()), 4)
+
+    def test_a_printed_allowance_above_the_ceiling_is_reported_against_it(self):
+        self.write("output.txt", LOG.replace("ALLOWANCE 600 [-[VaultSharingTests", "ALLOWANCE 1800 [-[VaultSharingTests"))
+        result = self.run_task(usage_results="TestResults")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("testInviteWithAVaultSharingCode 250 s of 600 s (42%)",
+                      self.read("TestResults", "test-durations.txt"))  # fmt: skip
+        self.assertIn("printed an allowance of 1800 s", result.stdout)
+
+    def test_the_ceiling_is_the_default_allowance(self):
+        """No test may set itself more than the 600 s the rule's third is measured from (docs/04-test-plan.md §5.2)."""
+        self.run_task(usage_results="TestResults")
+        for call in self.calls():
+            if "-maximum-test-execution-time-allowance" in call:
+                index = call.index("-maximum-test-execution-time-allowance")
+                self.assertEqual(call[index + 1], "600")
+                self.assertEqual(call[call.index("-default-test-execution-time-allowance") + 1], "600")
+                break
+        else:
+            self.fail("no xcodebuild call set the allowances")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -13,15 +13,21 @@ import XCTest
 ///     Screens.capture("vault-list", in: app, showing: "Every vault this account can open")
 ///
 /// Names are numbered in the order they are captured (`07-vault-list`), so the files sort in flow order and a screen
-/// added in the middle renumbers the ones after it. A name is lower-case words joined by hyphens and is used once.
+/// added in the middle renumbers the ones after it. A name is lower-case words joined by hyphens and is used once in
+/// the whole tour.
+///
+/// The tour is several tests, its parts, each one flow from its own launch, so that each keeps a margin under its
+/// execution-time allowance (docs/04-test-plan.md §5.2). A part numbers its screens from one and says in its index
+/// which part of how many it is; `app:screenshots` puts the parts' screens in part order and numbers them again across
+/// the whole tour (`mise-tasks/app/screenshots-index.py`), and a set with a part missing is incomplete.
 ///
 /// Only a `--uitest` launch may be captured: in-memory ports and an account made by the test itself, so no real vault,
 /// Keychain item or secret is ever in a picture. The Secret Key and the passwords that do appear belong to that
 /// throwaway account and are generated afresh on every run.
 ///
-/// The list of captures lives exactly as long as one run of the tour: `begin()` in `setUp`, `end()` in `tearDown`,
-/// and a capture or an index outside them fails. Every iteration of a test runs in one test process (a retry,
-/// `-test-iterations`, `--repeat`), so a list kept for the whole process made a retried tour fail on its first
+/// The list of captures lives exactly as long as one run of a part: `begin(part:of:)` where the part starts, `end()`
+/// in `tearDown`, and a capture or an index outside them fails. Every iteration of a test runs in one test process (a
+/// retry, `-test-iterations`, `--repeat`), so a list kept for the whole process made a retried tour fail on its first
 /// screen, already captured by the run that failed (run 48025582954, docs/04-test-plan.md §5.1).
 @MainActor
 enum Screens {
@@ -33,17 +39,26 @@ enum Screens {
     /// capturing: `light` or `dark`.
     static let appearanceVariable = "WATCHWORD_SCREENSHOT_APPEARANCE"
 
-    /// Every screen captured so far in this run of the tour, in order; nil outside one (before `begin()`, after
-    /// `end()`).
+    /// Every screen captured so far in this run of a part, in order; nil outside one (before `begin(part:of:)`,
+    /// after `end()`).
     private static var captured: [(name: String, caption: String)]?
 
-    /// Starts a run of the tour with nothing captured. Called from the tour's `setUp`, so each iteration of the test
-    /// (a retry, a repeat) numbers its screens from one.
-    static func begin() {
+    /// Which part of the tour is running, and of how many.
+    private static var part = (number: 1, of: 1)
+
+    /// Starts a run of part `number` of `count` with nothing captured. Called where each part starts, so each
+    /// iteration of it (a retry, a repeat) numbers its screens from one.
+    static func begin(part number: Int, of count: Int, file: StaticString = #filePath, line: UInt = #line) {
+        guard (1...count).contains(number), count <= 20 else {
+            XCTFail("part \(number) of \(count) is not a part of the tour", file: file, line: line)
+            return
+        }
+        part = (number, count)
         captured = []
     }
 
-    /// Ends the run: from here on a capture fails until the next `begin()`. Called from the tour's `tearDown`.
+    /// Ends the run: from here on a capture fails until the next `begin(part:of:)`. Called from the tour's
+    /// `tearDown`.
     static func end() {
         captured = nil
     }
@@ -51,7 +66,7 @@ enum Screens {
     /// The list of the run under way, or a failure that says the run was never begun.
     private static func run(file: StaticString, line: UInt) -> [(name: String, caption: String)]? {
         guard let captured else {
-            let advice = "call Screens.begin() in setUp and Screens.end() in tearDown"
+            let advice = "call Screens.begin(part:of:) where the part starts and Screens.end() in tearDown"
             XCTFail("no tour is running: \(advice)", file: file, line: line)
             return nil
         }
@@ -92,7 +107,7 @@ enum Screens {
     /// `waitForExistence` may catch a sheet or the keyboard half way.
     ///
     /// - Parameters:
-    ///   - name: Lower-case words joined by hyphens, such as `item-detail`; unique within the run.
+    ///   - name: Lower-case words joined by hyphens, such as `item-detail`; unique within the tour.
     ///   - app: The app under test, launched with `launchArguments`.
     ///   - caption: One line for the index saying what the picture should show.
     static func capture(
@@ -153,14 +168,18 @@ enum Screens {
         }
     #endif
 
-    /// Attaches the list of everything captured so far in this run. A tour calls it last: a tour that fails part way
-    /// attaches no index, and the task reports that rather than an incomplete set.
+    /// Attaches the list of everything captured so far in this run of a part, after a `part<TAB>n<TAB>count` line
+    /// that says which part it is. Each part calls it last: a part that fails part way attaches no index, and the task
+    /// reports that rather than an incomplete set.
     static func attachIndex(file: StaticString = #filePath, line: UInt = #line) {
         guard let captured = run(file: file, line: line) else { return }
-        let lines = captured.enumerated().map { "\(numbered($1.name, at: $0 + 1))\t\($1.caption)\n" }.joined()
+        let header = "part\t\(part.number)\t\(part.of)\n"
+        let lines = header + captured.enumerated().map { "\(numbered($1.name, at: $0 + 1))\t\($1.caption)\n" }.joined()
         let attachment = XCTAttachment(string: lines)
         attachment.name = indexName
         attachment.lifetime = .keepAlways
-        XCTContext.runActivity(named: "Screens index (\(captured.count) screens)") { $0.add(attachment) }
+        XCTContext.runActivity(named: "Screens index, part \(part.number) of \(part.of) (\(captured.count) screens)") {
+            $0.add(attachment)
+        }
     }
 }

@@ -27,6 +27,14 @@
 # (`-test-iterations n -run-tests-until-failure`), for showing a flake and its fix on a Mac runner (`mise run ci:gate
 # app:test --repeat`). The package tests have no retry: they are deterministic by design (seeded randomness, an
 # injected clock, no sleeps), so a failure there is a failure.
+#
+# Every UI test keeps a margin under its execution-time allowance (docs/04-test-plan.md §5.2): its typical duration
+# on the slowest CI leg at most a third of it. Wherever the output is kept (--results, or a retrying run),
+# test-durations.py sets every run against its allowance
+# after each scheme's tests, from xcodebuild's output: a line per run in <results>/test-durations.txt (uploaded with
+# the bundles), a `::warning title=UI test near its allowance::` for a test above a third, and a "UI-test durations"
+# table in $GITHUB_STEP_SUMMARY. It reports and never fails the task: a test near its allowance is split or made to do
+# less, and the allowance (600 s, which is also the ceiling a test may set) is never raised to make room.
 set -euo pipefail
 # shellcheck source=signing.sh
 source "$(dirname "${BASH_SOURCE[0]}")/signing.sh"
@@ -49,7 +57,7 @@ if [ -z "$results" ] && [ "$retrying" = true ]; then
 fi
 if [ -n "$results" ]; then
   mkdir -p "$results"
-  rm -f "$results/flaky-tests.txt" # an earlier run's
+  rm -f "$results/flaky-tests.txt" "$results/test-durations.txt" # an earlier run's
   if [ "$retrying" = true ]; then : > "$results/flaky-tests.txt"; fi
 fi
 if { [ -n "${usage_only_testing:-}" ] || [ -n "${usage_skip_testing:-}" ]; } && [ "$platform" = all ]; then
@@ -76,9 +84,10 @@ run_tests() { # run_tests <action> <scheme> <destination> <result bundle name> <
     for identifier in "${identifiers[@]}"; do [ -n "$identifier" ] && args+=("-skip-testing:$identifier"); done
   fi
   # Per-test time limits, so a hang fails that test with a report instead of running into the job's limit: each test
-  # sets its own `executionTimeAllowance` (600 s, the tour 1800 s), and these are the default and the ceiling.
+  # sets its own `executionTimeAllowance` (`allowance(600)`), and these are the default and the ceiling. The ceiling
+  # is the default: a test too long for it is split, never given more (docs/04-test-plan.md §5.2).
   args+=(-test-timeouts-enabled YES -default-test-execution-time-allowance 600)
-  args+=(-maximum-test-execution-time-allowance 2400)
+  args+=(-maximum-test-execution-time-allowance 600)
   if [ -n "$repeat" ]; then
     args+=(-test-iterations "$repeat" -run-tests-until-failure)
   elif [ "$retrying" = true ]; then
@@ -90,7 +99,10 @@ run_tests() { # run_tests <action> <scheme> <destination> <result bundle name> <
   else
     xcodebuild "$action" "${args[@]}" "${package_arguments[@]}" "$@" || status=$?
   fi
-  if [ -n "$results" ]; then save_test_tree "$name"; fi
+  if [ -n "$results" ]; then
+    save_test_tree "$name"
+    report_durations "$name"
+  fi
   # Whether or not the run passed: a run that failed for one test can hold another that passed only on its retry.
   if [ "$retrying" = true ]; then report_flaky "$name"; fi
   return "$status"
@@ -110,6 +122,13 @@ save_test_tree() {
   elif [ ! -s "$results/$name.tests.err" ]; then
     rm -f "$results/$name.tests.err"
   fi
+}
+
+report_durations() { # report_durations <name>: each test run of <results>/<name>.log against its allowance
+  local name="$1"
+  python3 -I "$(dirname "${BASH_SOURCE[0]}")/test-durations.py" --platform "$name" --log "$results/$name.log" \
+    --out "$results/test-durations.txt" --default-allowance 600 --maximum-allowance 600 \
+    || echo "::warning::test-durations.py failed for $name"
 }
 
 report_flaky() { # report_flaky <name>: the tests of <results>/<name>.xcresult that failed, then passed on the retry
