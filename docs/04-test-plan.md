@@ -171,25 +171,31 @@ with password re-entry, import of 1PUX/CSV fixtures.
   first checked is there, and checks the outcome of its own action, once.** The steps below make one action and
   read its outcome; three older helpers still click once more when the first click's effect did not appear
   (`openScreen`, `closeScreen`, `chooseExportKind`), and are listed as open below.
-  - **A switch is turned on by one touch on the switch itself, at rest, clear of the window's edges, in the half its
-    knob moves to, then its value is waited for** (`turnOn`). It is revealed first (on screen, hittable, no keyboard
-    over it); in an iOS form the element with the identifier spans the row and the control is the switch inside it.
-    Before the touch the control must be at rest (`settledFrame`): its frame, and the keyboard's frame or absence, the
-    same in two snapshots a quarter of a second apart, so a form whose keyboard is still leaving or which is still
-    scrolling is not touched; and its whole frame inside the window kept clear of its edges (the home indicator's band),
-    scrolled there once if not, or the step fails. The touch goes to the track at 85% of the control's width; then the
-    value must read on within five seconds, or the step fails with the tree and both frames printed. Evidence: touches
-    made within a second of the onboarding's keyboard going left the switch off (CI runs 43866587923, 44653388266):
-    that is what the rest check answers. At rest, a touch at the middle of the control still missed twice in about 36
-    onboardings (runs 48027662761 and 48045993369, the latter five seconds after the screen arrived, frames at rest,
-    no keyboard, the app idle before it); a touch that takes leaves the app re-rendering for 2.3 to 2.6 s, one that
-    misses idle after about a second, which is how each touch was counted. Neither the point touched nor the switch's
-    place near the window's foot is the cause: a diagnostic on the same screen (run 48163435916, not merged) made 251
-    single touches at rest, at the knob, the middle and the track, with the form unscrolled (the switch 37 pt above
-    the window's foot, as in onboarding) and scrolled (91 pt higher), and every one took. **The cause of the two
-    at-rest misses is open.** The track (where the older helper's 97 touches all took) and the edge check are kept as
-    preconditions, not as the fix; a miss still fails the step at once with the frames and the tree, and is not
-    retried.
+  - **A switch is turned on by one touch on the switch itself, at rest, then its value is waited for** (`turnOn`). It
+    is revealed first (on screen, hittable, no keyboard over it); in an iOS form the element with the identifier spans
+    the row and the control is the switch inside it. Before the touch the control must be at rest (`settledFrame`): its
+    frame, and the keyboard's frame or absence, the same in two snapshots a quarter of a second apart, so a form whose
+    keyboard is still leaving or which is still scrolling is not touched; and its whole frame inside the visible area
+    (the window less 36 points top and bottom, as `reveal` judges), moved there by one bounded drag if not (a slow drag
+    that ends held, so the form cannot fling on), or the step fails. The touch goes to 85% of the control's width, an
+    arbitrary point; then the value must read on within five seconds, or the step fails with the tree, SpringBoard's
+    tree and the app's own touch record. Evidence: touches made within a second of the onboarding's keyboard going
+    left the switch off (CI runs 43866587923, 44653388266): that is what the rest check answers. At rest, **the first
+    touch on the kit screen still misses about one time in ten**: twice in about 36 onboardings at the middle of the
+    control (runs 48027662761, 48045993369) and four times in about 43 at 85% (runs 48145539610, 48186633547,
+    48186637228, 48186641079). Each miss had the control at (305, 809, 63, 28) in an 874-point window, nothing moving,
+    no keyboard, the app idle about a second after the touch (2.3 to 2.6 s after one that takes, as the screen
+    re-renders), and the Secret Key still shown, which a resign would have hidden, so the app was not deactivated.
+    Every later touch on the same screen took: 251 taps after a swipe, at the knob, the middle and the track, near the
+    window's foot and 91 points higher (run 48163435916), and 88 presses held from none to 1.5 s (run 48196612603). So
+    neither the point touched nor the length of the touch explains the first touch's misses, and the place was never
+    sampled for a first touch. The visible-area check is no defence against the home indicator either: the kit's
+    switch clears it by under a point and is never moved by it. **The cause of the first touch's misses is open.**
+    To find it, `turnOn` prints the app's own record of what it received on every touch, hit or miss (Debug
+    `--uitest` iOS launches only, `UITestTouchRecord` in `Apps/iOS`: each touch's start and end, window, the view hit
+    and whether it is inside a `UISwitch`, the gesture recognizers it went to, the windows, the app's state, and the
+    kit screen's own notes of its switch binding changing), and a miss prints SpringBoard's tree, where an overlay that
+    does not deactivate the app would show. A miss still fails the step at once and is not retried.
   - **Keys go only to a field that holds keyboard focus** (`focus`, and through it `typeText(_:into:as:)`, `enter`,
     `replaceText`). The field is revealed, tapped once only if it does not hold the focus (a tap on a focused iOS
     field moves the caret), and the focus is waited for, or the step fails with the tree: no second tap, and no keys
@@ -209,9 +215,11 @@ with password re-entry, import of 1PUX/CSV fixtures.
     has changed (a lock).
   - **An element that may go is read once, by snapshot** (`presentFrame`, `details(of:)`: `nil` once it has gone),
     never by an existence check and then a separate read of its frame, which fails the step on an element that went
-    in between (a keyboard put away, a sheet closing). The one exception is the macOS window and frontmost sheet in
-    `windowFrame`, read before every click, where a snapshot would take the whole window's tree each time (open,
-    below).
+    in between (a keyboard put away, a sheet closing). The exceptions are on macOS: the window and frontmost sheet in
+    `windowFrame`, read before every click, where a snapshot would take the whole window's tree each time, and the
+    scrolling container `container(of:)` finds and `visibleFrame(for:)` then reads (open, below). A checkpoint that
+    polls says which way it failed: `settledFrame` reports a control that moved as "did not come to rest", and one it
+    could observe fewer than twice in its ten seconds as a stall, with the time the last query took.
   - **A scroll event goes only to a scroll view at rest and hittable** (macOS `scroll`, through `settledFrame`: its
     frame and the number of sheets the same in two snapshots a quarter of a second apart). A scroll synthesised at
     the middle of a view a sheet was still arriving over found an element being torn down there and failed the tour
@@ -220,7 +228,10 @@ with password re-entry, import of 1PUX/CSV fixtures.
   Open (each a follow-up of its own): the three re-clicking helpers above; absence asserted of rows that may be
   below the fold, which passes for a row never built (`Devices.revoke(other)` after a revocation, `Invite.send`,
   `Export.count`, ImportExportTests' duplicate after the merge), and QuarantineTests' item name asked with
-  `isPresent`; `windowFrame`'s and `attachTree`'s plain reads (the latter only on a failing path). The tour cannot be
+  `isPresent`; `windowFrame`'s plain reads, and `container(of:)`, which returns a container once `exists` says it is
+  there, after which `visibleFrame(for:)` reads its frame as a separate query, so a sheet's scroll view that closes in
+  between fails the step on that read (macOS, every `isVisible` and `isOnScreen`); `attachTree`'s plain reads (only on
+  a failing path). The tour cannot be
   repeated in one test process (`Screens.captured` is static, so a second pass finds its names taken): `--repeat`
   checks it once per process.
 

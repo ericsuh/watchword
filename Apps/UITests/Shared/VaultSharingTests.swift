@@ -148,8 +148,8 @@ final class VaultSharingTests: XCTestCase {
             XCTAssertTrue(app.element(AccessibilityID.Accept.scannedAccount).appears(within: 20), app.debugDescription)
             // This device's own account check is the form's last row, under the scan's question and the stand-in's
             // buttons: on an iPhone it is below the fold, and a grouped form on iOS builds rows only as they scroll
-            // into view, so "shown" is asked by scrolling to it and finding it on screen and hittable, never with
-            // `exists` (CI run 44387442462 asked with `exists`).
+            // into view, so "shown" is asked by scrolling to it and finding it on screen (its middle inside the visible
+            // area, no keyboard over it), never with `exists` (CI run 44387442462 asked with `exists`).
             app.expectShown(AccessibilityID.Accept.ownAccount, as: .staticText, at: .below)
             app.tap(AccessibilityID.Debug.memberTypes)
             app.tapWhenEnabled(AccessibilityID.Accept.confirmScan)

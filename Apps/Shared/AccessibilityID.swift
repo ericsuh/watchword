@@ -241,5 +241,7 @@ enum AccessibilityID {
         static let memberStarts = "debug.memberStarts"
         static let memberInvites = "debug.memberInvites"
         static let lockNow = "debug.lockNow"
+        /// The iOS app's record of the touches it received and its windows (`UITestTouchRecord`), read by `turnOn`.
+        static let touchRecord = "debug.touchRecord"
     }
 }

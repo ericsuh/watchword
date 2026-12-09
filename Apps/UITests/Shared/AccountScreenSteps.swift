@@ -576,18 +576,22 @@ extension XCUIApplication {
     /// with the identifier spans the whole form row, and a touch on its centre does nothing; the control is the switch
     /// inside it (no identifier of its own; a CI tree shows a 370-point row holding a 63-point switch at its trailing
     /// edge). Before it is touched the control must be at rest (`settledFrame`: its frame and the keyboard's, or the
-    /// keyboard's absence, the same in two snapshots a quarter of a second apart), and wholly inside the area kept clear
-    /// of the window's edges (`visibleArea`: the home indicator's band at the foot), scrolled there once if it is not.
-    /// Then one touch on the track at 85% of the control's width, in the half the knob moves to, and the value.
+    /// keyboard's absence, the same in two snapshots a quarter of a second apart), and its whole frame inside the visible
+    /// area (`visibleArea`, the window less 36 points top and bottom, as `reveal` judges), moved there by one bounded
+    /// drag if it is not (`drag(_:by:)`). Then one touch at 85% of the control's width, and the value: no second touch.
+    /// A switch already on is left on.
     ///
-    /// Why each part (docs/04-test-plan.md §5). Touches made while the onboarding's keyboard was still going, within a
-    /// second of the screen arriving, left the switch off (CI runs 43866587923, 44653388266): hence at rest. At rest, a
-    /// touch at the middle of the control still missed twice in about 36 onboardings (runs 48027662761, 48045993369),
-    /// the app idle a second after it as it is only when nothing changed. A diagnostic of 251 touches at rest on the
-    /// same screen (run 48163435916), at the knob, the middle and the track, near the window's foot and higher up,
-    /// missed none, so neither the point nor the place explains those two: their cause is open. The track (where the
-    /// older helper's 97 touches all took) and the edge check are kept as preconditions. One touch, then the value: no
-    /// second touch. A switch already on is left on.
+    /// What is known (docs/04-test-plan.md §5). Touches made while the onboarding's keyboard was still going, within a
+    /// second of the kit screen arriving, left the switch off (CI runs 43866587923, 44653388266): hence at rest. At rest,
+    /// the first touch on the kit screen still misses about one time in ten (twice in about 36 at the middle of the
+    /// control, runs 48027662761 and 48045993369; four times in about 43 at 85%, runs 48145539610, 48186633547,
+    /// 48186637228, 48186641079), with the app idle a second after it, as it is only when nothing changed, and not
+    /// deactivated (the Secret Key, which a resign hides, still shown). Every later touch on the same screen took, at
+    /// any point and for any length of press (runs 48163435916, 48196612603), so neither explains the first touch's
+    /// misses; 85% is an arbitrary point. The visible-area check is not a defence against the home indicator: the kit's
+    /// switch clears it by under a point and is never moved by it. Its cause is open; so the touch is bracketed by the
+    /// app's own record of what it received (`touchRecord`, printed before the settle and after the value on every
+    /// touch), and a miss also prints SpringBoard's tree (`attachSystemTree`).
     func turnOn(_ identifier: String, file: StaticString = #filePath, line: UInt = #line) {
         let toggle = reveal(identifier, as: .switch, file: file, line: line)
         if toggle.isOn { return }
@@ -597,17 +601,19 @@ extension XCUIApplication {
             let control = toggle.switches.firstMatch
             let inner = control.isPresent
             let touched = inner ? control : toggle
+            // Read before the settle, so that the settle is still what comes right before the touch.
+            let before = touchRecord()
             guard var rest = settledFrame(of: touched, identifier: identifier, file: file, line: line) else { return }
             if !visibleArea(for: touched).contains(rest) {
-                // Not wholly clear of the window's edges: scrolled once towards it, then it must be at rest and clear.
-                scroll(towardsEnd: rest.midY > visibleArea(for: touched).midY, to: identifier, as: .switch)
+                // Not wholly inside the visible area: one bounded drag towards its middle, then at rest and inside.
+                drag(toggle, by: rest.midY - visibleArea(for: touched).midY)
                 guard let moved = settledFrame(of: touched, identifier: identifier, file: file, line: line) else {
                     return
                 }
                 rest = moved
                 guard visibleArea(for: touched).contains(rest) else {
                     attachTree("turn on \(identifier)", target: identifier)
-                    XCTFail("\(identifier) is not clear of the window's edges at \(rest)", file: file, line: line)
+                    XCTFail("\(identifier) is not inside the visible area at \(rest)", file: file, line: line)
                     return
                 }
             }
@@ -616,13 +622,68 @@ extension XCUIApplication {
             let rest = presentFrame(of: toggle) ?? .null
             toggle.click()
         #endif
-        if !toggle.turnsOn(within: 5) {
+        let taken = toggle.turnsOn(within: 5)
+        print("UI-test note: \(identifier) touched at rest at \(rest): \(taken ? "on" : "still off")")
+        #if os(iOS)
+            print("UI-test note: touch record before the settle: \(before)")
+            print("UI-test note: touch record after the value: \(touchRecord())")
+        #endif
+        if !taken {
             let now = presentFrame(of: toggle).map { "\($0)" } ?? "gone"
-            print("UI-test note: \(identifier) touched at rest at \(rest); its row is now at \(now)")
+            print("UI-test note: \(identifier)'s row is now at \(now)")
+            attachSystemTree("turn on \(identifier)")
             attachTree("turn on \(identifier)", target: identifier)
             XCTFail("\(identifier) did not turn on", file: file, line: line)
         }
     }
+
+    /// The app's own record of the touches it received, its windows, its state and its notes
+    /// (`AccessibilityID.Debug.touchRecord`, a Debug `--uitest` iOS launch only): one snapshot of a view that never
+    /// goes. Diagnostics only, so a launch without the record, or a read that fails, says so instead of failing the step.
+    func touchRecord() -> String {
+        #if os(iOS)
+            let probe = element(AccessibilityID.Debug.touchRecord)
+            guard probe.isPresent else { return "none (no record in this launch)" }
+            guard let snapshot = try? probe.snapshot() else { return "unreadable (its snapshot failed)" }
+            ElementTypes.learn(from: snapshot)
+            return snapshot.label
+        #else
+            return "none (iOS only)"
+        #endif
+    }
+
+    /// Prints and attaches SpringBoard's element tree (iOS): a system alert, banner or sheet over the app, which need not
+    /// deactivate the app and is not in its tree. Diagnostics, on a failing path only.
+    func attachSystemTree(_ reason: String) {
+        #if os(iOS)
+            let tree = XCUIApplication(bundleIdentifier: "com.apple.springboard").debugDescription
+            var lines = ["=== SpringBoard's tree: \(reason), first 300 lines"]
+            lines += tree.split(separator: "\n", omittingEmptySubsequences: false).prefix(300).map(String.init)
+            lines.append("=== end of SpringBoard's tree: \(reason)")
+            print(lines.joined(separator: "\n"))
+            let attachment = XCTAttachment(string: tree)
+            attachment.name = "SpringBoard's tree: \(reason)"
+            attachment.lifetime = .keepAlways
+            XCTContext.runActivity(named: "SpringBoard's tree (\(reason))") { $0.add(attachment) }
+        #endif
+    }
+
+    #if os(iOS)
+        /// Moves the form holding `row` up by `distance` points (down for a negative one), as far as the form scrolls:
+        /// one press on the row's leading part (its label, which takes no touch), a slow drag, and a hold at the end, so
+        /// that the form stops where the finger does instead of flinging on. Bounded where a swipe is not: a swipe on a
+        /// form too short to scroll bounces back, and on a long one can carry a row past the top. The end point is kept
+        /// inside the visible area; the caller settles and checks where the row came to rest.
+        func drag(_ row: XCUIElement, by distance: CGFloat) {
+            guard let frame = presentFrame(of: row) else { return }
+            let visible = windowFrame.insetBy(dx: 0, dy: Self.edgeMargin)
+            let end = min(max(frame.midY - distance, visible.minY), visible.maxY)
+            let start = row.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.5))
+            start.press(
+                forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 0, dy: end - frame.midY)),
+                withVelocity: .slow, thenHoldForDuration: 0.3)
+        }
+    #endif
 
     /// The frame of `element` once it is at rest: the same in two snapshots a quarter of a second apart, as is, on
     /// iOS, the keyboard's frame (or its absence) and, on macOS, the number of sheets, and the element hittable. A form
@@ -631,12 +692,21 @@ extension XCUIApplication {
     /// scroll event at its middle reaches (task #38: "Failed to hit test ScrollView", two sheets listed). Every read is
     /// one that cannot fail on an element that has just gone (`presentFrame`). Bounded at ten seconds; then the step
     /// fails with the tree attached (around `identifier`, the target the step is for) and `nil` is returned. `name` is
-    /// what the failure calls `element`, by default `identifier`.
+    /// what the failure calls `element`, by default `identifier`. A failure says which it was: the element moving, or
+    /// the queries stalling so that fewer than two observations were made at all (one query took 17 to 22 s in run
+    /// 48196612603, and the step then reported a control at rest as not at rest).
     func settledFrame(
         of element: XCUIElement, identifier: String, name: String? = nil, file: StaticString = #filePath,
         line: UInt = #line
     ) -> CGRect? {
+        var observations = 0
+        var lastTook: TimeInterval = 0
         func observe() -> (frame: CGRect, around: String)? {
+            let started = Date()
+            defer {
+                observations += 1
+                lastTook = Date().timeIntervalSince(started)
+            }
             guard let frame = presentFrame(of: element) else { return nil }
             #if os(iOS)
                 return (frame, presentFrame(of: keyboards.firstMatch).map { "keyboard \($0)" } ?? "no keyboard")
@@ -657,7 +727,16 @@ extension XCUIApplication {
             last = next
         }
         attachTree("settle \(identifier)", target: identifier)
-        XCTFail("\(name ?? identifier) did not come to rest", file: file, line: line)
+        if case .none = last {
+            XCTFail("\(name ?? identifier) is not there to come to rest", file: file, line: line)
+        } else if observations < 2 {
+            let took = (lastTook * 10).rounded() / 10
+            XCTFail(
+                "only \(observations) snapshot of \(name ?? identifier) in 10 s (the last took \(took) s): the app's "
+                    + "accessibility queries stalled", file: file, line: line)
+        } else {
+            XCTFail("\(name ?? identifier) did not come to rest", file: file, line: line)
+        }
         return nil
     }
 

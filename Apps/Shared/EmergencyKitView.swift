@@ -104,6 +104,13 @@ struct EmergencyKitView: View {
             model.close()
             staged = nil
         }
+        #if DEBUG && os(iOS)
+            // For a UI test's touch record: whether a touch on the switch reached its binding, and whether the screen
+            // was replaced around it (`UITestTouchRecord`).
+            .onChange(of: confirmed) { _, now in UITestTouchRecord.shared.note("kit switch binding \(now)") }
+            .onAppear { UITestTouchRecord.shared.note("kit screen appeared") }
+            .onDisappear { UITestTouchRecord.shared.note("kit screen went") }
+        #endif
     }
 
     private func stageAndMove() {
