@@ -39,32 +39,30 @@ extension AdversarialSharedVaultTests {
         let expected: [UUID]
     }
 
-    /// Z210's setting for the first household seed whose device IDs order as it needs. The IDs follow from the seed,
-    /// which `WATCHWORD_TEST_SEED` changes every night, so the order is found here, as
-    /// `carryBeforeTheMergeKeepsTheFieldOrder` finds it, never required of one seed. `state` and `sharing` are called
-    /// once per household tried: the last call's stores are the returned restore's.
+    /// Z210's setting, with its three device IDs in the order it needs (`UUID.precedes`): the member's earlier ID, the
+    /// owner's, the restored device's. The field order is a register whose later write wins, and of two writes at one
+    /// version the one whose writer's ID sorts later; so with the owner's ID between the two, the person's reorder
+    /// loses to the owner's under the earlier ID and wins under the new one, and only a carry made before the merge
+    /// keeps it. Device IDs commit to their account and key (Z157), so they follow from the seed, which
+    /// `WATCHWORD_TEST_SEED` changes every night: the order is made here, never required of a seed. Of two accounts
+    /// that nothing has given a role yet, the one whose device sorts later is the owner; the restored device's key is
+    /// drawn until its ID sorts after the owner's (`restoredDeviceKeys`).
     static func reorderedRestore(
         state: (any SyncStateStore, UUID) -> any SyncStateStore,
         sharing: (InMemorySharingStateStore) -> any SharingStateStore
     ) async throws -> (ReorderedRestore, TestVault) {
-        var (found, tried): ((ReorderedRestore, TestVault)?, Int) = (nil, 0)
-        for seed in stride(from: UInt64(30_700), to: 30_700 + 40 * 10, by: 10) where found == nil {
-            tried += 1
-            found = try await reorderedRestore(seed: seed, state: state, sharing: sharing)
-        }
-        return try #require(found, "no seed of \(tried) gave IDs whose order the carry's place decides")
-    }
-
-    /// Z210's setting for one household seed, or `nil` where its IDs order so that the carry's place decides nothing:
-    /// only IDs under which the person's reorder wins under the new ID and loses under the earlier one tell a carry
-    /// made before the merge from one made after it.
-    private static func reorderedRestore(
-        seed: UInt64, state: (any SyncStateStore, UUID) -> any SyncStateStore,
-        sharing: (InMemorySharingStateStore) -> any SharingStateStore
-    ) async throws -> (ReorderedRestore, TestVault)? {
+        let seed: UInt64 = 30_700
         let household = SharedVaultHousehold()
-        let (vaultID, owner, members) = try await household.household(roles: [.readWrite], seed: seed)
-        let member = members[0]
+        let first = try await household.account(seed: seed)
+        let second = try await household.account(seed: seed + 17)
+        let firstDevice = try #require(await first.session.deviceIDForTest())
+        let secondDevice = try #require(await second.session.deviceIDForTest())
+        let (owner, member) = secondDevice.precedes(firstDevice) ? (first, second) : (second, first)
+        let vaultID = try await owner.session.createVault(name: "Household").id
+        try await owner.session.shareVault(vaultID)
+        try await owner.invite(member, to: vaultID, as: .readWrite, owner: owner)
+        try await owner.session.sync()
+        try await member.session.sync()
         let saved = try await member.session.save(Self.bank(in: vaultID))
         try await Self.syncAll([member, owner])
         let key = RecordKey(recordID: saved.id, kind: .item)
@@ -82,6 +80,8 @@ extension AdversarialSharedVaultTests {
         let bRow = try #require(await owner.session.storedRowForTest(key))
         #expect(aRow.version == bRow.version, "the two reorders are not at one version: nothing is tested")
 
+        let (deviceKeys, drawnID) = try await Self.restoredDeviceKeys(
+            of: member, after: bRow.deviceID, seed: seed)
         await member.session.lock()
         await member.vault.forgetDeviceKey(accountID: member.accountID)
         let restored = TestVault(
@@ -89,11 +89,14 @@ extension AdversarialSharedVaultTests {
             clock: member.vault.clock,
             sync: SyncSettings(
                 state: state(try #require(member.vault.sync?.state), vaultID), transport: household.transport),
-            seed: seed + 1, deviceKeys: member.vault.deviceKeys)
+            seed: seed + 1, deviceKeys: deviceKeys)
         await restored.session.configureSharing(
             SharingSettings(state: sharing(member.state), contacts: member.contacts, directory: household.directory))
         try await restored.session.unlock(password: TestVault.password)
         let newID = try #require(await restored.session.deviceIDForTest())
+        // The construction above, restated.
+        try #require(newID == drawnID, "the restored device is not the one whose key was drawn")
+        try #require(aRow.deviceID.precedes(bRow.deviceID) && bRow.deviceID.precedes(newID))
         let aOrigin = Revision(version: aRow.version, device: aRow.deviceID)
         let bOrigin = Revision(version: bRow.version, device: bRow.deviceID)
         let carriedFirst = ItemMerge.reattributed(
@@ -103,12 +106,38 @@ extension AdversarialSharedVaultTests {
         let mergedFirst = ItemMerge.reattributed(
             ItemMerge.merge(a, origin: aOrigin, b, origin: bOrigin), origin: bOrigin, from: aRow.deviceID,
             above: published, to: newID)
-        guard reference.fields.map(\.id) == a.fields.map(\.id), mergedFirst.fields.map(\.id) == b.fields.map(\.id)
-        else { return nil }
+        try #require(reference.fields.map(\.id) == a.fields.map(\.id), "the carry's place decides nothing here")
+        try #require(mergedFirst.fields.map(\.id) == b.fields.map(\.id), "the carry's place decides nothing here")
         let setting = ReorderedRestore(
             household: household, vaultID: vaultID, owner: owner, member: member, item: saved.id,
             expected: reference.fields.map(\.id))
         return (setting, restored)
+    }
+
+    /// A device key store over `member`'s Keychain whose next device of the member's account has an ID that sorts
+    /// after `bound`, and that ID. An ID commits to its account and key (Z157), so none can be chosen, and with the two
+    /// other roles of Z210's setting given, nothing is left to assign: keys are drawn until one gives such an ID. Each
+    /// draw is one key made by the production store over a throwaway Keychain (no vault, no session; a quarter of a
+    /// millisecond in a debug build), so the bound can be wide: with `bound` the later of two uniform IDs, all of n
+    /// draws fall short with probability 2/(n + 2), about 2e-6 for 2^20, and more than m are needed with probability
+    /// about 2/m, so a handful in most nights. The draws start from the nightly seed, far from every vault's own, so
+    /// the restored device's key still changes every night.
+    static func restoredDeviceKeys(
+        of member: SharingAccount, after bound: UUID, seed: UInt64
+    ) async throws -> (KeychainDeviceKeyStore, UUID) {
+        let first = TestEnvironment.seed(fallback: 0) &+ seed &+ (1 << 40)
+        var (draw, found): (UInt64, (KeychainDeviceKeyStore, UUID)?) = (0, nil)
+        while found == nil, draw < 1 << 20 {
+            let probe = KeychainDeviceKeyStore(keychain: FakeKeychain(), random: SeededGenerator(seed: first &+ draw))
+            let id = try await probe.createDevice(accountID: member.accountID).id
+            if bound.precedes(id) {
+                let keys = KeychainDeviceKeyStore(
+                    keychain: member.vault.keychain, random: SeededGenerator(seed: first &+ draw))
+                found = (keys, id)
+            }
+            draw += 1
+        }
+        return try #require(found, "no key of \(draw) drawn gave an ID after \(bound)")
     }
 
     /// After a few syncs both ways: the owner holds no version aside, and both devices hold the carry's merge.

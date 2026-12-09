@@ -1206,60 +1206,16 @@ extension AdversarialSharedVaultTests {
     /// here (checked by reverting the order).
     @Test("a restore's carry before the merge leaves every device the field order the merge of the carry gives")
     func carryBeforeTheMergeKeepsTheFieldOrder() async throws {
-        var tried = 0
-        // The first seed is one whose IDs order this way (found by the loop); the loop covers a change of derivation.
-        for seed in stride(from: UInt64(30_700), to: 30_700 + 40 * 10, by: 10) {
-            let household = SharedVaultHousehold()
-            let (vaultID, owner, members) = try await household.household(roles: [.readWrite], seed: seed)
-            let member = members[0]
-            let saved = try await member.session.save(Self.bank(in: vaultID))
-            try await Self.syncAll([member, owner])
-            let key = RecordKey(recordID: saved.id, kind: .item)
-            let published = try #require(try await member.vault.store.record(key)).version
-
-            var mine = try await member.session.item(id: saved.id)
-            mine.fields.reverse()
-            _ = try await member.session.save(mine)
-            let a = try await member.session.item(id: saved.id)
-            let aRow = try #require(try await member.vault.store.record(key))
-            var theirs = try await owner.session.item(id: saved.id)
-            theirs.fields.append(theirs.fields.removeFirst())
-            _ = try await owner.session.save(theirs)
-            try await owner.session.sync()
-            let b = try await owner.session.item(id: saved.id)
-            let bRow = try #require(await owner.session.storedRowForTest(key))
-            #expect(aRow.version == bRow.version, "the two reorders are not at one version: nothing is tested")
-
-            let oldID = aRow.deviceID
-            let restored = try await Self.restoredOntoOtherHardware(member, household: household, seed: seed + 1)
-            let newID = try #require(await restored.session.deviceIDForTest())
-            let aOrigin = Revision(version: aRow.version, device: oldID)
-            let bOrigin = Revision(version: bRow.version, device: bRow.deviceID)
-            let carriedFirst = ItemMerge.reattributed(a, origin: aOrigin, from: oldID, above: published, to: newID)
-            let reference = ItemMerge.merge(
-                carriedFirst, origin: Revision(version: aRow.version, device: newID), b, origin: bOrigin)
-            let mergedFirst = ItemMerge.reattributed(
-                ItemMerge.merge(a, origin: aOrigin, b, origin: bOrigin), origin: bOrigin, from: oldID,
-                above: published, to: newID)
-            tried += 1
-            // Only IDs that order so that the person's reorder wins under the new ID and lost under the earlier one:
-            // renamed after the merge, it was gone before the rename (the other way round, the owner's order wins
-            // either way once the carry is merged, and nothing tells the two orders apart).
-            guard reference.fields.map(\.id) == a.fields.map(\.id), mergedFirst.fields.map(\.id) == b.fields.map(\.id)
-            else { continue }
-
-            for _ in 0..<3 {
-                _ = try await restored.session.syncAll()
-                try await owner.session.sync()
-            }
-            let expected = reference.fields.map(\.id)
-            let ownerCopy = try await owner.session.item(id: saved.id)
-            let here = try await restored.session.item(id: saved.id)
-            #expect(ownerCopy.fields.map(\.id) == expected, "the owner does not hold the merge of the carry")
-            #expect(here.fields.map(\.id) == expected, "the restored device does not hold the merge of the carry")
-            #expect(ItemMerge.sameState(here, ownerCopy), "the restored device and the owner hold different items")
-            return
+        // `reorderedRestore` makes the order of the three IDs and checks that the carry's place decides the result.
+        let (setting, restored) = try await Self.reorderedRestore(state: { base, _ in base }, sharing: { $0 })
+        for _ in 0..<3 {
+            _ = try await restored.session.syncAll()
+            try await setting.owner.session.sync()
         }
-        Issue.record("no seed of \(tried) gave IDs whose order the carry's place decides")
+        let ownerCopy = try await setting.owner.session.item(id: setting.item)
+        let here = try await restored.session.item(id: setting.item)
+        #expect(ownerCopy.fields.map(\.id) == setting.expected, "the owner does not hold the merge of the carry")
+        #expect(here.fields.map(\.id) == setting.expected, "the restored device does not hold the merge of the carry")
+        #expect(ItemMerge.sameState(here, ownerCopy), "the restored device and the owner hold different items")
     }
 }

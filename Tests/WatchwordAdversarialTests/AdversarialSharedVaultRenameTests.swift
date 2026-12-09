@@ -169,21 +169,16 @@ extension AdversarialSharedVaultTests {
     @Test("a late rename stored again by an unaware member's device as its own row counts on no device")
     func lateRenameLaunderedThroughAMember() async throws {
         let household = SharedVaultHousehold()
-        let owner = try await household.account(seed: 2_200)
-        let memberSeed: UInt64 = 2_234
-        let (member, memberView) = try await household.withheldAccount(seed: memberSeed)
-        // Device IDs follow from the devices' keys (Z157), so whose device orders after the owner's is a matter of the
-        // seed, which WATCHWORD_TEST_SEED changes every night: the first account whose device does is the former
-        // administrator. Never the member's seed, which would make the member's own account again.
-        let ownersDevice = try #require(await owner.session.deviceIDForTest())
-        var later: (account: SharingAccount, view: WithholdingTransport)?
-        for seed in stride(from: UInt64(2_217), to: 3_217, by: 17) where later == nil && seed != memberSeed {
-            let candidate = try await household.withheldAccount(seed: seed)
-            if ownersDevice.precedes(try #require(await candidate.account.session.deviceIDForTest())) {
-                later = candidate
-            }
-        }
-        let (demoted, demotedView) = try #require(later)
+        // Device IDs follow from the devices' keys (Z157), so from the seed, which WATCHWORD_TEST_SEED changes every
+        // night: the order is made here. Of two accounts that nothing has given a role yet, the one whose device sorts
+        // first is the owner and the other the administrator to be demoted. The owner's view is never withheld.
+        let (first, firstView) = try await household.withheldAccount(seed: 2_200)
+        let (second, secondView) = try await household.withheldAccount(seed: 2_217)
+        let firstDevice = try #require(await first.session.deviceIDForTest())
+        let secondDevice = try #require(await second.session.deviceIDForTest())
+        let (owner, demoted, demotedView) =
+            firstDevice.precedes(secondDevice) ? (first, second, secondView) : (second, first, firstView)
+        let (member, memberView) = try await household.withheldAccount(seed: 2_234)
         let vaultID = try await owner.session.createVault(name: "Household").id
         try await owner.session.shareVault(vaultID)
         try await owner.invite(demoted, to: vaultID, as: .administrator, owner: owner)
@@ -203,6 +198,7 @@ extension AdversarialSharedVaultTests {
         let ownersRow = try #require(await owner.session.storedRowForTest(key))
         let lateRow = try #require(await demoted.session.storedRowForTest(key))
         try #require(ownersRow.version == lateRow.version, "\(ownersRow.version) \(lateRow.version)")
+        // The construction above, restated.
         try #require(ownerDevice.precedes(demotedDevice))
         try await owner.session.sync()
         try await member.session.sync()
@@ -795,19 +791,26 @@ extension AdversarialSharedVaultTests {
     @Test("a head that moves between the take-out and the replay leaves the vault to be judged again, through syncAll")
     func headMovedBeforeTheReplayThroughSyncAll() async throws {
         let household = SharedVaultHousehold()
-        let owner = try await household.account(seed: 3_700)
+        let firstRacing = RacingTransport(base: household.transport)
+        let first = try await SharingAccount.make(over: firstRacing, directory: household.directory, seed: 3_700)
         let (demoted, demotedView) = try await household.withheldAccount(seed: 3_717)
-        let racing = RacingTransport(base: household.transport)
-        let member = try await SharingAccount.make(over: racing, directory: household.directory, seed: 3_734)
-        let vaultID = try await owner.session.createVault(name: "Household").id
+        let secondRacing = RacingTransport(base: household.transport)
+        let second = try await SharingAccount.make(over: secondRacing, directory: household.directory, seed: 3_734)
+        // The member needs a vault of its own that its sync reaches before the shared one. Vault IDs follow from the
+        // seed, which WATCHWORD_TEST_SEED changes every night, so the order is made here: each of two accounts that
+        // nothing has given a role yet makes a vault, the one whose vault sorts later is the owner and shares it, and
+        // the other is the member, whose own vault is the earlier one. Each is behind a transport that only passes
+        // objects through until told otherwise.
+        let firstVault = try await first.session.createVault(name: "Household").id
+        let secondVault = try await second.session.createVault(name: "Household").id
+        let (owner, member, racing, vaultID, earlier) =
+            secondVault.uuidString < firstVault.uuidString
+            ? (first, second, secondRacing, firstVault, secondVault)
+            : (second, first, firstRacing, secondVault, firstVault)
         try await owner.session.shareVault(vaultID)
         try await owner.invite(demoted, to: vaultID, as: .readWrite, owner: owner)
         try await owner.invite(member, to: vaultID, as: .readWrite, owner: owner)
-        // A vault of the member's own that its sync reaches before the shared one.
-        var earlier = try await member.session.createVault(name: "Earlier").id
-        for index in 0..<32 where earlier.uuidString >= vaultID.uuidString {
-            earlier = try await member.session.createVault(name: "Earlier \(index)").id
-        }
+        // The construction above, restated.
         try #require(earlier.uuidString < vaultID.uuidString)
         let bank = try await owner.session.save(Self.bank(in: vaultID))
         try await Self.syncAll([owner, demoted, member])
