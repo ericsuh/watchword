@@ -51,8 +51,11 @@ url="https://github.com/jdx/mise/releases/download/v${MISE_VERSION}/mise-v${MISE
 # At most four attempts, 5, 10 and 20 s apart. An attempt ends when it stops making progress, not when it is slow: 15 s
 # to connect, then under 10 KB/s for 30 s is a stall (curl exit 28, retried). The pinned archives are about 34 MB
 # (macOS) and 42 MB (Linux), so a cap on the whole transfer would fail a slow download that was working, and a retry
-# only starts it again from nothing; a slow one runs on, bounded by the job's timeout-minutes. Stalls and refusals fail
-# the step within 4 × 45 + 35 = 215 s, inside the shortest job's limit.
+# only starts it again from nothing; a slow one runs on, bounded by the job's timeout-minutes. curl starts both limits
+# again on each hop of a redirect, and the pinned URL takes one (github.com to GitHub's release-asset host), so
+# `--max-redirs 1` follows that one and no more: a second redirect is curl exit 47, not retried. So an attempt stalls
+# for at most 2 × (15 + 30) = 90 s, and stalls and refusals fail the step within 4 × 2 × (15 + 30) + 35 = 395 s;
+# every job that runs this script allows at least that (test_install_mise.py checks both).
 readonly ATTEMPTS=4
 delays=(5 10 20)
 attempt=1
@@ -60,7 +63,7 @@ while :; do
   rm -f "$archive"
   status=0
   # No --fail: the status code below decides, the same way on every platform. `--proto '=https'` also binds redirects.
-  code=$(curl --silent --show-error --location --proto '=https' --tlsv1.2 --connect-timeout 15 \
+  code=$(curl --silent --show-error --location --max-redirs 1 --proto '=https' --tlsv1.2 --connect-timeout 15 \
     --speed-limit 10240 --speed-time 30 --write-out '%{http_code}' --output "$archive" "$url") || status=$?
   if [ "$status" -eq 0 ] && [ "$code" = 200 ]; then
     break

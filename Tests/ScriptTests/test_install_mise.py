@@ -19,6 +19,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import support  # noqa: E402
+from test_artifact_uploads import legs, workflows  # noqa: E402
 
 SCRIPT = os.path.join(support.ROOT, ".github", "scripts", "install-mise.sh")
 DIGEST_LINE = re.compile(r'^readonly (MISE_SHA256_MACOS_ARM64|MISE_SHA256_LINUX_X64)="[0-9a-f]{64}"$', re.MULTILINE)
@@ -127,13 +128,16 @@ class InstallMiseTests(support.ScriptTestCase):
     def test_every_call_fetches_the_pinned_url_over_https_only_and_ends_on_a_stall_not_on_slowness(self):
         """An attempt is bounded by a connect timeout and a low-speed limit, never by a total time: the pinned archives
         are about 34 MB (macOS) and 42 MB (Linux), and a total cap fails a slow download that was working, which a retry
-        only starts again."""
+        only starts again. curl starts both limits again on each hop of a redirect, so the hops are bounded too: the
+        pinned URL redirects once, and with curl's default of 50 an attempt would have no stall bound at all."""
         _, calls, _ = self.run_script(("504", 0, None), ("200", 0, "good"))
         url = f"https://github.com/jdx/mise/releases/download/v{self.version}/mise-v{self.version}-linux-x64.tar.gz"
         self.assertEqual(len(calls), 2)
         for arguments in calls:
             self.assertEqual(arguments[-1], url)
             self.assertEqual(arguments[arguments.index("--proto") + 1], "=https")
+            self.assertIn("--max-redirs", arguments)
+            self.assertEqual(arguments[arguments.index("--max-redirs") + 1], "1")
             self.assertIn("--connect-timeout", arguments)
             self.assertGreater(int(arguments[arguments.index("--speed-limit") + 1]), 0)
             self.assertGreater(int(arguments[arguments.index("--speed-time") + 1]), 0)
@@ -161,7 +165,10 @@ class InstallMiseTests(support.ScriptTestCase):
         self.assertEqual((len(calls), sleeps), (2, [5]))
 
     def test_no_answer_and_a_broken_transfer_are_retried(self):
-        for first in (("000", 6, None), ("000", 28, None), ("200", 18, None), ("429", 0, None), ("408", 0, None)):
+        """Includes a redirect cut off by a reset (302, exit 56): the transport error's 3xx branch."""
+        answers = (("000", 6, None), ("000", 28, None), ("200", 18, None), ("302", 56, None), ("429", 0, None),
+                   ("408", 0, None))
+        for first in answers:
             with self.subTest(first=first):
                 for name in ("path", "env", "summary", "calls.jsonl", "sleeps"):
                     self.write(name, "")
@@ -230,6 +237,58 @@ class InstallMiseTests(support.ScriptTestCase):
         self.assertNotInstalled(result)
         self.assertEqual((len(calls), sleeps), (2, [5]))
         self.assertEqual(self.read("summary"), "")
+
+
+class StallBoundTests(unittest.TestCase):
+    """The worst case the script states for stalls is computed from the arguments it passes, and every job that runs it
+    allows that long, so a stall ends in the script's `::error::` rather than in the job's timeout. The bound was once
+    stated as 215 s, inside a 5-minute job, while curl followed up to 50 redirects and starts its connect timeout and
+    low-speed window again on each (the merge-gate review of eb5f379)."""
+
+    def setUp(self):
+        with open(SCRIPT, encoding="utf-8") as handle:
+            self.text = handle.read()
+        self.code = "\n".join(line for line in self.text.splitlines() if not line.lstrip().startswith("#"))
+
+    def number(self, pattern, text=None):
+        found = re.findall(pattern, self.code if text is None else text, re.MULTILINE)
+        self.assertEqual(len(found), 1, pattern)
+        return int(found[0])
+
+    def worst_stall(self):
+        """Seconds for every attempt to stall on every hop curl may follow, plus the delays between attempts."""
+        hops = self.number(r"--max-redirs (\d+)\b") + 1
+        attempt = hops * (self.number(r"--connect-timeout (\d+)\b") + self.number(r"--speed-time (\d+)\b"))
+        delays = re.findall(r"^delays=\(([0-9 ]+)\)$", self.code, re.MULTILINE)
+        self.assertEqual(len(delays), 1)
+        attempts = self.number(r"^readonly ATTEMPTS=(\d+)$")
+        self.assertEqual(len(delays[0].split()), attempts - 1)
+        return attempts * attempt + sum(int(delay) for delay in delays[0].split())
+
+    def test_the_stated_bound_is_the_one_the_arguments_give(self):
+        bound = self.worst_stall()
+        self.assertEqual(self.number(r"fail the step within [^=]*= (\d+) s", " ".join(self.text.split())), bound)
+        with open(os.path.join(support.ROOT, "docs", "07-supply-chain.md"), encoding="utf-8") as handle:
+            docs = " ".join(handle.read().split())
+        self.assertEqual(re.findall(r"stalls and refusals fail the step within (\d+) s", docs), [str(bound)])
+
+    def test_every_job_that_runs_the_script_allows_the_bound(self):
+        """A job's limit is each number its `timeout-minutes` can take on each matrix leg (both arms of a conditional
+        expression); with none, GitHub's default of 360 minutes."""
+        bound, checked = self.worst_stall(), []
+        for name, document in workflows().items():
+            for job_name, job in document.get("jobs", {}).items():
+                if not any("install-mise.sh" in step.get("run", "") for step in job.get("steps", [])):
+                    continue
+                for leg in legs(job):
+                    limit = str(job.get("timeout-minutes", 360))
+                    limit = re.sub(r"matrix\.([A-Za-z0-9_-]+)", lambda m: str(leg[m.group(1)]), limit)
+                    minutes = [int(value) for value in re.findall(r"\b\d+\b", limit)]
+                    self.assertTrue(minutes, f"{name} {job_name}: no number in timeout-minutes {limit!r}")
+                    self.assertGreaterEqual(min(minutes) * 60, bound, f"{name} {job_name} {leg}: {limit!r}")
+                    checked.append((name, job_name))
+        self.assertIn(("security-nightly.yml", "action-pinning-audit"), checked)
+        self.assertIn(("ci.yml", "lint"), checked)
 
 
 if __name__ == "__main__":

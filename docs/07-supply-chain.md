@@ -491,18 +491,22 @@ at run time, so that download is trusted the way the runner image is (§3.3).
     no answer (000) or an answer of 408, 429 or 5xx, or stopped on a transport error (exit 5, 6, 7, 16, 18, 28, 35, 52,
     55, 56 or 92) without the server having refused. Any other answer (404, 403) and any other curl exit (1, a redirect
     off HTTPS; 23, a write error; 60, a certificate that does not verify) fail at once, since the same command would
-    fail the same way again. Without `--fail` the HTTP status decides, not an exit status that differs by platform:
-    the same 504 was exit 22 on Linux (under `--fail`) and 56 on macOS, and curl's own `--retry` retries only the
-    first. An attempt ends when it stops making progress, not when it is slow: 15 s to connect, then under 10 KB/s for
-    30 s is a stall (exit 28, retried), so stalls and refusals fail the step within 215 s. There is no cap on the whole
-    transfer: the pinned archives are about 34 MB (macOS) and 42 MB (Linux), a cap fails a slow download that was
-    working, and a retry only starts it again, so a slow download runs on, bounded by the job's `timeout-minutes` as
-    before. The SHA-256 check is unchanged: a mismatch fails at once and is never retried, since it is a wrong pin or a
-    tampered asset. Each retry is a `::warning::`, and a download that needed one adds a line to the job summary, as a
-    test that passed only on a retry is reported. `test_install_mise.py` runs the script against a stand-in `curl`.
-    `cloud-setup.sh` keeps its own retries (Linux curl's `--retry` covers a 504 there, it has a second URL, and its
-    mise is best effort), and `mise install` retries through mise's own `http_retries` against the `mise.lock`
-    checksum.
+    fail the same way again. Without `--fail` the HTTP status decides, not an exit status that differs by platform: the
+    same 504 was exit 22 on Linux (under `--fail`) and 56 on macOS, and curl's own `--retry` retries only the first. An
+    attempt ends when it stops making progress, not when it is slow: 15 s to connect, then under 10 KB/s for 30 s is a
+    stall (exit 28, retried). curl starts both limits again on each hop of a redirect, and the pinned URL takes one
+    (github.com to GitHub's release-asset host), so `--max-redirs 1` follows that one and no more (a second is exit 47,
+    not retried): an attempt stalls for at most 2 × 45 = 90 s, and stalls and refusals fail the step within 395 s (4 ×
+    90 + 35). Every job that runs the script allows at least that, so a stall ends in the script's own error rather than
+    the job's timeout; that is why the nightly's action-pinning audit, whose work takes seconds, has 10 minutes. There
+    is no cap on the whole transfer: the pinned archives are about 34 MB (macOS) and 42 MB (Linux), a cap fails a slow
+    download that was working, and a retry only starts it again, so a slow download runs on, bounded by the job's
+    `timeout-minutes` as before. The SHA-256 check is unchanged: a mismatch fails at once and is never retried, since it
+    is a wrong pin or a tampered asset. Each retry is a `::warning::`, and a download that needed one adds a line to the
+    job summary, as a test that passed only on a retry is reported. `test_install_mise.py` runs the script against a
+    stand-in `curl`. `cloud-setup.sh` keeps its own retries (Linux curl's `--retry` covers a 504 there, it has a second
+    URL, and its mise is best effort), and `mise install` retries through mise's own `http_retries` against the
+    `mise.lock` checksum.
 - **The cloud session's toolchain.** **[done]** `cloud-setup.sh` installs Swift as root on the VM that holds a cloud
   session's checkout. The release tarball is verified against a pinned signing key, and a tarball that does not
   verify now ends the attempt. It used to be followed by a second installer, swiftly, downloaded from an

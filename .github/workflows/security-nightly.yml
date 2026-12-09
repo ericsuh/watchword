@@ -85,7 +85,8 @@ jobs:
     # by tag or branch, which is the quiet way a supply-chain foothold gets introduced.
     name: Audit action pinning
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    # install-mise.sh's worst case, a stall on every attempt, is 395 s; the audit itself takes seconds.
+    timeout-minutes: 10
     permissions:
       contents: read
     steps:
