@@ -167,26 +167,31 @@ with password re-entry, import of 1PUX/CSV fixtures.
   queries, made on every check, made each step of an iOS run several seconds long, and the window is the app's own frame
   there (one query, not two). The window alone is not enough at the top, though: a form in a sheet runs under the
   sheet's navigation bar, and XCUITest calls a row there hittable while a tap on it lands on the bar. So a form row
-  (`reveal(_:at: .top)` or `.below`) whose middle is in the top quarter of the window is in view only if its middle is
-  below the frontmost navigation bar (two more queries, the bars and then one snapshot, made only for a row that high
-  and at most once a `reveal`; the window's frame, which the check needs too, is the one the visibility check already
-  asked for, kept for the whole call, since it does not move while a form scrolls); one above it is scrolled back, and
-  one still under the bar after the scrolls fails as that, never as tapped. The tour's tap on "Change the password on
-  the other device" missed this way (run 48025582954: the row's middle at y 39, the sheet's top at 62, the app idle at
-  once after the tap, the status line unchanged), after a swipe at the hygiene row had left Settings scrolled up by a
-  distance that depends on the swipe's momentum, which is to say on host load. A control found `.anywhere` (a toolbar
-  item, a screen's own button) is judged by the window alone, as before. So a helper that taps a form row takes its
-  position from every caller: `runHook`, and `tapWhenEnabled`, which reveals the row again once it is enabled so the
-  tap acts on the layout after the wait. In mac-run 48243340462, `tapWhenEnabled` found the scan's "It Is Theirs"
-  `.anywhere`. Its middle was at y 53, above the accept sheet's bar, after the form had scrolled to its foot to show
-  this device's account check. The hook status section had made that form a section longer. The screen never moved
-  on. `tap`, `enter` and `chooseExportKind` still reveal `.anywhere`; their callers are not yet sorted into rows and
-  toolbar items. The keyboard is not part of the window's frame
-  either, so a row under it passed as on screen and was not hittable (the export report's Save File… after the password
-  was typed): once the quick check fails, `reveal` puts away a keyboard that covers the target or that a row below the
-  fold would scroll under (Return, else a downward swipe), and the password screens (export, restore, a device's
-  removal) end editing when they run and dismiss the keyboard on scrolling, as people need too. A button inside a
-  section made an accessibility container (`.accessibilityElement(children: .contain)` on a `Section`, which keeps the
+  (`reveal(_:at:)` with `.top`, `.below` or `.either`) whose middle is in the top quarter of the window is in view only
+  if its middle is below the frontmost navigation bar (two more queries, the bars and then one snapshot, made only for a
+  row that high and at most once a `reveal`; the window's frame, which the check needs too, is the one the visibility
+  check already asked for, kept for the whole call, since it does not move while a form scrolls); one above it is
+  scrolled back, and one still under the bar after the scrolls fails as that, never as tapped. The tour's tap on "Change
+  the password on the other device" missed this way (run 48025582954: the row's middle at y 39, the sheet's top at 62,
+  the app idle at once after the tap, the status line unchanged), after a swipe at the hygiene row had left Settings
+  scrolled up by a distance that depends on the swipe's momentum, which is to say on host load. Every helper that
+  reveals takes the position from its caller, with no default (`reveal`, `tap`, `enter`, `chooseExportKind`,
+  `tapWhenEnabled`, `runHook`): a form's row is `.top` or `.below` where the form shows its place, and `.either` (down a
+  little, then up) where it depends on what came before; only a control in no form (a toolbar item such as a sheet's
+  Create, Save or Remove, the unlock screen's button) is `.outsideForm`, judged by the window alone, and `runHook`
+  refuses it. `tapWhenEnabled` reveals the row again once it is enabled, so the tap acts on the layout after the wait.
+  In mac-run 48243340462, `tapWhenEnabled` found the scan's "It Is Theirs" by the window alone. Its middle was at y 53,
+  above the accept sheet's bar, after the form had scrolled to its foot to show this device's account check. The hook
+  status section had made that form a section longer. The screen never moved on. Plain `tap` judged by the window alone
+  too, until the round-9 review of PR #32 found the same shape on the sharing sheets' Join, Send Invitation and Check,
+  each tapped just after a hook's reveal had scrolled the form: a miss there would have failed 15 to 20 s later as a
+  step that did not appear. The window-only position was called `.anywhere`, which read as "a row, anywhere in the
+  form"; it is `.outsideForm` now, and no caller gets it without writing it. The keyboard is not part of the window's
+  frame either, so a row under it passed as on screen and was not hittable (the export report's Save File… after the
+  password was typed): once the quick check fails, `reveal` puts away a keyboard that covers the target or that a row
+  below the fold would scroll under (Return, else a downward swipe), and the password screens (export, restore, a
+  device's removal) end editing when they run and dismiss the keyboard on scrolling, as people need too. A button inside
+  a section made an accessibility container (`.accessibilityElement(children: .contain)` on a `Section`, which keeps the
   report rows' own identifiers) was never hittable on iOS, though in full view and enabled, so the export report's Save
   File… and Lock buttons sit in a section of their own, and the form scrolls to them when the report appears. Every test
   sets an `executionTimeAllowance` (600 s, the tour 1800 s), which `app:test` turns on (`-test-timeouts-enabled YES`, a

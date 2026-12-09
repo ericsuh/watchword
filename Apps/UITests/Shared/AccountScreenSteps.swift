@@ -13,14 +13,22 @@ extension XCUIApplication {
         descendants(matching: .any)[identifier].firstMatch
     }
 
-    /// Where a form's target is likely to be, so that `reveal` scrolls that way first.
+    /// Where a target is, which every caller of `reveal` and of the helpers over it names: a form's row (`.top`,
+    /// `.below`, `.either`), which `reveal` scrolls for in that order and, on iOS, judges against the frontmost
+    /// navigation bar as well as the window; or a control in no form (`.outsideForm`), judged by the window alone.
+    /// There is no default, so no caller gets the window-only check without writing it: as a default it let taps on
+    /// sharing-sheet rows land on the sheet's bar (mac-run 48243340462, review of PR #32 round 9), and it was named
+    /// `.anywhere`, which read as "a row, anywhere in the form" (docs/04-test-plan.md §5).
     enum FormPosition {
-        /// Near the top (Settings' Sync Now and UI-test section): scroll back up only.
+        /// A row near the top (Settings' Sync Now and UI-test section, a step's first section): scroll back up only.
         case top
-        /// Below the fold (Settings' account rows, a review's last buttons): scroll down only.
+        /// A row below the fold (Settings' account rows, a review's last buttons): scroll down only.
         case below
-        /// Either: down a little first, then up.
-        case anywhere
+        /// A row whose place depends on what came before: down a little first, then up.
+        case either
+        /// Not a form's row: a toolbar item (a sheet's Create, Save or Remove, the vaults' +) or a control on a screen
+        /// with no form (the unlock screen's). Never a row: a row's middle under the bar passes the window's check.
+        case outsideForm
     }
 
     /// The element with `identifier`, scrolled to if it is not on screen yet. A form's rows out of view are either not
@@ -35,14 +43,15 @@ extension XCUIApplication {
     /// case, an element already in view, is two: its frame, then whether it can be hit. It was five or six, and a
     /// field under the keyboard a dozen more, which made the export test 331 queries and 439 s on a good run.
     ///
-    /// On iOS a form row (`position` `.top` or `.below`: the caller says the target is a row of a form) is in view
-    /// only with its middle below the frontmost navigation bar as well (`underTopBar`): a sheet's list runs under its
-    /// bar, and a Settings row an earlier swipe had left there, its middle above the sheet's own top edge, passed the
-    /// window's check, was judged hittable by XCUITest and was tapped where it is not drawn (the tour, CI run
-    /// 48025582954: `debug.peerPassword` at y 13 to 65 under a sheet starting at 62). Such a row is scrolled back.
+    /// On iOS a form row (`position` `.top`, `.below` or `.either`: the caller says the target is a row of a form) is
+    /// in view only with its middle below the frontmost navigation bar as well (`underTopBar`): a sheet's list runs
+    /// under its bar, and a Settings row an earlier swipe had left there, its middle above the sheet's own top edge,
+    /// passed the window's check, was judged hittable by XCUITest and was tapped where it is not drawn (the tour, CI
+    /// run 48025582954: `debug.peerPassword` at y 13 to 65 under a sheet starting at 62). Such a row is scrolled back,
+    /// and one still under the bar after the scrolls fails as that, not as tapped.
     @discardableResult
     func reveal(
-        _ identifier: String, at position: FormPosition = .anywhere, mayBeDisabled: Bool = false,
+        _ identifier: String, at position: FormPosition, mayBeDisabled: Bool = false,
         file: StaticString = #filePath, line: UInt = #line
     ) -> XCUIElement {
         let target = element(identifier)
@@ -51,7 +60,7 @@ extension XCUIApplication {
         // row in the window's top quarter.
         var bars = TopBars()
         func underBar(_ frame: CGRect) -> Bool {
-            guard position != .anywhere else { return false }
+            guard position != .outsideForm else { return false }
             return underTopBar(frame, bars: &bars)
         }
         func inView(_ frame: CGRect) -> Bool { isVisible(frame, of: target, window: &bars.window) && !underBar(frame) }
@@ -68,7 +77,7 @@ extension XCUIApplication {
         switch position {
         case .top: defaults = Array(repeating: false, count: 8)
         case .below: defaults = Array(repeating: true, count: 8)
-        case .anywhere: defaults = [true, true, true, false, false, false, false, false]
+        case .either, .outsideForm: defaults = [true, true, true, false, false, false, false, false]
         }
         for towardsEnd in defaults {
             guard let frame = presentFrame(of: target) else {
@@ -444,21 +453,28 @@ extension XCUIApplication {
         XCTFail("the screen is still open", file: file, line: line)
     }
 
-    /// Clicks the element with `identifier`, scrolling to it first.
-    func tap(_ identifier: String, file: StaticString = #filePath, line: UInt = #line) {
-        reveal(identifier, file: file, line: line).click()
+    /// Clicks the element with `identifier`, scrolling to it first. `position` is required, as every helper over
+    /// `reveal` requires it: a form's row is named `.top`, `.below` or `.either`, so on iOS one whose middle is under
+    /// the frontmost navigation bar is scrolled back, or fails as "under the screen's top bar", and is never tapped
+    /// there; only a toolbar item or a control outside any form is `.outsideForm`. Before, `tap` revealed every target
+    /// by the window alone, so a row on a sharing sheet that a hook's reveal had left under the bar (`Accept.join`
+    /// after `memberInvites`, `Invite.send` after `memberTypes`) would take the tap on the bar and fail 15 to 20 s later
+    /// as a step that did not appear (review of PR #32, round 9; the same miss as `Accept.confirmScan`'s, mac-run
+    /// 48243340462).
+    func tap(_ identifier: String, at position: FormPosition, file: StaticString = #filePath, line: UInt = #line) {
+        reveal(identifier, at: position, file: file, line: line).click()
     }
 
     /// Clicks the control with `identifier` once it is enabled: one that waits for something the app does first.
     ///
-    /// `position` is required, as `runHook`'s is: every such control but the unlock screen's is a form's row, and a
-    /// row revealed `.top` or `.below` is judged against the frontmost navigation bar as well as the window, so one
-    /// whose middle is under the bar or above its sheet is scrolled back, not tapped where it is not drawn. Found at
-    /// `.anywhere`, `Accept.confirmScan`'s middle was at y 53, above the accept sheet's bar, once the form had been
-    /// scrolled to its foot to show this device's account check; XCUITest called it hittable, the tap landed outside
-    /// the sheet, and the screen never moved on (mac-run 48243340462). `.anywhere` is for a control in no form (the
-    /// unlock screen's), which the window alone judges. The control is revealed again once it is enabled, so the
-    /// tap acts on the layout after the wait.
+    /// `position` is required, as `tap`'s and `runHook`'s are: every such control but the unlock screen's is a form's
+    /// row, and a row (`.top`, `.below` or `.either`) is judged against the frontmost navigation bar as well as the
+    /// window, so one whose middle is under the bar or above its sheet is scrolled back, not tapped where it is not
+    /// drawn. Found by the window alone, `Accept.confirmScan`'s middle was at y 53, above the accept sheet's bar, once
+    /// the form had been scrolled to its foot to show this device's account check; XCUITest called it hittable, the
+    /// tap landed outside the sheet, and the screen never moved on (mac-run 48243340462). `.outsideForm` is for a
+    /// control in no form (the unlock screen's), which the window alone judges. The control is revealed again once it
+    /// is enabled, so the tap acts on the layout after the wait.
     func tapWhenEnabled(
         _ identifier: String, at position: FormPosition, file: StaticString = #filePath, line: UInt = #line
     ) {
@@ -477,13 +493,16 @@ extension XCUIApplication {
     /// format (the archive's passphrase fields) are there only once it is chosen: the tour, choosing the archive after
     /// a plaintext export's report had scrolled the form to its foot, went on to look for a passphrase field that the
     /// form never made (iOS, CI run 44416865943). Not a failure of its own when the value is never seen: the step that
-    /// needs the format fails, with the tree attached here first.
-    func chooseExportKind(_ kind: String, file: StaticString = #filePath, line: UInt = #line) {
+    /// needs the format fails, with the tree attached here first. `position` as for `tap`: the format rows are the
+    /// export form's second section, so callers name `.top`.
+    func chooseExportKind(
+        _ kind: String, at position: FormPosition, file: StaticString = #filePath, line: UInt = #line
+    ) {
         let identifier = AccessibilityID.Export.kind + "." + kind
         let chosen = descendants(matching: .any).matching(identifier: identifier)
             .matching(NSPredicate(format: "value == %@", "Chosen")).firstMatch
         for attempt in 1...2 {
-            reveal(identifier, file: file, line: line).click()
+            reveal(identifier, at: position, file: file, line: line).click()
             if chosen.appears(within: 5) { return }
             print("UI-test note: \(identifier) was tapped and is not chosen; attempt \(attempt) of 2")
         }
@@ -494,9 +513,13 @@ extension XCUIApplication {
     /// editing in a field with no submit action and puts the keyboard away with the keystrokes already being sent:
     /// left up, it covered the next field or button, and finding that out and dismissing it cost a dozen queries each
     /// time. Not for a field that grows (Return is a line there) or one whose Return submits; on macOS, where Return
-    /// would press a sheet's default button, the text is typed alone.
-    func enter(_ text: String, into identifier: String, file: StaticString = #filePath, line: UInt = #line) {
-        let field = reveal(identifier, file: file, line: line)
+    /// would press a sheet's default button, the text is typed alone. `position` as for `tap`: a field is a form's
+    /// row, so `.top`, `.below` or `.either`.
+    func enter(
+        _ text: String, into identifier: String, at position: FormPosition, file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        let field = reveal(identifier, at: position, file: file, line: line)
         field.click()
         #if os(iOS)
             field.enterText(text + "\n")
@@ -549,8 +572,8 @@ extension XCUIApplication {
     /// through the app's own report of it (`AccessibilityID.Debug.HookReport`, docs/04-test-plan.md §5), so that each
     /// way it can go wrong fails as itself:
     ///
-    /// 1. the button, revealed as a form row (`position`, `.top` or `.below`, which every caller names, so the check
-    ///    for a row under the top bar applies), must be enabled ("stayed disabled": another action still working);
+    /// 1. the button, revealed as a form row (`position`, `.top`, `.below` or `.either`, which every caller names, so
+    ///    the check for a row under the top bar applies), must be enabled ("stayed disabled": another action still working);
     /// 2. its value, the number of hook runs started so far, is read; then one tap;
     /// 3. a report of a later run of this hook must appear: the hook reports `started` before it awaits anything, so
     ///    none means the tap did not reach the action ("did not start it", with the button's frame in the tree);
@@ -565,8 +588,10 @@ extension XCUIApplication {
         _ identifier: String, at position: FormPosition, expecting text: String, finishWithin: TimeInterval = 20,
         file: StaticString = #filePath, line: UInt = #line
     ) {
-        guard position != .anywhere else {
-            XCTFail("\(identifier) is a form row: reveal it at .top or .below, not .anywhere", file: file, line: line)
+        guard position != .outsideForm else {
+            XCTFail(
+                "\(identifier) is a form row: reveal it at .top, .below or .either, not .outsideForm", file: file,
+                line: line)
             return
         }
         let button = reveal(identifier, at: position, file: file, line: line)

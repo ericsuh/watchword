@@ -18,7 +18,7 @@ final class VaultSharingTests: XCTestCase {
     private func expectMember(in app: XCUIApplication, vault: String, role: String) {
         app.syncNow(expecting: ".")
         app.openScreen(AccessibilityID.Settings.vaults)
-        app.tap(AccessibilityID.Vaults.row(vault))
+        app.tap(AccessibilityID.Vaults.row(vault), at: .either)
         let member = app.descendants(matching: .any).matching(
             NSPredicate(
                 format: "identifier BEGINSWITH %@ AND NOT identifier ENDSWITH %@", "vault.member.Member ", ".role")
@@ -38,22 +38,22 @@ final class VaultSharingTests: XCTestCase {
     private func sharedVault(_ app: XCUIApplication, named name: String) {
         app.openScreen(AccessibilityID.Settings.vaults)
         XCTAssertTrue(app.element(AccessibilityID.Vaults.row("Personal")).appears(within: 10))
-        app.tap(AccessibilityID.Vaults.add)
-        app.enter("Household", into: AccessibilityID.Vaults.newName)
-        app.tap(AccessibilityID.Vaults.create)
-        app.tap(AccessibilityID.Vaults.row("Household"))
+        app.tap(AccessibilityID.Vaults.add, at: .outsideForm)
+        app.enter("Household", into: AccessibilityID.Vaults.newName, at: .top)
+        app.tap(AccessibilityID.Vaults.create, at: .outsideForm)
+        app.tap(AccessibilityID.Vaults.row("Household"), at: .either)
         if name != "Household" {
-            app.tap(AccessibilityID.Vault.rename)
-            let field = app.reveal(AccessibilityID.Vault.renameField)
+            app.tap(AccessibilityID.Vault.rename, at: .top)
+            let field = app.reveal(AccessibilityID.Vault.renameField, at: .top)
             field.click()
             field.clearAndType(name)
-            app.tap(AccessibilityID.Vault.renameSave)
+            app.tap(AccessibilityID.Vault.renameSave, at: .outsideForm)
             app.waitForText(name, in: AccessibilityID.Vault.name, timeout: 10)
         }
-        app.tap(AccessibilityID.Vault.share)
+        app.tap(AccessibilityID.Vault.share, at: .either)
         app.confirm("Share")
         XCTAssertTrue(app.element(AccessibilityID.Vault.member("You")).appears(within: 10))
-        app.tap(AccessibilityID.Vault.invite)
+        app.tap(AccessibilityID.Vault.invite, at: .either)
     }
 
     @MainActor
@@ -70,14 +70,14 @@ final class VaultSharingTests: XCTestCase {
 
         // The vault sharing code: nothing to choose before both codes are checked.
         step("invite: show the code")
-        app.tap(AccessibilityID.Invite.startSession)
+        app.tap(AccessibilityID.Invite.startSession, at: .top)
         XCTAssertTrue(app.element(AccessibilityID.Invite.number).appears(within: 15), app.debugDescription)
         XCTAssertFalse(app.element(AccessibilityID.Invite.send).isPresent, "a role offered before the check")
         app.runHook(AccessibilityID.Debug.memberJoins, at: .below, expecting: "typed the vault sharing code")
         step("invite: type their code, one wrong first")
         app.waitForStep(AccessibilityID.Invite.typedCode, within: 15)
-        app.enter("000000", into: AccessibilityID.Invite.typedCode)
-        app.tap(AccessibilityID.Invite.confirmCode)
+        app.enter("000000", into: AccessibilityID.Invite.typedCode, at: .top)
+        app.tap(AccessibilityID.Invite.confirmCode, at: .top)
         app.waitForText("tries left", in: "error", timeout: 10)
         app.runHook(AccessibilityID.Debug.fillMemberCode, at: .below, expecting: "confirmation code from their screen")
         app.tapWhenEnabled(AccessibilityID.Invite.confirmCode, at: .top)
@@ -85,7 +85,7 @@ final class VaultSharingTests: XCTestCase {
         app.waitForStep(AccessibilityID.Invite.ownCode, within: 15)
         app.waitForText("Inviting the account", in: AccessibilityID.Invite.invitee, timeout: 10)
         app.runHook(AccessibilityID.Debug.memberTypes, at: .top, expecting: "typed the confirmation code")
-        app.tap(AccessibilityID.Invite.send)
+        app.tap(AccessibilityID.Invite.send, at: .top)
         app.waitForStep(AccessibilityID.Invite.sent, within: 15)
         step("the other person joins")
         app.runHook(AccessibilityID.Debug.memberAcceptsSession, at: .top, expecting: "accepted the invitation")
@@ -106,7 +106,7 @@ final class VaultSharingTests: XCTestCase {
             app.syncNow(expecting: ".")
             sharedVault(app, named: "Household")
 
-            app.tap(AccessibilityID.Invite.startSession)
+            app.tap(AccessibilityID.Invite.startSession, at: .top)
             XCTAssertTrue(app.element(AccessibilityID.Invite.qr).appears(within: 15), app.debugDescription)
             app.runHook(AccessibilityID.Debug.memberJoins, at: .below, expecting: "typed the vault sharing code")
             step("scan their screen")
@@ -114,7 +114,7 @@ final class VaultSharingTests: XCTestCase {
             app.runHook(AccessibilityID.Debug.scanMember, at: .below, expecting: "Scanned their screen")
             app.waitForStep(AccessibilityID.Invite.ownCode, within: 15)
             app.runHook(AccessibilityID.Debug.memberTypes, at: .top, expecting: "typed the confirmation code")
-            app.tap(AccessibilityID.Invite.send)
+            app.tap(AccessibilityID.Invite.send, at: .top)
             app.waitForStep(AccessibilityID.Invite.sent, within: 15)
             app.runHook(AccessibilityID.Debug.memberAcceptsSession, at: .top, expecting: "accepted the invitation")
             app.closeScreen()
@@ -134,7 +134,7 @@ final class VaultSharingTests: XCTestCase {
             app.openSettings()
             app.syncNow(expecting: ".")
             app.openScreen(AccessibilityID.Settings.vaults)
-            app.tap(AccessibilityID.Vaults.accept)
+            app.tap(AccessibilityID.Vaults.accept, at: .either)
 
             step("scan their screen")
             XCTAssertTrue(app.element(AccessibilityID.Accept.number).appears(within: 10), app.debugDescription)
@@ -155,7 +155,7 @@ final class VaultSharingTests: XCTestCase {
             step("their invitation arrives; join")
             app.runHook(AccessibilityID.Debug.memberInvites, at: .below, expecting: "sent the invitation")
             app.waitForStep(AccessibilityID.Accept.confirmText, within: 20)
-            app.tap(AccessibilityID.Accept.join)
+            app.tap(AccessibilityID.Accept.join, at: .top)
             app.waitForStep(AccessibilityID.Accept.joined, within: 20)
             app.closeScreen()
         }
@@ -170,7 +170,7 @@ final class VaultSharingTests: XCTestCase {
         app.openSettings()
         app.syncNow(expecting: ".")
         app.openScreen(AccessibilityID.Settings.vaults)
-        app.tap(AccessibilityID.Vaults.accept)
+        app.tap(AccessibilityID.Vaults.accept, at: .either)
 
         step("their code, typed")
         XCTAssertTrue(app.element(AccessibilityID.Accept.number).appears(within: 10), app.debugDescription)
@@ -185,7 +185,7 @@ final class VaultSharingTests: XCTestCase {
         step("their invitation arrives; join")
         app.runHook(AccessibilityID.Debug.memberInvites, at: .below, expecting: "sent the invitation")
         app.waitForStep(AccessibilityID.Accept.confirmText, within: 20)
-        app.tap(AccessibilityID.Accept.join)
+        app.tap(AccessibilityID.Accept.join, at: .top)
         app.waitForStep(AccessibilityID.Accept.joined, within: 20)
         app.closeScreen()
 
