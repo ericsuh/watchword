@@ -296,7 +296,7 @@ struct AdversarialBandSyncTests {
         configuration.maximumVersion = saved.version - 1
         let admission = await FakeItemMerger(keyring: a.keyring).admissionEpoch
         let keyringEpoch = await a.keyring.verificationEpoch(vaultID: H.vault)
-        // Built in typed steps: as one `+` chain of array literals, Swift 6.1 (the Xcode 16.4 leg) cannot type-check it.
+        // Built in typed steps: as one `+` chain of array literals, Swift 6.1 (Xcode 16.4) cannot type-check it.
         func expectedEpoch(_ configuration: BandSyncConfiguration) -> [UInt8] {
             var epoch: [UInt8] = keyringEpoch
             epoch.append(0xFE)
