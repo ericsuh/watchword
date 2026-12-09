@@ -172,9 +172,9 @@ struct BandSyncEngineTests {
         #expect(try await b.item(id).title == "kept")
     }
 
-    /// Review note I1, as review finding R7-2 left it: a version refused for a reason of the reader's own is kept aside,
-    /// and a later version of the record from the same carrier, joined, does not take it out: the carrier's band may
-    /// carry the earlier version beside the later one, unjoined, after its store was rolled back. It stays for the
+    /// Review note I1, as review finding R7-2 left it: a version refused for a reason of the reader's own is kept
+    /// aside, and a later version of the record from the same carrier, joined, does not take it out: the carrier's band
+    /// may carry the earlier version beside the later one, unjoined, after its store was rolled back. It stays for the
     /// person, within the carrier's share; the same bytes joined take it out (`releaseNeedsTheSameBytes`).
     @Test("a version kept aside stays in the quarantine when its carrier's later version is joined")
     func supersededQuarantineEntryStays() async throws {
@@ -203,9 +203,9 @@ struct BandSyncEngineTests {
     }
 
     /// Review finding R8-1: past a carrier's share of the quarantine (`maximumQuarantinedPerDevice`) a version refused
-    /// from its bands is not kept here, and once that carrier is revoked it is on no band a reader fetches (the accepted
-    /// residual, ADR 0011). The count alone (`quarantineFull`) could not say whose; the report names the carrier, as the
-    /// log engine's `quarantineDropped` does (Z38), so that phase 2's screen can.
+    /// from its bands is not kept here, and once that carrier is revoked it is on no band a reader fetches (the
+    /// accepted residual, ADR 0011). The count alone (`quarantineFull`) could not say whose; the report names the
+    /// carrier, as the log engine's `quarantineDropped` does (Z38), so that phase 2's screen can.
     @Test("a version the quarantine has no room for is reported with the carrier whose share is full")
     func quarantineFullNamesTheCarrier() async throws {
         let household = await H.make(2)
@@ -520,8 +520,8 @@ struct BandSyncEngineTests {
 
     /// Review finding NEW-5, for a row of another device's: the store holds B's version, which contains A's published
     /// one; the merge of the two fails, so A's band, written for an edit beside it, carries A's version on beside B's
-    /// row, which it writes too (R5-1, Info C: a row of another device's is no more held back than an own one). Once the
-    /// merge succeeds, the join is what ends the carry (ADR 0011, the invariant): A's version leaves the stash.
+    /// row, which it writes too (R5-1, Info C: a row of another device's is no more held back than an own one). Once
+    /// the merge succeeds, the join is what ends the carry (ADR 0011, the invariant): A's version leaves the stash.
     @Test("a row of another device beside a version its band's join refused is written at once")
     func rowOfAnotherDeviceWrittenBesideARefusedVersion() async throws {
         let household = await H.make(2)
@@ -640,8 +640,8 @@ struct BandSyncEngineTests {
     }
 
     /// Review finding R5-1, "holds" across writers: two copies of an own band hold versions of one record by two other
-    /// devices, G's at version 2 and R's at version 1, concurrent edits. The first copy's is joined; this device's merge
-    /// of the second with it fails, so the second is carried on beside it. A higher version of another writer was
+    /// devices, G's at version 2 and R's at version 1, concurrent edits. The first copy's is joined; this device's
+    /// merge of the second with it fails, so the second is carried on beside it. A higher version of another writer was
     /// taken to hold it, so it was dropped from the carry and left the band; now only a join that succeeds here ends a
     /// carry (ADR 0011, the invariant), and a reader that joins the band keeps both edits.
     @Test("a version carried on is never taken to be held by another writer's higher version")
@@ -698,8 +698,8 @@ struct BandSyncEngineTests {
         await #expect(throws: SyncTransportError.unavailable) { try await a.sync() }
     }
 
-    /// Review finding 6: the join before a write is skipped when the fetch of the own band fails or is withheld (A1, or a
-    /// provider that lists a file before it can serve it). Writing over the old token then would replace a band this
+    /// Review finding 6: the join before a write is skipped when the fetch of the own band fails or is withheld (A1, or
+    /// a provider that lists a file before it can serve it). Writing over the old token then would replace a band this
     /// device did not read, after a store-only rollback losing what it held (P3). The band waits, reported, until a
     /// sync can join it whole.
     @Test(
@@ -744,8 +744,9 @@ struct BandSyncEngineTests {
 
     /// The review's PoC4 (finding 5): copies beyond `maximumCopiesPerBand` are counted and never read, so the owner's
     /// `put`, which replaces everything under the name, would delete them unread, here a second installation's genuine
-    /// version holding an item nobody else has, hidden behind 16 junk copies (a member on a file provider, A4, can plant
-    /// copies and cannot delete them). The owner leaves the band, reported, rather than write over copies it never read.
+    /// version holding an item nobody else has, hidden behind 16 junk copies (a member on a file provider, A4, can
+    /// plant copies and cannot delete them). The owner leaves the band, reported, rather than
+    /// write over copies it never read.
     @Test("an own band with copies left unread is never written over them")
     func unreadCopiesAreNotReplaced() async throws {
         let household = await H.make(2, conflicts: .keepBoth)
@@ -797,11 +798,11 @@ struct BandSyncEngineTests {
         #expect(try await engine.currentState().dirtyBands == [location.index])
     }
 
-    /// Review finding R8-3: enrolment counted a band too large as done, so a device none of whose bands could be written
-    /// enrolled having written none, and at its next publish read its listing, which holds none of its bands, as a
-    /// reset (`resetSuspected`), at every sync after. It reaches this at the default limit only with more than 64 MiB of
-    /// records in every band; here a limit below an empty band's size stands in. Now it stays unenrolled, reports every
-    /// band too large at each sync without throwing, and enrols once a band is written.
+    /// Review finding R8-3: enrolment counted a band too large as done, so a device none of whose bands could be
+    /// written enrolled having written none, and at its next publish read its listing, which holds none of its bands,
+    /// as a reset (`resetSuspected`), at every sync after. It reaches this at the default limit only with more than 64
+    /// MiB of records in every band; here a limit below an empty band's size stands in. Now it stays unenrolled,
+    /// reports every band too large at each sync without throwing, and enrols once a band is written.
     @Test("a device none of whose bands can be written stays unenrolled, and enrols once one is written")
     func enrolsOnlyOnceABandIsWritten() async throws {
         let household = await H.make(1)
@@ -824,8 +825,8 @@ struct BandSyncEngineTests {
     /// Review 8's note: the writer put whatever its keyring signed into the container. A signature longer than
     /// `BandObject.maximumSignatureLength` made a band every reader, the writer included, refuses
     /// (`signatureTooLong`), and one past 65,535 bytes trapped in the container's length field. The production
-    /// signature is far shorter (`DualSignature`, at most 193 bytes), so this is defence in depth: the writer refuses it
-    /// as a keyring error before anything is uploaded. A signature of exactly the bound is written (review finding
+    /// signature is far shorter (`DualSignature`, at most 193 bytes), so this is defence in depth: the writer refuses
+    /// it as a keyring error before anything is uploaded. A signature of exactly the bound is written (review finding
     /// R9-5: the boundary was not pinned).
     @Test(
         "a keyring's signature too long for a band is refused before any upload, and one at the bound is written",
@@ -856,8 +857,8 @@ struct BandSyncEngineTests {
     }
 
     /// Review finding 16: A1 serves an own band as it was (a rollback, under a moved token), or plants an old genuine
-    /// copy or junk beside it. Each used to make the owner rewrite the band, about state ÷ N of upload, at every sync A1
-    /// cared to. A copy that adds nothing this device must carry on costs it no upload; one written above its last
+    /// copy or junk beside it. Each used to make the owner rewrite the band, about state ÷ N of upload, at every sync
+    /// A1 cared to. A copy that adds nothing this device must carry on costs it no upload; one written above its last
     /// counter, or whose join changed what it holds, still does.
     @Test(
         "a stale, replayed or junk copy of an own band that adds nothing forces no rewrite",

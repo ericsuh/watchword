@@ -1337,7 +1337,8 @@ directions are tested; keep both when adjusting constants.
   `"hygiene and breach checks"`, `"sharing and membership"`, `"import parsers"`,
   `"account enrolment and device registry"`, `"hygiene in the vault session"`,
   `"shared vaults through the session"`, `"encrypted Watchword archive"`, `"interchange through the session"`,
-  `"synced breach-check results"`, `"device-local store files"`), so **renaming a suite breaks CI deliberately** — update
+  `"synced breach-check results"`, `"account screens"`, `"device-local store files"`, `"sync state (prototype)"`), so
+  **renaming a suite breaks CI deliberately** — update
   `mise-tasks/test/adversarial-suites.txt` alongside it (both `test` and `test:adversarial` read it). The suite's
   display name is `"Adversarial: <area>"`, and the check wants Swift Testing's own `Suite "Adversarial: <area>" passed`
   line, once: a suite that is disabled or skipped counts as missing, as does one whose name merely contains

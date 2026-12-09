@@ -191,9 +191,9 @@ extension AdversarialBandSyncTests {
     /// Review finding R8-2. The threat is decision 3's adversary M (a trusted device; in phase 2 any member, A4) whose
     /// items, merged here, take this device's store's records in one band past the limit, or an honest household
     /// whose joined records do; then any edit of this device's there. The band stays dirty and too large, and every
-    /// later sync, quiet or not, fetched its own copy whole (up to 64 MiB at the default limit), joined it and encoded it
-    /// `log2(slots) + 1` times before finding it too large again: M filling k bands cost each device editing in them k
-    /// such downloads at every sync. Now a band whose store records alone pass the room is decided too large from the
+    /// later sync, quiet or not, fetched its own copy whole (up to 64 MiB at the default limit), joined it and encoded
+    /// it `log2(slots) + 1` times before finding it too large again: M filling k bands cost each device editing in them
+    /// k such downloads at every sync. Now a band whose store records alone pass the room is decided too large from the
     /// store, once its own copy has been joined over the store's records as they are (review finding R9-1): reported
     /// at every sync, its own copy fetched once after the store changed and never at a quiet sync, uploaded never, and
     /// written once the store's records shrink.
@@ -305,8 +305,8 @@ extension AdversarialBandSyncTests {
     }
 
     /// A's band `index` with its hand-on of M's full band part deferred, waiting (`handOnWaiting`), under a band limit
-    /// of 16 KiB: decision 3's adversary M, while trusted, fills the band to just under the limit for every older reader
-    /// to hand on once it is revoked, and A has an item of its own there.
+    /// of 16 KiB: decision 3's adversary M, while trusted, fills the band to just under the limit for every older
+    /// reader to hand on once it is revoked, and A has an item of its own there.
     static func waitingBand(
         _ index: Int, seed: UInt64
     ) async throws -> (BandHousehold, BandTestClient, BandSyncEngine, SeededGenerator) {
@@ -344,10 +344,10 @@ extension AdversarialBandSyncTests {
         }
     }
 
-    /// Review finding R7-4, the other side: a merge that leaves more room writes the waiting band again, with no edit of
-    /// A's. B writes a large item into the band, which A merges (no write: the store grew); A's next edit there writes
-    /// the band beside it, deferring more. B then deletes the item, and A's merge of the deletion shrinks the store's
-    /// records below what that write measured, so more of what waits fits. Threat as above.
+    /// Review finding R7-4, the other side: a merge that leaves more room writes the waiting band again, with no edit
+    /// of A's. B writes a large item into the band, which A merges (no write: the store grew); A's next edit there
+    /// writes the band beside it, deferring more. B then deletes the item, and A's merge of the deletion shrinks the
+    /// store's records below what that write measured, so more of what waits fits. Threat as above.
     @Test("a waiting band is written again once a merge leaves room for more of it")
     func waitingBandWrittenOnceAMergeLeavesRoom() async throws {
         let index = 5

@@ -297,7 +297,7 @@ public actor FakeSyncKeyring: SyncKeyring {
         guard !isLocked else { throw SyncKeyringError.locked }
         let key = try await rowKey(row)
         let plaintext = try FakeCipher.open(
-            row.envelope, context: Self.itemContext(row), key: key, maximumLength: ItemCodec.maximumPayloadLength + 4096
+            row.envelope, context: Self.itemContext(row), key: key, maximumLength: ItemCodec.maximumEnvelopeLength
         )
         let item = try ItemCodec.decode(plaintext)
         guard item.id == row.recordID, item.vaultID == row.vaultID, item.version == row.version else {
@@ -343,6 +343,9 @@ public struct FakeItemMerger: BandRecordMerger {
 }
 
 extension FakeSyncKeyring: ItemSealer {
+    /// The production codec's admission: the fake opens items with `ItemCodec`, under its envelope cap.
+    public nonisolated var admissionEpoch: [UInt8] { ItemCodec.admission.epoch }
+
     /// What `VaultSession`'s adapter names the row's, as far as the fake reaches: the envelope, the AEAD, the codec's
     /// refusal of a payload that opened, an item that is not the row's (review finding K4-1), and a key ID held for
     /// another vault (`VaultError.recordMismatch`, review finding R10-2).

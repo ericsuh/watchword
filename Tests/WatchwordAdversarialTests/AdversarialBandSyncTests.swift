@@ -17,8 +17,8 @@ import WatchwordTestSupport
 /// Each test names its adversary (docs/02-architecture.md §2): mostly A1, the sync store, which can copy, move,
 /// rename, replay, withhold and create any object it holds, and holds no key; and a device of the account whose client
 /// is buggy or whose holder plants objects under its own name, the one source of a band that verifies and still
-/// misbehaves (in phase 2, any member). Signatures and encryption are the fakes of `WatchwordTestSupport`, so what these
-/// show is that each check is made, in the right order, against the right expectation.
+/// misbehaves (in phase 2, any member). Signatures and encryption are the fakes of `WatchwordTestSupport`, so what
+/// these show is that each check is made, in the right order, against the right expectation.
 @Suite("Adversarial: sync state (prototype)", .tags(.adversarial))
 struct AdversarialBandSyncTests {
     typealias H = BandHousehold
@@ -183,8 +183,8 @@ struct AdversarialBandSyncTests {
 
     /// The second review's PoC-N3. Anyone who can create a file under an own band's name (A1, or in phase 2 a member
     /// on a file provider, A4, who can add files and cannot delete them) plants one copy over `maximumBandLength`
-    /// beside it. No reader can ever read it, and nothing but the owner's own `put` removes it. The owner never writes a
-    /// band that large, so the copy is not its own: it is reported and replaced by the band's next write, which still
+    /// beside it. No reader can ever read it, and nothing but the owner's own `put` removes it. The owner never writes
+    /// a band that large, so the copy is not its own: it is reported and replaced by the band's next write, which still
     /// joins every copy it can read first (here a second installation's genuine version), so nothing genuine is lost,
     /// the owner's edit reaches the other device, and no band is left dirty. An own band's copy over the limit is
     /// reported apart and never as a rejection, which would remember the band refused (review finding R9-5).
@@ -223,8 +223,8 @@ struct AdversarialBandSyncTests {
     /// version skew among the account's own devices), and A1, the sync store, which can put a copy that large under any
     /// name. The reader cannot read it, and used to accept the band unread under its token, silently: nothing rejected
     /// or reported, the writer's items absent, and the band not fetched again until its writer wrote it again, so an
-    /// upgrade of the reader did not read it either. Now the copy is refused (`overLengthLimit`) and the band is held by
-    /// its token as a refusal for its bytes is: a quiet sync does not fetch it again, and a reader whose limit rises
+    /// upgrade of the reader did not read it either. Now the copy is refused (`overLengthLimit`) and the band is held
+    /// by its token as a refusal for its bytes is: a quiet sync does not fetch it again, and a reader whose limit rises
     /// (part of the refusal epoch) reads it and joins what it holds.
     @Test("a band over the reader's limit is refused and reported, never fetched again, and read once the limit rises")
     func bandOverTheReadersLimitIsRefusedAndHeld() async throws {
@@ -386,12 +386,12 @@ extension AdversarialBandSyncTests {
         case inTheWrongBand, swappedEnvelope, doesNotOpen, aboveTheCeiling
     }
 
-    /// A device of the account whose client is buggy, or whose holder plants junk under its own name (an insider that can
-    /// sign its own bands; A1 cannot), signs a band holding one bad record beside a genuine one: a record in another
-    /// band, an envelope swapped in from another record, a version that does not open, or one above U5's ceiling. The
-    /// band's signature and AEAD vouch for every other record, so that record alone is kept aside, never stored, and the
-    /// rest is joined; it removes nothing and adds nothing (P6, per record). Refused for its bytes, the band is not
-    /// fetched again until its token moves.
+    /// A device of the account whose client is buggy, or whose holder plants junk under its own name (an insider that
+    /// can sign its own bands; A1 cannot), signs a band holding one bad record beside a genuine one: a record in
+    /// another band, an envelope swapped in from another record, a version that does not open, or one above U5's
+    /// ceiling. The band's signature and AEAD vouch for every other record, so that record alone is kept aside, never
+    /// stored, and the rest is joined; it removes nothing and adds nothing (P6, per record). Refused for its bytes, the
+    /// band is not fetched again until its token moves.
     @Test(
         "a record that fails its own checks is kept aside alone, and the rest of its band is joined",
         arguments: RecordTamper.allCases)
@@ -590,9 +590,10 @@ extension AdversarialBandSyncTests {
     }
 
     /// U5's jump bound (review finding 3), against a signer that writes an implausible version (a buggy client, or in
-    /// phase 2 a member) to freeze a record or to pass every later version: a version far above anything this device holds is kept aside, not stored;
-    /// versions met before the ones that bring it within reach are tried again, lowest first, once the rest of the pull
-    /// is joined, as the log engine does (Z25); one still out of reach stays aside and its band is fetched again.
+    /// phase 2 a member) to freeze a record or to pass every later version: a version far above anything this device
+    /// holds is kept aside, not stored; versions met before the ones that bring it within reach are tried again, lowest
+    /// first, once the rest of the pull is joined, as the log engine does (Z25); one still out of reach stays aside and
+    /// its band is fetched again.
     @Test("a version beyond the jump bound is kept aside; versions brought within reach by the pull are joined")
     func versionJump() async throws {
         let household = await H.make(2)
@@ -651,14 +652,15 @@ extension AdversarialBandSyncTests {
 /// A revoked device's bands after the revocation (ADR 0011, decision 3; third review of phase 1, finding NEW-4, which
 /// clean-up's deferral leaves as a test that nothing is fetched and nothing is lost).
 extension AdversarialBandSyncTests {
-    /// Review finding NEW-1 (PoC-NEW1), without clean-up, and review Info C. A8, which can replace A's record store with
-    /// an older file and leaves its band state alone, rolls A's store back to before record X; R, a device that never
-    /// saw A's later version of X, edits X and is then revoked. A stores R's version, and its merge of R's version with
-    /// its own published one fails (their join does not fit one record, F1.4 and SEC9). R's bands are never fetched
-    /// again, so A's store is where R's edit lives. A's band used to carry its published version on in X's place and
-    /// hold R's back, unreported (a row of another device's was assumed to be in that device's bands, which R's no
-    /// longer are). Now A's band carries its published version beside R's (review finding R5-1), which the report
-    /// names, so a device joining afterwards gets both versions at once, and once the merge succeeds, from A's join.
+    /// Review finding NEW-1 (PoC-NEW1), without clean-up, and review Info C. A8, which can replace A's record store
+    /// with an older file and leaves its band state alone, rolls A's store back to before record X; R, a device that
+    /// never saw A's later version of X, edits X and is then revoked. A stores R's version, and its merge of R's
+    /// version with its own published one fails (their join does not fit one record, F1.4 and SEC9). R's bands are
+    /// never fetched again, so A's store is where R's edit lives. A's band used to carry its published version on in
+    /// X's place and hold R's back, unreported (a row of another device's was assumed to be in that device's bands,
+    /// which R's no longer are). Now A's band carries its published version beside R's (review finding R5-1), which the
+    /// report names, so a device joining afterwards gets both versions at once, and once the
+    /// merge succeeds, from A's join.
     @Test("a revoked device's version beside a version a band carries on reaches a later device at once")
     func heldBackRetiredVersionReachesALaterDevice() async throws {
         let household = await H.make(2)
@@ -718,8 +720,8 @@ extension AdversarialBandSyncTests {
     /// (A1, or a provider that rewrites metadata, here every token), a revoked installation of R that still holds the
     /// vault key and writes once more (it signs as R, which no longer verifies), or A1 putting junk there. A revoked
     /// device's bands are never fetched again, whatever their tokens (decision 3), so nothing R wrote after the
-    /// revocation reaches any store; and since nothing deletes them, R's bands stay, and what A and B joined of R before
-    /// the revocation stays joined and is handed on.
+    /// revocation reaches any store; and since nothing deletes them, R's bands stay, and what A and B joined of R
+    /// before the revocation stays joined and is handed on.
     @Test(
         "a revoked device's band whose token moved after the revocation is never fetched, and nothing is lost",
         arguments: TokenMove.allCases)
@@ -774,8 +776,8 @@ extension AdversarialBandSyncTests {
     }
 
     /// Review Info I. A1 plants enough names under this device's own prefix that the transport refuses to list it
-    /// (`listingTooLarge`). A device writes nothing without its own listing (open question 4), so no edit of its reaches
-    /// anyone for as long as the names stay: a stop A1 can make for good, which used to be reported only as one
+    /// (`listingTooLarge`). A device writes nothing without its own listing (open question 4), so no edit of its
+    /// reaches anyone for as long as the names stay: a stop A1 can make for good, which used to be reported only as one
     /// device among `listingsDeferred`. It is reported on its own now (`ownBandsUnlisted`), at every sync, with the
     /// transport's error, so the person can be told their changes are not leaving the device; nothing is written over
     /// bands this device could not list.

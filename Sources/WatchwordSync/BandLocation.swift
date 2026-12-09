@@ -16,8 +16,8 @@ public enum BandFormat {
     /// reader reads nothing above its own (review finding R8-4: a copy over it is refused unread, `overLengthLimit`,
     /// held by its token and read again once the token or the reader's refusal epoch moves, which includes the limit).
     /// So it is part of the format: a change to it, or to any of its three terms, is a version skew, and a reader whose
-    /// limit is lower than a writer's cannot read that writer's largest bands until it upgrades. A released format bumps
-    /// `version` with it (ADR 0011, open question 2).
+    /// limit is lower than a writer's cannot read that writer's largest bands until it upgrades. A released format
+    /// bumps `version` with it (ADR 0011, open question 2).
     public static let maximumBandLength =
         Envelope.maximumLength + BandObject.maximumSignatureLength + BandObject.containerLength
 

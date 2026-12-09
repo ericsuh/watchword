@@ -20,7 +20,8 @@ public protocol BandKeyring: Sendable {
     /// so throws `locked` without it and `unknownKey` for a key this keyring does not hold.
     func bandDigest(of recordID: UUID, vaultID: UUID, keyID: UUID) async throws -> UInt64
 
-    /// Seals `payload` as an envelope bound to `context` (whose `keyID` names the key). Throws `locked` or `unknownKey`.
+    /// Seals `payload` as an envelope bound to `context` (whose `keyID` names the key). Throws `locked` or
+    /// `unknownKey`.
     func sealBand(_ payload: [UInt8], context: EnvelopeContext) async throws -> [UInt8]
 
     /// Opens an envelope whose expected context the engine derived from where it found it, after `Envelope.parse`
@@ -40,8 +41,8 @@ public protocol BandKeyring: Sendable {
     /// when the registry cannot be read, never answers empty for it (review finding K10-1): a `StorageFailure` for the
     /// store; `SyncKeyringError.locked`, `trustedKeyUnavailable` or `unknownKey` where the read must wait (an anchor
     /// that cannot be read before the first unlock after boot), which the engine takes as a wait, as it does
-    /// `bandDigest`'s (review finding R20-2: `locked` is reported, the others thrown as they are); anything else for the
-    /// rest (an anchor or signing key unreadable, a row it names missing), which the engine takes as the keyring's
+    /// `bandDigest`'s (review finding R20-2: `locked` is reported, the others thrown as they are); anything else for
+    /// the rest (an anchor or signing key unreadable, a row it names missing), which the engine takes as the keyring's
     /// failure (`keyringFailure`). Each stops the sync where it stands: every read comes before its step changes
     /// anything, so nothing is saved after it, and what earlier steps saved stands.
     func retiredAuthors(vaultID: UUID) async throws -> Set<UUID>
@@ -63,12 +64,13 @@ public protocol BandKeyring: Sendable {
     func verificationEpoch(vaultID: UUID) async throws -> [UInt8]
 }
 
-/// The band engine's merger: a `RecordMerger` that can also open a version on its own (docs/adr/0011-state-based-sync.md,
-/// "Phase 1 status", departure 7; review finding 3). The log engine stores a remote version this device holds nothing of
-/// without opening it, and a band would then carry it on under the reader's own signature; the band engine opens every
-/// version on arrival unless it already holds exactly those bytes, so a version that does not open is kept aside, never
-/// stored or written into a band. A protocol of its own so that `SyncEngine`, its mergers and `VaultSession` are
-/// untouched; phase 2's `KindRoutingMerger` conforms by routing to the kind's merger.
+/// The band engine's merger: a `RecordMerger` that can also open a version on its own
+/// (docs/adr/0011-state-based-sync.md, "Phase 1 status", departure 7; review finding 3). The log engine stores a remote
+/// version this device holds nothing of without opening it, and a band would then carry it on under the reader's own
+/// signature; the band engine opens every version on arrival unless it already holds exactly those bytes, so a version
+/// that does not open is kept aside, never stored or written into a band. A protocol of its own so that `SyncEngine`,
+/// its mergers and `VaultSession` are untouched; phase 2's `KindRoutingMerger` conforms
+/// by routing to the kind's merger.
 public protocol BandRecordMerger: RecordMerger {
     /// Opens `record` as the record its storage location names (its ID, kind and vault, under the envelope context the
     /// engine has already checked) and decodes it. Throws `BandAdmissionError.doesNotOpen` if, and only if, the bytes
@@ -85,9 +87,13 @@ public protocol BandRecordMerger: RecordMerger {
     /// It changes whenever an answer of `doesNotOpen` could change. The engine adds it to the refusal epoch
     /// (`BandSyncState.refusalEpoch`), so a band remembered refused for a version that did not open is read again once
     /// it could open: a codec upgrade, as a keyring's epoch does for its keys. No default: a merger that answered
-    /// nothing here would keep such bands unread for good. Constant bytes are right only for a merger whose admission
-    /// changes with nothing the epoch does not already hold (`ItemRecordMerger`: its codec's payload changes move
-    /// `ItemCodec.schemaVersion`, R10-6). Phase 2's `KindRoutingMerger` answers each routed kind's codec version.
+    /// nothing here would keep such bands unread for good. It is computed from what decides admission, by the code
+    /// that decides it, never a constant resting on a convention (review of PR #24, finding M1: `ItemRecordMerger`'s
+    /// `[0x01]` relied on every codec change moving `ItemCodec.schemaVersion`, which nothing enforced and the codec's
+    /// own history does not follow). `ItemRecordMerger` answers its sealer's (`ItemSealer.admissionEpoch`, in
+    /// production `ItemCodec.admission.epoch`). Phase 2's `KindRoutingMerger` must conform by concatenating, for each
+    /// routed kind in order, the kind, the length of its merger's epoch and that epoch, every routed merger conforming
+    /// itself with an epoch derived as the item codec's is (ADR 0011, "Phase 2 needs").
     var admissionEpoch: [UInt8] { get async }
 }
 
@@ -98,13 +104,13 @@ public enum BandAdmissionError: Error, Equatable, Sendable {
 }
 
 extension ItemRecordMerger: BandRecordMerger {
-    /// Constant: an item opens through its sealer's codec, whose payload changes move `ItemCodec.schemaVersion`
-    /// (ADR 0011, R10-6's rule), which the engine's refusal epoch already holds, and its keys are the keyring's, whose
-    /// epoch holds them (review finding R20-1).
-    public var admissionEpoch: [UInt8] { [0x01] }
+    /// The sealer's (review of PR #24, finding M1): an item opens through its sealer's codec, whose limits, field kinds
+    /// and decoding revision the sealer derives its epoch from; the merger's own check (the item is the one its row
+    /// names) only narrows admission, and the keys are the keyring's, whose epoch holds them (review finding R20-1).
+    public var admissionEpoch: [UInt8] { get async { await sealer.admissionEpoch } }
 
-    /// Only a failure the sealer says is the row's (`ItemSealer.rowDoesNotOpen`), or an item that is not the one its row
-    /// names, is `doesNotOpen`; everything else passes through as the reader's own (review finding K4-1).
+    /// Only a failure the sealer says is the row's (`ItemSealer.rowDoesNotOpen`), or an item that is not the one its
+    /// row names, is `doesNotOpen`; everything else passes through as the reader's own (review finding K4-1).
     public func admit(_ record: StoredRecord) async throws {
         let opened: (id: UUID, vaultID: UUID)
         do {

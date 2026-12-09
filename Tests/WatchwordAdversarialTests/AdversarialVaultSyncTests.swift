@@ -389,6 +389,35 @@ struct AdversarialVaultSyncTests {
         await #expect(throws: SyncKeyringError.locked) { try await merger.admit(row) }
     }
 
+    /// Merge-gate finding M1 on PR #24. The threat is none: an honest upgrade. A band engine remembers a band refused
+    /// for a version that did not open only under the merger's admission epoch, so the production merger's epoch must
+    /// move with what decides whether an item opens here. It is the item codec's (`ItemCodec.admission`), derived from
+    /// the values the opener enforces, and the envelope cap it holds is the one `openItem` gives `RecordCipher.open`:
+    /// one byte over it is refused for its length, the cap itself is not.
+    @Test("the production band merger's admission is the item codec's, and the cap it holds is the one enforced")
+    func admissionEpochIsTheCodecs() async throws {
+        let f = try await Self.fixture()
+        let adapter = VaultSyncAdapter(session: f.b.session)
+        let merger = ItemRecordMerger(sealer: adapter, deviceID: Self.deviceB)
+        #expect(await merger.admissionEpoch == ItemCodec.admission.epoch)
+        let row = try #require(try await f.b.store.records(in: f.vaultID, kind: .item).first)
+        func padded(to length: Int) -> StoredRecord {
+            var long = row
+            long.envelope += [UInt8](repeating: 0, count: length - row.envelope.count)
+            return long
+        }
+        let over = padded(to: ItemCodec.maximumEnvelopeLength + 1)
+        await #expect(throws: EnvelopeError.tooLarge(over.envelope.count)) { try await adapter.openItem(over) }
+        await #expect(throws: BandAdmissionError.doesNotOpen(row.recordID)) { try await merger.admit(over) }
+        do {
+            _ = try await adapter.openItem(padded(to: ItemCodec.maximumEnvelopeLength))
+            Issue.record("a padded envelope opened")
+        } catch {
+            #expect(error as? EnvelopeError != .tooLarge(ItemCodec.maximumEnvelopeLength), "the cap is enforced lower")
+            #expect(VaultSyncAdapter.rowDoesNotOpen(error))
+        }
+    }
+
     /// Threat: an insider device signs an object in another device's stream. The keyring refuses to sign as anyone
     /// but this device; `insiderCannotWriteAsAnotherDevice` shows a device that signs anyway is refused by the
     /// others, because each device's signature is checked against its own key in the registry (D9).

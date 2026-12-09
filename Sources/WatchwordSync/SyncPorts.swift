@@ -17,9 +17,9 @@ public enum SyncKeyringError: Error, Equatable, Sendable {
     /// refreshes the copy; the object stays on the transport.
     case trustedKeyUnavailable
     /// A failure the port does not name, as an engine reports it (`BandRejectionReason.keyring(.other)`): an error of a
-    /// type the engine does not know, a keyring's or a store's outside their contracts (review finding R13-5). Never the
-    /// bytes' fault, so never remembered as a refusal and never a reason to keep a record aside for its bytes (review
-    /// K1-2). No keyring is expected to throw it.
+    /// type the engine does not know, a keyring's or a store's outside their contracts (review finding R13-5). Never
+    /// the bytes' fault, so never remembered as a refusal and never a reason to keep a record aside for its bytes
+    /// (review K1-2). No keyring is expected to throw it.
     case other
 }
 

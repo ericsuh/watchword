@@ -216,8 +216,8 @@ struct BandPassedOverTests {
     /// stash. Version 1 is of a later schema here, a refusal that may be the reader's, so it stays in C's slot too,
     /// admitted again at every pull (review finding R20-1: until round 21 it left for C's bands, which nothing reads
     /// again while their token stands). C's later version takes nothing out of the quarantine: only the same bytes
-    /// joined do, so version 1 stays there for the person. The same bytes kept aside earlier, as another carrier's (here planted in A's state:
-    /// out of reach when A met them, say), do leave it: they are joined now.
+    /// joined do, so version 1 stays there for the person. The same bytes kept aside earlier, as another carrier's
+    /// (here planted in A's state: out of reach when A met them, say), do leave it: they are joined now.
     @Test("a stashed version joined at an upgrade leaves the stash, and takes nothing else out of the quarantine")
     func joinedStashEntryLeavesQuarantineAlone() async throws {
         let (household, a, generator) = try await Self.reader(seed: 0x9077)

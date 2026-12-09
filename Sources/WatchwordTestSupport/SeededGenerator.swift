@@ -35,10 +35,10 @@ public struct RepeatingGenerator: RandomNumberGenerator, Sendable {
 }
 
 extension UUID {
-    /// A version-4 UUID from `generator`: the same bytes as the internal `UUID.random(using:)` of `WatchwordKit`, under a
-    /// name neither Foundation nor any module of ours declares, so that any test target can call it whatever it imports.
-    /// Newer Foundation has a public `UUID.random(using:)` of its own: a test that called that name where none of our
-    /// helpers was visible compiled on Linux, failed as internal on Xcode 16.4, and failed on Xcode 27 for an
+    /// A version-4 UUID from `generator`: the same bytes as the internal `UUID.random(using:)` of `WatchwordKit`, under
+    /// a name neither Foundation nor any module of ours declares, so that any test target can call it whatever it
+    /// imports. Newer Foundation has a public `UUID.random(using:)` of its own: a test that called that name where none
+    /// of our helpers was visible compiled on Linux, failed as internal on Xcode 16.4, and failed on Xcode 27 for an
     /// availability floor above the package's deployment target.
     public static func seeded(using generator: inout some RandomNumberGenerator) -> UUID {
         var bytes = (0..<2).flatMap { _ in

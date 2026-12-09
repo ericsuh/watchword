@@ -16,6 +16,13 @@ public protocol ItemSealer: Sendable {
     /// reader's own) is not the row's, so a band reader neither keeps the version aside for its bytes nor remembers its
     /// band refused for them (review finding K4-1). Defaults to `ItemSealerFailure.rowDoesNotOpen`.
     func rowDoesNotOpen(_ error: any Error) -> Bool
+    /// What `openItem`'s refusals of a row depend on beyond its bytes and the keys, as opaque bytes compared for
+    /// equality only: the codec's limits, the field kinds it decodes and the revision of its decoding rules (the
+    /// production answer is `ItemCodec.admission.epoch`). It must move whenever a later build may open what this one
+    /// refused, and is derived from the values the opener enforces, never asserted beside them (review of PR #24,
+    /// finding M1). A band merger answers it as its own (`BandRecordMerger.admissionEpoch`). No default: a sealer that
+    /// answered nothing here would keep a band refused for a version that could later open unread for good.
+    var admissionEpoch: [UInt8] { get async }
 }
 
 extension ItemSealer {

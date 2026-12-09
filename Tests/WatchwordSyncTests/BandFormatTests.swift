@@ -135,8 +135,8 @@ struct BandFormatTests {
         }
     }
 
-    /// A kind this version knows and that is never a record (a segment, a snapshot, a band, a key wrap): a newer version would not carry it either, so the band is malformed, not of a later version (review
-    /// finding 18).
+    /// A kind this version knows and that is never a record (a segment, a snapshot, a band, a key wrap): a newer
+    /// version would not carry it either, so the band is malformed, not of a later version (review finding 18).
     @Test(
         "a known kind that is never a record refuses the band as malformed, not as needing a newer version",
         arguments: [EnvelopeKind.vaultKeyWrap, .logSegment, .snapshot, .syncBand])
