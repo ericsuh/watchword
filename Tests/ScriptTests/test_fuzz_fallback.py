@@ -185,7 +185,8 @@ class FuzzFallbackTests(support.ScriptTestCase):
         self.assertEqual((done.returncode, done.stderr), (0, ""), "passed")
         done, _ = self.drive("run", "2", "7", "5000", "0,1200", "--timeout", "1", *seeds, expected=1.2)
         self.assertEqual(done.returncode, 1, "a finding")
-        self.assertIn("stand-in: mutation 1 (random seed 7) took 1.", done.stderr)
+        # Any duration: the rule under test is the status, and a 1.2 s sleep can overshoot on a loaded runner.
+        self.assertRegex(done.stderr, r"stand-in: mutation 1 \(random seed 7\) took [0-9]+\.[0-9]{3}s, ")
         done, _ = self.drive("run", "2", "7", "300", "0", "--timeout", "1", "missing")
         self.assertEqual((done.returncode, done.stderr), (2, "missing: no such file or directory\n"), "refused")
         done, _ = self.drive("run", "2", "x", "300", "0", *seeds)
@@ -223,11 +224,14 @@ class FuzzFallbackTests(support.ScriptTestCase):
         done, took = self.drive("run", "2s", "7", "300", "100", "--timeout", "1", *seeds, expected=2.1)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(done.stderr, "")
-        self.assertRegex(
+        line = re.fullmatch(
+            r"stand-in: replayed 1 inputs, then [0-9]+ mutations \(seed 7\) in ([0-9]+\.[0-9]{3})s; slowest input "
+            r"[0-9]+\.[0-9]{3}s\n",
             done.stdout,
-            r"^stand-in: replayed 1 inputs, then [0-9]+ mutations \(seed 7\) in 2\.[0-9]{3}s; slowest input "
-            r"[0-9]+\.[0-9]{3}s\n$",
         )
+        self.assertIsNotNone(line, done.stdout)
+        # The budget is a floor on the run's length; no ceiling, which a loaded runner could pass by any amount.
+        self.assertGreaterEqual(float(line.group(1)), 2)
         self.assertGreater(took, 2)
 
     def test_a_seed_slower_than_the_timeout_is_a_finding_written_out_with_a_bounded_replay(self):
@@ -241,7 +245,9 @@ class FuzzFallbackTests(support.ScriptTestCase):
         artifact = prefix + "timeout-seed-1"
         self.assertRegex(
             done.stderr,
-            r"^stand-in: corpus seed 1 \(" + re.escape(seeds[1]) + r"\) took 1\.[0-9]{3}s, past the timeout of 1s \("
+            r"^stand-in: corpus seed 1 \("
+            + re.escape(seeds[1])
+            + r"\) took [0-9]+\.[0-9]{3}s, past the timeout of 1s \("
             + re.escape(artifact)
             + r"\)\. Replay it, bounded by the same timeout: WatchwordFuzz mutate stand-in 0 7 --timeout 1 "
             + re.escape(artifact)

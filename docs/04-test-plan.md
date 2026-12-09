@@ -1464,8 +1464,9 @@ The time budget is a bound on the run, in both modes: `mise run fuzz --max-total
 builds plus a bounded overrun a target, whatever the runner's speed. Each target stops at its share of `T` by a clock,
 never after a count of inputs: an input of `amplify` costs several thousand times one of `csv` (about 21 ms against
 about 6 µs on a Mac runner, in the fallback), and the count the fallback once derived from the budget (2,000 a second)
-ran `amplify` alone for 86 minutes, so the nightly job finished at 81 to 90 minutes and was cancelled at its 90-minute
-limit on nine nights of the same commit. The two modes read different clocks at different times: the fallback reads a
+ran `amplify` alone for 78 to 86 minutes, so on one commit the nightly job passed in 81 to 90 minutes on eleven nights
+and was cancelled at its 90-minute limit on nine (a twenty-first run was cancelled at 15 minutes with the rest of its
+workflow, and ended neither way). The two modes read different clocks at different times: the fallback reads a
 monotonic clock (`ContinuousClock`) before every input; libFuzzer reads the wall clock (`system_clock`) between batches
 of inputs, as below. An input that runs past the per-input timeout (30 seconds, libFuzzer's `-timeout`) is a finding in
 the fallback as under libFuzzer, written to `artifacts/<target>-timeout-…`. The overrun differs by mode. In the fallback
@@ -1490,6 +1491,15 @@ give each of the 16 targets a share of 112, so the fuzzing ends within 16 × (11
 under libFuzzer and 16 × (112 + 40) = 2,432 (40.5 minutes) in the fallback, and the builds take about three minutes
 each (a fallback run whose targets used their shares took 32.5 minutes in all): about 83 minutes at worst. The `fuzz`
 gate of `mac-run.yml`, the same run, has the same 90 minutes for the same reason.
+
+That bound costs the fallback most of its nightly work on `amplify`, the target built to find a cost out of proportion
+to its input, and the trade is accepted: an equal share of the time for every target is what bounds the job, so the
+target whose inputs cost most gets the fewest. The old count gave every target 240,000 mutations with the fifteen
+targets of the time (1800 / 15 = 120 seconds at 2,000 a second; `amplify` took 78.5 minutes of nightly run
+46142161184), and would give 224,000 with today's sixteen. In its 112 seconds `amplify` now runs about 5,000, 5,241 in
+`mac-run.yml`'s `fuzz` gate (run 48236006751), about a 46th of the old count, while `csv` runs about 19 million. A
+super-linear cost that shows only after more recipes than that goes unfound by the fallback; weighting the shares
+towards `amplify` is the way to buy that work back, within the 90 minutes above.
 
 The fallback's mutations are a sequence fixed by `--seed` and the corpus they are drawn from (the files under
 `Fuzz/Corpus/<target>`, in order), so a replay runs from the repository root on the run's commit; the budget decides
