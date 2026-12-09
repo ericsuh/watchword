@@ -1354,11 +1354,12 @@ directions are tested; keep both when adjusting constants.
 - Randomness is injected: production uses `SystemRandomNumberGenerator`, tests use the SplitMix64
   `SeededGenerator` from `WatchwordTestSupport`. Never make production code reach for a seeded generator, and never sleep in a
   test — time will come from an injected `Clock`.
-- A test that waits for asynchronous work waits on a `Checkpoint` (`WatchwordTestSupport`) that the work passes when
-  the state the test needs exists: never a `Task.yield()` loop or a polled flag, which runs out early under load. The
-  wait is bounded (`reached(_:within:on:)`, 60 s by default) and a missed checkpoint throws `Checkpoint.Missed`, so a
-  regression fails instead of hanging; a passing run never reaches the bound, and `CheckpointTests` proves it on a
+- A package test that waits for asynchronous work waits on a `Checkpoint` (`WatchwordTestSupport`) that the work passes
+  when the state the test needs exists: never a `Task.yield()` loop or a polled flag, which runs out early under load.
+  The wait is bounded (`reached(_:within:on:)`, 60 s by default) and a missed checkpoint throws `Checkpoint.Missed`, so
+  a regression fails instead of hanging; a passing run never reaches the bound, and `CheckpointTests` proves it on a
   `ManualClock`. Make a negative claim ("nothing more started") only after observing the decision that rules it out.
+  (The XCUITests under `Apps/` cannot import `WatchwordTestSupport`; they wait with `waitForExistence(timeout:)`.)
 - `WATCHWORD_LONG_TESTS=1` and `WATCHWORD_TEST_SEED` are the nightly workflow's knobs for extended
   randomised runs; new long-running tests should honour them via `TestEnvironment`. `test:long` runs the
   adversarial target plus any test whose identifier contains `LongRunning` (the sync simulations are

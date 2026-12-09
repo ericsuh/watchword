@@ -2,8 +2,8 @@ import Foundation
 import Testing
 import WatchwordTestSupport
 
-/// The test support every asynchronous test waits with (CLAUDE.md, "Tests": a test that waits for asynchronous work
-/// waits on a checkpoint).
+/// The test support every asynchronous package test waits with (CLAUDE.md, "Tests": a package test that waits for
+/// asynchronous work waits on a checkpoint).
 /// `Checkpoint` must return once its work has passed it, however the two interleave, and must fail, not hang, when the
 /// work never does; `ManualClock` must behave as `Task.sleep` does, cancellation included, or a test driven by it
 /// waits for a timer that is gone. Every bound here is reached on a `ManualClock`: no test waits for time to pass. The
@@ -38,6 +38,8 @@ struct CheckpointTests {
         let clock = ManualClock()
         async let waiting: Void = checkpoint.reached(2, within: .seconds(60), on: clock)
         try await clock.sleeping.reached()
+        // The wait registers before it arms its deadline, so it is pending now.
+        #expect(checkpoint.pendingWaits == 1)
         #expect(clock.advance(by: .seconds(59)) == 0, "the deadline fired before its limit")
         #expect(clock.advance(by: .seconds(1)) == 1)
         do {
@@ -46,7 +48,8 @@ struct CheckpointTests {
         } catch let error as Checkpoint.Missed {
             #expect(error.checkpoint == "never passed" && error.wanted == 2 && error.passed == 1)
         }
-        // The wait was withdrawn with the deadline: a later pass resumes nothing and is only counted.
+        // The missed wait is withdrawn, before any later pass could remove it instead; that pass is only counted.
+        #expect(checkpoint.pendingWaits == 0, "the missed wait was left registered")
         checkpoint.pass()
         #expect(checkpoint.count == 2)
     }
