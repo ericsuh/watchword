@@ -73,7 +73,7 @@ extension VaultSession {
 
     /// Refuses a vault that is shared, or marked shared (`isMarkedShared`, Z41), with `SyncKeyringError.notPermitted`.
     /// Until the account's markers can be read every vault but the Personal one might be shared, and that is not yet
-    /// known: `trustedKeyUnavailable`, which the band engine defers rather than remembers.
+    /// known: `trustedKeyUnavailable`, which the band engine stops or defers on and never remembers.
     ///
     /// The markers are rows A8 can delete, so the signed sharing state is read as well, as the log's sync reads it
     /// before any log (`syncSharedVaultsBeforeLogs`; review K1-1). For bands every vault the state lists is shared,

@@ -794,13 +794,15 @@ public actor BandSyncEngine {
 
     // MARK: - Registry
 
-    /// The registry's answers through the keyring, classified once, as `band(of:)` classifies the band digest (review
-    /// findings K10-1 and R20-2, the merge of PR #24's round 21): a failure of local storage (or any fatal error)
-    /// passes through, and so does a wait (the vault locked, a trusted key or a key not held yet: `defers`); anything
-    /// else is the keyring's failure, `SyncKeyringError.other`, a stop, reported (`endsPass`, `stoppedBy == .other`;
-    /// PR #24's engine threw `BandSyncError.keyringFailure`, a case PR #25 removed). What a wait becomes is the
-    /// reader's (`askRegistry`, and a publish's `handOn` through `keyed`): the vault locked is reported as locked,
-    /// `trustedKeyUnavailable` is a stop that names itself, a key not held is thrown as it is; never another failure.
+    /// The registry's answers through the keyring, classified once, here, as the band digest's are by the wrapper
+    /// that asks for them (`checkedBand`, `placedBand`; review findings K10-1 and R20-2, the merge of PR #24's round
+    /// 21): a failure of local storage (or any fatal error) passes through, and so does a wait (the vault locked, a
+    /// trusted key or a key not held yet: `defers`); anything else, `notPermitted` included, since a registry read is
+    /// no answer about the vault, is the keyring's failure, `SyncKeyringError.other`, a stop, reported (`endsPass`,
+    /// `stoppedBy == .other`; PR #24's engine threw `BandSyncError.keyringFailure`, a case PR #25 removed). What a wait
+    /// becomes is the reader's (`askRegistry`, and a publish's `handOn` through `keyed`): the vault locked is
+    /// reported as locked, `trustedKeyUnavailable` is a stop that names itself, a key not held is thrown as it is;
+    /// never another failure.
     /// Every caller reads before its step changes anything, so nothing is saved after a stop or a wait, and what the
     /// steps before it saved stands. Never an empty answer for one that could not be read: an empty `retiredAuthors`
     /// made every retired carrier look live, and the stash join let a revoked device's version go to bands nobody
@@ -3111,7 +3113,10 @@ public actor BandSyncEngine {
         return false
     }
 
-    /// Errors that leave a band for a later sync rather than failing it: the vault locked, or a key not held yet.
+    /// Errors that leave a band for a later sync rather than failing it: the vault locked, a key not held yet, or
+    /// nothing to verify against yet or not yet known whether bands serve the vault (`trustedKeyUnavailable`, which
+    /// ends the pass instead where the engine asks about the vault or the registry, and in a publish:
+    /// `stopsBeforeListing`, `askRegistry`, `keyed`).
     static func defers(_ error: any Error) -> Bool {
         switch error as? SyncKeyringError {
         case .locked?, .unknownKey?, .trustedKeyUnavailable?: return true
@@ -3152,8 +3157,9 @@ public actor BandSyncEngine {
     /// (the honest skew); not `wrongBand`, which says where a copy put the record, not what it is (R17-3). Those leave
     /// the entry where it is: a version some later build, or another device, may open. The stash join's entry that
     /// does not parse has a rule of its own (`joinStashedVersions`). Only `checkRecord` and `checkPassedOver` throw the
-    /// ceiling, so nothing the band check throws (`checkBand`, `band(of:)`: where the record falls, or the keyring's
-    /// answer) evicts, whatever its type (review finding R19-5, which removed round 19's `RefusalSource` tag as inert).
+    /// ceiling, so nothing the band check throws (`checkBand`, `checkedBand`: where the record falls, or the keyring's
+    /// answer, a stop since the merge of PR #24's round 20) evicts, whatever its type (review finding R19-5, which
+    /// removed round 19's `RefusalSource` tag as inert).
     static func refusesTheEntry(_ error: any Error) -> Bool {
         if case .versionAboveCeiling? = error as? BandRejectionReason { return true }
         return false

@@ -1747,8 +1747,9 @@ about the logic only.
   domain alone keeps a signature for one from verifying as the other. The keyring signs only a band named after its own
   device, of a vault it holds a key for. `verifyBand` follows `syncVerify`: the author must be registered and not
   revoked, the account key is the keyset's own while unlocked and the Keychain copy (`accountSigningKey`, with the
-  registry anchor) while locked, and with neither every band is refused (`trustedKeyUnavailable`). The message must name
-  a band of that author in that vault, the name compared as bytes with the canonical name's (review K1-7).
+  registry anchor) while locked, and with neither nothing verifies (`trustedKeyUnavailable`, which the engine defers,
+  never remembers). The message must name a band of that author in that vault, the name compared as bytes with the
+  canonical name's (review K1-7).
 - **Band digest** (`BandKeys`, `WatchwordCrypto`): `band key = HKDF-SHA256(ikm: vault key, salt: vaultID ‖ keyID,
   info: "WW-sync-band-v1")`, and the digest is the first 8 bytes of `HMAC-SHA256(band key, recordID)`, big-endian; the
   engine reduces it modulo N. The band key is derived per call and zeroised before the call returns, so a lock finds
@@ -1770,8 +1771,11 @@ about the logic only.
   every registry entry applied, every key wrap added and every build that changes an input, and carries no key
   material. The inputs are PR #24's merge-gate round 3 applied to this keyring: the band engine remembers a band refused
   for its bytes until its token or its refusal epoch moves, so every value a refusal the engine takes for the bytes
-  depends on must be in that epoch; the engine's own are its `BandRefusalInputs`, after this keyring's epoch and 0xFE,
-  and the merger's admission comes last, after 0xFC. The keyring's epoch is preceded there by its length, eight
+  depends on must be in that epoch, and an answer resting on local state the epoch does not hold (the directory, the
+  account row, the sharing state, a store read) is never such a refusal, but `trustedKeyUnavailable`, `notPermitted`
+  or `SyncKeyringError.other` (the port's rule, `BandKeyring`, merge gate r5 on PR #25; the next items apply it). The
+  engine's own values are its `BandRefusalInputs`, after this keyring's epoch and 0xFE, and the merger's admission
+  comes last, after 0xFC. The keyring's epoch is preceded there by its length, eight
   little-endian bytes (`BandSyncEngine.refusalEpoch`; merge gate r1 on PR #25, finding 3): the port lets a keyring's
   epoch have any length, and without the prefix two splits of the same bytes between it and the inputs were the same
   epoch, so a move in one could be cancelled by a move in the other. Left out on purpose: the envelope cap and header
@@ -1946,8 +1950,9 @@ about the logic only.
   (reported, the pass ends) and a copy not read whole still hold an own band back, and a stop holds nothing because
   it ends the pass before any write, with what the band in hand stashed dropped with it. PR #24 classified an error
   the port does not name at the band digest itself, as a thrown `BandSyncError.keyringFailure` (R12-3); now the
-  reported stop wins: `band(of:)` passes the keyring's answer through, every catch that meets it classifies it once
-  (`endsPass`, `keyed`), and `keyringFailure` is gone. That matters most where R12-1 adds keyring calls: the
+  reported stop wins: `band(of:)` passes the keyring's answer through, the wrapper that asks classifies it once
+  (`checkedBand` at a band check, `placedBand` at an own placement in a pull, `placedBand` inside `keyed` in a
+  publish), and `keyringFailure` is gone. That matters most where R12-1 adds keyring calls: the
   stashed version's placement at every write (`handOn`, through `keyed`) and at the pull where it opens (the stash
   join's catches) report a stop and keep the version unmarked; a lock in the parking loop keeps K5-2's report and
   `break`, with what was parked or stashed before it saved (`BandUnopenedStopTests`). Of the merge of PR #24's

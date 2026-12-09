@@ -9,15 +9,41 @@ import WatchwordStore
 /// Phase 2: `VaultSession`'s `VaultBandKeyring` implements it with `RecordCipher` under the vault key for sealing and
 /// opening, `DualSignature` (the account key's and the device's, as segments now) under a signature domain of its own
 /// for bands, and `bandDigest` as the ADR specifies, checked against known-answer vectors from Python's `hmac`.
+///
+/// What an answer may rest on (docs/02-architecture.md §7.11; merge gate r5 on PR #25). The engine remembers some
+/// refusals for the band's bytes until the band's token or its refusal epoch moves (`BandSyncEngine.isIntrinsic`:
+/// `authenticationFailed` and `untrustedAuthor` from `verifyBand` and `openBand`, and `wrongBand` from the number
+/// `bandDigest` gives). Such an answer may rest only on the bytes in hand and on what `verificationEpoch` holds (the
+/// registry, the keys and the keyring's own refusal inputs; a key ID held for another vault, which never changes, S38).
+/// An answer that depends on any other local state (an account directory, an account row, a sharing state, markers, a
+/// store read) must not be one of those, since a rollback of that state (A8) would get a genuine band, this device's
+/// own included, refused, remembered and written over (merge gate r1 on PR #25, finding 2). It is one of these
+/// instead:
+/// - `SyncKeyringError.trustedKeyUnavailable` where it is not known yet: nothing to verify against yet, or not yet
+///   known whether this keyring serves the vault. The engine stops the pass on it where it asks about the vault or
+///   the registry (`currentKeyID` before listing, a registry read, any call of a publish), and defers the band where
+///   it checks one part-way.
+/// - `notPermitted` where the keyring does not serve the vault, or, for its own failure, an error the port does not
+///   name (`SyncKeyringError.other`, or one of a type the engine does not know). Each is a stop, reported, with
+///   nothing refused, kept aside or remembered.
+///
+/// `locked` and `unknownKey` are waits, never remembered. No answer to the other questions (`currentKeyID`,
+/// `sealBand`, `signBand`, the registry reads) is remembered at all, nor any error `bandDigest` throws: the engine
+/// takes each for a wait, a stop or the keyring's failure (`checkedBand`, `placedBand`).
 public protocol BandKeyring: Sendable {
-    /// The ID of the vault key bands are sealed under now. Throws `SyncKeyringError.locked` when no key is resident.
+    /// The ID of the vault key bands are sealed under now. Throws `SyncKeyringError.locked` when no key is resident,
+    /// `unknownKey` when it holds none for the vault yet, and, by the port's rule above, `trustedKeyUnavailable` or
+    /// `notPermitted` where it cannot tell yet, or knows it does not serve the vault. The engine asks this before it
+    /// lists anything, and never remembers its answer.
     func currentKeyID(vaultID: UUID) async throws -> UUID
 
     /// The keyed digest that assigns `recordID` to a band under the vault key `keyID`: the first 8 bytes of
     /// `HMAC-SHA256(K_band, recordID)`, big-endian, with `K_band = HKDF-SHA256(vault key, salt: vaultID ‖ keyID, info:
     /// "WW-sync-band-v1")` (ADR 0011, decision 1, "Bands"). The engine reduces it modulo the band count
     /// (`BandFormat.band(ofDigest:bandCount:)`). The same on every device and every run for one key; needs the key,
-    /// so throws `locked` without it and `unknownKey` for a key this keyring does not hold.
+    /// so throws `locked` without it and `unknownKey` for a key this keyring does not hold. Only the number can refuse
+    /// anything (`wrongBand`, which the key ID and the band-key label decide): the engine takes any other answer for a
+    /// wait, a stop or the keyring's failure (a stop), never for the bytes' (`checkedBand`, `placedBand`).
     func bandDigest(of recordID: UUID, vaultID: UUID, keyID: UUID) async throws -> UInt64
 
     /// Seals `payload` as an envelope bound to `context` (whose `keyID` names the key). Throws `locked` or
@@ -25,15 +51,29 @@ public protocol BandKeyring: Sendable {
     func sealBand(_ payload: [UInt8], context: EnvelopeContext) async throws -> [UInt8]
 
     /// Opens an envelope whose expected context the engine derived from where it found it, after `Envelope.parse`
-    /// against that context. Throws `locked`, `unknownKey` or `authenticationFailed`.
+    /// against that context. Throws `locked`, `unknownKey` or `authenticationFailed`. The engine remembers
+    /// `authenticationFailed` for the band's bytes, so it rests only on the envelope and the key its context names
+    /// (the port's rule above); `trustedKeyUnavailable` and `notPermitted` are open to it as to `currentKeyID`.
     func openBand(_ envelope: [UInt8], context: EnvelopeContext) async throws -> [UInt8]
 
-    /// Signs `BandObject.signedMessage(name:envelope:)` as this device, for an object at `name` it writes.
+    /// Signs `BandObject.signedMessage(name:envelope:)` as this device, for an object at `name` it writes. A refusal
+    /// here is never remembered: a publish reports a stop, or throws.
     func signBand(_ message: [UInt8], author: UUID) async throws -> [UInt8]
 
-    /// Checks that `signature` over `message` was made by `author` and that `author` may write to `vaultID`. Needs
-    /// public keys only, so it works while locked. Throws `untrustedAuthor` or `authenticationFailed`; a revoked
-    /// device's signature does not verify (decision 3's forward-only rule: what was accepted before stays joined).
+    /// Checks that `signature` over `message` was made by `author` for the band `message` names in `vaultID`. Needs
+    /// public keys only, so it works while locked. Its answers, by the port's rule above:
+    /// - `untrustedAuthor` for an author the registry `verificationEpoch` holds does not list as registered and not
+    ///   revoked; a revoked device's signature does not verify (decision 3's forward-only rule: what was accepted
+    ///   before stays joined).
+    /// - `authenticationFailed` for a signature that does not verify under the keys that registry holds, or a message
+    ///   that names another band.
+    /// - `trustedKeyUnavailable` where it cannot tell yet: no registry or account key to check against, or not yet
+    ///   known whether this keyring serves the vault (the production keyring's unlisted vault, missing account row
+    ///   and sharing state not yet loaded).
+    /// - `notPermitted` for a vault it does not serve.
+    ///
+    /// Both of the first two are remembered for the band's bytes, so whether `author` may write to `vaultID` is
+    /// either the epoch's (the registry) or one of the last two answers, never a refusal resting on other local state.
     func verifyBand(_ signature: [UInt8], over message: [UInt8], author: UUID, vaultID: UUID) async throws
 
     /// The device IDs the account's registry shows revoked for `vaultID` (docs/02-architecture.md §7.8): their bands
@@ -64,9 +104,11 @@ public protocol BandKeyring: Sendable {
     /// bounds, a domain, a derivation's label: merge gate r3 on PR #24, whose `BandRefusalInputs` holds the engine's
     /// own). It changes whenever any of them does. A band refused for its bytes (a bad signature by a known author, a
     /// failed AEAD, a malformed payload) is not fetched again while its token and this stay as they were, and is
-    /// fetched again once either moves (review finding 2). Needs no key; the production keyring hashes the registry,
-    /// the key IDs and its refusal inputs (`VaultBandKeyring`, `BandKeyringRefusalInputs`). Leaving the keys out while
-    /// locked costs a refetch at most. Throws as `retiredAuthors` does.
+    /// fetched again once either moves (review finding 2). So it holds everything beyond the bytes that a refusal the
+    /// engine remembers rests on, and a keyring never gives such a refusal on state it leaves out (the port's rule
+    /// above). Needs no key; the production keyring hashes the registry, the key IDs and its refusal inputs
+    /// (`VaultBandKeyring`, `BandKeyringRefusalInputs`). Leaving the keys out while locked costs a refetch at most.
+    /// Throws as `retiredAuthors` does.
     func verificationEpoch(vaultID: UUID) async throws -> [UInt8]
 }
 

@@ -854,8 +854,9 @@ join's report, a lock included) and K7-4 (texts). K7-1 is fixed by taking every 
 `StorageFailure`, whatever its type, for a stop, `.other` (`stored`; a store's `locked` sets no `locked`, since the
 store holds no key and the keyring's first question at the next sync reports a lock that is real;
 `knownStoreErrorAtAJoinsReadStopsTheSync`, `knownStoreErrorInTheStashJoinKeepsTheEntry`), with the catch-all's
-not-opened arm now reached through the keyring's digest (`knownKeyringErrorBeforeAdmissionStashesTheVersion`,
-`heldBandReplacesItsPassedOverEntries`' `knownErrorBeforeAdmission` case, renamed from their store versions); K7-2 by
+not-opened arm then reached through the keyring's digest, until the merge of round 20 below
+(`knownKeyringErrorBeforeAdmissionStashesTheVersion`, `heldBandReplacesItsPassedOverEntries`'
+`knownErrorBeforeAdmission` case, renamed from their store versions); K7-2 by
 placing through `placedBand` inside `keyed` (`publishPlacementAnswerIsAStop`: every placement of a publish is under the
 key it asked for, so K5-1 never applies there); K7-3 by absorbing the join's report before any error leaves it
 (`publishJoinStoreStopKeepsTheLock`, and three more cases of `unclassifiedStoreFailureAtAnyCallStopsTheSync`: the stash
@@ -1308,17 +1309,24 @@ still holds everything it held; that needs a design.
    and a version that never opened here kept the band from being written again). A failure of local storage (any
    `StorageFailure`, as in the log engine) stops the sync and is never a record's refusal (review finding R12-2,
    `storageFailureInAnotherDevicesBandStopsTheSync`); a keyring answering for a record's band with an error its port
-   does not name stops it too (`BandSyncError.keyringFailure`, classified once where the keyring is asked, review
-   finding R12-3), and so does one verifying or opening a band (review finding R13-3) and a failure of storage while a
-   copy is verified (review finding R13-1): a copy is refused only for its bytes, so an own band is never written over a
-   copy that a failure of the reader's kept it from reading. An error of a type the engine does not know is named as the
-   reader's own (`.keyring(.other)`), never as a malformed entry. Since PR #25 the keyring's stop is
-   reported, never thrown: the digest's answer passes through `band(of:)` unclassified and the catch that meets it,
-   there and at `verifyBand` and `openBand`, classifies it once (`endsPass`, or `keyed` in a publish; review K1-2,
-   K4-3), so `notPermitted` and K5-1's `authenticationFailed` at the digest keep their meaning and PR #25 removed
-   `keyringFailure` (the merges of rounds 12 and 13). There a record store error that is not a `StorageFailure`,
-   of whatever type, is a stop reported the same way (`stored`, review K6-2 and K7-1), never a record's refusal: an
-   `EnvelopeError` from a store is not the bytes', nor its `locked` the keyring's. A record naming a key ID the
+   does not name stops it too (review finding R12-3), and so does one verifying or opening a band (review finding
+   R13-3) and a failure of storage while a copy is verified (review finding R13-1): a copy is refused only for its
+   bytes, so an own band is never written over a copy that a failure of the reader's kept it from reading. An error of
+   a type the engine does not know is named as the reader's own (`.keyring(.other)`), never as a malformed entry.
+   PR #24's engine threw that stop (`BandSyncError.keyringFailure`); since PR #25 it is reported, never thrown
+   (`stoppedBy == .other`), and `keyringFailure` is gone (the merges of rounds 12 and 13). At `verifyBand` and
+   `openBand` the catch that meets the keyring's answer classifies it (`endsPass`; review K1-2, K4-3). The band
+   digest's answer passes through `band(of:)` unclassified and is classified once by the wrapper that asks for it:
+   `checkedBand` in a pull's band checks, `placedBand` for this device's own placements in a pull, and `placedBand`
+   inside `keyed` in a publish (`publishedBand`). Each throws a storage failure as it is, passes a wait (`locked`,
+   `unknownKey`, `trustedKeyUnavailable`) and the keyring's stop (`notPermitted`, which means at the digest what it
+   means at `verifyBand` and `openBand`) through, and takes any other answer for the keyring's failure,
+   `SyncKeyringError.other`, a reported stop that is never remembered; in a publish `keyed` then reports the stop, and
+   `trustedKeyUnavailable`, as `stoppedBy`. So K5-1's `authenticationFailed` is the band's bytes' only at `openBand`,
+   where those bytes are; at the digest it is a stop (review K6-3, K7-2 and K9's residual; decision 8 below). Since
+   PR #25 a record store error that is not a `StorageFailure`, of whatever type, is a stop reported the same way
+   (`stored`, review K6-2 and K7-1), never a record's refusal: an `EnvelopeError` from a store is not the bytes', nor
+   its `locked` the keyring's. A record naming a key ID the
    reader holds for another vault is refused for its bytes, since no retry here can open it (review findings R10-2 and
    R11-3: it may be genuine under a squatted key ID, so it is kept aside); one naming a key it holds for no
    vault is its own refusal, retried at every sync (accepted below). Versions and erasure stamps above `maximumVersion`
@@ -1344,7 +1352,11 @@ still holds everything it held; that needs a design.
    The keyring's refusals (signature, AEAD, a band digest's `wrongBand`) depend on values of the keyring's own, which
    its verification epoch holds: the production keyring's, besides the registry and key wraps, holds the dual
    signature's version and lengths, the band signature domain and the band-key label (`BandKeyringRefusalInputs`,
-   docs/02-architecture.md §7.11; PR #25, round 21). A band whose copies were over the limit used to
+   docs/02-architecture.md §7.11; PR #25, round 21). The port makes that a rule for every keyring (`BandKeyring`,
+   merge gate r5 on PR #25): an answer the engine remembers rests only on the bytes in hand and on what the epoch
+   holds, and one resting on any other local state (the account's directory or account row, the sharing state, a
+   store read) is `trustedKeyUnavailable`, a wait or a stop, or `notPermitted` or another error, a stop, never one the
+   engine remembers. A band whose copies were over the limit used to
    be accepted unread under its token, silently, and not read again until its writer wrote it again, even once the
    reader's limit rose (review finding R8-4); now it is reported, held by its token, and read once the limit or the
    token moves. The limit is a
@@ -1683,8 +1695,10 @@ still holds everything it held; that needs a design.
   share, whose `(1 + R)^2` sizing already counts a revoked carrier's hand-on. Telling a later schema from junk by
   parsing the envelope's context (same place, later `schemaVersion`) is a phase-2 option, which would still leave
   `recordDoesNotOpen` undecided.
-  The same holds for a band sealed under K′ since PR #25, refused for its bytes there by K5-1's split;
-  an own entry in such a band is never taken out of its slot for that refusal, which the band check makes (review K9-1).
+  The same holds for a band sealed under K′ since PR #25, refused for its bytes there by K5-1's split at `openBand`,
+  before any of its records is checked, so no entry of it is read, and none of an own band leaves its slot for that
+  refusal; at the band check the digest's same answer is a stop (`checkedBand`), which takes nothing out of a slot
+  either (review K9-1 and its residual).
 - *What the engine remembers of its own copies lasts as long as the engine* (review finding R10-5): `JoinedOwnCopy` is
   in memory, so a new engine fetches and joins each own band too large for its store's records once before deciding it
   from the store again (one download per such band per launch). Phase 2's rule: one engine per vault per process, kept

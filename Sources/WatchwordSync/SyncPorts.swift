@@ -12,9 +12,16 @@ public enum SyncKeyringError: Error, Equatable, Sendable {
     case untrustedAuthor(UUID)
     /// Signature or decryption failed. One error for every cause, as in `CryptoError.authenticationFailed`.
     case authenticationFailed
-    /// The vault is locked and this device holds no copy of the key signatures are checked against (it was never
-    /// unlocked since enrolment, or the Keychain could not be read or written). Nothing verifies until the next unlock
-    /// refreshes the copy; the object stays on the transport.
+    /// Nothing to verify against yet, or not yet known whether the author, the key or the vault can be trusted here:
+    /// an answer about what this device knows now, never a verdict on the object, which stays on the transport and is
+    /// checked again at a later sync. The log's keyring answers it where the vault is locked and this device holds no
+    /// copy of the key signatures are checked against (it was never unlocked since enrolment, or the Keychain could not
+    /// be read or written; the next unlock refreshes the copy), where the registry cannot be evaluated, and where
+    /// `verifyOwn` cannot tell (docs/02-architecture.md §7.6). The band keyring answers it while unlocked too, wherever
+    /// an answer would rest on local state its verification epoch does not hold: a vault the account's directory does
+    /// not list, no account row, whether the vault is shared not yet known (§7.11; `BandKeyring`'s rule). The log
+    /// engine reports it as why nothing could be told; the band engine stops its pass on it, or defers the band, and
+    /// never remembers it.
     case trustedKeyUnavailable
     /// This keyring does not serve the vault at all: a fact about the vault, not about one object (review K1-2). The
     /// band keyring answers it for a shared vault (docs/02-architecture.md §7.11), whose writes are judged against its
@@ -48,7 +55,7 @@ public protocol SyncKeyring: Sendable {
     func sign(_ envelope: [UInt8], at location: SyncObjectLocation) async throws -> [UInt8]
     /// Checks that `signature` over `envelope` was made by `location.author` and that the author may write to
     /// `location.vaultID`. Needs public keys only, so it works while locked. Throws `untrustedAuthor` or
-    /// `authenticationFailed`.
+    /// `authenticationFailed`, and `trustedKeyUnavailable` while there is nothing to check against (§7.6).
     func verify(_ signature: [UInt8], over envelope: [UInt8], at location: SyncObjectLocation) async throws
     /// Checks that `signature` over `envelope` is *this device's own*: the account key's and this device's key's, as
     /// this account's registry holds them, for an object at `location`, a location in this device's own stream. Not
