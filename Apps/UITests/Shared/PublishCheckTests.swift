@@ -92,6 +92,19 @@ final class PublishCheckTests: XCTestCase {
         }
     }
 
+    /// Every shared vault's pass is read, not only the first: the member's syncs hold two or three shared vaults, and a
+    /// pass stopped on one that sorts after a clean one must still fail the check (review of PR #32, round 7).
+    func testAStoppedPassOnALaterSharedVaultFails() {
+        let later = UUID(uuidString: "00000000-0000-0000-0000-00000000000D")!
+        var report = Self.published()
+        report.sharing[Self.closed] = SharedVaultSyncReport()
+        report.sharing[later] = SharedVaultSyncReport()
+        XCTAssertNil(Self.reason(report))
+        report.sharing[later]?.failure = "a step that failed"
+        let reason = Self.reason(report)
+        XCTAssertTrue(reason?.contains("shared vault \(later): a step that failed") == true, reason ?? "nil")
+    }
+
     /// Every reason that holds a whole sync to downloading sends every vault down that branch, the Personal one too: so
     /// such a sync fails even where every other vault is excused, and the Personal vault is excused by no list.
     func testThePersonalVaultIsNeverExcused() {
