@@ -8,8 +8,8 @@ the whole to TOTAL lines, so a runaway tree cannot bury the rest of the log. Nev
 
 A spindump (XCUITest takes one when a UI query times out, docs/04-test-plan.md §5) is too large to print whole. Of
 it are printed: its header (the host's load, memory and the sampling window, HEADER_LINES), a table of the
-CPU_TABLE processes with the most CPU time in it (what held the host), and the blocks of the processes a stall can
-sit in, each cut to its own number of lines: the app under test (`Process:` names starting with "Watchword", the
+CPU_TABLE processes with the most CPU time in it (what used the host's CPU then), and the blocks of the processes a
+stall can sit in, each cut to its own number of lines: the app under test (`Process:` names starting with "Watchword", the
 UI-test runner aside; what its main thread was doing says why it did not answer), the UI-test runner (whose waiter
 did not return), SpringBoard and backboardd (which deliver its events and alerts) and testmanagerd (which carries the
 query). Any other attachment too large or not text is named with its size, so a reader knows it is there.
@@ -152,7 +152,8 @@ def main(arguments):
                 budget = min(SPINDUMP_LINES, TOTAL - printed)
                 if budget <= 0:
                     break
-                print(f"::group::{bundle}: {test_name}: {name}: {process.strip()} (first {min(budget, len(lines))} lines)")
+                shown = min(budget, len(lines))
+                print(f"::group::{bundle}: {test_name}: {name}: {process.strip()} (first {shown} lines)")
                 for line in lines[:budget]:
                     print(line)
                 print("::endgroup::")

@@ -244,7 +244,7 @@ class DiagnoseTaskTests(support.ScriptTestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         lines = result.stdout.splitlines()
         self.assertIn("::error title=Simulator infrastructure::iOS: the UI-test runner died loading, and no test result"
-                      " followed (the host record above says what held the host)", lines)  # fmt: skip
+                      " followed (the host record above shows the host's state then)", lines)  # fmt: skip
         self.assertTrue(lines[-1].startswith("UI-test summary: 0 passed, 0 failed: none"))
 
     def infrastructure(self, log):

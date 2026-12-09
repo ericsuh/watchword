@@ -10,29 +10,32 @@
 #
 # host_health_start <directory> <name> starts a background recorder that, every $HOST_HEALTH_PERIOD seconds (10),
 # appends one line to <directory>/<name>.host.log: the load average, memory free, swap used, paging and swapping per
-# second, disk throughput, the CPU used by the simulator's processes, the top processes by CPU and by memory, and the
-# number of lines of xcodebuild's output so far.
+# second, disk throughput, the CPU used by the simulator's processes, the top processes by CPU and by memory, the
+# number of lines of xcodebuild's output so far, and how long each of those readings took. Beside it, a heartbeat
+# appends the time to <name>.heartbeat.log every second and does nothing else.
 # While <directory>/<name>.log (app:test's copy of xcodebuild's output) has not grown for $HOST_HEALTH_STALL seconds
 # (90; a test prints a line every second or two), it writes <directory>/<name>.stall-<n>.txt once per stall, at most
 # three: every process by CPU, vm_stat, and a two-second `sample` of the UI-test runner, the app, SpringBoard,
-# backboardd and testmanagerd, taken while the stall is happening rather than after it. $HOST_HEALTH_CENSUS seconds (120)
-# after that output begins, it writes <name>.census.txt once: the top processes with whole command lines (the record's
-# names cannot tell the host's diagnosticd from the simulator's), every diagnosticd, any `log` reader, and the host
-# processes that started with the host's diagnosticd. host_health_finish stops it and prints the record as collapsed
-# groups, once, whichever way the task ends (host_health_stop and host_health_report are its halves).
+# backboardd and testmanagerd, taken while the stall is happening rather than after it. $HOST_HEALTH_CENSUS seconds
+# (120) after that output begins, it writes <name>.census.txt once: the top processes with whole command lines (the
+# record's names cannot tell the host's diagnosticd from the simulator's), every diagnosticd, any `log` reader, and the
+# host processes that started with the host's diagnosticd. host_health_finish stops it and prints the record as
+# collapsed groups, once, whichever way the task ends (host_health_stop and host_health_report are its halves).
 #
-# A gap between two lines of the record is the host's alone (docs/04-test-plan.md §5): the loop starts nothing it then
-# waits for. A stall's samples and the census run in the background, so the loop keeps writing while they run. (Round 1
-# waited for the samples in the loop: mac-run 48031249064 has a 578 s gap that began at its own stall snapshot.) Each
-# line also says how many lines of xcodebuild's output existed when it was written, which is how the report tells a
-# gap a test failed in (a `Host starved` warning naming the test) from a gap no test failed in (a `Host gap` notice),
-# and leaves out gaps before the tests (host_health_starved). The loop and everything under it are one process group,
-# ended together, so no `sample` outlives the task.
+# A gap between two lines of the record is a time the loop wrote no line: the readings of the line that ended it did
+# not return, or the loop was not run. It is not a time the host ran nothing: in the gaps of mac-run 48240637231 and
+# 48240624824 xcodebuild's output went on streaming (docs/04-test-plan.md §5). So each line says how long each of its
+# readings took (bash's $SECONDS, which starts no process), and the heartbeat, which reads nothing, says whether even
+# a loop of `date` and `sleep` ran meanwhile; the report states both for every gap during the tests, as facts
+# (host_health_gaps). A stall's samples and the census run in the background, so the loop never waits for them.
+# (Round 1 waited for the samples in the loop: mac-run 48031249064 has a 578 s gap that began at its own stall
+# snapshot.) The loop and everything under it are one process group, ended together, so no `sample` outlives the task.
 #
-# It only reads: ps, sysctl, vm_stat, memory_pressure, iostat, launchctl and sample, each bounded, each failure written
-# into the record rather than raised. On CI only ($GITHUB_ACTIONS), `sample` and `launchctl print` are tried with
-# `sudo -n` first (GitHub's runners have passwordless sudo; the simulator's system processes are platform binaries);
-# on a developer's Mac they run as the user and may be refused, which the record says.
+# It only reads: ps, sysctl, vm_stat, memory_pressure, iostat, launchctl and sample. What they print is capped (`head`);
+# how long they take is not bounded, only measured, and each failure is written into the record rather than raised. On
+# CI only ($GITHUB_ACTIONS), `sample` and `launchctl print` are tried with `sudo -n` first (GitHub's runners have
+# passwordless sudo; the simulator's system processes are platform binaries); on a developer's Mac they run as the user
+# and may be refused, which the record says.
 # shellcheck shell=bash
 
 
@@ -48,12 +51,14 @@ host_health_start() { # host_health_start <directory> <name>
   # An earlier run's: its stall samples, and its copy of xcodebuild's output, which would read as a stall during this
   # run's build (app:test's tee writes it afresh when the tests start).
   rm -f "${host_health_directory:?}/${host_health_name:?}".stall-*.txt \
-    "${host_health_directory:?}/${host_health_name:?}.census.txt" "${host_health_directory:?}/${host_health_name:?}.log" \
+    "${host_health_directory:?}/${host_health_name:?}.census.txt" \
+    "${host_health_directory:?}/${host_health_name:?}.log" \
+    "${host_health_directory:?}/${host_health_name:?}.heartbeat.log" \
     "${host_health_directory:?}/.${host_health_name:?}".sample-*
   # Its own output goes to the record or nowhere: a pipe it held open would keep a caller reading this task's output
   # waiting for a sleeping recorder. Job control for this one start gives the loop a process group of its own, which
-  # everything it starts inherits (sleep, the snapshots, the census, sudo and sample), so host_health_stop can end them
-  # all at once.
+  # everything it starts inherits (sleep, the heartbeat, the snapshots, the census, sudo and sample), so
+  # host_health_stop can end them all at once.
   local monitor=false
   case $- in *m*) monitor=true ;; esac
   set -m
@@ -64,31 +69,54 @@ host_health_start() { # host_health_start <directory> <name>
 
 host_health_stop() {
   if [ -z "$host_health_pid" ]; then return 0; fi
-  # The whole group: the loop, its sleep, a snapshot or census in progress, sudo (which relays the signal to the root
-  # `sample` it runs) and a `sample` run as this user. Should the shell have given it no group of its own, its
-  # children at least.
+  # The whole group: the loop, its sleep, the heartbeat, a snapshot or census in progress, sudo (which relays the
+  # signal to the root `sample` it runs) and a `sample` run as this user. Should the shell have given it no group of
+  # its own, its children at least.
   if ! kill -TERM -- "-$host_health_pid" > /dev/null 2>&1; then
     pkill -P "$host_health_pid" > /dev/null 2>&1 || true
     kill "$host_health_pid" > /dev/null 2>&1 || true
   fi
   wait "$host_health_pid" 2> /dev/null || true
   host_health_pid=""
-  rm -f "${host_health_directory:?}/.${host_health_name:?}".sample-* "${host_health_directory:?}/.${host_health_name:?}.vm"
+  rm -f "${host_health_directory:?}/.${host_health_name:?}".sample-* \
+    "${host_health_directory:?}/.${host_health_name:?}.vm"
 }
 
 host_health_report() { # host_health_report: the record and the stall samples, collapsed, capped
   local log="$host_health_directory/$host_health_name.host.log" file
+  local beats="$host_health_directory/$host_health_name.heartbeat.log"
   [ -f "$log" ] || return 0
   echo "::group::$host_health_name: the host while the tests ran ($host_health_name.host.log)"
   head -n 400 "$log"
+  host_health_beats "$beats"
   echo "::endgroup::"
-  host_health_starved "$log" "$host_health_directory/$host_health_name.log"
-  for file in "$host_health_directory/$host_health_name".census.txt "$host_health_directory/$host_health_name".stall-*.txt; do
+  host_health_gaps "$log" "$host_health_directory/$host_health_name.log" "$beats"
+  for file in "$host_health_directory/$host_health_name".census.txt \
+    "$host_health_directory/$host_health_name".stall-*.txt; do
     [ -f "$file" ] || continue
     echo "::group::$host_health_name: $(head -n 1 "$file" | cut -c3-) ($(basename "$file"))"
     head -n 600 "$file"
     echo "::endgroup::"
   done
+}
+
+# host_health_beats <heartbeat file>: one line under the record saying the heartbeat ran, from when to when, and its
+# longest silence. The file itself (a line a second) is not printed.
+host_health_beats() {
+  awk -v name="$host_health_name" '
+    /^[0-9][0-9]:[0-9][0-9]:[0-9][0-9]$/ {
+      split($0, t, ":"); now = t[1] * 3600 + t[2] * 60 + t[3]
+      if (beats) { gap = now - last; if (gap < 0) gap += 86400; if (gap > longest) { longest = gap; from = time } }
+      else first = $0
+      beats++; last = now; time = $0
+    }
+    END {
+      if (!beats) { print "# heartbeat: none recorded"; exit }
+      printf "# heartbeat (%s.heartbeat.log, `date` and `sleep 1` in a loop that reads nothing):", name
+      printf " %d beats from %s to %s", beats, first, time
+      if (beats > 1) printf "; longest silence %d s, from %s", longest, from
+      printf "\n"
+    }' "$1" 2> /dev/null || echo "# heartbeat: none recorded"
 }
 
 # host_health_finish: stop the recorder and print the record, once, whichever way the iOS leg ended. app:test calls
@@ -108,30 +136,35 @@ host_health_as_root() {
   "$@"
 }
 
-# When the record itself stopped, and whether a test failed then (docs/04-test-plan.md §5). The recorder is a shell loop
-# that sleeps $HOST_HEALTH_PERIOD seconds between lines and waits for nothing it starts (the samples and the census run
-# beside it), so two lines six periods or more apart are a time the host did not run a shell loop and `ps`. Such gaps
-# are common on the CI runners, in passing runs too (mac-run 48143013333: 200 s during a test that passed), and long
-# ones at the boot and the runner's launch, so a gap alone says nothing about a test. Named are only the gaps that began
-# once the tests had (xcodebuild's first "Test Case … started"):
-# - one that overlaps a failure is a warning naming the test: its failing step ran while the host ran nothing, so the
-#   failure cannot be held against the test. A failure's window runs from the start of the step it failed in (the
-#   last top-level `t = …s` activity line before its issue line in that test case, a `(retry n)` line being the same
-#   step asked again) to the last activity line the step printed, XCUITest's retries included. Not to the issue line:
+# The gaps in the record during the tests, stated as facts (docs/04-test-plan.md §5). Two record lines six periods or
+# more apart are a gap: a time the loop wrote no line, because the readings of the line that ended it took that long or
+# the loop was not run. Not a time the host ran nothing: xcodebuild's output went on streaming in such gaps (mac-run
+# 48240637231, 48240624824), so nothing here says what caused a gap, and nothing attributes a failure to the host or
+# clears a test of one. Gaps are common on the CI runners, in passing runs too, and long at the boot and the runner's
+# launch, so only gaps that began once the tests had (xcodebuild's first "Test Case … started") are named, each as a
+# `Host record gap` notice with:
+# - how long the readings of the line that ended it took and which took longest (the line's `took` field);
+# - the heartbeat's longest silence inside it: if the heartbeat kept beating, a loop of `date` and `sleep` ran
+#   throughout, and the gap was the readings; if it stopped too, so did that;
+# - whether a failing step ran in it. A failure's window runs from the start of the step it failed in (the last
+#   top-level `t = …s` activity line before its issue line in that test case, a `(retry n)` line being the same step
+#   asked again) to the last activity line the step printed, XCUITest's retries included. Not to the issue line:
 #   XCUITest prints it only after its spindump, minutes after the query timed out (mac-run 48142998662: timed out at
-#   22:02:44, in a 90 s gap from 22:02:22; issue printed at 22:05:53), and a gap in the spindump is its own load, not
-#   the failure's cause. Only a step that printed nothing after its first line runs to the issue line, as does a test
-#   case that failed without one (a crash, its allowance), to its `failed` line.
-# - any other is a notice, a fact with no cause attached.
+#   22:02:44, in a 90 s gap from 22:02:22; issue printed at 22:05:53). Only a step that printed nothing after its first
+#   line runs to the issue line, as does a test case that failed without one (a crash, its allowance), to its `failed`
+#   line.
 # Which output a gap spans comes from the record's own `output lines N` (xcodebuild's output had N lines when the line
 # was written), so the gap from (t1, n1) to (t2, n2) overlaps a failure whose window is output lines A to L when
-# n1 < L and n2 >= A: the host's clock and the output's line numbers, no time zone and no parsing of times. Lines
-# starting `#` (a stall sampled, its samples finished) are notes, not record lines. A test name reaches the workflow
-# command only as Class/test in identifier characters.
-host_health_starved() { # host_health_starved <record> <xcodebuild's output, or nothing>
-  local output="${2:-}"
+# n1 < L and n2 >= A: the host's clock and the output's line numbers, no time zone and no parsing of the output's
+# times. The heartbeat's times and the record's are both `date -u` on this host; a day is added at each step back
+# (midnight), and a record that begins more than 12 h before the first beat began on the next day. Lines starting `#`
+# (a stall sampled, its samples finished) are notes, not record lines. A test name reaches the workflow command only as
+# Class/test in identifier characters.
+host_health_gaps() { # host_health_gaps <record> <xcodebuild's output, or nothing> [<heartbeat>]
+  local output="${2:-}" beats="${3:-}"
   if [ -z "$output" ] || [ ! -f "$output" ]; then return 0; fi # no tests ran: nothing to attribute or to name
-  awk -v period="${HOST_HEALTH_PERIOD:-10}" -v name="$host_health_name" -v output="$output" '
+  if [ -n "$beats" ] && [ ! -f "$beats" ]; then beats=""; fi
+  awk -v period="${HOST_HEALTH_PERIOD:-10}" -v name="$host_health_name" -v output="$output" -v beats="$beats" '
     function test_name(line,   found) {
       if (!match(line, /-\[[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)* [A-Za-z0-9_]+\]/)) return "a test"
       found = substr(line, RSTART + 2, RLENGTH - 3); sub(/^([A-Za-z0-9_]+\.)*/, "", found); sub(/ /, "/", found)
@@ -140,6 +173,20 @@ host_health_starved() { # host_health_starved <record> <xcodebuild's output, or 
     # A failure at line <line>: its step, to the last activity line the step printed (if it printed one after it).
     function failure(line) {
       failures++; first[failures] = step; until[failures] = (activity > step ? activity : line); tests[failures] = test
+    }
+    function clock(stamp,   t) { split(stamp, t, ":"); return t[1] * 3600 + t[2] * 60 + t[3] }
+    # The longest time from <from> to <to> with no beat in it, or -1 with no heartbeat at all.
+    function silence(from, to,   i, at, longest) {
+      if (!beaten) return -1
+      longest = 0; at = from
+      for (i = 1; i <= beaten; i++) {
+        if (beat[i] <= from) continue
+        if (beat[i] >= to) break
+        if (beat[i] - at > longest) longest = beat[i] - at
+        at = beat[i]
+      }
+      if (to - at > longest) longest = to - at
+      return longest
     }
     FILENAME == output {
       if ($0 ~ /^Test Case .-\[.*\]. started/) {
@@ -156,12 +203,27 @@ host_health_starved() { # host_health_starved <record> <xcodebuild's output, or 
       }
       next
     }
+    FILENAME == beats {
+      if ($0 !~ /^[0-9][0-9]:[0-9][0-9]:[0-9][0-9]$/) next
+      raw = clock($0); if (beaten && raw < beatraw) beatday++
+      beatraw = raw; beat[++beaten] = raw + beatday * 86400
+      next
+    }
     /^[0-9][0-9]:[0-9][0-9]:[0-9][0-9] load / {
-      if (!match($0, /\| output lines [0-9]+$/)) next
-      lines = substr($0, RSTART + 15) + 0
-      split($1, t, ":"); now = t[1] * 3600 + t[2] * 60 + t[3]
+      if (!match($0, /\| output lines [0-9]+/)) next
+      lines = substr($0, RSTART + 15, RLENGTH - 15) + 0
+      raw = clock($1)
+      if (!seen) day = (beaten && raw < beat[1] - 43200) ? 1 : 0
+      else if (raw < lineraw) day++
+      lineraw = raw; now = raw + day * 86400
+      took = -1; slowest = ""; slow = -1
+      if (match($0, /\| took [0-9]+ s:[ A-Za-z0-9_-]*/)) {
+        field = substr($0, RSTART + 7, RLENGTH - 7); took = field + 0; sub(/^[0-9]+ s: */, "", field)
+        parts = split(field, part, " ")
+        for (i = 1; i < parts; i += 2) if (part[i + 1] + 0 > slow) { slow = part[i + 1] + 0; slowest = part[i] }
+      }
       if (seen && began) {
-        gap = now - last; if (gap < 0) gap += 86400
+        gap = now - last
         if (gap >= 6 * period) {
           failed = ""
           for (i = 1; i <= failures; i++)
@@ -169,18 +231,22 @@ host_health_starved() { # host_health_starved <record> <xcodebuild's output, or 
               failed = failed (failed == "" ? "" : ", ") tests[i]
           load = $0; sub(/^[^ ]* load /, "", load); sub(/ .*/, "", load)
           memory = $0; sub(/^[^|]*\| /, "", memory); sub(/ compressed.*/, "", memory)
-          fact = sprintf("%s: the host recorded nothing for %d s from %s (then load %s, %s)", name, gap, time, load,
-            memory)
-          if (failed != "") {
-            printf "::warning title=Host starved::%s, while the step of %s that failed ran:", fact, failed
-            printf " a failure in a time the host ran nothing cannot be held against the test\n"
-          } else if (count >= began) {
-            printf "::notice title=Host gap::%s, during the tests; no failing step ran in it\n", fact
-          }
+          fact = sprintf("%s: no line in the host record for %d s from %s (the next: load %s, %s)", name, gap, time,
+            load, memory)
+          if (took < 0) fact = fact "; how long its readings took was not recorded"
+          else if (slow < 0) fact = fact sprintf("; the readings of the line that ended it took %d s", took)
+          else fact = fact sprintf("; the readings of the line that ended it took %d s, the longest %s %d s", took,
+            slowest, slow)
+          quiet = silence(last, now)
+          if (quiet < 0) fact = fact "; no heartbeat recorded"
+          else fact = fact sprintf("; the heartbeat'"'"'s longest silence in it %d s", quiet)
+          if (failed != "") fact = fact "; the failing step of " failed " ran in it"
+          else fact = fact "; no failing step ran in it"
+          if (failed != "" || count >= began) printf "::notice title=Host record gap::%s\n", fact
         }
       }
       seen = 1; last = now; time = $1; count = lines
-    }' "$output" "$1"
+    }' "$output" ${beats:+"$beats"} "$1"
 }
 
 host_health_vm() { # host_health_vm: "pageins pageouts swapins swapouts compressor-pages free-pages page-size"
@@ -194,38 +260,65 @@ host_health_vm() { # host_health_vm: "pageins pageouts swapins swapouts compress
 }
 
 host_health_line() { # host_health_line <previous vm counters> <seconds since them>: one line of the record
-  local previous="$1" seconds="$2" now load free swap disk simulator top memory time output
+  local previous="$1" seconds="$2" now load free swap disk simulator top memory time output took="" began=$SECONDS
+  local mark=$SECONDS
   now=$(host_health_vm)
+  host_health_took vm_stat
   load=$(sysctl -n vm.loadavg 2> /dev/null | tr -d '{}' | awk '{ print $1, $2, $3 }')
+  host_health_took sysctl-load
   free=$(memory_pressure -Q 2> /dev/null | sed -n 's/.*free percentage: *\([0-9]*%\).*/\1/p')
+  host_health_took memory_pressure
   swap=$(sysctl -n vm.swapusage 2> /dev/null | sed -n 's/.*used = *\([0-9.]*[KMGT]\).*/\1/p')
+  host_health_took sysctl-swap
   disk=$(iostat -d -c 2 -w 1 2> /dev/null | tail -n 1 | awk '{ total = 0; for (i = 3; i <= NF; i += 3) total += $i;
     printf "%.1f", total }')
-  # The simulator's processes run on the host from its runtime and its devices' directories.
+  host_health_took iostat
+  # The simulator's processes run on the host from its runtime and its devices' directories. This `ps` reads every
+  # process's arguments (`ps-argv` in the line's `took`); the two after it read names only.
   simulator=$(ps -Ao pcpu=,command= 2> /dev/null | awk '/CoreSimulator|SimulatorRuntime/ { total += $1 }
     END { printf "%.0f", total }')
+  host_health_took ps-argv
   top=$(ps -Ao pcpu=,ucomm= -r 2> /dev/null | head -n 5 | awk '{ printf "%s%s %s", (NR > 1 ? ", " : ""), $2, $1 }')
+  host_health_took ps-cpu
   memory=$(ps -Ao rss=,ucomm= -m 2> /dev/null | head -n 5 |
     awk '{ printf "%s%s %.0fM", (NR > 1 ? ", " : ""), $2, $1 / 1024 }')
+  host_health_took ps-memory
   # The line's time and how many lines of xcodebuild's output existed then, read together after the slow readings, so
-  # host_health_starved can tell which output a gap between two lines spans by the host's clock alone.
+  # host_health_gaps can tell which output a gap between two lines spans by the host's clock alone.
   time=$(date -u +%H:%M:%S)
   output=$(wc -l < "$host_health_directory/$host_health_name.log" 2> /dev/null | tr -d ' ')
   awk -v time="$time" -v load="$load" -v free="$free" -v swap="$swap" -v disk="$disk" \
     -v simulator="$simulator" -v top="$top" -v memory="$memory" -v now="$now" -v previous="$previous" \
-    -v seconds="$seconds" -v output="${output:-0}" 'BEGIN {
+    -v seconds="$seconds" -v output="${output:-0}" -v took="$((mark - began)) s:$took" 'BEGIN {
       split(now, n, " "); split(previous, p, " "); s = (seconds > 0 ? seconds : 1); page = n[7] / 1048576
       printf "%s load %s | free %s swap %s compressed %.0fM | in %.0f out %.0f swapin %.0f swapout %.0f pages/s",
         time, load, (free == "" ? "?" : free), (swap == "" ? "?" : swap), n[5] * page,
         (n[1] - p[1]) / s, (n[2] - p[2]) / s, (n[3] - p[3]) / s, (n[4] - p[4]) / s
-      printf " | disk %s MB/s | simulator %s%% | cpu: %s | memory: %s | output lines %d\n", (disk == "" ? "?" : disk),
-        simulator, top, memory, output }'
+      printf " | disk %s MB/s | simulator %s%% | cpu: %s | memory: %s | output lines %d | took %s\n",
+        (disk == "" ? "?" : disk), simulator, top, memory, output, took }'
   echo "$now" > "$host_health_directory/.$host_health_name.vm"
+}
+
+# host_health_took <reading>: appends "<reading> <seconds>" to the calling line's $took, the whole seconds since its
+# $mark by bash's own $SECONDS (no process started: on a loaded host a `date` per reading would be a reading too), so a
+# reading under a second reads 0 or 1. Then moves $mark on.
+host_health_took() {
+  took="$took $1 $((SECONDS - mark))"
+  mark=$SECONDS
+}
+
+# host_health_heartbeat: the time, every second, from a loop that reads nothing else. Beside the record it tells a
+# reading that blocked (the heartbeat went on) from a time even `date` and `sleep` did not run (it stopped too).
+host_health_heartbeat() {
+  while :; do
+    date -u +%H:%M:%S
+    sleep 1
+  done
 }
 
 host_health_snapshot() { # host_health_snapshot <n> <seconds without output>; the loop runs it in the background
   local file="$host_health_directory/$host_health_name.stall-$1.txt" name pid pids targets="" sampled
-  # Every process is found first and sampled at once, each `sample` in the background: on a starved host one sample
+  # Every process is found first and sampled at once, each `sample` in the background: on a loaded host one sample
   # took five minutes (mac-run 48031249064), and sampled one after another, the app's was of a later test's process.
   for name in Watchword runner SpringBoard backboardd testmanagerd; do
     if [ "$name" = runner ]; then
@@ -242,12 +335,12 @@ host_health_snapshot() { # host_health_snapshot <n> <seconds without output>; th
     done
   done
   {
-    echo "# stall $1 at $(date -u +%H:%M:%S): xcodebuild's output had not grown for $2 s"
+    echo "# stall $1 at $(date -u +%H:%M:%S): xcodebuild's output had not grown for at least $2 s"
     echo "## every process by CPU"
     ps -Ao pid=,ppid=,pcpu=,rss=,state=,etime=,ucomm= -r 2> /dev/null | head -n 40
     echo "## vm_stat"
     vm_stat 2> /dev/null
-    # If nothing follows, the tests ended first: on a starved host a two-second `sample` (symbolication included) can
+    # If nothing follows, the tests ended first: on a loaded host a two-second `sample` (symbolication included) can
     # take minutes (mac-run 48062484444), and host_health_stop ends them with the recorder.
     echo "## sampling, from the stall:$targets"
   } > "$file" 2>&1
@@ -283,7 +376,8 @@ host_health_census() { # host_health_census <seconds into the tests>: who is usi
     echo "# census at $(date -u +%H:%M:%S), $1 s into the tests: the processes with most CPU, whole command lines"
     ps -Ao pid=,ppid=,pcpu=,rss=,etime=,command= -r 2> /dev/null | head -n 40 | cut -c1-240
     echo "## log readers (log stream, log collect, log show) and every diagnosticd"
-    ps -Ao pid=,ppid=,pcpu=,etime=,command= 2> /dev/null | grep -E '[l]og (stream|collect|show)|[d]iagnosticd' | cut -c1-240
+    ps -Ao pid=,ppid=,pcpu=,etime=,command= 2> /dev/null | grep -E '[l]og (stream|collect|show)|[d]iagnosticd' |
+      cut -c1-240
     # The host's diagnosticd is launched on demand. In the seven censuses of December 2026 (mac-run 48142992953 to
     # 48143030319) `launchctl print` gave `runs = 1`, `immediate reason = ipc (socket)`, and its one socket was
     # com.apple.diagnosticd.reflect-listener (/private/var/run/.sim_diagnosticd_socket): the simulator's diagnosticd
@@ -291,7 +385,8 @@ host_health_census() { # host_health_census <seconds into the tests>: who is usi
     # the processes that started with it were the simulator's own (SimRenderServer, SimMetalHost). Kept so that a run
     # where that changes says so: the host's processes (not the simulator's) started within 15 s of it, and its
     # launchctl print.
-    pid=$(ps -Ao pid=,ppid=,command= 2> /dev/null | awk '$2 == 1 && $3 == "/usr/libexec/diagnosticd" { print $1; exit }')
+    pid=$(ps -Ao pid=,ppid=,command= 2> /dev/null |
+      awk '$2 == 1 && $3 == "/usr/libexec/diagnosticd" { print $1; exit }')
     if [ -n "$pid" ]; then
       elapsed=$(ps -o etime= -p "$pid" 2> /dev/null | tr -d ' ')
       started=$(host_health_seconds "${elapsed:-0}")
@@ -314,25 +409,32 @@ host_health_loop() {
   # no such process) is a fact to record, not a reason for the recorder to end.
   set +e +u +o pipefail
   local period="${HOST_HEALTH_PERIOD:-10}" stall="${HOST_HEALTH_STALL:-90}" output log size last_size=-1
-  local last_growth previous stalls=0 sampled_since=-1 now last_line first_output="" census="${HOST_HEALTH_CENSUS:-120}"
-  local snapshot=""
+  local last_growth previous stalls=0 sampled_since=-1 now started last_started first_output=""
+  local census="${HOST_HEALTH_CENSUS:-120}" snapshot=""
   output="$host_health_directory/$host_health_name.log"
   log="$host_health_directory/$host_health_name.host.log"
   {
     echo "# $(sysctl -n hw.model 2> /dev/null), $(sysctl -n hw.ncpu 2> /dev/null) cores," \
-      "$(($(sysctl -n hw.memsize 2> /dev/null || echo 0) / 1048576)) MB, macOS $(sw_vers -productVersion 2> /dev/null);" \
-      "a line every $period s, UTC: load average; memory free, swap used, compressor; pages in and out, swapped in and" \
-      "out, per second; disk MB/s; CPU % of the simulator's processes; top 5 processes by CPU (%) and by memory;" \
-      "lines of xcodebuild's output so far"
+      "$(($(sysctl -n hw.memsize 2> /dev/null || echo 0) / 1048576)) MB," \
+      "macOS $(sw_vers -productVersion 2> /dev/null);" \
+      "a line every $period s, UTC, written after its readings: load average; memory free, swap used, compressor;" \
+      "pages in and out, swapped in and out, per second; disk MB/s; CPU % of the simulator's processes; top 5" \
+      "processes by CPU (%) and by memory; lines of xcodebuild's output so far; how long the readings took, in all" \
+      "and each, in whole seconds. $host_health_name.heartbeat.log has a line a second from a loop that reads nothing."
   } >> "$log"
+  host_health_heartbeat >> "$host_health_directory/$host_health_name.heartbeat.log" 2>&1 &
   previous=$(host_health_vm)
-  last_growth=$(date +%s)
-  last_line=$last_growth
+  last_started=$(date +%s)
+  last_growth=$last_started
   while :; do
     sleep "$period"
+    # The paging rates are over the time between two lines' first readings (the counters are read first).
+    started=$(date +%s)
+    host_health_line "$previous" "$((started - last_started))" >> "$log" 2>&1
+    last_started=$started
+    # After the line, however long its readings took: the output's size below is read at this time, so growth is
+    # never credited to a time before it was seen, and a stall's age is a lower bound.
     now=$(date +%s)
-    host_health_line "$previous" "$((now - last_line))" >> "$log" 2>&1
-    last_line=$now
     previous=$(cat "$host_health_directory/.$host_health_name.vm" 2> /dev/null || echo "$previous")
     if [ -f "$output" ]; then
       if [ -z "$first_output" ]; then first_output=$now; fi
@@ -350,8 +452,8 @@ host_health_loop() {
         # record is never the recorder waiting for its own samples (docs/04-test-plan.md §5).
         stalls=$((stalls + 1))
         sampled_since=$last_growth
-        echo "# $(date -u +%H:%M:%S) xcodebuild's output has not grown for $((now - last_growth)) s: stall $stalls" \
-          "sampled, $host_health_name.stall-$stalls.txt" >> "$log"
+        echo "# $(date -u +%H:%M:%S) xcodebuild's output has not grown for at least $((now - last_growth)) s:" \
+          "stall $stalls sampled, $host_health_name.stall-$stalls.txt" >> "$log"
         host_health_snapshot "$stalls" "$((now - last_growth))" &
         snapshot=$!
       fi

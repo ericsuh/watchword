@@ -79,9 +79,10 @@ def message(platform, kind, name, ended, explains):
         what = "the UI-test runner died loading"
     head = f"title=Simulator infrastructure::{platform}: {what}"
     if ended:
-        return f"::error {head}, and no test result followed (the host record above says what held the host)"
+        return f"::error {head}, and no test result followed (the host record above shows the host's state then)"
     if explains:
-        return f"::error {head}, during {name or 'a test'}, which failed: that failure is the simulator's, not the test's"
+        failed = name or "a test"
+        return f"::error {head}, during {failed}, which failed: that failure is the simulator's, not the test's"
     return f"::notice {head}, during {name}, which passed later: it does not explain this job's failure"
 
 

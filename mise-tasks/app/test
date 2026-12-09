@@ -136,7 +136,9 @@ report_flaky() { # report_flaky <name>: the tests of <results>/<name>.xcresult t
 # values) and which cost the app a round trip to the keyboard's service per key. The domains are the two the keyboard
 # reads (as Appium's simulator setup writes them). Every value is read back: a write that fails, or a value that reads
 # back otherwise, fails the iOS leg before any test runs, since a device left as it was would test something else than
-# the rule says. It returns a status rather than relying on `set -e`, which a caller's `if` turns off.
+# the rule says. It returns a status rather than relying on `set -e`, which a caller's `if` turns off. This is hygiene,
+# not a measured mitigation: that stack appears in no failure since, but the UI-query timeouts went on (9 of 19 runs
+# with it failed), and its effect on the rate was never measured against runs without it (docs/04-test-plan.md §5).
 keyboard_preset="DidShowContinuousPathIntroduction:true KeyboardContinuousPathEnabled:false KeyboardAutocorrection:false
   KeyboardPrediction:false KeyboardCheckSpelling:false"
 prepare_keyboard() { # prepare_keyboard <udid>
@@ -183,7 +185,7 @@ if [ "$platform" = ios ] || [ "$platform" = all ]; then
   fi
   destination="platform=iOS Simulator,id=$udid"
   # The host's state from the build to the end of the tests, on record (host-health.sh; docs/04-test-plan.md §5): the
-  # iOS legs' stalls were the whole host's, and nothing said what held it. Into --results, or a directory of our own.
+  # iOS legs' stalls came on a loaded host, and nothing recorded its state. Into --results, or a directory of our own.
   record="$results"
   if [ -z "$record" ]; then
     if [ -z "$scratch" ]; then scratch=$(mktemp -d); fi
