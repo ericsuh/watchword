@@ -94,7 +94,8 @@ fi
 #   build:strict      strict-memory-safety: `build:strict --require --verbose`, then audit:unsafe
 #   lint              lint: `lint`, then `test:scripts`, `audit:actions` and `audit:mise-pins`
 #   app:test          app-tests: `app:test <platform> --results TestResults` (with `--repeat=<n>` if given: n runs and
-#                     no retry, where ci.yml retries a failed test once), then `app:diagnose` if it failed, without
+#                     no retry, where ci.yml retries a failed test once; with ios or all, `--host-record`, the host's
+#                     record, which ci.yml's legs do not take), then `app:diagnose` if it failed, without
 #                     the best-effort AutoFill step. `all` runs both schemes in one job, and ios every iOS UI test in
 #                     one, where ci.yml runs macOS as one leg and the iOS tests as four; a filter of comma-separated
 #                     identifiers runs one of those groups
@@ -138,6 +139,9 @@ case "$gate" in
     options=()
     if [ -n "$filter" ]; then options+=("--only-testing=$filter"); fi
     if [ -n "$repeat" ]; then options+=("--repeat=$repeat"); fi
+    # A dispatched iOS run records the host (host-health.sh, docs/04-test-plan.md §5): mac-run is where the iOS stalls
+    # are studied, and ci.yml's legs run without the recorder, whose own effect on them is not measured.
+    if [ "$platform" != macos ]; then options+=(--host-record); fi
     step app:test "$platform" --results TestResults ${options[@]+"${options[@]}"}
     if [ -n "$failed" ]; then
       # What ci.yml's diagnose step prints, ending in each failed test's last STEP lines and the "UI-test summary" line.

@@ -46,17 +46,25 @@ PS = r'''#!/usr/bin/env python3
 import sys
 import os, time
 spec = sys.argv[sys.argv.index("-Ao") + 1]
-if spec.startswith("pcpu=,command="):
+with open(os.path.join(os.environ["HOME"], "ps-specs"), "a") as log:  # every request, to check what each read
+    log.write(spec + "\n")
+if spec.startswith("pid=,ppid=,pcpu=,ucomm="):
     block = os.path.join(os.environ["HOME"], "block-ps")
     if os.path.exists(block):  # one reading that blocks, as a process stuck in the kernel can make one
         os.remove(block)
         time.sleep(8)
-    print(" 60.0 /Library/Developer/CoreSimulator/Volumes/iOS/SimulatorRuntime/launchd_sim")
-    print(" 25.0 /Library/Developer/CoreSimulator/Devices/X/data/SpringBoard")
-    print("  9.0 /usr/bin/xcodebuild test-without-building")
-elif spec.startswith("pcpu=,ucomm="):
-    print(" 60.0 launchd_sim")
-    print(" 25.0 SpringBoard")
+    # By CPU, as `-r` sorts. The device's processes descend from launchd_sim (500), a grandchild among them; the host's
+    # own diagnosticd (600) has a device process's name and is not counted; a name may hold a space.
+    print("  502   501  50.0 Watchword")
+    print("  600     1  30.0 diagnosticd")
+    print("  501   500  25.0 SpringBoard")
+    print("  700     1  12.0 Google Chrome He")
+    print("  500     1  10.0 launchd_sim")
+    print("  503   500   5.0 diagnosticd")
+    print("  520   521   1.0 xpcproxy")  # a chain four deep below launchd_sim: counted however the table is ordered
+    print("  521   522   1.0 xpcproxy")
+    print("  522   523   1.0 xpcproxy")
+    print("  523   503   1.0 xpcproxy")
 elif spec.startswith("rss=,ucomm="):
     print("2097152 SWBBuildService")
     print("1048576 Watchword")
@@ -145,11 +153,13 @@ class HostHealthTests(support.ScriptTestCase):
         self.assertIn(" load 7.50 5.25 3.00 | free 12% swap 512.00M compressed 100M |", line)
         # 500 pages in since the last line, over however many whole seconds the line took to come.
         self.assertRegex(line, r" in [1-9][0-9]* out 0 swapin 0 swapout 0 pages/s ")
-        self.assertIn("| disk 5.7 MB/s | simulator 85% | cpu: launchd_sim 60.0, SpringBoard 25.0 |", line)
+        # The devices' CPU: launchd_sim and its descendants (10 + 25 + 50 + 5 + 4), not the host's diagnosticd.
+        self.assertIn("| disk 5.7 MB/s | devices 94% | cpu: Watchword 50.0, diagnosticd 30.0, SpringBoard 25.0,"
+                      " Google Chrome He 12.0, launchd_sim 10.0 |", line)  # fmt: skip
         self.assertIn("| memory: SWBBuildService 2048M, Watchword 1024M | output lines ", line)
         # How long the readings took, in all and each, in whole seconds: what a gap in the record is made of.
         self.assertRegex(line, r" \| took [0-9]+ s: vm_stat [0-9]+ sysctl-load [0-9]+ memory_pressure [0-9]+"
-                               r" sysctl-swap [0-9]+ iostat [0-9]+ ps-argv [0-9]+ ps-cpu [0-9]+ ps-memory [0-9]+$")
+                               r" sysctl-swap [0-9]+ iostat [0-9]+ ps-cpu [0-9]+ ps-memory [0-9]+$")
         # How many lines of xcodebuild's output existed when each line was written: none before the driver's first.
         counts = [re.search(r"\| output lines ([0-9]+) \|", line).group(1)
                   for line in lines if line[:1].isdigit() and " load " in line]  # fmt: skip
@@ -271,10 +281,9 @@ class HostHealthTests(support.ScriptTestCase):
 
     @staticmethod
     def line(time, lines, load="300.00 300.00 300.00", free="44%", swap="0.00M", took=None):
-        took = took or ("2 s: vm_stat 0 sysctl-load 0 memory_pressure 0 sysctl-swap 0 iostat 2 ps-argv 0 ps-cpu 0"
-                        " ps-memory 0")
+        took = took or "2 s: vm_stat 0 sysctl-load 0 memory_pressure 0 sysctl-swap 0 iostat 2 ps-cpu 0 ps-memory 0"
         return (f"{time} load {load} | free {free} swap {swap} compressed 2052M | in 1 out 0 swapin 0 swapout 0"
-                f" pages/s | disk 1.0 MB/s | simulator 150% | cpu: diagnosticd 60.0 | memory: Watchword 300M"
+                f" pages/s | disk 1.0 MB/s | devices 150% | cpu: diagnosticd 60.0 | memory: Watchword 300M"
                 f" | output lines {lines} | took {took}\n")  # fmt: skip
 
     @staticmethod
@@ -349,14 +358,13 @@ class HostHealthTests(support.ScriptTestCase):
             f"Test Case '{self.JOIN}' failed (300.000 seconds).",
         ]  # fmt: skip
         text, (ended,) = self.output(failing)
-        took = ("212 s: vm_stat 0 sysctl-load 0 memory_pressure 1 sysctl-swap 0 iostat 2 ps-argv 205 ps-cpu 3"
-                " ps-memory 1")
+        took = "212 s: vm_stat 0 sysctl-load 0 memory_pressure 1 sysctl-swap 0 iostat 3 ps-cpu 205 ps-memory 3"
         record = self.line("07:38:57", 1) + self.line("07:39:07", 1) + self.line("07:42:49", ended, took=took)
         # A silence of the heartbeat before the gap is not the gap's.
         annotations = self.gaps(record, text, self.beats("07:38:50", "07:43:00", silent=[("07:38:51", "07:38:58")]))
         self.assertEqual(annotations, [
             "::notice title=Host record gap::iOS: no line in the host record for 222 s from 07:39:07 (the next: load"
-            " 300.00, free 44% swap 0.00M); the readings of the line that ended it took 212 s, the longest ps-argv"
+            " 300.00, free 44% swap 0.00M); the readings of the line that ended it took 212 s, the longest ps-cpu"
             " 205 s; the heartbeat's longest silence in it 1 s; the failing step of"
             " VaultSharingTests/testJoinByScanningTheirScreen ran in it"])  # fmt: skip
         for word in ("warning", "starved", "held against", "ran nothing"):
@@ -460,7 +468,7 @@ class HostHealthTests(support.ScriptTestCase):
         text, (first, second) = self.output(self.passing(steps=10), self.passing(steps=10))
         record = (self.line("20:00:00", first + 3)
                   + self.line("20:01:40", second).replace(" | took 2 s: vm_stat 0 sysctl-load 0 memory_pressure 0"
-                                                          " sysctl-swap 0 iostat 2 ps-argv 0 ps-cpu 0 ps-memory 0", ""))
+                                                          " sysctl-swap 0 iostat 2 ps-cpu 0 ps-memory 0", ""))
         notices = self.gaps(record, text)
         self.assertEqual(len(notices), 1, notices)
         self.assertIn("; how long its readings took was not recorded; no heartbeat recorded;", notices[0])
@@ -490,9 +498,9 @@ class HostHealthTests(support.ScriptTestCase):
         self.assertIn("; the heartbeat's longest silence in it 45 s;", notices[0])
 
     def test_a_reading_that_blocks_is_named_while_the_heartbeat_beats(self):
-        """The recorder's own readings can block: one `ps` that reads every process's arguments here takes eight
-        seconds, eight periods. The record must show a gap whose line says that reading took the time, the heartbeat
-        must have gone on beating, and the report must say both, and nothing about the host or the test."""
+        """The recorder's own readings can block: its process table here takes eight seconds, eight periods. The
+        record must show a gap whose line says that reading took the time, the heartbeat must have gone on beating,
+        and the report must say both, and nothing about the host or the test."""
         driver = WAIT + r"""
 set -euo pipefail
 source "$RECORDER"
@@ -502,7 +510,7 @@ printf '%s\n' "Test Case '-[WatchwordUITests.VaultSharingTests testJoinByScannin
   "    t =     0.00s Start Test" > results/iOS.log
 while ! grep -q '^[0-9].* load .*| output lines 2 |' results/iOS.host.log; do waited "a line"; done
 touch "$HOME/block-ps"
-while ! grep -Eq ' ps-argv ([7-9]|[1-9][0-9]) ' results/iOS.host.log; do waited "the blocked reading"; done
+while ! grep -Eq ' ps-cpu ([7-9]|[1-9][0-9]) ' results/iOS.host.log; do waited "the blocked reading"; done
 host_health_stop
 host_health_report
 """
@@ -513,9 +521,31 @@ host_health_report
         self.assertEqual(len(notices), 1, result.stdout)
         self.assertRegex(notices[0], r"^::notice title=Host record gap::iOS: no line in the host record for [0-9]+ s"
                                      r" from [0-9:]{8} \(the next: load 7\.50, free 12% swap 512\.00M\); the readings"
-                                     r" of the line that ended it took ([89]|1[0-9]) s, the longest ps-argv"
+                                     r" of the line that ended it took ([89]|1[0-9]) s, the longest ps-cpu"
                                      r" ([89]|1[0-9]) s; the heartbeat's longest silence in it [0-3] s; no failing"
                                      r" step ran in it$")  # fmt: skip
+
+    def test_the_record_s_lines_never_read_a_process_s_arguments(self):
+        """A process's arguments are read out of its own memory, and on a loaded runner one reading of every
+        process's arguments took 516 s of a 520 s line (mac-run 48347783064). The line asks only for what the kernel
+        keeps about every process; whole command lines are for the census and the stall snapshots, which are not due
+        here (both an hour away), so no `ps` the recorder ran may ask for `command=` or `args=`."""
+        driver = WAIT + r"""
+set -euo pipefail
+source "$RECORDER"
+mkdir -p results
+host_health_start results iOS
+echo "first line of xcodebuild's output" > results/iOS.log
+while [ "$(grep -c '^[0-9].* load ' results/iOS.host.log)" -lt 3 ]; do waited "three lines"; done
+host_health_stop
+"""
+        result = self.run_process(["bash", "-c", driver], RECORDER=RECORDER, HOST_HEALTH_PERIOD="1",
+                                  HOST_HEALTH_STALL="3600", HOST_HEALTH_CENSUS="3600")  # fmt: skip
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        specs = self.read("ps-specs").splitlines()
+        self.assertIn("pid=,ppid=,pcpu=,ucomm=", specs)
+        self.assertEqual([spec for spec in specs if "command=" in spec or "args=" in spec], [], specs)
+        self.assertNotIn(" ps-argv ", self.read("results/iOS.host.log"))
 
     def test_a_stall_s_age_is_never_overstated(self):
         """The loop once took its time before a line and the output's size after it, so growth seen after a line

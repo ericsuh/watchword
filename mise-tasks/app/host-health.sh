@@ -1,5 +1,5 @@
 # The host's state while the iOS UI tests run, on record (sourced by `app:test`; not a task: mise runs only
-# executable files). docs/04-test-plan.md §5, "the host's state is on record".
+# executable files). docs/04-test-plan.md §5, "on a host whose state can be put on record".
 #
 # Why: the iOS legs' stalls are not one process's. In the runs read for ios-sim-ui-query-stall-hang, xcodebuild took 2
 # to 5 minutes to print its first line after the simulator booted (20 s when the host is calm), the UI-test runner
@@ -10,7 +10,7 @@
 #
 # host_health_start <directory> <name> starts a background recorder that, every $HOST_HEALTH_PERIOD seconds (10),
 # appends one line to <directory>/<name>.host.log: the load average, memory free, swap used, paging and swapping per
-# second, disk throughput, the CPU used by the simulator's processes, the top processes by CPU and by memory, the
+# second, disk throughput, the CPU used by the simulated devices' processes, the top processes by CPU and by memory, the
 # number of lines of xcodebuild's output so far, and how long each of those readings took. Beside it, a heartbeat
 # appends the time to <name>.heartbeat.log every second and does nothing else.
 # While <directory>/<name>.log (app:test's copy of xcodebuild's output) has not grown for $HOST_HEALTH_STALL seconds
@@ -35,7 +35,14 @@
 # how long they take is not bounded, only measured, and each failure is written into the record rather than raised. On
 # CI only ($GITHUB_ACTIONS), `sample` and `launchctl print` are tried with `sudo -n` first (GitHub's runners have
 # passwordless sudo; the simulator's system processes are platform binaries); on a developer's Mac they run as the user
-# and may be refused, which the record says.
+# and may be refused, which the record says. The line's readings ask the kernel only for what it keeps about every
+# process (pid, parent, %CPU, resident size, accounting name), never for a process's arguments, which are read out of
+# that process's own memory: on a loaded runner one such reading took 516 s of a 520 s line (mac-run 48347783064).
+# Whole command lines are read only by the census and the stall snapshots, once each, beside the loop.
+#
+# It is instrumentation whose own effect on the flake it studies is not measured (a `sample` suspends the app's threads
+# to read them), so app:test runs it only when asked (`--host-record`, which ci:gate passes for the iOS app tests, so
+# a mac-run dispatch records and ci.yml's legs do not).
 # shellcheck shell=bash
 
 
@@ -260,7 +267,7 @@ host_health_vm() { # host_health_vm: "pageins pageouts swapins swapouts compress
 }
 
 host_health_line() { # host_health_line <previous vm counters> <seconds since them>: one line of the record
-  local previous="$1" seconds="$2" now load free swap disk simulator top memory time output took="" began=$SECONDS
+  local previous="$1" seconds="$2" now load free swap disk devices top memory time output took="" began=$SECONDS
   local mark=$SECONDS
   now=$(host_health_vm)
   host_health_took vm_stat
@@ -273,12 +280,24 @@ host_health_line() { # host_health_line <previous vm counters> <seconds since th
   disk=$(iostat -d -c 2 -w 1 2> /dev/null | tail -n 1 | awk '{ total = 0; for (i = 3; i <= NF; i += 3) total += $i;
     printf "%.1f", total }')
   host_health_took iostat
-  # The simulator's processes run on the host from its runtime and its devices' directories. This `ps` reads every
-  # process's arguments (`ps-argv` in the line's `took`); the two after it read names only.
-  simulator=$(ps -Ao pcpu=,command= 2> /dev/null | awk '/CoreSimulator|SimulatorRuntime/ { total += $1 }
-    END { printf "%.0f", total }')
-  host_health_took ps-argv
-  top=$(ps -Ao pcpu=,ucomm= -r 2> /dev/null | head -n 5 | awk '{ printf "%s%s %s", (NR > 1 ? ", " : ""), $2, $1 }')
+  # One process table, of what the kernel keeps for every process (pid, parent, %CPU, accounting name), never a
+  # process's arguments: reading those reads each process's own memory, and on a loaded host one such read took 516 s
+  # (mac-run 48347783064, when it was a reading of its own). From it, the top five by CPU and the CPU of the simulated
+  # devices: every launchd_sim (a device's launchd) and its descendants by parent pid, the app and the runner included.
+  local table
+  table=$(ps -Ao pid=,ppid=,pcpu=,ucomm= -r 2> /dev/null)
+  devices=$(printf '%s\n' "$table" | awk '
+    NF >= 4 { parent[$1] = $2; cpu[$1] = $3; if ($4 == "launchd_sim") device[$1] = 1 }
+    END {
+      do {
+        more = 0
+        for (pid in parent) if (!(pid in device) && (parent[pid] in device)) { device[pid] = 1; more = 1 }
+      } while (more)
+      for (pid in device) total += cpu[pid]
+      printf "%.0f", total
+    }')
+  top=$(printf '%s\n' "$table" | head -n 5 | awk 'NF >= 4 { name = $0; sub(/^ *[0-9]+ +[0-9]+ +[0-9.]+ +/, "", name)
+    printf "%s%s %s", (shown++ ? ", " : ""), name, $3 }')
   host_health_took ps-cpu
   memory=$(ps -Ao rss=,ucomm= -m 2> /dev/null | head -n 5 |
     awk '{ printf "%s%s %.0fM", (NR > 1 ? ", " : ""), $2, $1 / 1024 }')
@@ -288,14 +307,14 @@ host_health_line() { # host_health_line <previous vm counters> <seconds since th
   time=$(date -u +%H:%M:%S)
   output=$(wc -l < "$host_health_directory/$host_health_name.log" 2> /dev/null | tr -d ' ')
   awk -v time="$time" -v load="$load" -v free="$free" -v swap="$swap" -v disk="$disk" \
-    -v simulator="$simulator" -v top="$top" -v memory="$memory" -v now="$now" -v previous="$previous" \
+    -v devices="$devices" -v top="$top" -v memory="$memory" -v now="$now" -v previous="$previous" \
     -v seconds="$seconds" -v output="${output:-0}" -v took="$((mark - began)) s:$took" 'BEGIN {
       split(now, n, " "); split(previous, p, " "); s = (seconds > 0 ? seconds : 1); page = n[7] / 1048576
       printf "%s load %s | free %s swap %s compressed %.0fM | in %.0f out %.0f swapin %.0f swapout %.0f pages/s",
         time, load, (free == "" ? "?" : free), (swap == "" ? "?" : swap), n[5] * page,
         (n[1] - p[1]) / s, (n[2] - p[2]) / s, (n[3] - p[3]) / s, (n[4] - p[4]) / s
-      printf " | disk %s MB/s | simulator %s%% | cpu: %s | memory: %s | output lines %d | took %s\n",
-        (disk == "" ? "?" : disk), simulator, top, memory, output, took }'
+      printf " | disk %s MB/s | devices %s%% | cpu: %s | memory: %s | output lines %d | took %s\n",
+        (disk == "" ? "?" : disk), (devices == "" ? "?" : devices), top, memory, output, took }'
   echo "$now" > "$host_health_directory/.$host_health_name.vm"
 }
 
@@ -418,7 +437,8 @@ host_health_loop() {
       "$(($(sysctl -n hw.memsize 2> /dev/null || echo 0) / 1048576)) MB," \
       "macOS $(sw_vers -productVersion 2> /dev/null);" \
       "a line every $period s, UTC, written after its readings: load average; memory free, swap used, compressor;" \
-      "pages in and out, swapped in and out, per second; disk MB/s; CPU % of the simulator's processes; top 5" \
+      "pages in and out, swapped in and out, per second; disk MB/s; CPU % of the simulated devices' processes" \
+      "(every launchd_sim and its descendants); top 5" \
       "processes by CPU (%) and by memory; lines of xcodebuild's output so far; how long the readings took, in all" \
       "and each, in whole seconds. $host_health_name.heartbeat.log has a line a second from a loop that reads nothing."
   } >> "$log"

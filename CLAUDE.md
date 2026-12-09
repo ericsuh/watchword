@@ -56,6 +56,7 @@ mise run app:generate                                  # xcodegen; refuses an Xc
 mise run app:build [ios|macos]                         # both by default; --configuration Release
 mise run app:test [ios|macos]                          # both by default; --only-testing/--skip-testing <ids,…> (need a platform), --results, --simulator
                                                        # a failed test is retried once and reported if the retry passed; --no-retry, --repeat <n>
+                                                       # --host-record: record the host (iOS; ci:gate passes it)
 mise run app:release [ios|macos]                       # Release builds, read for the Debug-only UI-test switch (the release-build CI job)
 mise run app:diagnose [TestResults]                    # a failed run's summary, runner logs, crash reports; ends in STEP lines and "UI-test summary"
 mise run app:screenshots [ios|macos]                   # the screenshot tour: Screenshots/<set>/*.png, index and a one-PNG contact sheet; --appearance dark, --device ipad

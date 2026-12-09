@@ -166,13 +166,13 @@ with password re-entry, import of 1PUX/CSV fixtures.
     test ends there with its `STEP` line and the tree. `app:diagnose` prints the 150 lines of the session log before
     a query's timeout, which is where XCUITest says what it saw while it waited.
 
-  **A UI test runs on a simulator that has finished starting and shows nothing of its own, on a host whose state is
-  on record** (`ios-sim-ui-query-stall-hang`, `ios-runner-bootstrap-stall`, `ios-sim-runtime-vanishes`). The stalls
-  left after the three rules above came on a loaded host: in the runs read, xcodebuild took two to five minutes to
-  print its first line after the boot (20 s on a calm host), the runner minutes to load, XCUITest's spindump of a
-  stalled query two to fifteen minutes, and in one (mac-run 48007885560) the app's main thread sat in the keyboard's
-  "slide to type" introduction (`presentContinuousPathIntroductionView`), reading its media from disk, while the query
-  waited. So `app:test`:
+  **A UI test runs on a simulator that has finished starting and shows nothing of its own, on a host whose state can be
+  put on record** (`ios-sim-ui-query-stall-hang`, `ios-runner-bootstrap-stall`, `ios-sim-runtime-vanishes`). The stalls
+  left after the three rules above came on a loaded host: in the runs read, xcodebuild took two to five minutes to print
+  its first line after the boot (20 s on a calm host), the runner minutes to load, XCUITest's spindump of a stalled
+  query two to fifteen minutes, and in one (mac-run 48007885560) the app's main thread sat in the keyboard's "slide to
+  type" introduction (`presentContinuousPathIntroductionView`), reading its media from disk, while the query waited. So
+  `app:test`:
   - waits for the boot to finish (`simctl bootstatus -b`) and then presets the keyboard in both domains it reads
     (`com.apple.keyboard.preferences`, `com.apple.Preferences`): the introduction counts as shown, slide to type,
     autocorrection, prediction and spell checking are off (the tests type exact values). Every value is read back;
@@ -180,11 +180,18 @@ with password re-entry, import of 1PUX/CSV fixtures.
     `iOS(device)` before any test runs. This is hygiene, not a measured mitigation: the introduction's stack appears
     in no failure since, but nine of the nineteen runs with the preset failed with the same UI-query timeout, and no
     runs without it were measured beside them.
-  - records the host from the build to the end of the tests (`mise-tasks/app/host-health.sh`): a line every 10 s of
-    load, memory free, swap, compressor, paging and swapping per second, disk throughput, the simulator's CPU, the
-    top processes by CPU and memory, how many lines of xcodebuild's output existed then, and how long the line's
-    readings took, in all and each (whole seconds, by bash's `$SECONDS`); beside it a heartbeat, a loop of `date` and
-    `sleep 1` that reads nothing, writes the time every second. When xcodebuild's output has not grown for 90 s, once
+  - with `--host-record`, records the host from the build to the end of the tests (`mise-tasks/app/host-health.sh`).
+    Only when asked: it is instrumentation whose own effect on the stalls it studies is not measured (its `sample`s
+    suspend the app's threads to read them), so `ci:gate` passes it for iOS, and a mac-run dispatch records, while
+    ci.yml's legs run without it. It writes a line every 10 s of load, memory free, swap, compressor, paging and
+    swapping per second, disk throughput, the CPU of the simulated devices' processes (every `launchd_sim` and its
+    descendants, by parent pid), the top processes by CPU and memory, how many lines of xcodebuild's output existed
+    then, and how long the line's readings took, in all and each (whole seconds, by bash's `$SECONDS`). Those
+    readings ask the kernel only for what it keeps about every process, never for a process's arguments, which are
+    read out of that process's own memory: as a reading of its own (`ps-argv`), that took 516 s of a 520 s line in
+    mac-run 48347783064 while the heartbeat beat. Whole command lines are read only by the census and the stall
+    snapshots, beside the loop. Beside it a heartbeat, a loop of `date` and `sleep 1` that reads nothing, writes the
+    time every second. When xcodebuild's output has not grown for 90 s, once
     per stall and at most three times, it takes every process by CPU, `vm_stat` and a two-second `sample` of the
     runner, the app, SpringBoard, backboardd and testmanagerd, while the stall happens; and, two minutes into the
     tests, a census of the top processes with whole command lines, every `diagnosticd`, any `log` reader, the host
@@ -195,14 +202,14 @@ with password re-entry, import of 1PUX/CSV fixtures.
     48240624824 for output still for about 165 s).
   - **A gap in the record is the record's, not the host's.** Two record lines six periods or more apart mean the loop
     wrote no line: the readings of the line that ended the gap took that long (vm_stat, sysctl, memory_pressure,
-    `iostat`, and three `ps`, one of them reading every process's arguments, none bounded in time), or the loop was
-    not run. The host was running: in the gaps that the previous version called the host's, xcodebuild's output went
-    on streaming (about 60 lines, taps and the runner's "Remote query evaluation failed", in 48240637231's 196 s gap;
-    XCUITest's retries and the start of its own spindump in 48240624824's 222 s; 582 lines in that run's 303 s gap,
-    177 in 48240621790's 224 s), and the load average read the same on both sides. That version called such a gap
-    "a time the host ran nothing" and warned that a failure in it "cannot be held against the test"; the runs refute
-    both, and neither is said any more. The samples and the census run beside the loop, so the loop never waits for
-    them (the first version did, and one run's 578 s gap was its own).
+    `iostat` and two `ps`, none bounded in time; a third `ps` once read every process's arguments), or the loop was not
+    run. The host was running: in the gaps that the previous version called the host's, xcodebuild's output went on
+    streaming (about 60 lines, taps and the runner's "Remote query evaluation failed", in 48240637231's 196 s gap;
+    XCUITest's retries and the start of its own spindump in 48240624824's 222 s; 582 lines in that run's 303 s gap, 177
+    in 48240621790's 224 s), and the load average read the same on both sides. That version called such a gap "a time
+    the host ran nothing" and warned that a failure in it "cannot be held against the test"; the runs refute both, and
+    neither is said any more. The samples and the census run beside the loop, so the loop never waits for them (the
+    first version did, and one run's 578 s gap was its own).
   - **Every gap during the tests is stated as a fact, and nothing more.** Gaps that began before xcodebuild's first
     `Test Case … started` (the boot and the runner's launch leave 60 to 200 s ones) are not named. Every other is a
     `::notice title=Host record gap::` with its length and start, the next line's load and memory, how long that
@@ -218,17 +225,24 @@ with password re-entry, import of 1PUX/CSV fixtures.
     collapsed groups in the job log, where the failures are read (an artifact is not readable from a cloud session),
     whichever way the leg ends. `sudo -n` is tried only on CI (`GITHUB_ACTIONS`), never on a developer's Mac.
   - `app:diagnose` names a failure of the simulator itself as one, before the summary, and only where it explains a
-    failure (`diagnose-infrastructure.py`): a runtime or device lost under the run ("simulator runtime is not
-    available", "Unable to locate launchd_sim", "Invalid device state", Mach's "(ipc/mig) server died") or a runner
-    that never finished bootstrapping is attributed to the test whose result follows it, and is
-    `::error title=Simulator infrastructure::` if that test's last result is a failure or no result follows, a
-    `::notice` if the test recovered (the job failed for something else). From a spindump attachment it prints the
-    header, the fifteen processes with most CPU, and the app's, the runner's, SpringBoard's, backboardd's and
-    testmanagerd's stacks.
+    failure (`diagnose-infrastructure.py`, which reads xcodebuild's output, `<platform>.log`, chosen by name, never
+    the host record or its heartbeat): a runtime or device lost under the run ("simulator runtime is not available",
+    "Unable to locate launchd_sim", "Invalid device state", Mach's "(ipc/mig) server died") is attributed to the test
+    whose result follows it, and is `::error title=Simulator infrastructure::` if that test's last result is a failure
+    or no result follows, a `::notice` if the test recovered (the job failed for something else). A runner that
+    "never finished bootstrapping" is named the same way under `title=UI-test runner died loading`, for what
+    xcodebuild says and no more: xcodebuild prints that for any runner that dies before its first test, whatever
+    killed it, code the runner loads included, so the annotation points at the runner's crash report (printed above
+    it where the result bundle holds one), says when xcodebuild did not restart it ("no restart will be attempted",
+    so no retry ran), and neither blames the simulator nor clears the test. Where the run recorded the host, an
+    annotation that ends the run points at the record. From a spindump attachment it prints the header, the fifteen
+    processes with most CPU, and the app's, the runner's, SpringBoard's, backboardd's and testmanagerd's stacks.
 
-  What the record showed on `xcode-27` (December 2026; nineteen runs, nine failed: mac-run 48031241423 to
+  What the record showed on `xcode-27` (December 2026; twenty runs, nine failed: mac-run 48031241423 to
   48062489994, eight runs, four failed; 48142992953 to 48143030319, seven, three failed, and one whose runner never
-  came; 48240618621 to 48240637231, four, two failed): a three-core, 7 GB virtual Mac whose load stays at 300 to 750
+  came; 48240618621 to 48240637231, four, two failed; at 39db938, 48347783064, one, passed, and three, 48347772117,
+  48347777330 and 48347788334, whose jobs were never acquired by a runner and count for nothing): a three-core, 7 GB
+  virtual Mac whose load stays at 300 to 750
   from the simulator's boot to the end, the simulator's processes using 100 to 280 % of the CPU. For the first
   minutes that is the iOS 27 runtime's first-boot work (the migration plugin, widget extensions, Health, Spotlight);
   then, throughout the tests, the two `diagnosticd`s (the simulator's and the host's, together 60 to 110 % in most
@@ -263,16 +277,52 @@ with password re-entry, import of 1PUX/CSV fixtures.
   timed out during a record gap. With Spotlight on, one of the three runs that ran failed. Across the three sets: on,
   7 of 15 runs failed; off, 2 of 4. Spotlight is not necessary for the stall, and is left on.
 
-  **Open.** The stall's root cause is not known, nothing on record reduces it, and the iOS sharing leg passes only
-  through the CI retry, which absorbs a failure in about half the repeat runs:
-  - what makes the recorder's readings block in the gaps, and whether it is what keeps the app from answering. Each
-    line now names the reading that took the time, and the heartbeat says whether even `date` and `sleep` ran; the
-    first runs with them are below.
+  The run at 39db938, the first with each reading timed and the heartbeat (48347783064: create and join, five times
+  each, ten of ten passed), had three record gaps during its tests. Each was the recorder's own line: it took 520 s of a
+  530 s gap, 516 of them reading every process's arguments (`ps-argv`), with the heartbeat's longest silence 6 s; 85 s
+  of a 95 s gap, 84 in `ps-argv`, the heartbeat silent 4 s at most; and 147 s of a 173 s gap, every reading slow
+  (`sysctl` 27 s, `iostat` 33, `ps-argv` 54) and the heartbeat silent 29 s, at load 600. The census due 120 s into the
+  tests ran at 630 s, behind the blocked line. So the gaps of that run were not a host that ran nothing, and two of
+  three were not even a host too loaded to run a loop: reading other processes' arguments, which are in those processes'
+  memory, blocked for minutes while `date` and `sleep` went on. That reading is no longer in the line (above).
+
+  **A runner that XCTest aborted while it loaded** (PR #26's run 48313095526, attempt 4, job 148575247598, the iOS leg
+  "the rest", on main's app:test, which has no recorder): the runner printed "Running tests..." at 19:11:58, and its
+  crash report, captured at 19:14:01, has its main thread in `dyld_sim` loading the dependents of an accessibility
+  bundle (sixteen nested `JustInTimeLoader::loadDependents` under `NSBundle loadAndReturnError:`, from UIKit's
+  `_accessibilityInit`, run by libAccessibility's preference-changed notification) while `XCUIInitializeForUITesting`
+  waited in `XCTWaiter` for accessibility to load; XCTest's stall handler (`-[XCTWaiter(StallHandling)
+  handleStalledWait:]`, on `com.apple.dt.async-test-waiter-stall`) called `abort`. xcodebuild: "Early unexpected exit,
+  operation never finished bootstrapping - no restart will be attempted", so the retry never applied and no test ran.
+  That is XCTest's own initialisation, before any of the repository's tests, with the runner's main thread two minutes
+  into loading libraries: the same picture as the stalls above, a process making little progress for minutes. Why is not
+  known. `app:diagnose` names it as a runner that died loading, from the "Testing failed" line as xcodebuild printed it
+  there (a script test holds that text).
+
+  **`app:test` does not re-run a whole leg after such a crash**, even once and even reported as a re-run. Main's rule
+  since #26 (CLAUDE.md, "Flaky tests are bugs"; `mise-tasks/test/known-flakes.txt`) lets a retried pass leave a run
+  green only for a test the list names, with the branch fixing its root cause, for 14 days. A runner that dies before
+  its first test has no test to name: an automatic re-run that could turn the leg green would be an allowance no entry
+  names and none expires, the thing that rule exists to prevent, and one that left the leg red whatever it did would
+  spend a second full leg of a macOS runner to change no outcome, which a person's "Re-run failed jobs" already does,
+  visibly. And the match that would trigger it is xcodebuild's text, not a cause: "never finished bootstrapping" is also
+  what a runner killed at load by code of ours prints, and a regression of that kind would be re-run as infrastructure.
+
+  **Open.** This work is instrumentation (the host record, the classifier, the spindump and attachment printing) and one
+  hygiene preset; it reduces nothing on record and does not close `ios-sim-ui-query-stall-hang` or
+  `ios-runner-bootstrap-stall`. Their root cause is not known. What lets an iOS leg pass despite the query stall is
+  app:test's one retry of a failed test (on main since #26, only for a test that `known-flakes.txt` names); nothing lets
+  one pass when the runner dies before its first test. Open:
+  - what makes reading other processes' arguments, and at times every reading, take minutes on these runners, and the
+    runner's dyld two minutes for an accessibility bundle; and whether that is the cause of the queries that time out
+    (the app evaluating a query with almost no CPU). Not known.
+  - whether the recorder changes the failure rate. It now runs only on mac-run dispatches, but no runs of the same tests
+    with and without it have been compared.
   - the breadth of the queries that time out. `app.buttons["accept.confirmScan"]` (through `tapWhenEnabled`) and
     `buttons["settings.syncNow"]` are evaluated in the app over its whole accessibility tree; a query scoped to the
     sheet or screen that holds the element asks the app for less. Not tried.
-  - the logging the two `diagnosticd`s reflect (less from the app under `--uitest`, or the simulator's log level).
-    Not tried.
+  - the logging the two `diagnosticd`s reflect (less from the app under `--uitest`, or the simulator's log level). Not
+    tried.
   - whether the keyboard preset changes the failure rate. Never measured.
 
   The long tests

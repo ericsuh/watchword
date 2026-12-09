@@ -116,6 +116,18 @@ class DiagnoseAttachmentsTests(unittest.TestCase):
         self.assertEqual(busiest[:4], ["Process:          mediaanalysisd [55]", "Process:          SpringBoard [101]",
                                        "Process:          Watchword [29844]", "Process:          testmanagerd [77]"])
 
+    def test_a_spindump_with_none_of_the_named_processes_still_counts_as_shown(self):
+        """Its header and CPU table are printed, so the log may not then say there were no text attachments (round 4
+        reused the attachment count as a line count, and left it at 0 here)."""
+        lines = ["Date/Time:        2026-12-08 06:05:08 +0000", "Hardware model:   VirtualMac2,1", ""]
+        lines += ["Process:          mediaanalysisd [55]", "CPU Time:         9.000s", "  1001  analysis_frame", ""]
+        lines += [f"Process:          filler{n} [{n}]\n  frame" for n in range(80000)]
+        self.write("spindump.txt", ("\n".join(lines) + "\n").encode())
+        self.manifest([{"exportedFileName": "spindump.txt", "suggestedHumanReadableName": "spindump.txt"}])
+        output = self.run_helper()
+        self.assertIn("Hardware model:   VirtualMac2,1", output)
+        self.assertNotIn("no text attachments", output)
+
     def test_a_compressed_spindump_is_read_too(self):
         self.write("spindump.gz", gzip.compress(self.spindump()))
         self.manifest([{"exportedFileName": "spindump.gz", "suggestedHumanReadableName": "spindump"}])

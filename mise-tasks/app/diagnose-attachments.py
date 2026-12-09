@@ -148,16 +148,17 @@ def main(arguments):
                     print(f"{seconds:10.3f}s  {process}")
                 print("::endgroup::")
                 printed += len(header) + len(cpu)
+                shown += 1
             for process, lines in processes:
                 budget = min(SPINDUMP_LINES, TOTAL - printed)
                 if budget <= 0:
                     break
-                shown = min(budget, len(lines))
-                print(f"::group::{bundle}: {test_name}: {name}: {process.strip()} (first {shown} lines)")
-                for line in lines[:budget]:
+                count = min(budget, len(lines))
+                print(f"::group::{bundle}: {test_name}: {name}: {process.strip()} (first {count} lines)")
+                for line in lines[:count]:
                     print(line)
                 print("::endgroup::")
-                printed += min(budget, len(lines))
+                printed += count
                 shown += 1
             if not parsed and os.path.isfile(path) and not os.path.islink(path):
                 size = os.path.getsize(path)

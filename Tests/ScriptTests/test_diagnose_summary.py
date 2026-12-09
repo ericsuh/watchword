@@ -218,12 +218,15 @@ class DiagnoseTaskTests(support.ScriptTestCase):
 
     def test_a_lost_simulator_runtime_is_named_as_infrastructure(self):
         """ios-sim-runtime-vanishes: CoreSimulator lost the runtime under a booted device, and every test after it
-        failed. The job log must say so before the summary, from xcodebuild's output and never from the host record."""
+        failed. The job log must say so before the summary, from xcodebuild's output (<platform>.log, chosen by name)
+        and never from the host record or its heartbeat, whatever they hold (round 4 read iOS.heartbeat.log)."""
         self.install("xcrun", FAKE_XCRUN)
         os.makedirs(self.path("TestResults", "iOS.xcresult"))
         self.write("summary.json", json.dumps(summary(failed=1, failures=[("ATests/testA()", "crashed")])))
         self.write("TestResults/iOS.log", "Testing failed:\n\tThe simulator runtime is not available.\n")
         self.write("TestResults/iOS.host.log", "never finished bootstrapping Invalid device state\n")
+        self.write("TestResults/iOS.heartbeat.log", "never finished bootstrapping Invalid device state\n")
+        self.write("TestResults/iOS.other.log", "never finished bootstrapping Invalid device state\n")
         os.makedirs(self.path("diagnostics"))
         result = self.run_process(
             ["bash", DIAGNOSE], usage_results="TestResults", STUB_SUMMARY=self.path("summary.json"),
@@ -234,24 +237,56 @@ class DiagnoseTaskTests(support.ScriptTestCase):
         named = [line for line in lines if line.startswith("::error title=Simulator infrastructure::")]
         self.assertEqual(len(named), 1, named)
         self.assertIn("iOS: the simulator's runtime or device was lost", named[0])
+        self.assertFalse(any("runner died" in line for line in lines), lines)
+        # The run recorded the host (iOS.host.log is there), so the annotation that ends it points at the record.
+        self.assertTrue(named[0].endswith(", and no test result followed (the host record above shows the host's"
+                                          " state then)"), named[0])  # fmt: skip
         self.assertLess(lines.index(named[0]), len(lines) - 1)
         self.assertTrue(lines[-1].startswith("UI-test summary: 0 passed, 1 failed"))
 
+    RUNNER_DIED = ("::error title=UI-test runner died loading::iOS: the UI-test runner died before it finished loading"
+                   " (xcodebuild: \"never finished bootstrapping\"; its crash report, printed above where the result"
+                   " bundle holds one, says where it was)")  # fmt: skip
+
     def test_a_runner_that_never_bootstrapped_is_named_without_a_bundle(self):
-        """ios-runner-bootstrap-stall: the runner died loading, and xcodebuild may leave no bundle at all."""
+        """ios-runner-bootstrap-stall: the runner died loading, and xcodebuild may leave no bundle at all. No host
+        record was taken (ci.yml's legs take none), so none is pointed at."""
         self.write("TestResults/iOS.log", "Test runner operation never finished bootstrapping.\n")
         result = self.run_process(["bash", DIAGNOSE], usage_results="TestResults")
         self.assertEqual(result.returncode, 0, result.stderr)
         lines = result.stdout.splitlines()
-        self.assertIn("::error title=Simulator infrastructure::iOS: the UI-test runner died loading, and no test result"
-                      " followed (the host record above shows the host's state then)", lines)  # fmt: skip
+        self.assertIn(self.RUNNER_DIED + ", and no test result followed", lines)
         self.assertTrue(lines[-1].startswith("UI-test summary: 0 passed, 0 failed: none"))
+
+    def test_the_runner_xctest_aborted_at_bootstrap_is_named_with_no_retry(self):
+        """PR #26's run 48313095526, attempt 4 (job 148575247598), as xcodebuild printed it: XCTest aborted its own
+        runner in `handleStalledWait` while it waited for accessibility to load, before any test, and xcodebuild did
+        not restart it, so the retry never applied. Named for what xcodebuild said, not as the simulator's or the
+        test's, and the record of a run that took one is pointed at."""
+        self.write("TestResults/iOS.host.log", "")
+        log = ("2026-12-09 19:11:58.805900+0000 WatchwordUITests-Runner[6434:26128] [Default] Running tests...\n"
+               "2026-12-09 19:15:26.668 xcodebuild[4562:18952] [MT] IDETestOperationsObserverDebug: 242.363 elapsed"
+               " -- Testing started completed.\n"
+               "\n"
+               "Test session results, code coverage, and logs:\n"
+               "\t/Users/runner/work/watchword/watchword/TestResults/iOS.xcresult\n"
+               "\n"
+               "Testing failed:\n"
+               "\tWatchwordUITests-Runner (6434) encountered an error (Early unexpected exit, operation never finished"
+               " bootstrapping - no restart will be attempted. (Underlying Error: The test runner crashed while"
+               " preparing to run tests: WatchwordUITests-Runner at -[XCTWaiter(StallHandling) handleStalledWait:]))\n"
+               "\n"
+               "** TEST EXECUTE FAILED **\n")  # fmt: skip
+        self.assertEqual(self.infrastructure(log), [
+            self.RUNNER_DIED + ", and no test result followed: xcodebuild did not restart it (\"no restart will be"
+            " attempted\"), so no retry ran (the host record above shows the host's state then)"])  # fmt: skip
 
     def infrastructure(self, log):
         self.write("TestResults/iOS.log", log)
         result = self.run_process(["bash", DIAGNOSE], usage_results="TestResults")
         self.assertEqual(result.returncode, 0, result.stderr)
-        return [line for line in result.stdout.splitlines() if "title=Simulator infrastructure" in line]
+        return [line for line in result.stdout.splitlines()
+                if "title=Simulator infrastructure" in line or "title=UI-test runner" in line]  # fmt: skip
 
     def test_a_loss_the_test_recovered_from_is_a_notice_not_the_failure(self):
         """The job failed for testB, but testA had met a lost device and passed on its retry: an error naming the
@@ -271,9 +306,8 @@ class DiagnoseTaskTests(support.ScriptTestCase):
                "Test runner operation never finished bootstrapping.\n"
                "Test Case '-[WatchwordUITests.ATests testA]' failed (600.0 seconds).\n"
                "Test Case '-[WatchwordUITests.ATests testA]' failed (600.0 seconds).\n")  # fmt: skip
-        self.assertEqual(self.infrastructure(log), [
-            "::error title=Simulator infrastructure::iOS: the UI-test runner died loading, during ATests.testA, which"
-            " failed: that failure is the simulator's, not the test's"])  # fmt: skip
+        self.assertEqual(self.infrastructure(log), [self.RUNNER_DIED + ", during ATests.testA, which failed without"
+                                                    " running to its end"])  # fmt: skip
 
     def test_a_name_that_is_not_an_identifier_is_not_repeated(self):
         log = "Invalid device state\nTest case 'ATests.test::error::x()' failed on 'iPhone' (1.0 seconds)\n"
@@ -285,6 +319,7 @@ class DiagnoseTaskTests(support.ScriptTestCase):
         self.write("TestResults/iOS.log", "Testing failed:\n\tATests.testA() failed\n")
         result = self.run_process(["bash", DIAGNOSE], usage_results="TestResults")
         self.assertNotIn("Simulator infrastructure", result.stdout)
+        self.assertNotIn("UI-test runner died", result.stdout)
 
     def test_no_bundles_still_ends_in_the_summary(self):
         os.makedirs(self.path("TestResults"))

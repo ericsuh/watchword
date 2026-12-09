@@ -10,6 +10,7 @@
 #USAGE flag "--simulator <udid>" help="iOS Simulator to test on; defaults to the first available iPhone"
 #USAGE flag "--no-retry" help="Run each test once, with no retry of a failed one: how a fix for a flaky test is checked"
 #USAGE flag "--repeat <n>" help="Run the selected tests n times (2 to 100), stopping at and failing on the first failure, with no retry: how a flaky test is shown to fail, or its fix to hold"
+#USAGE flag "--host-record" help="Record the host during the iOS tests (host-health.sh); ci:gate passes it, ci.yml not"
 #
 # The app-tests CI job. UI tests launch the app with `--uitest`, which (Debug only) swaps in in-memory ports, so no
 # App Group or Keychain access is needed. Signing settings are in signing.sh, shared with `app:build`.
@@ -50,13 +51,18 @@ if [ -z "$results" ] && [ "$retrying" = true ]; then
   scratch=$(mktemp -d)
   results="$scratch"
 fi
-record="" # where the iOS leg's host record and its copy of xcodebuild's output go (host-health.sh)
+record="" # with --host-record, where the iOS leg's host record and its copy of xcodebuild's output go (host-health.sh)
 # The host recorder (host-health.sh) never outlives the task, and its record is printed, whichever way the task ends.
 trap 'host_health_finish; if [ -n "$scratch" ]; then rm -rf "$scratch"; fi' EXIT
 if [ -n "$results" ]; then
   mkdir -p "$results"
   rm -f "$results/flaky-tests.txt" # an earlier run's
   if [ "$retrying" = true ]; then : > "$results/flaky-tests.txt"; fi
+fi
+host_record="${usage_host_record:-false}"
+if [ "$host_record" = true ] && [ "$platform" = macos ]; then
+  echo "::error::--host-record records the iOS leg's host; with macos it would record nothing"
+  exit 2
 fi
 if { [ -n "${usage_only_testing:-}" ] || [ -n "${usage_skip_testing:-}" ]; } && [ "$platform" = all ]; then
   echo "::error::--only-testing and --skip-testing need a platform (ios or macos): the schemes' test targets differ"
@@ -91,7 +97,7 @@ run_tests() { # run_tests <action> <scheme> <destination> <result bundle name> <
     args+=(-retry-tests-on-failure -test-iterations 2)
   fi
   # The whole output beside the bundle too, for app:diagnose (the tests' STEP lines are in it) and flaky-tests.py, and
-  # for the iOS leg's host recorder, which reads it to see a stall, with or without --results.
+  # for the iOS leg's host recorder (--host-record), which reads it to see a stall, with or without --results.
   local copy="${results:-$record}"
   if [ -n "$copy" ]; then
     xcodebuild "$action" "${args[@]}" "${package_arguments[@]}" "$@" 2>&1 | tee "$copy/$name.log" || status=$?
@@ -184,15 +190,19 @@ if [ "$platform" = ios ] || [ "$platform" = all ]; then
     echo "iOS Simulator: $udid"
   fi
   destination="platform=iOS Simulator,id=$udid"
-  # The host's state from the build to the end of the tests, on record (host-health.sh; docs/04-test-plan.md §5): the
-  # iOS legs' stalls came on a loaded host, and nothing recorded its state. Into --results, or a directory of our own.
-  record="$results"
-  if [ -z "$record" ]; then
-    if [ -z "$scratch" ]; then scratch=$(mktemp -d); fi
-    record="$scratch"
+  # With --host-record, the host's state from the build to the end of the tests, on record (host-health.sh;
+  # docs/04-test-plan.md §5): the iOS legs' stalls came on a loaded host, and nothing recorded its state. Into
+  # --results, or a directory of our own. Only when asked: the recorder's own effect on the stall it studies is not
+  # measured, so it runs on the runs dispatched to study it (mac-run, through ci:gate), not on ci.yml's legs.
+  if [ "$host_record" = true ]; then
+    record="$results"
+    if [ -z "$record" ]; then
+      if [ -z "$scratch" ]; then scratch=$(mktemp -d); fi
+      record="$scratch"
+    fi
+    mkdir -p "$record"
+    host_health_start "$record" iOS
   fi
-  mkdir -p "$record"
-  host_health_start "$record" iOS
   # Build first, with the simulator still shut down, then boot it, then test what was built. Booted before a build,
   # a CI device has been seen to lose every one of its system processes at once while the build ran (SIGBUS paging
   # in the shared cache), and xcodebuild then finds it shut down: "Failed to prepare device for impending launch",

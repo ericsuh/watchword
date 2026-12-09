@@ -16,10 +16,12 @@ set -uo pipefail
 results="$usage_results"
 shopt -s nullglob
 
-# Failures of the simulator itself, named as such so that nobody looks for a bug in a test, and only where they explain
-# a failure (docs/04-test-plan.md §5, "infrastructure failures are named"; diagnose-infrastructure.py): a runtime or
-# device lost under the run (ios-sim-runtime-vanishes), a UI-test runner that died loading (ios-runner-bootstrap-stall).
-# Read from app:test's copies of xcodebuild's output, never its host record.
+# Failures of the simulator itself, named as such so that nobody looks for a bug in a test, and a UI-test runner that
+# died loading (ios-runner-bootstrap-stall), named for what xcodebuild says and pointed at its crash report, each only
+# where it explains a failure (docs/04-test-plan.md §5, its `app:diagnose` item;
+# diagnose-infrastructure.py). A runtime or device lost under the run (ios-sim-runtime-vanishes) is the simulator's.
+# It reads only app:test's copies of xcodebuild's output (<platform>.log), never the host record or its heartbeat
+# (<platform>.host.log, <platform>.heartbeat.log), which it picks out by name.
 classify_infrastructure() {
   python3 -I "$(dirname "${BASH_SOURCE[0]}")/diagnose-infrastructure.py" "$results"/*.log || true
 }

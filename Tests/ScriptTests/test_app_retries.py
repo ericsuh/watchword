@@ -342,7 +342,7 @@ class AppTestRetryTests(AppTaskTestCase):
         place and the rule unchecked. And under `set -e` a failure there skipped the host record."""
         self.install_host_tools()
         result = self.run_tests(platform="ios", usage_simulator="0000-SIM", STUB_DEFAULTS_IGNORED="KeyboardPrediction",
-                                HOST_HEALTH_PERIOD="1")  # fmt: skip
+                                usage_host_record="true", HOST_HEALTH_PERIOD="1")  # fmt: skip
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("::error::App tests failed: iOS(device)", result.stdout)
         self.assertIn("::error::iOS: the keyboard preset did not take on 0000-SIM: com.apple.keyboard.preferences"
@@ -354,12 +354,37 @@ class AppTestRetryTests(AppTaskTestCase):
         self.install_host_tools()
         self.install("xcrun", FAKE_XCRUN.replace("import json, os, sys\n", "import json, os, sys\n"
                                                  "if sys.argv[1:3] == ['simctl', 'bootstatus']: sys.exit(3)\n", 1))
-        result = self.run_tests(platform="ios", usage_simulator="0000-SIM", HOST_HEALTH_PERIOD="1")
+        result = self.run_tests(platform="ios", usage_simulator="0000-SIM", usage_host_record="true",
+                                HOST_HEALTH_PERIOD="1")  # fmt: skip
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("::error::iOS: the simulator 0000-SIM did not finish booting", result.stdout)
         self.assertIn("::error::App tests failed: iOS(device)", result.stdout)
         self.assertIn("::group::iOS: the host while the tests ran (iOS.host.log)", result.stdout)
         self.assertEqual(self.read("stub.log").count('"test-without-building"'), 0)
+
+    def test_the_host_is_recorded_only_when_asked(self):
+        """docs/04-test-plan.md §5: the recorder's own effect on the stalls it studies is not measured, so ci.yml's
+        iOS legs, which run app:test without --host-record, start no recorder and print no record; a mac-run dispatch
+        (ci:gate) asks for it."""
+        self.install_host_tools()
+        result = self.run_tests(platform="ios", usage_simulator="0000-SIM", HOST_HEALTH_PERIOD="1")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("the host while the tests ran", result.stdout)
+        self.assertFalse(os.path.exists(self.path("TestResults", "iOS.host.log")))
+        self.assertFalse(os.path.exists(self.path("TestResults", "iOS.heartbeat.log")))
+        result = self.run_tests(platform="ios", usage_simulator="0000-SIM", usage_host_record="true",
+                                HOST_HEALTH_PERIOD="1")  # fmt: skip
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("::group::iOS: the host while the tests ran (iOS.host.log)", result.stdout)
+        self.assertTrue(os.path.exists(self.path("TestResults", "iOS.host.log")))
+
+    def test_a_host_record_with_macos_alone_is_refused(self):
+        """It records the iOS leg's host: with macos alone it would record nothing, a request that means nothing."""
+        result = self.run_tests(platform="macos", usage_host_record="true")
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("::error::--host-record records the iOS leg's host; with macos it would record nothing",
+                      result.stdout)  # fmt: skip
+        self.assertEqual(self.xcodebuild_test_calls(), [])
 
     def test_without_results_the_recorder_still_reads_the_tests_output(self):
         """`app:test ios --repeat 5` with no --results: round 1 copied xcodebuild's output only into --results, so the
@@ -370,7 +395,7 @@ class AppTestRetryTests(AppTaskTestCase):
         self.install("xcodebuild", '#!/bin/sh\n"$(dirname "$0")/xcodebuild-stand-in" "$@"\nstatus=$?\n'
                                    'if [ "$1" = test-without-building ]; then sleep 3; fi\nexit $status\n')
         result = self.run_tests(platform="ios", usage_simulator="0000-SIM", usage_results="", usage_repeat="5",
-                                HOST_HEALTH_PERIOD="1", HOST_HEALTH_CENSUS="0")  # fmt: skip
+                                usage_host_record="true", HOST_HEALTH_PERIOD="1", HOST_HEALTH_CENSUS="0")  # fmt: skip
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertTrue(any(line.startswith("::group::iOS: census at ") for line in result.stdout.splitlines()),
                         result.stdout)  # fmt: skip
@@ -469,6 +494,17 @@ class GateRepeatTests(support.ScriptTestCase):
         result = self.gate()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.mise_calls(), ["run app:test macos --results TestResults"])
+
+    def test_an_ios_run_records_the_host_and_a_macos_run_does_not(self):
+        """mac-run is where the iOS stalls are studied, so a dispatched iOS (or all) run asks app:test for the host's
+        record; ci.yml's legs do not, and neither does a macOS run, which has no iOS leg to record."""
+        for platform, expected in (("ios", " --host-record"), ("all", " --host-record"), ("macos", "")):
+            with self.subTest(platform=platform):
+                self.write("mise.log", "")
+                result = self.gate(platform=platform, repeat="5")
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(self.mise_calls(),
+                                 [f"run app:test {platform} --results TestResults --repeat=5{expected}"])  # fmt: skip
 
     def test_a_repeat_out_of_range_or_not_a_number_is_refused(self):
         for value in ("1", "101", "0", "07", "x", "--help", "5 6"):
