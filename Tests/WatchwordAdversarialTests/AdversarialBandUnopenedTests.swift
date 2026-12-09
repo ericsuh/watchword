@@ -36,6 +36,65 @@ private actor AdmitSwitch {
     func refuses(_ writer: UUID) -> Bool { refusing.contains(writer) }
 }
 
+/// A keyring whose registry reads lapse from `lapse(_:)` on (review finding K10-1): `retiredAuthors` and
+/// `trustedAuthors` answer empty, as PR #25's production keyring did when its registry read failed (`try?`), or throw
+/// `failure`, as the port asks.
+private actor RegistryLapseKeyring: BandKeyring {
+    struct StoreLapse: StorageFailure {}
+    struct RegistryUnavailable: Error {}
+
+    let base: any BandKeyring
+    private var lapsed = false
+    private var failure: (any Error)?
+
+    init(base: any BandKeyring) { self.base = base }
+
+    func lapse(_ failure: (any Error)? = nil) {
+        lapsed = true
+        self.failure = failure
+    }
+
+    private func read(_ answer: () async throws -> Set<UUID>) async throws -> Set<UUID> {
+        guard lapsed else { return try await answer() }
+        if let failure { throw failure }
+        return []
+    }
+
+    func currentKeyID(vaultID: UUID) async throws -> UUID { try await base.currentKeyID(vaultID: vaultID) }
+
+    func bandDigest(of recordID: UUID, vaultID: UUID, keyID: UUID) async throws -> UInt64 {
+        try await base.bandDigest(of: recordID, vaultID: vaultID, keyID: keyID)
+    }
+
+    func sealBand(_ payload: [UInt8], context: EnvelopeContext) async throws -> [UInt8] {
+        try await base.sealBand(payload, context: context)
+    }
+
+    func openBand(_ envelope: [UInt8], context: EnvelopeContext) async throws -> [UInt8] {
+        try await base.openBand(envelope, context: context)
+    }
+
+    func signBand(_ message: [UInt8], author: UUID) async throws -> [UInt8] {
+        try await base.signBand(message, author: author)
+    }
+
+    func verifyBand(_ signature: [UInt8], over message: [UInt8], author: UUID, vaultID: UUID) async throws {
+        try await base.verifyBand(signature, over: message, author: author, vaultID: vaultID)
+    }
+
+    func retiredAuthors(vaultID: UUID) async throws -> Set<UUID> {
+        try await read { try await base.retiredAuthors(vaultID: vaultID) }
+    }
+
+    func trustedAuthors(vaultID: UUID) async throws -> Set<UUID> {
+        try await read { try await base.trustedAuthors(vaultID: vaultID) }
+    }
+
+    func verificationEpoch(vaultID: UUID) async throws -> [UInt8] {
+        try await base.verificationEpoch(vaultID: vaultID)
+    }
+}
+
 /// A merger of the later version (`StatusJoinMerger`, merges failing for the records `switchboard` names) whose `admit`
 /// fails for the versions of the writers `admission` names, with an error of a type the engine does not know: a key this
 /// installation does not hold, or a later kind's code failing for want of something local (review finding K4-1).
@@ -1604,5 +1663,70 @@ extension AdversarialBandSyncTests {
         _ = try await restored.pull()
         let state = try #require(await restoredState.loadBandState(vaultID: H.vault))
         #expect(state.device == n.deviceID && state.formerDevices.isEmpty)
+    }
+
+    /// How the registry read of K10-1's test fails, if it does.
+    enum RegistryLapse: String, CaseIterable, Sendable {
+        /// It does not: the control.
+        case none
+        /// It answers empty, as PR #25's production keyring did on a failed read (`try?`).
+        case empty
+        /// It throws a failure of local storage, as the port asks of a store read that failed.
+        case storageFailure
+        /// It throws anything else (an anchor or signing key unreadable, a row the anchor names missing).
+        case keyringError
+    }
+
+    /// Review finding K10-1 (PR #25's review K10, reproduced there). The threat is M, and A8 or a failure of local
+    /// storage: trusted device C writes x's scan status v under a key ID this reader holds for another vault, so it
+    /// never opens here (`recordDoesNotOpen`, a refusal that may be the reader's: R11-3's squatted key); the earlier
+    /// build keeps it in C's slot, and C is revoked before anything hands it on. This device's quarantine share for C
+    /// is full. The upgraded build pulls while the registry cannot be read (A8 deletes a row the anchor names, or the
+    /// store read fails): the keyring answered `retiredAuthors` with nothing, so C looked live, and the stash join's
+    /// live arm took v out of C's slot (R8-1: "its bands keep it"). v was then in no slot, no quarantine and no band,
+    /// and C's bands are never fetched again. An entry leaves for its carrier's bands only where the carrier is
+    /// positively live, and a registry that cannot be read is a stop before anything changes: a `StorageFailure` passes
+    /// through, anything else is the keyring's failure (`keyringFailure`).
+    @Test(
+        "a retired carrier's entry stays in its slot when the registry cannot be read",
+        arguments: RegistryLapse.allCases)
+    func retiredCarriersSlotSurvivesARegistryLapse(lapse: RegistryLapse) async throws {
+        let household = await H.make(1)
+        let a = household.devices[0]
+        try await household.settle()
+        let otherKey = await household.keys.addVaultKey(
+            vaultID: UUID(uuidString: "0B0B0B0B-0000-4000-8000-00000000000B")!)
+        var generator = SeededGenerator(seed: 0x6F04)
+        try await a.save(H.login(H.randomID(using: &generator)))
+        try await a.sync()
+        let high = try #require(await a.store.records(in: H.vault, kind: .item).map(\.version).max())
+        let c = await household.device(H.randomID(using: &generator))
+        let x = try await H.id(inBand: 5, of: a, using: &generator)
+        let v = try Self.statusRow(underKey: otherKey, x, version: high + 2, writer: c.deviceID)
+        try await Self.plant([v], by: c, household: household)
+        #expect(try await Self.earlier(a, household: household).sync().passedOver == 1)
+        await household.keys.retire(device: c.deviceID)
+
+        let keyring = RegistryLapseKeyring(base: a.keyring)
+        switch lapse {
+        case .none: break
+        case .empty: await keyring.lapse()
+        case .storageFailure: await keyring.lapse(RegistryLapseKeyring.StoreLapse())
+        case .keyringError: await keyring.lapse(RegistryLapseKeyring.RegistryUnavailable())
+        }
+        let upgraded = Self.upgraded(
+            a, household: household, admission: AdmitSwitch(failing: []), keyring: keyring, quarantine: 0)
+        switch lapse {
+        case .none, .empty:
+            let pulled = try await upgraded.pull()
+            #expect(
+                pulled.recordsRefused.contains { $0.reason == .recordDoesNotOpen(x) } && pulled.quarantineFull >= 1)
+        case .storageFailure:
+            await #expect(throws: RegistryLapseKeyring.StoreLapse.self) { try await upgraded.pull() }
+        case .keyringError:
+            await #expect(throws: BandSyncError.keyringFailure) { try await upgraded.pull() }
+        }
+        let state = try await a.state()
+        #expect(H.stashed(x, kind: .scanStatus, from: c.deviceID, in: state) == [v.version])
     }
 }

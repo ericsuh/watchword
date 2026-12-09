@@ -70,7 +70,8 @@ public enum BandSyncError: Error, Equatable, Sendable {
     /// The keyring failed with an error the port does not name (`SyncKeyringError.other`): neither a deferral, nor the
     /// bytes' fault, nor storage. The sync stops where it stands, as PR #25's engine stops its pass (review finding
     /// R12-3): nothing is refused, kept aside or remembered for it, and the next sync asks again. Thrown for the band
-    /// digest (`band(of:)`) and for `verifyBand` and `openBand` (review finding R13-3).
+    /// digest (`band(of:)`), for `verifyBand` and `openBand` (review finding R13-3), and for a registry read that
+    /// failed (`retiredAuthors`, `trustedAuthors`, `verificationEpoch`: review finding K10-1).
     case keyringFailure
 }
 
@@ -546,13 +547,38 @@ public actor BandSyncEngine {
         return BandFormat.band(ofDigest: digest, bandCount: configuration.bandCount)
     }
 
+    // MARK: - Registry
+
+    /// The registry's answers through the keyring, classified once (review finding K10-1): a failure of local storage
+    /// (or any fatal error) passes through, and anything else is the keyring's failure (`keyringFailure`). Either stops
+    /// the sync, and every caller reads before it changes the state, so the stop changes nothing. Never an empty answer
+    /// for one that could not be read: an empty `retiredAuthors` made every retired carrier look live, and the stash
+    /// join let a revoked device's version go to bands nobody fetches again.
+    private func registry<T: Sendable>(_ read: () async throws -> T) async throws -> T {
+        do {
+            return try await read()
+        } catch let error where Self.isFatal(error) {
+            throw error
+        } catch {
+            throw BandSyncError.keyringFailure
+        }
+    }
+
+    private func retiredAuthors() async throws -> Set<UUID> {
+        try await registry { try await keyring.retiredAuthors(vaultID: vaultID) }
+    }
+
+    private func trustedAuthors() async throws -> Set<UUID> {
+        try await registry { try await keyring.trustedAuthors(vaultID: vaultID) }
+    }
+
     // MARK: - Pull
 
     private func pull(state: inout BandSyncState) async throws -> BandSyncReport {
         var report = BandSyncReport()
-        let retired = await keyring.retiredAuthors(vaultID: vaultID)
+        let retired = try await retiredAuthors()
         // What was refused for its bytes is looked at again once what it was checked against has changed.
-        let epoch = await verificationEpoch()
+        let epoch = try await verificationEpoch()
         if state.refusalEpoch != epoch {
             state.refused = [:]
             state.stashFullHeld = [:]
@@ -563,7 +589,7 @@ public actor BandSyncEngine {
         // transport, and nothing under an ID no registry lists, which anyone who can create a file could add. Each
         // device's folder is a failure of its own (review finding R5-4): one that cannot be listed is left for the next
         // sync and reported, and the others are read (`listingDefers`).
-        let readable = await keyring.trustedAuthors(vaultID: vaultID).union([deviceID]).subtracting(retired)
+        let readable = try await trustedAuthors().union([deviceID]).subtracting(retired)
         var listing: [BandListingEntry] = []
         var listed = readable
         for device in readable.sorted(by: { $0.precedes($1) }) {
@@ -690,7 +716,9 @@ public actor BandSyncEngine {
             }
         guard !learned.isEmpty else { return }
         let currentKey = try? await keyring.currentKeyID(vaultID: vaultID)
-        let retired = await keyring.retiredAuthors(vaultID: vaultID)
+        let retired = try await retiredAuthors()
+        // The carriers positively known live (review finding K10-1): only theirs leave for their own bands (R8-1).
+        let live = try await trustedAuthors().subtracting(retired)
         let highWater = try await vaultHighWater(state)
         var next = state
         var working = Working(erasures: state.erasures)
@@ -749,8 +777,11 @@ public actor BandSyncEngine {
                         if Self.refusesTheEntry(error) {
                             Self.unstashRefused(record, carriers: [key.carriedBy], in: &next)
                         }
-                    } else {
-                        // A live carrier's: its bands are on the transport, fetched while it is trusted (R8-1).
+                    } else if live.contains(key.carriedBy) {
+                        // A live carrier's: its bands are on the transport, fetched while it is trusted (R8-1). Only
+                        // one the registry lists trusted and not retired (review finding K10-1): a carrier it does not
+                        // list either way keeps the entry, admitted again next pull, so no answer of the registry's
+                        // that is wrong or missing lets a version go to bands nobody fetches.
                         Self.unstash(kept, at: key, in: &next)
                     }
                 }
@@ -832,8 +863,8 @@ public actor BandSyncEngine {
 
     /// What a band is checked against (`BandSyncState.refusalEpoch`): the keyring's verification epoch, the band
     /// format, each kind this device carries with its schema version, and the band limit.
-    private func verificationEpoch() async -> [UInt8] {
-        var epoch = await keyring.verificationEpoch(vaultID: vaultID)
+    private func verificationEpoch() async throws -> [UInt8] {
+        var epoch = try await registry { try await keyring.verificationEpoch(vaultID: vaultID) }
         epoch += [0xFE, BandFormat.version]
         for (kind, version) in configuration.schemaVersions.sorted(by: { $0.key.rawValue < $1.key.rawValue }) {
             epoch += [kind.rawValue] + SyncPayload.littleEndian(version)
@@ -953,7 +984,7 @@ public actor BandSyncEngine {
         var opaqueHigh = state.stash.filter { carriedKind($0.key.rawKind) == nil }.flatMap(\.value.records)
             .map(\.version).reduce(highWater, max)
         let opaqueBaseline = opaqueHigh == 0
-        let retired = await keyring.retiredAuthors(vaultID: vaultID)
+        let retired = try await retiredAuthors()
         let revokedCount = retired.count
         var outOfReach: [OutOfReach] = []
         var awaitingRetry: [String: AwaitingRetry] = [:]
@@ -1731,7 +1762,7 @@ public actor BandSyncEngine {
     /// does not carry is handed on unread (ADR 0009, departure 9), outside the rule. An entry held here is written once
     /// it opens: its opening marks its band dirty (`joinStashedVersions`, review finding R11-1).
     func handOn(of index: Int, keyID: UUID, state: BandSyncState) async throws -> HandOn {
-        let retired = await keyring.retiredAuthors(vaultID: vaultID)
+        let retired = try await retiredAuthors()
         struct Held {
             var own = false
             var records: Set<OpaqueBandRecord> = []

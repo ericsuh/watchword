@@ -794,7 +794,12 @@ R19-2 and R19-3 are phase-2 requirements below (the screen's discard reaches sta
 signed migration chain). R19-4: U5's ceiling is part of the band format, and binding the writers to it is a phase-2
 requirement; the eviction it allows waits for the quarantine to hold the bytes, so it loses nothing either way. R19-5:
 `RefusalSource` removed. R19-7: comments rewrapped. R19-8: the missing tests (above, and
-`stateNamingNoDeviceIsTakenAsThisDevices`: a state saved before `device` existed records no former ID).
+`stateNamingNoDeviceIsTakenAsThisDevices`: a state saved before `device` existed records no former ID). PR #25's
+review K10-1 (reproduced there, folded into round 20): the registry ports could not say "unknown", and PR #25's keyring
+answered an unreadable registry with no retired devices, so the stash join took a retired carrier for a live one and
+let its version go, lost where that carrier's quarantine share was full; the registry ports throw now, and only a
+carrier the registry lists live lets an entry go (`retiredCarriersSlotSurvivesARegistryLapse`). What was a phase-2 item
+(ports that cannot fail) was a phase-1 loss.
 R7-1, the earlier
 Medium, is
 older than the seventh round: a publish sealed a band before measuring it at least since the fifth, and only this
@@ -823,7 +828,11 @@ code follows this statement, and nothing else ends a carry).
   fetches and in no quarantine of this device's, so it is lost from this device, and from every device that did not
   join it (review finding R8-1, accepted below). A share fills without any failure lasting: during a schema skew (a
   writer whose items this device cannot read yet) every version written meanwhile is kept aside, and after the upgrade
-  only the current one is joined and leaves.
+  only the current one is joined and leaves. "Live" is what the registry positively says (review finding K10-1): the
+  stash join lets an entry go to its carrier's bands only where `trustedAuthors` lists the carrier and
+  `retiredAuthors` does not, and a registry that cannot be read is a stop before anything changes (the registry ports
+  throw: a `StorageFailure` passes through, anything else is `keyringFailure`), never an empty answer, which made
+  every retired carrier look live and let a revoked device's version go to bands nobody fetches again.
 - *When a version may leave.* A version this device's bands held, or that it keeps for them, leaves them only when
   one of these holds, and anything else stays:
   1. the store's row contains it, because its join into that row succeeded here (the row is what is written), or
