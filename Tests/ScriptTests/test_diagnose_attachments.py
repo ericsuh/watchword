@@ -8,7 +8,6 @@ import json
 import os
 import subprocess
 import sys
-import tempfile
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -19,11 +18,7 @@ HELPER = os.path.join(support.ROOT, "mise-tasks", "app", "diagnose-attachments.p
 
 class DiagnoseAttachmentsTests(unittest.TestCase):
     def setUp(self):
-        self.directory = tempfile.TemporaryDirectory()
-        self.export = self.directory.name
-
-    def tearDown(self):
-        self.directory.cleanup()
+        self.export = support.linked_scratch(self.addCleanup, "watchword-script-test-attachments-")
 
     def write(self, name, data):
         with open(os.path.join(self.export, name), "wb") as handle:

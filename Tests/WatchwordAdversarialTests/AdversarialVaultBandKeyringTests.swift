@@ -994,10 +994,14 @@ extension AdversarialVaultSyncTests {
         #expect(keyringEpoch == (try await f.a.session.bandVerificationEpoch(vaultID: f.vaultID)))
         let length: [UInt8] = [32, 0, 0, 0, 0, 0, 0, 0]
         #expect(keyringEpoch.count == 32)
-        #expect(
-            state.refusalEpoch
-                == length + keyringEpoch + [0xFE] + BandRefusalInputs(configuration: configuration).bytes + [0xFC]
-                + codec)
+        // Built in typed steps: as one `+` chain of array literals, Swift 6.1 (Xcode 16.4) cannot type-check it.
+        var expected = length
+        expected.append(contentsOf: keyringEpoch)
+        expected.append(0xFE)
+        expected.append(contentsOf: BandRefusalInputs(configuration: configuration).bytes)
+        expected.append(0xFC)
+        expected.append(contentsOf: codec)
+        #expect(state.refusalEpoch == expected)
 
         let rows = try await f.a.store.records(in: f.vaultID, kind: .item)
         var over = try #require(rows.first { $0.recordID == itemID })

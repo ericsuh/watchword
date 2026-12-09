@@ -268,29 +268,31 @@ gates a merge; `ci.yml` does.
 | `platform` | `macos`, `ios`, `all` | `app:test`, `app:release` and `app:screenshots` only; `all` runs both schemes in one job (120-minute limit) and takes no filter |
 | `appearance` | `light`, `dark` | `app:screenshots` only: `dark` captures the dark set |
 | `device` | `iphone`, `ipad` | `app:screenshots` with `ios` or `all` only: `ipad` captures on an iPad simulator |
+| `repeat` | empty, or 2 to 100 | `app:test` only: run the selected tests that many times, stopping at and failing on the first failure, with no retry (`app:test --repeat`). Empty runs them once, with the one retry `ci.yml` makes |
 | `xcode` | `27.0`, `16.4` | `xcode-27` (macOS 27), every gate; or `macos-15`, `ci.yml`'s oldest leg, `build` and `test` only |
 
 Each gate runs what its `ci.yml` job runs: `test` is the package-tests job (`audit:dependencies`, `build -v`,
 `test --coverage`), `build:strict` is the strict-memory-safety job (`build:strict --require`, then `audit:unsafe`),
-`lint` is the lint job (`lint`, then `test:scripts`, `audit:actions` and `audit:mise-pins`), `app:release` is the
-release-build job (the Release configuration built and read for Debug-only facilities), and `build`, `test:adversarial` and `app:test` are their own
-job's step. The exceptions: a filtered `test`
+`lint` is the lint job (`lint`, then `test:scripts`, `audit:actions`, `audit:mise-pins` and
+`audit:known-flakes`), `app:release` is the release-build job (the Release configuration built and read for
+Debug-only facilities), and `build`, `test:adversarial` and `app:test` are their own job's step. The exceptions: a filtered `test`
 runs only the matching tests, without coverage or the audit and build steps; `app:test` omits the iOS leg's
 best-effort AutoFill step; and `check` has no `ci.yml` job, being `mise.toml`'s local aggregate. A request that
 cannot mean what it says is refused before anything builds: a filter that starts with `-` or is given to a gate
 other than `test` and `app:test`, `app:test all` with a filter, `appearance` or `device` on any gate but
-`app:screenshots` (and `ipad` with `macos`), and on Xcode 16.4 any gate but `build` and `test`
+`app:screenshots` (and `ipad` with `macos`), `repeat` on any gate but `app:test` or outside 2 to 100, and on Xcode
+16.4 any gate but `build` and `test`
 (16.4 cannot build `-strict-memory-safety` at all, and `ci.yml` runs everything else on 27.0). A filtered run that
 executed no test fails too, where `swift test` and `xcodebuild` would report it as passing.
 
 The step is `mise run ci:gate <gate> --platform=<platform> --appearance=<appearance> --device=<device>
---xcode=<xcode> --filter=<filter>`, which reproduces locally on a Mac. Each value is written `--flag=value`, because mise reads a separate argument that starts with `-` as
+--xcode=<xcode> --filter=<filter> --repeat=<repeat>`, which reproduces locally on a Mac. Each value is written `--flag=value`, because mise reads a separate argument that starts with `-` as
 an option: `--filter --help` would print the task's help and pass. A failed run ends its log with a failure summary
 (the compiler errors, failing tests and xcodebuild's "Failing tests" list), because a tool reading the log may only
 fetch its tail; the full logs, `coverage.txt`, any `.xcresult` bundles and `Screenshots/` are the run's
 `mac-run-<run id>` artifact.
 Runs are named after their gate, platform (for `app:test` and `app:screenshots`), a screenshot set that is not the
-default (`dark`, `ipad`), filter, branch and Xcode, and repeats of one request share a concurrency group: one runs, at most one waits, and a newer dispatch replaces the waiting one. Different requests
+default (`dark`, `ipad`), filter, repeat count, branch and Xcode, and repeats of one request share a concurrency group: one runs, at most one waits, and a newer dispatch replaces the waiting one. Different requests
 never cancel one another.
 
 Starting a run:
@@ -299,6 +301,10 @@ Starting a run:
   then fetch the run's job log once it completes.
 - From a terminal: `gh workflow run mac-run.yml --ref <branch> -f gate=app:test -f platform=macos -f
   filter=WatchwordMacUITests/OnboardingAndUnlockTests`, then `gh run watch` and `gh run view --log-failed`.
+- To check a fix for a flaky app test (one `app:test` reported under "Flaky tests (passed only on retry)"), dispatch
+  `app:test` with the test as the filter and `repeat` set, say `-f repeat=30`: the run has no retry, and fails at the
+  first failure, so a pass is thirty passes in a row. Before the fix, the same request is how the flake is shown to
+  fail. A repeat runs within the job's 60-minute limit, so repeat one class or test, not a whole scheme.
 
 ### 5.1 Screenshots from a cloud session
 
