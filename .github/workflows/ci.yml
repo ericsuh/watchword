@@ -391,6 +391,15 @@ jobs:
               (if (.runner_name // "") == "" and ((.steps // []) | length) == 0 then "no-runner" else "runner" end)]
               | @tsv')
           failed=0 selves=0 seen="" succeeded=0 cancelled=0 unrun=0 broken=0 other=0
+          # What is wrong, a line each, kept until the verdict below is known: `problems` (a job that ran and did not
+          # succeed, or a job missing, doubled or unknown) ahead of `unran` (a job that never ran), so that a failure is
+          # never the line cut for one that tested nothing. Newline-separated, as `seen` is, not arrays: an empty array
+          # under `set -u` is an error in macOS's bash 3.2, which runs the script tests.
+          problems="" unran="" listed=0
+          problem() {
+            problems+="$1"$'\n'
+            listed=$((listed + 1))
+          }
           while IFS=$'\t' read -r name status conclusion ran; do
             [ -n "$name" ] || continue
             if [ "$name" = "$SELF" ]; then
@@ -399,13 +408,13 @@ jobs:
             fi
             seen+="$name"$'\n'
             if ! grep -Fxq -- "$name" <<<"$EXPECTED"; then
-              echo "::error::Job \"$name\" is not one this gate expects: add it to EXPECTED and to needs in ci.yml"
+              problem "Job \"$name\" is not one this gate expects: add it to EXPECTED and to needs in ci.yml"
               failed=1 other=1
             fi
             # Not waited for: every job above is in `needs:`, so one still queued or running here is one that `needs:`
             # missed (or a listing out of date), and a gate that passed without it would be the hole this step closes.
             if [ "$status" != completed ] || [ "$conclusion" != success ]; then
-              echo "::error::Job \"$name\" did not succeed: status $status, conclusion $conclusion"
+              line="Job \"$name\" did not succeed: status $status, conclusion $conclusion"
               failed=1
               if [ "$conclusion" = cancelled ]; then
                 cancelled=$((cancelled + 1))
@@ -418,9 +427,10 @@ jobs:
               # cancels it the same way), or a person cancelled it. Named apart so that nobody hunts for a flaky test;
               # which cause it was is asked below.
               if [ "$status" = completed ] && [ "$conclusion" = cancelled ] && [ "$ran" = no-runner ]; then
-                echo "::error::Job \"$name\" never ran: it was cancelled with no runner and no step, so it tested nothing and no test failed in it"
-                unrun=$((unrun + 1))
+                unran+="$line; it never ran: it was cancelled with no runner and no step, so it tested nothing and no test failed in it"$'\n'
+                listed=$((listed + 1)) unrun=$((unrun + 1))
               else
+                problem "$line"
                 broken=$((broken + 1))
               fi
             else
@@ -428,14 +438,14 @@ jobs:
             fi
           done <<<"$jobs"
           if [ "$selves" -ne 1 ]; then
-            echo "::error::Expected this job (\"$SELF\") once among the run's jobs and found it $selves times: the listing is empty or is not this run's"
+            problem "Expected this job (\"$SELF\") once among the run's jobs and found it $selves times: the listing is empty or is not this run's"
             failed=1 other=1
           fi
           while IFS= read -r name; do
             [ -n "$name" ] || continue
             count=$(grep -Fxc -- "$name" <<<"$seen" || true)
             if [ "$count" -ne 1 ]; then
-              echo "::error::Expected job \"$name\" once among the run's jobs and found it $count times: a leg that was never created has not passed"
+              problem "Expected job \"$name\" once among the run's jobs and found it $count times: a leg that was never created has not passed"
               failed=1 other=1
             fi
           done <<<"$EXPECTED"
@@ -485,8 +495,10 @@ jobs:
                 done <<<"$runs"
               fi
             fi
+            generic="Not every job of this run succeeded; a job that was cancelled before it ran is not a job that passed"
+            verdict=$generic
             if [ -n "$newer" ]; then
-              echo "::error::Run $newer of this workflow, for the same branch, was created after this one: this run is superseded, so there is nothing to re-run here, whatever cancelled its jobs, and run $newer is the one that counts"
+              verdict="Run $newer of this workflow, for the same branch, was created after this one: this run is superseded, so there is nothing to re-run here, whatever cancelled its jobs, and run $newer is the one that counts"
             elif [ "$unrun" -gt 0 ] && [ "$broken" -eq 0 ] && [ "$other" -eq 0 ]; then
               if [ "$succeeded" -gt 0 ]; then
                 lead="Every other job succeeded, but $unrun never got a runner"
@@ -494,12 +506,55 @@ jobs:
                 lead="No job of this run ran: all $unrun were cancelled before they got a runner"
               fi
               if [ -n "$looked" ]; then
-                echo "::error::$lead, and this workflow has no newer run for this branch, so no newer push cancelled them: GitHub-hosted runner capacity did (the job's page says \"The job was not acquired by Runner of type hosted\"), a re-run of an older run of this branch did (it says \"Canceling since a higher priority waiting request ... exists\"), or a person cancelled the run. This is the branch's newest run: unless someone cancelled it on purpose, re-run the failed jobs"
+                verdict="$lead, and this workflow has no newer run for this branch, so no newer push cancelled them: GitHub-hosted runner capacity did (the job's page says \"The job was not acquired by Runner of type hosted\"), a re-run of an older run of this branch did (it says \"Canceling since a higher priority waiting request ... exists\"), or a person cancelled the run. This is the branch's newest run: unless someone cancelled it on purpose, re-run the failed jobs"
               else
-                echo "::error::$lead. Either GitHub-hosted runner capacity cancelled them (the job's page says \"The job was not acquired by Runner of type hosted\": re-run the failed jobs) or another run of this branch did (it says \"Canceling since a higher priority waiting request ... exists\": if the branch has a newer run there is nothing to re-run, see that run; if not, re-run the failed jobs); this run's branch could not be read or its runs listed, so the gate cannot tell which"
+                verdict="$lead. Either GitHub-hosted runner capacity cancelled them (the job's page says \"The job was not acquired by Runner of type hosted\": re-run the failed jobs) or another run of this branch did (it says \"Canceling since a higher priority waiting request ... exists\": if the branch has a newer run there is nothing to re-run, see that run; if not, re-run the failed jobs); this run's branch could not be read or its runs listed, so the gate cannot tell which"
               fi
             fi
-            echo "::error::Not every job of this run succeeded; a job that was cancelled before it ran is not a job that passed"
+            # GitHub makes annotations, which the check and the run's summary show, of a step's first ten `::error::`
+            # lines only, and the rest stay in the log, where a reader looks last (the actions toolkit's
+            # docs/problem-matchers.md; run 48228476556 lost its "superseded" line so, behind eleven jobs' lines). So the
+            # verdict is the first, and there are ten at most: after it, a line a job, nine at most, or eight and one
+            # that says how many more there are. Every job's line is in the log once, past the eighth as a plain line,
+            # and all of them are in the job summary, written last, so that a failure to write it costs no annotation.
+            echo "::error::$verdict"
+            if [ "$verdict" != "$generic" ]; then
+              echo "$generic"
+            fi
+            shown=9
+            if [ "$listed" -gt 9 ]; then
+              shown=8
+            fi
+            index=0
+            while IFS= read -r line; do
+              [ -n "$line" ] || continue
+              index=$((index + 1))
+              if [ "$index" -le "$shown" ]; then
+                echo "::error::$line"
+                continue
+              fi
+              if [ "$index" -eq $((shown + 1)) ]; then
+                echo "::error::...and $((listed - shown)) more, not made annotations (GitHub keeps ten a step): each is in this step's log below and in the job summary"
+              fi
+              echo "$line"
+            done <<<"$problems$unran"
+            if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+              {
+                echo "### Required checks: run $RUN_ID, attempt $RUN_ATTEMPT"
+                echo
+                echo "$verdict"
+                if [ "$verdict" != "$generic" ]; then
+                  echo
+                  echo "$generic"
+                fi
+                echo
+                while IFS= read -r line; do
+                  if [ -n "$line" ]; then
+                    echo "- $line"
+                  fi
+                done <<<"$problems$unran"
+              } >>"$GITHUB_STEP_SUMMARY"
+            fi
             exit 1
           fi
           echo "Every job of run $RUN_ID, attempt $RUN_ATTEMPT, completed and succeeded:"

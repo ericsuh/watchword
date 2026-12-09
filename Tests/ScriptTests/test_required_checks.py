@@ -88,12 +88,26 @@ class RequiredChecksTests(support.ScriptTestCase):
         return {"total_count": len(jobs), "jobs": jobs}
 
     def run_step(self, responses, **environment):
+        """The step against these answers, with `GITHUB_STEP_SUMMARY` an empty scratch file unless `environment` says
+        otherwise, as the runner gives each step a file of its own."""
         self.write("gh/responses.json", json.dumps(responses))
         self.write("gh/calls.jsonl", "")
+        self.write("summary.md", "")
         values = {"REPO": REPO, "RUN_ID": "44175108735", "RUN_ATTEMPT": "1", "SELF": self.own}
         values["EXPECTED"] = self.step["env"]["EXPECTED"]
+        values["GITHUB_STEP_SUMMARY"] = self.path("summary.md")
         values.update(environment)
         return self.run_process(["bash", self.script], GH_STUB=self.path("gh"), GH_TOKEN="not-a-token", **values)
+
+    def summary(self):
+        return self.read("summary.md")
+
+    @staticmethod
+    def errors(result):
+        """The step's `::error::` lines, in order, without the command. GitHub makes annotations of the first ten of a
+        step only (the actions toolkit's docs/problem-matchers.md: "10 error annotations ... per step"); the rest stay
+        in the log."""
+        return [line[len("::error::"):] for line in result.stdout.splitlines() if line.startswith("::error::")]
 
     def check(self, jobs, **environment):
         return self.run_step({LISTING: self.page(jobs)}, **environment)
@@ -132,6 +146,9 @@ class RequiredChecksTests(support.ScriptTestCase):
     # of the branch show it, so that a superseded run is not re-run and nobody hunts for a flaky test in either
     # (docs/08-repository-hardening.md §5).
     NEVER_RAN = "never ran: it was cancelled with no runner and no step"
+    # Not a job that passed, said once for the run: the verdict when the gate can say nothing more, and otherwise a
+    # plain line under it.
+    GENERIC = "Not every job of this run succeeded; a job that was cancelled before it ran is not a job that passed"
     SUPERSEDED = "this run is superseded, so there is nothing to re-run here"
     RERUN = "re-run the failed jobs"
     CAPACITY = "no newer push cancelled them: GitHub-hosted runner capacity did"
@@ -143,6 +160,10 @@ class RequiredChecksTests(support.ScriptTestCase):
     NEVER_GOT_A_RUNNER = "never got a runner"
     # What the step said before it asked: "every job that ran" when none had, and a re-run for a superseded run.
     OLD_HEADLINE = "Every job that ran succeeded"
+
+    def unran_line(self, name):
+        """A job that never ran, in one line: one annotation a job, not two (merge-gate review of PR #29, round 3)."""
+        return f'Job "{name}" did not succeed: status completed, conclusion cancelled; it {self.NEVER_RAN}'
 
     def all_unrun(self):
         return self.jobs(**{name: ("completed", "cancelled", False) for name in self.expected})
@@ -185,7 +206,7 @@ class RequiredChecksTests(support.ScriptTestCase):
         result = self.check_with_runs(self.jobs(**{CANCELLED_LEG: ("completed", "cancelled", False)}))
         self.assert_fails(
             result,
-            f'::error::Job "{CANCELLED_LEG}" {self.NEVER_RAN}',
+            f"::error::{self.unran_line(CANCELLED_LEG)}",
             f"::error::{self.OTHERS_PASSED} 1 {self.NEVER_GOT_A_RUNNER}, and this workflow has no newer run",
             self.CAPACITY,
             '"The job was not acquired by Runner of type hosted"',
@@ -219,7 +240,7 @@ class RequiredChecksTests(support.ScriptTestCase):
             if job["name"] == CANCELLED_LEG:
                 job["runner_name"] = None
                 del job["steps"]
-        self.assert_fails(self.check_with_runs(jobs), f'Job "{CANCELLED_LEG}" {self.NEVER_RAN}', self.OTHERS_PASSED)
+        self.assert_fails(self.check_with_runs(jobs), self.unran_line(CANCELLED_LEG), self.OTHERS_PASSED)
 
     def test_a_superseded_run_is_never_sent_to_be_run_again(self):
         """Run 48088235848: a newer push cancelled every job while it queued, and `Required checks` still ran
@@ -477,9 +498,121 @@ class RequiredChecksTests(support.ScriptTestCase):
         for label, jobs in cases.items():
             with self.subTest(case=label):
                 result = self.check_with_runs(jobs)
-                self.assert_fails(result, f'Job "{CANCELLED_LEG}" {self.NEVER_RAN}')
+                self.assert_fails(result, self.unran_line(CANCELLED_LEG))
+                # The job that failed or the listing's fault comes before the job that never ran.
+                self.assertEqual(self.errors(result)[0], self.GENERIC)
+                self.assertTrue(self.errors(result)[-1].startswith(self.unran_line(CANCELLED_LEG)))
                 self.assertNotIn(self.NEVER_GOT_A_RUNNER, result.stdout)
                 self.assert_no_rerun_advice(result)
+
+    # GitHub makes annotations, which the check and the run's summary show, of a step's first ten `::error::` lines
+    # only (https://github.com/actions/toolkit/blob/main/docs/problem-matchers.md: "10 error annotations ... per
+    # step"); the rest stay in the log. Run 48228476556, superseded, had eleven jobs that never ran, the step printed
+    # two error lines for each before its diagnosis, and the check's annotations were ten lines about five jobs, without
+    # the "superseded" one (merge-gate review of PR #29, round 3). So the run's verdict comes first, there are ten error
+    # lines at most, and every job's line is in the log once and in the job summary.
+
+    def assert_bounded(self, result, verdict, failed):
+        """The verdict is the first error line; there are at most ten; each of `failed` (job names) is named once in the
+        log, and the summary has the verdict and every one of them."""
+        errors = self.errors(result)
+        self.assertIn(verdict, errors[0])
+        self.assertLessEqual(len(errors), 10, "\n".join(errors))
+        for name in failed:
+            self.assertEqual(result.stdout.count(f'Job "{name}" did not succeed'), 1, name)
+        named = [line for line in errors if line.startswith("Job ")]
+        if len(failed) > 9:
+            self.assertEqual(len(named), 8)
+            self.assertIn(f"...and {len(failed) - 8} more, not made annotations", errors[-1])
+            self.assertIn("in this step's log below and in the job summary", errors[-1])
+        else:
+            self.assertEqual(len(named), len(failed))
+            self.assertNotIn("more, not made annotations", result.stdout)
+        summary = self.summary()
+        self.assertTrue(summary.startswith("### Required checks: run 44175108735, attempt "), summary)
+        self.assertIn(errors[0], summary)
+        for name in failed:
+            self.assertEqual(summary.count(f'- Job "{name}" did not succeed'), 1, name)
+        return errors
+
+    def test_a_superseded_run_says_so_first(self):
+        """Every job never ran and a newer run exists: "superseded" is the first annotation, not the twenty-fifth."""
+        result = self.check_with_runs(self.all_unrun(), [self.run_entry(48232841801, "2026-11-17T21:30:00Z")])
+        self.assert_fails(result)
+        errors = self.assert_bounded(result, "Run 48232841801 of this workflow", self.expected)
+        self.assertIn(self.SUPERSEDED, errors[0])
+        self.assertNotIn(self.GENERIC, errors)
+        self.assertIn(self.GENERIC + "\n", result.stdout)
+        self.assertIn(self.SUPERSEDED, self.summary())
+        for name in self.expected:
+            self.assertIn(self.unran_line(name), result.stdout)
+
+    def test_many_jobs_that_never_got_a_runner_say_so_first(self):
+        """No newer run: the advice to re-run is the first annotation, with five legs not acquired (two lines each put
+        it eleventh before) and with every leg."""
+        for count in (5, 9, 10, len(self.expected)):
+            with self.subTest(count=count):
+                names = self.expected[:count]
+                jobs = self.jobs(**{name: ("completed", "cancelled", False) for name in names})
+                result = self.check_with_runs(jobs)
+                lead = self.NONE_RAN if count == len(self.expected) else self.OTHERS_PASSED
+                errors = self.assert_bounded(result, lead, names)
+                self.assertIn(self.UNLESS, errors[0])
+                self.assertNotIn(self.SUPERSEDED, result.stdout)
+
+    def test_when_the_gate_cannot_tell_it_says_so_first(self):
+        for jobs, lead in ((self.all_unrun(), self.NONE_RAN), (self.jobs(**{name: ("completed", "cancelled", False)
+                for name in self.expected[:6]}), self.OTHERS_PASSED)):
+            with self.subTest(lead=lead):
+                result = self.check_with_runs(jobs, omit=("runs",))
+                failed = [job["name"] for job in jobs if job["conclusion"] == "cancelled"]
+                errors = self.assert_bounded(result, lead, failed)
+                self.assertIn(self.UNKNOWN, errors[0])
+
+    def test_a_failure_is_never_cut_for_a_job_that_never_ran(self):
+        """One leg failed on its runner and eleven never ran: the failure is an annotation, ahead of them."""
+        failed = "Release build (iOS simulator)"
+        changes = {name: ("completed", "cancelled", False) for name in self.expected if name != failed}
+        changes[failed] = ("completed", "failure")
+        result = self.check_with_runs(self.jobs(**changes))
+        errors = self.assert_bounded(result, self.GENERIC, self.expected)
+        self.assertEqual(errors[1], f'Job "{failed}" did not succeed: status completed, conclusion failure')
+
+    def test_without_a_diagnosis_the_run_level_line_is_first(self):
+        result = self.check(self.jobs(**{"App tests (macOS)": ("completed", "failure")}))
+        self.assert_fails(result)
+        self.assertEqual(
+            self.errors(result),
+            [self.GENERIC, 'Job "App tests (macOS)" did not succeed: status completed, conclusion failure'],
+        )
+        self.assertIn('- Job "App tests (macOS)" did not succeed', self.summary())
+
+    def test_without_a_step_summary_the_step_still_fails_and_says_why(self):
+        newer = self.run_entry(48232841801, "2026-11-17T21:30:00Z")
+        for value in (None, ""):
+            with self.subTest(summary=value):
+                own = self.run_entry(44175108735, STARTED)
+                described = dict(own, workflow_id=WORKFLOW_ID, created_at=own["run_started_at"])
+                responses = {
+                    LISTING: self.page(self.all_unrun()),
+                    ATTEMPT: described,
+                    f"{RUNS}?branch=claude%2Fa-branch&per_page=100": {"total_count": 2, "workflow_runs": [newer, own]},
+                }
+                environment = {} if value is None else {"GITHUB_STEP_SUMMARY": value}
+                self.write("gh/responses.json", json.dumps(responses))
+                self.write("gh/calls.jsonl", "")
+                values = {"REPO": REPO, "RUN_ID": "44175108735", "RUN_ATTEMPT": "1", "SELF": self.own,
+                          "EXPECTED": self.step["env"]["EXPECTED"], **environment}
+                result = self.run_process(["bash", self.script], GH_STUB=self.path("gh"), GH_TOKEN="not-a-token",
+                                          **values)
+                self.assert_fails(result, self.SUPERSEDED)
+                self.assertIn(self.SUPERSEDED, self.errors(result)[0])
+                self.assertNotIn("unbound variable", result.stderr)
+
+    def test_a_passing_run_writes_no_summary(self):
+        result = self.check(self.jobs())
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.summary(), "")
 
     def test_a_job_that_failed_or_was_skipped_fails_the_gate(self):
         for conclusion in ("failure", "skipped", "timed_out", "neutral", "action_required", "startup_failure"):

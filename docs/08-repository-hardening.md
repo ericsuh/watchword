@@ -296,13 +296,21 @@ tied. Matching head repository and branch is at least as wide as the concurrency
 missed; a newer run of another pull request from the same head branch counts too, which can only make the gate say
 "superseded" where a re-run would have helped, never the reverse. A run whose head repository or branch the API does not
 give (a deleted fork) matches nothing. With no newer run, and only never-ran jobs failing (every other job passed and
-the listing is whole), the last error says that no newer push cancelled them, names runner capacity, a re-run of an
+the listing is whole), the first error says that no newer push cancelled them, names runner capacity, a re-run of an
 older run of the branch and a person's cancel, with the words on the job's page, and, this being the branch's newest
 run, says to re-run the failed jobs unless someone cancelled the run on purpose; it says "every other job succeeded"
 only when one did, and "no job of this run ran" when none did. If either request fails, this attempt's head repository
 or branch is missing, or the page does not reach this run, it names both causes, each with its page's words and its
-remedy, and says it cannot tell. The words change nothing about what passes: the questions are asked only once the step
-has failed, and it exits 1 after them whatever they return.
+remedy, and says it cannot tell. That run-level line comes first, before any job's, and the step prints ten errors at
+most: GitHub makes annotations, which the check and the run's summary show, of a step's first ten error lines only
+(https://github.com/actions/toolkit/blob/main/docs/problem-matchers.md, "10 error annotations ... per step"), and the
+rest stay in the log. Run 48228476556, superseded, printed two lines for each of its eleven jobs that never ran before
+saying so, and its check showed ten lines about five jobs and not the one that mattered. With no diagnosis, the
+run-level line is "Not every job of this run succeeded". After it comes one line a job (a job that ran and failed, or a
+job missing or unknown, ahead of one that never ran), nine at most, or eight and one saying how many more there are;
+every job's line is in the step's log once, and the run-level line and every job's line are in the job summary. The
+words change nothing about what passes: the questions are asked only once the step has failed, and it exits 1 after
+them whatever they return.
 
 The figures behind this, from the REST API (`gh api`), for runs created 2026-11-06 to 2026-12-07 inclusive, UTC
 (`actions/runs?created=2026-11-06..2026-12-07`, 452 runs of every workflow), each run's `jobs?filter=all`, and the

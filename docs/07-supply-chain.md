@@ -245,8 +245,10 @@ at run time, so that download is trusted the way the runner image is (§3.3).
   checked before use. The workflow ID and branch that the last request takes come from the API's answer about this
   attempt: the ID goes into the path only as digits, and the branch, which a fork names, only as a query field (one
   argument to `gh api -f`, which URL-encodes it), never into a path or a command and never printed; the only value
-  of the last answer that is printed is a run ID, once it is digits. `mise run test:scripts` runs those lines as they
-  are in the file against a stand-in `gh` (`Tests/ScriptTests/test_required_checks.py`).
+  of the last answer that is printed is a run ID, once it is digits. On failure it also appends what it printed to the
+  job summary (`$GITHUB_STEP_SUMMARY`, a file the runner gives the step), because GitHub makes annotations of a step's
+  first ten error lines only. `mise run test:scripts` runs those lines as they are in the file against a stand-in `gh`
+  (`Tests/ScriptTests/test_required_checks.py`).
 - **[done]** `persist-credentials: false` on every checkout, so the `GITHUB_TOKEN` is not left in
   `.git/config` for later steps (including any future step that runs third-party code) to read.
 - **[done]** the trigger is `pull_request`, never `pull_request_target`, so a fork's code never

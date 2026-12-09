@@ -1394,7 +1394,9 @@ granted) tell them apart. So, once failed, the step asks for the branch's runs o
 run ID, which a re-run keeps; never by `run_started_at`, which a re-run resets, nor the attempt's `created_at`) it says
 the run is superseded and that there is nothing to re-run; with none, and only never-ran jobs failing, it names runner
 capacity, an older run's re-run or a person's cancel and says to re-run unless someone cancelled it; if it cannot look,
-or this run's head repository or branch is missing, it names both causes and how to tell them. It never advises
+or this run's head repository or branch is missing, it names both causes and how to tell them. That run-level line is
+the step's first error, and it prints ten at most (GitHub annotates a step's first ten only): one a job after it, eight
+and a count past nine, every job's line once in the log and all in the job summary. It never advises
 re-running a superseded run, never says "every other job succeeded" when none did, and the verdict stays red whatever
 it finds (`docs/08-repository-hardening.md` §5). A job or matrix leg added, renamed or removed in `ci.yml` is added to `EXPECTED` and `needs:` in
 the same change; `test_required_checks.py` fails until it is. Everything Xcode-, AppKit- or
