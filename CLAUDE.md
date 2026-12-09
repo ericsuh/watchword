@@ -196,8 +196,11 @@ Fifteen shipped modules, dependency-ordered, plus test support:
   `ItemRecordMerger` (the one item merger, over an `ItemSealer`), `KindRoutingMerger`, `SyncEngine`, the `WriteJudge`
   port a shared vault's engine asks before it applies anything,
   `DeletionRecordingStore`, `AccountObjectLocation` (names of the account's own objects), `AutoSyncPolicy` (when to
-  sync, pure), and `SQLiteSyncStateStore` (`sync.sqlite`, beside the record store). Depends on
-  `WatchwordModel`, `WatchwordEnvelope`, `WatchwordStore`, and `SecureMemory` for `SQLiteConnection` only; no CryptoKit.
+  sync, pure), and `SQLiteSyncStateStore` (`sync.sqlite`, beside the record store). Beside `SyncEngine`, the band
+  sync prototype (ADR 0011 phase 1, not used by `VaultSession`): `BandSyncEngine`, `BandPayload`, `BandTransport`,
+  and the `BandKeyring`/`BandRecordMerger` ports, for which `ItemSealer` also answers `admissionEpoch` and
+  `admitItem`. Depends on `WatchwordModel`, `WatchwordEnvelope`, `WatchwordStore`, and `SecureMemory` for
+  `SQLiteConnection` only; no CryptoKit.
 - **`WatchwordSharing`** — milestone 4's protocol core for shared vaults: the signed membership chain
   (`MembershipRecord`, `MembershipRules`, `MembershipLedger`, `writePermission`, `writeStanding` and the
   `WriteCut`, `administratorStanding` for the vault's name, `status(of:)`), fingerprint
@@ -270,7 +273,8 @@ Fifteen shipped modules, dependency-ordered, plus test support:
   entries; for sync `FakeSyncKeyring` over a keyed checksum that is not cryptography, `FakeItemMerger`,
   `SyncTestClient`, `SimulatedServer`, `ResettableSyncTransport` (a store that can be reset as a CloudKit zone is,
   and records every create), and `SyncTransportContract` (the transport contract, run against every
-  transport); for AutoFill `FakeCredentialVault`, `FakeCredentialIdentityPublisher`,
+  transport); for the band prototype `BandHousehold`, `BandTestClient`, `HostileBandTransport`, the band fakes and
+  `BandTransportContract`; for AutoFill `FakeCredentialVault`, `FakeCredentialIdentityPublisher`,
   `AutoFillHarness` and the S1 to S4 items in `AutoFillFixtures`; for hygiene `FakeHTTPClient`, which records every
   request, `RecordingPwnedRangeCache`, `SimulatedPwnedPasswords`, and `HygieneSessionFixture` (a session with hygiene
   on); for sharing, with real keys, `HostileSharingStore`,

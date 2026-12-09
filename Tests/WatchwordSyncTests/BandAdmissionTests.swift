@@ -16,6 +16,8 @@ private struct AnsweringSealer: ItemSealer {
 
     func openItem(_ row: StoredRecord) async throws -> Item { try answer.get() }
 
+    func admitItem(_ row: StoredRecord) async throws -> Item { try answer.get() }
+
     func sealItem(_ item: Item) async throws -> StoredRecord { throw ReadersOwnFailure() }
 }
 

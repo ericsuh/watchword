@@ -326,9 +326,11 @@ public struct BandSyncState: Sendable, Hashable {
     /// merge that failed, a version out of reach, the vault locked) is never here: such a name is fetched again at the
     /// next sync.
     public var refused: [String: BandChangeToken] = [:]
-    /// What the names in `refused` were checked against: the keyring's verification epoch, the band format, the kinds
-    /// this device carries, the band limit and the merger's admission (review finding R20-1): every input of a refusal
-    /// for the bytes. When it changes, `refused` is emptied.
+    /// What the names in `refused` were checked against: the keyring's verification epoch, every value of the formats
+    /// and settings a refusal is checked against (`BandRefusalInputs`: format versions, caps, U5's ceiling, kinds) and
+    /// the merger's admission (review finding R20-1; merge gate r3 on PR #24). A refusal for the bytes depends on
+    /// nothing else but the band count, fixed for the state, and the formats' grammar, which moves only with their
+    /// versions. When it changes, `refused` is emptied.
     public var refusalEpoch: [UInt8] = []
     /// The highest verifying counter accepted for each band.
     public var highWater: [BandKey: UInt64] = [:]

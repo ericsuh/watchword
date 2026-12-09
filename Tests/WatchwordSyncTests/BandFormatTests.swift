@@ -229,6 +229,108 @@ struct BandFormatTests {
         odd[5] = 33
         #expect(throws: BandFormatError.unsupportedBandCount(33)) { try BandObject.parse(odd) }
     }
+
+    /// Merge gate r3 on PR #24. A band remembered refused for its bytes is read again only when its token or the
+    /// refusal epoch moves, so each value a refusal is checked against must move the epoch's bytes, whichever it is,
+    /// and two different sets of values never give the same bytes.
+    @Test("the refusal epoch's inputs each move its bytes, and the encoding is injective")
+    func refusalInputsMoveTheEpoch() {
+        let base = BandRefusalInputs(configuration: BandSyncConfiguration(schemaVersions: [.item: 1, .scanStatus: 2]))
+        var variants: [BandRefusalInputs] = [base]
+        func vary(_ change: (inout BandRefusalInputs) -> Void) {
+            var inputs = base
+            change(&inputs)
+            variants.append(inputs)
+        }
+        vary { $0.bandFormat += 1 }
+        vary { $0.envelopeVersion += 1 }
+        vary { $0.maximumEnvelopeLength += 1 }
+        vary { $0.maximumSignatureLength += 1 }
+        vary { $0.maximumBandLength += 1 }
+        vary { $0.maximumEntryEnvelopeLength += 1 }
+        vary { $0.maximumErasureLength += 1 }
+        vary { $0.maximumVersion -= 1 }
+        vary { $0.recordKinds.insert(200) }
+        vary { $0.ignorableKinds = 10...126 }
+        vary { $0.ignorableKinds = 11...127 }
+        vary { $0.schemaVersions[EnvelopeKind.item.rawValue] = 2 }
+        vary { $0.schemaVersions[EnvelopeKind.vaultMetadata.rawValue] = 1 }
+        // The same number under another field, and a kind moved from one list to the other.
+        vary {
+            ($0.maximumEntryEnvelopeLength, $0.maximumErasureLength) =
+                ($0.maximumErasureLength, $0.maximumEntryEnvelopeLength)
+        }
+        vary {
+            $0.recordKinds.insert(EnvelopeKind.vaultKeyWrap.rawValue)
+            $0.schemaVersions[EnvelopeKind.scanStatus.rawValue] = nil
+        }
+        #expect(Set(variants).count == variants.count, "two variants are the same inputs")
+        #expect(Set(variants.map(\.bytes)).count == variants.count, "an input does not move the epoch")
+        // A set's order is not an input.
+        var reordered = base
+        reordered.schemaVersions = Dictionary(uniqueKeysWithValues: base.schemaVersions.reversed())
+        reordered.recordKinds = Set(base.recordKinds.reversed())
+        #expect(reordered.bytes == base.bytes)
+    }
+
+    /// Merge gate r3 on PR #24. The refusal epoch's inputs are the values the checks enforce, not copies beside them:
+    /// read from the same constants and settings, and here checked against the refusals themselves (an entry's envelope
+    /// and erasure summary one byte over their caps, a container's signature one byte over its allowance, an envelope
+    /// of the next header version).
+    @Test("the refusal epoch's inputs are the values the band and envelope checks enforce")
+    func refusalInputsAreTheValuesEnforced() throws {
+        var configuration = BandSyncConfiguration(schemaVersions: [.item: 3], bandCount: 16)
+        configuration.maximumBandLength = 12_345
+        configuration.maximumVersion = 1 << 40
+        let inputs = BandRefusalInputs(configuration: configuration)
+        #expect(inputs.bandFormat == BandFormat.version && inputs.envelopeVersion == EnvelopeHeader.currentVersion)
+        #expect(inputs.maximumEnvelopeLength == Envelope.maximumLength)
+        #expect(inputs.maximumBandLength == 12_345 && inputs.maximumVersion == 1 << 40)
+        #expect(inputs.schemaVersions == [EnvelopeKind.item.rawValue: 3])
+        #expect(inputs.recordKinds == Set(BandPayload.recordKinds.map(\.rawValue)))
+        #expect(inputs.ignorableKinds == EnvelopeKind.ignorableRawValues)
+
+        let header = 4 + 1 + 16 + 16 + 2 + 2 + 8 + 16 * 8 + 4
+        func patched(_ record: BandRecord, at offset: Int, length: Int) -> [UInt8] {
+            var bytes = Self.payload(records: [record]).encoded()
+            bytes.replaceSubrange(
+                (header + offset)..<(header + offset + 4), with: SyncPayload.littleEndian(UInt32(length)))
+            return bytes
+        }
+        // A live entry's envelope length follows its ID, kind, flags, key ID, version and writer.
+        let live = Self.record(1)
+        let entryCap = inputs.maximumEntryEnvelopeLength
+        #expect(throws: BandFormatError.entryTooLarge(entryCap + 1)) {
+            try BandPayload.parse(
+                patched(live, at: 16 + 1 + 1 + 16 + 8 + 16, length: entryCap + 1), allowedKinds: [.item])
+        }
+        #expect(throws: BandFormatError.truncated) {
+            try BandPayload.parse(patched(live, at: 16 + 1 + 1 + 16 + 8 + 16, length: entryCap), allowedKinds: [.item])
+        }
+        // An erasure's summary length follows its ID, kind, flags, stamp version and device.
+        let erased = Self.record(3, live: false, erased: true)
+        let erasureCap = inputs.maximumErasureLength
+        #expect(throws: BandFormatError.erasureTooLarge(erasureCap + 1)) {
+            try BandPayload.parse(
+                patched(erased, at: 16 + 1 + 1 + 8 + 16, length: erasureCap + 1), allowedKinds: [.item])
+        }
+        #expect(throws: BandFormatError.truncated) {
+            try BandPayload.parse(patched(erased, at: 16 + 1 + 1 + 8 + 16, length: erasureCap), allowedKinds: [.item])
+        }
+        let signatureCap = inputs.maximumSignatureLength
+        let over = BandObject(
+            bandCount: 16, counter: 1, signature: Array(repeating: 1, count: signatureCap + 1), envelope: [1])
+        #expect(throws: BandFormatError.signatureTooLong(signatureCap + 1)) { try BandObject.parse(over.serialized()) }
+        var at = over
+        at.signature.removeLast()
+        #expect(try BandObject.parse(at.serialized()) == at)
+        let next = try EnvelopeHeader(
+            version: inputs.envelopeVersion + 1, kind: .syncBand, keyID: UUID(), nonce: Array(repeating: 0, count: 12),
+            aad: [])
+        #expect(throws: EnvelopeError.unsupportedVersion(inputs.envelopeVersion + 1)) {
+            try EnvelopeHeader.parse(next.serialized(), expecting: .syncBand)
+        }
+    }
 }
 
 /// P5 (docs/adr/0011-state-based-sync.md, "Tests"): the band assignment is total and stable. Every record ID maps to

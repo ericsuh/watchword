@@ -110,11 +110,13 @@ extension ItemRecordMerger: BandRecordMerger {
     public var admissionEpoch: [UInt8] { get async { await sealer.admissionEpoch } }
 
     /// Only a failure the sealer says is the row's (`ItemSealer.rowDoesNotOpen`), or an item that is not the one its
-    /// row names, is `doesNotOpen`; everything else passes through as the reader's own (review finding K4-1).
+    /// row names, is `doesNotOpen`; everything else passes through as the reader's own (review finding K4-1). Opened
+    /// through `ItemSealer.admitItem`, which moves nothing this device writes from: what is admitted may be stored
+    /// nowhere (merge gate r3 on PR #24, the S62 failure).
     public func admit(_ record: StoredRecord) async throws {
         let opened: (id: UUID, vaultID: UUID)
         do {
-            let item = try await sealer.openItem(record)
+            let item = try await sealer.admitItem(record)
             opened = (item.id, item.vaultID)
         } catch let error where sealer.rowDoesNotOpen(error) {
             throw BandAdmissionError.doesNotOpen(record.recordID)

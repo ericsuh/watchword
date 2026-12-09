@@ -636,7 +636,7 @@ Nothing has been released (`owner-decisions.md`, item 21), so the upgrade is one
   participant permissions enforced by Apple's server (removal would then be the server's rule, closing the late-write
   window except to A1), `CKSyncEngine` for scheduling and push. Fairly: it is probably the simplest design that could
   ship, and Apple maintains the hard parts. Not chosen because it trusts Apple's server for ordering and write
-  authorization, which A1 includes (§2: compromised iCloud account, Apple insider), unless our signatures are kept, at
+  authorisation, which A1 includes (§2: compromised iCloud account, Apple insider), unless our signatures are kept, at
   which point it is this ADR over CloudKit; because it drops "any file-based cloud" (G5, F7.2) and iCloud Drive; and
   because none of it can be tested on Linux, where every other sync gate runs. The state design runs over CloudKit as a
   transport, with `CKSyncEngine`, so this choice can be revisited without redoing it.
@@ -853,7 +853,19 @@ cases are now in the admission (`ItemCodec.Admission.groupValueCases`, from `Ite
 complete by the exhaustive `ItemGroupValue.kind`; `admissionNamesEveryConflictValueCase`), and the required-keys walk
 covers every case's payload. `FieldKind` and `ItemGroupValue` are the only closed enums in the item's coding
 (`ItemGroup` is open). The residual: a decoding rule loosened inside a decoder, custom or synthesised, with no
-value, vocabulary or required key changing, moves nothing unless its author raises the revision. R7-1, the earlier
+value, vocabulary or required key changing, moves nothing unless its author raises the revision. The third merge-gate
+review (two Lows) found review finding S62's failure in the band merger: `ItemRecordMerger.admit` opened through
+`openItem`, which raises the production session's write clock (`highestVersionSeen`) to the version opened, though a
+band reader admits versions it then keeps aside, and the stash join and the parking of an own band's versions admit
+before U5's reach check, up to the ceiling; so a trusted writer's version at 2^40 that this device stored nowhere put
+its next edit above every other device's reach. Admission now opens through `ItemSealer.admitItem` (no default), in
+production `openItem` under `withoutRaisingWriteClock`, as the log engine's judge does
+(`admissionLeavesTheWriteClock`). The order of admission and the reach check stays: only an entry marked opened is handed
+on in this device's bands, and one out of reach still is; with admission moving nothing, the order costs nothing. A
+merge's and an erasure resolution's opens and seals still raise the clock as the log engine's do, after U5's reach
+check (or at a baseline, Z25), so by at most one jump for a join that then fails ("Phase 2 needs"). It also found the
+refusal epoch short of the values its refusals are checked against (above, decision 8): they are now derived into it
+(`BandRefusalInputs`). R7-1, the earlier
 Medium, is
 older than the seventh round: a publish sealed a band before measuring it at least since the fifth, and only this
 round's claims about the fit made it matter. After the fourth,
@@ -879,8 +891,11 @@ code follows this statement, and nothing else ends a carry).
   (`maximumQuarantinedPerDevice`). The band is read again whenever the answer could change (departure 8): at every
   sync while the refusal was the reader's own (a merge that failed, a key not held), and, for a refusal of its bytes or
   one that may be the reader's (it does not open here, a later schema), whenever its token or the refusal epoch moves,
-  which holds every input of such a refusal, the merger's admission included (review finding R20-1: before round 21 it
-  did not, and a codec upgrade did not read the band again). Past the share it is not kept here, and the report names
+  which holds every value such a refusal is checked against, the merger's admission included (review finding R20-1:
+  before round 21 it did not, and a codec upgrade did not read the band again; the merge gate's third round added the
+  envelope header version, the entry and erasure caps, the signature allowance, the kind ranges and U5's ceiling),
+  besides the band count, fixed for the state, and the formats' grammar, which moves only with their versions. Past
+  the share it is not kept here, and the report names
   the carrier (`quarantineFull`, `quarantineFullCarriers`); once that carrier is revoked before the answer changes,
   such a version is on no band a reader fetches and in no quarantine of this device's, so it is lost from this device,
   and from every device that did not join it (review finding R8-1, accepted below). A share fills without any failure
@@ -1179,10 +1194,17 @@ still holds everything it held; that needs a design.
 8. *What is remembered of a refusal.* A name is remembered as accepted, or as refused for its bytes (container, kind,
    context, payload, signature, AEAD, a record's context, band, opening or ceiling, or a copy of another device's band
    over the reader's `maximumBandLength`, `overLengthLimit`), until
-   its token or the reader's refusal epoch moves (the keyring's verification epoch, the band format, the kinds
-   carried, the band limit and, since round 21, the merger's admission, `BandRecordMerger.admissionEpoch`: every
-   input of such a refusal, so that a band refused for a version that did not open is read again at the codec upgrade
-   that opens it, review finding R20-1). A band whose copies were over the limit used to be accepted unread under its
+   its token or the reader's refusal epoch moves (the keyring's verification epoch; every value of the formats and
+   settings a refusal is checked against, `BandRefusalInputs`: the band and envelope format versions, the envelope,
+   signature, band, entry and erasure caps, U5's ceiling, the record kinds and the raw values passed over unknown, and
+   the kinds carried with their schema versions; and, since round 21, the merger's admission,
+   `BandRecordMerger.admissionEpoch`, so that a band refused for a version that did not open is read again at the codec
+   upgrade that opens it, review finding R20-1). A refusal for the bytes depends on nothing else but the band count,
+   which is fixed for the state (`bandCountChanged`), and the formats' grammar, which changes only with their versions,
+   which are in the epoch. Until the merge gate's third round the epoch held only the band format, the kinds, the band
+   limit and the admission, so a later build that moved the header version or an entry cap without a band-format bump
+   left a band refused under it unread after the upgrade (`refusalEpochHoldsEveryInput`, `refusalInputsMoveTheEpoch`).
+   A band whose copies were over the limit used to be accepted unread under its
    token, silently, and not read again until its writer wrote it again, even once the reader's limit rose (review
    finding R8-4); now it is reported, held by its token, and read once the limit or the token moves. The limit is a
    format constant (`BandFormat.maximumBandLength`, from the envelope cap, the signature allowance and the container): a
@@ -1608,7 +1630,12 @@ new ID at enrolment, so that its bands carry them before the person retires the 
 ID that chain names (re-keying a sibling's slots as own would sign and hand on its entries, R19-3); `VaultSession`'s
 saves and merges refuse a version above the band format's ceiling (`maximumVersion`, never raised without a format
 bump), which `nextRevision` and the metadata merger do not today (they stop at `UInt64.max`; note I3's baseline near the
-ceiling reaches it), and the band publish checks it of the store rows it writes (review finding R19-4); and losing
+ceiling reaches it), and the band publish checks it of the store rows it writes (review finding R19-4); every band
+admission opens without raising the session's write clock, metadata and scan status included (`openMetadata` and
+`openScanStatus` raise it as `openItem` does; `ItemSealer.admitItem` is the item's, merge gate r3), and the wiring
+either keeps a band merge's and erasure resolution's raise as the log engine's (after U5's reach check, at most one jump
+above what this device stores for a join that then fails or is not committed) or raises the clock only for what the
+band engine commits; and losing
 `unplacedOwnWrites` costs no version, since the publish's scan finds every
 row this device wrote and has not published (`isUnpublishedOwnWrite`) and the set places only keys whose row is now
 another device's later version containing the own write (on that writer's band) or erased by an erasure that had seen

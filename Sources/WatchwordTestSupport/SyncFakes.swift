@@ -346,6 +346,9 @@ extension FakeSyncKeyring: ItemSealer {
     /// The production codec's admission: the fake opens items with `ItemCodec`, under its envelope cap.
     public nonisolated var admissionEpoch: [UInt8] { ItemCodec.admission.epoch }
 
+    /// `openItem`: the fake keeps no write clock, so an admission has nothing to leave alone.
+    public func admitItem(_ row: StoredRecord) async throws -> Item { try await openItem(row) }
+
     /// What `VaultSession`'s adapter names the row's, as far as the fake reaches: the envelope, the AEAD, the codec's
     /// refusal of a payload that opened, an item that is not the row's (review finding K4-1), and a key ID held for
     /// another vault (`VaultError.recordMismatch`, review finding R10-2).

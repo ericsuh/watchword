@@ -2155,6 +2155,8 @@ private struct CodecSealer: ItemSealer {
         return try await base.openItem(row)
     }
 
+    func admitItem(_ row: StoredRecord) async throws -> Item { try await openItem(row) }
+
     func sealItem(_ item: Item) async throws -> StoredRecord { try await base.sealItem(item) }
 
     func rowDoesNotOpen(_ error: any Error) -> Bool { base.rowDoesNotOpen(error) }
