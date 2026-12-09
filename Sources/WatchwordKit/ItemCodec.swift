@@ -25,10 +25,10 @@ public enum ItemCodec {
     /// The longest item envelope `RecordCipher.open` is given (`VaultSession.openItem`): the payload and the envelope's
     /// header, context and tag. One constant, so that the cap enforced and the cap in `admission` cannot differ.
     public static let maximumEnvelopeLength = maximumPayloadLength + 4096
-    /// The decoding rules that no value of `Admission` names: which keys an item, a field, a scope and each
-    /// conflicting value's case must hold, and the checks of the decoders, custom (`Item`, `ItemHistoryEntry`,
-    /// `VersionVector`, ...) and synthesised (the shape of each case's payload). Raise it with any change that lets this
-    /// codec decode a payload an earlier build refused, so that `admission` moves (review of PR #24, finding M1).
+    /// The decoding rules that no value of `Admission` names: which keys an item, a field, a scope and each conflicting
+    /// value's case must hold, and the checks of the decoders, custom (`Item`, `ItemHistoryEntry`, `VersionVector`,
+    /// ...) and synthesised (the shape of each case's payload). Raise it with any change that lets this codec decode a
+    /// payload an earlier build refused, so that `admission` moves (review of PR #24, finding M1).
     /// `ItemCodecTests.requiredKeysArePinnedToTheDecodingRevision` pins the required keys to it, every case's included;
     /// nothing can pin a loosened check with no value, vocabulary or required key changing, which is this constant's
     /// author's to raise.
