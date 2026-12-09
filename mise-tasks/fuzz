@@ -17,10 +17,15 @@
 # A timeout artifact (artifacts/<target>-timeout-…) is replayed with a bound, so that a hang ends:
 # `WatchwordFuzz mutate <target> 0 1 --timeout 30 artifacts/<file>` replays that one file under the per-input timeout.
 #
-# The fallback's mutations are a sequence fixed by --seed. A trap there prints no count, so it is reproduced by running
-# the same seed for a count larger than any run reaches (a 112 s share reaches up to 89 million) and letting the run
-# stop at the trap: `WatchwordFuzz mutate <target> 1000000000 <seed> --timeout 30 Fuzz/Corpus/<target>`. An input past
-# the timeout, or one that never returns, prints its own replay command, with the exact count.
+# The fallback's mutations are a sequence fixed by --seed; each target's log header names its share and seed. A trap
+# there prints no count, so it is reproduced by running the same seed for ten times the share and letting the run stop
+# at the trap: `WatchwordFuzz mutate <target> <10 x share>s <seed> --timeout 30 Fuzz/Corpus/<target>` (1120s for a
+# 112 s share). The original trapped inside its share, so on a machine at least a tenth as fast the replay passes the
+# same point in the sequence. A trap that reproduces ends the replay as it ended the run: killed by the same signal
+# (exit status above 128), after the same crash output. One that does not ends at the time bound with the line a run
+# with no findings prints, `<target>: replayed <n> inputs, then <m> mutations (seed <seed>) in <t>s; slowest input
+# <s>s`, and exit status 0: the trap depended on something the replay does not repeat (memory, the machine). An input
+# past the timeout, or one that never returns, prints its own replay command, with the exact count.
 set -euo pipefail
 
 if [ ! -d Fuzz ]; then
@@ -91,7 +96,7 @@ else
   # running 10 s after that is ended by the tool's watchdog and named, so a target ends within its share + 40 s and the
   # run's length does not depend on the runner.
   for name in "${targets[@]}"; do
-    echo "===== replay and mutate $name (${per_target}s) ====="
+    echo "===== replay and mutate $name (${per_target}s, seed $usage_seed) ====="
     "$replay" mutate "$name" "${per_target}s" "$usage_seed" --timeout 30 --artifact-prefix "artifacts/$name-" \
       "Fuzz/Corpus/$name" || failed+=("$name")
   done

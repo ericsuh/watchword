@@ -1477,12 +1477,21 @@ The fallback's mutations are a sequence fixed by `--seed`; the budget decides on
 replay it suggests is bounded by the same timeout, so a replay of a hang ends too: a corpus seed or a timeout artifact
 replays alone (`WatchwordFuzz mutate <target> 0 <seed> --timeout 30 <file>`), and a mutation by a count that runs the
 mutations before it and then it (`WatchwordFuzz mutate <target> <n + 1> <seed> --timeout 30 <corpus>`), which the
-timeout or hang message prints in full. A trap prints no count, so it replays with a count larger than any run reaches
-(a 112-second share reaches up to 89 million), and the run stops at the trap (`mise-tasks/fuzz` has the command). The
-fallback's time rules are tested without building the harness: `test:scripts` compiles the file that holds them
-(`Fuzz/Sources/WatchwordFuzz/Mutate.swift`) beside a stand-in target that sleeps, and checks the parsing of budgets
-and options, a slow seed written out, a hung seed and a hung mutation ended and named with their replay commands, a
-replay by count ended in the same way, and a long run of quick inputs left alone
+timeout or hang message prints in full. A trap prints no count, so it replays by time: the same seed, which each
+target's log header names beside its share, for ten times the share, and the run stops at the trap (`mise-tasks/fuzz`
+has the command). The original trapped inside its share, so on a machine at least a tenth as fast the replay passes
+that point in the sequence. A trap that reproduces ends the replay as it ended the run, killed by the same signal; one
+that does not ends at the time bound with the line a run with no findings prints (`<target>: replayed <n> inputs, then
+<m> mutations (seed <seed>) in <t>s; …`) and exit status 0, so it depended on something the replay does not repeat. A
+count larger than any run reaches would replay a reproducible trap as well, but when nothing traps it does not end in
+any useful time (about 24 ms an input of `amplify`). The fallback's time rules are tested without building the
+harness: `test:scripts` compiles the file that holds them (`Fuzz/Sources/WatchwordFuzz/Mutate.swift`) beside a
+stand-in target that sleeps, and checks the parsing of budgets and options, a slow seed written out, a hung seed and a
+hung mutation ended and named with their replay commands, a replay by count ended in the same way, and a long run of
+quick inputs left alone; each run is given its expected duration plus five seconds, so a broken time rule fails its
+test by name instead of hanging the job. And it runs `mise-tasks/fuzz` itself against a stand-in `swift`, `swiftc`
+and harness, and pins each target's fallback call to a time budget (`mutate <target> <share>s <seed> --timeout 30
+--artifact-prefix artifacts/<target>- Fuzz/Corpus/<target>`), the line whose count form caused the timeouts
 [`Tests/ScriptTests/test_fuzz_fallback.py`].
 
 Item payloads are JSON decoded by
