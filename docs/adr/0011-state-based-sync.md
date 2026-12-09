@@ -1029,7 +1029,8 @@ code follows this statement, and nothing else ends a carry).
   stay in its slot, in that carrier's share of the stash, admitted at every pull, until they join, its revocation
   (then R18-1's rule as a retired carrier's), or the person's discard (phase 2). A registry that cannot be read is a
   stop where the sync stands (the registry ports throw: a `StorageFailure` passes through, a wait is a wait, R20-2,
-  anything else is `keyringFailure`), never an empty answer.
+  anything else is the keyring's failure, a stop reported as `stoppedBy == .other`, where PR #24 threw
+  `keyringFailure`), never an empty answer.
 - *When a version may leave.* A version this device's bands held, or that it keeps for them, leaves them only when
   one of these holds, and anything else stays:
   1. the store's row contains it, because its join into that row succeeded here (the row is what is written), or
@@ -1358,8 +1359,9 @@ still holds everything it held; that needs a design.
    again at the next sync, while its author is trusted. A keyring's answer about the vault itself
    (`SyncKeyringError.notPermitted`, asked once before anything is listed, or an error the port does not name,
    `keyring(.other)`) ends the pass with nothing refused, kept aside or remembered (`BandSyncReport.stoppedBy`; review
-   K1-2). A band sealed under a key ID the reader holds for another vault is the bytes' at the production keyring's open
-   and band digest, as R10-2's record is (review K5-1): refused and remembered. 9. *Records of a kind the reader does
+   K1-2). A band sealed under a key ID the reader holds for another vault is the bytes' at the production keyring's
+   open, as R10-2's record is (review K5-1): refused and remembered; at the band digest the same answer is a stop
+   (`checkedBand`, `placedBand`), never remembered. 9. *Records of a kind the reader does
    not carry are kept, every entry side by side* (review findings N5, NEW-2, NEW-6). The reader checks what it can
    unread (U5's ceiling and jump, the band) and keeps each entry byte for byte with the device whose band carried it
    (`BandSyncState.stash`: every entry of that carrier's latest band for the record and kind; a later band of the
@@ -1664,8 +1666,9 @@ still holds everything it held; that needs a design.
   every reader). A key ID the reader holds for another vault is the bytes' (above). Phase 2 may hold such a band by its
   token and the refusal epoch with the keyring's key set in the epoch, so that it is read again only when a key
   arrives. The band-level split (a band sealed under another vault's key is the bytes', `authenticationFailed`, and
-  remembered) is made in the production `BandKeyring`'s `bandOpen` and `bandDigest`, not in `syncOpen`, which the log
-  engine shares (review K5-1, `bandUnderAnotherVaultsKey`).
+  remembered) is made in the production `BandKeyring`'s `bandOpen`, not in `syncOpen`, which the log engine shares
+  (review K5-1, `bandUnderAnotherVaultsKey`); `bandDigest` gives the same answer, which the engine takes as a stop
+  (`checkedBand`, `placedBand`) and never remembers.
 - *A squatted key ID keeps genuine versions aside on the squatted device* (review finding R11-3). Whoever introduces a
   key chooses its public ID, and a removal names the next one before any grant exists, so M (or a member) can make a
   device hold key K′ for another vault before the genuine vault's key K′ arrives; S38 then refuses that key there, and
