@@ -1362,8 +1362,9 @@ skipped this step kept adding bugs to the mechanisms they introduced; rounds tha
   abstracted, misses a checkpoint (it acts before the state it needs exists), leaves asynchronous work unawaited or
   undetected, or sits on unreliable test infrastructure. CI retries a failed app test once (`mise run app:test`), and
   re-runs a failed package test once, alone (`mise run test`, `test:adversarial`), so that a flake whose fix is under
-  way does not block everyone, but a retry is never relied on. Every test that passed only on a retry is reported (a
-  `Flaky test` annotation, a job-summary section, a `flaky-tests.txt`), and its pass counts only if
+  way does not block everyone. A retry is relied on only for a listed test, for at most 14 days, and is never the fix.
+  Every test that passed only on a retry is reported (a `Flaky test` annotation, a job-summary section, a
+  `flaky-tests.txt`), and its pass counts only if
   `mise-tasks/test/known-flakes.txt` names it with the branch or issue fixing its root cause: any other retried pass
   fails the job, and so `Required checks`, with an error telling the author to fix the test or list it. A new flake
   thus blocks the pull request that met it until a root-cause branch exists (listing it is a reviewed line naming that
