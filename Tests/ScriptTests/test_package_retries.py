@@ -1,11 +1,17 @@
 """`mise run test` and `test:adversarial` re-run once, alone, the package tests that failed (mise-tasks/test/rerun.sh,
-mise-tasks/test/rerun.py), and report each that passed only then as flaky; a failure that cannot be pinned to named
-tests is not re-run, and the gates that both frameworks and every adversarial suite ran read the first run.
+mise-tasks/test/rerun.py), and report each that passed only then as flaky; such a pass leaves the task green only for a
+test the known-flakes list names with its root-cause branch, and never for an adversarial test, whose re-run is
+diagnosis; a failure that cannot be pinned to named tests is not re-run, and the gates that both frameworks and every
+adversarial suite ran read the first run.
 
 The fixtures' console lines and xUnit files are trimmed from a real run (Swift 6.4 on Linux, `swift test --parallel
 --xunit-output`, two planted failures): Swift Testing writes `<file stem>-swift-testing.xml`, one `<testsuite>` per
 test product, and its console names a test only by its display name."""
 
+import contextlib
+import datetime
+import importlib.util
+import io
 import json
 import os
 import re
@@ -17,8 +23,16 @@ import support  # noqa: E402
 
 TEST_TASK = os.path.join(support.ROOT, "mise-tasks", "test", "_default")
 ADVERSARIAL_TASK = os.path.join(support.ROOT, "mise-tasks", "test", "adversarial")
+LONG_TASK = os.path.join(support.ROOT, "mise-tasks", "test", "long")
 RERUN = os.path.join(support.ROOT, "mise-tasks", "test", "rerun.py")
+KNOWN_FLAKES = os.path.join(support.ROOT, "mise-tasks", "test", "known-flakes.txt")
+KNOWN_FLAKES_MODULE = os.path.join(support.ROOT, "mise-tasks", "test", "known_flakes.py")
 SUITE_LIST = os.path.join(support.ROOT, "mise-tasks", "test", "adversarial-suites.txt")
+TODAY = datetime.datetime.now(datetime.timezone.utc).date()
+
+
+def days_ago(days):
+    return (TODAY - datetime.timedelta(days=days)).isoformat()
 
 # Each call takes the next run from $STUB_HOME/runs.json: what it prints, its exit status, and the two xUnit files
 # (null: not written). Every call's arguments go to $STUB_HOME/calls.jsonl.
@@ -126,10 +140,14 @@ class PackageRetryTestCase(support.ScriptTestCase):
         self.install("uname", "#!/bin/sh\necho Linux\n")
         self.environment["STUB_HOME"] = self.scratch
         self.write("summary.md", "")
+        # The fixtures' flaky tests, listed with made-up root-cause branches; a test overwrites it to list fewer.
+        self.write("known-flakes.txt",
+                   f"WatchwordSyncTests.AutoSyncPolicyTests/unlock() claude/flake-unlock added={TODAY}\n"
+                   f"WatchwordMatchingTests.ItemRankerTests/testRetailSiteOffersOnlyRetailAccount #42 added={TODAY}\n")
 
     def task(self, script, runs, **usage):
         self.write("runs.json", json.dumps(runs))
-        environment = {"GITHUB_STEP_SUMMARY": self.path("summary.md")}
+        environment = {"GITHUB_STEP_SUMMARY": self.path("summary.md"), "usage_known_flakes": self.path("known-flakes.txt")}
         if script == TEST_TASK:
             environment.update(usage_log="test-output.log", usage_flaky_file="flaky-tests.txt")
         else:
@@ -154,11 +172,78 @@ class PackageTestRetryTests(PackageRetryTestCase):
                                        retry_run((UNLOCK, UNLOCK_TITLE, "Automatic sync policy", True))])
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("::warning title=Flaky test::package tests: WatchwordSyncTests.AutoSyncPolicyTests/unlock() "
-                      "passed only on retry", result.stdout)
+                      "passed only on retry (a known flake; root cause: claude/flake-unlock)", result.stdout)
+        self.assertNotIn("::error", result.stdout)
         self.assertEqual(self.read("flaky-tests.txt"), "package tests: WatchwordSyncTests.AutoSyncPolicyTests/unlock()\n")
         summary = self.read("summary.md")
         self.assertIn("Flaky tests (passed only on retry)", summary)
-        self.assertIn("`WatchwordSyncTests.AutoSyncPolicyTests/unlock()`", summary)
+        self.assertIn("`WatchwordSyncTests.AutoSyncPolicyTests/unlock()`: known flake, root cause `claude/flake-unlock`",
+                      summary)
+
+    def test_the_re_run_writes_no_bytecode_beside_the_scripts(self):
+        """rerun.py loads known_flakes.py by path; under `python3 -I` only -B keeps that import from writing
+        mise-tasks/test/__pycache__ (merge-gate review of PR #26, round 3)."""
+        tasks = self.copy_of_tasks("test")
+        runs = [first_run_failing_unlock(), retry_run((UNLOCK, UNLOCK_TITLE, "Automatic sync policy", True))]
+        result = self.task(os.path.join(tasks, "test", "_default"), runs)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("passed only on retry (a known flake", result.stdout)
+        self.assertNoBytecode(tasks)
+
+    def test_a_retried_pass_of_a_test_not_on_the_list_fails_and_says_what_to_do(self):
+        """A new flake blocks the pull request that met it (merge-gate review of PR #26: otherwise a flake the pull
+        request itself brought goes green with probability 1 - p squared), and is still reported three ways."""
+        self.write("known-flakes.txt", "# nothing listed\n")
+        result = self.task(TEST_TASK, [first_run_failing_unlock(),
+                                       retry_run((UNLOCK, UNLOCK_TITLE, "Automatic sync policy", True))])
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("::error title=Flaky test::package tests: WatchwordSyncTests.AutoSyncPolicyTests/unlock() passed "
+                      "only on retry, which does not count: it is not in " + self.path("known-flakes.txt") +
+                      ". Fix it at its root cause, or add it there with the branch or issue that fixes it", result.stdout)
+        self.assertEqual(self.read("flaky-tests.txt"), "package tests: WatchwordSyncTests.AutoSyncPolicyTests/unlock()\n")
+        self.assertIn("`WatchwordSyncTests.AutoSyncPolicyTests/unlock()`: **not listed: fails the run**",
+                      self.read("summary.md"))
+
+    def test_an_entry_past_its_date_no_longer_counts(self):
+        """Merge-gate review of PR #26, round 2: an entry excused a retried pass for as long as it stayed. Now it
+        counts for 14 days from its date, and a renewal with a reason starts them again."""
+        for line, counts in ((f"added={days_ago(15)}", False), (f"added={days_ago(14)}", True),
+                             (f"added={days_ago(40)} renewed={days_ago(3)} the fix waits on #12", True),
+                             (f"added={days_ago(40)} renewed={days_ago(20)} the fix waits on #12", False)):
+            with self.subTest(line=line):
+                self.write("known-flakes.txt",
+                           f"WatchwordSyncTests.AutoSyncPolicyTests/unlock() claude/flake-unlock {line}\n")
+                for name in ("counter", "calls.jsonl", "summary.md"):
+                    if os.path.exists(self.path(name)):
+                        os.remove(self.path(name))
+                result = self.task(TEST_TASK, [first_run_failing_unlock(),
+                                               retry_run((UNLOCK, UNLOCK_TITLE, "Automatic sync policy", True))])
+                if counts:
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    continue
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("passed only on retry, which does not count: an entry past its date: "
+                              "WatchwordSyncTests.AutoSyncPolicyTests/unlock(): its known-flakes entry is",
+                              result.stdout)
+                self.assertIn("past the 14-day limit. Fix the root cause (claude/flake-unlock) and remove the line, "
+                              f"or renew it: append `renewed={TODAY} <why it is not fixed yet>`", result.stdout)
+                self.assertIn("**listed, but its entry has expired: fails the run**", self.read("summary.md"))
+
+    def test_a_list_that_cannot_be_read_fails_rather_than_counting_as_empty_and_fine(self):
+        for text in ("WatchwordSyncTests.AutoSyncPolicyTests/unlock()\n",
+                     "WatchwordSyncTests.AutoSyncPolicyTests/unlock() not a branch\n", None):
+            with self.subTest(text=text):
+                if text is None:
+                    os.remove(self.path("known-flakes.txt"))
+                else:
+                    self.write("known-flakes.txt", text)
+                for name in ("counter", "calls.jsonl"):
+                    if os.path.exists(self.path(name)):
+                        os.remove(self.path(name))
+                result = self.task(TEST_TASK, [first_run_failing_unlock(),
+                                               retry_run((UNLOCK, UNLOCK_TITLE, "Automatic sync policy", True))])
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("the known-flakes list cannot be used", result.stdout)
 
     def test_the_re_run_selects_exactly_the_failed_tests_without_building(self):
         self.task(TEST_TASK, [first_run_failing_unlock(),
@@ -301,22 +386,57 @@ class UnaccountedFailureTests(PackageRetryTestCase):
 
 
 class AdversarialSuitesAcrossTheRetryTests(PackageRetryTestCase):
-    """An adversarial suite with a failure counts as having run only if its re-run passed; a re-run never makes
-    present a suite the first run did not run to its end."""
+    """A re-run never turns a failed adversarial (security) test green (merge-gate review of PR #26): it runs, for
+    diagnosis, and the task fails whatever it showed. `lockWinsDuringArchiveDerivation`, a known flake, is the test of
+    "lock() always wins": a change that makes the lock lose the race some of the time would otherwise merge with a
+    warning."""
 
-    def test_a_suite_whose_failed_test_passed_on_its_re_run_counts(self):
+    def test_an_adversarial_test_that_passed_on_its_re_run_still_fails_the_task(self):
         retry = {"output": run_started(failed_test(UNLOCK_TITLE, "Automatic sync policy", failed=False), tests=1)
                  + run_started(failed_test(TRUNCATED_TITLE, "Adversarial: encrypted Watchword archive", failed=False),
                                tests=1),
                  "status": 0, "xctest": EMPTY_XCTEST,
                  "swift_testing": xunit(UNLOCK + ("passed",), TRUNCATED + ("passed",))}
         result = self.task(TEST_TASK, [first_run_failing_unlock(adversarial_failure=True), retry])
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("Adversarial suite failed, then passed when its failed tests were re-run: encrypted Watchword "
-                      "archive", result.stdout)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(len(self.calls()), 2, "the re-run ran, for diagnosis")
+        self.assertIn("::error title=Flaky test::package tests: WatchwordAdversarialTests.AdversarialArchiveTests/"
+                      "truncated() passed only on retry, which does not count: an adversarial (security) test",
+                      result.stdout)
+        self.assertIn("::warning title=Flaky test::package tests: WatchwordSyncTests.AutoSyncPolicyTests/unlock() "
+                      "passed only on retry (a known flake", result.stdout)
+        self.assertIn("**adversarial: fails the run**", self.read("summary.md"))
         self.assertEqual(self.read("flaky-tests.txt").splitlines(), [
             "package tests: WatchwordAdversarialTests.AdversarialArchiveTests/truncated()",
             "package tests: WatchwordSyncTests.AutoSyncPolicyTests/unlock()"])
+
+    def test_listing_an_adversarial_test_does_not_make_its_re_run_count(self):
+        self.write("known-flakes.txt",
+                   f"WatchwordAdversarialTests.AdversarialArchiveTests/truncated() claude/flake-x added={TODAY}\n"
+                   f"WatchwordSyncTests.AutoSyncPolicyTests/unlock() claude/flake-unlock added={TODAY}\n")
+        retry = {"output": run_started(failed_test(TRUNCATED_TITLE, "Adversarial: encrypted Watchword archive",
+                                                   failed=False), tests=1),
+                 "status": 0, "xctest": EMPTY_XCTEST, "swift_testing": xunit(TRUNCATED + ("passed",))}
+        first = first_run_failing_unlock(adversarial_failure=True)
+        first["swift_testing"] = xunit(TRUNCATED + ("failed",))
+        first["output"] = first["output"].replace(failed_test(UNLOCK_TITLE, "Automatic sync policy"), "")
+        first["output"] = first["output"].replace("  - WatchwordSyncTests (Swift Testing)\n", "")
+        result = self.task(TEST_TASK, [first, retry])
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("is an adversarial (security) test, which a retry never passes", result.stdout)
+
+    def test_the_suite_check_alone_refuses_a_suite_that_failed_whatever_its_re_run_showed(self):
+        """The same rule, held a second time: check_adversarial_suites, given a re-run log in which the suite passed."""
+        first = first_run_failing_unlock(adversarial_failure=True)["output"]
+        retry = run_started(failed_test(TRUNCATED_TITLE, "Adversarial: encrypted Watchword archive", failed=False),
+                            tests=1)
+        self.write("first.log", first)
+        self.write("retry.log", retry)
+        script = os.path.join(support.ROOT, "mise-tasks", "test", "adversarial-suites.sh")
+        result = self.run_process(["bash", "-c", f'source "{script}"; check_adversarial_suites first.log retry.log'])
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("::error::Adversarial suite failed: encrypted Watchword archive", result.stdout)
+        self.assertIn("diagnosis only", result.stdout)
 
     def test_without_its_re_run_a_failed_suite_is_an_error(self):
         result = self.task(TEST_TASK, [first_run_failing_unlock(adversarial_failure=True)], usage_no_retry="true")
@@ -328,7 +448,7 @@ class AdversarialSuitesAcrossTheRetryTests(PackageRetryTestCase):
                  "swift_testing": xunit(UNLOCK + ("passed",), TRUNCATED + ("passed",))}
         result = self.task(TEST_TASK, [first_run_failing_unlock(adversarial_failure=True), retry])
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn("::error::Adversarial suite failed: encrypted Watchword archive", result.stdout)
+        self.assertIn("truncated() passed only on retry, which does not count: an adversarial", result.stdout)
 
     def test_the_adversarial_task_retries_and_checks_the_same_way(self):
         first = first_run_failing_unlock(adversarial_failure=True)
@@ -338,7 +458,10 @@ class AdversarialSuitesAcrossTheRetryTests(PackageRetryTestCase):
         first["output"] = first["output"].replace("  - WatchwordSyncTests (Swift Testing)\n", "")
         retry = retry_run((TRUNCATED, TRUNCATED_TITLE, "Adversarial: encrypted Watchword archive", True))
         result = self.task(ADVERSARIAL_TASK, [first, retry])
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(result.returncode, 1, "a re-run never passes test:adversarial")
+        self.assertIn("adversarial tests: WatchwordAdversarialTests.AdversarialArchiveTests/truncated() passed only on "
+                      "retry, which does not count: an adversarial (security) test: it failed, then passed when run "
+                      "alone", result.stdout)
         self.assertEqual(self.read("adversarial-flaky-tests.txt"),
                          "adversarial tests: WatchwordAdversarialTests.AdversarialArchiveTests/truncated()\n")
         first_call, retry_call = self.calls()
@@ -354,7 +477,126 @@ class AdversarialSuitesAcrossTheRetryTests(PackageRetryTestCase):
         retry["output"] += '✘ Test "a truncated archive helper" skipped.\n'
         result = self.task(ADVERSARIAL_TASK, [first, retry])
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn("An adversarial test was skipped", result.stdout)
+        self.assertIn("an adversarial (security) test", result.stdout)
+
+
+class LongTaskTests(support.ScriptTestCase):
+    """`test:long` runs the adversarial target once: a failure there is the task's, with no re-run (CLAUDE.md, "Flaky
+    tests are bugs": a re-run never passes a security test)."""
+
+    def test_a_failure_fails_the_task_and_nothing_is_re_run(self):
+        self.install("swift", '#!/bin/sh\necho "$*" >> "$STUB_LOG"\necho "Test run with 900 tests failed"\nexit 1\n')
+        self.write("swift.log", "")
+        result = self.run_process(["bash", LONG_TASK], STUB_LOG=self.path("swift.log"))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(self.read("swift.log"), "test --parallel --filter WatchwordAdversarialTests|LongRunning\n")
+
+
+class KnownFlakesListTests(support.ScriptTestCase):
+    """mise-tasks/test/known-flakes.txt and its parser: strict, so a wrong line is an error and never an empty list."""
+
+    def setUp(self):
+        super().setUp()
+        specification = importlib.util.spec_from_file_location("known_flakes", KNOWN_FLAKES_MODULE)
+        self.module = importlib.util.module_from_spec(specification)
+        specification.loader.exec_module(self.module)
+
+    def load(self, text):
+        return self.module.load(self.write("list.txt", text))
+
+    def test_the_checked_in_list_parses_and_names_a_root_cause_for_each_test(self):
+        entries = self.module.load(KNOWN_FLAKES)
+        for identifier in entries:
+            self.assertFalse(self.module.is_adversarial(identifier), identifier)
+        # In date as of the day it was last written, whatever today is: whether it is in date today is
+        # `audit:known-flakes`'s to say, in the lint job, never a script test's, which would turn red on a fixed day
+        # whatever the change under test (merge-gate review of PR #26, round 3). An empty list is a valid one.
+        if entries:
+            written = max(entry.renewed or entry.added for entry in entries.values())
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(self.module.check(KNOWN_FLAKES, now=written), 0)
+            self.assertIn("none older than 14 days", output.getvalue())
+
+    def test_entries_and_their_matches(self):
+        entries = self.load(f"# a comment\n\nWatchwordSyncTests.A/b(_:) claude/flake-b added={TODAY}\n"
+                            f"WatchwordUITests/OnboardingTests/testUnlock() #7 added={TODAY}\n"
+                            f"WatchwordKitTests.C/d() https://github.com/o/r/issues/12 added={days_ago(30)} "
+                            f"renewed={days_ago(2)} waits on the sync rewrite\n")
+        self.assertEqual(self.module.find(entries, "WatchwordSyncTests.A/b(_:)").cause, "claude/flake-b")
+        self.assertEqual(self.module.find(entries, "OnboardingTests/testUnlock()").cause, "#7",
+                         "xcodebuild's newer form")
+        self.assertIsNone(self.module.find(entries, "WatchwordSyncTests.A/b()"))
+        self.assertIsNone(self.module.find(entries, "A/b(_:)"), "only a whole component after a slash")
+        renewed = self.module.find(entries, "WatchwordKitTests.C/d()")
+        self.assertEqual((renewed.renewed.isoformat(), renewed.reason), (days_ago(2), "waits on the sync rewrite"))
+
+    def test_an_entry_counts_for_14_days_from_its_later_date(self):
+        entries = self.load(f"WatchwordSyncTests.A/b() claude/a added={days_ago(14)}\n"
+                            f"WatchwordSyncTests.A/c() claude/a added={days_ago(15)}\n"
+                            f"WatchwordSyncTests.A/d() claude/a added={days_ago(60)} renewed={days_ago(1)} "
+                            "still open\n")
+        expired = {name for name, entry in entries.items() if self.module.expired(entry)}
+        self.assertEqual(expired, {"WatchwordSyncTests.A/c()"})
+        message = self.module.expiry_message("WatchwordSyncTests.A/c()", entries["WatchwordSyncTests.A/c()"])
+        self.assertIn(f"15 days old (added {days_ago(15)}), past the 14-day limit", message)
+        self.assertIn("Fix the root cause (claude/a)", message)
+
+    def test_the_audit_fails_on_an_expired_entry_and_says_what_to_do(self):
+        """`mise run audit:known-flakes`, in ci.yml's lint job: offline, by date, so an entry nobody renews turns
+        `Required checks` red on every pull request until the flake is fixed or the entry renewed with a reason."""
+        fresh = self.write("fresh.txt", f"WatchwordSyncTests.A/b() claude/a added={TODAY}\n")
+        stale = self.write("stale.txt", f"WatchwordSyncTests.A/b() claude/a added={days_ago(15)}\n")
+        broken = self.write("broken.txt", "WatchwordSyncTests.A/b() claude/a\n")
+        script = [sys.executable, "-I", "-B", KNOWN_FLAKES_MODULE, "check"]
+        result = self.run_process(script + [fresh])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("1 entries, none older than 14 days", result.stdout)
+        result = self.run_process(script + [stale])
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("::error title=Known flake expired::WatchwordSyncTests.A/b(): its known-flakes entry is 15 "
+                      "days old", result.stdout)
+        self.assertIn(f"renew it: append `renewed={TODAY} <why it is not fixed yet>`", result.stdout)
+        result = self.run_process(script + [broken])
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("expected", result.stdout)
+        self.assertEqual(self.run_process(script).returncode, 2)
+        with open(os.path.join(support.ROOT, "mise.toml"), encoding="utf-8") as handle:
+            tasks = handle.read()
+        self.assertIn('run = "python3 -I -B mise-tasks/test/known_flakes.py check '
+                      'mise-tasks/test/known-flakes.txt"', tasks)
+        self.assertRegex(tasks, r'\[tasks\.audit\]\n[^\[]*depends = \[[^\]]*"audit:known-flakes"')
+
+    def test_wrong_lines_are_refused(self):
+        added = f"added={TODAY}"
+        cases = {
+            "WatchwordSyncTests.A/b()\n": "expected",
+            "WatchwordSyncTests.A/b() claude/flake-b\n": "expected",
+            f"WatchwordSyncTests.A/b() claude/flake-b {added} extra\n": "expected",
+            f"WatchwordSyncTests.A/b() main {added}\n": "is not a branch",
+            f"WatchwordSyncTests.A/b() claude/flake b {added}\n": "expected",
+            f"WatchwordAdversarialTests.AdversarialArchiveTests/lockWinsDuringArchiveDerivation() claude/f {added}\n":
+                "adversarial",
+            f"WatchwordSyncTests.A/b() claude/a {added}\nWatchwordSyncTests.A/b() claude/b {added}\n": "listed twice",
+            f"not an identifier claude/a {added}\n": "is not a test identifier",
+            f"WatchwordSyncTests.A/b(); claude/a {added}\n": "is not a test identifier",
+            "WatchwordSyncTests.A/b() claude/a added=2026-13-01\n": "is not a date",
+            "WatchwordSyncTests.A/b() claude/a added=26-1-1\n": "expected `added=YYYY-MM-DD`",
+            f"WatchwordSyncTests.A/b() claude/a added={(TODAY + datetime.timedelta(days=2)).isoformat()}\n":
+                "is in the future",
+            f"WatchwordSyncTests.A/b() claude/a {added} renewed={TODAY}\n": "expected",
+            f"WatchwordSyncTests.A/b() claude/a {added} renewed={days_ago(1)} why\n": "renewed before it was added",
+            f"WatchwordSyncTests.A/b() claude/a {added} later={TODAY} why\n": "expected `renewed=YYYY-MM-DD`",
+            f"WatchwordSyncTests.A/b() claude/a {added} renewed={TODAY} {'x' * 301}\n": "at most 300 characters",
+        }
+        for text, message in cases.items():
+            with self.subTest(text=text):
+                with self.assertRaises(self.module.ListError) as raised:
+                    self.load(text)
+                self.assertIn(message, str(raised.exception))
+
+    def test_a_missing_list_is_an_error(self):
+        with self.assertRaises(self.module.ListError):
+            self.module.load(self.path("absent.txt"))
 
 
 class RerunHelperTests(support.ScriptTestCase):
@@ -365,7 +607,7 @@ class RerunHelperTests(support.ScriptTestCase):
         self.write("run.xunit-swift-testing.xml", swift_testing)
         if xctest is not None:
             self.write("run.xunit.xml", xctest)
-        return self.run_process([sys.executable, "-I", RERUN, "plan", "--log", log, "--xunit",
+        return self.run_process([sys.executable, "-I", "-B", RERUN, "plan", "--log", log, "--xunit",
                                  self.path("run.xunit.xml"), "--ids", self.path("ids.txt")])
 
     def test_nested_types_match_either_separator(self):

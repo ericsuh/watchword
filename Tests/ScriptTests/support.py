@@ -180,12 +180,27 @@ def workflow_script(step_name, workflow=WORKFLOW):
     return textwrap.dedent("\n".join(body)) + "\n"
 
 
+def linked_scratch(add_cleanup, prefix):
+    """A new temporary directory, named through a symbolic link to it, both removed when the test (or class) ends.
+    On macOS $TMPDIR is under /var, a link to /private/var, so a path a test builds and the same path resolved differ;
+    on Linux they did not, and two tests that compared one with the other passed here and failed on a Mac (PR #26).
+    The link gives every machine the Mac's case. The rule it holds the tests to: a script compares paths only after
+    resolving them (realpath), and a test expects a path in the form the script means it, the one it was given or the
+    resolved one, never whichever its own temporary directory happens to be. add_cleanup is a test's addCleanup, or a
+    class's addClassCleanup."""
+    real = tempfile.mkdtemp(prefix=prefix)
+    add_cleanup(shutil.rmtree, real, ignore_errors=True)
+    link = real + "-link"
+    os.symlink(real, link)
+    add_cleanup(os.unlink, link)
+    return link
+
+
 class ScriptTestCase(unittest.TestCase):
     """A scratch directory with a `bin` of stand-in tools that comes first on PATH."""
 
     def setUp(self):
-        self.scratch = tempfile.mkdtemp(prefix="watchword-script-test-")
-        self.addCleanup(shutil.rmtree, self.scratch, ignore_errors=True)
+        self.scratch = linked_scratch(self.addCleanup, "watchword-script-test-")
         self.bin = os.path.join(self.scratch, "bin")
         os.mkdir(self.bin)
         self.environment = {
@@ -200,6 +215,22 @@ class ScriptTestCase(unittest.TestCase):
 
     def path(self, *parts):
         return os.path.join(self.scratch, *parts)
+
+    def copy_of_tasks(self, *directories):
+        """Copies mise-tasks/<directory> for each directory into the scratch directory, for a test that must see
+        what a run leaves beside the scripts (the real tree's __pycache__ may already hold what this run would
+        write)."""
+        for directory in directories:
+            shutil.copytree(os.path.join(ROOT, "mise-tasks", directory), self.path("mise-tasks", directory),
+                            ignore=shutil.ignore_patterns("__pycache__"))
+        return self.path("mise-tasks")
+
+    def assertNoBytecode(self, root):
+        """Under `python3 -I`, PYTHONDONTWRITEBYTECODE is ignored (-I implies -E): a task that loads a module by path
+        must pass -B, or the import writes __pycache__ beside the scripts (merge-gate review of PR #26, round 3)."""
+        written = [os.path.join(where, name) for where, names, _ in os.walk(root) for name in names
+                   if name == "__pycache__"]
+        self.assertEqual(written, [], "a task wrote bytecode beside its scripts")
 
     def install(self, name, text):
         """Puts an executable stand-in called name on PATH."""

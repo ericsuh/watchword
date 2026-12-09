@@ -8,7 +8,7 @@ rm -rf .build Fuzz/.build TestResults Screenshots Apps/Watchword.xcodeproj cover
   test-output.retry.log adversarial.retry.log test-output*.xml adversarial*.xml test-output.retry-ids.txt \
   adversarial.retry-ids.txt flaky-tests.txt adversarial-flaky-tests.txt mutation-results.json mutation-results.logs
 # The warm slots of `mise run test:mutate`, outside the checkout (any a running mutation check holds are kept).
-if [ -f mise-tasks/test/mutate.py ]; then PYTHONDONTWRITEBYTECODE=1 python3 -I mise-tasks/test/mutate.py --clean-slots \
+if [ -f mise-tasks/test/mutate.py ]; then python3 -I -B mise-tasks/test/mutate.py --clean-slots \
   || echo "warning: test:mutate's warm slots were not removed"; fi
 # XcodeGen writes Info.plists and entitlements next to the sources; remove only the untracked, ignored ones.
 git ls-files -z --others --ignored --exclude-standard -- 'Apps/*Info*.plist' 'Apps/*.entitlements' \

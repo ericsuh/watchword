@@ -2,11 +2,14 @@
 #MISE description="Run the adversarial security suite alone and check every area's suite ran"
 #USAGE flag "--log <file>" default="adversarial.log" help="Where to keep a copy of the test output (the re-run's goes to <stem>.retry.log, the xUnit files beside it)"
 #USAGE flag "--flaky-file <file>" default="adversarial-flaky-tests.txt" help="Where to list the tests that passed only on their re-run (written only if there are any)"
+#USAGE flag "--known-flakes <file>" help="The tests whose pass on the re-run may leave the task green (default mise-tasks/test/known-flakes.txt); any other, and every adversarial test, fails it. Every test here is adversarial, so no re-run passes this task"
 #USAGE flag "--no-retry" help="Do not re-run the tests that failed: one run, its result"
 #
 # The adversarial-tests CI job (docs/04-test-plan.md §6): the security suite on its own, so a regression shows up as
-# its own red check. A test that fails is run once more, alone, as in `test` (rerun.sh): passing then, it is named
-# as flaky and the task passes; a suite with a failure counts as having run only if its re-run passed.
+# its own red check. A test that fails is run once more, alone, as in `test` (rerun.sh), for diagnosis only: the log
+# and the `Flaky test` error then say whether it failed again or passed alone, and the task fails either way. A
+# nondeterministic failure of a security test may be the violation it checks for ("lock() always wins" is one such
+# test), so a re-run never turns it green (CLAUDE.md, "Flaky tests are bugs").
 set -euo pipefail
 
 log="$usage_log"
@@ -31,8 +34,9 @@ if grep -Eq "Test run with 0 tests|Executed 0 tests" "$log"; then
 fi
 
 # Every adversarial area's @Suite must have run (adversarial-suites.txt says why), and none of its tests may have
-# been skipped: a suite of disabled tests still reports as passed. Both read the first run; a suite that failed there
-# counts only if its re-run passed, and no_skipped_tests reads the re-run too.
+# been skipped: a suite of disabled tests still reports as passed. Both read the first run (a suite that failed there
+# is an error, its re-run notwithstanding), and no_skipped_tests reads the re-run too. Reached after a re-run only if
+# retry_failed_tests passed, which it never does for an adversarial test: kept so the rule holds in two places.
 # shellcheck source=adversarial-suites.sh
 source "$here/adversarial-suites.sh"
 check_adversarial_suites "$log" ${retry_log:+"$retry_log"}

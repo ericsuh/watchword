@@ -273,9 +273,9 @@ gates a merge; `ci.yml` does.
 
 Each gate runs what its `ci.yml` job runs: `test` is the package-tests job (`audit:dependencies`, `build -v`,
 `test --coverage`), `build:strict` is the strict-memory-safety job (`build:strict --require`, then `audit:unsafe`),
-`lint` is the lint job (`lint`, then `test:scripts`, `audit:actions` and `audit:mise-pins`), `app:release` is the
-release-build job (the Release configuration built and read for Debug-only facilities), and `build`, `test:adversarial` and `app:test` are their own
-job's step. The exceptions: a filtered `test`
+`lint` is the lint job (`lint`, then `test:scripts`, `audit:actions`, `audit:mise-pins` and
+`audit:known-flakes`), `app:release` is the release-build job (the Release configuration built and read for
+Debug-only facilities), and `build`, `test:adversarial` and `app:test` are their own job's step. The exceptions: a filtered `test`
 runs only the matching tests, without coverage or the audit and build steps; `app:test` omits the iOS leg's
 best-effort AutoFill step; and `check` has no `ci.yml` job, being `mise.toml`'s local aggregate. A request that
 cannot mean what it says is refused before anything builds: a filter that starts with `-` or is given to a gate
