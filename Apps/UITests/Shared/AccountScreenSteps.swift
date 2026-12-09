@@ -554,8 +554,15 @@ extension XCUIApplication {
     }
 
     /// Replaces what the field with `identifier` holds by `text`, once it holds keyboard focus (`focus`). On macOS the
-    /// text is selected and deleted; on iOS it is deleted from the caret, which the one tap that gave the focus put at
-    /// the end (an empty field reports its placeholder as its value, so a few deletions too many are harmless).
+    /// text is selected and deleted. On iOS it is deleted backwards from the caret, at least as many times as the
+    /// field has characters (an empty field reports its placeholder as its value, so deletions too many are harmless),
+    /// which empties the field only if the caret is at its end. Nothing here puts it there: `focus` taps the field's
+    /// centre, and only when the focus is not in it already, so the caret is at the end for an empty field, for a
+    /// secure field (which clears when it is edited again), and for text shorter than half the field, and anywhere
+    /// otherwise. So that is checked, not assumed (docs/04-test-plan.md §5, "a step acts only on state it has checked
+    /// is there"): the field must read empty (its value empty or its placeholder) within five seconds of the
+    /// deletions, or the step fails with the tree before typing, instead of leaving the old text's start in front of
+    /// the new. Every call site's field holds a short name or a secure field's text.
     func replaceText(
         in identifier: String, with text: String, as type: XCUIElement.ElementType = .textField,
         file: StaticString = #filePath, line: UInt = #line
@@ -567,6 +574,17 @@ extension XCUIApplication {
                 field.typeKey(.delete, modifierFlags: [])
             #else
                 field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: max(value.count, 20)))
+                let deadline = Date().addingTimeInterval(5)
+                while let left = field.value as? String, !left.isEmpty, left != field.placeholderValue {
+                    guard Date() < deadline else {
+                        attachTree("replace text in \(identifier)", target: identifier)
+                        XCTFail(
+                            "\(identifier) still holds text after deleting: the caret was not at its end",
+                            file: file, line: line)
+                        return
+                    }
+                    _ = XCTWaiter().wait(for: [XCTestExpectation(description: "a quarter of a second")], timeout: 0.25)
+                }
             #endif
         }
         field.typeText(text)

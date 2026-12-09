@@ -229,6 +229,10 @@ with password re-entry, import of 1PUX/CSV fixtures.
     condition, the field's or a descendant's `hasKeyboardFocus`: the field's own flag stays false on an iOS
     simulator for the secure fields of the account screens' forms, whose focus is on an element inside (the helper
     this replaces re-tapped such a field three times and sent the keys anyway, in nearly every passing iOS leg).
+    `replaceText` on iOS deletes backwards from the caret, which is at the end only for an empty field, a secure field
+    (cleared when edited again) or text shorter than half the field (the focusing tap is at its centre, and there is
+    none when the focus is already in it); so after the deletions the field must read empty or its placeholder, or the
+    step fails before typing, rather than leaving the old text's start in front of the new.
   - **"Shown" means on screen, never `exists`, and hittable only for what a step acts on** (`expectShown`, which
     reveals with `.onScreen`: the element's middle inside the visible area and, on iOS, not under the keyboard). A
     grouped form on iOS builds rows only near the visible area: a row below the fold does not exist until scrolled to
