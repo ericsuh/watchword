@@ -6,8 +6,10 @@ leg of the package tests was cancelled by the platform after 33 minutes without 
 matrix job's result was still `success`, and the gate went green (docs/06-adversarial-review.md Z119). The step tested
 here asks the API for every job of the run attempt instead, and holds them to a list of the jobs it expects."""
 
+import itertools
 import json
 import os
+import random
 import re
 import subprocess
 import sys
@@ -157,7 +159,15 @@ class RequiredChecksTests(support.ScriptTestCase):
     CAPACITY = "no newer push cancelled them: GitHub-hosted runner capacity did"
     OLDER_RERUN = "a re-run of an older run of this branch did"
     UNLESS = "This is the branch's newest run: unless someone cancelled it on purpose, re-run the failed jobs"
-    UNKNOWN = "this run's branch could not be read or its runs listed, so the gate cannot tell which"
+    # When the gate cannot tell, it says why, in words true of that case (merge-gate review of PR #29, round 5: one
+    # sentence said "could not be read or its runs listed" when the runs were listed and this run was not among them),
+    # and names a person's cancel as the no-newer-run verdict does.
+    UNKNOWN = "so the gate cannot tell which"
+    UNREAD = "this run's branch could not be read"
+    NO_HEAD = "the API gives this run no head repository or branch"
+    UNLISTED = "this workflow's runs of this branch could not be listed"
+    NOT_ON_PAGE = "this run is not among the first 100 runs listed for its branch"
+    PERSON = "or a person cancelled the run (re-run the failed jobs unless that was on purpose)"
     OTHERS_PASSED = "Every other job succeeded, but"
     NONE_RAN = "No job of this run ran: all"
     NEVER_GOT_A_RUNNER = "never got a runner"
@@ -194,9 +204,10 @@ class RequiredChecksTests(support.ScriptTestCase):
                 "event": event, "head_branch": branch,
                 "head_repository": None if repository is None else {"full_name": repository}}
 
-    def check_with_runs(self, jobs, runs=(), own=None, omit=(), attempt=1):
+    def check_with_runs(self, jobs, runs=(), own=None, omit=(), attempt=1, listed=None):
         """The listing, then this attempt as `actions/runs/{id}/attempts/{n}` describes it (a pull request run on
-        BRANCH unless `own` says otherwise), then the branch's runs of the workflow: this one and `runs`. `omit` leaves
+        BRANCH unless `own` says otherwise), then the branch's runs of the workflow: `runs` and then this one, or
+        `listed` exactly, in its order, when given. `omit` leaves
         "attempt" or "runs" unanswered, as a request that fails. For a later attempt the attempt endpoint's
         `created_at` is the attempt's, as GitHub gives it (run 43819230576: 06:47:44 for attempt 1, 07:56:57 for
         attempt 2), and the listing's is the run's."""
@@ -210,7 +221,7 @@ class RequiredChecksTests(support.ScriptTestCase):
         responses = {
             listing: self.page(jobs),
             endpoint: described,
-            branch_runs: {"total_count": len(runs) + 1, "workflow_runs": [*runs, own]},
+            branch_runs: {"total_count": len(runs) + 1, "workflow_runs": [*runs, own] if listed is None else listed},
         }
         for name in omit:
             del responses[{"attempt": endpoint, "runs": branch_runs}[name]]
@@ -355,23 +366,35 @@ class RequiredChecksTests(support.ScriptTestCase):
         self.assertNotIn(self.NEVER_GOT_A_RUNNER, result.stdout)
         self.assert_no_rerun_advice(result)
 
-    def test_when_the_runs_cannot_be_listed_both_causes_are_named(self):
-        """The gate asks the API twice more; if it cannot tell, it names both causes, the words on the job's page that
-        tell them apart and the remedy of each, and says it could not tell. The verdict is red either way."""
+    def test_when_the_gate_cannot_tell_every_cause_is_named_with_why(self):
+        """The gate asks the API twice more; if it cannot tell, it names every cause (runner capacity, another run of
+        the branch, a person), the words on the job's page that tell them apart and the remedy of each, and says what it
+        could not do, in words true of that case and no other's. The verdict is red either way."""
         later = "2026-11-17T21:30:00Z"
         cases = {
-            "this attempt not answered": {"omit": ("attempt",)},
-            "the branch's runs not answered": {"omit": ("runs",)},
-            "this run not on the page": {"own": self.run_entry(44175108735, STARTED), "drop_self": True},
-            "this attempt has no branch": {"own": self.run_entry(44175108735, STARTED, branch=None), "asks": False},
+            "this attempt not answered": {"omit": ("attempt",), "why": self.UNREAD},
+            "the branch's runs not answered": {"omit": ("runs",), "why": self.UNLISTED},
+            # The runs were listed, an older one among them, but this run was not on the page.
+            "this run not on the page": {
+                "own": self.run_entry(44175108735, STARTED),
+                "drop_self": True,
+                "why": self.NOT_ON_PAGE,
+            },
+            "this attempt has no branch": {
+                "own": self.run_entry(44175108735, STARTED, branch=None),
+                "asks": False,
+                "why": self.NO_HEAD,
+            },
             # A deleted fork: no head repository. Another run without one, on a branch of the same name, is not the
             # same head, and a missing field matches nothing.
             "this attempt has no head repository": {
                 "own": self.run_entry(44175108735, STARTED, repository=None),
                 "runs": [self.run_entry(44200000001, later, repository=None)],
                 "asks": False,
+                "why": self.NO_HEAD,
             },
         }
+        reasons = {self.UNREAD, self.NO_HEAD, self.UNLISTED, self.NOT_ON_PAGE}
         for label, case in cases.items():
             for jobs, lead in ((self.all_unrun(), self.NONE_RAN), (self.jobs(**{CANCELLED_LEG: ("completed",
                     "cancelled", False)}), self.OTHERS_PASSED)):
@@ -380,7 +403,10 @@ class RequiredChecksTests(support.ScriptTestCase):
                         responses = {
                             LISTING: self.page(jobs),
                             ATTEMPT: dict(case["own"], workflow_id=WORKFLOW_ID),
-                            f"{RUNS}?branch=claude%2Fa-branch&per_page=100": {"total_count": 0, "workflow_runs": []},
+                            f"{RUNS}?branch=claude%2Fa-branch&per_page=100": {
+                                "total_count": 1,
+                                "workflow_runs": [self.run_entry(44100000000, "2026-11-17T20:00:00Z")],
+                            },
                         }
                         result = self.run_step(responses)
                     else:
@@ -390,12 +416,17 @@ class RequiredChecksTests(support.ScriptTestCase):
                     self.assert_fails(
                         result,
                         lead,
-                        self.UNKNOWN,
+                        f"{case['why']}, {self.UNKNOWN}",
                         '"The job was not acquired by Runner of type hosted": re-run the failed jobs',
                         '"Canceling since a higher priority waiting request ... exists": if the branch has a newer run'
                         " there is nothing to re-run, see that run; if not, re-run the failed jobs",
+                        f"{self.PERSON}; {case['why']}",
                         "is not a job that passed",
                     )
+                    self.assertIn(case["why"], self.errors(result)[0])
+                    for other in reasons - {case["why"]}:
+                        self.assertNotIn(other, result.stdout)
+                    self.assertNotIn("the gate did not look", result.stdout)
                     self.assertNotIn(self.UNLESS, result.stdout)
                     self.assertNotIn(self.SUPERSEDED, result.stdout)
                     self.assertNotIn(self.OLD_HEADLINE, result.stdout)
@@ -480,6 +511,40 @@ class RequiredChecksTests(support.ScriptTestCase):
         self.assertNotIn(self.SUPERSEDED, result.stdout)
         result = self.check_with_runs(unrun, [self.run_entry(100000000000, STARTED)])
         self.assert_fails(result, "Run 100000000000 of this workflow", self.SUPERSEDED)
+
+    def test_the_run_that_counts_is_the_newest_whatever_the_listing_order(self):
+        """GitHub does not document the order of a workflow's runs (newest first today). With two runs of the branch
+        newer than this one, the gate named the first newer one listed, so a listing oldest first sent the reader to a
+        run that was itself superseded (merge-gate review of PR #29, round 5). It names the greatest id, whatever the
+        order: every permutation of an older run, two newer ones and this one, then a newer id of another length and a
+        greater id of another kind (a push, which is not this pull request's group), in several orders."""
+        unrun = self.jobs(**{CANCELLED_LEG: ("completed", "cancelled", False)})
+        own = self.run_entry(44175108735, STARTED)
+        older = self.run_entry(44100000000, "2026-11-17T20:00:00Z")
+        between = self.run_entry(44175108740, "2026-11-17T21:00:00Z")
+        newest = self.run_entry(44175108799, "2026-11-17T22:00:00Z")
+        for listed in itertools.permutations([older, between, newest, own]):
+            with self.subTest(order=[run["id"] for run in listed]):
+                result = self.check_with_runs(unrun, listed=list(listed))
+                errors = self.errors(result)
+                self.assertTrue(errors[0].startswith("Run 44175108799 of this workflow, for the same"), errors[0])
+                self.assertIn("run 44175108799 is the one that counts", errors[0])
+                self.assertNotIn("44175108740", result.stdout)
+                self.assert_no_rerun_advice(result)
+        longer = self.run_entry(100000000000, "2026-11-17T23:00:00Z")
+        push = self.run_entry(200000000000, "2026-11-17T23:30:00Z", event="push")
+        runs = [between, newest, longer, push, older, own]
+        shuffled = [runs, runs[::-1]]
+        for seed in range(3):
+            order = list(runs)
+            random.Random(seed).shuffle(order)
+            shuffled.append(order)
+        for listed in shuffled:
+            with self.subTest(order=[run["id"] for run in listed]):
+                result = self.check_with_runs(unrun, listed=listed)
+                self.assertIn("run 100000000000 is the one that counts", self.errors(result)[0])
+                for other in ("44175108740", "44175108799", "200000000000"):
+                    self.assertNotIn(other, result.stdout)
 
     def test_a_fork_s_run_and_a_push_run_are_superseded_by_their_own_kind(self):
         later = "2026-11-17T21:30:00Z"
@@ -577,7 +642,8 @@ class RequiredChecksTests(support.ScriptTestCase):
 
     def test_a_run_whose_jobs_are_all_still_queued_is_asked_about(self):
         """Every job queued with no runner when the gate starts: with a newer run, superseded; with none, the causes
-        and the remedy, without saying they were cancelled or that any job failed; unable to look, both causes."""
+        and the remedy, without saying they were cancelled or that any job failed; unable to look, every cause and
+        what the gate could not do."""
         queued = tuple((name, "queued", None) for name in self.expected)
         newer = self.run_entry(48236137266, "2026-12-09T05:27:20Z")
         result = self.check_with_runs(self.gate_listing(queued), [newer])
@@ -603,7 +669,7 @@ class RequiredChecksTests(support.ScriptTestCase):
 
         result = self.check_with_runs(self.gate_listing(queued), omit=("runs",))
         errors = self.assert_bounded(result, lead, self.expected)
-        self.assertIn(self.UNKNOWN, errors[0])
+        self.assertIn(f"{self.PERSON}; {self.UNLISTED}, {self.UNKNOWN}", errors[0])
         self.assertNotIn(self.SUPERSEDED, result.stdout)
 
     def test_a_job_that_had_not_started_beside_passing_jobs_is_named_as_such(self):
@@ -662,16 +728,24 @@ class RequiredChecksTests(support.ScriptTestCase):
                 self.assertEqual(errors[1], f'Job "{failed}" did not succeed: status completed, conclusion failure')
                 self.assert_no_rerun_advice(result)
 
-    def test_the_first_step_points_at_no_failure_it_cannot_see(self):
-        """`needs.*.result` says only that a job failed, was cancelled or was skipped: a cancelled job's own check has
-        no failure, so the line must not send the reader to one (merge-gate review of PR #29, round 4)."""
+    def test_the_first_step_says_no_more_than_needs_shows(self):
+        """`needs.<job_id>.result` is success, failure, cancelled or skipped ("Possible values are", GitHub's contexts
+        reference, the `needs` context): a cancelled job's own check has no failure, so the line must not send the
+        reader to one (merge-gate review of PR #29, round 4); a result is never "had not finished", and for an ordinary
+        failure the next step gives a status and a conclusion, not a cause, so the line names neither (round 5)."""
         step = next(step for step in self.job["steps"] if step.get("name") == "Fail unless every gate job succeeded")
         self.assertIn(
-            '"::error::A required job failed, was cancelled, was skipped or had not finished: the next step says which,'
-            ' and why"',
+            '"::error::A required job failed, was cancelled or was skipped: the next step names each job that did not'
+            ' succeed"',
             step["run"],
         )
-        self.assertNotIn("has the failure", step["run"])
+        tested = re.findall(r"contains\(needs\.\*\.result, '([a-z]+)'\)", step["if"])
+        self.assertEqual(tested, ["failure", "cancelled", "skipped"])
+        line = re.search(r'"::error::([^"]*)"', step["run"]).group(1)
+        for word in ("failed", "was cancelled", "was skipped"):
+            self.assertIn(word, line)
+        for word in ("has the failure", "had not finished", "not started", "why", "because"):
+            self.assertNotIn(word, step["run"])
 
     def test_runner_supply_is_named_only_when_every_other_job_passed(self):
         """A job that never ran beside one that failed, or beside a listing the gate cannot vouch for, is named, but

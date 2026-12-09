@@ -1394,15 +1394,16 @@ granted) tell them apart. A job still unfinished with no runner when the gate st
 jobs `queued` for a few seconds after `needs:` counts them done) "had not started" and is named among those that never
 ran, after real failures. So, once failed with a job cancelled or unfinished, the step asks for the branch's runs of the
 workflow: with a newer one (by run ID, which a re-run keeps; never by `run_started_at`, which a re-run resets, nor the
-attempt's `created_at`) it says the run is superseded and that there is nothing to re-run; with none, and only never-ran
-or not-started jobs failing, it names runner capacity, an older run's re-run or a person's cancel and says to re-run
-unless someone cancelled it; if it cannot look, or this run's head repository or branch is missing, it names both
-causes and how to tell them. That run-level line is
-the step's first error, and it prints ten at most (GitHub annotates a step's first ten only): one a job after it, eight
-and a count past nine, every job's line once in the log and all in the job summary. It never advises
-re-running a superseded run, never says "every other job succeeded" when none did, and the verdict stays red whatever
-it finds (`docs/08-repository-hardening.md` §5). A job or matrix leg added, renamed or removed in `ci.yml` is added to `EXPECTED` and `needs:` in
-the same change; `test_required_checks.py` fails until it is. Everything Xcode-, AppKit- or
+attempt's `created_at`) it says the run is superseded, that there is nothing to re-run, and which run counts (the
+greatest ID, in whatever order they are listed); with none, and only never-ran or not-started jobs failing, it names
+runner capacity, an older run's re-run or a person's cancel and says to re-run unless someone cancelled it; if it cannot
+tell (a request fails, this run's head repository or branch is missing, or this run is not among the first 100 listed),
+it names all three causes, how to tell them apart and their remedies, and which of those kept it from looking. That
+run-level line is the step's first error, and it prints ten at most (GitHub annotates a step's first ten only): one a
+job after it, eight and a count past nine, every job's line once in the log and all in the job summary. It never advises
+re-running a superseded run, never says "every other job succeeded" when none did, and the verdict stays red whatever it
+finds (`docs/08-repository-hardening.md` §5). A job or matrix leg added, renamed or removed in `ci.yml` is added to
+`EXPECTED` and `needs:` in the same change; `test_required_checks.py` fails until it is. Everything Xcode-, AppKit- or
 screen-dependent runs on `xcode-27`; only the Xcode 16.4 floor leg stays on `macos-15`. Each step after checkout and Xcode selection is
 `mise run <task>`; put new CI logic in a task, not inline in a workflow. `security-nightly.yml` — long randomised
 runs, the libFuzzer harness in `Fuzz/` (`mise run fuzz`), and the audit that every `uses:` is a 40-hex
@@ -1461,9 +1462,8 @@ Supply-chain rules that apply to edits in `.github/`:
   (`pull-requests: write` in `claude-pr.yml` and in `screenshots.yml`'s `comment`) check out and run nothing from
   the pull request; a job that runs the pull request's code never holds a write token. `ci.yml`'s `required` adds
   `actions: read` (read-only: to list its own run attempt's jobs and, once failed with a job cancelled or unfinished, to
-  read the attempt and the workflow's runs of its branch; that workflow ID and branch come from the API, the ID goes
-  into the path only as digits, the branch only as a `-f` query field, and neither is printed) and checks nothing out
-  either.
+  read the attempt and the workflow's runs of its branch; the workflow ID and branch come from the API, the ID only as
+  digits in the path, the branch only as a `-f` query field, and neither is printed) and checks nothing out either.
 - Xcode selection goes through `.github/scripts/select-xcode.sh`, not a third-party action.
 - Build tools reach CI only through mise with `MISE_LOCKED=1`, so every tool needs a `mise.lock` entry
   (URL and SHA-256). Bump a tool by editing `mise.toml` and running

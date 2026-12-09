@@ -324,16 +324,18 @@ jobs:
       actions: read
     steps:
       # GitHub-side plumbing with nothing to reproduce locally, so an expression rather than a mise task; each job it
-      # gates names its own. A job result is one of success, failure, cancelled or skipped. It is not enough alone: a
-      # matrix job's result can be `success` with a leg the platform cancelled before it started (run 44175108735),
-      # which is what the next step is for. Its line says no more than `needs` shows: a cancelled or skipped job has
-      # no failure to point at, and which jobs and why is the next step's to say.
+      # gates names its own. A job result is one of success, failure, cancelled or skipped ("Possible values are",
+      # https://docs.github.com/en/actions/reference/workflows-and-actions/contexts#needs-context). It is not enough
+      # alone: a matrix job's result can be `success` with a leg the platform cancelled before it started (run
+      # 44175108735), which is what the next step is for. Its line says no more than `needs` shows, the three results
+      # it tests for, and promises no cause: a cancelled or skipped job has no failure to point at, and the next step
+      # names each job that did not succeed.
       - name: Fail unless every gate job succeeded
         if: >-
           contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
           || contains(needs.*.result, 'skipped')
         run: |
-          echo "::error::A required job failed, was cancelled, was skipped or had not finished: the next step says which, and why"
+          echo "::error::A required job failed, was cancelled or was skipped: the next step names each job that did not succeed"
           exit 1
 
       # Every job of this run attempt, as the API lists them: one entry for each matrix leg, whatever became of it.
@@ -481,34 +483,45 @@ jobs:
             # at least as wide as the concurrency group (`CI-<ref>`), so a run that superseded this one is not missed.
             # The two requests take the workflow id and branch from the first answer: the id only as digits, in the
             # path; the branch only as a query field (one argv word, which gh URL-encodes), never printed. Only a run id
-            # of the second answer is printed, once it is digits. If either request fails, this run's head repository or
-            # branch is missing, or the page does not reach this run, the gate says it cannot tell.
-            newer="" looked="" number='^[1-9][0-9]{0,19}$'
+            # of the second answer is printed, once it is digits. The run named is the greatest matching id, compared
+            # with every one listed: GitHub does not document the order of that listing (newest first today), so naming
+            # the first newer one would rest on it. If either request fails, this run's head repository or branch is
+            # missing, or the page does not reach this run, the gate says which (`unknown`, empty only once this run is
+            # found on the page) and that it cannot tell.
+            newer="" unknown="the gate did not look for a newer run" number='^[1-9][0-9]{0,19}$'
+            # Whether $1 is greater than $2 as a number, without arithmetic that a 20-digit value would overflow:
+            # longer, or as long and greater digit by digit (neither has a leading zero; every locale orders 0 to 9).
+            greater() {
+              [ "${#1}" -gt "${#2}" ] || { [ "${#1}" -eq "${#2}" ] && [[ "$1" > "$2" ]]; }
+            }
             if [ $((cancelled + unfinished)) -gt 0 ]; then
               # Kind, head repository and branch, each "-" when missing (never empty: `read` with a tab IFS merges
               # empty fields).
               key='(if .event == "pull_request" then "pr" else "ref" end),
                 ((.head_repository.full_name // "") | if . == "" then "-" else . end),
                 ((.head_branch // "") | if . == "" then "-" else . end)'
+              unknown="this run's branch could not be read"
               if own=$(gh api "repos/$REPO/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT" \
                   --jq "[.workflow_id, $key] | @tsv") \
                 && IFS=$'\t' read -r workflow kind head branch <<<"$own" \
-                && [[ "$workflow" =~ ^[0-9]{1,20}$ && "$head" != - && "$branch" != - ]] \
-                && runs=$(gh api --method GET "repos/$REPO/actions/workflows/$workflow/runs" -f branch="$branch" \
-                  -f per_page=100 --jq "(.workflow_runs // [])[] | [.id, $key] | @tsv"); then
-                while IFS=$'\t' read -r id their_kind their_head their_branch; do
-                  [[ "$id" =~ $number ]] || continue
-                  if [ "$id" = "$RUN_ID" ]; then
-                    looked=yes
-                  elif [ -z "$newer" ] && [ "$their_kind $their_head $their_branch" = "$kind $head $branch" ]; then
-                    # Greater as a number, without arithmetic that a 20-digit value would overflow: longer, or as long
-                    # and greater digit by digit (neither has a leading zero; every locale orders 0 to 9).
-                    if [ "${#id}" -gt "${#RUN_ID}" ] || { [ "${#id}" -eq "${#RUN_ID}" ] && [[ "$id" > "$RUN_ID" ]]; }
-                    then
+                && [[ "$workflow" =~ ^[0-9]{1,20}$ ]]; then
+                if [ "$head" = - ] || [ "$branch" = - ]; then
+                  unknown="the API gives this run no head repository or branch"
+                elif runs=$(gh api --method GET "repos/$REPO/actions/workflows/$workflow/runs" -f branch="$branch" \
+                    -f per_page=100 --jq "(.workflow_runs // [])[] | [.id, $key] | @tsv"); then
+                  unknown="this run is not among the first 100 runs listed for its branch"
+                  while IFS=$'\t' read -r id their_kind their_head their_branch; do
+                    [[ "$id" =~ $number ]] || continue
+                    if [ "$id" = "$RUN_ID" ]; then
+                      unknown=""
+                    elif [ "$their_kind $their_head $their_branch" = "$kind $head $branch" ] \
+                      && greater "$id" "$RUN_ID" && { [ -z "$newer" ] || greater "$id" "$newer"; }; then
                       newer=$id
                     fi
-                  fi
-                done <<<"$runs"
+                  done <<<"$runs"
+                else
+                  unknown="this workflow's runs of this branch could not be listed"
+                fi
               fi
             fi
             generic="Not every job of this run succeeded; a job that never ran, or had not started when this check ran, is not a job that passed"
@@ -528,10 +541,10 @@ jobs:
               if [ "$waiting" -gt 0 ]; then
                 lead+=" ($waiting still listed as not started when this check ran, as a run's jobs are for a few seconds after it is cancelled)"
               fi
-              if [ -n "$looked" ]; then
+              if [ -z "$unknown" ]; then
                 verdict="$lead, and this workflow has no newer run for this branch, so no newer push cancelled them: GitHub-hosted runner capacity did (the job's page says \"The job was not acquired by Runner of type hosted\"), a re-run of an older run of this branch did (it says \"Canceling since a higher priority waiting request ... exists\"), or a person cancelled the run. This is the branch's newest run: unless someone cancelled it on purpose, re-run the failed jobs"
               else
-                verdict="$lead. Either GitHub-hosted runner capacity cancelled them (the job's page says \"The job was not acquired by Runner of type hosted\": re-run the failed jobs) or another run of this branch did (it says \"Canceling since a higher priority waiting request ... exists\": if the branch has a newer run there is nothing to re-run, see that run; if not, re-run the failed jobs); this run's branch could not be read or its runs listed, so the gate cannot tell which"
+                verdict="$lead. GitHub-hosted runner capacity cancelled them (the job's page says \"The job was not acquired by Runner of type hosted\": re-run the failed jobs), another run of this branch did (it says \"Canceling since a higher priority waiting request ... exists\": if the branch has a newer run there is nothing to re-run, see that run; if not, re-run the failed jobs), or a person cancelled the run (re-run the failed jobs unless that was on purpose); $unknown, so the gate cannot tell which"
               fi
             fi
             # GitHub makes annotations, which the check and the run's summary show, of a step's first ten `::error::`
