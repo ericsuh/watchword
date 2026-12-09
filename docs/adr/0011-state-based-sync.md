@@ -1373,8 +1373,9 @@ still holds everything it held; that needs a design.
    `keyring(.other)`) ends the pass with nothing refused, kept aside or remembered (`BandSyncReport.stoppedBy`; review
    K1-2). A band sealed under a key ID the reader holds for another vault is the bytes' at the production keyring's
    open, as R10-2's record is (review K5-1): refused and remembered; at the band digest the same answer is a stop
-   (`checkedBand`, `placedBand`), never remembered. 9. *Records of a kind the reader does
-   not carry are kept, every entry side by side* (review findings N5, NEW-2, NEW-6). The reader checks what it can
+   (`checkedBand`, `placedBand`), never remembered.
+9. *Records of a kind the reader does not carry are kept, every entry side by side* (review findings N5, NEW-2,
+   NEW-6). The reader checks what it can
    unread (U5's ceiling and jump, the band) and keeps each entry byte for byte with the device whose band carried it
    (`BandSyncState.stash`: every entry of that carrier's latest band for the record and kind; a later band of the
    carrier replaces them, read whole, copies of one counter add to them; a read that left a copy unread, deferred or
