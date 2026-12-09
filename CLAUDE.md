@@ -1398,9 +1398,10 @@ newer by run ID (which a re-run keeps; never by `run_started_at`, which a re-run
 `created_at`), it says the run is superseded, that there is nothing to re-run, and which run counts (the greatest such
 ID listed); with none listed, and only never-ran or not-started jobs failing, it names runner capacity, an
 older run's re-run or a person's cancel and, saying no newer run is listed, advises a re-run unless someone cancelled it
-or the pull request shows a newer run. It can say only what the listing shows: GitHub promises neither that the
-branch-filtered listing is current seconds after a newer run is created nor that a pull request's head branch keeps its
-name (the concurrency group is keyed on the ref, the match on the branch name). GitHub does not document the listing's
+or the pull request shows a newer run. It can say only what the listing shows: GitHub documents the `branch` filter
+for push runs only, and promises neither that the branch-filtered listing is current seconds after a newer run is
+created nor that a pull request's head branch keeps its name (the concurrency group is keyed on the ref, the match on
+the branch name). GitHub does not document the listing's
 order either, so the gate says no newer run is listed, or names the one that counts, only when the one page it reads
 (100 runs at most) holds at least `total_count` different runs, this one among them; no branch has yet come near 100. If
 it cannot tell (a request fails, this run's head repository or branch is missing, or the page is not the whole listing

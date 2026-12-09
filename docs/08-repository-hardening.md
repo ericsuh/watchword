@@ -317,21 +317,24 @@ near a page: on 2026-12-09 the busiest branches had 73, 45 and 25 `ci.yml` runs 
 (`actions/workflows/{id}/runs?branch=...&per_page=1`, `total_count`), so reading every page would add requests and a
 bound of its own for a case that has not arisen, where saying it cannot tell advises nothing wrong.
 
-Two more things stand between "no newer run is listed" and "there is no newer run", and GitHub promises neither, so the
-gate says only the first. The listing must be current when the gate reads it: the REST description counts `branch`
-among the parameters of a search (those with the 1,000-result cap), and the gate reads it about 3 s after a superseding
-run is created. If that listing lags, the page is whole by its own `total_count`, this run is on it, and the newer run
-is not. And the newer run must carry this run's branch name: the concurrency group is keyed on the pull request's ref,
-the match on the stored `head_branch`, so if a pull request's head branch is renamed while this run queues, the next
-push's run has the new name and `branch=<old name>` never lists it. Either way a superseded run gets the verdict below
-and its advice to re-run, which spends up to twelve macOS jobs and, rejoining the concurrency group, cancels the newer
-run. So the verdict says a newer run is not listed, never that there is none, and its advice to re-run asks the reader
-to look at the pull request or branch for a newer run first. So far the listing has kept up: three of three superseded
-gates on this pull request's branch (check runs 148080969618, 148090769755 and 148102025480) named the run created
-about 3 s before; no rename has been tried against a live run. A possible later refinement, for a `pull_request` run:
-also call the run superseded when this attempt's `pull_requests[]` holds an entry whose `head.sha` differs from the
-run's `head_sha`, which does not depend on the listing. GitHub's REST description says those entries "do not
-necessarily indicate pull requests that triggered the run", so it could only add a "superseded", never take one away.
+Three more things stand between "no newer run is listed" and "there is no newer run", and GitHub promises none of them,
+so the gate says only the first. The `branch` filter must match pull request runs at all: GitHub's REST description
+documents it only as "the name of the branch of the `push`", and the gate uses it to list `pull_request` runs too. If it
+stopped matching them, this run would be missing from the page, and the gate would say it cannot tell, which advises
+nothing wrong. The listing must be current when the gate reads it: the REST description counts `branch` among the
+parameters of a search (those with the 1,000-result cap), and the gate reads it about 3 s after a superseding run is
+created. If that listing lags, the page is whole by its own `total_count`, this run is on it, and the newer run is not.
+And the newer run must carry this run's branch name: the concurrency group is keyed on the pull request's ref, the match
+on the stored `head_branch`, so if a pull request's head branch is renamed while this run queues, the next push's run
+has the new name and `branch=<old name>` never lists it. Either of those last two gives a superseded run the verdict
+below and its advice to re-run, which spends up to twelve macOS jobs and, rejoining the concurrency group, cancels the
+newer run. So the verdict says a newer run is not listed, never that there is none, and its advice to re-run asks the
+reader to look at the pull request or branch for a newer run first. So far the listing has kept up: three of three
+superseded gates on this pull request's branch (check runs 148080969618, 148090769755 and 148102025480) named the run
+created about 3 s before; no rename has been tried against a live run. A possible later refinement, for a `pull_request`
+run: also call the run superseded when this attempt's `pull_requests[]` holds an entry whose `head.sha` differs from the
+run's `head_sha`, which does not depend on the listing. GitHub's REST description says those entries "do not necessarily
+indicate pull requests that triggered the run", so it could only add a "superseded", never take one away.
 
 With no newer run listed, and only jobs that never ran or had not started failing (every other job passed and every job
 is listed), the first error says that no newer run of the workflow is listed for the branch, so no newer push the gate
