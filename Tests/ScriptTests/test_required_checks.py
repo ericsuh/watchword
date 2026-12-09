@@ -156,9 +156,19 @@ class RequiredChecksTests(support.ScriptTestCase):
     )
     SUPERSEDED = "this run is superseded, so there is nothing to re-run here"
     RERUN = "re-run the failed jobs"
-    CAPACITY = "no newer push cancelled them: GitHub-hosted runner capacity did"
+    CAPACITY = "no newer push the gate can see cancelled them: GitHub-hosted runner capacity did"
     OLDER_RERUN = "a re-run of an older run of this branch did"
-    UNLESS = "This is the branch's newest run: unless someone cancelled it on purpose, re-run the failed jobs"
+    # The gate says only what the listing shows: GitHub promises neither that the branch's listing is current seconds
+    # after a newer run is created nor that a pull request's head branch keeps its name, so "no newer run" is "none
+    # listed", and the advice to re-run says so and sends its reader to the pull request first (merge-gate review of
+    # PR #29, round 7). `CERTAIN` is what it said before, as though it knew.
+    NONE_LISTED = "no newer run of this workflow is listed for this branch"
+    UNLESS = (
+        "No newer run of this branch is listed, so re-run the failed jobs, unless someone cancelled the run on purpose"
+        " or the pull request or branch shows a newer run than this one"
+    )
+    CERTAIN = ("this workflow has no newer run", "This is the branch's newest run", "so no newer push cancelled them")
+    NEWEST_LISTED = "it is the newest run listed for this branch"
     # When the gate cannot tell, it says why, in words true of that case (merge-gate review of PR #29, round 5: one
     # sentence said "could not be read or its runs listed" when the runs were listed and this run was not among them),
     # and names a person's cancel as the no-newer-run verdict does.
@@ -243,12 +253,14 @@ class RequiredChecksTests(support.ScriptTestCase):
         self.assert_fails(
             result,
             f"::error::{self.unran_line(CANCELLED_LEG)}",
-            f"::error::{self.OTHERS_PASSED} 1 {self.NEVER_GOT_A_RUNNER}, and this workflow has no newer run",
+            f"::error::{self.OTHERS_PASSED} 1 {self.NEVER_GOT_A_RUNNER}, and {self.NONE_LISTED}",
             self.CAPACITY,
             '"The job was not acquired by Runner of type hosted"',
             self.UNLESS,
             "is not a job that passed",
         )
+        for text in self.CERTAIN:
+            self.assertNotIn(text, result.stdout)
         self.assertNotIn(self.SUPERSEDED, result.stdout)
         self.assertNotIn(self.OLD_HEADLINE, result.stdout)
         self.assertEqual(
@@ -340,8 +352,8 @@ class RequiredChecksTests(support.ScriptTestCase):
         result = self.check_with_runs(self.all_unrun())
         self.assert_fails(
             result,
-            f"::error::{self.NONE_RAN} {len(self.expected)} were cancelled before they got a runner, and this workflow"
-            " has no newer run",
+            f"::error::{self.NONE_RAN} {len(self.expected)} were cancelled before they got a runner, and"
+            f" {self.NONE_LISTED}",
             self.CAPACITY,
             self.OLDER_RERUN,
             "or a person cancelled the run",
@@ -448,7 +460,7 @@ class RequiredChecksTests(support.ScriptTestCase):
         """What the concurrency group (`CI-<ref>`) would not have cancelled this run for does not count: an earlier
         run, even one re-run since (its `run_started_at` is then later than this run's), another fork's branch of the
         same name, a push or dispatch where this is a pull request, this run itself, and an id that is not one. Each
-        alone leaves the gate saying the branch has no newer run."""
+        alone leaves the gate saying no newer run of the branch is listed."""
         unrun = self.jobs(**{CANCELLED_LEG: ("completed", "cancelled", False)})
         later = "2026-11-17T21:30:00Z"
         others = [
@@ -539,7 +551,7 @@ class RequiredChecksTests(support.ScriptTestCase):
                 result = self.check_with_runs(unrun, listed=list(listed))
                 errors = self.errors(result)
                 self.assertTrue(errors[0].startswith("Run 44175108799 of this workflow, for the same"), errors[0])
-                self.assertIn("run 44175108799 is the one that counts", errors[0])
+                self.assertIn(f"run 44175108799 is the one that counts: {self.NEWEST_LISTED}", errors[0])
                 self.assertNotIn("44175108740", result.stdout)
                 self.assert_no_rerun_advice(result)
         longer = self.run_entry(100000000000, "2026-11-17T23:00:00Z")
@@ -599,7 +611,7 @@ class RequiredChecksTests(support.ScriptTestCase):
                     self.assertTrue(errors[0].startswith(lead), errors[0])
                     self.assertIn(f"{self.PERSON}; {why}, {self.UNKNOWN}", errors[0])
                     self.assertNotIn(self.UNLESS, result.stdout)
-                    self.assertNotIn("this workflow has no newer run", result.stdout)
+                    self.assertNotIn(self.NONE_LISTED, result.stdout)
                     self.assertNotIn(self.SUPERSEDED, result.stdout)
                     self.assertLessEqual(len(errors), 10)
                     self.assertEqual(result.returncode, 1)
@@ -630,6 +642,7 @@ class RequiredChecksTests(support.ScriptTestCase):
                     errors[0],
                 )
                 self.assertNotIn("run 44175108799 is the one that counts", result.stdout)
+                self.assertNotIn(self.NEWEST_LISTED, result.stdout)
                 self.assert_no_rerun_advice(result)
                 self.assertEqual(result.returncode, 1)
 
@@ -763,7 +776,7 @@ class RequiredChecksTests(support.ScriptTestCase):
         lead = f"No job of this run ran: none of the {count} got a runner ({count} {self.STILL_LISTED}"
         errors = self.assert_bounded(result, lead, self.expected)
         self.assertTrue(errors[0].startswith(lead), errors[0])
-        for text in ("this workflow has no newer run", self.CAPACITY, self.OLDER_RERUN, self.UNLESS):
+        for text in (self.NONE_LISTED, self.CAPACITY, self.OLDER_RERUN, self.UNLESS):
             self.assertIn(text, errors[0])
         self.assertNotIn("were cancelled before they got a runner", result.stdout)
         self.assertNotIn(self.SUPERSEDED, result.stdout)

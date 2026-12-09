@@ -468,30 +468,35 @@ jobs:
           if [ "$failed" -ne 0 ]; then
             # Only words from here to `exit 1`: the verdict is already red, and nothing below can change it. A job's
             # annotations say which cause cancelled it, but reading them needs `checks: read`, which this job does not
-            # have. What `actions: read` shows is whether this workflow has a newer run for the same branch. Being
-            # superseded is exactly that (the newer run joining the concurrency group cancels this one), so a superseded
-            # run always has one; and with one, re-running this run is pointless whatever cancelled its jobs. It is
-            # asked whenever a job was cancelled or is unfinished, since a superseded run always has one so listed when
-            # this job starts (cancelled, or still queued while the listing catches up), and not when every job
-            # completed and none was cancelled: nothing cut that run short, so its failures are its own. "Newer" is by
-            # run id, which a re-run keeps, never by a time: `run_started_at` resets on every re-run (GitHub's REST
-            # description says so), and this attempt's own `created_at` is the attempt's, so either would let a re-run
-            # of an obsolete run pass for the newest. No run of 2026-11-06 to 12-07 with a higher id was created before
-            # one with a lower id (docs/08-repository-hardening.md §5, which also has the check of this rule against
-            # every attempt of those days with such a job). The converse is weaker: no newer run means no newer push,
-            # not which of the other causes it was, so then they are named. Matching kind, head repository and branch is
-            # at least as wide as the concurrency group (`CI-<ref>`), so a run that superseded this one is not missed.
-            # The two requests take the workflow id and branch from the first answer: the id only as digits, in the
-            # path; the branch only as a query field (one argv word, which gh URL-encodes), never printed. Only a run id
-            # of the second answer is printed, once it is digits. GitHub does not document the order of that listing
-            # (newest first today), so no verdict rests on it. A newer run anywhere on the page shows this one
-            # superseded, in any order. "This is the branch's newest run" and "run N is the one that counts" are claims
-            # about runs the page might not show, so they are made only when the page is the whole listing and holds
-            # this run: its `total_count` is a number, and the page lists at least that many different ids (no branch
-            # here has come near 100 runs: docs/08-repository-hardening.md §5). The run named is the greatest matching
-            # id listed. If a request fails, this run's head repository or branch is missing, the page is not the whole
-            # listing, or it lacks this run, `unknown` says which, and the gate says it cannot tell or, with a newer
-            # run, names it as that run or a later one.
+            # have. What `actions: read` shows is whether this workflow's runs of the same branch list a newer run. A
+            # superseded run always has one (the newer run joining the concurrency group is what cancels this one); and
+            # with one listed, re-running this run is pointless whatever cancelled its jobs. It is asked whenever a job
+            # was cancelled or is unfinished, since a superseded run always has one so listed when this job starts
+            # (cancelled, or still queued while the listing catches up), and not when every job completed and none was
+            # cancelled: nothing cut that run short, so its failures are its own. "Newer" is by run id, which a re-run
+            # keeps, never by a time: `run_started_at` resets on every re-run (GitHub's REST description says so), and
+            # this attempt's own `created_at` is the attempt's, so either would let a re-run of an obsolete run pass for
+            # the newest. No run of 2026-11-06 to 12-07 with a higher id was created before one with a lower id
+            # (docs/08-repository-hardening.md §5, which also has the check of this rule against every attempt of those
+            # days with such a job). The converse is weaker: no newer run listed means no newer push the gate can see,
+            # not which of the other causes it was, so then they are named. The step can only say what the listing
+            # shows, and two things GitHub does not promise stand between that and "there is no newer run": that the
+            # branch-filtered listing is current when this job reads it (about 3 s after a superseding run is created),
+            # and that the newer run carries this run's branch name, which a pull request's head branch renamed between
+            # the two runs breaks, the concurrency group (`CI-<ref>`) being keyed on the pull request's ref and the
+            # match on kind, head repository and branch name. Either missed, the gate says no newer run is listed and
+            # advises a re-run, so it says so in those words and tells its reader to look at the pull request or branch
+            # first (docs/08-repository-hardening.md §5). The two requests take the workflow id and branch from the
+            # first answer: the id only as digits, in the path; the branch only as a query field (one argv word, which
+            # gh URL-encodes), never printed. Only a run id of the second answer is printed, once it is digits. GitHub
+            # does not document the order of that listing (newest first today), so no verdict rests on it. A newer run
+            # anywhere on the page shows this one superseded, in any order. "No newer run is listed" and "run N is the
+            # one that counts" are claims about runs the page might not show, so they are made only when the page is the
+            # whole listing and holds this run: its `total_count` is a number, and the page lists at least that many
+            # different ids (no branch here has come near 100 runs: docs/08-repository-hardening.md §5). The run named
+            # is the greatest matching id listed. If a request fails, this run's head repository or branch is missing,
+            # the page is not the whole listing, or it lacks this run, `unknown` says which, and the gate says it cannot
+            # tell or, with a newer run, names it as that run or a later one.
             newer="" unknown="the gate did not look for a newer run" number='^[1-9][0-9]{0,19}$'
             # Whether $1 is greater than $2 as a number, without arithmetic that a 20-digit value would overflow:
             # longer, or as long and greater digit by digit (neither has a leading zero; every locale orders 0 to 9).
@@ -549,7 +554,7 @@ jobs:
             # Jobs with no runner: cancelled (`unrun`) or not yet started (`waiting`), each named apart in its line.
             idle=$((unrun + waiting))
             if [ -n "$newer" ] && [ -z "$unknown" ]; then
-              verdict="Run $newer of this workflow, for the same branch, was created after this one: this run is superseded, so there is nothing to re-run here, whatever cancelled its jobs, and run $newer is the one that counts"
+              verdict="Run $newer of this workflow, for the same branch, was created after this one: this run is superseded, so there is nothing to re-run here, whatever cancelled its jobs, and run $newer is the one that counts: it is the newest run listed for this branch"
             elif [ -n "$newer" ]; then
               verdict="Run $newer of this workflow, for the same branch, was created after this one: this run is superseded, so there is nothing to re-run here, whatever cancelled its jobs, and the branch's newest run is the one that counts, run $newer or one created after it ($unknown)"
             elif [ "$idle" -gt 0 ] && [ "$broken" -eq 0 ] && [ "$other" -eq 0 ]; then
@@ -564,7 +569,7 @@ jobs:
                 lead+=" ($waiting still listed as not started when this check ran, as a run's jobs are for a few seconds after it is cancelled)"
               fi
               if [ -z "$unknown" ]; then
-                verdict="$lead, and this workflow has no newer run for this branch, so no newer push cancelled them: GitHub-hosted runner capacity did (the job's page says \"The job was not acquired by Runner of type hosted\"), a re-run of an older run of this branch did (it says \"Canceling since a higher priority waiting request ... exists\"), or a person cancelled the run. This is the branch's newest run: unless someone cancelled it on purpose, re-run the failed jobs"
+                verdict="$lead, and no newer run of this workflow is listed for this branch, so no newer push the gate can see cancelled them: GitHub-hosted runner capacity did (the job's page says \"The job was not acquired by Runner of type hosted\"), a re-run of an older run of this branch did (it says \"Canceling since a higher priority waiting request ... exists\"), or a person cancelled the run. No newer run of this branch is listed, so re-run the failed jobs, unless someone cancelled the run on purpose or the pull request or branch shows a newer run than this one"
               else
                 verdict="$lead. GitHub-hosted runner capacity cancelled them (the job's page says \"The job was not acquired by Runner of type hosted\": re-run the failed jobs), another run of this branch did (it says \"Canceling since a higher priority waiting request ... exists\": if the branch has a newer run there is nothing to re-run, see that run; if not, re-run the failed jobs), or a person cancelled the run (re-run the failed jobs unless that was on purpose); $unknown, so the gate cannot tell which"
               fi

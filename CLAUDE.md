@@ -1395,17 +1395,20 @@ jobs `queued` for a few seconds after `needs:` counts them done) "had not starte
 ran, after real failures. So, once failed with a job cancelled or unfinished, the step asks for the branch's runs of the
 workflow: with a newer one (by run ID, which a re-run keeps; never by `run_started_at`, which a re-run resets, nor the
 attempt's `created_at`) it says the run is superseded, that there is nothing to re-run, and which run counts (the
-greatest ID listed); with none, and only never-ran or not-started jobs failing, it names runner capacity, an older run's
-re-run or a person's cancel and says to re-run unless someone cancelled it. GitHub does not document the listing's
-order, so the gate calls a run the branch's newest, or the one that counts, only when the one page it reads (100 runs at
-most) holds at least `total_count` different runs, this one among them; no branch has yet come near 100. If it cannot
-tell (a request fails, this run's head repository or branch is missing, or the page is not the whole listing or lacks
-this run), it names all three causes, how to tell them apart and their remedies, and which of those kept it from
-looking; with a newer run, it says the branch's newest run counts, that one or a later one. That run-level line is the
-step's first error, and it prints ten at most (GitHub annotates a step's first ten only): one a job after it, eight and
-a count past nine, every job's line once in the log and all in the job summary. It never advises
-re-running a superseded run, never says "every other job succeeded" when none did, and the verdict stays red whatever it
-finds (`docs/08-repository-hardening.md` §5). A job or matrix leg added, renamed or removed in `ci.yml` is added to
+greatest ID listed); with none listed, and only never-ran or not-started jobs failing, it names runner capacity, an
+older run's re-run or a person's cancel and, saying no newer run is listed, advises a re-run unless someone cancelled it
+or the pull request shows a newer run. It can say only what the listing shows: GitHub promises neither that the
+branch-filtered listing is current seconds after a newer run is created nor that a pull request's head branch keeps its
+name (the concurrency group is keyed on the ref, the match on the branch name). GitHub does not document the listing's
+order either, so the gate says no newer run is listed, or names the one that counts, only when the one page it reads
+(100 runs at most) holds at least `total_count` different runs, this one among them; no branch has yet come near 100. If
+it cannot tell (a request fails, this run's head repository or branch is missing, or the page is not the whole listing
+or lacks this run), it names all three causes, how to tell them apart and their remedies, and which of those kept it
+from looking; with a newer run, it says the branch's newest run counts, that one or a later one. That run-level line is
+the step's first error, and it prints ten at most (GitHub annotates a step's first ten only): one a job after it, eight
+and a count past nine, every job's line once in the log and all in the job summary. It never advises re-running a run it
+has seen superseded, never says "every other job succeeded" when none did, and the verdict stays red whatever it finds
+(`docs/08-repository-hardening.md` §5). A job or matrix leg added, renamed or removed in `ci.yml` is added to
 `EXPECTED` and `needs:` in the same change; `test_required_checks.py` fails until it is. Everything Xcode-, AppKit- or
 screen-dependent runs on `xcode-27`; only the Xcode 16.4 floor leg stays on `macos-15`. Each step after checkout and Xcode selection is
 `mise run <task>`; put new CI logic in a task, not inline in a workflow. `security-nightly.yml` — long randomised
