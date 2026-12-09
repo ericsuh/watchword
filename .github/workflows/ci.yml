@@ -483,11 +483,15 @@ jobs:
             # at least as wide as the concurrency group (`CI-<ref>`), so a run that superseded this one is not missed.
             # The two requests take the workflow id and branch from the first answer: the id only as digits, in the
             # path; the branch only as a query field (one argv word, which gh URL-encodes), never printed. Only a run id
-            # of the second answer is printed, once it is digits. The run named is the greatest matching id, compared
-            # with every one listed: GitHub does not document the order of that listing (newest first today), so naming
-            # the first newer one would rest on it. If either request fails, this run's head repository or branch is
-            # missing, or the page does not reach this run, the gate says which (`unknown`, empty only once this run is
-            # found on the page) and that it cannot tell.
+            # of the second answer is printed, once it is digits. GitHub does not document the order of that listing
+            # (newest first today), so no verdict rests on it. A newer run anywhere on the page shows this one
+            # superseded, in any order. "This is the branch's newest run" and "run N is the one that counts" are claims
+            # about runs the page might not show, so they are made only when the page is the whole listing and holds
+            # this run: its `total_count` is a number, and the page lists at least that many different ids (no branch
+            # here has come near 100 runs: docs/08-repository-hardening.md §5). The run named is the greatest matching
+            # id listed. If a request fails, this run's head repository or branch is missing, the page is not the whole
+            # listing, or it lacks this run, `unknown` says which, and the gate says it cannot tell or, with a newer
+            # run, names it as that run or a later one.
             newer="" unknown="the gate did not look for a newer run" number='^[1-9][0-9]{0,19}$'
             # Whether $1 is greater than $2 as a number, without arithmetic that a 20-digit value would overflow:
             # longer, or as long and greater digit by digit (neither has a leading zero; every locale orders 0 to 9).
@@ -507,18 +511,34 @@ jobs:
                 && [[ "$workflow" =~ ^[0-9]{1,20}$ ]]; then
                 if [ "$head" = - ] || [ "$branch" = - ]; then
                   unknown="the API gives this run no head repository or branch"
+                # The first line is the listing's `total_count` (-1 unless it is a number) and how many different ids
+                # the page holds; then a run a line.
                 elif runs=$(gh api --method GET "repos/$REPO/actions/workflows/$workflow/runs" -f branch="$branch" \
-                    -f per_page=100 --jq "(.workflow_runs // [])[] | [.id, $key] | @tsv"); then
-                  unknown="this run is not among the first 100 runs listed for its branch"
-                  while IFS=$'\t' read -r id their_kind their_head their_branch; do
-                    [[ "$id" =~ $number ]] || continue
-                    if [ "$id" = "$RUN_ID" ]; then
-                      unknown=""
-                    elif [ "$their_kind $their_head $their_branch" = "$kind $head $branch" ] \
-                      && greater "$id" "$RUN_ID" && { [ -z "$newer" ] || greater "$id" "$newer"; }; then
-                      newer=$id
-                    fi
-                  done <<<"$runs"
+                    -f per_page=100 --jq "([(.total_count | if type == \"number\" then . else -1 end),
+                      ((.workflow_runs // []) | map(.id) | unique | length)] | @tsv),
+                      ((.workflow_runs // [])[] | [.id, $key] | @tsv)"); then
+                  found=0
+                  {
+                    IFS=$'\t' read -r total distinct || true
+                    while IFS=$'\t' read -r id their_kind their_head their_branch; do
+                      [[ "$id" =~ $number ]] || continue
+                      if [ "$id" = "$RUN_ID" ]; then
+                        found=1
+                      elif [ "$their_kind $their_head $their_branch" = "$kind $head $branch" ] \
+                        && greater "$id" "$RUN_ID" && { [ -z "$newer" ] || greater "$id" "$newer"; }; then
+                        newer=$id
+                      fi
+                    done
+                  } <<<"$runs"
+                  if ! [[ "$total" =~ ^[0-9]{1,18}$ && "$distinct" =~ ^[0-9]{1,18}$ ]]; then
+                    unknown="the API did not say how many runs this branch has"
+                  elif [ "$distinct" -lt "$total" ]; then
+                    unknown="this branch has more runs than one page lists"
+                  elif [ "$found" -eq 0 ]; then
+                    unknown="this run is not among the runs listed for its branch"
+                  else
+                    unknown=""
+                  fi
                 else
                   unknown="this workflow's runs of this branch could not be listed"
                 fi
@@ -528,8 +548,10 @@ jobs:
             verdict=$generic
             # Jobs with no runner: cancelled (`unrun`) or not yet started (`waiting`), each named apart in its line.
             idle=$((unrun + waiting))
-            if [ -n "$newer" ]; then
+            if [ -n "$newer" ] && [ -z "$unknown" ]; then
               verdict="Run $newer of this workflow, for the same branch, was created after this one: this run is superseded, so there is nothing to re-run here, whatever cancelled its jobs, and run $newer is the one that counts"
+            elif [ -n "$newer" ]; then
+              verdict="Run $newer of this workflow, for the same branch, was created after this one: this run is superseded, so there is nothing to re-run here, whatever cancelled its jobs, and the branch's newest run is the one that counts, run $newer or one created after it ($unknown)"
             elif [ "$idle" -gt 0 ] && [ "$broken" -eq 0 ] && [ "$other" -eq 0 ]; then
               if [ "$succeeded" -gt 0 ]; then
                 lead="Every other job succeeded, but $idle never got a runner"

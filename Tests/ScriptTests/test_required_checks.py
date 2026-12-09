@@ -166,7 +166,12 @@ class RequiredChecksTests(support.ScriptTestCase):
     UNREAD = "this run's branch could not be read"
     NO_HEAD = "the API gives this run no head repository or branch"
     UNLISTED = "this workflow's runs of this branch could not be listed"
-    NOT_ON_PAGE = "this run is not among the first 100 runs listed for its branch"
+    NOT_ON_PAGE = "this run is not among the runs listed for its branch"
+    # GitHub does not document the order of a workflow's runs, so the page is trusted to show the branch's newest run
+    # only when it is the whole listing (merge-gate review of PR #29, round 6).
+    NO_COUNT = "the API did not say how many runs this branch has"
+    MORE_RUNS = "this branch has more runs than one page lists"
+    NO_TOTAL = object()
     PERSON = "or a person cancelled the run (re-run the failed jobs unless that was on purpose)"
     OTHERS_PASSED = "Every other job succeeded, but"
     NONE_RAN = "No job of this run ran: all"
@@ -204,10 +209,11 @@ class RequiredChecksTests(support.ScriptTestCase):
                 "event": event, "head_branch": branch,
                 "head_repository": None if repository is None else {"full_name": repository}}
 
-    def check_with_runs(self, jobs, runs=(), own=None, omit=(), attempt=1, listed=None):
+    def check_with_runs(self, jobs, runs=(), own=None, omit=(), attempt=1, listed=None, total=None):
         """The listing, then this attempt as `actions/runs/{id}/attempts/{n}` describes it (a pull request run on
         BRANCH unless `own` says otherwise), then the branch's runs of the workflow: `runs` and then this one, or
-        `listed` exactly, in its order, when given. `omit` leaves
+        `listed` exactly, in its order, when given. Its `total_count` is `total`, or, unless given, the number of
+        different ids listed, as for a page that is the whole listing; `NO_TOTAL` leaves it out. `omit` leaves
         "attempt" or "runs" unanswered, as a request that fails. For a later attempt the attempt endpoint's
         `created_at` is the attempt's, as GitHub gives it (run 43819230576: 06:47:44 for attempt 1, 07:56:57 for
         attempt 2), and the listing's is the run's."""
@@ -218,11 +224,12 @@ class RequiredChecksTests(support.ScriptTestCase):
         # A run with no branch is answered as a request for branch "-" would be, listing it: the step must not ask.
         branch = own["head_branch"] or "-"
         branch_runs = f"{RUNS}?{urllib.parse.urlencode([('branch', branch), ('per_page', '100')])}"
-        responses = {
-            listing: self.page(jobs),
-            endpoint: described,
-            branch_runs: {"total_count": len(runs) + 1, "workflow_runs": [*runs, own] if listed is None else listed},
-        }
+        listed = [*runs, own] if listed is None else listed
+        answer = {"total_count": len({json.dumps(run["id"]) for run in listed}) if total is None else total,
+                  "workflow_runs": listed}
+        if total is self.NO_TOTAL:
+            del answer["total_count"]
+        responses = {listing: self.page(jobs), endpoint: described, branch_runs: answer}
         for name in omit:
             del responses[{"attempt": endpoint, "runs": branch_runs}[name]]
         return self.run_step(responses, RUN_ATTEMPT=str(attempt))
@@ -380,6 +387,9 @@ class RequiredChecksTests(support.ScriptTestCase):
                 "drop_self": True,
                 "why": self.NOT_ON_PAGE,
             },
+            # The runs were listed, this one among them, but the page is not known to be the whole listing.
+            "the listing gives no count": {"total": self.NO_TOTAL, "why": self.NO_COUNT},
+            "the branch has more runs than the page lists": {"total": 101, "why": self.MORE_RUNS},
             "this attempt has no branch": {
                 "own": self.run_entry(44175108735, STARTED, branch=None),
                 "asks": False,
@@ -394,7 +404,7 @@ class RequiredChecksTests(support.ScriptTestCase):
                 "why": self.NO_HEAD,
             },
         }
-        reasons = {self.UNREAD, self.NO_HEAD, self.UNLISTED, self.NOT_ON_PAGE}
+        reasons = {self.UNREAD, self.NO_HEAD, self.UNLISTED, self.NOT_ON_PAGE, self.NO_COUNT, self.MORE_RUNS}
         for label, case in cases.items():
             for jobs, lead in ((self.all_unrun(), self.NONE_RAN), (self.jobs(**{CANCELLED_LEG: ("completed",
                     "cancelled", False)}), self.OTHERS_PASSED)):
@@ -411,7 +421,8 @@ class RequiredChecksTests(support.ScriptTestCase):
                         result = self.run_step(responses)
                     else:
                         result = self.check_with_runs(
-                            jobs, case.get("runs", ()), own=case.get("own"), omit=case.get("omit", ())
+                            jobs, case.get("runs", ()), own=case.get("own"), omit=case.get("omit", ()),
+                            total=case.get("total"),
                         )
                     self.assert_fails(
                         result,
@@ -545,6 +556,98 @@ class RequiredChecksTests(support.ScriptTestCase):
                 self.assertIn("run 100000000000 is the one that counts", self.errors(result)[0])
                 for other in ("44175108740", "44175108799", "200000000000"):
                     self.assertNotIn(other, result.stdout)
+
+    def test_a_page_that_is_not_the_whole_listing_never_says_this_is_the_newest(self):
+        """A branch with more runs than the page of 100 holds. If GitHub listed them oldest first, page 1 could hold
+        this run and 99 older ones while every newer run sat on page 2, and the gate told its reader this was the
+        branch's newest run and to re-run it (merge-gate review of PR #29, round 6, whose proof of concept is the first
+        case). The page holds no newer run here in any order, and the gate cannot tell: it says why and advises no
+        re-run. So too when the listing gives no `total_count`, or one that is not a number, and when the page repeats
+        a run, so that 100 entries are 99 runs of 100."""
+        unrun = self.jobs(**{CANCELLED_LEG: ("completed", "cancelled", False)})
+        own = self.run_entry(44175108735, STARTED)
+        older = [self.run_entry(44175100000 + index, "2026-11-17T20:00:00Z") for index in range(99)]
+        orders = {"oldest first": [*older, own], "newest first": [own, *older[::-1]]}
+        for seed in range(2):
+            order = [*older, own]
+            random.Random(seed).shuffle(order)
+            orders[f"shuffled {seed}"] = order
+        repeated = [*older[:98], older[0], own]
+        cases = [(label, listed, 150, self.MORE_RUNS) for label, listed in orders.items()]
+        cases += [
+            ("one more run than the page", [*older, own], 101, self.MORE_RUNS),
+            ("a run repeated", repeated, 100, self.MORE_RUNS),
+            ("no count", [*older, own], self.NO_TOTAL, self.NO_COUNT),
+            ("a null count", [*older, own], None, self.NO_COUNT),
+            ("a count as text", [*older, own], "150", self.NO_COUNT),
+        ]
+        for label, listed, total, why in cases:
+            for jobs, lead in ((self.all_unrun(), self.NONE_RAN), (unrun, self.OTHERS_PASSED)):
+                with self.subTest(case=label, lead=lead):
+                    if total is None:
+                        own_entry = dict(own, workflow_id=WORKFLOW_ID)
+                        responses = {
+                            LISTING: self.page(jobs),
+                            ATTEMPT: own_entry,
+                            f"{RUNS}?branch=claude%2Fa-branch&per_page=100": {"total_count": None,
+                                                                             "workflow_runs": listed},
+                        }
+                        result = self.run_step(responses)
+                    else:
+                        result = self.check_with_runs(jobs, listed=listed, total=total)
+                    errors = self.errors(result)
+                    self.assertTrue(errors[0].startswith(lead), errors[0])
+                    self.assertIn(f"{self.PERSON}; {why}, {self.UNKNOWN}", errors[0])
+                    self.assertNotIn(self.UNLESS, result.stdout)
+                    self.assertNotIn("this workflow has no newer run", result.stdout)
+                    self.assertNotIn(self.SUPERSEDED, result.stdout)
+                    self.assertLessEqual(len(errors), 10)
+                    self.assertEqual(result.returncode, 1)
+
+    def test_a_newer_run_on_a_page_that_is_not_the_whole_listing_is_not_said_to_be_the_newest(self):
+        """A newer run on the page shows this run superseded in any order, so there is still nothing to re-run. But
+        when the page is not the whole listing, or lacks this run, a newer run still may sit off the page, so the gate
+        does not call the one it saw the one that counts: it says the branch's newest run counts, that run or one
+        created after it, and why it cannot say which."""
+        unrun = self.jobs(**{CANCELLED_LEG: ("completed", "cancelled", False)})
+        own = self.run_entry(44175108735, STARTED)
+        newer = self.run_entry(44175108799, "2026-11-17T22:00:00Z")
+        older = [self.run_entry(44175100000 + index, "2026-11-17T20:00:00Z") for index in range(98)]
+        cases = {
+            "more runs than the page lists": ([*older, own, newer], 150, self.MORE_RUNS),
+            "no count": ([*older, own, newer], self.NO_TOTAL, self.NO_COUNT),
+            "this run not listed": ([*older, newer], None, self.NOT_ON_PAGE),
+        }
+        for label, (listed, total, why) in cases.items():
+            with self.subTest(case=label):
+                result = self.check_with_runs(unrun, listed=listed, total=total)
+                errors = self.errors(result)
+                self.assertTrue(errors[0].startswith("Run 44175108799 of this workflow, for the same"), errors[0])
+                self.assertIn(self.SUPERSEDED, errors[0])
+                self.assertIn(
+                    "the branch's newest run is the one that counts, run 44175108799 or one created after it"
+                    f" ({why})",
+                    errors[0],
+                )
+                self.assertNotIn("run 44175108799 is the one that counts", result.stdout)
+                self.assert_no_rerun_advice(result)
+                self.assertEqual(result.returncode, 1)
+
+    def test_a_whole_listing_is_trusted_at_its_edges(self):
+        """A page is the whole listing when it holds at least `total_count` different runs: exactly 100 of 100, or
+        more than a count that has fallen behind. Then the gate says what it saw, as before."""
+        unrun = self.jobs(**{CANCELLED_LEG: ("completed", "cancelled", False)})
+        own = self.run_entry(44175108735, STARTED)
+        older = [self.run_entry(44175100000 + index, "2026-11-17T20:00:00Z") for index in range(99)]
+        for total in (100, 99, 0):
+            with self.subTest(total=total):
+                result = self.check_with_runs(unrun, listed=[*older, own], total=total)
+                self.assert_fails(result, self.CAPACITY, self.UNLESS)
+                self.assertNotIn(self.UNKNOWN, result.stdout)
+                newer = self.run_entry(44175108799, "2026-11-17T22:00:00Z")
+                result = self.check_with_runs(unrun, listed=[*older[1:], own, newer], total=total)
+                self.assert_fails(result, "run 44175108799 is the one that counts")
+                self.assertNotIn("or one created after it", result.stdout)
 
     def test_a_fork_s_run_and_a_push_run_are_superseded_by_their_own_kind(self):
         later = "2026-11-17T21:30:00Z"
