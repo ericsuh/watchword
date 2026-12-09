@@ -148,7 +148,10 @@ class RequiredChecksTests(support.ScriptTestCase):
     NEVER_RAN = "never ran: it was cancelled with no runner and no step"
     # Not a job that passed, said once for the run: the verdict when the gate can say nothing more, and otherwise a
     # plain line under it.
-    GENERIC = "Not every job of this run succeeded; a job that was cancelled before it ran is not a job that passed"
+    GENERIC = (
+        "Not every job of this run succeeded; a job that never ran, or had not started when this check ran, is not a"
+        " job that passed"
+    )
     SUPERSEDED = "this run is superseded, so there is nothing to re-run here"
     RERUN = "re-run the failed jobs"
     CAPACITY = "no newer push cancelled them: GitHub-hosted runner capacity did"
@@ -160,10 +163,25 @@ class RequiredChecksTests(support.ScriptTestCase):
     NEVER_GOT_A_RUNNER = "never got a runner"
     # What the step said before it asked: "every job that ran" when none had, and a re-run for a superseded run.
     OLD_HEADLINE = "Every job that ran succeeded"
+    # A job not completed, with no runner and no step, when the gate starts: one the run was cancelling, before the
+    # jobs API listed it so (run 48232841801's gate saw 8 queued and 4 cancelled; merge-gate review of PR #29,
+    # round 4).
+    NOT_STARTED = "had not started when this check ran: it had no runner and no step"
+    STILL_LISTED = "still listed as not started when this check ran"
 
     def unran_line(self, name):
         """A job that never ran, in one line: one annotation a job, not two (merge-gate review of PR #29, round 3)."""
         return f'Job "{name}" did not succeed: status completed, conclusion cancelled; it {self.NEVER_RAN}'
+
+    def waiting_line(self, name, status="queued"):
+        """A job that had not started when the gate ran, in one line of its own."""
+        return f'Job "{name}" did not succeed: status {status}, conclusion none; it {self.NOT_STARTED}'
+
+    def gate_listing(self, listed):
+        """A listing as the jobs API gave it to a gate that started seconds after its run was cancelled: `listed` is
+        (name, status, conclusion) in the API's order, none of them with a runner or a step, then this job."""
+        jobs = [self.listed_job(name, status, conclusion, False) for name, status, conclusion in listed]
+        return [*jobs, self.listed_job(self.own, "in_progress", None, True)]
 
     def all_unrun(self):
         return self.jobs(**{name: ("completed", "cancelled", False) for name in self.expected})
@@ -242,12 +260,48 @@ class RequiredChecksTests(support.ScriptTestCase):
                 del job["steps"]
         self.assert_fails(self.check_with_runs(jobs), self.unran_line(CANCELLED_LEG), self.OTHERS_PASSED)
 
+    # Run 48088235848's gate, as its log lists the jobs (job 147608759775): a newer push cancelled every job while it
+    # queued, and `Required checks` (`always()`) started before the jobs API had caught up, so four jobs were listed
+    # cancelled and eight still queued, none with a runner. The API lists all twelve cancelled since.
+    RUN_48088235848 = (
+        ("App tests (iOS simulator, the rest)", "completed", "cancelled"),
+        ("App tests (iOS simulator, tour)", "queued", None),
+        ("App tests (macOS)", "queued", None),
+        ("Package tests (Xcode 16.4 / macOS 15)", "completed", "cancelled"),
+        ("Package tests (Xcode 27 / macOS 27)", "completed", "cancelled"),
+        ("swift-format lint", "queued", None),
+        ("Release build (iOS simulator)", "queued", None),
+        ("App tests (iOS simulator, sharing and devices)", "completed", "cancelled"),
+        ("Adversarial security tests", "queued", None),
+        ("Release build (macOS)", "queued", None),
+        ("App tests (iOS simulator, import and export)", "queued", None),
+        ("Strict memory safety", "queued", None),
+    )
+    # Run 48232841801's gate, from its log and annotations (job 148071589333, started 2026-12-09T05:27:25Z, head
+    # bb8411c): eight queued and four cancelled, none with a runner; run 48236137266 of the branch had superseded it.
+    RUN_48232841801 = (
+        ("Release build (iOS simulator)", "queued", None),
+        ("App tests (iOS simulator, sharing and devices)", "queued", None),
+        ("App tests (iOS simulator, import and export)", "queued", None),
+        ("Package tests (Xcode 27 / macOS 27)", "queued", None),
+        ("App tests (iOS simulator, tour)", "completed", "cancelled"),
+        ("App tests (macOS)", "completed", "cancelled"),
+        ("Adversarial security tests", "queued", None),
+        ("Strict memory safety", "queued", None),
+        ("Release build (macOS)", "completed", "cancelled"),
+        ("swift-format lint", "queued", None),
+        ("Package tests (Xcode 16.4 / macOS 15)", "completed", "cancelled"),
+        ("App tests (iOS simulator, the rest)", "queued", None),
+    )
+
     def test_a_superseded_run_is_never_sent_to_be_run_again(self):
         """Run 48088235848: a newer push cancelled every job while it queued, and `Required checks` still ran
-        (`always()`). Every job lists as one that never got a runner; none ran, so nothing "that ran succeeded", and a
-        re-run would spend twelve macOS jobs on a commit nobody wants and cancel the newer run in the same group."""
+        (`always()`), seconds later, while the jobs API still listed eight of them queued and four cancelled, none
+        with a runner. None ran, so nothing "that ran succeeded", and a re-run would spend twelve macOS jobs on a
+        commit nobody wants and cancel the newer run in the same group. (Once the API caught up, every job lists as
+        one that never got a runner: `test_a_superseded_run_says_so_first`.)"""
         newer = self.run_entry(48088235999, "2026-11-17T21:30:00Z")
-        result = self.check_with_runs(self.all_unrun(), [newer])
+        result = self.check_with_runs(self.gate_listing(self.RUN_48088235848), [newer])
         self.assert_fails(
             result,
             "::error::Run 48088235999 of this workflow, for the same branch, was created after this one",
@@ -255,10 +309,12 @@ class RequiredChecksTests(support.ScriptTestCase):
             "run 48088235999 is the one that counts",
             "is not a job that passed",
         )
-        self.assertEqual(result.stdout.count(self.NEVER_RAN), len(self.expected))
+        self.assertEqual(result.stdout.count(self.NEVER_RAN), 4)
+        self.assertEqual(result.stdout.count(self.NOT_STARTED), 8)
         self.assert_no_rerun_advice(result)
         self.assertNotIn(self.OTHERS_PASSED, result.stdout)
         self.assertNotIn(self.NONE_RAN, result.stdout)
+        self.assertEqual(len(self.calls()), 3)
 
     def test_a_run_whose_jobs_were_all_cancelled_before_they_started_says_none_ran(self):
         """No newer run: a person cancelled the run, or no runner came for any job. Never "every other job
@@ -442,34 +498,40 @@ class RequiredChecksTests(support.ScriptTestCase):
                 self.assert_fails(result, "Run 44200000001 of this workflow", self.SUPERSEDED)
                 self.assert_no_rerun_advice(result)
 
-    def test_a_failure_with_nothing_cancelled_asks_nothing_more(self):
-        for state in (("completed", "failure"), ("completed", "timed_out"), ("queued", None)):
+    def test_a_failure_with_nothing_cancelled_or_unfinished_asks_nothing_more(self):
+        """Every job completed and none was cancelled: nothing cut the run short, so its failures are its own, newer
+        run or not, and the gate asks nothing more. (A job still unfinished asks: a superseded run's gate often sees
+        its jobs queued, `test_a_superseded_run_whose_jobs_are_still_listed_queued_says_so_first`.)"""
+        for state in (("completed", "failure"), ("completed", "timed_out"), ("completed", "failure", False)):
             with self.subTest(state=state):
                 result = self.check(self.jobs(**{"App tests (macOS)": state}))
                 self.assert_fails(result, 'Job "App tests (macOS)" did not succeed')
                 self.assertEqual([call["path"] for call in self.calls()], [LISTING])
+                self.assertEqual(self.errors(result)[0], self.GENERIC)
                 self.assertNotIn(self.NEVER_GOT_A_RUNNER, result.stdout)
+                self.assertNotIn(self.NOT_STARTED, result.stdout)
                 self.assertNotIn(self.SUPERSEDED, result.stdout)
 
     def test_a_job_that_ran_is_never_said_not_to_have(self):
-        """Cancelled on a runner (a timeout's cancel, a person's), or with a step run, or failed or still queued
-        without a runner: each is a job that did not succeed, never one that "never ran", and no word about runner
-        supply."""
+        """Cancelled on a runner (a timeout's cancel, a person's), or with a step run, or failed without a runner, or
+        unfinished on a runner: each is a job that did not succeed, never one that "never ran" or "had not started",
+        and no word about runner supply."""
         cases = {
             "cancelled on a runner": ("completed", "cancelled", True),
             "failed": ("completed", "failure", True),
             "failed without a runner": ("completed", "failure", False),
-            "queued without a runner": ("queued", None, False),
-            # Not a listing the API gives, but a classification must not rest on the conclusion alone.
-            "unfinished without a runner, conclusion cancelled": ("in_progress", "cancelled", False),
+            "running on a runner": ("in_progress", None, True),
+            "queued on a runner": ("queued", None, True),
         }
         for label, state in cases.items():
             with self.subTest(case=label):
                 result = self.check_with_runs(self.jobs(**{CANCELLED_LEG: state}))
                 self.assert_fails(result, f'Job "{CANCELLED_LEG}" did not succeed')
                 self.assertNotIn(self.NEVER_RAN, result.stdout)
+                self.assertNotIn(self.NOT_STARTED, result.stdout)
                 self.assertNotIn(self.NEVER_GOT_A_RUNNER, result.stdout)
                 self.assert_no_rerun_advice(result)
+                self.assertEqual(self.errors(result)[0], self.GENERIC)
         jobs = self.jobs(**{CANCELLED_LEG: ("completed", "cancelled", False)})
         for job in jobs:
             if job["name"] == CANCELLED_LEG:
@@ -484,6 +546,132 @@ class RequiredChecksTests(support.ScriptTestCase):
         result = self.check_with_runs(jobs)
         self.assert_fails(result, f'Job "{CANCELLED_LEG}" did not succeed')
         self.assertNotIn(self.NEVER_RAN, result.stdout)
+
+    # A superseded run's gate often starts before the jobs API lists its jobs cancelled: GitHub counts `needs:` done
+    # once the run is cancelled, and the listing catches up seconds later (48088235848 and 48065231941 saw eight
+    # queued and four cancelled, 48232841801 the same). The gate asked about a newer run only when a job was listed
+    # cancelled, and listed every queued job as a failure ahead of those that never ran (merge-gate review of PR #29,
+    # round 4). A job unfinished with no runner and no step had not started: it is asked about like one that never ran,
+    # and named in a line of its own among them, after every real failure.
+
+    def assert_no_job_read_as_failed_ahead(self, result):
+        """No line names an unstarted job as a failure: each queued job's line says it had not started."""
+        for line in self.errors(result) + result.stdout.splitlines():
+            if "conclusion none" in line:
+                self.assertIn(self.NOT_STARTED, line)
+
+    def test_a_superseded_run_whose_jobs_are_still_listed_queued_says_so_first(self):
+        """Run 48232841801's gate-time listing, eight queued and four cancelled, with run 48236137266 newer."""
+        newer = self.run_entry(48236137266, "2026-12-09T05:27:20Z")
+        result = self.check_with_runs(self.gate_listing(self.RUN_48232841801), [newer])
+        self.assert_fails(result)
+        self.assertEqual(len(self.calls()), 3)
+        errors = self.assert_bounded(result, "Run 48236137266 of this workflow, for the same branch", self.expected)
+        self.assertIn(self.SUPERSEDED, errors[0])
+        self.assert_no_rerun_advice(result)
+        self.assert_no_job_read_as_failed_ahead(result)
+        for name, status, _ in self.RUN_48232841801:
+            line = self.unran_line(name) if status == "completed" else self.waiting_line(name)
+            self.assertEqual(result.stdout.count(line), 1, name)
+            self.assertEqual(self.summary().count(f"- {line}"), 1, name)
+
+    def test_a_run_whose_jobs_are_all_still_queued_is_asked_about(self):
+        """Every job queued with no runner when the gate starts: with a newer run, superseded; with none, the causes
+        and the remedy, without saying they were cancelled or that any job failed; unable to look, both causes."""
+        queued = tuple((name, "queued", None) for name in self.expected)
+        newer = self.run_entry(48236137266, "2026-12-09T05:27:20Z")
+        result = self.check_with_runs(self.gate_listing(queued), [newer])
+        self.assertEqual(len(self.calls()), 3)
+        errors = self.assert_bounded(result, "Run 48236137266 of this workflow", self.expected)
+        self.assertIn(self.SUPERSEDED, errors[0])
+        self.assertEqual(result.stdout.count(self.NOT_STARTED), len(self.expected))
+        self.assertNotIn(self.NEVER_RAN, result.stdout)
+        self.assert_no_rerun_advice(result)
+        self.assert_no_job_read_as_failed_ahead(result)
+
+        result = self.check_with_runs(self.gate_listing(queued))
+        count = len(self.expected)
+        lead = f"No job of this run ran: none of the {count} got a runner ({count} {self.STILL_LISTED}"
+        errors = self.assert_bounded(result, lead, self.expected)
+        self.assertTrue(errors[0].startswith(lead), errors[0])
+        for text in ("this workflow has no newer run", self.CAPACITY, self.OLDER_RERUN, self.UNLESS):
+            self.assertIn(text, errors[0])
+        self.assertNotIn("were cancelled before they got a runner", result.stdout)
+        self.assertNotIn(self.SUPERSEDED, result.stdout)
+        self.assertNotIn(self.OTHERS_PASSED, result.stdout)
+        self.assert_no_job_read_as_failed_ahead(result)
+
+        result = self.check_with_runs(self.gate_listing(queued), omit=("runs",))
+        errors = self.assert_bounded(result, lead, self.expected)
+        self.assertIn(self.UNKNOWN, errors[0])
+        self.assertNotIn(self.SUPERSEDED, result.stdout)
+
+    def test_a_job_that_had_not_started_beside_passing_jobs_is_named_as_such(self):
+        for state, status in ((("queued", None, False), "queued"), (("waiting", None, False), "waiting"),
+                              # Not a listing the API gives: the classification rests on status and runner, and a
+                              # conclusion on an unfinished job does not make it one that was cancelled.
+                              (("in_progress", "cancelled", False), "in_progress")):
+            with self.subTest(status=status):
+                result = self.check_with_runs(self.jobs(**{CANCELLED_LEG: state}))
+                self.assertEqual(len(self.calls()), 3)
+                errors = self.errors(result)
+                self.assertTrue(
+                    errors[0].startswith(f"{self.OTHERS_PASSED} 1 {self.NEVER_GOT_A_RUNNER} (1 {self.STILL_LISTED}"),
+                    errors[0],
+                )
+                self.assertIn(self.UNLESS, errors[0])
+                self.assertEqual(len(errors), 2)
+                self.assertTrue(errors[1].startswith(f'Job "{CANCELLED_LEG}" did not succeed: status {status}'))
+                self.assertIn(self.NOT_STARTED, errors[1])
+                self.assertNotIn(self.NEVER_RAN, result.stdout)
+                result = self.check_with_runs(
+                    self.jobs(**{CANCELLED_LEG: state}), [self.run_entry(48236137266, "2026-12-09T05:27:20Z")]
+                )
+                self.assertIn(self.SUPERSEDED, self.errors(result)[0])
+                self.assert_no_rerun_advice(result)
+
+    def test_an_unfinished_job_on_a_runner_is_asked_about_and_listed_as_a_failure(self):
+        """Still running when the gate starts: a listing behind a cancel (or a `needs:` miss). It asks, and the job
+        is a line of its own ahead of any that never ran, never one that had not started."""
+        changes = {name: ("queued", None, False) for name in self.expected[:4]}
+        changes["Release build (macOS)"] = ("in_progress", None, True)
+        for runs, first in (([self.run_entry(48236137266, "2026-12-09T05:27:20Z")], self.SUPERSEDED),
+                            ([], self.GENERIC)):
+            with self.subTest(newer=bool(runs)):
+                result = self.check_with_runs(self.jobs(**changes), runs)
+                self.assertEqual(len(self.calls()), 3)
+                errors = self.errors(result)
+                self.assertIn(first, errors[0])
+                self.assertEqual(
+                    errors[1], 'Job "Release build (macOS)" did not succeed: status in_progress, conclusion none'
+                )
+                self.assertEqual(sum(self.NOT_STARTED in line for line in errors[2:]), 4)
+                self.assert_no_rerun_advice(result)
+
+    def test_a_failure_comes_before_jobs_that_had_not_started(self):
+        """One job failed on its runner and the run was then cancelled, the rest still queued at gate time: the
+        failure is the first job line, with or without a newer run."""
+        failed = "Strict memory safety"
+        listed = tuple((name, "queued", None) for name in self.expected if name != failed)
+        jobs = self.gate_listing(listed) + [self.listed_job(failed, "completed", "failure", True)]
+        for runs, first in (([self.run_entry(48236137266, "2026-12-09T05:27:20Z")], self.SUPERSEDED),
+                            ([], self.GENERIC)):
+            with self.subTest(newer=bool(runs)):
+                result = self.check_with_runs(jobs, runs)
+                errors = self.assert_bounded(result, first, self.expected)
+                self.assertEqual(errors[1], f'Job "{failed}" did not succeed: status completed, conclusion failure')
+                self.assert_no_rerun_advice(result)
+
+    def test_the_first_step_points_at_no_failure_it_cannot_see(self):
+        """`needs.*.result` says only that a job failed, was cancelled or was skipped: a cancelled job's own check has
+        no failure, so the line must not send the reader to one (merge-gate review of PR #29, round 4)."""
+        step = next(step for step in self.job["steps"] if step.get("name") == "Fail unless every gate job succeeded")
+        self.assertIn(
+            '"::error::A required job failed, was cancelled, was skipped or had not finished: the next step says which,'
+            ' and why"',
+            step["run"],
+        )
+        self.assertNotIn("has the failure", step["run"])
 
     def test_runner_supply_is_named_only_when_every_other_job_passed(self):
         """A job that never ran beside one that failed, or beside a listing the gate cannot vouch for, is named, but

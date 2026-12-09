@@ -1390,11 +1390,14 @@ run attempt and fails unless each but itself (recognised by its name, `SELF`) is
 are exactly `EXPECTED`. A job cancelled with no runner and no step fails it too, named as one that never ran; that
 listing is the same whether GitHub never gave it a runner ("not acquired by Runner of type hosted"), a newer push
 superseded the run (`cancel-in-progress`), or a person cancelled it, and only the annotations (`checks: read`, not
-granted) tell them apart. So, once failed, the step asks for the branch's runs of the workflow: with a newer one (by
-run ID, which a re-run keeps; never by `run_started_at`, which a re-run resets, nor the attempt's `created_at`) it says
-the run is superseded and that there is nothing to re-run; with none, and only never-ran jobs failing, it names runner
-capacity, an older run's re-run or a person's cancel and says to re-run unless someone cancelled it; if it cannot look,
-or this run's head repository or branch is missing, it names both causes and how to tell them. That run-level line is
+granted) tell them apart. A job still unfinished with no runner when the gate starts (a run being cancelled lists its
+jobs `queued` for a few seconds after `needs:` counts them done) "had not started" and is named among those that never
+ran, after real failures. So, once failed with a job cancelled or unfinished, the step asks for the branch's runs of the
+workflow: with a newer one (by run ID, which a re-run keeps; never by `run_started_at`, which a re-run resets, nor the
+attempt's `created_at`) it says the run is superseded and that there is nothing to re-run; with none, and only never-ran
+or not-started jobs failing, it names runner capacity, an older run's re-run or a person's cancel and says to re-run
+unless someone cancelled it; if it cannot look, or this run's head repository or branch is missing, it names both
+causes and how to tell them. That run-level line is
 the step's first error, and it prints ten at most (GitHub annotates a step's first ten only): one a job after it, eight
 and a count past nine, every job's line once in the log and all in the job summary. It never advises
 re-running a superseded run, never says "every other job succeeded" when none did, and the verdict stays red whatever
@@ -1457,9 +1460,10 @@ Supply-chain rules that apply to edits in `.github/`:
   checkout, and the trigger as `pull_request` — never `pull_request_target`. The two jobs with more
   (`pull-requests: write` in `claude-pr.yml` and in `screenshots.yml`'s `comment`) check out and run nothing from
   the pull request; a job that runs the pull request's code never holds a write token. `ci.yml`'s `required` adds
-  `actions: read` (read-only: to list its own run attempt's jobs and, once failed with a cancelled job, to read the
-  attempt and the workflow's runs of its branch; that workflow ID and branch come from the API, the ID goes into the
-  path only as digits, the branch only as a `-f` query field, and neither is printed) and checks nothing out either.
+  `actions: read` (read-only: to list its own run attempt's jobs and, once failed with a job cancelled or unfinished, to
+  read the attempt and the workflow's runs of its branch; that workflow ID and branch come from the API, the ID goes
+  into the path only as digits, the branch only as a `-f` query field, and neither is printed) and checks nothing out
+  either.
 - Xcode selection goes through `.github/scripts/select-xcode.sh`, not a third-party action.
 - Build tools reach CI only through mise with `MISE_LOCKED=1`, so every tool needs a `mise.lock` entry
   (URL and SHA-256). Bump a tool by editing `mise.toml` and running

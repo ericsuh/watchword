@@ -236,8 +236,8 @@ at run time, so that download is trusted the way the runner image is (§3.3).
   its own run attempt (`GET …/actions/runs/{run_id}/attempts/{attempt}/jobs`). It needs that because `needs.*.result`
   cannot be trusted for a matrix job: in run 44175108735 a leg the platform cancelled before it started left
   `needs.package-tests.result` at `success`, and the gate passed (`06-adversarial-review.md` Z119). So it judges each
-  job the API lists. Once that has failed with a cancelled job, and only then, it makes two more reads, to say whether
-  the run was superseded (`08-repository-hardening.md` §5): this attempt
+  job the API lists. Once that has failed with a job cancelled or not yet completed, and only then, it makes two more
+  reads, to say whether the run was superseded (`08-repository-hardening.md` §5): this attempt
   (`GET …/actions/runs/{run_id}/attempts/{attempt}`) and this workflow's runs of the attempt's branch
   (`GET …/actions/workflows/{workflow_id}/runs?branch=…&per_page=100`).
   `actions: read` reads run metadata and logs and writes nothing, and the job checks nothing out and runs nothing but
