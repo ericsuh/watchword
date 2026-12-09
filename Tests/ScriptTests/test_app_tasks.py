@@ -23,7 +23,6 @@ import os
 import re
 import shutil
 import sys
-import tempfile
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -44,8 +43,7 @@ def xcodebuild_commands(text):
 class AppTaskTestCase(support.ScriptTestCase):
     @classmethod
     def setUpClass(cls):
-        cls.upstream = tempfile.mkdtemp(prefix="watchword-script-test-packages-")
-        cls.addClassCleanup(shutil.rmtree, cls.upstream, ignore_errors=True)
+        cls.upstream = support.linked_scratch(cls.addClassCleanup, "watchword-script-test-packages-")
         cls.sources = support.PackageSources(cls.upstream)
 
     def setUp(self):

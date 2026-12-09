@@ -202,7 +202,8 @@ class AppTestRetryTests(AppTaskTestCase):
     def test_the_checked_in_list_is_the_default(self):
         result = self.run_tests(usage_known_flakes=None)
         self.assertEqual(result.returncode, 1, "testUnlock is not in mise-tasks/test/known-flakes.txt")
-        self.assertIn("it is not in " + os.path.realpath(self.path("mise-tasks", "test", "known-flakes.txt")), result.stdout)
+        # The path the task was run by, not resolved: the default is beside the task, which reads it from there.
+        self.assertIn("it is not in " + self.path("mise-tasks", "test", "known-flakes.txt"), result.stdout)
 
     def test_a_bundle_that_misses_a_retry_the_output_shows_fails_closed(self):
         """The review's false negative: a tree that parses but does not show the retry. The output's evidence is

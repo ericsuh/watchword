@@ -180,12 +180,27 @@ def workflow_script(step_name, workflow=WORKFLOW):
     return textwrap.dedent("\n".join(body)) + "\n"
 
 
+def linked_scratch(add_cleanup, prefix):
+    """A new temporary directory, named through a symbolic link to it, both removed when the test (or class) ends.
+    On macOS $TMPDIR is under /var, a link to /private/var, so a path a test builds and the same path resolved differ;
+    on Linux they did not, and two tests that compared one with the other passed here and failed on a Mac (PR #26).
+    The link gives every machine the Mac's case. The rule it holds the tests to: a script compares paths only after
+    resolving them (realpath), and a test expects a path in the form the script means it, the one it was given or the
+    resolved one, never whichever its own temporary directory happens to be. add_cleanup is a test's addCleanup, or a
+    class's addClassCleanup."""
+    real = tempfile.mkdtemp(prefix=prefix)
+    add_cleanup(shutil.rmtree, real, ignore_errors=True)
+    link = real + "-link"
+    os.symlink(real, link)
+    add_cleanup(os.unlink, link)
+    return link
+
+
 class ScriptTestCase(unittest.TestCase):
     """A scratch directory with a `bin` of stand-in tools that comes first on PATH."""
 
     def setUp(self):
-        self.scratch = tempfile.mkdtemp(prefix="watchword-script-test-")
-        self.addCleanup(shutil.rmtree, self.scratch, ignore_errors=True)
+        self.scratch = linked_scratch(self.addCleanup, "watchword-script-test-")
         self.bin = os.path.join(self.scratch, "bin")
         os.mkdir(self.bin)
         self.environment = {

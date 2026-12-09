@@ -463,7 +463,9 @@ class MutateTaskTestCase(support.ScriptTestCase):
             return [json.loads(line) for line in handle]
 
     def slots_dir(self):
-        parent = os.path.join(self.cache, "watchword-mutate-slots")
+        """The repository's slots directory where the run put it: under the cache's real path, as the run resolves it
+        (default_slots_dir), so a path the run reports is compared in the form the run means it."""
+        parent = os.path.join(os.path.realpath(self.cache), "watchword-mutate-slots")
         (name,) = os.listdir(parent)
         self.assertTrue(name.startswith("Package-"), name)
         return os.path.join(parent, name)
