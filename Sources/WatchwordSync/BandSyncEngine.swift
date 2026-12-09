@@ -646,19 +646,20 @@ public actor BandSyncEngine {
     /// A record's band under `keyID` (ADR 0011, "Bands"), through the keyring, which alone holds the band key.
     ///
     /// The keyring's answer passes through as it was given, and is classified once, by the wrapper that asks (review
-    /// finding R12-3, as this branch has it; the merges of PR #24's rounds 12 and 20): a pull's band checks go through
+    /// finding R12-3, as PR #25 merged it; the merges of PR #24's rounds 12 and 20): a pull's band checks go through
     /// `checkedBand` (review K9's residual: no answer there but a number is the record's), this device's own placements
     /// in a pull (the stash join's, `settle`'s) go through `placedBand`, which takes every answer but a deferral, a
     /// stop or a storage failure for the keyring's failure (review K6-3: under the current key no answer is the
     /// bytes'), and a publish's placements, all under the current key, go through `placedBand` inside `keyed`
     /// (`publishedBand`, review K7-2), so an error the port does not name, or one it does not give there (an
     /// `authenticationFailed`), ends the pass with a report (`stoppedBy == .other`), never a throw, and nothing is
-    /// refused, kept aside, held, parked, stashed or remembered for it. The base branch maps such an error here, to a
-    /// thrown `BandSyncError.keyringFailure`; here that would turn the reported stop into a throw and swallow the
-    /// answer the digest gives meaning to (`notPermitted`, a stop, review K1-2). The base does the same at `verifyBand`
-    /// and `openBand` (review finding R13-3), where this branch's `endsPass` arm stands instead. `erase`, which has no
-    /// stop, asks `currentKeyID` and this placement raw and throws whatever the keyring threw, the one exception to
-    /// "answers about the current key are never the bytes'" (it classifies nothing); `noteCommitted` forgets (`try?`).
+    /// refused, kept aside, held, parked, stashed or remembered for it. PR #24's engine mapped such an error here, to a
+    /// thrown `BandSyncError.keyringFailure`, which would have turned the reported stop into a throw and swallowed the
+    /// answer the digest gives meaning to (`notPermitted`, a stop, review K1-2), and did the same at `verifyBand` and
+    /// `openBand` (review finding R13-3); PR #25 removed that case, and the `endsPass` arm stands there instead.
+    /// `erase`, which has no stop, asks `currentKeyID` and this placement raw and throws whatever the keyring threw,
+    /// the one exception to "answers about the current key are never the bytes'" (it classifies nothing);
+    /// `noteCommitted` forgets (`try?`).
     func band(of recordID: UUID, keyID: UUID) async throws -> Int {
         let key = DigestKey(recordID: recordID, keyID: keyID)
         if let digest = digests[key] { return BandFormat.band(ofDigest: digest, bandCount: configuration.bandCount) }
@@ -702,7 +703,7 @@ public actor BandSyncEngine {
 
     /// One question about the vault's current key (review K6-3 and K6-6): the key itself (`currentKeyID`), or a
     /// record's band under it for this device's own placement (`placedBand`). No answer to it is about bytes, since
-    /// none are in hand, so the keyring's answer is classified once, here, as the base's `band(of:)` classifies the
+    /// none are in hand, so the keyring's answer is classified once, here, as PR #24's `band(of:)` classified the
     /// digest's: a storage failure is thrown (`isFatal`), a deferral defers, the keyring's stop stops (`endsPass`), and
     /// anything else (an answer the engine takes elsewhere for the bytes', such as `authenticationFailed`, or an error
     /// of a known type outside the port's contract) is the keyring's failure, `SyncKeyringError.other`: a stop,
@@ -727,8 +728,8 @@ public actor BandSyncEngine {
     /// keyring's stop stops, and anything else (`authenticationFailed`, a `BandRejectionReason`, an error of a type the
     /// engine does not know) is the keyring's failure, `SyncKeyringError.other`, a stop. So no answer of the band check
     /// but `wrongBand` (a number, the band's own) takes a place in the quarantine, is named as the record's refusal
-    /// (`recordsRefused`) or is kept for a band in the stash: the copy's state is discarded with the pass. The base
-    /// branch throws `BandSyncError.keyringFailure` there; here the stop is reported, as at every keyring call. The
+    /// (`recordsRefused`) or is kept for a band in the stash: the copy's state is discarded with the pass. PR #24's
+    /// engine threw `BandSyncError.keyringFailure` there; the stop is reported instead, as at every keyring call. The
     /// production keyring's digest reads no store, so the engine's mapping is the only one it needs (review K10-3).
     func checkedBand(of recordID: UUID, keyID: UUID) async throws -> Int {
         do {
@@ -796,15 +797,15 @@ public actor BandSyncEngine {
     /// The registry's answers through the keyring, classified once, as `band(of:)` classifies the band digest (review
     /// findings K10-1 and R20-2, the merge of PR #24's round 21): a failure of local storage (or any fatal error)
     /// passes through, and so does a wait (the vault locked, a trusted key or a key not held yet: `defers`); anything
-    /// else is the keyring's failure, `SyncKeyringError.other`, the stop this branch reports where the base throws
-    /// `keyringFailure` (`endsPass`, `stoppedBy == .other`). What a wait becomes is the reader's (`askRegistry`, and a
-    /// publish's `handOn` through `keyed`): the vault locked is reported as locked, `trustedKeyUnavailable` is a stop
-    /// that names itself, a key not held is thrown as it is; never another failure. Every caller reads before its step
-    /// changes anything, so nothing is saved after a stop or a wait, and what the steps before it saved stands. Never
-    /// an empty answer for one that could not be read: an empty `retiredAuthors` made every retired carrier look live,
-    /// and the stash join let a revoked device's version go to bands nobody fetches again. PR #25's production keyring
-    /// answered that way (`try?`) until review K10-1; it throws now (`VaultBandKeyring`), and throws `locked` where its
-    /// Keychain withholds while the device is locked.
+    /// else is the keyring's failure, `SyncKeyringError.other`, a stop, reported (`endsPass`, `stoppedBy == .other`;
+    /// PR #24's engine threw `BandSyncError.keyringFailure`, a case PR #25 removed). What a wait becomes is the
+    /// reader's (`askRegistry`, and a publish's `handOn` through `keyed`): the vault locked is reported as locked,
+    /// `trustedKeyUnavailable` is a stop that names itself, a key not held is thrown as it is; never another failure.
+    /// Every caller reads before its step changes anything, so nothing is saved after a stop or a wait, and what the
+    /// steps before it saved stands. Never an empty answer for one that could not be read: an empty `retiredAuthors`
+    /// made every retired carrier look live, and the stash join let a revoked device's version go to bands nobody
+    /// fetches again. PR #25's production keyring answered that way (`try?`) until review K10-1; it throws now
+    /// (`VaultBandKeyring`), and throws `locked` where its Keychain withholds while the device is locked.
     private func registry<T: Sendable>(_ read: () async throws -> T) async throws -> T {
         do {
             return try await read()
@@ -826,8 +827,8 @@ public actor BandSyncEngine {
     /// A registry read of a pull (its own three, the stash join's, `fetchAndJoin`'s), its answer classified as a
     /// publish's keyring call classifies it (`keyed`; review finding R20-2, the merge of PR #24's round 21): a fatal
     /// error and a key not held (`unknownKey`) are thrown as they are; the vault locked is thrown too, to `pull`, which
-    /// reports it (`locked`) with nothing saved after it, as the base does; the keyring's stop, or a trusted key not
-    /// held yet (`stopsBeforeListing`), is reported as `stoppedBy` naming the answer (`.other` for the keyring's
+    /// reports it (`locked`) with nothing saved after it, as PR #24's engine did; the keyring's stop, or a trusted key
+    /// not held yet (`stopsBeforeListing`), is reported as `stoppedBy` naming the answer (`.other` for the keyring's
     /// failure, `.trustedKeyUnavailable` for that wait, never one taken for the other), and `nil` ends the caller's
     /// pass before its state changes. Never an empty answer in its place (review finding K10-1).
     private func askRegistry<T: Sendable>(
@@ -1223,13 +1224,24 @@ public actor BandSyncEngine {
     /// limit a copy is read under is among the inputs (review finding R8-4): a reader whose limit rises reads again the
     /// bands it refused as over it.
     private func verificationEpoch() async throws -> [UInt8] {
-        var epoch = try await registry { try await keyring.verificationEpoch(vaultID: vaultID) }
-        epoch += [0xFE] + BandRefusalInputs(configuration: configuration).bytes
-        // The merger's admission (review finding R20-1): a band refused for a version that did not open is read again
-        // once it could open (a codec upgrade), so that "refused for its bytes" holds only while nothing that decided
-        // it has moved. Last, so that its length needs no prefix.
-        epoch += [0xFC] + (await merger.admissionEpoch)
-        return epoch
+        let keyringEpoch = try await registry { try await keyring.verificationEpoch(vaultID: vaultID) }
+        return Self.refusalEpoch(
+            keyring: keyringEpoch, inputs: BandRefusalInputs(configuration: configuration).bytes,
+            admission: await merger.admissionEpoch)
+    }
+
+    /// The refusal epoch's bytes: the keyring's epoch preceded by its length (eight little-endian bytes, as
+    /// `BandRefusalInputs` writes its numbers), 0xFE, the engine's `BandRefusalInputs`, 0xFC, and the merger's
+    /// admission (review finding R20-1: a band refused for a version that did not open is read again once it could
+    /// open, a codec upgrade). An injective encoding for any keyring: the port lets a keyring's epoch have any length,
+    /// so without the prefix a move in it could be cancelled by one in the inputs (`[1] ‖ 0xFE ‖ [0xFE, 5]` and
+    /// `[1, 0xFE] ‖ 0xFE ‖ [5]` were the same bytes), leaving a band remembered refused unread after a value it was
+    /// refused against had moved (merge gate r1 on PR #25, finding 3; until then the layout was unambiguous only
+    /// because the production keyring's epoch is always 32 bytes). `BandRefusalInputs.bytes` is self-delimiting, and
+    /// the admission is last, so neither needs a prefix. A state saved under the earlier layout holds an epoch no build
+    /// now makes, so its refusals are dropped once and those bands read again.
+    static func refusalEpoch(keyring: [UInt8], inputs: [UInt8], admission: [UInt8]) -> [UInt8] {
+        SyncPayload.littleEndian(UInt64(keyring.count)) + keyring + [0xFE] + inputs + [0xFC] + admission
     }
 
     /// Remembers what became of a name whose bytes were all read: accepted, refused for its bytes (kept until its
@@ -1550,11 +1562,11 @@ public actor BandSyncEngine {
                         // carried on beside the store's version (N2, R5-1, R6-1). One it refused before it could judge
                         // it (an error outside its port's contract before admission) is not opened: as for a version
                         // whose admission failed, it is kept for the band in the stash, not marked opened, never
-                        // carried on (review finding R11-2), and costs that version alone (review finding R12-1). On
-                        // this branch no port reaches that branch: a store's error of any type but a `StorageFailure`
-                        // is a stop (`stored`, review K6-2 and K7-1), the merger's are mapped (`admitted`), and so are
-                        // the band check's (`checkedBand`, review K9's residual, the merge of PR #24's round 20), each
-                        // taken by the stop arm above. It stays as defence in depth.
+                        // carried on (review finding R11-2), and costs that version alone (review finding R12-1). No
+                        // port reaches that branch: a store's error of any type but a `StorageFailure` is a stop
+                        // (`stored`, review K6-2 and K7-1), the merger's are mapped (`admitted`), and so are the band
+                        // check's (`checkedBand`, review K9's residual, the merge of PR #24's round 20), each taken by
+                        // the stop arm above. It stays as defence in depth.
                         // One refused for its bytes alone leaves every slot this device writes into the band, once the
                         // quarantine holds it, unless marked opened (review findings R17-3, R18-1 and R18-4): kept
                         // there, a downgraded build before the next pull would sign it and hand it on (departure 7).
@@ -3163,9 +3175,9 @@ public actor BandSyncEngine {
     /// keyring's, a merger's or a record store's outside their ports' contracts) is the reader's failure, never the
     /// bytes': `.keyring(.other)`, not intrinsic, never a malformed band (review K1-2; review finding R13-5). Wherever
     /// a pass meets it, from `bandDigest`, `verifyBand`, `openBand` or a record store alike, it ends the pass with a
-    /// report (`endsPass`, `stoppedBy == .other`), never a throw: the base branch throws `BandSyncError.keyringFailure`
-    /// for the three keyring calls (R12-3, R13-3) and names a store's as the record's refusal; here the reported stop
-    /// wins and `keyringFailure` does not exist (the merges of PR #24's rounds 12 and 13, review R13-4).
+    /// report (`endsPass`, `stoppedBy == .other`), never a throw: PR #24's engine threw `BandSyncError.keyringFailure`
+    /// for the three keyring calls (R12-3, R13-3) and named a store's as the record's refusal; PR #25, merging PR #24's
+    /// rounds 12 and 13, kept the reported stop and removed `keyringFailure` (review R13-4).
     static func reason(_ error: any Error) -> BandRejectionReason {
         if let reason = error as? BandRejectionReason { return reason }
         if let error = error as? BandFormatError { return .format(error) }
@@ -3187,7 +3199,7 @@ public actor BandSyncEngine {
     /// sites also enclose the record store's read inside a join, whose port throws only `StorageFailure`s (fatal,
     /// review R12-2); one that threw an error of some other type is outside that contract and is a stop here too, by
     /// rule (the merge of PR #24's round 12, review R13-4): an error nothing can attribute is no record's, so it ends
-    /// the pass with nothing refused, stashed, written or remembered, where the base stashes the version as the
+    /// the pass with nothing refused, stashed, written or remembered, where PR #24's engine stashed the version as the
     /// reader's own (R12-1). Reported as `.other`, it says "a failure the port does not name", not which component
     /// failed. Every other record store call of a pull or publish stops on the same errors (`stored`, review K6-2), as
     /// a `StoreStop`, which this predicate holds for too.

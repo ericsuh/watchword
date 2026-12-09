@@ -39,8 +39,10 @@ public enum BandKeyringError: Error, Equatable, Sendable {
 /// name's grammar, the band format's (its version is the engine's); a key held for another vault, fixed for the key
 /// (S38); and the signature primitives' own grammar (Ed25519, P-256 in low-S raw form, `DeviceSignatures`' prefix),
 /// which a change would reach only as a new device key algorithm (in the registry's part) or a new
-/// `DualSignature.version` (here). A vault the account's directory does not list is refused as `untrustedAuthor`
-/// from state the epoch does not hold: ADR 0011's "Phase 2 needs" (review K8-2) keeps the engine from running for it.
+/// `DualSignature.version` (here). Nor whether the account's directory lists the vault, which the epoch does not hold
+/// either: a vault it does not list is answered `trustedKeyUnavailable`, which the engine stops or defers on and never
+/// remembers, so no refusal for the bytes rests on it (`requireBandDirectoryListing`; merge gate r1 on PR #25,
+/// finding 2, where it was `untrustedAuthor`).
 struct BandKeyringRefusalInputs: Hashable, Sendable {
     var dualSignatureVersion = DualSignature.version
     var accountSignatureLength = DualSignature.accountSignatureLength
@@ -139,8 +141,17 @@ extension VaultSession {
         return try syncKeys()
     }
 
+    /// The key bands of `vaultID` are sealed under now. A vault the account's directory does not list is
+    /// `trustedKeyUnavailable` (`requireBandDirectoryListing`; merge gate r1 on PR #25, finding 2): the engine asks
+    /// this before it lists anything, so its pass over such a vault stops there, reported, and a publish stops at it
+    /// too. The directory is read after the shared-vault check, and the keys again after the read (§7.6). The Personal
+    /// vault, which `vaultDirectory` always lists, is not read for.
     func bandCurrentKeyID(vaultID: UUID) async throws -> UUID {
-        let (keys, account) = try await bandKeys(vaultID)
+        let (_, listing) = try await bandKeys(vaultID)
+        if vaultID != listing.personalVaultID {
+            try await requireBandDirectoryListing(vaultID, account: listing)
+        }
+        let (keys, account) = try syncKeys()
         guard let vaultKey = currentVaultKey(vaultID, keys: keys, account: account) else {
             throw SyncKeyringError.unknownKey(vaultID)
         }
@@ -260,13 +271,30 @@ extension VaultSession {
         }
     }
 
+    /// Throws `SyncKeyringError.trustedKeyUnavailable` for a vault the account's directory does not list (merge gate r1
+    /// on PR #25, finding 2; docs/02-architecture.md §7.11). The directory is rows A8 can delete and the log can bring
+    /// back, and it is not in the verification epoch, so no answer resting on it may be one the band engine takes for a
+    /// band's bytes and remembers (`untrustedAuthor`, which this was: after a rollback that also deleted the row, this
+    /// device's own band's copy was refused as junk and written over, losing the versions only it held). It is "not
+    /// known yet whether bands serve the vault", the answer `refuseSharedBands` gives while the markers or the sharing
+    /// state are unknown: the engine stops a pass on it before listing (`currentKeyID`) or at a publish, defers the
+    /// band part-way (`verifyBand`), and never remembers it.
+    func requireBandDirectoryListing(_ vaultID: UUID, account: AccountRecord) async throws {
+        guard try await bandStoreRead({ try await vaultDirectory(account) })[vaultID] != nil else {
+            throw SyncKeyringError.trustedKeyUnavailable
+        }
+    }
+
     /// Whether `author` may write bands of `vaultID`, and whether the band carries its two signatures under
     /// `SignatureDomain.syncBand`, by `syncVerify`'s rules (§7.6): the author must be a device the registry holds as
     /// registered and not revoked (`untrustedAuthor` otherwise, locked as unlocked), the account key's signature is
     /// checked against the keyset's own key while unlocked and the Keychain's copy while locked, and with no registry
     /// or account key to trust nothing verifies (`trustedKeyUnavailable`). The message must name a band of `author` in
     /// `vaultID`, so a signature can be checked only for the band it was made for. A shared vault is refused
-    /// (`SyncKeyringError.notPermitted`): `sharedVerify` has no band counterpart in this slice.
+    /// (`SyncKeyringError.notPermitted`): `sharedVerify` has no band counterpart in this slice. A vault the account's
+    /// directory does not list is `trustedKeyUnavailable` (`requireBandDirectoryListing`), never `untrustedAuthor`: the
+    /// directory is not in the verification epoch, so its answer must not be one the engine remembers for the bytes
+    /// (merge gate r1 on PR #25, finding 2).
     ///
     /// Its three reads of the record store (the account until it is cached, the registry's rows until it is evaluated,
     /// the vault directory at every call) go through `bandStoreRead` (review K8-2, §7.11): a failure of local storage
@@ -285,9 +313,7 @@ extension VaultSession {
         } catch {
             throw Self.bandStoreError(error)
         }
-        guard try await bandStoreRead({ try await vaultDirectory(account) })[vaultID] != nil else {
-            throw SyncKeyringError.untrustedAuthor(author)
-        }
+        try await requireBandDirectoryListing(vaultID, account: account)
         try await refuseSharedBands(vaultID, personalVaultID: account.personalVaultID)
         guard let location = Self.bandLocation(signedIn: message), location.vaultID == vaultID,
             location.device == author
@@ -364,7 +390,8 @@ extension VaultSession {
     /// writes bands of it here), and one `refuseSharedBands` refuses (a shared vault, `notPermitted`; or not yet known
     /// whether shared, `trustedKeyUnavailable`). Both fail closed (no other device's bands are listed; since round 21
     /// of PR #24 no entry leaves a stash slot on this answer either), and the pass's first question (`currentKeyID`)
-    /// has already answered the same for the vault.
+    /// has already stopped the pass for the vault (`trustedKeyUnavailable` for an unlisted one since merge gate r1 on
+    /// PR #25, finding 2), unless the answer changed in between.
     func bandTrustedAuthors(vaultID: UUID) async throws -> Set<UUID> {
         let (account, view) = try await bandRegistry()
         guard try await bandStoreRead({ try await vaultDirectory(account) })[vaultID] != nil else { return [] }

@@ -7,14 +7,14 @@ import WatchwordTestSupport
 
 @testable import WatchwordSync
 
-/// Where PR #24's round 12 meets this branch's stop and lock reporting (the merge of round 12; docs/02-architecture.md
+/// Where PR #24's round 12 meets PR #25's stop and lock reporting (the merge of round 12; docs/02-architecture.md
 /// §7.11, "Where a lock is met, and which answers stop"). Review finding R12-1 keeps an own band's version this device
 /// has not opened in the stash under this device, unmarked, and writes the band without it; review finding R12-3
 /// classified an error the keyring's port does not name where the band digest is asked, as a thrown
-/// `BandSyncError.keyringFailure`. On this branch such an error is a stop, reported (`stoppedBy == .other`) at the
-/// catch that meets it, and a lock is reported wherever it is met (review K5-2). R12-1 adds keyring calls this branch
-/// never made for such a version (its placement at every write, to hold it out, and at the pull where it opens), and
-/// new outcomes beside a lock (a version stashed, then the pass locked): each is pinned here.
+/// `BandSyncError.keyringFailure`, a case PR #25 removed: such an error is a stop, reported (`stoppedBy == .other`) at
+/// the catch that meets it, and a lock is reported wherever it is met (review K5-2). R12-1 adds keyring calls the
+/// engine never made for such a version (its placement at every write, to hold it out, and at the pull where it opens),
+/// and new outcomes beside a lock (a version stashed, then the pass locked): each is pinned here.
 @Suite("Band sync engine: an own band's unopened version beside a stop or a lock")
 struct BandUnopenedStopTests {
     typealias H = BandHousehold
@@ -68,8 +68,8 @@ struct BandUnopenedStopTests {
             location: BandLocation(vaultID: H.vault, device: a.deviceID, index: 5), generator: generator)
     }
 
-    /// Y does not open here (its `admit` fails for a reason of this device's own), so the first sync stashes it unmarked
-    /// and writes band 5 with Z and without it (review finding R12-1).
+    /// Y does not open here (its `admit` fails for a reason of this device's own), so the first sync stashes it
+    /// unmarked and writes band 5 with Z and without it (review finding R12-1).
     static func stashedUnopened(seed: UInt64) async throws -> Fixture {
         let f = try await secondInstallation(seed: seed)
         await f.stop.arm([f.y], with: ForeignKeyringFailure())
@@ -81,12 +81,12 @@ struct BandUnopenedStopTests {
         return f
     }
 
-    /// M8-R1 and M8-R4: the write's placement of a stashed unopened version (`handOn`, through `keyed`). The threat is a
-    /// phase 2 keyring failing outside its port's contract (a Keychain read, a store's error passed on) when asked for
-    /// the band of a version this device keeps unopened, which it asks at every write to hold the version out. Merged
-    /// as text, round 12's `band(of:)` made that a thrown `keyringFailure` out of `sync()`, after the pull was saved,
-    /// at every sync while the keyring fails; this branch's rule makes it the keyring's stop: reported, nothing written,
-    /// nothing reserved or lost, and the version still kept, unmarked.
+    /// M8-R1 and M8-R4: the write's placement of a stashed unopened version (`handOn`, through `keyed`). The threat is
+    /// a phase 2 keyring failing outside its port's contract (a Keychain read, a store's error passed on) when asked
+    /// for the band of a version this device keeps unopened, which it asks at every write to hold the version out.
+    /// Merged as text, round 12's `band(of:)` made that a thrown `keyringFailure` out of `sync()`, after the pull was
+    /// saved, at every sync while the keyring fails; the engine's rule makes it the keyring's stop: reported, nothing
+    /// written, nothing reserved or lost, and the version still kept, unmarked.
     @Test("an unknown keyring error placing a stashed unopened version at the write is a reported stop")
     func stopPlacingAStashedUnopenedVersionAtTheWrite() async throws {
         var f = try await Self.stashedUnopened(seed: 0x8C01)
@@ -204,8 +204,8 @@ struct BandUnopenedStopTests {
     /// version that does not open and K5-2 ends the parking at a lock. The threat is A8 rolling this device's store
     /// back (its own band holds versions far above the store), with `beyond`'s admission failing for a reason of the
     /// reader's own and the vault locking at `other`'s. `beyond` is stashed under the reader, unmarked, and saved with
-    /// the pass (merged as text it was written into a state the loop then overwrote, and lost); the lock is reported and
-    /// `other` is neither parked nor stashed. Lifted, both are carried in the band.
+    /// the pass (merged as text it was written into a state the loop then overwrote, and lost); the lock is reported
+    /// and `other` is neither parked nor stashed. Lifted, both are carried in the band.
     @Test("parking stashes a version that does not open, then a lock ends it: the stashed version is kept")
     func parkingStashesThenLocks() async throws {
         let (household, reader, seeded) = try await BandKeyringStopTests.readerOfOne(seed: 0x8C05)
@@ -240,7 +240,7 @@ struct BandUnopenedStopTests {
     }
 }
 
-/// Where PR #24's round 13 meets this branch's stop and lock reporting (the merge of round 13; docs/02-architecture.md
+/// Where PR #24's round 13 meets PR #25's stop and lock reporting (the merge of round 13; docs/02-architecture.md
 /// §7.11). Review finding R13-2 gives an own band's versions this device has not opened a share of the stash; past it a
 /// version is not stashed, it is named (`ownStashFull`), and its band is held (K4-1). The share is asked only where the
 /// version would be stashed, after every lock and stop arm, and makes no keyring call; these tests pin what a lock or a
@@ -320,10 +320,10 @@ struct BandUnopenedShareStopTests {
     }
 
     /// Path 6 of the merge's plan: the record loop, with a stop after the share's hold. The threat is the same second
-    /// installation, and the keyring answering, through the merger, that bands no longer serve the vault (`notPermitted`,
-    /// review K1-2) at the next version in the same band. The stop ends the pass: the band's join is dropped with what
-    /// the share counted for it, nothing is stashed, nothing written; the report names the stop and, as found before it,
-    /// the version past the share. Lifted, the band is written with all three.
+    /// installation, and the keyring answering, through the merger, that bands no longer serve the vault
+    /// (`notPermitted`, review K1-2) at the next version in the same band. The stop ends the pass: the band's join is
+    /// dropped with what the share counted for it, nothing is stashed, nothing written; the report names the stop and,
+    /// as found before it, the version past the share. Lifted, the band is written with all three.
     @Test("past the share in an own band, then a stop in the same band: reported, nothing stashed, nothing written")
     func pastTheShareThenStopInTheBand() async throws {
         let t = try await Self.twoVersions(seed: 0x9D02)
@@ -392,9 +392,9 @@ struct BandUnopenedShareStopTests {
     }
 
     /// Paths 9 and 11 of the merge's plan: the parking loop, with a stop after the share's hold. The threat is A8 as
-    /// above, and the keyring answering `notPermitted` through the merger at `other`'s admission. The stop ends the pass
-    /// (review K3-2): nothing is parked or stashed, the band is not written, and the versions stay in the copy and the
-    /// quarantine. Lifted, both are carried in the band.
+    /// above, and the keyring answering `notPermitted` through the merger at `other`'s admission. The stop ends the
+    /// pass (review K3-2): nothing is parked or stashed, the band is not written, and the versions stay in the copy and
+    /// the quarantine. Lifted, both are carried in the band.
     @Test("past the share while parking, then a stop: reported, nothing stashed, the band not written")
     func pastTheShareThenStopWhileParking() async throws {
         let (household, reader, seeded) = try await BandKeyringStopTests.readerOfOne(
@@ -421,15 +421,15 @@ struct BandUnopenedShareStopTests {
         #expect(stashed.isSuperset(of: [planted.beyond, planted.other]))
     }
 
-    /// Paths 4 and 5 of the merge of PR #24's round 14 (followups/band-keyring-fix10-plan.md): a band held past the share
-    /// of unopened versions, then a lock (`locking`) or a stop in a later band of the same pass. The threat is a second
-    /// installation under this device's ID, of the later version, writing Y (which this installation cannot open) and
-    /// scan status K (which it passes over) in band 5, and Q in band 6, whose admission meets the vault locking or the
-    /// keyring answering that bands no longer serve the vault (`notPermitted`). Band 5's join is committed before band 6
-    /// is fetched, so it stands as review finding R14-1 makes it: read whole, its passed-over entry of K replaces the
-    /// earlier one, and it is not written, not joined whole and not remembered; the lock or stop is reported and the
-    /// sync publishes nothing. With the lock or stop lifted and Y still past the share, a pull alone fetches band 5 again
-    /// and joins Q; healed, band 5 is written with Y.
+    /// Paths 4 and 5 of the merge of PR #24's round 14 (followups/band-keyring-fix10-plan.md): a band held past the
+    /// share of unopened versions, then a lock (`locking`) or a stop in a later band of the same pass. The threat is a
+    /// second installation under this device's ID, of the later version, writing Y (which this installation cannot
+    /// open) and scan status K (which it passes over) in band 5, and Q in band 6, whose admission meets the vault
+    /// locking or the keyring answering that bands no longer serve the vault (`notPermitted`). Band 5's join is
+    /// committed before band 6 is fetched, so it stands as review finding R14-1 makes it: read whole, its passed-over
+    /// entry of K replaces the earlier one, and it is not written, not joined whole and not remembered; the lock or
+    /// stop is reported and the sync publishes nothing. With the lock or stop lifted and Y still past the share, a pull
+    /// alone fetches band 5 again and joins Q; healed, band 5 is written with Y.
     @Test(
         "a band held past the share, then a lock or a stop in a later band: replaced, not remembered, not written",
         arguments: [true, false])

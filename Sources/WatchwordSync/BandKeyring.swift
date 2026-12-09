@@ -43,9 +43,10 @@ public protocol BandKeyring: Sendable {
     /// the Keychain withholds while the device is locked), which the engine takes as a wait (review finding R20-2:
     /// `locked` is reported as locked, `trustedKeyUnavailable` is a stop that names itself, `unknownKey` is thrown as
     /// it is); anything else for the rest (an anchor or signing key unreadable, a row it names missing), which the
-    /// engine takes as the keyring's failure, a stop reported as `stoppedBy == .other` (the base throws
-    /// `keyringFailure`). Each stops the sync where it stands: every read comes before its step changes anything, so
-    /// nothing is saved after it, and what earlier steps saved stands.
+    /// engine takes as the keyring's failure, a stop reported as `stoppedBy == .other` (PR #24's engine threw
+    /// `BandSyncError.keyringFailure` here; PR #25 removed that case and reports the stop). Each stops the sync where
+    /// it stands: every read comes before its step changes anything, so nothing is saved after it, and what earlier
+    /// steps saved stands.
     func retiredAuthors(vaultID: UUID) async throws -> Set<UUID>
 
     /// The device IDs whose bands this device lists for `vaultID`: the registry's devices that may write to it now
@@ -56,15 +57,16 @@ public protocol BandKeyring: Sendable {
     /// a slot on its answer (review findings K10-1 and R20-1). Throws as `retiredAuthors` does.
     func trustedAuthors(vaultID: UUID) async throws -> Set<UUID>
 
-    /// What this device checks a band of `vaultID` against, as opaque bytes compared for equality only: the registry
-    /// entries it trusts and those it shows revoked, the IDs of the vault keys it holds, and every value of the
-    /// keyring's own that its refusals for the bytes depend on (a signature's format and bounds, a domain, a
-    /// derivation's label: merge gate r3 on PR #24, whose `BandRefusalInputs` holds the engine's own). It changes
-    /// whenever any of them does. A band refused for its bytes (a bad signature by a known author, a failed AEAD, a
-    /// malformed payload) is not fetched again while its token and this stay as they were, and is fetched again once
-    /// either moves (review finding 2). Needs no key; the production keyring hashes the registry, the key IDs and its
-    /// refusal inputs (`VaultBandKeyring`, `BandKeyringRefusalInputs`). Leaving the keys out while locked costs a
-    /// refetch at most. Throws as `retiredAuthors` does.
+    /// What this device checks a band of `vaultID` against, as opaque bytes of any length compared for equality only
+    /// (the engine puts their length before them in its refusal epoch, `BandSyncEngine.refusalEpoch`, merge gate r1 on
+    /// PR #25, finding 3): the registry entries it trusts and those it shows revoked, the IDs of the vault keys it
+    /// holds, and every value of the keyring's own that its refusals for the bytes depend on (a signature's format and
+    /// bounds, a domain, a derivation's label: merge gate r3 on PR #24, whose `BandRefusalInputs` holds the engine's
+    /// own). It changes whenever any of them does. A band refused for its bytes (a bad signature by a known author, a
+    /// failed AEAD, a malformed payload) is not fetched again while its token and this stay as they were, and is
+    /// fetched again once either moves (review finding 2). Needs no key; the production keyring hashes the registry,
+    /// the key IDs and its refusal inputs (`VaultBandKeyring`, `BandKeyringRefusalInputs`). Leaving the keys out while
+    /// locked costs a refetch at most. Throws as `retiredAuthors` does.
     func verificationEpoch(vaultID: UUID) async throws -> [UInt8]
 }
 

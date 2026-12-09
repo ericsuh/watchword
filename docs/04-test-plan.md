@@ -1167,13 +1167,17 @@ cap `openItem` enforces (M1), and admitting a version stores nothing and leaves 
 (`admissionLeavesTheWriteClock`, merge gate r3: S62's failure in the band merger). "sync state (prototype)" also shows
 the refusal epoch holds every value a refusal is checked against (`refusalEpochHoldsEveryInput`, merge gate r3).
 `AdversarialVaultBandKeyringTests`, in "sync with real keys", runs the band engine over the production keyring
-(`VaultBandKeyring`, the band keyring's branch) with real keys and stores: its refusals, stops and registry reads
-(review K1 to K10; a registry the store cannot read is a `StorageFailure` or a stop, never an empty answer, K10-1); the
-band adapter's merger answering the codec's admission epoch (M1), and the stored refusal epoch laid out as the engine
-builds it, the keyring's part holding the keyring's own refusal inputs (`bandAdapterAdmissionEpochIsTheCodecs`, merge
-gate r3's item 12; the inputs themselves in "Vault session: the band keyring", `keyringRefusalInputsMoveTheEpoch` and
-`keyringRefusalInputsAreTheValuesEnforced`); and a version the band engine admits out of reach leaving the write clock
-(`bandAdmissionLeavesTheWriteClock`, r3's item 11). The finding-by-finding record, and what is accepted for phase 2, is
+(`VaultBandKeyring`, built in PR #25) with real keys and stores: its refusals, stops and registry reads (review K1 to
+K10; a registry the store cannot read is a `StorageFailure` or a stop, never an empty answer, K10-1; a vault the
+account's directory does not list stops the sync before listing, or defers the band part-way, and its own band is
+neither refused, remembered nor written over, `unlistedVaultStopsAndNeverRefusesTheOwnBand`, merge gate r1 on PR #25,
+finding 2); the band adapter's merger answering the codec's admission epoch (M1), and the stored refusal epoch laid out as the
+engine builds it, the keyring's part after its length (merge gate r1 on PR #25, finding 3; that the length keeps two
+splits of the same bytes apart is "Band sync engine: the refusal epoch's layout") and holding the keyring's own
+refusal inputs (`bandAdapterAdmissionEpochIsTheCodecs`, merge gate r3's item 12; the inputs themselves in "Vault
+session: the band keyring", `keyringRefusalInputsMoveTheEpoch` and `keyringRefusalInputsAreTheValuesEnforced`);
+and a version the band engine admits out of reach leaving the write clock (`bandAdmissionLeavesTheWriteClock`, r3's
+item 11). The finding-by-finding record, and what is accepted for phase 2, is
 ADR 0011's "Phase 1 status"; the package-level suites are in §3 (F7.x band sync).
 
 ### 6.5 Interchange (milestone 7)

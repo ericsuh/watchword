@@ -129,12 +129,12 @@ struct BandStopSourceTests {
         (error as? SyncKeyringError) ?? .other
     }
 
-    /// The merge (M-R2): `settle`, which the base round made catch a lock after a join was committed (R9-2), meets the
+    /// The merge (M-R2): `settle`, which PR #24's round made catch a lock after a join was committed (R9-2), meets the
     /// keyring's answer about the vault the same way. The threat is a vault that stops being served (a marker loaded by
     /// a concurrent call) after a stash join was committed: before the merge's rule the answer was thrown out of
-    /// `sync()` with the join in the store and the band state unsaved. Now it is reported (`stoppedBy`), the own write's
-    /// key is kept for the next publish's scan (`unplacedOwnWrites`, review finding R10-3, which replaced the old
-    /// every-band fallback in the merge of PR #24's tenth round), the state is saved with the join, nothing is
+    /// `sync()` with the join in the store and the band state unsaved. Now it is reported (`stoppedBy`), the own
+    /// write's key is kept for the next publish's scan (`unplacedOwnWrites`, review finding R10-3, which replaced the
+    /// old every-band fallback in the merge of PR #24's tenth round), the state is saved with the join, nothing is
     /// published, and the next sync writes that band and no other.
     @Test(
         "a stop while a pull places a joined own write in its band is reported, and only that band is written later",
@@ -179,13 +179,13 @@ struct BandStopSourceTests {
     }
 
     /// K4-2's approach, every keyring call of a publish: the keyring's stop met placing an entry in its band, at each
-    /// step of a publish (the base round's `PublishLockStep`, with a stop instead of a lock), is `stoppedBy`, never
+    /// step of a publish (PR #24's round's `PublishLockStep`, with a stop instead of a lock), is `stoppedBy`, never
     /// thrown, and nothing is written or half-saved (no band, no counter reserved). Each step asks the keyring to place
     /// an entry this device keeps for its own band 5, and the stop lands there. These pin `keyed` at `handOnSlots` and
     /// `contents`; the seal's is pinned by `BandKeyringStopTests.unknownErrorWhilePublishing`. The third stop,
     /// `trustedKeyUnavailable` (review K5-4), is the one `keyed` adds to `endsPass` (`stopsBeforeListing`): in
-    /// production a `configureSharing` or a pin made during a publish resets the loaded sharing state, and a reload that
-    /// fails answers it at the next placement; it must be reported, never thrown out of `sync()`.
+    /// production a `configureSharing` or a pin made during a publish resets the loaded sharing state, and a reload
+    /// that fails answers it at the next placement; it must be reported, never thrown out of `sync()`.
     @Test(
         "a stop at any step of a publish is reported, and nothing is written or half-saved",
         arguments: PublishLockStep.allCases, 0..<3)
@@ -283,8 +283,8 @@ struct BandStopSourceTests {
     /// K4-3 (PoC `transportErrorFromKeyring`): a transport's error that reaches the engine through a keyring call (a
     /// production keyring touches no transport, but nothing in the port forbids it) is the keyring's failure, not the
     /// band's and not a reason of the reader's own about one record. The threat: it used to fall to the record loop's
-    /// catch-all, refusing a genuine record and keeping it aside in the quarantine. Now it ends the pass, a pull's and a
-    /// publish's: `stoppedBy == .other`, nothing refused or kept aside, and the next sync joins and writes.
+    /// catch-all, refusing a genuine record and keeping it aside in the quarantine. Now it ends the pass, a pull's and
+    /// a publish's: `stoppedBy == .other`, nothing refused or kept aside, and the next sync joins and writes.
     @Test("a transport error from a keyring call ends the pass and keeps nothing aside, in a pull and a publish")
     func transportErrorFromKeyringEndsThePass() async throws {
         #expect(BandSyncEngine.endsPass(SyncTransportError.objectUnreadable("x")))
@@ -341,9 +341,9 @@ struct BandStopSourceTests {
         #expect(try await engine.publish().bandsWritten.count == b.bandCount)
     }
 
-    /// K4-4, the stash join: its `currentKeyID` (a pull's second call when the stash holds a version of a carried
-    /// kind) is asked before anything is joined, so the keyring's stop there ends the pass with nothing committed and
-    /// the entry still in the stash, and a storage failure is thrown. Before the fix the stash's version was joined into
+    /// K4-4, the stash join: its `currentKeyID` (a pull's second call when the stash holds a version of a carried kind)
+    /// is asked before anything is joined, so the keyring's stop there ends the pass with nothing committed and the
+    /// entry still in the stash, and a storage failure is thrown. Before the fix the stash's version was joined into
     /// the store and the pass went on.
     @Test("the keyring's stop or a storage failure at the stash join's currentKeyID", arguments: 0..<3)
     func stashJoinCurrentKey(_ which: Int) async throws {
@@ -408,8 +408,8 @@ struct BandStopSourceTests {
         #expect(await reader.store.record(RecordKey(recordID: later, kind: .item)) != nil)
     }
 
-    /// The merge (M-R4, the base's K4-1 port rule at this branch's call sites; PoC `foreignErrorAtAdmit`): a failure of
-    /// the merger's own at `admit` (`SyncKeyringError.other`, or an error of a type the engine does not know) is neither
+    /// The merge (M-R4, PR #24's K4-1 port rule at PR #25's call sites; PoC `foreignErrorAtAdmit`): a failure of the
+    /// merger's own at `admit` (`SyncKeyringError.other`, or an error of a type the engine does not know) is neither
     /// the bytes' nor the keyring's stop. The threat: a genuine record kept aside and its band remembered refused for
     /// its bytes, so it stayed unjoined until its carrier wrote the band again. Now it is `admissionFailed`: kept aside
     /// for now, the band not remembered, fetched again and joined at the next pull. Only `notPermitted` through the
@@ -439,14 +439,14 @@ struct BandStopSourceTests {
     }
 
     /// The merge of PR #24's tenth round (M6-R3: R10-3 against M-R3's "the first met ends the pass"). R10-3 keeps the
-    /// key of an own write whose placement deferred, where every band used to be marked; this branch's `settle` ends the
-    /// placing at the first lock or stop. Composed, the first lock or stop keeps every own write not yet placed and asks
-    /// the keyring nothing more. The threat: a vault that stops being served (or a keyring failure the port does not
-    /// name) while a committed join's two own writes are placed; with the per-key rule and a bare `break` the second
-    /// key was forgotten, and its band, which no scan finds (each row was replaced by another device's, `adoptRemote`),
-    /// was never written. With the stop still in place the next publish's placement of the kept keys (S1: through
-    /// `keyed`) is reported, not thrown out of the sync, and the keys stay saved; lifted, exactly the two bands are
-    /// written. A8 on the band state makes A's published rows read as not yet published, as in the base's
+    /// key of an own write whose placement deferred, where every band used to be marked; the engine's `settle` ends the
+    /// placing at the first lock or stop. Composed, the first lock or stop keeps every own write not yet placed and
+    /// asks the keyring nothing more. The threat: a vault that stops being served (or a keyring failure the port does
+    /// not name) while a committed join's two own writes are placed; with the per-key rule and a bare `break` the
+    /// second key was forgotten, and its band, which no scan finds (each row was replaced by another device's,
+    /// `adoptRemote`), was never written. With the stop still in place the next publish's placement of the kept keys
+    /// (S1: through `keyed`) is reported, not thrown out of the sync, and the keys stay saved; lifted, exactly the two
+    /// bands are written. A8 on the band state makes A's published rows read as not yet published, as in PR #24's
     /// `unplacedAdoptedWriteIsPlacedByTheScan`.
     @Test(
         "a stop while placing a join's own writes keeps every key, asks no more, and their bands alone are written later",
@@ -546,9 +546,9 @@ struct BandStopSourceTests {
         #expect(H.stashed(id, kind: .item, from: b.deviceID, in: try await a.state()).isEmpty)
     }
 
-    /// Review K5-3 (PoC `settleStopInFetchLoop`; M-R3): a stop met in `settle`, placing the own writes of a band's
-    /// join already committed, ends the fetch loop before the next band. `settle` sets `stoppedBy` itself (the band's
-    /// own `stop` does not see it), so the loop's top check is what ends the loop, and the round-5 plan's G4 (that check
+    /// Review K5-3 (PoC `settleStopInFetchLoop`; M-R3): a stop met in `settle`, placing the own writes of a band's join
+    /// already committed, ends the fetch loop before the next band. `settle` sets `stoppedBy` itself (the band's own
+    /// `stop` does not see it), so the loop's top check is what ends the loop, and the round-5 plan's G4 (that check
     /// reduced to `locked`) is not equivalent: the threat is a vault that stops being served part-way through a pull
     /// (here at the placement of A's own write under the rotated key) and the pull then fetching and joining the
     /// writer's later band anyway. With the production keyring the placement is a digest-cache hit while the band's key
@@ -608,8 +608,8 @@ struct BandStopSourceTests {
 
     /// Review K5-2 (`askCurrentKey` in the stash join, and the pull after it): a lock met at the stash join's
     /// `currentKeyID` ends the pull there: reported, nothing of the stash joined, and nothing more asked of the keyring
-    /// (the pull's next call would be the fetch's own `currentKeyID`). Before the fix the lock read as "no key", and the
-    /// stash's version was admitted and joined after the vault had locked.
+    /// (the pull's next call would be the fetch's own `currentKeyID`). Before the fix the lock read as "no key", and
+    /// the stash's version was admitted and joined after the vault had locked.
     @Test("a lock at the stash join's currentKeyID is reported, joins nothing, and asks the keyring nothing more")
     func lockAtTheStashJoinsKey() async throws {
         let household = await H.make(2)

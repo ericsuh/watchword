@@ -444,8 +444,8 @@ struct BandKeyringStopTests {
     }
 
     /// One own band of `reader`'s, planted at `index` as a restore over itself could leave it (`stopWhileParking`'s
-    /// set-up): `near` within the jump bound (8 in these readers), `beyond` and `other` out of reach whatever is joined,
-    /// at a counter above the reader's.
+    /// set-up): `near` within the jump bound (8 in these readers), `beyond` and `other` out of reach whatever is
+    /// joined, at a counter above the reader's.
     struct PlantedOwnBand {
         let location: BandLocation
         let bytes: [UInt8]
@@ -496,10 +496,10 @@ struct BandKeyringStopTests {
 
     /// Review K5-2 (PoC `parkingLockNotReported`; M-R3, §7.11 "Beside a lock"): a lock met parking an own band's
     /// version out of reach is reported and ends the pass: no further entry is admitted or parked. The threat is the
-    /// vault locking (here the merger's `admit` of `beyond` answering `locked`) part-way through the parking: before the
-    /// fix a bare pull reported nothing (`locked == false`) and parked `other` after the lock, and a `sync()` went on to
-    /// publish and reported the band as not joined instead of `locked`. Nothing was lost then either: what is not parked
-    /// is in the quarantine, and the band is fetched again.
+    /// vault locking (here the merger's `admit` of `beyond` answering `locked`) part-way through the parking: before
+    /// the fix a bare pull reported nothing (`locked == false`) and parked `other` after the lock, and a `sync()` went
+    /// on to publish and reported the band as not joined instead of `locked`. Nothing was lost then either: what is not
+    /// parked is in the quarantine, and the band is fetched again.
     @Test("a lock while parking an own band's version out of reach is reported, and nothing more is parked or written")
     func lockWhileParking() async throws {
         let (household, reader, seeded) = try await Self.readerOfOne(seed: 0xAF)
@@ -558,8 +558,8 @@ struct BandKeyringStopTests {
     }
 
     /// Review K5-2, the verify loop and the parking loop's entry: a lock met at a later band's `verifyBand` (the port
-    /// allows it, though production verifies locked) is reported and ends the pull there, and the own band read before it
-    /// has none of its versions out of reach admitted or parked after the lock. Before the fix the verify loop only
+    /// allows it, though production verifies locked) is reported and ends the pull there, and the own band read before
+    /// it has none of its versions out of reach admitted or parked after the lock. Before the fix the verify loop only
     /// deferred the band, the pull fetched every later band, and the parking loop asked the merger for each own entry.
     @Test("a lock at a later band's verify ends the pull, and parks nothing of an own band read before it")
     func lockAtALaterVerify() async throws {
@@ -867,10 +867,10 @@ struct BandKeyringStopTests {
         #expect(again.stoppedBy == nil && again.applied == 1, "\(String(describing: operation))")
     }
 
-    /// Review K3-3, publishing: an error of a type the port does not name ends a publish as it ends a pull, reported
-    /// as `stoppedBy == .other` with nothing written, rather than thrown (§7.11). A local storage failure is not the
-    /// keyring's, and is thrown. Only what a keyring call threw is a stop (review K4-2): `endsPass` is asked only where a
-    /// keyring call is what can have thrown, so it holds a transport's error met there for the keyring's failure too
+    /// Review K3-3, publishing: an error of a type the port does not name ends a publish as it ends a pull, reported as
+    /// `stoppedBy == .other` with nothing written, rather than thrown (§7.11). A local storage failure is not the
+    /// keyring's, and is thrown. Only what a keyring call threw is a stop (review K4-2): `endsPass` is asked only where
+    /// a keyring call is what can have thrown, so it holds a transport's error met there for the keyring's failure too
     /// (review K4-3, `BandStopSourceTests`), while the transport's own errors keep their handling where it is called.
     @Test("an unknown keyring error while publishing ends the publish with a report; a storage failure is thrown")
     func unknownErrorWhilePublishing() async throws {
@@ -1037,5 +1037,33 @@ struct KindRoutingAdmissionEpochTests {
         #expect(itemEpoch.count > 8, "the codec's admission, not a one-byte constant")
         #expect(await KindRoutingMerger([.item: item]).admissionEpoch == [first] + prefix + itemEpoch)
         #expect(await KindRoutingMerger([.item: LogOnlyMerger(base: item)]).admissionEpoch == [first, 0, 0, 0, 0])
+    }
+}
+
+@Suite("Band sync engine: the refusal epoch's layout")
+struct BandRefusalEpochLayoutTests {
+    /// Merge gate r1 on PR #25, finding 3. The port lets a keyring's verification epoch have any length (the fakes'
+    /// do), and the engine used to write it first with nothing to say where it ended, so a move in it could be
+    /// cancelled by a move in the engine's inputs or the merger's admission: two different (keyring epoch, inputs)
+    /// pairs gave the same refusal epoch, and a band remembered refused under one stayed unread under the other. With
+    /// the keyring's epoch preceded by its length, each split of the same bytes gives its own epoch.
+    @Test("two splits of the same bytes between the keyring's epoch and the rest give different refusal epochs")
+    func keyringEpochIsLengthPrefixed() {
+        // keyring ‖ 0xFE ‖ inputs is `1 FE FE 5` both ways.
+        let first = BandSyncEngine.refusalEpoch(keyring: [1], inputs: [0xFE, 5], admission: [7])
+        let second = BandSyncEngine.refusalEpoch(keyring: [1, 0xFE], inputs: [5], admission: [7])
+        #expect([1] + [0xFE] + [0xFE, 5] == [1, 0xFE] + [0xFE] + [5] as [UInt8])
+        #expect(first != second)
+        // keyring ‖ 0xFE ‖ inputs ‖ 0xFC ‖ admission is `1 FE 3 4 FC FE 3 4 FC` both ways.
+        let inputs: [UInt8] = [3, 4]
+        let third = BandSyncEngine.refusalEpoch(keyring: [1], inputs: inputs, admission: [0xFE] + inputs + [0xFC])
+        let fourth = BandSyncEngine.refusalEpoch(keyring: [1, 0xFE] + inputs + [0xFC], inputs: inputs, admission: [])
+        #expect(third != fourth)
+        // The layout: the keyring's length as eight little-endian bytes, its epoch, 0xFE, the inputs, 0xFC, the
+        // admission; the same parts, the same epoch.
+        #expect(
+            BandSyncEngine.refusalEpoch(keyring: [9, 9], inputs: [1], admission: [2])
+                == [2, 0, 0, 0, 0, 0, 0, 0, 9, 9, 0xFE, 1, 0xFC, 2])
+        #expect(first == BandSyncEngine.refusalEpoch(keyring: [1], inputs: [0xFE, 5], admission: [7]))
     }
 }

@@ -621,7 +621,7 @@ Nothing has been released (`owner-decisions.md`, item 21), so the upgrade is one
   move record, owed take-outs, stream index or pending-deletion table; it can still roll back the sync state's
   high-water marks and change tokens (a rollback of them costs downloads, and is harmless in a join) and the record
   store (the device joins its own bands before writing). Deleting a registry row the anchor names makes every
-  registry read fail, which stops every band sync (`keyringFailure`, review findings K10-1 and R20-2), as the log
+  registry read fail, which stops every band sync (`stoppedBy == .other`, review findings K10-1 and R20-2), as the log
   engine refuses every object then: a denial of sync on this device, never a version let go.
 - **Revoked device of the account.** Its bands are refused; what it brought is handed on by devices that joined it
   (decision 3), and once handed on an administrator may clean its bands up (decision 1).
@@ -840,12 +840,12 @@ until phase 2's re-key makes those bands own. R20-2: a registry read that must w
 wait, as the band digest's: a lock is reported, never thrown, by a pull as by a publish, and the others are thrown as
 they are (`registryWaitIsReportedAsAWait`); "before anything changes" is "before its step changes anything". R20-4: each
 registry read fails on its own and part-way through a sync, and nothing is saved after it
-(`registryLapseStopsWhereItStands`). R20-5: "Phase 2 needs" lists every slot for the discard. On the band keyring's
-branch (the merge of round 17), every write there into an own slot of a carried kind is `park` or `stashUnopened`, which
-mark what they insert, and every stop that branch adds (`endsPass`, `PublishStop`, `StoreStop`, `placedBand`'s) discards
+(`registryLapseStopsWhereItStands`). R20-5: "Phase 2 needs" lists every slot for the discard. In PR #25 (the merge
+of round 17), every write there into an own slot of a carried kind is `park` or `stashUnopened`, which
+mark what they insert, and every stop PR #25 adds (`endsPass`, `PublishStop`, `StoreStop`, `placedBand`'s) discards
 the state it would have saved, except `settle`'s, which saves the committed join with the unplaced keys, and every
 insert in that join is `park` or `stashUnopened`, which mark: so the tripwire needed no marking of its own (corrected
-after review K8-3, which found the exception left out). That branch's seventh review (K7) found one Low, K7-1 (a record
+after review K8-3, which found the exception left out). PR #25's seventh review (K7) found one Low, K7-1 (a record
 store error of a type the engine knows, outside the port's contract, kept that type's meaning, so an own band's version
 was refused for its bytes and, with the quarantine full, lost, or stashed for a "lock", or in the stash join kept aside
 and taken out of the stash that was its only copy), and Info findings K7-2 (a publish's placement threw an answer about
@@ -863,7 +863,7 @@ join's commit, the publish's own-band commit and `contents` alone); K7-4's texts
 that the state store's errors are thrown, never reported as a stop: a stop promises the saved state as committed before
 the band in hand, which a failing state store cannot keep, while a throw leaves the in-memory state unsaved and every
 step is idempotent at the next sync (a re-fetch, a re-join, the counter reserved before the put), as the log engine
-treats local storage. That branch's eighth review (K8) found one Low, K8-2 (K7-1's rule stopped at the engine's own
+treats local storage. PR #25's eighth review (K8) found one Low, K8-2 (K7-1's rule stopped at the engine's own
 store calls: the production keyring's `verifyBand` reads the store too, the account, the registry's rows and the vault
 directory, and passed a store's error through, so an `EnvelopeError` at the directory read refused the own band's copy
 for its bytes and, after a rollback (A8), the band was written over a version only that copy held), and Info findings
@@ -878,8 +878,8 @@ K7-1 decided for the engine's store calls, and the keyring's own `locked` is nev
 `verificationEpoch`, `retiredAuthors`) kept their `try?`, on the argument that a failed read trusts nothing, moves the
 epoch or retires nothing, which refuses nothing; review K10-1 found that retiring nothing makes a retired carrier look
 live (below). K8-1 is fixed by checking, after the pull, that the band is not named in `deferred` and its token moved;
-K8-3's texts are corrected (above, and the over-long lines this branch added; round 17's were left to that branch, and
-are wrapped at the merge of round 18). On the band keyring's branch, the merge of round 18 places R17-3's two unstashes
+K8-3's texts are corrected (above, and the over-long lines PR #24 added; round 17's were left to PR #25, and
+are wrapped at the merge of round 18). In PR #25, the merge of round 18 places R17-3's two unstashes
 in the catch-all arms of the record loop and of the retry. A stop (the keyring's `.other` or `notPermitted`, an error of
 no known type, a `StoreStop`, a `StorageFailure`) never takes an entry out, because no stop is of an intrinsic type:
 each boundary maps what a port throws outside its contract (`stored`, `aboutTheCurrentKey`, `admitted`, and since the
@@ -893,19 +893,19 @@ placement stop, which saves, saves an eviction only beside its keep-aside, since
 to hold the bytes (`settleStopSavesAnEvictionBesideItsKeepAside`, in the stash join; review K9-3 found this cited
 `refusedEntryStaysThroughAStop`, which meets no placement stop). The stash join's parse calls no port, so its refusal is
 never a stop's, and a stop later in that join discards it (`knownStoreErrorInTheStashJoinKeepsTheEntry`). R17-2's
-settling sits after that branch's `contents` and `handOn` reads, immediately before the counter reservation, and nothing
-there writes the stash between the reservation's save and the `put`, the engine's only band write. That branch's
+settling sits after PR #25's `contents` and `handOn` reads, immediately before the counter reservation, and nothing
+there writes the stash between the reservation's save and the `put`, the engine's only band write. PR #25's
 `band(of:)` passes the keyring's digest answer through (K5-1): review K9 of the merge of round 18 found one Low, K9-1
 (round 18's `refusesTheEntry` let such an answer of an intrinsic type, K5-1's `authenticationFailed` among them, take a
 genuine own entry out of its slot, a new path into R18-1's loss), and Info findings K9-2 to K9-4 (above). Round 19's
 narrowing closes K9-1 by itself: only `versionAboveCeiling` evicts, and only `checkRecord` and `checkPassedOver` throw
 it (round 19's `RefusalSource.bandCheck` tag was inert, and R19-5 removed it). Such an answer was still named as the
 record's reason and took a quarantine place (`keepAside`); the merge of round 20 closes that (below). The parking loop's
-`recordDoesNotOpen` arm keeps into the loop's copy of the state, which it saves, as that branch's other parking arms do;
+`recordDoesNotOpen` arm keeps into the loop's copy of the state, which it saves, as PR #25's other parking arms do;
 the stop test keeps round 19's outcome once healed (the version stays, refused for a reason that may be the reader's)
 and gains a lock and the merger's stop and lock, met in the record loop and inside the retry (K9-2); and
 `evictionIsSavedOnlyWithTheRunThatMakesIt` pins that a stop met later in the copy discards an eviction and a lock met
-later saves it (K9-4). The merge of round 20 (that branch's round 17) classifies the band check's digest answer
+later saves it (K9-4). The merge of round 20 (PR #25's round 17) classifies the band check's digest answer
 (`checkedBand`, review K9's residual): a storage failure is thrown, a deferral defers, the keyring's stop stops, and
 anything else, K5-1's `authenticationFailed` and any `BandRejectionReason` included, is the keyring's failure
 (`.other`), a reported stop. A band sealed under a key held for another vault is judged at `openBand`, before any record
@@ -917,7 +917,7 @@ reached by no port there; it stays as defence, and the digest trips that reached
 (`knownKeyringErrorBeforeAdmissionStopsTheSync`; `heldBandReplacesItsPassedOverEntries` loses its
 `knownErrorBeforeAdmission` case). K10-1 there: the registry reads go through `registry(_:)` (a `StorageFailure` thrown,
 anything else `.other`), each asked before its pass's state changes and reported as a stop (`stoppedBy == .other`, where
-this branch throws `keyringFailure`): the pull's three before the epoch resets anything, the stash join's before its
+PR #24 threw `keyringFailure`): the pull's three before the epoch resets anything, the stash join's before its
 copy of the state, `fetchAndJoin`'s before the band loop, and a publish's hand-on through `keyed`. The production
 keyring is a type of its own, `VaultBandKeyring`, since the log engine's `SyncKeyring.retiredAuthors` cannot throw and
 one type cannot witness both; its registry reads throw (`bandStoreError` for the store, `deviceRegistryUnavailable`
@@ -927,10 +927,10 @@ and deleted registry rows a stop, the retired carrier's entry kept in every case
 directly too, since the engine's live check would keep the entry from an adapter that answered nothing). Review K10-2
 found that `refusedEntryStaysThroughAStop` could pass with the retry's lock arm removed; the test now counts the
 merger's admissions of the version, which a lock taken there for a key not held repeats in the parking loop. The merge
-of round 21 (that branch's round 18) keeps that branch's reported stops at the registry. A registry read's answer is
+of round 21 (PR #25's round 18) keeps PR #25's reported stops at the registry. A registry read's answer is
 classified as a publish's keyring call's (`keyed`, `askRegistry`): a storage failure and a key not held are thrown; a
 lock is thrown to the pull, reported as locked, and nothing is saved after it; the keyring's failure and a trusted key
-not held yet are stops reported as the answer they are (`.other`, `.trustedKeyUnavailable`), where this branch throws
+not held yet are stops reported as the answer they are (`.other`, `.trustedKeyUnavailable`), where PR #24 threw
 `keyringFailure` and `trustedKeyUnavailable`. The production keyring's registry reads throw `SyncKeyringError.locked`
 where the Keychain refuses the registry anchor or the account key's copy because the device is locked
 (`KeychainError.interactionNotAllowed`: both are `WhenPasscodeSetThisDeviceOnly`), never `deviceRegistryUnavailable`,
@@ -971,17 +971,18 @@ on in this device's bands, and one out of reach still is; with admission moving 
 merge's and an erasure resolution's opens and seals still raise the clock as the log engine's do, after U5's reach
 check (or at a baseline, Z25), so by at most one jump for a join that then fails ("Phase 2 needs"). It also found the
 refusal epoch short of the values its refusals are checked against (above, decision 8): they are now derived into it
-(`BandRefusalInputs`). The merge of the merge gate into the band keyring's branch (that branch's round 19) takes the
-derived epoch unchanged, and the merge of its round 2 (that branch's round 20) the conflict-value cases with it: the
+(`BandRefusalInputs`). The merge of the merge gate into PR #25 (PR #25's round 19) takes the
+derived epoch unchanged, and the merge of its round 2 (PR #25's round 20) the conflict-value cases with it: the
 band adapter's merger is `ItemRecordMerger` over `VaultSyncAdapter`, so its epoch is the item codec's
 (`bandAdapterAdmissionEpochIsTheCodecs`, with an envelope one byte over the cap refused for its length), and
 `KindRoutingMerger`'s epoch holds that epoch length-prefixed under the item kind (`epochFollowsTheRoutedMergers`). The
-merge of its round 3 (that branch's round 21) takes `admitItem` and `BandRefusalInputs`; there the band engine over the
+merge of its round 3 (PR #25's round 21) takes `admitItem` and `BandRefusalInputs`; there the band engine over the
 production keyring admits a version out of reach, at the parking of an own band's versions, and leaves the write clock
 (`bandAdmissionLeavesTheWriteClock`), and the refusals the engine takes for the bytes include the production keyring's,
 so the values those depend on (the dual signature's version, account length and device bound, the band signature domain,
 the band-key derivation's label) are in the keyring's verification epoch (`BandKeyringRefusalInputs`,
-docs/02-architecture.md §7.11), ahead of 0xFE and `BandRefusalInputs` in the engine's layout. R7-1, the earlier Medium,
+docs/02-architecture.md §7.11), ahead of 0xFE and `BandRefusalInputs` in the engine's layout, after its length (since
+merge gate r1 on PR #25, finding 3: the port lets a keyring's epoch have any length). R7-1, the earlier Medium,
 is older than the seventh round: a publish sealed a band before measuring it at least since the fifth, and only this
 round's claims about the fit made it matter. After the fourth,
 retired-ID clean-up was taken out of the prototype (about 500 lines of `Sources/WatchwordSync/Band*.swift`), and with
@@ -1096,7 +1097,7 @@ code follows this statement, and nothing else ends a carry).
   as on an own one: a keyring outside its contract stops the whole sync, this device's publish included, where another
   device's band was once rejected for a retry and the sync went on (review finding R14-5; PR #25's `endsPass` has the
   same reach), as a failure of local storage does, while a copy is verified too (R13-1,
-  `storageFailureVerifyingAnOwnCopyStopsTheSync`). On the band keyring's branch that stop ends the pass with a report,
+  `storageFailureVerifyingAnOwnCopyStopsTheSync`). Since PR #25 that stop ends the pass with a report,
   `stoppedBy == .other`, at all three calls, as does any record store call of a pull or a publish throwing an error
   that is not a `StorageFailure`, of whatever type (review K6-2: once only the join's read; K7-1: once only of no known
   type), and
@@ -1160,7 +1161,7 @@ code follows this statement, and nothing else ends a carry).
   write a committed join produced (or no current key) keeps the record's key (`unplacedOwnWrites`, saved with the
   join); the next publish's scan places it and marks its band alone, whatever the merge made of the row, so the next
   sync fetches and writes that band, where it used to mark and write all 32 (review finding R10-3). A lock during that
-  scan throws before the keys are forgotten. On the band keyring's branch the keyring's stop (`stoppedBy`) is met there
+  scan throws before the keys are forgotten. Since PR #25 the keyring's stop (`stoppedBy`) is met there
   the same way: the first lock or stop while placing keeps every key not yet placed and asks nothing more, and the
   scan's placement of the kept keys reports a stop rather than throwing it (docs/02-architecture.md §7.11). Only
   `erase`, the person's own call, throws it. A pull reports a lock wherever a keyring or merger call meets it too, and
@@ -1310,11 +1311,11 @@ still holds everything it held; that needs a design.
    finding R12-3), and so does one verifying or opening a band (review finding R13-3) and a failure of storage while a
    copy is verified (review finding R13-1): a copy is refused only for its bytes, so an own band is never written over a
    copy that a failure of the reader's kept it from reading. An error of a type the engine does not know is named as the
-   reader's own (`.keyring(.other)`), never as a malformed entry. On the band keyring's branch the keyring's stop is
+   reader's own (`.keyring(.other)`), never as a malformed entry. Since PR #25 the keyring's stop is
    reported, never thrown: the digest's answer passes through `band(of:)` unclassified and the catch that meets it,
    there and at `verifyBand` and `openBand`, classifies it once (`endsPass`, or `keyed` in a publish; review K1-2,
-   K4-3), so `notPermitted` and K5-1's `authenticationFailed` at the digest keep their meaning and `keyringFailure`
-   does not exist there (the merges of rounds 12 and 13). There a record store error that is not a `StorageFailure`,
+   K4-3), so `notPermitted` and K5-1's `authenticationFailed` at the digest keep their meaning and PR #25 removed
+   `keyringFailure` (the merges of rounds 12 and 13). There a record store error that is not a `StorageFailure`,
    of whatever type, is a stop reported the same way (`stored`, review K6-2 and K7-1), never a record's refusal: an
    `EnvelopeError` from a store is not the bytes', nor its `locked` the keyring's. A record naming a key ID the
    reader holds for another vault is refused for its bytes, since no retry here can open it (review findings R10-2 and
@@ -1342,7 +1343,7 @@ still holds everything it held; that needs a design.
    The keyring's refusals (signature, AEAD, a band digest's `wrongBand`) depend on values of the keyring's own, which
    its verification epoch holds: the production keyring's, besides the registry and key wraps, holds the dual
    signature's version and lengths, the band signature domain and the band-key label (`BandKeyringRefusalInputs`,
-   docs/02-architecture.md §7.11; the band keyring's branch, round 21). A band whose copies were over the limit used to
+   docs/02-architecture.md §7.11; PR #25, round 21). A band whose copies were over the limit used to
    be accepted unread under its token, silently, and not read again until its writer wrote it again, even once the
    reader's limit rose (review finding R8-4); now it is reported, held by its token, and read once the limit or the
    token moves. The limit is a
@@ -1558,7 +1559,7 @@ still holds everything it held; that needs a design.
   what it passes over is replaced by each later copy of its band read whole, record by record (a record no later copy
   carries keeps its entries, which may be waiting for room), a band held past the share below included, whichever of
   the record loop's three arms held it (review findings R14-1 and R15-1, `heldBandReplacesItsPassedOverEntries`, run
-  once per arm; on the band keyring's branch the third arm is reached by no port, since a record store's error of any
+  once per arm; since PR #25 the third arm is reached by no port, since a record store's error of any
   type but a `StorageFailure` is a stop there (review K7-1) and so, since the merge of round 20, is the band check's
   answer outside the keyring's contract (`checkedBand`), so the test runs the other two arms), but never a version
   it kept as one of a kind it carries that it could not join, after a downgrade
@@ -1616,7 +1617,7 @@ still holds everything it held; that needs a design.
   sufficient, not tight: an exact one, `(1 + R)` times the bound plus what the revoked carriers' slots hold now
   (`BandStash.shares`, O(R) a count), is a phase-2 option, once it is checked against every way a revoked slot can
   shrink. A band held past that share is fetched and joined twice at every `sync()`: at the pull, since a held band is
-  not remembered, and at the publish's join, since it stays dirty (on the band keyring's branch, at every `sync()`
+  not remembered, and at the publish's join, since it stays dirty (since PR #25, at every `sync()`
   whose pull neither locks nor stops: after one that does, it publishes nothing). So each sync costs two downloads of
   the band, two joins of it and two passes over the whole stash (`unopenedRoom` counts every slot the first time a band
   needs room, and a held band needs it at each fetch), and names the band twice in `deferred`, which lists occasions,
@@ -1679,7 +1680,7 @@ still holds everything it held; that needs a design.
   share, whose `(1 + R)^2` sizing already counts a revoked carrier's hand-on. Telling a later schema from junk by
   parsing the envelope's context (same place, later `schemaVersion`) is a phase-2 option, which would still leave
   `recordDoesNotOpen` undecided.
-  The same holds for a band sealed under K′ on the band keyring's branch, refused for its bytes there by K5-1's split;
+  The same holds for a band sealed under K′ since PR #25, refused for its bytes there by K5-1's split;
   an own entry in such a band is never taken out of its slot for that refusal, which the band check makes (review K9-1).
 - *What the engine remembers of its own copies lasts as long as the engine* (review finding R10-5): `JoinedOwnCopy` is
   in memory, so a new engine fetches and joins each own band too large for its store's records once before deciding it
@@ -1750,7 +1751,7 @@ reader differed from the devices before republishing.
    retired ID.
 7. *Not yet answerable:* (3) and (5) are open, and the transfer per edit is about twice decision 1's figure.
 
-**Phase 2 needs:** a production `BandKeyring` (built on the band keyring's branch as `VaultBandKeyring`; `RecordCipher`,
+**Phase 2 needs:** a production `BandKeyring` (built in PR #25 as `VaultBandKeyring`; `RecordCipher`,
 `DualSignature` under a band signature domain, the band digest with Python `hmac` known-answer vectors); the engine
 switch in `VaultSession` and the adapted `LongRunningVaultSimulationTests`; scan status and vault metadata in the bands
 (`KindRoutingMerger` conforming to `BandRecordMerger`, its `admissionEpoch` each routed kind's merger's, tagged with the
@@ -1804,12 +1805,15 @@ and iCloud Drive (listing per device), and a Mac run for exit criterion 5; and a
 reported, or gated before the publish as the log's `ownDeviceKeyWait` is (Z264, Z265), never thrown at every sync: the
 keyring maps `DeviceKeyError.keyMissing` to `untrustedAuthor`, which a publish throws after its pull was saved, and
 neither `other` (the keyring failed) nor `trustedKeyUnavailable` (the vault's service is unknown) would name it to the
-person, so the answer is the session wiring's (review K5-7); the keyring's ports that cannot throw (`trustedAuthors`,
-`verificationEpoch`, `retiredAuthors`) made throwing, or answered from what the pass's first verify read, so that a
-failed store read there is reported as the throwing calls' are (`bandStoreRead`, review K8-2; today it trusts nothing,
-moves the epoch or retires nothing, which refuses nothing); and no band engine run for a vault the account's directory
-does not list, or `verifyBand`'s `untrustedAuthor` for it made a stop, since that answer is taken for the bytes', and
-for this device's own band that means a copy refused and written over (review K8-2).
+person, so the answer is the session wiring's (review K5-7); and, as defence in depth, the engine switch runs no band
+engine for a vault the account's directory does not list (the keyring already stops such a pass, below). Done here, and
+no longer open: the keyring's three registry answers (`trustedAuthors`, `verificationEpoch`, `retiredAuthors`) throw
+where the registry or the store cannot be read, never an empty answer (review K10-1: `bandRegistry`,
+`bandRegistryWait`, `bandStoreRead`, and `locked` where the Keychain withholds the anchor while the device is locked,
+R20-2); and a vault the directory does not list is `trustedKeyUnavailable` at `currentKeyID` and `verifyBand`, never
+`untrustedAuthor`, which the engine took for the bytes' and, for this device's own band, refused the copy and wrote over
+it (review K8-2's open item; merge gate r1 on PR #25, finding 2): the directory is not in the verification epoch, so the
+pass stops before listing (a publish at its own question), or defers the band part-way, and nothing is remembered.
 
 ## Deferred: retired-ID clean-up
 Decision 1 first let an administrator remove a retired ID's bands: hand on what the cleaner joined from them, rewrite

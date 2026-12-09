@@ -296,9 +296,12 @@ struct AdversarialBandSyncTests {
         configuration.maximumVersion = saved.version - 1
         let admission = await FakeItemMerger(keyring: a.keyring).admissionEpoch
         let keyringEpoch = await a.keyring.verificationEpoch(vaultID: H.vault)
+        // The keyring's epoch after its length, eight little-endian bytes (merge gate r1 on PR #25, finding 3).
+        let length = (0..<8).map { UInt8(truncatingIfNeeded: keyringEpoch.count >> (8 * $0)) }
         #expect(
             state.refusalEpoch
-                == keyringEpoch + [0xFE] + BandRefusalInputs(configuration: configuration).bytes + [0xFC] + admission)
+                == length + keyringEpoch + [0xFE] + BandRefusalInputs(configuration: configuration).bytes + [0xFC]
+                + admission)
         #expect(try await older.pull().fetched == 0)
 
         // The reader's build raises the ceiling: the epoch moves, the band is read again, and the version joins.
@@ -311,7 +314,8 @@ struct AdversarialBandSyncTests {
         configuration.maximumVersion = 1 << 62
         #expect(
             state.refusalEpoch
-                == keyringEpoch + [0xFE] + BandRefusalInputs(configuration: configuration).bytes + [0xFC] + admission)
+                == length + keyringEpoch + [0xFE] + BandRefusalInputs(configuration: configuration).bytes + [0xFC]
+                + admission)
     }
 
     /// The review's PoC7 (finding 8). A device of the account (a buggy client) signs a band holding a record entry for

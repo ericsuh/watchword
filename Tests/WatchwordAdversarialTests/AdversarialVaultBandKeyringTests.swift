@@ -2,6 +2,7 @@ import Foundation
 import Testing
 import WatchwordEnvelope
 import WatchwordModel
+import WatchwordSharing
 import WatchwordStore
 import WatchwordTestSupport
 
@@ -928,7 +929,7 @@ extension AdversarialVaultSyncTests {
         if withheld == .keysResident { try await vault.session.unlock(password: TestVault.password) }
         let keyring = VaultBandKeyring(session: vault.session)
         let synced = engine(vault)
-        await vault.keychain.refuseUntilFirstUnlock([
+        await vault.keychain.refuseWhileLocked([
             .deviceRegistryAnchor(accountID: account.accountID), .accountSigningKey(accountID: account.accountID),
         ])
         await vault.session.invalidateRegistry()
@@ -951,7 +952,7 @@ extension AdversarialVaultSyncTests {
         #expect(await bands.allObjects == objects)
 
         // The device unlocks: the Keychain reads again, and the same engine pulls and publishes W.
-        await vault.keychain.refuseUntilFirstUnlock([])
+        await vault.keychain.refuseWhileLocked([])
         if withheld == .neverUnlocked { try await vault.session.unlock(password: TestVault.password) }
         for (_, read) in reads { try await read() }
         let resumed = try await synced.sync()
@@ -985,14 +986,18 @@ extension AdversarialVaultSyncTests {
         let state = try #require(await states.loadBandState(vaultID: f.vaultID))
         #expect(Array(state.refusalEpoch.suffix(codec.count + 1)) == [0xFC] + codec, "the epoch ends with the codec's")
         // The whole layout, built as "sync state (prototype)"'s `refusalEpochHoldsEveryInput` builds it (merge gate r3,
-        // item 12): the production keyring's epoch (which holds its own refusal inputs), 0xFE, the engine's
-        // `BandRefusalInputs`, 0xFC, the admission.
+        // item 12): the production keyring's epoch (which holds its own refusal inputs) after its length as eight
+        // little-endian bytes (merge gate r1 on PR #25, finding 3), 0xFE, the engine's `BandRefusalInputs`, 0xFC, the
+        // admission.
         let configuration = BandSyncConfiguration(schemaVersions: [.item: ItemCodec.schemaVersion])
         let keyringEpoch = try await f.keyringA.verificationEpoch(vaultID: f.vaultID)
         #expect(keyringEpoch == (try await f.a.session.bandVerificationEpoch(vaultID: f.vaultID)))
+        let length: [UInt8] = [32, 0, 0, 0, 0, 0, 0, 0]
+        #expect(keyringEpoch.count == 32)
         #expect(
             state.refusalEpoch
-                == keyringEpoch + [0xFE] + BandRefusalInputs(configuration: configuration).bytes + [0xFC] + codec)
+                == length + keyringEpoch + [0xFE] + BandRefusalInputs(configuration: configuration).bytes + [0xFC]
+                + codec)
 
         let rows = try await f.a.store.records(in: f.vaultID, kind: .item)
         var over = try #require(rows.first { $0.recordID == itemID })
@@ -1071,5 +1076,137 @@ extension AdversarialVaultSyncTests {
         #expect(await f.a.session.highestVersionSeen[f.vaultID] == clock)
         let after = try await f.a.session.save(Item(vaultID: f.vaultID, title: "After", scopes: [], fields: []))
         #expect(after.version == before.version + 1)
+    }
+}
+
+/// A band transport that runs a hook once, at the next fetch, before it answers: where a test lands a change to the
+/// record store between the engine's first question and its reading of a band. No test sleeps.
+private actor FetchHookBandTransport: BandTransport {
+    let base = InMemoryBandTransport()
+    private var hook: (@Sendable () async throws -> Void)?
+
+    func onNextFetch(_ hook: @escaping @Sendable () async throws -> Void) { self.hook = hook }
+
+    func list(prefix: String) async throws -> [BandListingEntry] { await base.list(prefix: prefix) }
+
+    func fetch(_ name: String, maximumLength: Int, maximumCopies: Int) async throws -> BandFetch? {
+        if let hook {
+            self.hook = nil
+            try await hook()
+        }
+        return await base.fetch(name, maximumLength: maximumLength, maximumCopies: maximumCopies)
+    }
+
+    func put(_ name: String, contents: [UInt8], expecting: BandChangeToken?) async throws -> BandChangeToken {
+        try await base.put(name, contents: contents, expecting: expecting)
+    }
+}
+
+/// Merge gate r1 on PR #25, finding 2: a vault the account's directory does not list, at the production band keyring.
+/// In the suite "sync with real keys".
+extension AdversarialVaultSyncTests {
+    /// Threat: A8, local malware that edits the record store's rows. It rolls the store back under X, a version of the
+    /// vault Work, so this device's own band k is the one place X is, and deletes Work's row of the account's vault
+    /// directory. The directory is not in the keyring's verification epoch, yet `verifyBand` answered such a vault
+    /// `untrustedAuthor`, which the band engine takes for the band's bytes: this device's own copy of band k was
+    /// refused as junk and remembered refused, and the publish wrote band k over it with W and without X, losing X (the
+    /// review's scenario; the engine was meant not to run for such a vault, a wiring rule nothing enforced). Now the
+    /// keyring answers `trustedKeyUnavailable`, "not known yet whether bands serve the vault": at the engine's first
+    /// question (`currentKeyID`) the pass stops before anything is listed, reported; met part-way (the row deleted
+    /// after the pass began, here as the publish fetches band k to join its own copy, so `verifyBand` meets it) the
+    /// band is deferred and held, named in `ownBandsNotJoined`. Either way nothing is refused, rejected, remembered or
+    /// written, and band k is on the transport as it was. Once the row is back (the log brings it again, or the person
+    /// restores the store), the next sync joins X from the copy and writes band k with X and W.
+    @Test("a vault the directory does not list stops the band sync, and never refuses or overwrites the own band")
+    func unlistedVaultStopsAndNeverRefusesTheOwnBand() async throws {
+        let store = InMemoryRecordStore()
+        let vault = TestVault(store: store)
+        try await vault.createAccount()
+        let work = try await vault.session.createVault(name: "Work").id
+        await vault.session.configureSharing(
+            SharingSettings(
+                state: InMemorySharingStateStore(), contacts: InMemoryVerifiedContactStore(),
+                directory: InMemoryKeyBundleDirectory()))
+        await vault.session.loadSharedVaultsIfNeeded()
+        #expect(await vault.session.sharing.loaded)
+        let account = try #require(await vault.session.account)
+        let keyring = VaultBandKeyring(session: vault.session)
+        let bands = FetchHookBandTransport()
+        let states = InMemoryBandStateStore()
+        let engine = BandSyncEngine(
+            vaultID: work, deviceID: account.deviceID, store: store, stateStore: states, transport: bands,
+            keyring: keyring,
+            merger: ItemRecordMerger(sealer: VaultSyncAdapter(session: vault.session), deviceID: account.deviceID),
+            configuration: BandSyncConfiguration(schemaVersions: [.item: ItemCodec.schemaVersion]))
+        func item(_ title: String) -> Item {
+            Item(
+                vaultID: work, title: title, scopes: [ServiceScope(host: "firstbank.co.uk")],
+                fields: [Field(kind: .password, label: "Password", value: "band-secret-\(title)")])
+        }
+
+        let x = try await vault.session.save(item("X"))
+        #expect(try await engine.sync().stoppedBy == nil)
+        let keyID = try await keyring.currentKeyID(vaultID: work)
+        func band(_ id: UUID) async throws -> Int {
+            BandFormat.band(
+                ofDigest: try await keyring.bandDigest(of: id, vaultID: work, keyID: keyID),
+                bandCount: BandFormat.defaultBandCount)
+        }
+        let location = BandLocation(vaultID: work, device: account.deviceID, index: try await band(x.id))
+        var w = item("W")
+        while try await band(w.id) != location.index { w.id = UUID() }
+        let xKey = RecordKey(recordID: x.id, kind: .item)
+        try await store.commit(StoreChange(deletions: [xKey]))
+        _ = try await vault.session.save(w)
+        let copy = try #require(await bands.base.allObjects[location.name])
+        let directoryRow = try #require(
+            await store.records(in: account.accountID, kind: .vaultDirectory).first { $0.recordID == work })
+        let deleteRow: @Sendable () async throws -> Void = {
+            try await store.commit(StoreChange(deletions: [RecordKey(recordID: work, kind: .vaultDirectory)]))
+        }
+
+        // Unlisted before the pass: the keyring's answers, then the engine's first question stops it.
+        try await deleteRow()
+        let message = BandObject.signedMessage(name: location.name, envelope: try BandObject.parse(copy).envelope)
+        await #expect(throws: SyncKeyringError.trustedKeyUnavailable) {
+            try await keyring.verifyBand(
+                try BandObject.parse(copy).signature, over: message, author: account.deviceID, vaultID: work)
+        }
+        await #expect(throws: SyncKeyringError.trustedKeyUnavailable) {
+            _ = try await keyring.currentKeyID(vaultID: work)
+        }
+        let before = try await engine.sync()
+        #expect(before.stoppedBy == .trustedKeyUnavailable && !before.locked)
+        #expect(before.fetched == 0 && before.rejected.isEmpty && before.recordsRefused.isEmpty)
+        #expect(before.bandsWritten.isEmpty)
+
+        // Unlisted part-way: listed for the first question, deleted as band k is fetched (by the publish, to join its
+        // own copy: the pull does not fetch an own band whose token is unchanged), so `verifyBand` meets it.
+        try await store.commit(StoreChange(upserts: [directoryRow]))
+        await bands.onNextFetch(deleteRow)
+        let partWay = try await engine.sync()
+        #expect(partWay.fetched == 1 && partWay.deferred == [location.name])
+        #expect(partWay.ownBandsNotJoined == [location], "the own band is held, named")
+        #expect(partWay.stoppedBy == nil && !partWay.locked)
+        #expect(partWay.rejected.isEmpty && partWay.recordsRefused.isEmpty && partWay.bandsWritten.isEmpty)
+
+        let state = try #require(await states.loadBandState(vaultID: work))
+        #expect(state.refused.isEmpty, "nothing is remembered refused for state the epoch does not hold")
+        #expect(await bands.base.allObjects[location.name] == copy)
+        #expect(await store.record(xKey) == nil)
+
+        // The row is back: the copy is read, X joins from it, and band k is written with X and W.
+        try await store.commit(StoreChange(upserts: [directoryRow]))
+        let healed = try await engine.sync()
+        #expect(healed.stoppedBy == nil && healed.rejected.isEmpty && healed.recordsRefused.isEmpty)
+        #expect(healed.bandsWritten.contains(location.index))
+        #expect(await store.record(xKey) != nil, "X is restored from the copy")
+        let bytes = try #require(await bands.base.allObjects[location.name])
+        let object = try BandObject.parse(bytes)
+        let context = location.envelopeContext(keyID: keyID, bandCount: object.bandCount, counter: object.counter)
+        let payload = try BandPayload.parse(
+            try await keyring.openBand(object.envelope, context: context), allowedKinds: [.item])
+        #expect(payload.records.contains { $0.key == xKey }, "X is on its band")
+        #expect(payload.records.contains { $0.key.recordID == w.id }, "W is on its band")
     }
 }

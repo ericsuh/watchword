@@ -326,7 +326,9 @@ struct VaultBandKeyringTests {
         try await pair.keyringA.verifyBand(
             band.signature, over: band.message, author: BandKeyringPair.deviceB, vaultID: pair.vaultID)
         let deviceA = try #require(await pair.a.session.account?.deviceID)
-        // Not as A, not for another band or vault, not with a byte flipped.
+        // Not as A, not for another band or vault, not with a byte flipped. A vault the account's directory does not
+        // list is not known yet to be served (`trustedKeyUnavailable`), never the band's fault (`untrustedAuthor`,
+        // which the engine remembers for the bytes; merge gate r1 on PR #25, finding 2).
         let moved = BandObject.signedMessage(
             name: pair.location(BandKeyringPair.deviceB, index: 4).name, envelope: band.envelope)
         var flipped = band.signature
@@ -335,7 +337,7 @@ struct VaultBandKeyringTests {
             (band.signature, band.message, deviceA, pair.vaultID, .authenticationFailed),
             (band.signature, moved, BandKeyringPair.deviceB, pair.vaultID, .authenticationFailed),
             (flipped, band.message, BandKeyringPair.deviceB, pair.vaultID, .authenticationFailed),
-            (band.signature, band.message, BandKeyringPair.deviceB, UUID(), .untrustedAuthor(BandKeyringPair.deviceB)),
+            (band.signature, band.message, BandKeyringPair.deviceB, UUID(), .trustedKeyUnavailable),
         ]
         for (signature, message, author, vaultID, error) in refusals {
             await #expect(throws: error) {

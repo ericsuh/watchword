@@ -66,7 +66,7 @@ public actor FakeKeychain: KeychainStore {
     public private(set) var prompts: [String] = []
     private var readHook: (@Sendable (KeychainItem) async -> Void)?
     private var storeHook: (@Sendable (KeychainItem) async -> Void)?
-    private var refusedUntilFirstUnlock: Set<KeychainItem> = []
+    private var refusedWhileLocked: Set<KeychainItem> = []
     private var heldPrompts: [AsyncStream<Void>.Continuation] = []
     private var heldWaiters: [CheckedContinuation<Void, Never>] = []
     /// Prompts that went up and never ended (`BiometricOutcome.neverReturns`), counted from the start.
@@ -81,7 +81,7 @@ public actor FakeKeychain: KeychainStore {
 
     public func read(_ item: KeychainItem, prompt: String) async throws -> SecureBytes? {
         if let readHook { await readHook(item) }
-        if refusedUntilFirstUnlock.contains(item) { throw KeychainError.interactionNotAllowed }
+        if refusedWhileLocked.contains(item) { throw KeychainError.interactionNotAllowed }
         guard case .quickUnlockKey = item else {
             return items[item].map { SecureBytes(copying: $0) }
         }
@@ -122,11 +122,14 @@ public actor FakeKeychain: KeychainStore {
         readHook = hook
     }
 
-    /// Makes every read of `items` throw `KeychainError.interactionNotAllowed`, as the real Keychain does for an item
-    /// whose accessibility class needs the device unlocked, before the first unlock after boot. An empty set reads
-    /// them again. Stores are unaffected.
-    public func refuseUntilFirstUnlock(_ items: Set<KeychainItem>) {
-        refusedUntilFirstUnlock = items
+    /// Makes every read of `items` throw `KeychainError.interactionNotAllowed`, as the real Keychain does whenever the
+    /// device is locked for an item of a `WhenUnlocked` or `WhenPasscodeSet` accessibility class: the registry anchor
+    /// and the account signing key's copy are `WhenPasscodeSetThisDeviceOnly` (`SystemKeychainStore`), so a background
+    /// sync meets this every night the device is locked, not only before the first unlock after boot, which is the
+    /// `AfterFirstUnlock` classes' (merge gate r1 on PR #25, finding 5). An empty set reads them again, as unlocking
+    /// the device does. Stores are unaffected.
+    public func refuseWhileLocked(_ items: Set<KeychainItem>) {
+        refusedWhileLocked = items
     }
 
     /// As `onRead`, at the start of every store, before the item is written.

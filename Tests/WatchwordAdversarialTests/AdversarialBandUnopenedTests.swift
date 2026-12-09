@@ -509,12 +509,12 @@ extension AdversarialBandSyncTests {
     /// answers with an error the engine does not know (a phase 2 keyring's own failure, outside the port's contract).
     /// Before round 11 the record loop parked X marked opened, inferring admission from the error's kind, and wrote it
     /// into A's band, unopened, under A's signature; in round 11 the band was held back instead. The keyring's failure
-    /// ends the pass: nothing is marked or written, and the copy on the transport is as it was. On the base it is
-    /// classified where the keyring is asked and thrown (`BandSyncError.keyringFailure`); on the band keyring's branch
-    /// it is classified at the catch that meets it and reported (review K4-3, `stoppedBy == .other`, the merge of round
-    /// 12: the reported stop wins, and `keyringFailure` is not there). At the next sync the keyring answers, X still
-    /// does not open, and it costs X alone (review finding R12-1): A's band is written with A's edit and without X,
-    /// which waits in the stash, named; once X opens, the band is written again, holding it.
+    /// ends the pass: nothing is marked or written, and the copy on the transport is as it was. In PR #24's engine it
+    /// was classified where the keyring is asked and thrown (`BandSyncError.keyringFailure`); since PR #25 it is
+    /// classified at the catch that meets it and reported (review K4-3, `stoppedBy == .other`, the merge of round 12:
+    /// the reported stop wins, and PR #25 removed `keyringFailure`). At the next sync the keyring answers, X still does
+    /// not open, and it costs X alone (review finding R12-1): A's band is written with A's edit and without X, which
+    /// waits in the stash, named; once X opens, the band is written again, holding it.
     @Test("a version whose placement fails for an unknown reason ends the sync, is not marked, and then waits alone")
     func unclassifiedPlacementFailureMarksNothing() async throws {
         let household = await H.make(1)
@@ -588,9 +588,8 @@ extension AdversarialBandSyncTests {
             transport: household.base, keyring: keyring, merger: FakeItemMerger(keyring: a.keyring),
             configuration: BandSyncConfiguration(schemaVersions: BandTestClient.schemaVersions, bandCount: a.bandCount))
 
-        // On the base the keyring's failure is thrown (`keyringFailure`); on the band keyring's branch it is the
-        // keyring's stop, reported (review K4-3; the merge of round 12): either way the pass ends, and nothing is kept
-        // for it.
+        // The keyring's failure is its stop, reported (review K4-3; the merge of round 12; PR #24's engine threw it as
+        // `keyringFailure`): the pass ends, and nothing is kept for it.
         let stopped = try await engine.sync()
         #expect(stopped.stoppedBy == .other && stopped.recordsRefused.isEmpty)
         let state = try await engine.currentState()
@@ -761,10 +760,10 @@ extension AdversarialBandSyncTests {
     }
 }
 
-/// Review K6 of PR #25, on this branch's code: finding K6-1 (a version this device kept for its own band, of a kind it
-/// carries, that it could not join, was replaced away by the first whole read of the band after a downgrade), K6-3 (an
-/// error the engine takes for the bytes', from the stash join's placement) and K6-4 (`roomCountsAllCarriers`). Part of
-/// "Adversarial: sync state (prototype)".
+/// Review K6 of PR #25: finding K6-1 (a version this device kept for its own band, of a kind it carries, that it could
+/// not join, was replaced away by the first whole read of the band after a downgrade), K6-3 (an error the engine takes
+/// for the bytes', from the stash join's placement) and K6-4 (`roomCountsAllCarriers`). Part of "Adversarial: sync
+/// state (prototype)".
 extension AdversarialBandSyncTests {
     /// The ways a version handed on unread before an upgrade comes to be held from the band. In every one the upgraded
     /// build marks it when it loads the state (`settleMarks`, review finding R16-1),
@@ -975,17 +974,17 @@ extension AdversarialBandSyncTests {
         Self.expectMarksHeld(try await a.state(), ownedBy: a.deviceID)
     }
 
-    /// Review K6-3, on this branch. The threat is M, as in `lockWhilePlacingAnOpenedEntryLeavesItUnmarked`: a revoked
-    /// device's version held from A's band until it opens. It opens after a relaunch, and the keyring asked for its
-    /// band answers with an error the engine takes elsewhere for the bytes' own (`authenticationFailed`, from a keyring
-    /// failing outside its port's contract). Taken for the entry's, it would move the version to the quarantine (or
-    /// drop it, counted, past its carrier's share) for the keyring's failure. On the base `band(of:)` classifies the
-    /// digest's answer once: anything but a deferral or a storage failure is the keyring's failure, which stops the
-    /// sync with nothing saved. On the band keyring's branch `band(of:)` passes the answer through (K5-1 needs
-    /// `authenticationFailed` at `checkBand`), so the stash join places through `placedBand`, which classifies it the
-    /// same way (`aboutTheCurrentKey`), and the stop is reported (`stoppedBy == .other`), not thrown (the merge of PR
-    /// #24's round 16; until then the entry was kept aside and unstashed here). The entry stays stashed, not marked
-    /// opened, nothing is kept aside, and the next sync writes the band with it.
+    /// Review K6-3. The threat is M, as in `lockWhilePlacingAnOpenedEntryLeavesItUnmarked`: a revoked device's version
+    /// held from A's band until it opens. It opens after a relaunch, and the keyring asked for its band answers with an
+    /// error the engine takes elsewhere for the bytes' own (`authenticationFailed`, from a keyring failing outside its
+    /// port's contract). Taken for the entry's, it would move the version to the quarantine (or drop it, counted, past
+    /// its carrier's share) for the keyring's failure. In PR #24's engine `band(of:)` classified the digest's answer
+    /// once: anything but a deferral or a storage failure was the keyring's failure, which stopped the sync with
+    /// nothing saved. Since PR #25 `band(of:)` passes the answer through (K5-1 needs `authenticationFailed` at
+    /// `checkBand`), so the stash join places through `placedBand`, which classifies it the same way
+    /// (`aboutTheCurrentKey`), and the stop is reported (`stoppedBy == .other`), not thrown (the merge of PR #24's
+    /// round 16; until then the entry was kept aside and unstashed here). The entry stays stashed, not marked opened,
+    /// nothing is kept aside, and the next sync writes the band with it.
     @Test("an error the engine takes for the bytes', placing an entry that opened, stops the sync and keeps the entry")
     func intrinsicPlacementErrorKeepsTheEntryStashed() async throws {
         let household = await H.make(1)
@@ -1022,15 +1021,15 @@ extension AdversarialBandSyncTests {
         #expect(band.records.contains { $0.row == row })
     }
 
-    /// Review K6-3, `settle`, on the band keyring's branch. The threat is M's: trusted device C's `scanStatus` version
-    /// of r, passed over before the upgrade, which this device's own unpublished status of r meets when the stash join
-    /// joins it. The join commits, and `settle` places r's own write under the current key, where the keyring answers
-    /// with an error the engine takes elsewhere for the bytes' (`authenticationFailed`, from a keyring failing outside
-    /// its port's contract). That placement's answer passed through `band(of:)` and out of `settle` as a throw, after
-    /// the commit and before the state was saved, so the sync failed with the join in the store and the own write's
-    /// band unmarked. Now it is the keyring's failure, a stop like any other met there: the key of the own write is
-    /// kept for the next publish (`unplacedOwnWrites`), the join's state is saved, the stop is reported, and the next
-    /// sync writes r's band holding the joined status.
+    /// Review K6-3, `settle`. The threat is M's: trusted device C's `scanStatus` version of r, passed over before the
+    /// upgrade, which this device's own unpublished status of r meets when the stash join joins it. The join commits,
+    /// and `settle` places r's own write under the current key, where the keyring answers with an error the engine
+    /// takes elsewhere for the bytes' (`authenticationFailed`, from a keyring failing outside its port's contract).
+    /// That placement's answer passed through `band(of:)` and out of `settle` as a throw, after the commit and before
+    /// the state was saved, so the sync failed with the join in the store and the own write's band unmarked. Now it is
+    /// the keyring's failure, a stop like any other met there: the key of the own write is kept for the next publish
+    /// (`unplacedOwnWrites`), the join's state is saved, the stop is reported, and the next sync writes r's band
+    /// holding the joined status.
     @Test("an error the engine takes for the bytes', placing a committed join's own write, stops and keeps the key")
     func intrinsicSettlePlacementStopsAndKeepsTheKey() async throws {
         let household = await H.make(1)
@@ -1068,14 +1067,14 @@ extension AdversarialBandSyncTests {
         #expect(band.records.contains { $0.row == joined })
     }
 
-    /// Review K7-2, on the band keyring's branch: the same answer met placing the same own write in a publish. The
-    /// threat is K6-3's (M's passed-over version of r, joined with this device's own unpublished status), with the
-    /// keyring answering `authenticationFailed` to r's digest twice. The first sync's `settle` reports the stop and
-    /// keeps r's key (K6-3). The second sync's pull places nothing, and its publish places r (`unplacedOwnWrites`)
-    /// under the current key, where no bytes are in hand, so K5-1 never applies: through `keyed` alone, that answer was
-    /// thrown out of `sync()`, where `settle` had reported it. Now every placement under the current key classifies its
-    /// answer once (`publishedBand` through `placedBand`): a stop, `.other`, nothing written, the key kept; the third
-    /// sync, the keyring answering, writes r's band.
+    /// Review K7-2: the same answer met placing the same own write in a publish. The threat is K6-3's (M's passed-over
+    /// version of r, joined with this device's own unpublished status), with the keyring answering
+    /// `authenticationFailed` to r's digest twice. The first sync's `settle` reports the stop and keeps r's key (K6-3).
+    /// The second sync's pull places nothing, and its publish places r (`unplacedOwnWrites`) under the current key,
+    /// where no bytes are in hand, so K5-1 never applies: through `keyed` alone, that answer was thrown out of
+    /// `sync()`, where `settle` had reported it. Now every placement under the current key classifies its answer once
+    /// (`publishedBand` through `placedBand`): a stop, `.other`, nothing written, the key kept; the third sync, the
+    /// keyring answering, writes r's band.
     @Test("an answer the port does not give, placing an unplaced own write in a publish, is a reported stop")
     func publishPlacementAnswerIsAStop() async throws {
         let household = await H.make(1)
@@ -1703,7 +1702,7 @@ extension AdversarialBandSyncTests {
         case mergerLock
     }
 
-    /// The merge of PR #24's round 18, its rule beside this branch's stops, and review K9-2. The threat is
+    /// The merge of PR #24's round 18, its rule beside PR #25's stops, and review K9-2. The threat is
     /// `versionRefusedForTheReadersReasonStaysInTheOwnSlot`'s (R13-2's second installation, or M's version handed on
     /// and read back): r's version v in this device's own band 5, which never opens here, beside q's genuine version,
     /// both kept in the own slot and marked at the upgrade's load. The reader then fails where v would be refused: the
@@ -2211,10 +2210,10 @@ extension AdversarialBandSyncTests {
     /// store read fails): the keyring answered `retiredAuthors` with nothing, so C looked live, and the stash join's
     /// live arm took v out of C's slot (R8-1: "its bands keep it"). v was then in no slot, no quarantine and no band,
     /// and C's bands are never fetched again. A registry that cannot be read is a stop where the sync stands, before
-    /// its step changes anything: a `StorageFailure` passes through, anything else is the keyring's failure, on this
-    /// branch the reported stop `stoppedBy == .other` (the base throws `keyringFailure`), with nothing refused, kept
-    /// aside or remembered. And since round 21 no entry leaves a slot on a registry answer at all (review finding
-    /// R20-1), so the `empty` lapse keeps v too.
+    /// its step changes anything: a `StorageFailure` passes through, anything else is the keyring's failure, the
+    /// reported stop `stoppedBy == .other` (PR #24's engine threw `keyringFailure`), with nothing refused, kept aside
+    /// or remembered. And since round 21 no entry leaves a slot on a registry answer at all (review finding R20-1), so
+    /// the `empty` lapse keeps v too.
     @Test(
         "a retired carrier's entry stays in its slot when the registry cannot be read",
         arguments: RegistryLapse.allCases)
@@ -2510,7 +2509,7 @@ extension AdversarialBandSyncTests {
     /// device D's scan status of y in a band not read yet (so the pull fetches); and an own item not yet published (so
     /// the publish writes a band, through `handOn`). The upgraded engine reads the registry through a lapsing keyring
     /// and saves through a counting store. Reads of `retiredAuthors` in a sync, in order: the pull's start, the stash
-    /// join, the fetch, then the publish's: its own band's join (`fetchAndJoin`, on this branch) and `handOn`.
+    /// join, the fetch, then the publish's: its own band's join (`fetchAndJoin`, since PR #25) and `handOn`.
     fileprivate static func registryScene(seed: UInt64) async throws -> (
         engine: BandSyncEngine, keyring: RegistryLapseKeyring, log: LapseLog, a: BandTestClient
     ) {
@@ -2579,14 +2578,13 @@ extension AdversarialBandSyncTests {
     }
 
     /// Review finding R20-2. The threat is none: a registry read that must wait (PR #25's adapter cannot read its
-    /// anchor before the first unlock after boot; the vault locks part-way). Round 20 classified every registry failure
-    /// but a fatal one as the keyring's (`keyringFailure`), so a wait was worded as a failure, unlike `band(of:)`'s. A
+    /// anchor while the device is locked; the vault locks part-way). Round 20 classified every registry failure but a
+    /// fatal one as the keyring's (`keyringFailure`), so a wait was worded as a failure, unlike `band(of:)`'s. A
     /// registry read that must wait is a wait: the vault locked is reported as locked (`report.locked`, nothing
     /// published after it), a key not held thrown as itself; and every read comes before its step changes anything, so
-    /// nothing is saved after it. On the band keyring's branch a registry read's answer is classified as a publish's
-    /// keyring call's (`keyed`, the merge of PR #24's round 21): the trusted key not held yet is a stop reported as
-    /// itself (`stoppedBy == .trustedKeyUnavailable`, where the base throws it), never the keyring's failure
-    /// (`.other`).
+    /// nothing is saved after it. Since PR #25 a registry read's answer is classified as a publish's keyring call's
+    /// (`keyed`, the merge of PR #24's round 21): the trusted key not held yet is a stop reported as itself (`stoppedBy
+    /// == .trustedKeyUnavailable`, where PR #24's engine threw it), never the keyring's failure (`.other`).
     @Test("a registry read that must wait is a wait, and saves nothing after it", arguments: RegistryWait.allCases)
     func registryWaitIsReportedAsAWait(wait: RegistryWait) async throws {
         let scene = try await Self.registryScene(seed: 0x7204)
@@ -2641,10 +2639,10 @@ extension AdversarialBandSyncTests {
 
     /// Review finding R20-4. The threat is A8 or a failure of the registry's store: each registry read fails on its own
     /// (K10-1's test lapsed `retiredAuthors` and `trustedAuthors` together, and never the epoch), at a sync's start or
-    /// part-way through it. Each is the keyring's failure, a stop where the sync stands (on the band keyring's branch
-    /// reported, `stoppedBy == .other`, where the base throws `keyringFailure`), and nothing is saved after it (the
-    /// stash join's save before the fetch's read stands). At the start nothing is saved at all: the registry is read
-    /// first, all of it, before anything changes, the refusal epoch's reset included.
+    /// part-way through it. Each is the keyring's failure, a stop where the sync stands (reported, `stoppedBy ==
+    /// .other`, where PR #24's engine threw `keyringFailure`), and nothing is saved after it (the stash join's save
+    /// before the fetch's read stands). At the start nothing is saved at all: the registry is read first, all of it,
+    /// before anything changes, the refusal epoch's reset included.
     @Test(
         "a registry read that fails stops the sync where it stands, at its start or part-way, and saves nothing after",
         arguments: RegistryLapsePoint.allCases)
@@ -2663,11 +2661,11 @@ extension AdversarialBandSyncTests {
     }
 
     /// R20-4's rule for every registry read a publish makes (k18's plan, 9.2). The threat is
-    /// `registryLapseStopsWhereItStands`'s. On this branch a publish reads `retiredAuthors` first in its own band's
-    /// join (`fetchAndJoin`), then in `handOn` (`keyed`, a `PublishStop`), which `retiredInTheHandOn` lapses by its
-    /// place in the order (`after`). This test does not rest on that order: a dry run of the scene counts the publish's
-    /// reads, and a lapse at each of them in turn stops the sync where it stands, reported, with nothing written and
-    /// nothing saved after it, so a read added to the publish is lapsed too.
+    /// `registryLapseStopsWhereItStands`'s. A publish reads `retiredAuthors` first in its own band's join
+    /// (`fetchAndJoin`), then in `handOn` (`keyed`, a `PublishStop`), which `retiredInTheHandOn` lapses by its place in
+    /// the order (`after`). This test does not rest on that order: a dry run of the scene counts the publish's reads,
+    /// and a lapse at each of them in turn stops the sync where it stands, reported, with nothing written and nothing
+    /// saved after it, so a read added to the publish is lapsed too.
     @Test("every registry read a publish makes stops the sync where it stands when it fails, and saves nothing after")
     func registryLapseInThePublishStopsWhereItStands() async throws {
         let dry = try await Self.registryScene(seed: 0x7205)

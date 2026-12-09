@@ -437,11 +437,11 @@ extension AdversarialBandSyncTests {
         #expect(try await a.item(z).title == "this installation's")
     }
 
-    /// Review findings R12-3 and R11-2 (the gate kept as defence), as the band keyring's branch has them. Threat: none;
-    /// a store that answers a read of one row with an error of no type the engine knows, outside its port's contract,
-    /// while the band holding that row is joined. On the base nothing showed the version open, so it is stashed under
-    /// this device unmarked and the band written without it (review finding R12-1). On this branch an error of a type
-    /// the engine does not know, met inside a join's catch sites, is taken for the keyring's failure and ends the pass,
+    /// Review findings R12-3 and R11-2 (the gate kept as defence), as the engine has them since PR #25. Threat: none; a
+    /// store that answers a read of one row with an error of no type the engine knows, outside its port's contract,
+    /// while the band holding that row is joined. In PR #24's engine nothing showed the version open, so it was stashed
+    /// under this device unmarked and the band written without it (review finding R12-1). Now an error of a type the
+    /// engine does not know, met inside a join's catch sites, is taken for the keyring's failure and ends the pass,
     /// reported (review K4-3; docs/02-architecture.md §7.11: a store that throws outside its contract reads as a stop),
     /// which is reached before the record loop's catch-all: nothing is refused, stashed, kept aside or written for the
     /// version, never with it under this device's signature, and the copy on the transport is as it was. Once the store
@@ -517,8 +517,8 @@ extension AdversarialBandSyncTests {
     /// sync at the band digest only: from these two calls it refused the copy, which then counted as read, and the
     /// publish wrote the band over it unread (P3). The keyring's failure now stops the sync, as at the digest: the
     /// copies on the transport are as they were, nothing is refused or remembered, and the next sync writes the band
-    /// with both installations' items. On the base the stop is thrown (`BandSyncError.keyringFailure`); on the band
-    /// keyring's branch it ends the pass with a report (`endsPass`, `stoppedBy == .other`; the merge of round 13), so
+    /// with both installations' items. In PR #24's engine the stop was thrown (`BandSyncError.keyringFailure`, a case
+    /// PR #25 removed); it ends the pass with a report (`endsPass`, `stoppedBy == .other`; the merge of round 13), so
     /// the publish returns and nothing is thrown.
     @Test(
         "an error the keyring's port does not name, verifying or opening an own copy, stops the sync",
@@ -629,7 +629,7 @@ extension AdversarialBandSyncTests {
         #expect(try await a.item(x).title == "B's")
     }
 
-    /// Review finding R13-6 (`parkingLockStashes`), and PR #25's K5-2 for this branch's parking loop. The adversary is
+    /// Review finding R13-6 (`parkingLockStashes`), and PR #25's K5-2 for the engine's parking loop. The adversary is
     /// the reader's own circumstances, after A8 rolled this device's store back: its own band holds a version far above
     /// anything the store holds, kept aside as out of reach, and the vault locks just as the parking loop admits it.
     /// The lock ends the pass, reported, as anywhere else: the band is not written over the copy that holds the
@@ -813,14 +813,13 @@ extension AdversarialBandSyncTests {
 
     /// Review finding R13-2, the record loop's version not opened before admission. Threat: none; a store that answers
     /// a read of one row with an error of no type the engine knows, as in `unclassifiedStoreFailureMarksNothing`, with
-    /// the share of unopened versions full (here none). On the base the version reaches the record loop's catch-all
-    /// unopened: it is not stashed, and its band is held, named (`ownStashFull`). On the band keyring's branch such an
+    /// the share of unopened versions full (here none). In PR #24's engine the version reached the record loop's
+    /// catch-all unopened: it was not stashed, and its band was held, named (`ownStashFull`). Since PR #25 such an
     /// error ends the pass before the catch-all (`endsPass`, the merge of round 12's M8-R6), so the share is never
     /// asked: the pass stops, reported (`stoppedBy == .other`), nothing is named past the share or stashed, and the
     /// band is not written; either way the copy on the transport is as it was. Once the store reads, the version opens
-    /// (no share is needed) and the band is written holding it. So on this branch the test pins neither the share nor a
-    /// hold, only the stop before them, and is named for that (review K6-5; it was `…PastTheShareHoldsTheBand`, the
-    /// base's name).
+    /// (no share is needed) and the band is written holding it. So the test pins neither the share nor a hold, only the
+    /// stop before them, and is named for that (review K6-5; it was `…PastTheShareHoldsTheBand`, PR #24's name).
     @Test("a version a store error kept from opening stops the sync before the share is asked, and is not stashed")
     func unclassifiedStoreFailureStopsBeforeTheShare() async throws {
         let household = await H.make(1)
@@ -851,8 +850,8 @@ extension AdversarialBandSyncTests {
 extension AdversarialBandSyncTests {
     /// The arm of the record loop that finds an own band's version not opened past the share of unopened versions
     /// (review finding R15-1): each sets the band held, and each must replace. The third arm, the catch-all's
-    /// not-opened branch (the base's `storeFailure` case), is reached by no port on the band keyring's branch: a record
-    /// store's error of any type but a `StorageFailure` is a stop there (`unclassifiedStoreFailureStopsBeforeTheShare`,
+    /// not-opened branch (PR #24's `storeFailure` case), is reached by no port since PR #25: a record store's error of
+    /// any type but a `StorageFailure` is a stop (`unclassifiedStoreFailureStopsBeforeTheShare`,
     /// `knownStoreErrorAtAJoinsReadStopsTheSync`, review K7-1), and since the merge of PR #24's round 20 so is the
     /// keyring's digest answer at `checkBand` that is not a number (`checkedBand`, review K9's residual;
     /// `knownKeyringErrorBeforeAdmissionStopsTheSync`), which was this test's `knownErrorBeforeAdmission` case until
@@ -874,11 +873,11 @@ extension AdversarialBandSyncTests {
     /// lasted.
     ///
     /// Three arms of the record loop hold a band, and review 15 found only one of them pinned, so the test runs once
-    /// per arm (`HoldingArm`; on the band keyring's branch two, since no port reaches the third). `keyNotHeld` is
-    /// R13-2's threat in its production form: versions written under a key this installation lacks. On the band
-    /// keyring's branch every round and observation also checks that the pass neither stopped nor locked: a stop met
-    /// after the hold in the same band keeps `ownStashFull` in its report, so that alone does not tell a hold from a
-    /// stop (the merge of round 15, which keeps the assertions of both branches' versions of this test).
+    /// per arm (`HoldingArm`; two since PR #25, since no port reaches the third). `keyNotHeld` is R13-2's threat in its
+    /// production form: versions written under a key this installation lacks. Every round and observation also checks
+    /// that the pass neither stopped nor locked: a stop met after the hold in the same band keeps `ownStashFull` in its
+    /// report, so that alone does not tell a hold from a stop (the merge of round 15, which keeps the assertions of
+    /// both PRs' versions of this test).
     @Test(
         "a band held past the share of unopened versions replaces its passed-over entries, as any band read whole",
         arguments: HoldingArm.allCases)
@@ -1026,10 +1025,9 @@ extension AdversarialBandSyncTests {
     }
 }
 
-/// Review K6 of PR #25, on the band keyring's branch: K6-2 (a record store error of no type the engine knows is a stop
-/// at every record store call, not only at a join's read) and K6-4 (`catchAllStashIntoState`: the record loop's
-/// catch-all keeps an own band's version it could not open in the state the band saves). Part of "Adversarial: sync
-/// state (prototype)".
+/// Review K6 of PR #25: K6-2 (a record store error of no type the engine knows is a stop at every record store call,
+/// not only at a join's read) and K6-4 (`catchAllStashIntoState`: the record loop's catch-all keeps an own band's
+/// version it could not open in the state the band saves). Part of "Adversarial: sync state (prototype)".
 extension AdversarialBandSyncTests {
     /// The record store call that throws an error of no type the engine knows (review K6-2).
     enum StoreCall: String, CaseIterable, Sendable {
@@ -1187,10 +1185,10 @@ extension AdversarialBandSyncTests {
         #expect(try await a.item(x).title == "B's")
     }
 
-    /// Review K6-4 (`catchAllStashIntoState`), on this branch's record loop, as the merge of PR #24's round 20 leaves
-    /// it (review K9's residual). The threat is R13-2's second installation under this device's ID, whose version Y of
-    /// an item in band 5 this installation reads; here the keyring's digest of Y, at `checkBand`, answers with an error
-    /// of a type the engine knows that is neither a stop, a deferral nor a number (`mergeFailed`, outside the keyring's
+    /// Review K6-4 (`catchAllStashIntoState`), on the engine's record loop, as the merge of PR #24's round 20 leaves it
+    /// (review K9's residual). The threat is R13-2's second installation under this device's ID, whose version Y of an
+    /// item in band 5 this installation reads; here the keyring's digest of Y, at `checkBand`, answers with an error of
+    /// a type the engine knows that is neither a stop, a deferral nor a number (`mergeFailed`, outside the keyring's
     /// contract). Until this merge that reached the record loop's catch-all not opened, and Y was kept in the stash
     /// under this device, unopened, and named for the digest's answer
     /// (`knownKeyringErrorBeforeAdmissionStashesTheVersion`, which pinned that the catch-all kept Y in the state the
