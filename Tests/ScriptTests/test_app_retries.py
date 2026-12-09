@@ -558,6 +558,10 @@ class FlakyHelperTests(support.ScriptTestCase):
                  "a test case": THREE,
                  "only an unknown node": {"testNodes": [{"nodeType": "Test Plan", "name": "p", "children": [
                      {"nodeType": "Test Case of the Future", "name": "testUnlock()"}]}]},
+                 # Swift Testing's free functions sit directly under the bundle, with no suite above them.
+                 "a case with no suite": {"testNodes": [{"nodeType": "Test Plan", "name": "p", "children": [
+                     {"nodeType": "UI test bundle", "name": "WatchwordMacUITests",
+                      "children": [case("testUnlock()", "Failed", "Passed")]}]}]},
                  "a suite and no case": {"testNodes": [{"nodeType": "Test Plan", "name": "p", "children": [
                      {"nodeType": "UI test bundle", "name": "WatchwordMacUITests", "children": [
                          {"nodeType": "Test Suite", "name": "OnboardingTests"}]}]}]}}
@@ -568,7 +572,7 @@ class FlakyHelperTests(support.ScriptTestCase):
                 self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
                 self.assertIn("::error title=Flaky test::macOS: could not tell", result.stdout)
                 self.assertNotIn("no test ran", result.stdout)
-                if tree_name == "a test case":
+                if tree_name in ("a test case", "a case with no suite"):
                     self.assertEqual(self.flaky(), f"macOS: {UNLOCK}\n", "what the readable source shows")
         logs = {"missing": None,
                 "a suite line": "Test Suite 'All tests' started at 2026-12-08 10:00:00.000.\n** TEST FAILED **\n",
@@ -577,7 +581,9 @@ class FlakyHelperTests(support.ScriptTestCase):
                 "an executed count": "\t Executed 1 test, with 1 failure (0 unexpected) in 3.1 (3.1) seconds\n",
                 "a restart": "Restarting after unexpected exit, crash, or test timeout; summary will include …\n",
                 "Swift Testing lines": "✘ OnboardingTests.testUnlock() failed\n✔ passed (retry)\n",
-                "a Swift Testing run": "◇ Test run started.\n✘ Test unlock() failed after 0.1 seconds.\n"}
+                "a Swift Testing run": "◇ Test run started.\n✘ Test unlock() failed after 0.1 seconds.\n",
+                "Swift Testing lines without symbols": "Test unlock() failed after 0.1 seconds.\n"
+                                                       "Test unlock() passed after 0.2 seconds.\n"}
         for log_name, log in logs.items():
             with self.subTest(log=log_name):
                 result = self.helper(None, log=log, status=65)
