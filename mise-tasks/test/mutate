@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+#MISE description="Mutation check: each mutant of a mutants file in a warm copy of HEAD outside the checkout, N at a time"
+#USAGE arg "[mutants]" help="JSON: {\"mutants\": [{\"name\", \"file\", \"find\", \"replace\", \"filter\"}]}; `find` must match exactly once in HEAD's file, `filter` is the `swift test --filter` regex that should kill it. Omit it with --clean-slots to only remove the slots"
+#USAGE flag "--jobs <n>" help="Mutants at once, each in its own slot (a new slot pays one full build, a warm one only incremental builds); default cpus / 2 (1 to 4), lowered to what the free disk holds"
+#USAGE flag "--baseline" help="Accepted and changes nothing: every filter is run unmutated first, and a mutant whose baseline failed is an ERROR, not a kill"
+#USAGE flag "--report-only" help="Exit 0 once the results are written, whatever the mutants' statuses (still non-zero for a bad request, a changed checkout, a disk stop or an interruption). Without it, any mutant not KILLED exits 1"
+#USAGE flag "--results <file>" default="mutation-results.json" help="Where to write the JSON results: a new file, or one this task wrote before, never in a git directory or over a tracked file; the logs go to <file without .json>.logs/"
+#USAGE flag "--seed-build <dir>" help="A .build to copy the dependency checkouts from (default: this checkout's own)"
+#USAGE flag "--clean-slots" help="Remove the warm slots (after the run, or at once with no mutants file); they are kept otherwise, for the next run"
+#USAGE flag "--timeout <seconds>" default="1800" help="Per mutant's test run; a run that takes longer is stopped and is a TIMEOUT (no verdict), unless a test the filter selects had already failed"
+#USAGE flag "--reserve-gb <gb>" default="3" help="Free space to leave on the slots' disk"
+#USAGE flag "--copy-size-gb <gb>" default="2" help="What a new slot is assumed to take once built (1.3 GB measured on Linux); warm slots are already on the disk"
+#USAGE flag "--dry-run" help="Check the mutants file and every find against HEAD; build nothing"
+#
+# Replaces mutating by hand. Agents and people do not edit a checkout to check that tests kill a mutant: a run that is
+# interrupted (a container restart did this once) leaves the mutant in a real worktree. This task never writes to the
+# checkout: every mutant is applied in a slot, a copy of HEAD in a private directory of the user's cache
+# (`${XDG_CACHE_HOME:-~/.cache}/watchword-mutate-slots`, mode 0700) put back to HEAD's sources before and after each
+# mutant, and the checkout's `git status` and the mutated files' hashes are checked unchanged afterwards. Slots are kept
+# warm between runs, shared by the repository's worktrees (a .build moved to another path is a full rebuild, so a new
+# slot costs one; a warm one only the incremental build of the mutated module and its dependents) and locked while a run
+# uses them; `--clean-slots` (or `mise run clean`) reclaims the disk, removing only slots the tool marked as its own. It
+# exits 0 only when every mutant was KILLED. mutate.py's comment has the rest: what is copied and why, the statuses
+# (KILLED, SURVIVED, BUILD-FAILED, TIMEOUT, ERROR), the baseline and the exit codes. Linux and macOS, python3 3.9 or
+# later.
+set -euo pipefail
+
+arguments=(--results "$usage_results" --timeout "$usage_timeout" --reserve-gb "$usage_reserve_gb"
+  --copy-size-gb "$usage_copy_size_gb")
+[ -n "${usage_mutants:-}" ] && arguments=("$usage_mutants" "${arguments[@]}")
+[ -n "${usage_jobs:-}" ] && arguments+=(--jobs "$usage_jobs")
+[ -n "${usage_seed_build:-}" ] && arguments+=(--seed-build "$usage_seed_build")
+[ "${usage_baseline:-false}" = true ] && arguments+=(--baseline)
+[ "${usage_report_only:-false}" = true ] && arguments+=(--report-only)
+[ "${usage_clean_slots:-false}" = true ] && arguments+=(--clean-slots)
+[ "${usage_dry_run:-false}" = true ] && arguments+=(--dry-run)
+# exec, so Ctrl-C and SIGTERM reach mutate.py itself, which stops its builds and puts its slots back to HEAD.
+exec python3 -I -B "$(dirname "${BASH_SOURCE[0]}")/mutate.py" "${arguments[@]}"

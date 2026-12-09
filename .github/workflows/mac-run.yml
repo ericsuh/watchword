@@ -40,6 +40,10 @@ on:
         type: choice
         options: [iphone, ipad]
         default: iphone
+      repeat:
+        description: "app:test only: run the selected tests this many times (2-100), failing on the first failure, no retry"
+        type: string
+        default: ""
       xcode:
         description: "27.0: xcode-27 (macOS 27), every gate. 16.4: macos-15, ci.yml's oldest leg, build and test only"
         type: choice
@@ -52,16 +56,17 @@ run-name: >-
   Mac run: ${{ inputs.gate }}${{ startsWith(inputs.gate, 'app:') && format(' {0}', inputs.platform) || '' }}${{
   inputs.appearance != 'light' && format(' {0}', inputs.appearance) || '' }}${{
   inputs.device != 'iphone' && format(' {0}', inputs.device) || '' }}${{
-  inputs.filter != '' && format(' --filter={0}', inputs.filter) || '' }} on ${{ github.ref_name }} (Xcode ${{
+  inputs.filter != '' && format(' --filter={0}', inputs.filter) || '' }}${{
+  inputs.repeat != '' && format(' --repeat={0}', inputs.repeat) || '' }} on ${{ github.ref_name }} (Xcode ${{
   inputs.xcode }})
 
-# One group per request (branch, gate, platform, screenshot set, Xcode, filter), so different requests never cancel one
+# One group per request (branch, gate, platform, screenshot set, Xcode, filter, repeat), so different requests never cancel one
 # another. For repeats of one request GitHub keeps one run going and one pending, and a newer dispatch cancels the
 # pending one: the only cancelling, and what survives is the later dispatch.
 concurrency:
   group: >-
     ${{ github.workflow }} ${{ github.ref }} ${{ inputs.gate }} ${{ inputs.platform }} ${{ inputs.appearance }}
-    ${{ inputs.device }} ${{ inputs.xcode }} ${{ inputs.filter }}
+    ${{ inputs.device }} ${{ inputs.xcode }} ${{ inputs.filter }} ${{ inputs.repeat }}
   cancel-in-progress: false
 
 permissions:
@@ -79,7 +84,8 @@ jobs:
   gate:
     name: >-
       ${{ inputs.gate }}${{ startsWith(inputs.gate, 'app:') && format(' {0}', inputs.platform) || '' }}${{
-      inputs.filter != '' && format(' --filter={0}', inputs.filter) || '' }} (Xcode ${{ inputs.xcode }})
+      inputs.filter != '' && format(' --filter={0}', inputs.filter) || '' }}${{
+      inputs.repeat != '' && format(' --repeat={0}', inputs.repeat) || '' }} (Xcode ${{ inputs.xcode }})
     runs-on: ${{ inputs.xcode == '16.4' && 'macos-15' || 'xcode-27' }}
     # ci.yml and screenshots.yml give each platform its own 60-minute job; `all` runs both here, one after the other.
     timeout-minutes: ${{ startsWith(inputs.gate, 'app:') && inputs.platform == 'all' && 120 || 60 }}
@@ -112,11 +118,12 @@ jobs:
           APPEARANCE: ${{ inputs.appearance }}
           DEVICE: ${{ inputs.device }}
           XCODE_VERSION: ${{ inputs.xcode }}
+          REPEAT: ${{ inputs.repeat }}
         # `--flag=value`, one word each: mise reads a separate value that starts with `-` (`--help`) as an option.
-        # An empty filter means none.
+        # An empty filter or repeat means none; ci:gate refuses a repeat that is not 2 to 100 or not for app:test.
         run: >-
           mise run ci:gate "$GATE" "--platform=$PLATFORM" "--appearance=$APPEARANCE" "--device=$DEVICE"
-          "--xcode=$XCODE_VERSION" "--filter=$FILTER"
+          "--xcode=$XCODE_VERSION" "--filter=$FILTER" "--repeat=$REPEAT"
 
       # app:screenshots writes Screenshots/<set>/ (the PNGs and their index) and, beside them, every screen of the set
       # in one PNG; a capture that failed leaves what it has in Screenshots/<set>-incomplete/ instead. They come down in
