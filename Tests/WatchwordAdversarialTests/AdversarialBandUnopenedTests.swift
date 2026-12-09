@@ -116,6 +116,9 @@ private actor RegistryLapseKeyring: BandKeyring {
         lapses[read] = Lapse(after: allowed, failure: failure)
     }
 
+    /// How many times `which` has been asked so far.
+    func readCount(_ which: Read) -> Int { reads[which, default: 0] }
+
     private func read<T>(_ which: Read, empty: T, _ answer: () async throws -> T) async throws -> T {
         let count = reads[which, default: 0]
         reads[which] = count + 1
@@ -2440,12 +2443,70 @@ extension AdversarialBandSyncTests {
         #expect(try await Self.observations(r, of: a) == [3], "v3 came back")
     }
 
+    /// What a reader meets for a former device ID's band version where its refusal would be made, in place of the
+    /// refusal: the keyring's answer relayed by the merger's admission (bands do not serve the vault, a stop), or a
+    /// failure of local storage at the record's row (a `StorageFailure`, thrown).
+    enum FormerStop: String, CaseIterable, Sendable {
+        case mergerStop
+        case storageFailure
+    }
+
+    /// Item 1 of PR #24's round 21's merge checklist, for the former-ID arm (review finding R20-3). The threat is none:
+    /// R20-3's restore onto other hardware, where the reader fails at the old installation's v3 in place of refusing it
+    /// for a reason that may be the reader's. A stop says nothing about v3, so it may not keep v3 in the old ID's slot or
+    /// spend the installation's share of unopened versions on it: the stop arms come before the former-ID arm, so the
+    /// pull stops (or throws) with nothing kept in that slot or aside and nothing refused, the band is not remembered,
+    /// and once healed it is read again and v3 joins.
+    @Test("a stop met in a former device ID's band keeps nothing in that ID's slot", arguments: FormerStop.allCases)
+    func formerIDsBandStopKeepsNothing(fault: FormerStop) async throws {
+        let household = await H.make(1)
+        let a = household.devices[0]
+        try await household.settle()
+        var generator = SeededGenerator(seed: 0x7204)
+        try await a.save(H.login(H.randomID(using: &generator)))
+        try await a.sync()
+        let high = try #require(await a.store.records(in: H.vault, kind: .item).map(\.version).max())
+        let admission = AdmitSwitch(failing: [])
+        _ = try await Self.upgraded(a, household: household, admission: admission).sync()
+        let backup = try #require(await a.stateStore.loadBandState(vaultID: H.vault))
+        let r = try await H.id(inBand: 5, of: a, using: &generator)
+        let v3 = try await H.status([3], r, version: high + 2, by: a)
+        try await household.writeStatusBand([v3], by: a, counter: backup.counter + 1)
+
+        let n = await household.device(H.randomID(using: &generator))
+        let restoredState = InMemoryBandStateStore()
+        await restoredState.tamper(vaultID: H.vault, backup)
+        let store = TrippingRecordStore(base: a.store)
+        let restored = Self.upgraded(
+            a, household: household, admission: admission, store: store, stateStore: restoredState, restoredAs: n)
+        switch fault {
+        case .mergerStop: await admission.answer(r, with: .notPermitted(H.vault))
+        case .storageFailure: await store.arm(RecordKey(recordID: r, kind: .scanStatus), DiskFailure())
+        }
+        if fault == .storageFailure {
+            await #expect(throws: DiskFailure.self) { try await restored.pull() }
+        } else {
+            let stopped = try await restored.pull()
+            #expect(stopped.stoppedBy == .notPermitted(H.vault) && !stopped.locked)
+            #expect(stopped.recordsRefused.isEmpty)
+        }
+        let state = try #require(await restoredState.loadBandState(vaultID: H.vault))
+        #expect(H.stashed(r, kind: .scanStatus, from: a.deviceID, in: state).isEmpty, "nothing in the old ID's slot")
+        #expect(!state.quarantine.contains { $0.record.row == v3 })
+
+        await admission.answer(r, with: nil)
+        await store.disarm()
+        let healed = try await restored.pull()
+        #expect(healed.stoppedBy == nil && !healed.locked)
+        #expect(try await Self.observations(r, of: a) == [3], "v3 joined")
+    }
+
     /// The scene of R20-2's and R20-4's tests: trusted device C's scan status of x under a key this reader holds for
     /// another vault, passed over by the earlier build and kept in C's slot (so every pull's stash join runs); trusted
     /// device D's scan status of y in a band not read yet (so the pull fetches); and an own item not yet published (so
     /// the publish writes a band, through `handOn`). The upgraded engine reads the registry through a lapsing keyring and
     /// saves through a counting store. Reads of `retiredAuthors` in a sync, in order: the pull's start, the stash join,
-    /// the fetch, then the publish's `handOn`.
+    /// the fetch, then the publish's: its own band's join (`fetchAndJoin`, on this branch) and `handOn`.
     fileprivate static func registryScene(seed: UInt64) async throws -> (
         engine: BandSyncEngine, keyring: RegistryLapseKeyring, log: LapseLog, a: BandTestClient
     ) {
@@ -2578,5 +2639,32 @@ extension AdversarialBandSyncTests {
         let lapsedAt = try #require(await scene.log.savesAtLapse, "the read lapsed")
         #expect(await scene.log.saves == lapsedAt)
         if point == .retiredInTheFetch || point == .retiredInThePublish { #expect(lapsedAt >= 1) }
+        // The pull's three first reads come before anything is saved, the epoch's reset included (k18's plan, 9.2).
+        if point.after == 0 { #expect(lapsedAt == 0, "nothing saved before the pull's first reads") }
+    }
+
+    /// R20-4's rule for every registry read a publish makes (k18's plan, 9.2). The threat is
+    /// `registryLapseStopsWhereItStands`'s. On this branch a publish reads `retiredAuthors` first in its own band's join
+    /// (`fetchAndJoin`), so that test's `retiredInThePublish` lapses there and the lapse, which lasts, stops the publish
+    /// before `handOn` reads the registry: `handOn`'s read (`keyed`, a `PublishStop`) was tested by nothing. A dry run of
+    /// the scene counts the publish's reads; a lapse at each of them in turn stops the sync where it stands, reported,
+    /// with nothing written and nothing saved after it.
+    @Test("every registry read a publish makes stops the sync where it stands when it fails, and saves nothing after")
+    func registryLapseInThePublishStopsWhereItStands() async throws {
+        let dry = try await Self.registryScene(seed: 0x7205)
+        _ = try await dry.engine.pull()
+        let pullReads = await dry.keyring.readCount(.retired)
+        let published = try await dry.engine.publish()
+        #expect(published.stoppedBy == nil && !published.bandsWritten.isEmpty)
+        let syncReads = await dry.keyring.readCount(.retired)
+        #expect(syncReads - pullReads >= 2, "the publish reads the registry in its join and in handOn")
+        for after in pullReads..<syncReads {
+            let scene = try await Self.registryScene(seed: 0x7205)
+            await scene.keyring.lapse(.retired, after: after, RegistryLapseKeyring.RegistryUnavailable())
+            let report = try await scene.engine.sync()
+            #expect(report.stoppedBy == .other && !report.locked && report.bandsWritten.isEmpty, "read \(after)")
+            let lapsedAt = try #require(await scene.log.savesAtLapse, "read \(after) lapsed")
+            #expect(await scene.log.saves == lapsedAt, "read \(after)")
+        }
     }
 }
