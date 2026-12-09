@@ -1202,20 +1202,12 @@ extension AdversarialSharedVaultTests {
     /// reorder (which ranks above the owner's under the new ID and below it under the earlier one) was lost on every
     /// device, though every device holding the owner's version and the carry would have kept it. Carried before the
     /// merge, the restored device holds `R(a) ⊔ b`, what every device holds: the test computes that reference with
-    /// `ItemMerge` for IDs that order this way, and every device must end with it. A session that merges first fails
-    /// here (checked by reverting the order).
+    /// `ItemMerge` for IDs that order this way, and every device must end with it, with nothing held aside by the owner
+    /// (Z191). A session that merges first fails here (checked by reverting the order).
     @Test("a restore's carry before the merge leaves every device the field order the merge of the carry gives")
     func carryBeforeTheMergeKeepsTheFieldOrder() async throws {
         // `reorderedRestore` makes the order of the three IDs and checks that the carry's place decides the result.
         let (setting, restored) = try await Self.reorderedRestore(state: { base, _ in base }, sharing: { $0 })
-        for _ in 0..<3 {
-            _ = try await restored.session.syncAll()
-            try await setting.owner.session.sync()
-        }
-        let ownerCopy = try await setting.owner.session.item(id: setting.item)
-        let here = try await restored.session.item(id: setting.item)
-        #expect(ownerCopy.fields.map(\.id) == setting.expected, "the owner does not hold the merge of the carry")
-        #expect(here.fields.map(\.id) == setting.expected, "the restored device does not hold the merge of the carry")
-        #expect(ItemMerge.sameState(here, ownerCopy), "the restored device and the owner hold different items")
+        try await Self.expectCarriedFirst(setting, restored: restored)
     }
 }
