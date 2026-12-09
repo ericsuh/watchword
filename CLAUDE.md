@@ -1395,7 +1395,8 @@ skipped this step kept adding bugs to the mechanisms they introduced; rounds tha
   only if listed and its retry passed or ended as an expected failure. A skipped retry is no evidence the test passes
   and never counts, listed or not, in either path (the package re-run fails a test skipped on its re-run). Every run
   prints the tree's node types and skeleton to the log, so a CI log holds a real tree; the node-type list, the shape of
-  a retry in the tree and the output's line forms stay unproven until a Mac run retries a test, and the package re-run,
+  a retry in the tree and the output's line forms held on the one macOS run that retried a test (Mac run 48253798933,
+  Xcode 27) and stay unproven on iOS until a simulator run retries one, and the package re-run,
   run for real only on Linux, until a macOS leg runs it.
 - **Mutation checks** run with `mise run test:mutate <mutants.json>`, never by editing a checkout: an agent that
   mutated a worktree in place and was interrupted (a container restart) left the mutant there. The file lists each

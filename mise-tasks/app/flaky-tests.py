@@ -24,9 +24,10 @@ Where it reads, both, and it believes neither alone: the result bundle's test tr
 test-results tests`), where a test case's runs are its `Repetition` (or `Test Case Run`) nodes and a test with a failed
 run and a run with any other result needed its retry, whatever order the runs are listed in; and xcodebuild's own
 output: `Test Case '-[Module.Class test]' failed (…)` (or `passed`, `skipped`) and `Test case 'Class.test()' failed on
-'…' (…)`, the same per test (a hang or a crash counts as a failure of the test that was running). Neither reader has yet
-read a real retried run, of Xcode 16.4 or 27 (only a Mac run can produce one): that a retry is two such run nodes, and
-that Xcode 27 prints its results (a skip's included) in one of these forms, are taken from published schemas and a hung
+'…' (…)`, the same per test (a hang or a crash counts as a failure of the test that was running). Both readers have read
+one real retried run, on macOS with Xcode 27 (Mac run 48253798933, the retry probe): each retry was two `Repetition`
+nodes, the skipped retry carried a `Skip Message`, and xcodebuild printed `Test Case '-[…]' failed (`, `passed (` and
+`skipped (` lines. No iOS run has been read yet: there the shapes are still taken from published schemas and a hung
 run's log, not shown. app:test calls this only for a run with retries on, and whether a retry happened is what the two
 sources are there to say, so both are required: a tree that is missing (xcresulttool failed), is not JSON, holds no test
 case, or holds a node type outside Xcode's schema (a format this parser does not know: the error names each such type
@@ -75,8 +76,9 @@ BUNDLE_NODES = ("Unit test bundle", "UI test bundle")
 # xcresulttool get test-results tests --help` prints; app:test asks for no --schema-version, so it gets the tool's
 # newest). Schema 0.1.0 (Xcode 16) has the first 16; a later one adds `Skip Message` (an XCTSkip's reason: the iOS
 # legs run AutoFillSettingsTests, which skips) and `Expected Failure` (UIQuery's XCTExpectFailure). No real tree was
-# reachable when this list was written (merge-gate review of PR #26, round 3): the copies of the schemas it follows are
-# public, 0.1.0 in nehcuh/cmspark (companion/tests/fixtures/workspace-ui-705/xcresult-schema-0.1.0/tests.json) and in
+# reachable when this list was written (merge-gate review of PR #26, round 3); the first one read since (Mac run
+# 48253798933, macOS, Xcode 27) held only types listed here. The copies of the schemas it follows are public,
+# 0.1.0 in nehcuh/cmspark (companion/tests/fixtures/workspace-ui-705/xcresult-schema-0.1.0/tests.json) and in
 # the enums of a7ex/xcresultparser, diogot/swift-xcresult-parser and XCTestHTMLReport, the later one in
 # trunk-io/analytics-cli (xcresult/xcrun-xcresulttool-get-test-results-tests-json-schema.json) and
 # codemagic-ci-cd/cli-tools (src/codemagic/models/xctests/xcresult/xcresult.py). A node of any other type means the
