@@ -175,7 +175,8 @@ else
   # monotonic and read before every input (libFuzzer reads the wall clock, between batches); an input past libFuzzer's
   # -timeout is a finding written to artifacts/, and one still running 10 s after that is ended by the tool's watchdog
   # and named, so the run's length does not depend on the runner: once its corpus has replayed (in full, each seed under
-  # the same bound; today's corpora take well under a second), a target ends within its share + 40 s.
+  # the same bound; today's corpora replay in seconds, `amplify`'s slowest seed 0.737 s on a Mac runner), a target ends
+  # within its share + 40 s.
   for name in "${targets[@]}"; do
     echo "===== replay and mutate $name (${per_target}s, seed $usage_seed) ====="
     begin_target

@@ -1498,8 +1498,9 @@ target whose inputs cost most gets the fewest. The old count gave every target 2
 targets of the time (1800 / 15 = 120 seconds at 2,000 a second; `amplify` took 78.5 minutes of nightly run
 46142161184), and would give 224,000 with today's sixteen. In its 112 seconds `amplify` now runs about 5,000, 5,241 in
 `mac-run.yml`'s `fuzz` gate (run 48236006751), about a 46th of the old count, while `csv` runs about 19 million. A
-super-linear cost that shows only after more recipes than that goes unfound by the fallback; weighting the shares
-towards `amplify` is the way to buy that work back, within the 90 minutes above.
+super-linear cost that shows only after more recipes than that goes unfound by the fallback. Weighting the shares
+towards `amplify` buys back only part of it within the 90 minutes above: all 1800 seconds would run about 84,000, a
+third of the old count, which alone took 78.5 minutes.
 
 The fallback's mutations are a sequence fixed by `--seed` and the corpus they are drawn from (the files under
 `Fuzz/Corpus/<target>`, in order), so a replay runs from the repository root on the run's commit; the budget decides
