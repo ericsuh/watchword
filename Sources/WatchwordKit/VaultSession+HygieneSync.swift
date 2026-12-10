@@ -31,11 +31,11 @@ extension VaultSession {
 
     /// Opens an item's synced scan results. As for items, the context comes from the row, and what the plaintext says
     /// of itself (item, vault, version) must equal the row: a record moved to another item or vault, or replayed at
-    /// another version, does not open.
+    /// another version, does not open. A row of another kind is the row's failure (`VaultError.recordMismatch`), never
+    /// the reader's own (review finding R11-4).
     func openScanStatus(_ row: StoredRecord, keys: UnlockedKeys) throws -> SyncedScanRecord {
-        guard row.kind == .scanStatus, let vaultKey = keys.vaultKeys[row.keyID], vaultKey.vaultID == row.vaultID else {
-            throw VaultError.unknownVault(row.vaultID)
-        }
+        guard row.kind == .scanStatus else { throw VaultError.recordMismatch(row.recordID) }
+        let vaultKey = try Self.vaultKey(opening: row, keys: keys)
         let plaintext = try RecordCipher.open(
             row.envelope, context: Self.scanStatusContext(row), key: vaultKey.key,
             maximumLength: ScanStatusCodec.maximumPayloadLength + 4096)

@@ -238,6 +238,29 @@ public enum ItemGroupValue: Hashable, Sendable, Codable {
     case fieldOrder([UUID])
     /// A field's contents, or `nil` where that version had removed the field.
     case field(Field?)
+
+    /// The cases, each by the name the synthesised coding writes for it (`{"title":{"_0":…}}`). An item holding a
+    /// conflicting or retained value of a case a build does not have is refused whole by that build, so the item
+    /// codec's admission names these (`ItemCodec.Admission.groupValueCases`; merge-gate review of PR #24, round 2).
+    public enum Kind: String, Sendable, CaseIterable {
+        case title, scopes, tags, archived, trashedAt, keptAfterDeletion, excludedFromSuggestions, fieldOrder, field
+    }
+
+    /// The value's case. Exhaustive, with no default, so that a new case does not compile until it is given a `Kind`
+    /// of its own, spelt as the case is: one mapped onto an existing `Kind` would leave the admission unmoved.
+    public var kind: Kind {
+        switch self {
+        case .title: .title
+        case .scopes: .scopes
+        case .tags: .tags
+        case .archived: .archived
+        case .trashedAt: .trashedAt
+        case .keptAfterDeletion: .keptAfterDeletion
+        case .excludedFromSuggestions: .excludedFromSuggestions
+        case .fieldOrder: .fieldOrder
+        case .field: .field
+        }
+    }
 }
 
 /// A value written concurrently with the one an item shows: kept, with who wrote it, until the person chooses

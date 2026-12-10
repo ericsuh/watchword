@@ -22,6 +22,84 @@ public enum ItemCodec {
     public static let schemaVersion: UInt64 = 1
     /// Items are kilobytes; a passkey with a large blob and long notes stays well under this (SEC9).
     public static let maximumPayloadLength = 1 << 20
+    /// The longest item envelope `RecordCipher.open` is given (`VaultSession.openItem`): the payload and the envelope's
+    /// header, context and tag. One constant, so that the cap enforced and the cap in `admission` cannot differ.
+    public static let maximumEnvelopeLength = maximumPayloadLength + 4096
+    /// The decoding rules that no value of `Admission` names: which keys an item, a field, a scope and each conflicting
+    /// value's case must hold, and the checks of the decoders, custom (`Item`, `ItemHistoryEntry`, `VersionVector`,
+    /// ...) and synthesised (the shape of each case's payload). Raise it with any change that lets this codec decode a
+    /// payload an earlier build refused, so that `admission` moves (review of PR #24, finding M1).
+    /// `ItemCodecTests.requiredKeysArePinnedToTheDecodingRevision` pins the required keys to it, every case's included;
+    /// nothing can pin a loosened check with no value, vocabulary or required key changing, which is this constant's
+    /// author's to raise.
+    public static let decodingRevision: UInt64 = 1
+
+    /// What decides whether an item payload opens on this build, beyond the key (the keyring's): a band merger's
+    /// admission (`ItemSealer.admissionEpoch`, `BandRecordMerger.admissionEpoch`). A band engine remembers a band
+    /// refused for a version that did not open only under the epoch it was refused under, so the epoch must move
+    /// whenever a later build may open what this one refused: a larger limit, a new field kind or conflicting value's
+    /// case (the closed vocabularies the item decoder enforces, review of PR #24, round 2), a loosened rule. It is
+    /// derived from the values the codec enforces, never asserted beside them (review of PR #24, finding M1: a constant
+    /// resting on "every such change moves `schemaVersion`" left a version unread after an honest upgrade, and lost it
+    /// at its carrier's revocation). An epoch that moves when nothing widened costs one re-read of the bands remembered
+    /// refused; one that does not move when admission widened can cost a version.
+    public struct Admission: Hashable, Sendable {
+        public var schemaVersion: UInt64
+        public var maximumPayloadLength: Int
+        public var maximumEnvelopeLength: Int
+        /// The raw values of the field kinds this build decodes, a set (the epoch reads them sorted, without repeats):
+        /// any other refuses the whole item.
+        public var fieldKinds: [String]
+        /// The case names of the conflicting and retained values this build decodes (`ItemGroupValue.Kind`), a set
+        /// like `fieldKinds`: an item holding a value of any other case is refused whole.
+        public var groupValueCases: [String]
+        public var decodingRevision: UInt64
+
+        public init(
+            schemaVersion: UInt64, maximumPayloadLength: Int, maximumEnvelopeLength: Int, fieldKinds: [String],
+            groupValueCases: [String], decodingRevision: UInt64
+        ) {
+            self.schemaVersion = schemaVersion
+            self.maximumPayloadLength = maximumPayloadLength
+            self.maximumEnvelopeLength = maximumEnvelopeLength
+            self.fieldKinds = fieldKinds.sorted()
+            self.groupValueCases = groupValueCases.sorted()
+            self.decodingRevision = decodingRevision
+        }
+
+        /// Opaque bytes, compared for equality only: a tag, the integers at fixed width, and each list counted, then
+        /// each name in it prefixed by its length, so that no two admissions give the same bytes.
+        public var epoch: [UInt8] {
+            var bytes = Array("WWIA".utf8)
+            for value in [
+                schemaVersion, UInt64(clamping: maximumPayloadLength), UInt64(clamping: maximumEnvelopeLength),
+                decodingRevision,
+            ] {
+                bytes += Self.littleEndian(value)
+            }
+            for names in [fieldKinds, groupValueCases] {
+                let set = Set(names).sorted()
+                bytes += Self.littleEndian(UInt64(set.count))
+                for name in set {
+                    let utf8 = Array(name.utf8)
+                    bytes += Self.littleEndian(UInt64(utf8.count)) + utf8
+                }
+            }
+            return bytes
+        }
+
+        private static func littleEndian(_ value: UInt64) -> [UInt8] {
+            (0..<8).map { UInt8(truncatingIfNeeded: value >> ($0 * 8)) }
+        }
+    }
+
+    /// This build's admission: the values `decode` and `VaultSession.openItem` enforce.
+    public static var admission: Admission {
+        Admission(
+            schemaVersion: schemaVersion, maximumPayloadLength: maximumPayloadLength,
+            maximumEnvelopeLength: maximumEnvelopeLength, fieldKinds: FieldKind.allCases.map(\.rawValue),
+            groupValueCases: ItemGroupValue.Kind.allCases.map(\.rawValue), decodingRevision: decodingRevision)
+    }
 
     /// The payload in protected storage; the encoder's own buffer is wiped. Zeroise it once sealed.
     public static func encode(_ item: Item) throws -> SecureBytes {
