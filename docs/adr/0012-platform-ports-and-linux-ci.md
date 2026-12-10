@@ -50,14 +50,14 @@ And on the toolchain floor:
 
 > (only do so if it simplifies things)
 
-It does: a separate change (#35), landing before this ADR's slice 1, removes the Xcode 16.4 package leg,
-`UnsafeMarker`'s pre-6.2 stand-in and `build:strict`'s pre-6.2 skip, and records the floor and why the manifests
+It does: a separate change, #35 (merged as `4d8db7b` before this ADR's slice 1), removed the Xcode 16.4 package leg,
+`UnsafeMarker`'s pre-6.2 stand-in and `build:strict`'s pre-6.2 skip, and recorded the floor and why the manifests
 declare tools version 6.2 rather than 6.4 (CodeQL's default setup builds the package with an Xcode 26.x). This ADR
-assumes that floor, one Swift on Linux, the one Xcode 27 ships (D5), and leaves the floor's own text to #35. As #35
-puts it, 6.2 excludes every compiler older than SE-0458 (6.0 and 6.1), and Swift 6.2 and 6.3 (Xcode 26) can still
-build the package but are neither supported nor tested. One consequence this ADR carries: CodeQL's default setup
-builds with one of them, which is no reason for a compiler conditional (D8.1) but is a reason a slice checks
-`Analyze (swift)` on its pull request.
+builds on that floor, one Swift on Linux, the one Xcode 27 ships (D5), and leaves the floor's own text to #35
+(`CLAUDE.md`, the 2026-12-10 amendments to ADRs 0001 and 0006). As #35 puts it, 6.2 excludes every compiler older than
+SE-0458 (6.0 and 6.1), and Swift 6.2 and 6.3 (Xcode 26) can still build the package but are neither supported nor
+tested. One consequence this ADR carries: CodeQL's default setup builds with one of them, which is no reason for a
+compiler conditional (D8.1) but is a reason a slice checks `Analyze (swift)` on its pull request.
 
 And on the network. This ADR's previous draft kept one platform conditional in the common services, an import shim
 (`#if canImport(FoundationNetworking)` around `import FoundationNetworking`, because corelibs keeps `URLSession` in a
@@ -138,10 +138,10 @@ port's error carries a raw `Int32` status, Security's codes (`unexpectedStatus(I
 `Required checks` (`:330-347`) and the nightly pinning audit run on Ubuntu. Linux runs happen in cloud sessions only
 (`.github/scripts/cloud-verify.sh`). The `lint` job's script tests and three audits need no Apple tool (the 369 script
 tests at `56b2b88` passed on Linux). The strict-memory-safety job compiles out every Linux-only branch in `SecureMemory`
-(`Sources/SecureMemory/SecureBytes.swift:66-68`, `:250-254`), so no CI job compiles them under
-`-strict-memory-safety`. The floor was misstated at `047bc4c` (`Package.swift:1` says tools 6.0, but swift-crypto
-4.5.2's manifest declares tools 6.1, and Xcode 16.4 ships Swift 6.1.2); the owner has since dropped Xcode 16 and Swift
-6.1 (above), so the floor becomes Xcode 27's Swift.
+(`Sources/SecureMemory/SecureBytes.swift:66-68`, `:250-254`), so no CI job compiles them under `-strict-memory-safety`.
+The floor was misstated at `047bc4c` (`Package.swift:1` says tools 6.0, but swift-crypto 4.5.2's manifest declares tools
+6.1, and Xcode 16.4 ships Swift 6.1.2); the owner has since dropped Xcode 16 and Swift 6.0/6.1 (above), and since #35
+the floor is Xcode 27's Swift, with both manifests at tools 6.2.
 
 **The repository's rules block SQLite on Linux.** On Linux no `SQLite3` module exists: neither the toolchain nor
 Glibc's module map provides one, so `canImport(SQLite3)` is false even with `libsqlite3-dev` installed. The routes to
@@ -937,7 +937,7 @@ record store), not by the library under it; Foundation's values (`Date`, `Data`,
   ships), it checks that the vault's files and the device-local files carry `completeUntilFirstUserAuthentication`, a
   staged export `completeUnlessOpen`, a staged Emergency Kit `complete`, and the staging folder no class of its own.
   The composition test of slice 5 points at it rather than adding another.
-- The macOS package legs keep running the whole package suite, core included: on Apple platforms `Crypto` is
+- The macOS package leg keeps running the whole package suite, core included: on Apple platforms `Crypto` is
   CryptoKit and PBKDF2 is CommonCrypto, so the core's cryptography is itself a platform dependency, chosen at compile
   time (ADR 0006). The macOS-only work is the Apple services' contract runs and the app suites.
 
@@ -1208,9 +1208,9 @@ ships.
   the same change; `ci:gate` and `mac-run.yml` learn of the move.
 - The Linux jobs keep every supply-chain rule: actions pinned by SHA, `permissions: contents: read`,
   `persist-credentials: false`, tools only through mise with `MISE_LOCKED=1`.
-- The macOS package leg (one, on `xcode-27`, once the Xcode 16.4 leg is gone), the adversarial, strict-memory-safety,
-  app-test and release-build jobs stay as they are, except that the package leg asserts Xcode's Swift matches the
-  Linux pin (D5).
+- The macOS package leg (one, on `xcode-27`, since #35 dropped the Xcode 16.4 leg), the adversarial,
+  strict-memory-safety, app-test and release-build jobs stay as they are, except that the package leg asserts Xcode's
+  Swift matches the Linux pin (D5).
 - **The nightly jobs, a narrowing of the instruction to move every non-Apple job to Linux.** The long randomised run
   (`security-nightly.yml`, `long-adversarial`) needs no Apple tool, but it stays on `xcode-27`: its value is hours
   of randomised merges and envelopes over the primitives that ship (CryptoKit, CommonCrypto, the SDK's SQLite), and a
@@ -1266,8 +1266,8 @@ SQLite). **Narrowing them to the platform subset now**: possible once the Linux 
   `OSAllocatedUnfairLock` or `Mutex` (Apple-only, or macOS 15 and iOS 18, and the stub must build on Linux).
 - Stale text: the planned-ports list in `02-architecture.md` §15 (fixed with this document); "Drafted and not yet built
   or run on a Mac" in `CoordinatedFileSyncTransport.swift:29-30`, which the macOS legs compile and test;
-  `CLAUDE.md`'s module list and CI section. (The 6.0 floor in `Package.swift:1` and `ci.yml:47` goes with the Xcode 16
-  change.)
+  `CLAUDE.md`'s module list and CI section. (The 6.0 floor in `Package.swift:1` and `ci.yml:47` went with the Xcode 16
+  change, #35.)
 
 ### D8. The rules for the core (owner decision)
 
@@ -1637,8 +1637,8 @@ as ports**: above (D8.2).
 
 ## Slices
 
-Each is a reviewed pull request, stacked on the one before, and updates the documents above where it changes what
-they describe. All assume the Xcode 27 floor (the Xcode 16 change lands first). A port and its contract land together.
+Each is a reviewed pull request, stacked on the one before, and updates the documents above where it changes what they
+describe. All assume the Xcode 27 floor, which the Xcode 16 change (#35) set. A port and its contract land together.
 
 1. **This ADR and the rules** (documents only).
 2. **CI on Linux.** mise Swift at Xcode 27's version (D5), locked for `linux-x64` only, with the BLAKE3 cross-check
@@ -1649,7 +1649,7 @@ they describe. All assume the Xcode 27 floor (the Xcode 16 change lands first). 
    `cloud-verify.sh`'s warning, and `install-mise.sh:50` kept at `xcodegen` with a test that it names no `swift`; the
    per-tool `mise lock` commands in `CLAUDE.md` and `07-supply-chain.md` §3.3, and the audit printing them;
    `mise.toml`'s header, which says Swift is "deliberately not here" (`mise.toml:4-5`); and
-   any 6.1-era remnant the Xcode 16 change (#35) leaves (none is known at its head; `yaml-audit.py`'s
+   any 6.1-era remnant the Xcode 16 change (#35) left (none is known at its merge, `4d8db7b`; `yaml-audit.py`'s
    `SWIFT_VERSION` set is the language mode, not the toolchain, and stays). The package tests on Linux as the code
    is then (SQLite suites still compiled out), so CI lands before the restructure and guards it.
 3. **SQLite on Linux.** mise `libsqlite` (also in cloud sessions), `CSQLite`, the isolated library directory and the
@@ -1728,7 +1728,7 @@ they describe. All assume the Xcode 27 floor (the Xcode 16 change lands first). 
 - Splitting `SecureMemory` into a primitive module and a bindings module (D8.2), for the owner to decide.
 - A signed CloudKit test host (the live CloudKit test, `CloudKitTransportTests`, is set up by no task or host).
 - Any production Linux product.
-- Narrowing the macOS package legs to the platform subset, once the Linux job has a record.
+- Narrowing the macOS package leg to the platform subset, once the Linux job has a record.
 - The nightly long randomised run on Linux as well as macOS (D6 keeps it on macOS, on the primitives that ship).
 - swift-crypto 5.x: with the Xcode 16 leg gone, nothing keeps the package on 4.x (ADR 0006's floor), and the bump is a
   supply-chain decision for the owner, not taken here.

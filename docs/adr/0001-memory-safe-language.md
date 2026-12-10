@@ -92,6 +92,25 @@ a lock-protected box for the engine's state (an `@unchecked Sendable` class outs
 window documented; the first moves more code under the unsafe rules than this does, the second leaves password-derived
 state in memory after a lock.
 
+## Amendment (2026-12-10): Swift 6.4 is the floor
+
+The owner dropped Xcode 16 and Swift 6.0/6.1: the project supports Xcode 27 and its Swift (6.4) only. Two things
+written above for those compilers no longer hold.
+
+- The identity-function stand-in for `unsafe` (`UnsafeMarker.swift`, milestone-1 amendment) is deleted. Every
+  supported compiler knows the keyword. The marker is still written `unsafe (expression)`, with the space, as
+  everywhere in `SecureMemory`; `unsafe expression` is the same keyword. `unsafe(expression)` without the space
+  parses as a call to a function named `unsafe`, and with the stand-in gone no such function exists, so it fails the
+  build ("cannot find 'unsafe' in scope", checked on Swift 6.4.1) rather than marking anything.
+- The package's tools version is 6.2 (not 6.4: CodeQL's default setup builds it with Xcode 26.x), so the reason given
+  above for not raising it (keeping the Xcode 16 leg) is gone. The `strict-memory-safety` CI job
+  (`mise run build:strict`: `-strict-memory-safety` and `-warnings-as-errors`, then the confinement tripwire) remains
+  the gate; the build task no longer skips on a compiler older than Swift 6.2, since none is supported. Adopting
+  SwiftPM's `strictMemorySafety()` setting, which the decision above deferred to tools version 6.2, is still not done:
+  it would turn the same diagnostics into warnings in every ordinary `swift build`, and the dependency tripwire's
+  allowlist of target settings would have to admit it. That is a separate change, not part of dropping the old
+  toolchain.
+
 ## Amendment (2026-12-10, ADR 0012): a system-library module for SQLite on Linux, and `LockedValue`
 
 Linux test builds need SQLite's C API, which no Linux toolchain exposes as a module. ADR 0012 decides (slice 3, not

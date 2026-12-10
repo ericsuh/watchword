@@ -35,34 +35,22 @@ defaults:
 
 jobs:
   package-tests:
-    name: Package tests (${{ matrix.name }})
-    runs-on: ${{ matrix.runner }}
+    # The one supported toolchain, Xcode 27.0 (Swift 6.4), on macOS 27. GitHub keys macOS images by Xcode major from 27
+    # on, so the macOS 27 runner is `xcode-27`; there is no `macos-27` label. 27.0 is the image's one non-beta, non-RC
+    # Xcode. Until 2026-12-10 this was a matrix with an Xcode 16.4 / macOS 15 leg; the owner dropped Xcode 16 and
+    # Swift 6.0/6.1 (CLAUDE.md), and the name is the one the Xcode 27 leg reported.
+    name: Package tests (Xcode 27 / macOS 27)
+    runs-on: xcode-27
     timeout-minutes: 30
     permissions:
       contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          # Oldest supported toolchain (Swift 6.0) on macOS 15.
-          - name: Xcode 16.4 / macOS 15
-            runner: macos-15
-            xcode: "16.4"
-          # Current toolchain on macOS 27. GitHub keys macOS images by Xcode major from 27 on, so the
-          # macOS 27 runner is `xcode-27`; there is no `macos-27` label. 27.0 is the image's one
-          # non-beta, non-RC Xcode.
-          - name: Xcode 27 / macOS 27
-            runner: xcode-27
-            xcode: "27.0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Select Xcode
-        env:
-          XCODE_VERSION: ${{ matrix.xcode }}
-        run: .github/scripts/select-xcode.sh "$XCODE_VERSION"
+        run: .github/scripts/select-xcode.sh 27.0
 
       - name: Install mise
         run: .github/scripts/install-mise.sh
@@ -86,7 +74,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: test-logs-${{ strategy.job-index }}
+          name: test-logs
           path: |
             test-output.log
             test-output.retry.log
@@ -146,9 +134,10 @@ jobs:
         run: .github/scripts/select-xcode.sh 27.0
       - name: Install mise
         run: .github/scripts/install-mise.sh
-      # `--require` turns a too-old compiler into a failure; without it the task skips, as `check` does on Xcode 16.4.
-      - name: mise run build:strict --require
-        run: mise run build:strict --require --verbose
+      # Every supported toolchain has `-strict-memory-safety`, so the task has no skip to turn off: a compiler without
+      # the flag fails the build.
+      - name: mise run build:strict
+        run: mise run build:strict --verbose
       # A marked `unsafe` expression compiles in any module, so confinement to SecureMemory is checked separately.
       - name: mise run audit:unsafe
         run: mise run audit:unsafe
@@ -336,7 +325,8 @@ jobs:
     #
     # It judges the run's jobs, not `needs.*.result`. This comment used to say that a matrix job's result is its legs'
     # together, so that needing the job needs every leg. Run 44175108735 showed otherwise: the Xcode 16.4 leg of
-    # package-tests waited 33 minutes for a runner and was cancelled by the platform without running a step, every
+    # package-tests (a matrix then; that leg was dropped with Xcode 16, but app-tests and release-build are matrices
+    # still) waited 33 minutes for a runner and was cancelled by the platform without running a step, every
     # other job succeeded, `needs.package-tests.result` was `success`, and this check went green on a pull request
     # whose oldest-toolchain tests had never run. So the second step below asks the API for every job of this attempt
     # and fails unless each one it expects is there, once, completed and successful. `needs:` stays: it is what makes
@@ -398,7 +388,6 @@ jobs:
           RUN_ATTEMPT: ${{ github.run_attempt }}
           SELF: Required checks
           EXPECTED: |
-            Package tests (Xcode 16.4 / macOS 15)
             Package tests (Xcode 27 / macOS 27)
             Adversarial security tests
             Strict memory safety

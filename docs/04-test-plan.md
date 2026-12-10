@@ -79,7 +79,11 @@ about the logic, and macOS stays the gate.
 - **One façade.** UI code calls `VaultSession`; tests call the same API. UI tests pass launch
   arguments (`--uitest --scenario S3 --fresh`) that make the app construct itself with fakes and a
   deterministic seed.
-- **No sleeping.** Timers depend on `Clock`; tests advance time explicitly.
+- **No sleeping.** Timers depend on `Clock`; tests advance time explicitly. One recorded exception, in the script
+  tests: `test_the_tools_own_clock_ends_an_input_that_never_returns` (`Tests/ScriptTests/test_fuzz_fallback.py`) lets
+  the fuzz fallback's watchdog end a genuinely hung input on the real clock, about one second, because it checks the
+  one thing an injected clock replaces: the tool's own clock (monotonic time, a real thread sleep) driving the
+  watchdog. It asserts no duration. Every other rule of the fallback is tested on a fake clock (§6.8).
 - **Extension logic without the extension.** `AutoFillRequestHandler` takes a decoded request
   value and returns a response value; the real `ASCredentialProviderViewController` is a thin shell.
 
@@ -359,7 +363,7 @@ context-binding tests added to `AdversarialEnvelopeTests`):
 - Zeroisation: after `zeroise()`, every buffer of a keyset, vault key and Secret Key reads as
   all-zero across its whole allocation; `deinit` wipes before release (observed through a probe,
   since freed memory cannot be read); reading after zeroise, and zeroising during a same-thread
-  read, trap (exit tests, Swift 6.2+ only).
+  read, trap (exit tests, which need Swift 6.2+; every supported toolchain has them).
 
 Known-answer tests (`PrimitiveKnownAnswerTests`, `PBKDF2Tests`, `TwoSecretKeyDerivationTests`,
 `SecretKeyTests`, `CanonicalCBORTests`) use RFC 5869, 7748, 7914, 8032 and 8949 vectors and the GCM
@@ -954,8 +958,19 @@ later edit still supersedes); removed note lines planted under the IDs of anothe
 merges the record; canonically equivalent spellings of one value; stamps whose vector omits their own revision; cyclic, dangling,
 self-anchored and repeated note lines and a chain thousands deep; values filed under groups they do not belong to,
 unknown groups and second spellings; repeated field IDs, devices and stamps, and stamps that claim to supersede each
-other; records at the payload limit full of mutually incomparable values, or of copies of one note-line ID, under a
-time limit; a clock naming thousands of devices, deleted (the tombstone must still be accepted); the semilattice laws
+other; records at the payload limit full of mutually incomparable values, of vectors naming hundreds of devices
+(incomparable, or each covering the next), of values sharing one vector, of values beside as many discards, or of
+copies of one note-line ID, the cost of merging, resolving, editing and deleting them counted (`MergeWork`: lines,
+coverage checks and their walks, everything else read and written) against stated bounds and against a record twice
+the size, never timed, on records an eighth of the payload limit's size (the nightly run adds the payload limit; each
+record at the limit is merged once, for what it must keep), the copies' join held by a lower bound on what it charges,
+the counts the same whatever order a set iterates in (`countsDoNotDependOnHashOrder`: vectors of equal weight, built
+in every order into sets laid out differently; `coverageOrderIsCanonical`: the order they are tried in is weight, then
+`CanonicalWriter` bytes, for every permutation), and the module's sources read to hold that a counter is made only at
+an entry point, spelt `MergeWork()`, that a counted step charges only its caller's (`work: &work`, never a copy,
+another name or a new one), and that every use of an entry point, call or reference, passes one on
+(`countedWorkHasNoBypass`, with the bypasses it must refuse in `sourceCheckFlagsBypasses`; a helper that charges
+nothing is not seen); a clock naming thousands of devices, deleted (the tombstone must still be accepted); the semilattice laws
 and "no honest value dropped unless a value of its group claims to supersede it" on randomly corrupted records
 (widened nightly); erasure summaries that overflow, lie or do not decode; and records that open to different items.
 `mergeOverThePayloadLimit` checks that the engine quarantines a version it cannot merge and carries on with the
@@ -1539,7 +1554,103 @@ finding. `mise run fuzz` builds it with `-sanitize=fuzzer`, splits its time budg
 reads the committed seeds in `Fuzz/Corpus/<target>` and writes findings to `artifacts/`. Built without the
 sanitiser the same executable replays inputs (`WatchwordFuzz replay <target> <file>`), which reproduces a
 finding on any toolchain, and mutates a corpus blindly; the task falls back to that, with a warning, where
-the toolchain has no libFuzzer runtime (`--require` fails instead). Item payloads are JSON decoded by
+the toolchain has no libFuzzer runtime (`--require` fails instead).
+
+The time budget is a bound on the run, in both modes: `mise run fuzz --max-total-time <T>` ends within `T` plus the
+builds plus a bounded overrun a target, whatever the runner's speed. Each target stops at its share of `T` by a clock,
+never after a count of inputs: an input of `amplify` costs several thousand times one of `csv` (about 21 ms against
+about 6 µs on a Mac runner, in the fallback), and the count the fallback once derived from the budget (2,000 a second)
+ran `amplify` alone for 78 to 86 minutes, so on one commit the nightly job passed in 81 to 90 minutes on eleven nights
+and was cancelled at its 90-minute limit on nine (a twenty-first run was cancelled at 15 minutes with the rest of its
+workflow, and ended neither way). The two modes read different clocks at different times: the fallback reads a
+monotonic clock (`ContinuousClock`) before every input; libFuzzer reads the wall clock (`system_clock`) between batches
+of inputs, as below. An input that runs past the per-input timeout (30 seconds, libFuzzer's `-timeout`) is a finding in
+the fallback as under libFuzzer, written to `artifacts/<target>-timeout-…`. The overrun differs by mode. In the fallback
+a watchdog thread ends the process when an input is still running 10 seconds after the timeout, so once its corpus has
+replayed a target ends within its share plus 40 seconds; the input it ends is named (a corpus seed with its path, or a
+mutation with its number), because a hung input never returns to be written out. The corpus replays in full whatever
+the share, because it is the regression check, each seed under the same 40-second bound; the bound above leaves it out
+because today's corpora (at most 8 seeds, none slower than a second on a Mac runner) replay well inside a share, and
+would need restating for a corpus that does not. Under libFuzzer the overrun is larger, because neither limit is checked
+before every input (compiler-rt at llvm-project `eec153d7cb0fd334d6e1f71d66bbfa3619333809`, `compiler-rt/lib/fuzzer/`).
+The time budget is checked only between batches of up to `-mutate_depth` units, 5 by default (`FuzzerLoop.cpp:752`,
+`:900`; `FuzzerFlags.def:42`), in whole seconds of the wall clock since the process started, with a strict `>`
+(`FuzzerInternal.h:42-45`, `:52-55`, `:147`). The timeout is checked by an alarm every `timeout/2 + 1` = 16 seconds
+(`FuzzerUtilPosix.cpp:122`) that ends a unit only once it has seen 30 whole seconds, also by the wall clock
+(`FuzzerLoop.cpp:290-296`). So one unit runs at most about 46 seconds, but a batch can hold five slow units: the first
+can run just under 46 seconds without an alarm seeing 30, and, the alarms being periodic, each of the next four just
+under 32, the last ended by the alarm. Once its corpus has replayed, a target ends within its share plus 46 + 4 × 32 +
+1 = 175 seconds (the 1 for the whole-second check), about three minutes, as long as the runner's wall clock is not
+stepped during the run: a step back lengthens both the budget and the unit timeout by the step. Either way a hang is a
+finding and never a job timeout. The nightly job's 90 minutes cover the worst case of either mode: its 1800 seconds
+give each of the 16 targets a share of 112, so the fuzzing ends within 16 × (112 + 175) = 4,592 seconds (76.5 minutes)
+under libFuzzer and 16 × (112 + 40) = 2,432 (40.5 minutes) in the fallback, and the builds take about three minutes
+each (a fallback run whose targets used their shares took 32.5 minutes in all): about 83 minutes at worst. The `fuzz`
+gate of `mac-run.yml`, the same run, has the same 90 minutes for the same reason.
+
+That bound costs the fallback most of its nightly work on `amplify`, the target built to find a cost out of proportion
+to its input, and the trade is accepted: an equal share of the time for every target is what bounds the job, so the
+target whose inputs cost most gets the fewest. The old count gave every target 240,000 mutations with the fifteen
+targets of the time (1800 / 15 = 120 seconds at 2,000 a second; `amplify` took 78.5 minutes of nightly run
+46142161184), and would give 224,000 with today's sixteen. In its 112 seconds `amplify` now runs about 5,000, 5,241 in
+`mac-run.yml`'s `fuzz` gate (run 48236006751), about a 46th of the old count, while `csv` runs about 19 million. A
+super-linear cost that shows only after more recipes than that goes unfound by the fallback. Weighting the shares
+towards `amplify` buys back only part of it within the 90 minutes above: all 1800 seconds would run about 84,000, a
+third of the old count, which alone took 78.5 minutes.
+
+The fallback's mutations are a sequence fixed by `--seed` and the corpus they are drawn from (the files under
+`Fuzz/Corpus/<target>`, in order), so a replay runs from the repository root on the run's commit; the budget decides
+only how far along it a run gets. Every replay it suggests is bounded by the same timeout, so a replay of a hang ends
+too: a corpus seed or a timeout artifact replays alone (`WatchwordFuzz mutate <target> 0 <seed> --timeout 30 <file>`),
+and a mutation by a count that runs the mutations before it and then it (`WatchwordFuzz mutate <target> <n + 1> <seed>
+--timeout 30 <corpus>`), which the timeout or hang message prints in full. A trap prints no count, so it replays by
+time: the same seed, which each target's log header names beside its share, for ten times the share, and the run stops
+at the trap (`mise-tasks/fuzz` has the command). The original trapped inside its share, so on a machine at least a tenth
+as fast the replay passes that point in the sequence. A trap that reproduces ends the replay as it ended the run, killed
+by the same signal; one that does not ends at the time bound with the line a run with no findings prints (`<target>:
+replayed <n> inputs, then <m> mutations (seed <seed>) in <t>s; …`) and exit status 0, so it depended on something the
+replay does not repeat. That reading needs the replay to have run the inputs it names, so `replay` and `mutate` refuse a
+path that names none, with exit status 2 and the path before any input runs: one that does not exist, or a directory
+with no file directly inside it (empty, or holding only subdirectories, as an unzipped download can). A file is one
+input whatever its length. A replay run from the wrong directory, or against an artifact laid out differently, fails by
+name instead of running nothing and passing. So the tool's exit status says how a command ended, and `mise run fuzz`
+reports each target that failed by it, in the mode that ran it, with the files its run wrote to `artifacts/` (those
+changed after the target began) or "nothing written". In the fallback, 1 is a finding (an input past the timeout is
+written out, one the watchdog ended only named), 2 a refusal (nothing ran), and death by a signal a trap, which writes
+nothing, so its line carries the replay by time. Under libFuzzer, which prints no replay command, 70 is a timeout, 71
+out of memory and 77 a crash, each written out first: libFuzzer writes its current-input buffer whatever is running
+(`DumpCurrentUnit` skips only a buffer never allocated, and the constructor allocates it, `FuzzerLoop.cpp:160`,
+`:176-189`), so with no input running it writes an empty file. Its memory check runs on a thread once a second
+(`FuzzerLoop.cpp:313-325`, `FuzzerDriver.cpp:314-321`), so an `oom-` file is the input running when it noticed, not
+necessarily the one that grew the heap, and between inputs it is the empty `oom-da39a3ee…`; the task marks an empty
+file libFuzzer wrote as "the empty input, or no input was running". 72 is SIGINT or SIGTERM (`FuzzerLoop.cpp:270-277`),
+reported among the other failures with that meaning, and 1 an error of libFuzzer's own. It dies by a signal, writing
+nothing, when it has no handler for the signal (SIGKILL) or its handler cannot run: libFuzzer keeps `SA_ONSTACK` only
+where it was already set (`FuzzerUtilPosix.cpp:83-86`), and with no ASan and Swift's backtracer off nothing sets up an
+alternate signal stack, so a stack overflow, a plausible bug in the nested JSON of 1PUX or CXF, dies by SIGSEGV. One
+`::error::` line each for findings, refusals, crashes and other failures; any of them fails the run, and a refused
+target is never called a finding with inputs in `artifacts/`. A count larger than any run reaches would replay a
+reproducible trap as well, but when nothing traps it does not end in any useful time (about 21 ms an input of
+`amplify`). The fallback's time rules are tested without building the harness: `test:scripts` compiles the file that
+holds them (`Fuzz/Sources/WatchwordFuzz/Mutate.swift`) beside a stand-in target, which runs `mutate` on a fake clock
+(`RunClock`) that moves only by the milliseconds each input spells and has the watchdog's thread decide on every new
+time before the input returns, so every outcome and every duration printed is exact under any load. It checks the
+parsing of budgets and options, the watchdog's grace of 10 seconds (in the run built by the initialiser `mutate` uses; the other
+tests shorten it), the exit statuses (the driver runs `mutate` through the same two functions `WatchwordFuzz` does,
+`mutate(target: arguments:…)` and `exitStatus(of:)`: 0 passed, 1 a finding, 2 a refusal or bad arguments), a path that
+names no input refused before any input runs, a time budget spent exactly (twenty inputs of 100 ms in two seconds,
+then the run ends) and overrun by at most the input under way, a long run of quick inputs left alone by the watchdog,
+the timeout and the watchdog's limit to the millisecond (an input of exactly the timeout passes, one a millisecond over
+is a finding, one at timeout plus grace is ended), a slow seed written out, a hung seed and a hung mutation ended and
+named with their replay commands, and a replay by count ended in the same way. One test runs on the tool's own clock
+and lets the watchdog end an input that truly never returns, about a second (the exception recorded in §2). A run still
+going after 30 seconds has hung and fails its test by name instead of hanging the job; that guard decides no pass. And it runs `mise-tasks/fuzz` itself against a stand-in `swift`, `swiftc` and harness, and pins each target's
+fallback call to a time budget (`mutate <target> <share>s <seed> --timeout 30 --artifact-prefix artifacts/<target>-
+Fuzz/Corpus/<target>`), the line whose count form caused the timeouts, and how it reports targets that fail in either
+mode, by status and by the files written (an earlier run's files are not this run's; an empty file libFuzzer wrote is
+marked as one; libFuzzer's 72 and a death by SIGSEGV each have their line) [`Tests/ScriptTests/test_fuzz_fallback.py`].
+
+Item payloads are JSON decoded by
 Foundation after authentication (§5), so there is no CBOR item decoder to fuzz; the canonical CBOR encoder
 has no decoder at all.
 
@@ -1828,9 +1939,10 @@ Workflows live in `.github/workflows/` (see `ci.yml` and `security-nightly.yml`)
 checkout and Xcode selection is a `mise run` task (`mise.toml`, `mise-tasks/`), so each job below
 reproduces locally with the task named in brackets; `mise run check` runs all of them but the app
 tests (its `test` also checks every adversarial suite ran, so it skips the separate adversarial
-run, and its strict build skips with a warning on a compiler older than Swift 6.2).
+run). Every macOS job uses the one supported toolchain, Xcode 27.0 (Swift 6.4) on `xcode-27`: the Xcode 16.4 / macOS 15
+leg, and the strict build's skip on compilers older than Swift 6.2, were dropped on 2026-12-10.
 
-- `package-tests` matrix: `macos-15` with Xcode 16.4 and `xcode-27` (macOS 27) with Xcode 27.0; runs the
+- `package-tests` (`Package tests (Xcode 27 / macOS 27)`): `xcode-27` (macOS 27) with Xcode 27.0; runs the
   dependency tripwire, `swift build -v` and `swift test --parallel --enable-code-coverage`, fails
   unless both test frameworks and every adversarial area's suite executed tests, and uploads the log and coverage report as artifacts
   [`audit:dependencies`, `build`, `test --coverage`]. A failed test is re-run once, alone, and each test that passed
@@ -1851,8 +1963,8 @@ run, and its strict build skips with a warning on a compiler older than Swift 6.
   note says reported failures with no failed test of it named, no named failure, or more than 20), and a second
   failure, a retried test missing from the re-run or skipped there, fails the job. The framework and suite gates read
   the first run: an adversarial suite that failed there is an error whatever its re-run showed (the re-run's pass is
-  printed as diagnosis), as is one missing, skipped, or reported two ways. Both toolchains write the Swift Testing
-  xUnit file the re-run needs: at b7aedac, `Package tests (Xcode 16.4 / macOS 15)` (job 147301930680) and mac-run
+  printed as diagnosis), as is one missing, skipped, or reported two ways. Both toolchains CI ran then wrote the
+  Swift Testing xUnit file the re-run needs (Xcode 16.4 has since been dropped): at b7aedac, `Package tests (Xcode 16.4 / macOS 15)` (job 147301930680) and mac-run
   48014824309 (Xcode 16.4), and `Package tests (Xcode 27 / macOS 27)` (job 147301930652, Xcode 27.0, log lines
   70807-70808), printed `xUnit file written: test-output.xunit.xml` and `xUnit file written:
   test-output.xunit-swift-testing.xml`; a toolchain that wrote none would not re-run a Swift Testing failure, which
@@ -1864,8 +1976,8 @@ run, and its strict build skips with a warning on a compiler older than Swift 6.
   failed test is re-run once, alone, for diagnosis only (`adversarial-flaky-tests.txt` names one that then passed),
   and the job fails either way [`test:adversarial`].
 - `strict-memory-safety`: builds with `-Xswiftc -strict-memory-safety -Xswiftc -warnings-as-errors`
-  on Xcode 27 (anything from Swift 6.2 on), then runs the unsafe-confinement tripwire, proving no unsafe constructs
-  outside `SecureMemory` [`build:strict --require`, `audit:unsafe`].
+  on Xcode 27, then runs the unsafe-confinement tripwire, proving no unsafe constructs
+  outside `SecureMemory` [`build:strict`, `audit:unsafe`].
 - `lint`: `swift format lint --strict` with the repository `.swift-format`, then the script tests
   (`Tests/ScriptTests`, Python `unittest`): `screenshots-index.py` over made-up exports (a complete set; a missing,
   blank or non-PNG picture; a tour that stopped; the wrong appearance; names, captions and paths a test run should
@@ -1916,8 +2028,13 @@ run, and its strict build skips with a warning on a compiler older than Swift 6.
   behind; round 4's: mutants `a` and `a-swift-testing` on real output, two at a time, each judged and kept from files
   of its own (`mutant-<n>-<name>.*`, n its place in the file), and names equal ignoring case refused); and
   `cloud-setup.sh` with stand-ins for `curl` and `gpg` (a tarball that does not verify installs nothing and tries
-  nothing else). The job then runs the three audits that need no build, the last failing on a known-flakes entry
-  more than 14 days old [`lint`, `test:scripts`, `audit:actions`, `audit:mise-pins`, `audit:known-flakes`].
+  nothing else).
+  The tests also compile the fuzz fallback's time rules with `swiftc` beside a stand-in target on a fake clock (§6.8;
+  the one script test that needs a compiler, skipped without one except under GitHub Actions), and run `ci:gate fuzz`
+  against a stand-in `mise` (the failure summary carries the lines that name a slow or hung input, and those that sort
+  the targets into findings, refusals and crashes). The job then runs the three audits that need no build, the last
+  failing on a known-flakes entry more than 14 days old [`lint`, `test:scripts`, `audit:actions`, `audit:mise-pins`,
+  `audit:known-flakes`].
 - `linux` and `scripts` (planned, ADR 0012 slice 2; neither exists yet), on `ubuntu-24.04`. `linux` is one leg on the
   swift.org release of the Swift CI's Xcode reports (Xcode 27's), from mise: an assertion that `swift --version` reports
   the pin, the dependency tripwire on the manifest as Linux evaluates it, `build`, `test` with the same evidence that
@@ -1928,7 +2045,7 @@ run, and its strict build skips with a warning on a compiler older than Swift 6.
   compiler (`test:scripts`, `audit:actions`, `audit:mise-pins`, `audit:known-flakes`), adds `audit:mise-lock` (every
   `swift` lock entry carries a `blake3:` checksum, no Linux-only tool has a macOS entry, `.swift-version` and the SQLite
   version test's constant match their pins) and a copy of `audit:unsafe` (which also stays where it runs today, in
-  `strict-memory-safety`, `ci.yml:153-154`), none of which needs a compiler; `lint` keeps `swift format lint` alone, on
+  `strict-memory-safety`, `ci.yml:142-143`), none of which needs a compiler; `lint` keeps `swift format lint` alone, on
   macOS. Both join `Required checks`. They add evidence and take none away: the macOS package leg still runs the whole
   package, and asserts that Xcode's Swift matches the Linux pin. From slice 3 the nightly fuzz job gains a Linux leg
   (`fuzz --require`: swift.org's toolchain carries libFuzzer); the long randomised run stays on macOS, on the primitives

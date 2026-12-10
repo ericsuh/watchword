@@ -295,7 +295,7 @@ extension VaultSession {
     /// One read of this device's record store on a band call's path, its error mapped by `bandStoreError` (review
     /// K8-2). It encloses the store read and nothing else, so an answer the keyring gives itself (`syncKeys`'
     /// `locked`, a registry it cannot evaluate, a vault the directory does not list) keeps its meaning. `T` is
-    /// `Sendable` for the Xcode 16.4 leg, as the band engine's `stored`.
+    /// `Sendable` as the band engine's `stored` is, for the reason given at its `keyed`.
     func bandStoreRead<T: Sendable>(_ read: () async throws -> T) async throws -> T {
         do {
             return try await read()

@@ -147,26 +147,24 @@ struct SecureBytesMisuseTests {
         #expect(SecureBytes(copying: [7, 8, 9]).unprotectedCopy() == [7, 8, 9])
     }
 
-    // Exit tests need Swift 6.2; on older toolchains the traps are covered by review only.
-    #if compiler(>=6.2)
-        @Test("reading after zeroise traps rather than returning zeros")
-        func readAfterZeroiseTraps() async {
-            await #expect(processExitsWith: .failure) {
-                let bytes = SecureBytes(copying: [1, 2, 3])
-                bytes.zeroise()
-                _ = bytes[0]
-            }
+    // Exit tests need Swift 6.2, which every supported toolchain (Swift 6.4) is past.
+    @Test("reading after zeroise traps rather than returning zeros")
+    func readAfterZeroiseTraps() async {
+        await #expect(processExitsWith: .failure) {
+            let bytes = SecureBytes(copying: [1, 2, 3])
+            bytes.zeroise()
+            _ = bytes[0]
         }
+    }
 
-        /// Review finding R7: the lock is recursive, so a same-thread zeroise inside a read must trap, not wipe.
-        @Test("zeroising during a read on the same thread traps")
-        func zeroiseDuringReadTraps() async {
-            await #expect(processExitsWith: .failure) {
-                let bytes = SecureBytes(copying: [1, 2, 3])
-                bytes.withUnsafeBytes { _ in bytes.zeroise() }
-            }
+    /// Review finding R7: the lock is recursive, so a same-thread zeroise inside a read must trap, not wipe.
+    @Test("zeroising during a read on the same thread traps")
+    func zeroiseDuringReadTraps() async {
+        await #expect(processExitsWith: .failure) {
+            let bytes = SecureBytes(copying: [1, 2, 3])
+            bytes.withUnsafeBytes { _ in bytes.zeroise() }
         }
-    #endif
+    }
 }
 
 @Suite("Nonce ledger")

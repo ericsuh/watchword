@@ -4815,8 +4815,8 @@ Fuzz/ (a package of its own, depending on this one by path; nothing in it reache
 
 The layout above is the tree as built. ADR 0012 (`adr/0012-platform-ports-and-linux-ci.md`) sorts it into a core,
 primitives, three service modules and the app, and is built in slices 2 to 5; until a slice lands, what it moves is
-where the block above shows it. It assumes the owner's Xcode 27 floor (Xcode 16 and Swift 6.1 dropped): one Swift
-per platform, the Linux one the swift.org release of what CI's Xcode reports.
+where the block above shows it. It builds on the Xcode 27 floor (Xcode 16 and Swift 6.0/6.1 dropped 2026-12-10, #35):
+one Swift per platform, the Linux one the swift.org release of what CI's Xcode reports.
 
 - **Core**, portable by construction: `WatchwordModel`, `WatchwordMatching`, `WatchwordGenerator`,
   `WatchwordEnvelope`, `WatchwordCrypto`, `WatchwordStore` (the port and `InMemoryRecordStore`), `WatchwordSync`

@@ -52,7 +52,7 @@ mise run fmt                                           # swift format --in-place
 mise run audit                                         # dependency, unsafe, strict-build, action-pin, mise-pin, known-flakes tripwires
 mise run audit:known-flakes                            # fails on a known-flakes entry more than 14 days old (offline: by its date)
 mise run audit:actions                                 # every `uses:` a 40-hex SHA; reads the workflows as YAML and refuses what it cannot read
-mise run build:strict                                  # -strict-memory-safety, warnings as errors; skips before Swift 6.2
+mise run build:strict                                  # -strict-memory-safety, warnings as errors
 
 # Apps (macOS only; mirrors the app-tests CI job). Each regenerates the project from Apps/project.yml first.
 mise run app:generate                                  # xcodegen; refuses an XcodeGen other than mise.toml's
@@ -65,7 +65,7 @@ mise run app:diagnose [TestResults]                    # a failed run's summary,
 mise run app:screenshots [ios|macos]                   # the screenshot tour: Screenshots/<set>/*.png, index and a one-PNG contact sheet; --appearance dark, --device ipad
 mise run app:test-keychain --team <ID>                 # real Keychain round trip, signed with your team (local only)
 mise run clean                                         # .build, generated project, logs, result bundles
-mise run ci:gate <gate> [--filter=…] [--platform …]   # one gate as its ci.yml job runs it, plus a failure summary: what mac-run.yml runs (app:screenshots too)
+mise run ci:gate <gate> [--filter=…] [--platform …]   # one gate as its ci.yml job runs it, plus a failure summary: what mac-run.yml runs (app:screenshots and fuzz too)
                                                        # app:test --repeat=<n>: n runs, no retry (checking a flaky test's fix on a Mac runner)
 ```
 
@@ -107,14 +107,20 @@ whose only entitlement is its own Keychain access group, so a free Personal Team
 command line (`--team` or `DEVELOPMENT_TEAM`), never in `Apps/project.yml`, and xcodebuild runs with
 `-allowProvisioningUpdates`. It sets `WATCHWORD_REQUIRE_KEYCHAIN`, so a missing entitlement fails instead of skipping.
 
-Requires Xcode 16.4+ (Xcode 26 for strict memory safety). Other developer tools come from the project-level `mise.toml`,
-never Homebrew or the global mise config; on macOS, Swift and swift-format come from the selected Xcode. CI runs the
-same matrix: Xcode 16.4 on macOS 15 and Xcode 27.0 on macOS 27 (the `xcode-27` runner; GitHub keys macOS images by Xcode
-major, so there is no `macos-27` label). ADR 0012 assumes the owner's Xcode 27 floor (Xcode 16 and Swift 6.1 dropped)
-and plans Linux the same way (not built yet): from its slice 2, CI's Linux job takes from mise the swift.org release of
-the Swift that CI's Xcode reports, bumped together with Xcode and checked on both sides, and from slice 3 Linux builds
-link SQLite from mise's `conda:libsqlite`; both are marked `os = ["linux"]` in `mise.toml`, so neither is installed on
-macOS.
+Requires Xcode 27.0+ (Swift 6.4). Xcode 16 and Swift 6.0/6.1 are not supported (dropped 2026-12-10, by the owner's
+decision to support only Xcode 27 and its Swift): there is no floor leg, no fallback for compilers that predate
+SE-0458's `unsafe`, and code written around their type checker (typed steps, `Sendable` results) keeps its form but is
+no longer a rule for new code. Both manifests declare `swift-tools-version: 6.2`, not 6.4: CodeQL's default setup builds
+the package on GitHub's standard macOS image, whose default Xcode is 26.x (Swift 6.2/6.3), and a 6.4 manifest would fail
+`Analyze (swift)` there (docs/07-supply-chain.md §3.4). 6.2 excludes every compiler older than SE-0458 (6.0/6.1); Swift
+6.2/6.3 (Xcode 26) can still build the package but are neither supported nor tested. Raising the toolchain does not
+raise the deployment targets (macOS 14, iOS 17). Other developer tools come from the project-level `mise.toml`, never
+Homebrew or the global mise config; on macOS, Swift and swift-format come from the selected Xcode. CI runs the same
+toolchain: Xcode 27.0 on macOS 27 (the `xcode-27` runner; GitHub keys macOS images by Xcode major, so there is no
+`macos-27` label). ADR 0012 builds on that floor and plans Linux the same way (not built yet): from its slice 2, CI's
+Linux job takes from mise the swift.org release of the Swift that CI's Xcode reports, bumped together with Xcode and
+checked on both sides, and from slice 3 Linux builds link SQLite from mise's `conda:libsqlite`; both are marked
+`os = ["linux"]` in `mise.toml`, so neither is installed on macOS.
 
 ### Xcode MCP server (local macOS sessions only)
 
@@ -157,8 +163,9 @@ server, and the base image cannot be replaced. So in a cloud session:
   evidence about the logic, not about what ships. Push the branch and
   dispatch `.github/workflows/mac-run.yml` on it (`mise run ci:gate`, `docs/09-cloud-sessions.md` §5) to compile and
   test it on a macOS runner; until a run passes, say so rather than reporting a layer as verified.
-- The toolchain is Swift 6.4, newer than the Xcode 16.4 CI leg. A clean cloud build is not evidence
-  that leg passes.
+- The toolchain is Swift 6.4.1 (`.swift-version`), the same language version as Xcode 27.0's Swift 6.4.0 but not the
+  same compiler build, and without CryptoKit or the Apple SDKs. A clean cloud build is evidence about the portable
+  code, not that the macOS CI jobs pass.
 
 If an agent needs the real toolchain, the answer is Remote Control on a Mac (`claude
 --remote-control`), not a cloud session — that is the only arrangement with `xcodebuild`, a
@@ -663,10 +670,12 @@ An import file is hostile (adversary A7); `docs/02-architecture.md` §14 is the 
   fuzz and adversarial suites assume linear work.
 - Exporters return plaintext bytes and a report and do nothing else. Password re-entry, file protection and the OS
   Credential Exchange calls belong to the session and the apps.
-- The fuzz harness is its own package (`Fuzz/`, built only by `mise run fuzz`) so the shipped manifest never mentions
-  it; libFuzzer's entry point in `Fuzz/Sources/WatchwordFuzz/LibFuzzerEntry.swift` is the one pointer outside
-  `SecureMemory`, and both tripwires hold it there. A new parser of hostile bytes gets a target in `FuzzTarget` and a
-  seed in `Fuzz/Corpus/<target>/`.
+- The fuzz harness is its own package (`Fuzz/`) so the shipped manifest never mentions it. The package is built only
+  by `mise run fuzz`; `test:scripts` compiles `Fuzz/Sources/WatchwordFuzz/Mutate.swift` alone with `swiftc`, so that
+  file imports only Foundation and Synchronization. libFuzzer's entry point in
+  `Fuzz/Sources/WatchwordFuzz/LibFuzzerEntry.swift` is the one pointer outside `SecureMemory`, and both tripwires hold
+  it there. A new parser of hostile bytes gets a target in `FuzzTarget` and a seed in `Fuzz/Corpus/<target>/` (the
+  fallback refuses a corpus directory with no file in it).
 
 ### `SyncEngine` invariants
 
@@ -1566,11 +1575,15 @@ directions are tested; keep both when adjusting constants.
   (`assert-unsafe-confined.sh` will refuse any import whose module path begins with `CSQLite` or `SQLite3`, scoped
   forms such as `import func CSQLite.sqlite3_threadsafe` included, anywhere else: SwiftPM makes the module visible
   to every target above `SecureMemory` on Linux; and the core may not name `SQLiteValue`). Inside
-  `SecureMemory`, every unsafe construct is marked `unsafe (expression)` — **with the space**: Swift 6.2+
-  parses it as the keyword, and on Swift 6.0/6.1 it is a call to the stand-in in `UnsafeMarker.swift`.
-  An outer `unsafe` does not cover closure bodies; mark each level. Calls to stdlib `withUnsafe*` are
-  flagged by Swift 6.3 but not 6.4, so pass a method reference (`src.withUnsafeBytes(dst.copyMemory(from:))`)
-  to keep the marker necessary on both.
+  `SecureMemory`, every unsafe construct is marked with the `unsafe` keyword (SE-0458): `unsafe (expression)`, the
+  form the module uses throughout, or `unsafe expression`, which Swift 6.4 parses the same way. Never
+  `unsafe(expression)` without the space: that parses as a call to a function named `unsafe`, and since the Swift
+  6.0/6.1 stand-in (`UnsafeMarker.swift`) was removed with those compilers, there is none, so it fails the build
+  ("cannot find 'unsafe' in scope") — loudly, which is the safe failure.
+  An outer `unsafe` does not cover closure bodies; mark each level. Calls to stdlib `withUnsafe*` were
+  flagged by Swift 6.3 (Xcode 26, not supported) but are not by 6.4, so the module passes a method reference
+  (`src.withUnsafeBytes(dst.copyMemory(from:))`), which keeps the marker necessary whichever way a compiler
+  classifies the call; keep that form.
 - `WatchwordMatching` deliberately does not import AuthenticationServices; it mirrors
   `ASCredentialServiceIdentifier` with its own `ServiceIdentifier` so the logic is testable under
   plain `swift test`. Keep core modules platform-independent; services belong in `WatchwordCommonServices`
@@ -1733,7 +1746,11 @@ skipped this step kept adding bugs to the mechanisms they introduced; rounds tha
   agreements).
 - Randomness is injected: production uses `SystemRandomNumberGenerator`, tests use the SplitMix64
   `SeededGenerator` from `WatchwordTestSupport`. Never make production code reach for a seeded generator, and never sleep in a
-  test — time will come from an injected `Clock`.
+  test — time will come from an injected `Clock`. One recorded exception: `test_fuzz_fallback.py`'s
+  `test_the_tools_own_clock_ends_an_input_that_never_returns` lets the fuzz fallback's watchdog end a genuinely hung
+  input on the real clock, about one second (the tool's least timeout, no grace), because what it checks is the
+  tool's own clock wired to the watchdog, which an injected clock replaces; it asserts no duration. The fallback's
+  other time rules are tested on a fake `RunClock` (`Fuzz/Sources/WatchwordFuzz/Mutate.swift`). Add no other.
 - `WATCHWORD_LONG_TESTS=1` and `WATCHWORD_TEST_SEED` are the nightly workflow's knobs for extended
   randomised runs; new long-running tests should honour them via `TestEnvironment`. `test:long` runs the
   adversarial target plus any test whose identifier contains `LongRunning` (the sync simulations are
@@ -1767,49 +1784,50 @@ claiming a layer is covered.
 
 ## CI
 
-`.github/workflows/ci.yml` — `package-tests` (2-runner matrix), `adversarial-tests`, `strict-memory-safety`, `lint`
-(swift-format, the script tests, and the action-pinning, mise-pin and known-flakes audits), `app-tests` (a macOS leg and
-four iOS-simulator legs, each a group of UI-test classes passed to `app:test` as `--only-testing`/`--skip-testing`),
-`release-build` (`app:release` for macOS and the iOS simulator: the only job that compiles the Release configuration,
-read afterwards for the Debug-only UI-test switch), and `required` (`Required checks`), the one check branch protection
-names, so renaming a matrix leg for a runner bump never strands `main` waiting on a check that no longer reports. It
-needs every other job, but does not trust `needs.*.result`, which reads `success` for a matrix job whose leg was
-cancelled before it ran (run 44175108735, `docs/06-adversarial-review.md` Z119): its inline `gh api` step
-(`actions: read`, no checkout) lists every job of the run attempt and fails unless each but itself (recognised by its
-name, `SELF`) is completed and successful and the names are exactly `EXPECTED`. A job cancelled with no runner and no
-step fails it too, named as one that never ran; that listing is the same whether GitHub never gave it a runner ("not
-acquired by Runner of type hosted"), a newer push superseded the run (`cancel-in-progress`), or a person cancelled it,
-and only the annotations (`checks: read`, not granted) tell them apart. A job still unfinished with no runner when the
-gate starts (a run being cancelled lists its jobs `queued` for a few seconds after `needs:` counts them done) "had not
-started" and is named among those that never ran, after real failures. So, once failed with a job cancelled or
-unfinished, the step asks for the branch's runs of the workflow: with a newer one from the same head repository and of
-the same kind (pull request, or push and dispatch), newer by run ID (which a re-run keeps; never by `run_started_at`,
-which a re-run resets, nor the attempt's `created_at`), it says the run is superseded, that there is nothing to re-run,
-and which run counts (the greatest such ID listed); with none listed, and only never-ran or not-started jobs failing, it
-names runner capacity, an older run's re-run or a person's cancel and, saying no newer run is listed, advises a re-run
-unless someone cancelled it or the pull request shows a newer run. It can say only what the listing shows: GitHub
-documents the `branch` filter for push runs only, and promises neither that the branch-filtered listing is current
-seconds after a newer run is created nor that a pull request's head branch keeps its name (the concurrency group is
-keyed on the ref, the match on the branch name). GitHub does not document the listing's order either, so the gate says
-no newer run is listed, or names the one that counts, only when the one page it reads (100 runs at most) holds at least
-`total_count` different runs, this one among them; no branch has yet come near 100. If it cannot tell (a request fails,
-this run's head repository or branch is missing, or the page is not the whole listing or lacks this run), it names all
-three causes, how to tell them apart and their remedies, and which of those kept it from looking; with a newer run, it
-says the branch's newest such run counts, that one or a later one. That run-level line is the step's first error, and it
-prints ten at most (GitHub annotates a step's first ten only): one a job after it, eight and a count past nine, every
-job's line once in the log and all in the job summary. It never advises re-running a run it has seen superseded, never
-says "every other job succeeded" when none did, and the verdict stays red whatever it finds
-(`docs/08-repository-hardening.md` §5). A job or matrix leg added, renamed or removed in `ci.yml` is added to `EXPECTED`
-and `needs:` in the same change; `test_required_checks.py` fails until it is. Everything Xcode-, AppKit- or
-screen-dependent runs on `xcode-27`; only the Xcode 16.4 floor leg stays on `macos-15`. No package gate runs on Linux
-yet; ADR 0012's slice 2 adds two jobs on `ubuntu-24.04`: `linux`, one leg on the swift.org release of the Swift CI's
-Xcode reports, from mise (asserting its `swift --version`, then `audit:dependencies`, `build`, `test` with both
-frameworks' evidence, `test:adversarial` and `build:strict`, since no Apple strict job compiles the Linux-only branches,
-and from slice 4d `assert-portable-core.sh`, which reads the manifest with that pinned Swift), and `scripts`
-(`test:scripts`, `audit:actions`, `audit:mise-pins`, `audit:known-flakes` moved from `lint`, plus `audit:unsafe`, which
-also stays in `strict-memory-safety`, and `audit:mise-lock`: nothing that needs a compiler). `lint` then keeps only
+`.github/workflows/ci.yml` — `package-tests` (one job, Xcode 27.0 on `xcode-27`), `adversarial-tests`,
+`strict-memory-safety`, `lint` (swift-format, the script tests, and the action-pinning, mise-pin and known-flakes
+audits), `app-tests` (a macOS leg and four iOS-simulator legs, each a group of UI-test classes passed to `app:test` as
+`--only-testing`/`--skip-testing`), `release-build` (`app:release` for macOS and the iOS simulator: the only job that
+compiles the Release configuration, read afterwards for the Debug-only UI-test switch), and `required`
+(`Required checks`), the one check branch protection names, so renaming a matrix leg for a runner bump never strands
+`main` waiting on a check that no longer reports. It needs every other job, but does not trust `needs.*.result`, which
+reads `success` for a matrix job whose leg was cancelled before it ran (run 44175108735, `docs/06-adversarial-review.md`
+Z119): its inline `gh api` step (`actions: read`, no checkout) lists every job of the run attempt and fails unless each
+but itself (recognised by its name, `SELF`) is completed and successful and the names are exactly `EXPECTED`. A job
+cancelled with no runner and no step fails it too, named as one that never ran; that listing is the same whether GitHub
+never gave it a runner ("not acquired by Runner of type hosted"), a newer push superseded the run
+(`cancel-in-progress`), or a person cancelled it, and only the annotations (`checks: read`, not granted) tell them
+apart. A job still unfinished with no runner when the gate starts (a run being cancelled lists its jobs `queued` for a
+few seconds after `needs:` counts them done) "had not started" and is named among those that never ran, after real
+failures. So, once failed with a job cancelled or unfinished, the step asks for the branch's runs of the workflow: with
+a newer one from the same head repository and of the same kind (pull request, or push and dispatch), newer by run ID
+(which a re-run keeps; never by `run_started_at`, which a re-run resets, nor the attempt's `created_at`), it says the
+run is superseded, that there is nothing to re-run, and which run counts (the greatest such ID listed); with none
+listed, and only never-ran or not-started jobs failing, it names runner capacity, an older run's re-run or a person's
+cancel and, saying no newer run is listed, advises a re-run unless someone cancelled it or the pull request shows a
+newer run. It can say only what the listing shows: GitHub documents the `branch` filter for push runs only, and promises
+neither that the branch-filtered listing is current seconds after a newer run is created nor that a pull request's head
+branch keeps its name (the concurrency group is keyed on the ref, the match on the branch name). GitHub does not
+document the listing's order either, so the gate says no newer run is listed, or names the one that counts, only when
+the one page it reads (100 runs at most) holds at least `total_count` different runs, this one among them; no branch has
+yet come near 100. If it cannot tell (a request fails, this run's head repository or branch is missing, or the page is
+not the whole listing or lacks this run), it names all three causes, how to tell them apart and their remedies, and
+which of those kept it from looking; with a newer run, it says the branch's newest such run counts, that one or a later
+one. That run-level line is the step's first error, and it prints ten at most (GitHub annotates a step's first ten
+only): one a job after it, eight and a count past nine, every job's line once in the log and all in the job summary. It
+never advises re-running a run it has seen superseded, never says "every other job succeeded" when none did, and the
+verdict stays red whatever it finds (`docs/08-repository-hardening.md` §5). A job or matrix leg added, renamed or
+removed in `ci.yml` is added to `EXPECTED` and `needs:` in the same change; `test_required_checks.py` fails until it is.
+Everything Xcode-, AppKit- or screen-dependent runs on `xcode-27`, and since the Xcode 16.4 / macOS 15 floor leg was
+dropped (2026-12-10) so does every other macOS job: none uses `macos-15`. No package gate runs on Linux yet; ADR 0012's
+slice 2 adds two jobs on `ubuntu-24.04`: `linux`, one leg on the swift.org release of the Swift CI's Xcode reports, from
+mise (asserting its `swift --version`, then `audit:dependencies`, `build`, `test` with both frameworks' evidence,
+`test:adversarial` and `build:strict`, since no Apple strict job compiles the Linux-only branches, and from slice 4d
+`assert-portable-core.sh`, which reads the manifest with that pinned Swift), and `scripts` (`test:scripts`,
+`audit:actions`, `audit:mise-pins`, `audit:known-flakes` moved from `lint`, plus `audit:unsafe`, which also stays in
+`strict-memory-safety`, and `audit:mise-lock`: nothing that needs a compiler). `lint` then keeps only
 `swift format lint`, on macOS, because swift-format comes with the toolchain and Linux's and Xcode's can disagree. Both
-new jobs join `Required checks`; the macOS package legs stay the gate, since only they test what ships, and assert that
+new jobs join `Required checks`; the macOS package job stays the gate, since only it tests what ships, and asserts that
 Xcode's Swift matches the Linux pin. The nightly long run stays on macOS (it exercises the primitives that ship); from
 slice 3 the nightly fuzz job gains a Linux leg, where swift.org's toolchain carries libFuzzer. Each step after checkout
 and Xcode selection is `mise run <task>`; put new CI logic in a task, not inline in a workflow. `security-nightly.yml` —

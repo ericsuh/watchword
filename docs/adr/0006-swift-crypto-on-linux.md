@@ -103,6 +103,14 @@ The three questions `07-supply-chain.md` §2 asks of any dependency:
 - **Toolchain floor.** swift-crypto 4.x declares tools 6.1, within the Xcode 16.4 leg. 5.x declares tools 6.2 and would
   drop that leg; stay on 4.x until the floor moves.
 
+## Amendment (2026-12-10): the toolchain floor moved
+
+The project supports Xcode 27 (Swift 6.4) only; the Xcode 16.4 leg is gone and the package declares tools version 6.2
+(CodeQL's default setup builds it with Xcode 26.x). The **Toolchain floor** consequence above therefore no longer keeps
+swift-crypto on 4.x: 5.x's tools version (6.2) is within the floor. The pin stays at 4.5.2 until a bump is made on its
+own merits, reviewed as any change to the one third-party dependency is (`07-supply-chain.md` §2), with the pinned
+commits and `Package.resolved` updated together.
+
 ## Amendment (2026-12-10, ADR 0012): Linux test builds in CI, with SQLite and a Swift toolchain from mise
 
 Linux builds stay test builds, and macOS stays the gate. ADR 0012 adds (in slices 2 and 3, not yet built) a `linux` CI
@@ -117,8 +125,8 @@ primitives the core uses directly rather than through a port (D8.2), held to one
 known-answer vectors where the primitive is deterministic, properties where it is not (Ed25519 signing, randomised on
 CryptoKit), never byte-for-byte agreement.
 
-ADR 0012 does not decide swift-crypto 5.x: that is the owner's T1 decision under `07-supply-chain.md` §2, recorded
-with the toolchain floor's own amendment.
+ADR 0012 does not decide swift-crypto 5.x: that is the owner's T1 decision under `07-supply-chain.md` §2, which the
+toolchain-floor amendment above leaves to a bump made on its own merits.
 
 ## Verification of the spike
 - Linux: `swift build --build-tests` and `swift test` on `swift:6.4-noble` (Ubuntu 24.04, **arm64**, Docker on Apple

@@ -686,8 +686,9 @@ public actor BandSyncEngine {
     /// keyring call threw: a failure of the state store, a `StorageFailure` of the record store or a codec's in a
     /// publish is thrown, as in a pull, and never taken for the keyring's answer; a record store error that is not a
     /// `StorageFailure` is a stop of its own (`stored`, review K6-2 and K7-1). `T` is `Sendable` because Swift 6.0 and
-    /// 6.1 refuse to send a non-`Sendable` result from the closure's nonisolated context into the actor (the Xcode 16.4
-    /// leg).
+    /// 6.1 (Xcode 16.4) refused to send a non-`Sendable` result from the closure's nonisolated context into the actor.
+    /// Those compilers are no longer supported (Xcode 27 only); the constraint stays because every caller's result is
+    /// `Sendable`, not because a supported compiler is known to need it.
     func keyed<T: Sendable>(_ call: () async throws -> T) async throws -> T {
         do {
             return try await call()
@@ -710,7 +711,7 @@ public actor BandSyncEngine {
     /// reported, with nothing kept aside, refused, unstashed or committed for it. A record's band under the *band's*
     /// key (`checkBand`, `checkPassedOver`) is classified the same way since the merge of PR #24's round 20
     /// (`checkedBand`): K5-1's `authenticationFailed` is judged at `openBand`, where the band's bytes are. `T` is
-    /// `Sendable` for the Xcode 16.4 leg, as in `keyed`.
+    /// `Sendable` as in `keyed`, which says why.
     func aboutTheCurrentKey<T: Sendable>(_ call: () async throws -> T) async throws -> T {
         do {
             return try await call()
@@ -765,7 +766,7 @@ public actor BandSyncEngine {
     /// report. Until review K6-2 only the join's read stopped, and every other call threw; until review K7-1 an error
     /// of a type the engine knows kept that type's meaning, so at a join's read an own version was refused for its
     /// bytes (and lost with the quarantine full), stashed for a "lock", or kept aside from the stash. `T` is `Sendable`
-    /// for the Xcode 16.4 leg, as in `keyed`.
+    /// as in `keyed`, which says why.
     func stored<T: Sendable>(_ call: () async throws -> T) async throws -> T {
         do {
             return try await call()
