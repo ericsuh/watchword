@@ -106,16 +106,23 @@ The three questions `07-supply-chain.md` §2 asks of any dependency:
 ## Amendment (2026-12-10, ADR 0012): Linux test builds in CI, with SQLite and a Swift toolchain from mise
 
 Linux builds stay test builds, and macOS stays the gate. ADR 0012 adds (in slices 2 and 3, not yet built) a `linux` CI
-job that runs the package tests on Swift 6.1.2 and 6.4.3, both installed by mise from swift.org's signed tarballs and
-locked by their BLAKE3 checksums (what mise records for this backend), and links Linux builds against SQLite 3.55.0 from
-conda-forge, installed by mise and locked by URL and SHA-256, through a Linux-only system-library target. Neither
-reaches an Apple build. So the platform conditionals this ADR listed as outside cryptography change in one respect:
-SQLite stops being an Apple-only adapter, and "Still Mac-only: the SQLite stores and 'local vault store'" under
-Consequences stops holding once slice 3 lands. What a Linux pass is evidence of does not change: the logic, not the
-CryptoKit, CommonCrypto and SDK SQLite that ship. ADR 0012 also names `Crypto` one of the primitives the core uses
-directly rather than through a port (D8.2), held to one specification on every platform: known-answer vectors where the
-primitive is deterministic, properties where it is not (Ed25519 signing, randomised on CryptoKit), never byte-for-byte
-agreement.
+job that runs the package tests on one Swift, the release matching what CI's Xcode 27 reports, installed by mise from
+swift.org's signed tarball and locked by its BLAKE3 checksum (what mise records for this backend), and links Linux
+builds against SQLite 3.55.0 from conda-forge, installed by mise and locked by URL and SHA-256, through a Linux-only
+system-library target. Neither reaches an Apple build. So the platform conditionals this ADR listed as outside
+cryptography change in one respect: SQLite stops being an Apple-only adapter, and "Still Mac-only: the SQLite stores and
+'local vault store'" under Consequences stops holding once slice 3 lands. What a Linux pass is evidence of does not
+change: the logic, not the CryptoKit, CommonCrypto and SDK SQLite that ship. ADR 0012 also names `Crypto` one of the
+primitives the core uses directly rather than through a port (D8.2), held to one specification on every platform:
+known-answer vectors where the primitive is deterministic, properties where it is not (Ed25519 signing, randomised on
+CryptoKit), never byte-for-byte agreement.
+
+**An open decision, for the owner: swift-crypto 5.x.** "Toolchain floor" above kept the package on 4.x because 5.x
+declares tools 6.2 and would have dropped the Xcode 16.4 leg. The owner has since dropped Xcode 16 and Swift 6.1, so
+that reason is gone. Whether to move to 5.x is a T1 decision under `07-supply-chain.md` §2 (a new major version of
+the one exception to "no third-party dependencies": its API and its BoringSSL, reviewed as a bump), not something the
+floor change or ADR 0012 decides. Until the owner decides, the package stays on 4.5.2 and
+`assert-no-dependencies.sh` keeps naming it.
 
 ## Verification of the spike
 - Linux: `swift build --build-tests` and `swift test` on `swift:6.4-noble` (Ubuntu 24.04, **arm64**, Docker on Apple

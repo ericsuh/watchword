@@ -34,8 +34,11 @@ to it in full and each bump is reviewed accordingly. `CryptoExtras`, which compi
   contents, `pkgConfig: "sqlite3"`, no `providers`), which `SecureMemory` links on Linux only. The tripwires will
   allow exactly those two files, that target type for that one name, and that one Linux-conditioned dependency, and
   refuse any other (`assert-unsafe-confined.sh`, `assert-no-dependencies.sh`, with `test:scripts` cases), and refuse
-  `import CSQLite` or `import SQLite3` in any file but `Sources/SecureMemory/SQLiteConnection.swift` (on Linux SwiftPM
-  makes the module visible to every target above `SecureMemory`). Its supply side is in §3.3.
+  any import whose module path begins with `CSQLite` or `SQLite3`, scoped forms (`import func CSQLite.…`) included,
+  in any file but `Sources/SecureMemory/SQLiteConnection.swift` (on Linux SwiftPM makes the module visible to every
+  target above `SecureMemory`). Its `pkgConfig` is evaluated on Apple builds too, though its flags reach no Apple
+  compile or link line; slice 3 checks that on the Xcode leg and in `app:build` (ADR 0012, D3). Its supply side is in
+  §3.3.
 
 - **[enforced]** `.github/scripts/assert-no-dependencies.sh` fails the build if `Package.swift`
   gains a `.binaryTarget`, a `.plugin(`, or `unsafeFlags`; if it depends on any package but swift-crypto at its exact
@@ -498,40 +501,50 @@ at run time, so that download is trusted the way the runner image is (§3.3).
   release that was asked for, since the key has signed every release (Z115). **[open]** swiftly itself is
   still unpinned: no published checksum for it is recorded in this repository, and pinning one that was not checked
   against the publisher's would be worse than the opt-in.
-- **Swift on Linux CI, through mise.** **[planned: ADR 0012, slice 2]** The `linux` job will install Swift 6.1.2 and
-  6.4.3 with mise's core `swift` backend, marked `os = ["linux"]` in `mise.toml` so macOS never installs it (there the
-  backend unpacks swift.org's `.pkg` with no signature check, and the compiler that builds the package is Xcode's).
-  On Linux the backend verifies swift.org's detached signature with a key bundle compiled into mise: any key in the
-  bundle, where `cloud-setup.sh` pins one fingerprint, and it checks only that `swift --version` runs, where
-  `cloud-setup.sh` checks the release it reports. swift.org publishes no checksum, so `mise lock` records the URL
-  only, and the first install adds a **BLAKE3** checksum (`checksum = "blake3:…"`). A URL-only entry installs under
-  `MISE_LOCKED=1` with no hash check at all, so the checksum protects only once it is committed. The cross-check:
-  whoever bumps the version downloads the tarball, verifies it as `cloud-setup.sh` does (its single pinned key and
-  release check), computes its BLAKE3 digest with a tool independent of mise (`b3sum`, on that machine only, not a CI
-  tool), and compares it with the `blake3:` value the first `mise install` wrote; both digests and the commands go in
-  the pull request, and the lock is committed only if they agree. `mise run audit:mise-lock` (slice 2) then refuses a
-  `swift` entry with no `blake3:` checksum and a conda entry with no `sha256:`, with `test:scripts` cases. **Locked for
-  `linux-x64` only**: `mise lock --platform macos-arm64,linux-x64` also writes a macOS entry (swift.org's `.pkg`, which
-  mise installs with no signature check), so slice 2 locks `swift` and `conda:libsqlite` for `linux-x64` alone, writes
-  the exact command here, has the audit refuse any `macos-*` entry for them, and has the macOS legs assert that mise
-  lists no `swift`. **Residual:** the first install is the trust event, repeated at every bump; between bumps the
-  bundled key set matters only if the hash check were bypassed. How a matrix leg selects the non-default version
-  under `MISE_LOCKED=1` is verified in slice 2, not assumed, and each leg asserts the `swift --version` it got. Cloud
-  sessions do not install this tool: `cloud-setup.sh` keeps its own key-pinned install (slice 2 adds `swift` to its
-  `MISE_LINUX_DISABLED_TOOLS` and to mise's `disable_tools` in `/etc/mise/config.toml`, so a later `mise run` in the
-  session neither installs it nor puts it on `PATH`).
+- **Swift on Linux CI, through mise.** **[planned: ADR 0012, slice 2]** The `linux` job will install one Swift, the
+  swift.org release of the Swift CI's Xcode (27) reports, bumped in the same pull request as Xcode, with mise's core
+  `swift` backend, marked `os = ["linux"]` in `mise.toml` so macOS never installs it (there the backend unpacks
+  swift.org's `.pkg` with no signature check, and the compiler that builds the package is Xcode's). The macOS package
+  leg asserts Xcode's `swift --version` matches the pin and the Linux leg that its own does; `.swift-version`, the
+  cloud sessions' toolchain, follows the same pin. On Linux the backend verifies swift.org's detached signature with
+  a key bundle compiled into mise: any key in the bundle, where `cloud-setup.sh` pins one fingerprint, and it checks
+  only that `swift --version` runs, where `cloud-setup.sh` checks the release it reports. swift.org publishes no
+  checksum, so `mise lock` records the URL only, and the first install adds a **BLAKE3** checksum (`checksum =
+  "blake3:…"`). A URL-only entry installs under `MISE_LOCKED=1` with no hash check at all, so the checksum protects
+  only once it is committed. The cross-check: whoever bumps the version downloads the tarball, verifies it as
+  `cloud-setup.sh` does (its single pinned key and release check), computes its BLAKE3 digest with a tool independent
+  of mise (`b3sum`, on that machine only, not a CI tool), and compares it with the `blake3:` value the first `mise
+  install` wrote; both digests and the commands go in the pull request, and the lock is committed only if they agree.
+  `mise run audit:mise-lock` (slice 2) then refuses a `swift` entry with no `blake3:` checksum, a conda entry with no
+  `sha256:` (dependencies included, under `[conda-packages.linux-x64.*]`) and a `.swift-version` that differs from the
+  pin, with `test:scripts` cases. **Locked for `linux-x64` only**: `mise lock --platform macos-arm64,linux-x64` also
+  writes a macOS entry (swift.org's `.pkg`, which mise installs with no signature check), so slice 2 locks `swift` and
+  `conda:libsqlite` for `linux-x64` alone, writes the exact command here, has the audit refuse any `macos-*` entry for
+  them, and has the macOS leg assert that mise lists no `swift`. **Residual:** the first install is the trust event,
+  repeated at every bump; between bumps the bundled key set matters only if the hash check were bypassed. Cloud
+  sessions do not install this tool: `cloud-setup.sh` keeps its own key-pinned install. The mechanism is
+  `MISE_DISABLE_TOOLS=xcodegen,swift`, set in `cloud-setup.sh`, as `cloud-verify.sh`'s default and in the session
+  environment (`09-cloud-sessions.md` §2), kept equal by a script test; a set variable replaces mise's
+  `disable_tools` setting rather than adding to it, so a configuration file alone would not hold.
 - **SQLite on Linux, through mise from conda-forge.** **[planned: ADR 0012, slice 3]** `conda:libsqlite` at 3.55.0,
-  `os = ["linux"]`, with the conda packages it pulls in (the probe resolved `libzlib`, `libgcc`, `libgomp` and
-  `_openmp_mutex`), each locked by URL and SHA-256 in `mise.lock` for `linux-x64` only (as above). This is a new supply
-  source, for a test-only library: conda-forge's builds, trusted as conda-forge made them, pinned rather than reviewed.
-  They run inside Linux test binaries with the checkout's privileges, `contents: read` and no secrets, so a bad package
-  could at worst falsify the Linux job. conda's `lib/` also holds `libgcc_s.so`, `libgomp`, `libatomic`, `libquadmath`,
-  `libitm` and `libz`, and its `sqlite3.pc` points the linker at all of it, so the tasks build one directory holding
-  only `libsqlite3.so*` and a generated `sqlite3.pc` pointing there, and use it for both `PKG_CONFIG_PATH` (link) and
-  the test binaries' run path (load); slice 3 checks `readelf -d` and `ldd`. Cloud sessions install it too (slice 3).
-  **Residuals:** conda's SQLite is not the SDK's, so a Linux pass says nothing about the SQLite that ships; a Linux
-  build outside the mise tasks can find a system SQLite through `pkg-config`, which a version test catches only under
-  the tasks; and one with no `sqlite3.h` at all no longer builds (ADR 0012, D3).
+  `os = ["linux"]`, with the conda packages it pulls in (`libzlib`, `libgcc`, `libgomp` and `_openmp_mutex`), each
+  locked by URL and SHA-256 in `mise.lock` for `linux-x64` only (as above). This is a new supply source, for a
+  test-only library: conda-forge's builds, trusted as conda-forge made them, pinned rather than reviewed. **In CI**
+  they run inside Linux test binaries with the checkout's privileges, `contents: read` and no secrets, so a bad
+  package could at worst falsify the Linux job. **In a cloud session** the exposure is larger: `cloud-setup.sh`
+  installs them as root, and every test run loads `libsqlite3` in a process holding the session's git push access
+  through the proxy, its network allowlist and any credentials in its environment. Using the image's archive-signed
+  `libsqlite3-dev` (3.45.1) there instead was rejected: sessions and CI would test different libraries, and the
+  version test would have to depend on the environment (ADR 0012, D2, D3). conda's `lib/` also holds `libgcc_s.so`,
+  `libgomp`, `libatomic`, `libquadmath`, `libitm` and `libz`, and its `sqlite3.pc` points the linker at all of it, so
+  a helper the tasks source builds one directory holding only `libsqlite3.so*` and a generated `sqlite3.pc` pointing
+  there, used for both `PKG_CONFIG_PATH` (link) and the test binaries' run path (load); slice 3 checks `readelf -d`
+  and `ldd`. Every Linux build path sources it (the build and test tasks, `fuzz`, `test:long`, `test:mutate`,
+  `rerun.sh`, `cloud-setup.sh`'s warm-up and `cloud-verify.sh`'s fallback). **Residuals:** conda's SQLite is not the
+  SDK's, so a Linux pass says nothing about the SQLite that ships. A build that misses the helper links whatever
+  `pkg-config` finds (3.45.1 on the cloud image), so an unconditional Linux test asserts the loaded
+  `sqlite_version()` equals the pin and fails otherwise; one with no `sqlite3.h` at all does not compile (ADR 0012,
+  D3).
 - **The runner image itself** is a large trust base (Xcode, Homebrew, preinstalled tooling) that we
   do not control. Accepted: the alternative is self-hosted runners, which trade this for a
   machine we would have to secure ourselves. Revisit if the project ever signs releases in CI.

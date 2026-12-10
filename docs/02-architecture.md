@@ -4815,39 +4815,48 @@ Fuzz/ (a package of its own, depending on this one by path; nothing in it reache
 
 The layout above is the tree as built. ADR 0012 (`adr/0012-platform-ports-and-linux-ci.md`) sorts it into a core,
 primitives, three service modules and the app, and is built in slices 2 to 5; until a slice lands, what it moves is
-where the block above shows it. The manifest declares tools 6.0, but the floor is 6.1: swift-crypto 4.5.2's manifest
-needs it, and Xcode 16.4 ships Swift 6.1.2.
+where the block above shows it. It assumes the owner's Xcode 27 floor (Xcode 16 and Swift 6.1 dropped): one Swift
+per platform, the Linux one the swift.org release of what CI's Xcode reports.
 
 - **Core**, portable by construction: `WatchwordModel`, `WatchwordMatching`, `WatchwordGenerator`,
   `WatchwordEnvelope`, `WatchwordCrypto`, `WatchwordStore` (the port and `InMemoryRecordStore`), `WatchwordSync`
   (ports, engines, in-memory implementations), `WatchwordSharing`, `WatchwordHygiene`, `WatchwordInterchange`,
-  `WatchwordAutoFill`, `WatchwordKit` and `WatchwordPresentation`. It uses Foundation and the primitives, performs no
-  effect but through a port it declares, holds every decision (vault reads and writes, conflicts, sync resolution,
-  auto-lock, hygiene, sharing), and never constructs a service. `SyncStoreMarker` (a port now declared in
-  `WatchwordPlatform`), `AutoSyncDriver` and `PendingDownloads` move into it (slice 4), and so do the monotonic clock
-  of KDF calibration, the platform's auto-lock default and the staging folder's file calls, which become injected or
-  go behind ports (slice 4).
+  `WatchwordAutoFill`, `WatchwordKit` and `WatchwordPresentation`. It uses the primitives (Foundation among them),
+  performs no effect but through a port it declares, holds every decision (vault reads and writes, conflicts, sync
+  resolution, auto-lock, hygiene, sharing), and never constructs a service. `SyncStoreMarker` (a port now declared
+  in `WatchwordPlatform`), `AutoSyncDriver` and `PendingDownloads` move into it (slice 4a). The monotonic clock of KDF
+  calibration becomes injected and the platform's auto-lock default a fact the app passes (slice 4b), and the staging
+  folder's file calls move out of it, to the common services behind a staging port that the core declares, along
+  with the file-protection option `ExportModel.stage(options:)` takes today (slice 4b). The file-attribute port is
+  declared in `WatchwordStore`.
 - **Primitives**, used directly, never injected: `SecureMemory`'s `SecureBytes`, `ConstantTime`, PBKDF2, `NonceLedger`
-  and shared executor, swift-crypto's `Crypto`, and the system's randomness and clocks. A closed list: one
-  platform-independent API each, an implementation per platform chosen at compile time, and one specification tested
-  on every platform (known answers where deterministic, properties where not). Anything else that differs between
-  platforms is a port.
-- **`WatchwordCommonServices`** (slice 4): `SQLiteRecordStore`, `SQLiteSyncStateStore` and `SQLiteSharingStore`
-  (moved out of `WatchwordStore`, `WatchwordSync` and `WatchwordKit`, which then no longer depend on `SecureMemory`'s
-  SQLite binding), `FileSyncTransport`, `FileDeviceLocalStore`, `FileSyncStoreMarker`, the staging folder's files; and
-  `URLSessionHTTPClient` if its contract passes over `FoundationNetworking` on Linux. Built and tested on Linux and
-  Apple platforms, with no platform conditional: the data-protection class and backup exclusion come through a
-  file-attribute port. SQLite on Linux comes from mise's `conda:libsqlite` through a Linux-only system-library target,
-  `CSQLite` (slice 3). Not core, because it performs effects: the core is what a verified port would carry over, the
-  services are the edge each platform supplies.
+  and shared executor, swift-crypto's `Crypto`, the system's randomness, clocks, `UUID()` and sleeping, and
+  Foundation's value types and portable behaviour. A closed list: one platform-independent API each, an
+  implementation per platform chosen at compile time, and one specification tested on every platform (known answers
+  where deterministic, properties where not). Any effect that differs between platforms is a port. Foundation's
+  caveat: Apple's and swift-corelibs' are different implementations, so the core does no I/O through it, names no
+  Foundation I/O type in its API, and relies on the contracts and property tests to catch a difference.
+- **`WatchwordCommonServices`** (slice 4a): `SQLiteRecordStore`, `SQLiteSyncStateStore` and `SQLiteSharingStore` (moved
+  out of `WatchwordStore`, `WatchwordSync` and `WatchwordKit`, which then no longer depend on `SecureMemory`'s SQLite
+  binding), `FileSyncTransport`, `FileDeviceLocalStore`, `FileSyncStoreMarker`, the staging folder's files; and (slice
+  4b) `URLSessionHTTPClient`, rewritten onto the `URLSession` API swift-corelibs-foundation shares (a data task with a
+  counting delegate, not `bytes(for:)`), its Apple-only TLS floor supplied by the Apple services. Built and tested on
+  Linux and Apple platforms, with no platform conditional but one import shim (`#if canImport(FoundationNetworking)`
+  around that import): the data-protection class and backup exclusion come through a file-attribute port that supplies
+  creation-time options, has no default, and is constructed for shipping only by the production composition. SQLite on
+  Linux comes from mise's `conda:libsqlite` through a Linux-only system-library target, `CSQLite` (slice 3). Not core,
+  because it performs effects: the core is what a verified port would carry over, the services are the edge each
+  platform supplies.
 - **`WatchwordAppleServices`**, today's `WatchwordPlatform` renamed (slice 4), Apple-only (it ships in the iOS app and
   the extensions too, hence not "macOS"): `SystemKeychainStore`, `LocalAuthenticationGate`,
-  `CoordinatedFileSyncTransport`, `CloudKitTransport` with `SystemCloudKitDatabase`, the Emergency Kit PDF,
-  `AppContainer`, the file-attribute port's Apple implementation. Each implements a core port that also has a
-  portable implementation.
-- **`WatchwordLinuxServices`** (slice 4; `EmulatedKeychain` in slice 5): what a Linux build uses where neither the
-  core's in-memory set nor the common services apply. Test builds only: no product, app target or shipped module
-  depends on it. No platform conditional, so it compiles and its contracts run on macOS too.
+  `CoordinatedFileSyncTransport`, `CloudKitTransport` with `SystemCloudKitDatabase`, the file-attribute port's Apple
+  implementation, the HTTP client's session hardening, and the production composition (`AppEnvironment` calls it).
+  Each of these services implements a core port that also has a portable implementation. Two members are Apple-only
+  helpers with no port and no Linux counterpart: the Emergency Kit PDF and `AppContainer`.
+- **`WatchwordLinuxServices`** (slice 4a; `EmulatedKeychain` in slice 5): what a Linux build uses where neither the
+  core's in-memory set nor the common services apply: portable emulations, never wrappers of a Linux API. Test
+  builds only: no product contains it and no app target or shipped module depends on it, checked in the manifest and
+  the Xcode project (slice 4a). No platform conditional, so it compiles and its contracts run on macOS too.
 - **App**, `Apps/`: the composition root, the views, and the app-only services (clipboard, sleep notifications,
   window protection, the scanner), which translate and perform and decide nothing.
 
@@ -4858,21 +4867,22 @@ needs it, and Xcode 16.4 ships Swift 6.1.2.
 services. Platform code lives in the Apple services, `Apps/` and a closed list in `SecureMemory`. The Apple and Linux
 services never depend on each other; only `Apps/` composes the Apple services, only test targets the Linux services.
 Dependencies reach the core as parameters and constructor arguments only. Tripwires in `assert-no-dependencies.sh`
-and a new `assert-portable-core.sh` will check it (slice 4). **Ports are thin**: each states the smallest set of
-operations the platform supplies, and validation, ordering, conditional writes, retry and naming are written once in
-the core over it. **Each platform-facing port has one contract** in `WatchwordTestSupport`, run against every
-implementation on every platform it builds on; an obligation an implementation cannot meet is declared, by name and
-with its reason, never skipped, and no implementation stands in for another (slice 5; `SyncTransportContract` and
+(slice 4a) and a new `assert-portable-core.sh` (slice 4d) will check it. **Ports are thin**: each states the smallest
+set of operations the platform supplies, and validation, ordering, conditional writes, retry and naming are written once
+in the core over it. **Each platform-facing port has one contract** in `WatchwordTestSupport`, run against every
+implementation on every platform it builds on; an obligation an implementation cannot meet is declared, by name and with
+its reason, never skipped, and no implementation stands in for another (slice 5; `SyncTransportContract` and
 `BandTransportContract` are the two that exist). A *platform-facing port* is one whose production implementation
 performs an effect through an OS or platform service: `RecordStore`, `SyncStateStore`, `SharingStateStore`,
 `VerifiedContactStore`, `DeviceLocalStore`, `SyncStoreMarker`, `KeychainStore`, `BiometricGate`, `DeviceKeyStore`,
 `HTTPClient`, the file-attribute and staging ports, `SyncTransport` and `BandTransport`; `BandStateStore`,
-`CredentialIdentityPublisher`, `KeyBundleDirectory`, `SharingBoard` and `ShareAccessControl` get theirs with their
-first platform implementation. An *implementation* is any conformer in `Sources/` or `Apps/`; decorators run the
-contract over an in-memory inner one, and test doubles may. ADR 0012 D2 has the full lists, what is excluded and why
-(`CloudKitDatabase` is a seam inside `CloudKitTransport`, not a core port), the `contract-declared:` format and the
-`contract-runs.txt` tripwire. Where each suite runs is in `04-test-plan.md` §1.1; the rules for code in the core (D8
-of the ADR) are in `CLAUDE.md`, "Layers, ports and contracts".
+`CredentialIdentityPublisher`, `KeyBundleDirectory`, `SharingBoard` and `ShareAccessControl` get theirs with their first
+platform implementation. An *implementation* is any conformer in `Sources/` or `Apps/`; decorators run the contract over
+an in-memory inner one, and test doubles may. A port and its contract land in the same pull request. ADR 0012 D2 has the
+full lists, what is excluded and why (`CloudKitDatabase` is a seam inside `CloudKitTransport`, not a core port), the
+`contract-declared:` format and the `contract-runs.txt` tripwire with its locations. Where each suite runs is in
+`04-test-plan.md` §1.1; the rules for code in the core (D8 of the ADR) are in `CLAUDE.md`, "Layers, ports and
+contracts".
 
 Ports (protocols) injected into the core, as built. Milestone 2 has `RecordStore`, `KeychainStore`, `BiometricGate`
 and `WallClock`; randomness is an injected `RandomNumberGenerator` (there is no `RandomSource` port), and file access

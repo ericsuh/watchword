@@ -104,7 +104,7 @@ checkout**, and it gets reviewed like `select-xcode.sh` rather than living only 
 | `BASH_DEFAULT_TIMEOUT_MS` | `600000` | A cold `swift build` or a full `swift test` run exceeds the 2-minute default, and Claude then has to shepherd a backgrounded command. |
 | `BASH_MAX_TIMEOUT_MS` | `1800000` | Headroom for `WATCHWORD_LONG_TESTS=1` runs. |
 | `WATCHWORD_TEST_SEED` | *(optional)* | Pin the SplitMix64 `SeededGenerator` when reproducing a nightly failure. |
-| `MISE_DISABLE_TOOLS` | `xcodegen` | XcodeGen publishes macOS builds only, so a `mise install` run inside a session would otherwise fail on it. The setup script sets this for its own run; this makes sessions match. |
+| `MISE_DISABLE_TOOLS` | `xcodegen` (from ADR 0012's slice 2: `xcodegen,swift`) | XcodeGen publishes macOS builds only, so a `mise install` run inside a session would otherwise fail on it. The setup script sets this for its own run; this makes sessions match. From slice 2 `mise.toml` also names a Linux `swift` for CI, which a session must never install (it keeps the setup script's key-pinned toolchain), so the value gains `swift`; this variable replaces mise's own `disable_tools` setting, so it must list both, and `cloud-verify.sh` warns and refuses to run a mise task when it lacks `swift`. |
 
 These variables are for the session. A setup script is not given them, so the one switch the setup script has,
 `WATCHWORD_ALLOW_UNVERIFIED_SWIFTLY` (§3), cannot be set in this table: it is a line above the pasted script.
@@ -162,14 +162,18 @@ authenticate to, and the GitHub proxy handles git.
    does not run a login shell, so mise's shims are not on `PATH`: run pinned tools as
    `mise exec -- <tool>`. A failure here is logged as a warning and never blocks the Swift setup.
 
-   *Planned (ADR 0012).* Slice 2 adds `swift` to the repository's `mise.toml`, for the Linux CI legs only. The
-   session keeps the toolchain of step 3, verified against the pinned key: the script adds `swift` to the tools it
-   disables (`MISE_LINUX_DISABLED_TOOLS`) and writes that list as mise's `disable_tools` setting to
-   `/etc/mise/config.toml`, so neither this install nor a later `mise run` downloads mise's Swift or puts it on
-   `PATH`. Slice 3 adds `conda:libsqlite`, which the script does install: from then on the `CSQLite` module compiles
-   against its header through the tasks' `PKG_CONFIG_PATH`, and a session whose mise install failed builds only
-   with Ubuntu's `libsqlite3-dev` installed (`apt-get install -y libsqlite3-dev`), since a Linux build with no
-   `sqlite3.h` stops at `Sources/CSQLite/shim.h`. `cloud-verify.sh`'s plain-`swift` fallback inherits that.
+   *Planned (ADR 0012).* Slice 2 adds `swift` to the repository's `mise.toml`, for the Linux CI leg only. The
+   session keeps the toolchain of step 3, verified against the pinned key: the script's own install disables it
+   (`MISE_LINUX_DISABLED_TOOLS="xcodegen,swift"`), `cloud-verify.sh` defaults to the same, and the session
+   environment's `MISE_DISABLE_TOOLS` (§2) must say the same, because the variable replaces mise's `disable_tools`
+   setting rather than adding to it; a script test keeps the three equal. Slice 3 adds `conda:libsqlite`, which the
+   script does install, as root: from then on every Linux build path, this script's warm-up and `cloud-verify.sh`'s
+   plain-`swift` fallback included, sources the helper that points `PKG_CONFIG_PATH` and the run path at a directory
+   holding only mise's `libsqlite3`. Two failure modes outside it: this image already carries Ubuntu's
+   `libsqlite3-dev` 3.45.1, so a bare `swift build` compiles against that and the unconditional Linux SQLite version
+   test fails (the fix is to build through the tasks, after `mise install` if it failed); with no `sqlite3.h` at all
+   the build stops at `Sources/CSQLite/shim.h`. Installing conda's library here widens what it can reach: it is
+   loaded by every test run, in a session with push access (`07-supply-chain.md` §3.3).
 6. Warms `.build` with `swift build --build-tests`, bounded by `timeout 150`.
 7. Verifies, and **announces its own failure**: everything is logged to
    `/var/log/watchword-cloud-setup.log`, and if no toolchain is present at the end the script appends
