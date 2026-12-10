@@ -464,8 +464,8 @@ from them, and the slice that builds each one makes the tripwire enforce it.
   `SyncStateStore`, slice 4c).
 - **Code written as if it will be verified** (D8.6): total functions with typed errors, traps only for named internal
   invariants; effects only through ports or primitives, time, randomness and IDs injected (no bare `UUID()`, `Date()`,
-  `Date.now`, `Task.sleep` in core logic, not even a throwaway key: `AutoSyncOutcome.init(_:)`'s,
-  `AutoSyncDriver.swift:37`, becomes a `vaultID:` parameter in slice 4d; as a default argument only where an injected
+  `Date.now`, `Task.sleep` in core logic, not even a throwaway key: `AutoSyncOutcome.init(_: SyncReport)`'s, at
+  `AutoSyncDriver.swift:37`, goes with that uncalled overload in slice 4d; as a default argument only where an injected
   form exists); nothing depends on `Dictionary`/`Set` order or `hashValue`; values and enums over classes, no
   inheritance; refined types with checking initialisers (`NormalizedHost`, `VerifiedContact`); invariants as named
   predicates that tests call and `assert` checks, cited by name in doc comments; lifecycles as enums with a
@@ -473,7 +473,9 @@ from them, and the slice that builds each one makes the tripwire enforce it.
   (commutative, associative, idempotent, never losing an unsuperseded value) as a seeded property test; no reflection,
   no capability casts (`as?`, `as!` or `is` to `any P` on a value that is not a thrown error; testing an error against
   its typed enum or a marker protocol, `error is any StorageFailure`, is fine, and each such line is on
-  `assert-portable-core.sh`'s allowlist), no unspecified Foundation behaviour; every loop over input bounded, a stated
+  `assert-portable-core.sh`'s allowlist; the scan reads code only, in the core's production sources, and sees only
+  casts that spell `any`, so a cast to a bare protocol name is review's to catch, `ExistentialAny` not being adopted),
+  no unspecified Foundation behaviour; every loop over input bounded, a stated
   measure where termination is not obvious, arithmetic on input checked or saturating.
 - **One contract per platform-facing port, run against every implementation** (ADR 0012 D2 has the definitions). A
   *platform-facing port* is one (the core's, or a thin port a service module declares) whose production implementation
