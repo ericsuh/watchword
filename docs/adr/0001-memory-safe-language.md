@@ -102,7 +102,7 @@ written above for those compilers no longer hold.
   everywhere in `SecureMemory`; `unsafe expression` is the same keyword. `unsafe(expression)` without the space
   parses as a call to a function named `unsafe`, and with the stand-in gone no such function exists, so it fails the
   build ("cannot find 'unsafe' in scope", checked on Swift 6.4.1) rather than marking anything.
-- The package's tools version is 6.4, so the reason given above for not raising it (keeping the Xcode 16 leg) is
+- The package's tools version is 6.2 (not 6.4: CodeQL's default setup builds it with Xcode 26.x), so the reason given above for not raising it (keeping the Xcode 16 leg) is
   gone. The `strict-memory-safety` CI job (`mise run build:strict`: `-strict-memory-safety` and
   `-warnings-as-errors`, then the confinement tripwire) remains the gate; the build task no longer skips on a compiler
   older than Swift 6.2, since none is supported. Adopting SwiftPM's `strictMemorySafety()` setting, which the

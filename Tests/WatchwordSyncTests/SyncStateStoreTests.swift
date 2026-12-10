@@ -260,9 +260,8 @@ struct SyncStateAuthenticationTests {
         let restoredEntries = Array(restored.authenticatedBytes.suffix(entries))
         #expect(Array(restoredEntries.prefix(8)) == [0, 0, 0, 0, 0, 0, 0, 1])
         // Each expected form is built apart: Xcode 16.4's type checker (no longer supported) gave up on the sums
-        // inside `#expect`. The
-        // reset's alone is not the hygiene branch's form before the merge (the reset's fields straight after
-        // `collectedThrough`), so a row saved in that form no longer verifies (V55).
+        // inside `#expect`. The reset's alone is not the hygiene branch's form before the merge (the reset's fields
+        // straight after `collectedThrough`), so a row saved in that form no longer verifies (V55).
         var resetAlone: [UInt8] = earlier
         resetAlone += zeroCount
         resetAlone += resetFields

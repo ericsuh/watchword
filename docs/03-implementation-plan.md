@@ -57,7 +57,7 @@ Four rules this split implies, all of which outlive the milestones they came fro
   (macOS 26), a dedicated adversarial-suite job, a strict-memory-safety job, formatting lint, and
   an Xcode app-test job that activates when the app project lands. (Amended 2026-12-10: the package tests run on
   Xcode 27.0 / macOS 27 only. The owner dropped Xcode 16 and Swift 6.0/6.1, and both manifests declare
-  `swift-tools-version: 6.4`.)
+  `swift-tools-version: 6.2`, the lowest that excludes them and still builds under CodeQL's default setup.)
 - Exit: CI green on the pull request; docs in `docs/`.
 
 ## Milestone 1 — Cryptographic core (done)

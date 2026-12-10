@@ -1,4 +1,4 @@
-// swift-tools-version: 6.4
+// swift-tools-version: 6.2
 import PackageDescription
 
 // CryptoKit's API everywhere (ADR 0006). On Apple platforms the `Crypto` module re-exports CryptoKit and compiles no
