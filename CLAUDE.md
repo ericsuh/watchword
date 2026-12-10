@@ -108,7 +108,7 @@ command line (`--team` or `DEVELOPMENT_TEAM`), never in `Apps/project.yml`, and 
 `-allowProvisioningUpdates`. It sets `WATCHWORD_REQUIRE_KEYCHAIN`, so a missing entitlement fails instead of skipping.
 
 Requires Xcode 16.4+ (Xcode 26 for strict memory safety). Other developer tools come from the project-level
-`mise.toml`, never Homebrew or the global mise config; Swift and swift-format come from the selected Xcode. CI runs the same matrix: Xcode 16.4 on
+`mise.toml`, never Homebrew or the global mise config; on macOS, Swift and swift-format come from the selected Xcode. CI runs the same matrix: Xcode 16.4 on
 macOS 15 and Xcode 27.0 on macOS 27 (the `xcode-27` runner; GitHub keys macOS images by Xcode major, so there is
 no `macos-27` label). The floor is Swift 6.1, not the 6.0 that `Package.swift:1` still declares: swift-crypto 4.5.2's
 manifest needs tools 6.1, and Xcode 16.4 ships Swift 6.1.2. ADR 0012 plans Linux the same way (not built yet): from
@@ -142,7 +142,9 @@ server, and the base image cannot be replaced. So in a cloud session:
 - The setup script installs mise and runs `mise trust && mise install` (XcodeGen skipped: macOS
   only), but best-effort: without a working `mise`, `cloud-verify.sh` warns and falls back to plain
   `swift` commands, which skip the audits. The shims are not on `PATH` in the Bash tool, so run pinned
-  tools as `mise exec -- <tool>`.
+  tools as `mise exec -- <tool>`. ADR 0012: from slice 2 the session still uses the setup script's own Swift, never
+  mise's; from slice 3 a build needs `sqlite3.h`, from mise's `conda:libsqlite` through the tasks or from
+  `libsqlite3-dev`, and stops at `Sources/CSQLite/shim.h` without one (`docs/09-cloud-sessions.md` §3).
 - Anything importing Security.framework, LocalAuthentication, SQLite3 or CoreGraphics does not compile, and
   `xcodebuild` is absent (SQLite until ADR 0012's slice 3 gives Linux the `CSQLite` module over mise's SQLite).
   The Keychain adapters, the SQLite store and the PDF (`docs/02-architecture.md` §15) can be drafted there but
@@ -374,17 +376,27 @@ from them, and the slice that builds each one makes the tripwire enforce it.
   function; every merge's laws (commutative, associative, idempotent, never losing an unsuperseded value) as a seeded
   property test; no reflection, no capability casts (`as? any P`), no unspecified Foundation behaviour; every loop over
   input bounded, a stated measure where termination is not obvious, arithmetic on input checked or saturating.
-- **One contract per platform-facing port, run against every implementation.** Each lives in `WatchwordTestSupport`,
-  shaped like `SyncTransportContract` (named obligations run against a factory, each returning what it found wrong):
-  `RecordStore`, `SyncStateStore`, `SharingStateStore`, `VerifiedContactStore`, `DeviceLocalStore`, `SyncStoreMarker`,
-  `KeychainStore`, `BiometricGate`, `DeviceKeyStore`, `HTTPClient`, the file-attribute port, `SyncTransport`,
-  `BandTransport` (slice 5; the last two exist). Every implementation in `Sources/` runs it: the services of all three
-  modules and the core's in-memory implementations; test-local wrappers that only inject failures are exempt. **An
-  obligation an implementation cannot meet is declared in its contract run, by name and with the reason, and printed
-  in the output; never skipped silently, never `.enabled(if:)`.** **No implementation stands in for another**: never
-  build an in-memory store under a case named for SQLite (`RecordStoreContractTests.swift:19-23` does today, until
-  slice 3), never drop a case without saying so. A new port that a platform implements gets its contract in the same
-  pull request.
+- **One contract per platform-facing port, run against every implementation** (ADR 0012 D2 has the definitions).
+  A *platform-facing port* is one whose production implementation performs an effect through an OS or platform
+  service. Contracts (slice 5; the last two exist): `RecordStore`, `SyncStateStore`, `SharingStateStore`,
+  `VerifiedContactStore`, `DeviceLocalStore`, `SyncStoreMarker`, `KeychainStore`, `BiometricGate`, `DeviceKeyStore`,
+  `HTTPClient`, the file-attribute and staging ports, `SyncTransport`, `BandTransport`. With their first platform
+  implementation: `BandStateStore`, `CredentialIdentityPublisher`, `KeyBundleDirectory`, `SharingBoard`,
+  `ShareAccessControl`. An Apple implementation of a core port lives in `WatchwordAppleServices`, never in `Apps/`.
+  Each contract lives in `WatchwordTestSupport`, shaped like `SyncTransportContract` (named obligations run against a
+  factory, each returning what it found wrong). An *implementation* is any conformer in `Sources/` or `Apps/`: the
+  services, the core's in-memory implementations and the Linux stand-ins all run it; a decorator
+  (`DeletionRecordingStore`, `KeychainDeviceKeyStore`) runs it over an in-memory inner one; a test double in
+  `WatchwordTestSupport` or a test target may. Every conformer is listed in `mise-tasks/test/contract-runs.txt` as run
+  or exempt with a reason, and the `test` task fails on one missing. **An obligation an implementation cannot meet is
+  declared**: a `ContractDeclaration` (port, implementation, obligation, `unmet(reason)` or `manual(case)`), printed
+  as `contract-declared: <Port> <Implementation> <obligation> <kind>: <reason>`, checked against the same list; an
+  `unmet` one still runs under `withKnownIssue` and fails the run if it passes. **Never `.enabled(if:)` or a runtime
+  probe**: an implementation that cannot be instantiated in a runner is compiled only into the bundle that can run it
+  (`SystemKeychainStore`'s contract: the signed `WatchwordKeychainContractTests`), and `docs/04-test-plan.md` §1.1
+  records where each runs. **No implementation stands in for another**: never build an in-memory store under a case
+  named for SQLite (`RecordStoreContractTests.swift:19-23` does today, until slice 3), never drop a case without
+  saying so. A new port that a platform implements gets its contract in the same pull request.
 - **Where each suite runs.** Linux `swift test`: every core suite, and every contract against the in-memory
   implementations, the common services (real SQLite from slice 3, the real file system) and the Linux services. macOS
   `swift test`: all of that, plus the Apple services that run unattended (`CoordinatedFileSyncTransport`,
@@ -393,8 +405,12 @@ from them, and the slice that builds each one makes the tripwire enforce it.
   CommonCrypto and the SDK's SQLite. The entitled Keychain host (`app:test-keychain`, local, signed): the Keychain
   contract against `SystemKeychainStore`; CI cannot sign, so CI checks only its error mapping and query shape. The app
   suites (`app:test`): the apps, on macOS and the iOS simulator.
-- **The Linux Keychain analogue is `EmulatedKeychain`**, in `WatchwordLinuxServices` (slice 5), never in a product, with
-  a biometric gate over the same model; it replaces `FakeKeychain` (one emulation, not two). No production Linux
+- **The Linux Keychain analogue is `EmulatedKeychain`**, in `WatchwordLinuxServices` (slice 5), never in a product,
+  with a biometric gate over the same model; it replaces `FakeKeychain` (one emulation, not two). The Keychain
+  contract's source is compiled a second time into the Xcode bundle (as `SystemKeychainStoreTests.swift` is, listed in
+  `yaml-audit.py`'s `OUTSIDE_SOURCES`), so it imports nothing from `WatchwordTestSupport`; `WatchwordTestSupport`
+  never becomes a product. The production composition is factored into `WatchwordAppleServices` and run as a smoke
+  path on macOS with `EmulatedKeychain` (slice 5). No production Linux
   secret store is written. Keychain behaviours that need a person or a device state (a biometric prompt, an enrolment
   change, a locked device, a restore) are declared manual for `SystemKeychainStore` and point at
   `docs/manual-tests/`; don't describe them as checked.
@@ -1419,7 +1435,9 @@ directions are tested; keep both when adjusting constants.
   under `Sources/`, no custom target paths, no experimental features (`assert-no-dependencies.sh`). The one exception
   (ADR 0012, slice 3) will be `Sources/CSQLite/module.modulemap` and `shim.h`, with fixed contents: the one
   system-library target, `pkgConfig: "sqlite3"`, no `providers`, linked into `SecureMemory` on Linux only; the
-  tripwires allow exactly that and nothing else, and `SQLiteConnection.swift` stays the one file importing it. Inside
+  tripwires allow exactly that and nothing else, and `SQLiteConnection.swift` stays the one file importing it
+  (`assert-unsafe-confined.sh` will refuse `import CSQLite` and `import SQLite3` anywhere else: SwiftPM makes the
+  module visible to every target above `SecureMemory` on Linux). Inside
   `SecureMemory`, every unsafe construct is marked `unsafe (expression)` — **with the space**: Swift 6.2+
   parses it as the keyword, and on Swift 6.0/6.1 it is a call to the stand-in in `UnsafeMarker.swift`.
   An outer `unsafe` does not cover closure bodies; mark each level. Calls to stdlib `withUnsafe*` are
@@ -1648,8 +1666,10 @@ has seen superseded, never says "every other job succeeded" when none did, and t
 screen-dependent runs on `xcode-27`; only the Xcode 16.4 floor leg stays on `macos-15`. Nothing gating runs on Linux
 yet; ADR 0012's slice 2 adds two jobs on `ubuntu-24.04`: `linux`, a matrix over Swift 6.1.2 and 6.4.3 from mise
 (`audit:dependencies`, `build`, `test` with both frameworks' evidence, `test:adversarial`, and on 6.4.3 `build:strict`,
-since no Apple strict job compiles the Linux-only branches), and `scripts` (`test:scripts`, `audit:actions`,
-`audit:mise-pins`, `audit:known-flakes`, `audit:unsafe`: nothing that needs a compiler). `lint` then keeps only
+since no Apple strict job compiles the Linux-only branches; on 6.1.2 with the linker flag of ADR 0012 D5 for a
+6.1 Linux toolchain defect, on that leg only), and `scripts` (`test:scripts`, `audit:actions`, `audit:mise-pins`,
+`audit:known-flakes` moved from `lint`, plus `audit:unsafe`, which also stays in `strict-memory-safety`, and
+`audit:mise-lock`: nothing that needs a compiler). `lint` then keeps only
 `swift format lint`, on macOS, because swift-format comes with the toolchain and Linux's and Xcode's can disagree. Both
 new jobs join `Required checks`; the macOS package legs stay the gate, since only they test what ships.
 Each step after checkout and Xcode selection is
@@ -1721,11 +1741,17 @@ Supply-chain rules that apply to edits in `.github/`:
   SHA-256 in `.github/scripts/install-mise.sh` (and again in `cloud-setup.sh`; `mise run audit:mise-pins`, in the
   `lint` job, fails if they differ), and a bump is reviewed like an action pin. That script also writes mise's CI settings to
   `$GITHUB_ENV`, including `MISE_TASK_RUN_AUTO_INSTALL=0`, so a job that needs a tool installs it by name
-  (`mise install xcodegen`). ADR 0012 adds two Linux-only tools (`os = ["linux"]`), each a reviewed lock entry:
-  `swift` (slice 2), whose SHA-256 mise can only record at the first install, since swift.org publishes a signature
-  and no checksum, so that install is cross-checked against `cloud-setup.sh`'s single pinned key and release check
-  before its hash is committed; and `conda:libsqlite` (slice 3), with the conda packages it pulls in, each by URL and
-  SHA-256. A Linux-only tool must never be installed or linked on macOS (`docs/07-supply-chain.md` §2, §3.3).
+  (`mise install xcodegen`). ADR 0012 adds two Linux-only tools (`os = ["linux"]`), each a reviewed lock entry for
+  `linux-x64` only: `swift` (slice 2), whose checksum mise records as BLAKE3, and only at the first install, since
+  swift.org publishes a signature and no checksum; that tarball is verified against `cloud-setup.sh`'s single pinned
+  key and release check and its BLAKE3 digest compared with the lock before it is committed; and `conda:libsqlite`
+  (slice 3), with the conda packages it pulls in, each by URL and SHA-256. `mise run audit:mise-lock` (slice 2)
+  refuses an entry CI installs with no checksum, and any `macos-*` entry for either tool (`mise lock --platform
+  macos-arm64,linux-x64` writes them, so these tools are locked for `linux-x64` alone). A Linux-only tool must never
+  be installed or linked on macOS (`docs/07-supply-chain.md` §2, §3.3). Cloud sessions keep `cloud-setup.sh`'s own
+  Swift (slice 2 adds `swift` to its `MISE_LINUX_DISABLED_TOOLS` and writes that list as mise's `disable_tools` in
+  `/etc/mise/config.toml`, so a later `mise run` neither installs nor activates it) and install `conda:libsqlite` from
+  slice 3.
 
 - `cloud-setup.sh` installs a toolchain as root on a cloud session's VM. A download that does not verify against the
   pinned key, or is not the release asked for, ends the attempt: never add a fallback that runs after a failed

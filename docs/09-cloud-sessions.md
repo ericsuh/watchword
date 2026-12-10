@@ -161,6 +161,15 @@ authenticate to, and the GitHub proxy handles git.
    (macOS-only). The tool versions themselves are pinned in [`mise.toml`](../mise.toml). The Bash tool
    does not run a login shell, so mise's shims are not on `PATH`: run pinned tools as
    `mise exec -- <tool>`. A failure here is logged as a warning and never blocks the Swift setup.
+
+   *Planned (ADR 0012).* Slice 2 adds `swift` to the repository's `mise.toml`, for the Linux CI legs only. The
+   session keeps the toolchain of step 3, verified against the pinned key: the script adds `swift` to the tools it
+   disables (`MISE_LINUX_DISABLED_TOOLS`) and writes that list as mise's `disable_tools` setting to
+   `/etc/mise/config.toml`, so neither this install nor a later `mise run` downloads mise's Swift or puts it on
+   `PATH`. Slice 3 adds `conda:libsqlite`, which the script does install: from then on the `CSQLite` module compiles
+   against its header through the tasks' `PKG_CONFIG_PATH`, and a session whose mise install failed builds only
+   with Ubuntu's `libsqlite3-dev` installed (`apt-get install -y libsqlite3-dev`), since a Linux build with no
+   `sqlite3.h` stops at `Sources/CSQLite/shim.h`. `cloud-verify.sh`'s plain-`swift` fallback inherits that.
 6. Warms `.build` with `swift build --build-tests`, bounded by `timeout 150`.
 7. Verifies, and **announces its own failure**: everything is logged to
    `/var/log/watchword-cloud-setup.log`, and if no toolchain is present at the end the script appends

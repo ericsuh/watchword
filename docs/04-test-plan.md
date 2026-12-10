@@ -36,15 +36,20 @@ the "today" column is the tree before them. A layer is covered on a platform onl
 | "Adversarial: local vault store" | from slice 3, required (today `darwin:`) | yes | — | — |
 | Contracts and suites of `WatchwordAppleServices` that run unattended: `CoordinatedFileSyncTransport`, `CloudKitTransport` over `FakeCloudKitDatabase`, `LocalAuthenticationGate` (a stable answer; `.unavailable` with no biometrics), `URLSessionHTTPClient`, the Emergency Kit PDF, the file-attribute port's Apple implementation, and the `darwin:` adversarial areas | — (cannot build) | yes | — | — |
 | `SystemKeychainStore`'s error mapping (`SystemKeychainStoreTests`), and in `swift test` the query shape ("Adversarial: Keychain item protection") | — | yes | yes (error mapping) | macOS leg, unentitled (error mapping) |
-| Keychain contract against `SystemKeychainStore` (slice 5): round trip, replacement, missing items, independence, the prompt, stored attributes | — | — (unsigned: skipped) | yes, local only (`app:test-keychain --team`); **never in CI** | — |
+| Keychain contract against `SystemKeychainStore` (slice 5): round trip, replacement, missing items, independence, stored attributes; the prompt declared `manual` | — | not run here: the contract run is compiled only into the signed bundle (ADR 0012 D2, D4), not skipped | yes, local only (`app:test-keychain --team`, the `WatchwordKeychainContractTests` bundle); **never in CI**, which cannot sign | — |
+| Production composition smoke path (slice 5): the production branch of `AppEnvironment`, factored into `WatchwordAppleServices`, with the real common and Apple services in a temporary directory; create, save, lock, unlock, read back | — (cannot build) | yes, with `EmulatedKeychain` as its Keychain | yes, with `SystemKeychainStore`, local only | — (signing, entitlements, real CloudKit and iCloud Drive, biometric prompts and the app lifecycle stay with the app suites and `docs/manual-tests/`) |
 | Keychain behaviour needing a person or a device state: biometric prompt, enrolment change, locked device, restore | — | — | — | — (manual: `docs/manual-tests/`) |
 | The apps, their composition and app-only services | — | — | — | yes (`app-tests`, macOS and the iOS simulator) |
 
-Rules (`CLAUDE.md`, "Layers, ports and contracts"): one contract per platform-facing port, in `WatchwordTestSupport`,
-run against every implementation on every platform that implementation builds on; an obligation an implementation
-cannot meet is declared in its run, by name and with the reason, never skipped silently; and no implementation stands
-in for another. The macOS legs keep running everything Linux runs, because there `Crypto` is CryptoKit, PBKDF2 is
-CommonCrypto and SQLite is the SDK's: a Linux pass is evidence about the logic, and macOS stays the gate.
+Rules (`CLAUDE.md`, "Layers, ports and contracts"; the definitions of *platform-facing port* and *implementation* are in
+ADR 0012 D2): one contract per platform-facing port, in `WatchwordTestSupport`, run against every implementation on
+every platform that implementation builds on; an obligation an implementation cannot meet is declared in its run as a
+`contract-declared:` line, by name and with the reason, never skipped silently, and an `unmet` one fails the run if it
+passes; no run is gated by `.enabled(if:)` or a runtime probe, so where an implementation is not run is a fact of the
+build that this table records; `mise-tasks/test/contract-runs.txt` lists every conformer and every expected declaration,
+and the `test` task fails on a difference (slice 5); and no implementation stands in for another. The macOS legs keep
+running everything Linux runs, because there `Crypto` is CryptoKit, PBKDF2 is CommonCrypto and SQLite is the SDK's: a
+Linux pass is evidence about the logic, and macOS stays the gate.
 
 ## 2. Architecture for testability
 
@@ -1885,11 +1890,16 @@ run, and its strict build skips with a warning on a compiler older than Swift 6.
   `build`, `test` with the same evidence that both frameworks and every required adversarial area ran, and
   `test:adversarial`; on 6.4.3 also `build:strict`, the one strict build of the Linux-only branches (`SecureBytes`'
   Glibc path, and `CSQLite` from slice 3). `scripts` takes from `lint` everything that needs no compiler
-  (`test:scripts`, `audit:actions`, `audit:mise-pins`, `audit:known-flakes`) and adds `audit:unsafe` (and, from
-  slice 4, the portable-core tripwire, `assert-portable-core.sh`); `lint` keeps
-  `swift format lint` alone, on macOS. Both join `Required checks`. They add evidence and take none away: the macOS
-  legs above still run the whole package [`audit:dependencies`, `build`, `test`, `test:adversarial`, `build:strict`;
-  `test:scripts`, `audit:actions`, `audit:mise-pins`, `audit:known-flakes`, `audit:unsafe`].
+  (`test:scripts`, `audit:actions`, `audit:mise-pins`, `audit:known-flakes`), adds `audit:mise-lock` (every `swift`
+  lock entry carries a `blake3:` checksum, no Linux-only tool has a macOS entry) and a copy of `audit:unsafe` (which
+  also stays where it runs today, in `strict-memory-safety`, `ci.yml:153-154`), and from slice 4 the portable-core
+  tripwire, `assert-portable-core.sh`; `lint` keeps `swift format lint` alone, on macOS. Both join `Required checks`.
+  They add evidence and take none away: the macOS legs above still run the whole package. The 6.1.2 leg links its
+  test binary with `-Xlinker --allow-shlib-undefined`, passed by the task on that leg only, because the 6.1.x Linux
+  `libswiftObservation.so` leaves `swift::threading::fatal` undefined; the task fails once `nm -D` no longer shows the
+  symbol undefined, so the flag goes when the toolchain is fixed (ADR 0012 D5) [`audit:dependencies`, `build`, `test`,
+  `test:adversarial`, `build:strict`; `test:scripts`, `audit:actions`, `audit:mise-pins`, `audit:mise-lock`,
+  `audit:known-flakes`, `audit:unsafe`].
 - `app-tests`: `xcodebuild test` for the macOS app and the iOS simulator on `xcode-27`: one leg for macOS, and the
   iOS UI tests split over four legs that run side by side, because one simulator running them all took longer than a
   job may: the tour; `ImportExportTests`; `VaultSharingTests` and `DeviceRevocationTests`; and the rest (the other

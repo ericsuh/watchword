@@ -4863,8 +4863,16 @@ operations the platform supplies, and validation, ordering, conditional writes, 
 the core over it. **Each platform-facing port has one contract** in `WatchwordTestSupport`, run against every
 implementation on every platform it builds on; an obligation an implementation cannot meet is declared, by name and
 with its reason, never skipped, and no implementation stands in for another (slice 5; `SyncTransportContract` and
-`BandTransportContract` are the two that exist). Where each suite runs is in `04-test-plan.md` §1.1; the rules for
-code in the core (D8 of the ADR) are in `CLAUDE.md`, "Layers, ports and contracts".
+`BandTransportContract` are the two that exist). A *platform-facing port* is one whose production implementation
+performs an effect through an OS or platform service: `RecordStore`, `SyncStateStore`, `SharingStateStore`,
+`VerifiedContactStore`, `DeviceLocalStore`, `SyncStoreMarker`, `KeychainStore`, `BiometricGate`, `DeviceKeyStore`,
+`HTTPClient`, the file-attribute and staging ports, `SyncTransport` and `BandTransport`; `BandStateStore`,
+`CredentialIdentityPublisher`, `KeyBundleDirectory`, `SharingBoard` and `ShareAccessControl` get theirs with their
+first platform implementation. An *implementation* is any conformer in `Sources/` or `Apps/`; decorators run the
+contract over an in-memory inner one, and test doubles may. ADR 0012 D2 has the full lists, what is excluded and why
+(`CloudKitDatabase` is a seam inside `CloudKitTransport`, not a core port), the `contract-declared:` format and the
+`contract-runs.txt` tripwire. Where each suite runs is in `04-test-plan.md` §1.1; the rules for code in the core (D8
+of the ADR) are in `CLAUDE.md`, "Layers, ports and contracts".
 
 Ports (protocols) injected into the core, as built. Milestone 2 has `RecordStore`, `KeychainStore`, `BiometricGate`
 and `WallClock`; randomness is an injected `RandomNumberGenerator` (there is no `RandomSource` port), and file access
