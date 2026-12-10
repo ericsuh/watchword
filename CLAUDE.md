@@ -110,13 +110,14 @@ command line (`--team` or `DEVELOPMENT_TEAM`), never in `Apps/project.yml`, and 
 Requires Xcode 27.0+ (Swift 6.4). Xcode 16 and Swift 6.0/6.1 are not supported (dropped 2026-12-10, by the owner's
 decision to support only Xcode 27 and its Swift): there is no floor leg, no fallback for compilers that predate
 SE-0458's `unsafe`, and code written around their type checker (typed steps, `Sendable` results) keeps its form but is
-no longer a rule for new code. Both manifests declare `swift-tools-version: 6.2`, not 6.4: CodeQL's default setup
-builds the package on GitHub's standard macOS image, whose default Xcode is 26.x (Swift 6.2/6.3), and a 6.4 manifest
-would fail `Analyze (swift)` there (docs/07-supply-chain.md §3.4). 6.2 is still above every unsupported compiler, and
-CI tests only on Xcode 27. Raising the toolchain does not raise the deployment targets (macOS 14, iOS 17). Other
-developer tools come from the project-level `mise.toml`, never Homebrew or the global mise config; Swift and
-swift-format come from the selected Xcode. CI runs the same toolchain: Xcode 27.0 on macOS 27 (the `xcode-27`
-runner; GitHub keys macOS images by Xcode major, so there is no `macos-27` label).
+no longer a rule for new code. Both manifests declare `swift-tools-version: 6.2`, not 6.4: CodeQL's default setup builds
+the package on GitHub's standard macOS image, whose default Xcode is 26.x (Swift 6.2/6.3), and a 6.4 manifest would fail
+`Analyze (swift)` there (docs/07-supply-chain.md §3.4). 6.2 excludes every compiler older than SE-0458 (6.0/6.1); Swift
+6.2/6.3 (Xcode 26) can still build the package but are neither supported nor tested. Raising the toolchain does not
+raise the deployment targets (macOS 14, iOS 17). Other developer tools come from the project-level `mise.toml`, never
+Homebrew or the global mise config; Swift and swift-format come from the selected Xcode. CI runs the same toolchain:
+Xcode 27.0 on macOS 27 (the `xcode-27` runner; GitHub keys macOS images by Xcode major, so there is no `macos-27`
+label).
 
 ### Xcode MCP server (local macOS sessions only)
 

@@ -493,8 +493,8 @@ at run time, so that download is trusted the way the runner image is (§3.3).
   do not control. Accepted: the alternative is self-hosted runners, which trade this for a
   machine we would have to secure ourselves. Revisit if the project ever signs releases in CI.
   Since 2026-12-10 that is one image: every macOS job runs on `xcode-27` with Xcode 27.0, the only supported toolchain
-  (Swift 6.4; both manifests declare `swift-tools-version: 6.2`, see §3.4). The Xcode 16.4 leg on `macos-15`, and with it a second
-  image and Xcode, was dropped by the owner's decision.
+  (Swift 6.4; both manifests declare `swift-tools-version: 6.2`, see §3.4). The Xcode 16.4 leg on `macos-15`, and
+  with it a second image and Xcode, was dropped by the owner's decision.
 - **`continue-on-error` on the AutoFill UI test** can hide a real failure in that one job.
   Accepted deliberately — simulator AutoFill automation is unreliable — and it is scoped to a
   single `-only-testing` invocation so it cannot mask the rest of the suite.
@@ -513,7 +513,7 @@ alternative — an advanced-setup `codeql.yml` with pinned `github/codeql-action
 on the action but not on the queries, and adds a workflow that can drift from the default suite.
 Revisit if the repository ever needs custom queries or a pinned query pack version.
 
-Two properties to keep in mind:
+Properties to keep in mind:
 
 - **The check name tracks the language set.** `Analyze (swift)` becomes a different context if a
   second language is enabled, so a branch-protection list naming the old one stops gating without
