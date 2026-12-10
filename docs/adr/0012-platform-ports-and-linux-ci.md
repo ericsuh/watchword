@@ -1522,7 +1522,9 @@ capability casts spelled with `any`, by the pattern `(as[?!]|[^A-Za-z0-9_]is)[[:
 and only in the core's production sources (`Sources/<core module>`, never its tests, where #9 does not apply: the
 adversarial suite's `(… as Any) is any Encodable` checks, `AdversarialHygieneTests.swift:652-659`, are tests of the
 types, not code under the rule). The pattern cannot tell a thrown error from another value, so the error tests #9
-allows are allowlist entries. Under that scope it matches seven lines today: the six `StorageFailure` tests and
+allows that the pattern matches (today the six `any StorageFailure` tests) are allowlist entries; a typed-enum test
+spells no `any`, is never matched and is never listed. Under that scope it matches seven lines today: the six
+`StorageFailure` tests and
 `SyncPorts.swift:136`, the last gone in slice 4b (D7); three doc comments the raw pattern also matches
 (`VaultSession+Account.swift:1055`, `BandSyncEngine.swift:3106`, `VaultSharingCode.swift:44`) are not code. It catches
 only the form that spells `any`: without the `ExistentialAny` upcoming feature, Swift 6 accepts a cast to a bare
