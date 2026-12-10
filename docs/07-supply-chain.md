@@ -492,6 +492,9 @@ at run time, so that download is trusted the way the runner image is (§3.3).
 - **The runner image itself** is a large trust base (Xcode, Homebrew, preinstalled tooling) that we
   do not control. Accepted: the alternative is self-hosted runners, which trade this for a
   machine we would have to secure ourselves. Revisit if the project ever signs releases in CI.
+  Since 2026-12-10 that is one image: every macOS job runs on `xcode-27` with Xcode 27.0, the only supported toolchain
+  (Swift 6.4; `swift-tools-version: 6.4` in both manifests). The Xcode 16.4 leg on `macos-15`, and with it a second
+  image and Xcode, was dropped by the owner's decision.
 - **`continue-on-error` on the AutoFill UI test** can hide a real failure in that one job.
   Accepted deliberately — simulator AutoFill automation is unreliable — and it is scoped to a
   single `-only-testing` invocation so it cannot mask the rest of the suite.
@@ -532,7 +535,7 @@ so that dismissing it in the web UI is never the only record:
 in an order that does not lock you out, are in `08-repository-hardening.md`:
 
 - Branch protection on `main`: require `Required checks`, the `ci.yml` job that fails unless
-  `package-tests` (both runners), `adversarial-tests`, `strict-memory-safety`, `lint` (which also
+  `package-tests`, `adversarial-tests`, `strict-memory-safety`, `lint` (which also
   runs the script tests and the action-pinning and mise-pin audits), every `app-tests` leg and
   both `release-build` legs succeeded. It holds every job the API lists for its run attempt, leg by leg, to
   `completed` and `success`, and to a list of the jobs it expects, rather than trusting `needs.*.result`, which

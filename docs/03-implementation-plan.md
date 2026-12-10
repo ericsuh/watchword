@@ -55,7 +55,9 @@ Four rules this split implies, all of which outlive the milestones they came fro
   `WatchwordGenerator`, `WatchwordEnvelope`) and both Swift Testing and XCTest targets.
 - GitHub Actions on macOS runners: `swift build`/`swift test` on Xcode 16.4 (macOS 15) and Xcode 26
   (macOS 26), a dedicated adversarial-suite job, a strict-memory-safety job, formatting lint, and
-  an Xcode app-test job that activates when the app project lands.
+  an Xcode app-test job that activates when the app project lands. (Amended 2026-12-10: the package tests run on
+  Xcode 27.0 / macOS 27 only. The owner dropped Xcode 16 and Swift 6.0/6.1, and both manifests declare
+  `swift-tools-version: 6.4`.)
 - Exit: CI green on the pull request; docs in `docs/`.
 
 ## Milestone 1 — Cryptographic core (done)

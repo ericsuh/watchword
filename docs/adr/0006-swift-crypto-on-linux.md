@@ -103,6 +103,14 @@ The three questions `07-supply-chain.md` §2 asks of any dependency:
 - **Toolchain floor.** swift-crypto 4.x declares tools 6.1, within the Xcode 16.4 leg. 5.x declares tools 6.2 and would
   drop that leg; stay on 4.x until the floor moves.
 
+## Amendment (2026-12-10): the toolchain floor moved
+
+The project supports Xcode 27 (Swift 6.4) only; the Xcode 16.4 leg is gone and the package declares tools version
+6.4. The **Toolchain floor** consequence above therefore no longer keeps swift-crypto on 4.x: 5.x's tools version
+(6.2) is within the floor. The pin stays at 4.5.2 until a bump is made on its own merits, reviewed as any change to
+the one third-party dependency is (`07-supply-chain.md` §2), with the pinned commits and `Package.resolved` updated
+together.
+
 ## Verification of the spike
 - Linux: `swift build --build-tests` and `swift test` on `swift:6.4-noble` (Ubuntu 24.04, **arm64**, Docker on Apple
   silicon), against the same suites at `main` for the before/after counts. Not yet run on the cloud VM's x86_64 or

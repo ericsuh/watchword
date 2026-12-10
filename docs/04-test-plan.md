@@ -316,7 +316,7 @@ context-binding tests added to `AdversarialEnvelopeTests`):
 - Zeroisation: after `zeroise()`, every buffer of a keyset, vault key and Secret Key reads as
   all-zero across its whole allocation; `deinit` wipes before release (observed through a probe,
   since freed memory cannot be read); reading after zeroise, and zeroising during a same-thread
-  read, trap (exit tests, Swift 6.2+ only).
+  read, trap (exit tests, which need Swift 6.2+; every supported toolchain has them).
 
 Known-answer tests (`PrimitiveKnownAnswerTests`, `PBKDF2Tests`, `TwoSecretKeyDerivationTests`,
 `SecretKeyTests`, `CanonicalCBORTests`) use RFC 5869, 7748, 7914, 8032 and 8949 vectors and the GCM
@@ -1763,9 +1763,10 @@ Workflows live in `.github/workflows/` (see `ci.yml` and `security-nightly.yml`)
 checkout and Xcode selection is a `mise run` task (`mise.toml`, `mise-tasks/`), so each job below
 reproduces locally with the task named in brackets; `mise run check` runs all of them but the app
 tests (its `test` also checks every adversarial suite ran, so it skips the separate adversarial
-run, and its strict build skips with a warning on a compiler older than Swift 6.2).
+run). Every macOS job uses the one supported toolchain, Xcode 27.0 (Swift 6.4) on `xcode-27`: the Xcode 16.4 / macOS 15
+leg, and the strict build's skip on compilers older than Swift 6.2, were dropped on 2026-12-10.
 
-- `package-tests` matrix: `macos-15` with Xcode 16.4 and `xcode-27` (macOS 27) with Xcode 27.0; runs the
+- `package-tests` (`Package tests (Xcode 27 / macOS 27)`): `xcode-27` (macOS 27) with Xcode 27.0; runs the
   dependency tripwire, `swift build -v` and `swift test --parallel --enable-code-coverage`, fails
   unless both test frameworks and every adversarial area's suite executed tests, and uploads the log and coverage report as artifacts
   [`audit:dependencies`, `build`, `test --coverage`]. A failed test is re-run once, alone, and each test that passed
@@ -1786,8 +1787,8 @@ run, and its strict build skips with a warning on a compiler older than Swift 6.
   note says reported failures with no failed test of it named, no named failure, or more than 20), and a second
   failure, a retried test missing from the re-run or skipped there, fails the job. The framework and suite gates read
   the first run: an adversarial suite that failed there is an error whatever its re-run showed (the re-run's pass is
-  printed as diagnosis), as is one missing, skipped, or reported two ways. Both toolchains write the Swift Testing
-  xUnit file the re-run needs: at b7aedac, `Package tests (Xcode 16.4 / macOS 15)` (job 147301930680) and mac-run
+  printed as diagnosis), as is one missing, skipped, or reported two ways. Both toolchains CI ran then wrote the
+  Swift Testing xUnit file the re-run needs (Xcode 16.4 has since been dropped): at b7aedac, `Package tests (Xcode 16.4 / macOS 15)` (job 147301930680) and mac-run
   48014824309 (Xcode 16.4), and `Package tests (Xcode 27 / macOS 27)` (job 147301930652, Xcode 27.0, log lines
   70807-70808), printed `xUnit file written: test-output.xunit.xml` and `xUnit file written:
   test-output.xunit-swift-testing.xml`; a toolchain that wrote none would not re-run a Swift Testing failure, which
@@ -1799,8 +1800,8 @@ run, and its strict build skips with a warning on a compiler older than Swift 6.
   failed test is re-run once, alone, for diagnosis only (`adversarial-flaky-tests.txt` names one that then passed),
   and the job fails either way [`test:adversarial`].
 - `strict-memory-safety`: builds with `-Xswiftc -strict-memory-safety -Xswiftc -warnings-as-errors`
-  on Xcode 27 (anything from Swift 6.2 on), then runs the unsafe-confinement tripwire, proving no unsafe constructs
-  outside `SecureMemory` [`build:strict --require`, `audit:unsafe`].
+  on Xcode 27, then runs the unsafe-confinement tripwire, proving no unsafe constructs
+  outside `SecureMemory` [`build:strict`, `audit:unsafe`].
 - `lint`: `swift format lint --strict` with the repository `.swift-format`, then the script tests
   (`Tests/ScriptTests`, Python `unittest`): `screenshots-index.py` over made-up exports (a complete set; a missing,
   blank or non-PNG picture; a tour that stopped; the wrong appearance; names, captions and paths a test run should
