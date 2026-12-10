@@ -65,7 +65,7 @@ mise run app:diagnose [TestResults]                    # a failed run's summary,
 mise run app:screenshots [ios|macos]                   # the screenshot tour: Screenshots/<set>/*.png, index and a one-PNG contact sheet; --appearance dark, --device ipad
 mise run app:test-keychain --team <ID>                 # real Keychain round trip, signed with your team (local only)
 mise run clean                                         # .build, generated project, logs, result bundles
-mise run ci:gate <gate> [--filter=…] [--platform …]   # one gate as its ci.yml job runs it, plus a failure summary: what mac-run.yml runs (app:screenshots too)
+mise run ci:gate <gate> [--filter=…] [--platform …]   # one gate as its ci.yml job runs it, plus a failure summary: what mac-run.yml runs (app:screenshots and fuzz too)
                                                        # app:test --repeat=<n>: n runs, no retry (checking a flaky test's fix on a Mac runner)
 ```
 
@@ -205,8 +205,11 @@ Fifteen shipped modules, dependency-ordered, plus test support:
   `ItemRecordMerger` (the one item merger, over an `ItemSealer`), `KindRoutingMerger`, `SyncEngine`, the `WriteJudge`
   port a shared vault's engine asks before it applies anything,
   `DeletionRecordingStore`, `AccountObjectLocation` (names of the account's own objects), `AutoSyncPolicy` (when to
-  sync, pure), and `SQLiteSyncStateStore` (`sync.sqlite`, beside the record store). Depends on
-  `WatchwordModel`, `WatchwordEnvelope`, `WatchwordStore`, and `SecureMemory` for `SQLiteConnection` only; no CryptoKit.
+  sync, pure), and `SQLiteSyncStateStore` (`sync.sqlite`, beside the record store). Beside `SyncEngine`, the band
+  sync prototype (ADR 0011 phase 1, not used by `VaultSession`): `BandSyncEngine`, `BandPayload`, `BandTransport`,
+  and the `BandKeyring`/`BandRecordMerger` ports, for which `ItemSealer` also answers `admissionEpoch` and
+  `admitItem`. Depends on `WatchwordModel`, `WatchwordEnvelope`, `WatchwordStore`, and `SecureMemory` for
+  `SQLiteConnection` only; no CryptoKit.
 - **`WatchwordSharing`** — milestone 4's protocol core for shared vaults: the signed membership chain
   (`MembershipRecord`, `MembershipRules`, `MembershipLedger`, `writePermission`, `writeStanding` and the
   `WriteCut`, `administratorStanding` for the vault's name, `status(of:)`), fingerprint
@@ -279,7 +282,8 @@ Fifteen shipped modules, dependency-ordered, plus test support:
   entries; for sync `FakeSyncKeyring` over a keyed checksum that is not cryptography, `FakeItemMerger`,
   `SyncTestClient`, `SimulatedServer`, `ResettableSyncTransport` (a store that can be reset as a CloudKit zone is,
   and records every create), and `SyncTransportContract` (the transport contract, run against every
-  transport); for AutoFill `FakeCredentialVault`, `FakeCredentialIdentityPublisher`,
+  transport); for the band prototype `BandHousehold`, `BandTestClient`, `HostileBandTransport`, the band fakes and
+  `BandTransportContract`; for AutoFill `FakeCredentialVault`, `FakeCredentialIdentityPublisher`,
   `AutoFillHarness` and the S1 to S4 items in `AutoFillFixtures`; for hygiene `FakeHTTPClient`, which records every
   request, `RecordingPwnedRangeCache`, `SimulatedPwnedPasswords`, and `HygieneSessionFixture` (a session with hygiene
   on); for sharing, with real keys, `HostileSharingStore`,
@@ -421,10 +425,12 @@ An import file is hostile (adversary A7); `docs/02-architecture.md` §14 is the 
   fuzz and adversarial suites assume linear work.
 - Exporters return plaintext bytes and a report and do nothing else. Password re-entry, file protection and the OS
   Credential Exchange calls belong to the session and the apps.
-- The fuzz harness is its own package (`Fuzz/`, built only by `mise run fuzz`) so the shipped manifest never mentions
-  it; libFuzzer's entry point in `Fuzz/Sources/WatchwordFuzz/LibFuzzerEntry.swift` is the one pointer outside
-  `SecureMemory`, and both tripwires hold it there. A new parser of hostile bytes gets a target in `FuzzTarget` and a
-  seed in `Fuzz/Corpus/<target>/`.
+- The fuzz harness is its own package (`Fuzz/`) so the shipped manifest never mentions it. The package is built only
+  by `mise run fuzz`; `test:scripts` compiles `Fuzz/Sources/WatchwordFuzz/Mutate.swift` alone with `swiftc`, so that
+  file imports only Foundation and Synchronization. libFuzzer's entry point in
+  `Fuzz/Sources/WatchwordFuzz/LibFuzzerEntry.swift` is the one pointer outside `SecureMemory`, and both tripwires hold
+  it there. A new parser of hostile bytes gets a target in `FuzzTarget` and a seed in `Fuzz/Corpus/<target>/` (the
+  fallback refuses a corpus directory with no file in it).
 
 ### `SyncEngine` invariants
 
@@ -1449,7 +1455,8 @@ skipped this step kept adding bugs to the mechanisms they introduced; rounds tha
   `"hygiene and breach checks"`, `"sharing and membership"`, `"import parsers"`,
   `"account enrolment and device registry"`, `"hygiene in the vault session"`,
   `"shared vaults through the session"`, `"encrypted Watchword archive"`, `"interchange through the session"`,
-  `"synced breach-check results"`, `"device-local store files"`), so **renaming a suite breaks CI deliberately** — update
+  `"synced breach-check results"`, `"account screens"`, `"device-local store files"`, `"sync state (prototype)"`), so
+  **renaming a suite breaks CI deliberately** — update
   `mise-tasks/test/adversarial-suites.txt` alongside it (both `test` and `test:adversarial` read it). The suite's
   display name is `"Adversarial: <area>"`, and the check wants Swift Testing's own `Suite "Adversarial: <area>" passed`
   line, once: a suite that is disabled or skipped counts as missing, as does one whose name merely contains
@@ -1463,7 +1470,11 @@ skipped this step kept adding bugs to the mechanisms they introduced; rounds tha
   agreements).
 - Randomness is injected: production uses `SystemRandomNumberGenerator`, tests use the SplitMix64
   `SeededGenerator` from `WatchwordTestSupport`. Never make production code reach for a seeded generator, and never sleep in a
-  test — time will come from an injected `Clock`.
+  test — time will come from an injected `Clock`. One recorded exception: `test_fuzz_fallback.py`'s
+  `test_the_tools_own_clock_ends_an_input_that_never_returns` lets the fuzz fallback's watchdog end a genuinely hung
+  input on the real clock, about one second (the tool's least timeout, no grace), because what it checks is the
+  tool's own clock wired to the watchdog, which an injected clock replaces; it asserts no duration. The fallback's
+  other time rules are tested on a fake `RunClock` (`Fuzz/Sources/WatchwordFuzz/Mutate.swift`). Add no other.
 - `WATCHWORD_LONG_TESTS=1` and `WATCHWORD_TEST_SEED` are the nightly workflow's knobs for extended
   randomised runs; new long-running tests should honour them via `TestEnvironment`. `test:long` runs the
   adversarial target plus any test whose identifier contains `LongRunning` (the sync simulations are
@@ -1471,6 +1482,12 @@ skipped this step kept adding bugs to the mechanisms they introduced; rounds tha
   enrolment and a revocation; the membership ledger's convergence property is `LongRunningMembershipForkTests`; the
   merge's laws are `LongRunningItemMergeLawTests` and `LongRunningItemMergeExhaustiveTests`), so name a new
   randomised suite that way to have the nightly widen it.
+- `TestVault` adds `WATCHWORD_TEST_SEED` to every seed, so device, vault and record IDs change every night. A test that
+  needs an order between them builds it: it compares the IDs it got and gives the roles to suit what it tests (the
+  owner is the device that sorts first in `lateRenameLaunderedThroughAMember`, the one that sorts later in
+  `reorderedRestore`), and never requires the order of a seed, by a `#require` or a bounded search over seeds.
+  Where no role is left to assign, draw the cheapest thing that decides the value (a device key, not a household) under
+  a bound whose failure probability the comment states (`restoredDeviceKeys`).
 - Known-answer vectors come from the RFC that defines the primitive, or from an independent
   implementation (Python `hashlib`/`cryptography`), never from round-tripping our own code.
 
@@ -1501,8 +1518,31 @@ never strands `main` waiting on a check that no longer reports. It needs every o
 `needs.*.result`, which reads `success` for a matrix job whose leg was cancelled before it ran (run 44175108735,
 `docs/06-adversarial-review.md` Z119): its inline `gh api` step (`actions: read`, no checkout) lists every job of the
 run attempt and fails unless each but itself (recognised by its name, `SELF`) is completed and successful and the names
-are exactly `EXPECTED`. A job or matrix leg added, renamed or removed in `ci.yml` is added to `EXPECTED` and `needs:` in
-the same change; `test_required_checks.py` fails until it is. Everything Xcode-, AppKit- or
+are exactly `EXPECTED`. A job cancelled with no runner and no step fails it too, named as one that never ran; that
+listing is the same whether GitHub never gave it a runner ("not acquired by Runner of type hosted"), a newer push
+superseded the run (`cancel-in-progress`), or a person cancelled it, and only the annotations (`checks: read`, not
+granted) tell them apart. A job still unfinished with no runner when the gate starts (a run being cancelled lists its
+jobs `queued` for a few seconds after `needs:` counts them done) "had not started" and is named among those that never
+ran, after real failures. So, once failed with a job cancelled or unfinished, the step asks for the branch's runs of the
+workflow: with a newer one from the same head repository and of the same kind (pull request, or push and dispatch),
+newer by run ID (which a re-run keeps; never by `run_started_at`, which a re-run resets, nor the attempt's
+`created_at`), it says the run is superseded, that there is nothing to re-run, and which run counts (the greatest such
+ID listed); with none listed, and only never-ran or not-started jobs failing, it names runner capacity, an
+older run's re-run or a person's cancel and, saying no newer run is listed, advises a re-run unless someone cancelled it
+or the pull request shows a newer run. It can say only what the listing shows: GitHub documents the `branch` filter
+for push runs only, and promises neither that the branch-filtered listing is current seconds after a newer run is
+created nor that a pull request's head branch keeps its name (the concurrency group is keyed on the ref, the match on
+the branch name). GitHub does not document the listing's
+order either, so the gate says no newer run is listed, or names the one that counts, only when the one page it reads
+(100 runs at most) holds at least `total_count` different runs, this one among them; no branch has yet come near 100. If
+it cannot tell (a request fails, this run's head repository or branch is missing, or the page is not the whole listing
+or lacks this run), it names all three causes, how to tell them apart and their remedies, and which of those kept it
+from looking; with a newer run, it says the branch's newest such run counts, that one or a later one. That run-level line
+is the step's first error, and it prints ten at most (GitHub annotates a step's first ten only): one a job after it, eight
+and a count past nine, every job's line once in the log and all in the job summary. It never advises re-running a run it
+has seen superseded, never says "every other job succeeded" when none did, and the verdict stays red whatever it finds
+(`docs/08-repository-hardening.md` §5). A job or matrix leg added, renamed or removed in `ci.yml` is added to
+`EXPECTED` and `needs:` in the same change; `test_required_checks.py` fails until it is. Everything Xcode-, AppKit- or
 screen-dependent runs on `xcode-27`; only the Xcode 16.4 floor leg stays on `macos-15`. Each step after checkout and Xcode selection is
 `mise run <task>`; put new CI logic in a task, not inline in a workflow. `security-nightly.yml` — long randomised
 runs, the libFuzzer harness in `Fuzz/` (`mise run fuzz`), and the audit that every `uses:` is a 40-hex
@@ -1562,7 +1602,9 @@ Supply-chain rules that apply to edits in `.github/`:
   checkout, and the trigger as `pull_request` — never `pull_request_target`. The two jobs with more
   (`pull-requests: write` in `claude-pr.yml` and in `screenshots.yml`'s `comment`) check out and run nothing from
   the pull request; a job that runs the pull request's code never holds a write token. `ci.yml`'s `required` adds
-  `actions: read` (read-only, to list its own run's jobs) and checks nothing out either.
+  `actions: read` (read-only: to list its own run attempt's jobs and, once failed with a job cancelled or unfinished, to
+  read the attempt and the workflow's runs of its branch; the workflow ID and branch come from the API, the ID only as
+  digits in the path, the branch only as a `-f` query field, and neither is printed) and checks nothing out either.
 - Xcode selection goes through `.github/scripts/select-xcode.sh`, not a third-party action.
 - Build tools reach CI only through mise with `MISE_LOCKED=1`, so every tool needs a `mise.lock` entry
   (URL and SHA-256). Bump a tool by editing `mise.toml` and running

@@ -36,7 +36,11 @@ that a test target may contain both as long as a single test does not mix their 
 - **One façade.** UI code calls `VaultSession`; tests call the same API. UI tests pass launch
   arguments (`--uitest --scenario S3 --fresh`) that make the app construct itself with fakes and a
   deterministic seed.
-- **No sleeping.** Timers depend on `Clock`; tests advance time explicitly.
+- **No sleeping.** Timers depend on `Clock`; tests advance time explicitly. One recorded exception, in the script
+  tests: `test_the_tools_own_clock_ends_an_input_that_never_returns` (`Tests/ScriptTests/test_fuzz_fallback.py`) lets
+  the fuzz fallback's watchdog end a genuinely hung input on the real clock, about one second, because it checks the
+  one thing an injected clock replaces: the tool's own clock (monotonic time, a real thread sleep) driving the
+  watchdog. It asserts no duration. Every other rule of the fallback is tested on a fake clock (§6.8).
 - **Extension logic without the extension.** `AutoFillRequestHandler` takes a decoded request
   value and returns a response value; the real `ASCredentialProviderViewController` is a thin shell.
 
@@ -47,8 +51,8 @@ that a test target may contain both as long as a single test does not mix their 
 | F1.x items/fields | Codable round trips; property test "any item survives encode→decode"; history kept whatever its age or length, with `FakeClock`, and an edit past the payload limit refused rather than pruned; `WatchwordModelTests`: "Binary text encodings", "OTP parameters" (the canonical `otpauth` URI round trip, issuers and accounts containing a colon included), "Passkey credential field", "Byte-exact equality of item values", "Sync metadata as stored" |
 | F3.x generator | Parameterised tests over all knob combinations; statistical uniformity test (chi-square over 100k samples, seeded); entropy formula tests; site-rule mapping tests |
 | F4.2 checking a contact (ADR 0010) | `WatchwordSharingTests` "Vault sharing codes" (typed and scanned input parsed exactly, every board message at its one length, the commitment and codes against Python `hashlib`, the whole transcript and both codes against `hashlib` (`transcriptKnownAnswer`, V30), the transcript binding every input and ignoring a re-signed bundle, an honest session, a scan each way, the invitation inside a session); "Fingerprint verification and invitations" (`reservedMethodIsNoPin`: a pin carrying the removed "compared by eye" is no pin). `WatchwordKitTests` "Vault sharing codes through VaultSession" (pins both ways, the invitation through the session joins the vault, a scan each way, a lock ends the session, no board, a malformed number). `WatchwordPresentationTests` "Screen models: sharing" (`inviteBySharingCode`, `memberVerification`, `memberCheckAgainstTheListedKeys` (V24), `screensDoNotShareASession` (V25), `checkTheOwnerThenJoin` (V27), the fallback by full code, and `fallbackShowsOnlyOwnDigits`: the fallback shows this device's own code and none of the directory's, V17) and the wording tests. Adversarial: "sharing and membership" (`AdversarialSharingCodeTests.swift`) and "shared vaults through the session" (`AdversarialSharedVaultSharingCodeTests.swift`), §6.4. Fuzz: `sharing-code`. UI: `VaultSharingTests`. Manual: `camera-scanning.md`, `vault-sharing-code.md` |
-| F4.x sharing | Scenario S3/S4 over `InMemorySyncTransport`; revoke then verify former member cannot decrypt new versions and remaining members can; read-only client refuses writes (protocol core, milestone 4, `WatchwordSharingTests`: "Membership record format", "Sharing formats: known answers", "Membership chain rules", "Membership ledger", "Fingerprint verification and invitations", "Key grants and rotation", and "Shared vault simulation" — two and three members with real keysets over a hostile store: create, invite, verify, accept, write, role change, removal with rotation, leaving, an interrupted rotation, concurrent administrators, deletion; through `VaultSession`s of different accounts over `InMemorySyncTransport`: `WatchwordKitTests` "Shared vaults through VaultSession", S3 and S4 with invitation, verification, read-only refusal, promotion, removal with rotation; over CloudKit: open) |
-| F4.7 renaming a shared vault | `WatchwordSharingTests` "Key grants and rotation": which of an account's descriptions count along a chain (all, the cut that ended the role, none), and a cut required exactly where a permission or an administrator's role ends. `WatchwordKitTests` "Shared vaults through VaultSession": `renamingASharedVault` (the typed refusal before anything is sealed, the owner's and an administrator's renames on every device, the member's own vaults unaffected, the role deciding in both directions, a rename made before the device heard of its demotion never published). `WatchwordPresentationTests` "Screen models: sharing": `whoMayRename`. Adversarial: "shared vaults through the session" (`AdversarialSharedVaultRenameTests.swift`) and "sharing and membership" (`administratorStandingFollowsTheOwnersRecord`), below. The view's control (`VaultsView`): not built here |
+| F4.x sharing | The rules the build keeps until ADR 0011's decision 4 is implemented (PRD F4.1, F4.5: read-only and write cuts); that pull request rewrites or retires the read-only and cut tests here. Scenario S3/S4 over `InMemorySyncTransport`; revoke then verify former member cannot decrypt new versions and remaining members can; read-only client refuses writes (protocol core, milestone 4, `WatchwordSharingTests`: "Membership record format", "Sharing formats: known answers", "Membership chain rules", "Membership ledger", "Fingerprint verification and invitations", "Key grants and rotation", and "Shared vault simulation" — two and three members with real keysets over a hostile store: create, invite, verify, accept, write, role change, removal with rotation, leaving, an interrupted rotation, concurrent administrators, deletion; through `VaultSession`s of different accounts over `InMemorySyncTransport`: `WatchwordKitTests` "Shared vaults through VaultSession", S3 and S4 with invitation, verification, read-only refusal, promotion, removal with rotation; over CloudKit: open) |
+| F4.7 renaming a shared vault | The rule the build keeps until ADR 0011's decision 4 is implemented (owner or administrator only, PRD F4.7's "until then"); that pull request replaces these with tests that any member renames and concurrent renames merge. `WatchwordSharingTests` "Key grants and rotation": which of an account's descriptions count along a chain (all, the cut that ended the role, none), and a cut required exactly where a permission or an administrator's role ends. `WatchwordKitTests` "Shared vaults through VaultSession": `renamingASharedVault` (the typed refusal before anything is sealed, the owner's and an administrator's renames on every device, the member's own vaults unaffected, the role deciding in both directions, a rename made before the device heard of its demotion never published). `WatchwordPresentationTests` "Screen models: sharing": `whoMayRename`. Adversarial: "shared vaults through the session" (`AdversarialSharedVaultRenameTests.swift`) and "sharing and membership" (`administratorStandingFollowsTheOwnersRecord`), below. The view's control (`VaultsView`): not built here |
 | F5.x unlock | `UnlockPolicy` table tests for every expiry reason; `FakeKeychain` enrolment change invalidates quick unlock; lock zeroises (inspect `SecureBytes`) |
 | F5.1 Emergency Kit | `WatchwordKitTests`: "Vault session: account and unlock" (the kit again, with the password, and not while locked); "Adversarial: unlock and quick unlock" ("a quick-unlocked session cannot read the Emergency Kit without the account password", Z86); `WatchwordPresentationTests`: "Screen models: Emergency Kit and revealed secrets" (the password asked for from Settings, the PDF staged in the swept folder and removed after the save and on lock, Z84); "Emergency Kit PDF" (*Mac only*: the page, the QR code, `write`, the storage line). Manual, on a device: save the kit, cancel once and complete once, and list the container's `tmp/` and `Library/Caches` for a PDF |
 | F5.7 screen privacy | What is promised: entry fields are `SecureField`; the iOS app-switcher snapshot is covered (`PrivacyShield`); every revealed secret (item fields, conflict and merge values, the Secret Key) is hidden again when the app resigns active and when the screen starts to be captured, and none can be revealed while it is (`ScreenPrivacy`, `RevealedSecrets`, Z95: "Screen models: Emergency Kit and revealed secrets"); macOS windows are excluded from screen capture (`sharingType = .none`); they stay restorable (Z96, tracked: marking them non-restorable made the next launch open no window). Not promised: anything against a camera, or a capture iOS does not report. *Mac only*, not automated: start a screen recording on a device, reveal a password, and play it back (the value must be hidden as the recording starts); share a Mac window in a call (it must show blank). A Debug `--uitest` launch keeps macOS windows capturable and does not hide on resign-active, so the UI tests and the screenshot tour can see them |
@@ -57,6 +61,8 @@ that a test target may contain both as long as a single test does not mix their 
 | F7.x sync | Convergence under random schedules; offline edits; snapshot GC; locked-device download-only (`WatchwordSyncTests`: "Multi-device sync simulation" — convergence and no lost value —, "Simultaneous edits across devices" — separate fields, separate items, a long note, the same line, one field on three devices, trash or delete against an edit (F7.6), and which trash the 30-day purge may remove (F1.5, F7.7) —, "Sync engine", "Field-level item merge", "Item merge audit regressions", "Item merge laws under random histories" and "Item merge, every small history" — the merge as a CRDT (`10-sync-correctness.md` §7): the specification of a multi-value register at every step, the semilattice laws on whole items, every update inflationary, the same versions in any order with repeats, convergence and nothing typed lost, with the number of histories explored asserted —, "Sync review regressions", "Sync payload format", "Sync transport contract", "Sync state store contract", "SQLite sync state store", "Sync state encoding"; record kinds a device does not know (ADR 0009, N7): "Record kinds a device does not know" — an earlier version merges items past results it cannot read, keeps them byte for byte, acknowledges, writes no snapshot while it holds them so collection loses nothing for a later-version newcomer, and processes them after an upgrade without downloading again, from segments and from snapshots; a critical kind stops the stream at its segment or snapshot, skips nothing, sets `requiresNewerVersion` and stays staged; past the stash's cap entries are dropped, the stream still merges and the upgrade replays the log —, "Unknown record kinds in the payload", "Record kind criticality" (every kind's raw value in the range of its intended criticality), "Sync stash encoding" (round trip, truncations, planted rows) and the state store contract's stash row; in "Record kinds a device does not know" also a revoked device's own entries across a replay, a superseded snapshot entry not kept, a covered critical segment passed without a stop, and an unsaved stash rebuilt; "Record kinds a device does not know, in a shared vault" — a held-aside segment keeps nothing aside, a revoked device's kept tombstone is held aside while its versions are judged as usual, and a replay neither drops a revoked device's kept versions nor processes any kept entry twice; "Record kinds a device does not know: the stash under review" — another carrier's attribution suppresses nothing, crowded-out entries are blamed on nobody and come back once room is freed, a stash row of another generation is rebuilt; "Sync stash encoding" also a row of 8,192 entries in one slot parsed in time and over-cap rows refused from their header; "SQLite sync state store" the migration from version 1; `WatchwordKitTests`: "Vault session: one vault's report over two engine runs"; `WatchwordKitTests`: "Vault session: sync between devices" — two real sessions, AES-GCM and Ed25519: round trip, ciphertext only (F7.3), a conflict kept on both devices and resolved by the person, locked download, a deletion against an unseen edit, the purge, SQLite stores across a relaunch; XCUITest `SyncConflictTests`; milestone 3) |
 | F2.x vaults | `WatchwordKitTests`: "Vault session: vaults" — create, list, rename; each vault its own key and a sealed name; items per vault and across; copy; move, and a move interrupted at each commit (never neither, never falsely moved); vault deletion confirmed by item count, the Personal vault undeletable; search over decrypted items, never a secret (F2.3); directory rows edited in the file. "Vault session: vaults across devices" — a vault, its name and items reaching another device; concurrent renames; a move against an unseen edit (kept, in the trash: F7.6); the same move on two devices; unresolved values refused; a vault deleted against concurrent work (what the deletion had not seen is kept: F7.7); a vault deletion outliving the revocation of the device that made it; a move whose copy could not be published (the original stays on the other devices, never neither); a locked device learning of a vault. "Vault session: a lock during the account's objects" — a lock landing in a vault-key fetch or in the reconciliation after an unlock wins, and traps nothing |
 | F5.2, F10.1, F10.2 enrolment and devices | `WatchwordKitTests`: "Vault session: enrolment from the transport (F5.2)" — a device joining from the transport, password and Secret Key alone; wrong credentials one failure, leaving nothing behind; an approved device; an account from before the registry; a store restored onto other hardware, and the edits and deletions its old device had not synced reaching the others. "Vault session: devices, revocation and password changes" — a password change reaching other devices (old password refused, quick unlock destroyed, nothing merged or published until the new one is entered); enrolling after a change; revocation with and without a password change; a password change the person did not make, undone; a registry rolled back in the local file. `WatchwordCryptoTests`: "Device keys and signatures", "Device registry", "Published account header". Section 6.9 |
+| F7.x band sync (ADR 0011 phase 1, prototype) | Not wired into `VaultSession`; the engine beside `SyncEngine`, over fakes (`WatchwordSyncTests`): "Band format" and "Band assignment (P5)" (the container, payload and entry grammar, refusals by kind and version, the band of a record by keyed digest), "Band sync engine" (enrolment writes all N; convergence with conflicts kept, F7.6; deletions; the quarantine; high-water marks, frozen and missing bands, rollback, P3; lost compare-and-swaps; hostile listings; a refusal for the bytes read again once the registry or keys move; the refusal epoch's inputs each move it and are the values the checks enforce, `refusalInputsMoveTheEpoch` and `refusalInputsAreTheValuesEnforced` in "Band format"), "Band passed-over entries" (a kind this build does not carry kept byte for byte and written on, ADR 0009 under bands), "Band retirement and hand-on" (P7: a revoked ID's work handed on and its bands changing nothing after; flat cost as retired IDs' bands pile up), a lock at each step of a pull and a publish (`BandLockTests.swift`, in "Band sync engine"), "Band transport contract" (a write over a stale token refused, or kept beside as a file provider does; the hostile wrapper's listings), and the item merger's classification of `admit` ("Band sync engine", `itemMergerAdmitClassifiesOnlyTheRowsFailures`); `LongRunningBandSyncSimulationTests` (P1 and P2 over every subset and order of delivered bands, with and without deletions, widened nightly) and `LongRunningBandSizeTests` (exit criterion 4, the sizes at N = 16, 32, 64); `WatchwordKitTests` "Item payload codec": the codec's admission epoch moves with each value it enforces, the field kinds and every case of a conflicting value included, and the required keys (every case's payload's too) are pinned to `ItemCodec.decodingRevision` (merge gate M1, and its round 2). Adversarial: "sync state (prototype)" (§6.4). ADR 0011's "Phase 1 status" records each finding and its test |
+| F7.x band sync (ADR 0011 phase 2, the band keyring; PR #25) | Still not wired into `VaultSession`. `WatchwordCryptoTests` "Band keys" (the band digest, decision 1: the HKDF step and the HMAC digest against Python `hmac`/`hashlib`, the HKDF step checked against RFC 5869 first, edge record IDs and a digest above `Int64.max`; the band key zeroised per call, the vault key untouched). `WatchwordKitTests` "Vault session: the band keyring" (`VaultBandKeyring` over real sessions: seal and open, refused contexts and keys, sign and verify, a revoked author, locked and verifying while locked from the Keychain copies, the registry reads that throw or wait, the record store's errors mapped, the epoch's encoding and its refusal inputs, shared vaults and a sharing state not yet known refused, a lock during any await of a keyed operation reported as `locked`, whatever the await answered (the directory check, merge gate r2's finding 5; a store error at it, the shared-vault check's `notPermitted` and the device key's signature, merge gate r3's finding 1), a `StorageFailure` thrown as it is; no account row answered `trustedKeyUnavailable` at `verifyBand`, finding 4) and "Vault session: band sync over the real keyring" (`BandSyncEngine` over the production keyring between two enrolled devices: an edit both ways, an own band filling the room exactly, a revoked device's bands never read, a vault shared after its bands were written stopping the pass). `WatchwordSyncTests`, the engine over fakes: "Band sync engine: the keyring's answer about the vault" (a keyring's stop or a lock at each call of a pull and a publish ending the pass where it stands, reported, with nothing refused, kept aside, stashed or remembered for it), "Band sync engine: where a stop comes from" (a keyring's, a merger's, a state store's, a record store's and a transport's failure each reported or thrown as its own, never taken for another's), "Band sync engine: an own band's unopened version beside a stop or a lock" and "Band sync engine: the own share of unopened versions beside a stop or a lock" (an own band's version this device cannot open, and the share past which the band is held, never lost to a stop or a lock), "Band sync engine: the refusal epoch's layout" (two splits of the same bytes between the keyring's epoch and the rest differ, merge gate r1's finding 3) and "Kind-routing merger: the admission epoch" (it moves with each routed merger's and keeps their boundaries). Adversarial: "sync with real keys" (`AdversarialVaultBandKeyringTests`, §6.4) |
 | F7.5 automatic sync | `WatchwordSyncTests`: "Automatic sync policy" — unlock, debounced saves and their cap, a save during a sync, coalesced hints, periodic intervals locked and unlocked, backoff and retry, spacing, a clock moved backwards, a transport's requested wait held to the cap — all with dates, no sleeping; `WatchwordPlatformTests`: "Automatic sync driver" — the timer started and re-armed as the policy decides, download-only while locked, a throttled sync waiting as asked, nothing after `stop()`, against a manual clock |
 | F7.x transports | `WatchwordSyncTests`: "Sync transport contract" (`SyncTransportContract`, in-memory and directory), "Sync transport failures" (each stopping error stops the sync like being offline, with the reason in the report), "File sync transport: iCloud placeholders"; on a Mac, `WatchwordPlatformTests`: "Coordinated iCloud Drive transport" (the contract under file coordination, placeholders, concurrent creates of one name, the folder presenter, two engines over it) and "CloudKit transport" (the contract over a fake `CloudKitDatabase` with CloudKit's save-policy semantics, the record layout, create-only saves, paging, assets, the zone, every error mapping, failures reaching the report; the real container only when enabled); adversarial suites "Apple adapters: iCloud Drive transport" and "Apple adapters: CloudKit transport" (§6.10) |
 | F8.x interchange | Fixture round trips for each format; instruction text snapshot tests (`WatchwordInterchangeTests`: "CSV reader and writer (RFC 4180)", "Password CSV import and export", "1PUX import and export", "Credential Exchange Format import and export", "ZIP reader and writer", "DEFLATE inflater and CRC-32" — against streams from Python's `zlib` and archives from Python's `zipfile` —, "Bounded JSON reader and writer", "Import mapping into the vault", "Duplicate detection", "Interchange instructions"; milestone 7). Through the session and the encrypted archive (`02-architecture.md` §14.1): "Vault session: import, export and the encrypted archive" (`WatchwordKitTests`; with `apexOfWWWHosts`: a `www` host gains its apex by default, each addition in the preview, and the opt-out), "Items from an encrypted Watchword archive" (`WatchwordInterchangeTests`), "Encrypted archive key derivation" and "Encrypted archive format" (`WatchwordCryptoTests`, a vector from Python `cryptography` and a whole archive written by an independent Python implementation), and the adversarial areas "encrypted Watchword archive" and "interchange through the session" (with `AdversarialSessionLockTests.swift`: a lock during each step the session runs off its actor, through the public call, wins and ends the call in `locked`), and "Forked generator" (`WatchwordCryptoTests`). Still to come: file protection (the app's) and the Credential Exchange calls; the backup's file type: "Screen models: import, export and restore" holds `Apps/project.yml`'s exported type to `ExportKind`'s identifier and `.watchwordbackup` extension, on both apps, and fails if a document type is registered (architecture §14.1) |
@@ -82,7 +88,8 @@ Each test is written once against `VaultSession` and once as an XCUITest where U
   fingerprints, B fills password + TOTP, B edits the password, A observes the change after sync, A
   revokes B, A rotates automatically, B's client fails closed on the new version.
 - **E2E-S4 Shared library.** Same as S3 with PIN and card number inserted via the text-to-insert
-  handler, and with B holding `read-only` (B's edit is refused locally and by the transport fake).
+  handler, and with B holding `read-only` (B's edit is refused locally and by the transport fake). The read-only
+  step tests the build as it is; it goes with ADR 0011's decision 4, when B becomes a member who writes.
 
 Lifecycle flows also covered end to end: onboarding with Emergency Kit confirmation, second-device
 enrolment via Secret Key entry, password change, device loss recovery, account deletion, export
@@ -550,7 +557,8 @@ against `CredentialProviderModel` with `FakeCredentialVault`:
   Lamport check rejects regression.
 - Former member: after revocation, replaying their old wrapped key cannot decrypt new versions;
   their pushed segments are rejected by remaining members.
-- Read-only member's writes are rejected by the transport fake and never merged.
+- Read-only member's writes are rejected by the transport fake and never merged (the build as it is; retired with
+  ADR 0011's decision 4, which removes the read-only role).
 - Two admins remove each other concurrently → deterministic outcome, no vault lock-out.
 - Vault sharing codes (ADR 0010, its security analysis), "sharing and membership": an adversary in the middle of two
   sessions it runs back to back, in either interleaving, gets codes that do not match and evidences nothing
@@ -1021,8 +1029,19 @@ later edit still supersedes); removed note lines planted under the IDs of anothe
 merges the record; canonically equivalent spellings of one value; stamps whose vector omits their own revision; cyclic, dangling,
 self-anchored and repeated note lines and a chain thousands deep; values filed under groups they do not belong to,
 unknown groups and second spellings; repeated field IDs, devices and stamps, and stamps that claim to supersede each
-other; records at the payload limit full of mutually incomparable values, or of copies of one note-line ID, under a
-time limit; a clock naming thousands of devices, deleted (the tombstone must still be accepted); the semilattice laws
+other; records at the payload limit full of mutually incomparable values, of vectors naming hundreds of devices
+(incomparable, or each covering the next), of values sharing one vector, of values beside as many discards, or of
+copies of one note-line ID, the cost of merging, resolving, editing and deleting them counted (`MergeWork`: lines,
+coverage checks and their walks, everything else read and written) against stated bounds and against a record twice
+the size, never timed, on records an eighth of the payload limit's size (the nightly run adds the payload limit; each
+record at the limit is merged once, for what it must keep), the copies' join held by a lower bound on what it charges,
+the counts the same whatever order a set iterates in (`countsDoNotDependOnHashOrder`: vectors of equal weight, built
+in every order into sets laid out differently; `coverageOrderIsCanonical`: the order they are tried in is weight, then
+`CanonicalWriter` bytes, for every permutation), and the module's sources read to hold that a counter is made only at
+an entry point, spelt `MergeWork()`, that a counted step charges only its caller's (`work: &work`, never a copy,
+another name or a new one), and that every use of an entry point, call or reference, passes one on
+(`countedWorkHasNoBypass`, with the bypasses it must refuse in `sourceCheckFlagsBypasses`; a helper that charges
+nothing is not seen); a clock naming thousands of devices, deleted (the tombstone must still be accepted); the semilattice laws
 and "no honest value dropped unless a value of its group claims to supersede it" on randomly corrupted records
 (widened nightly); erasure summaries that overflow, lie or do not decode; and records that open to different items.
 `mergeOverThePayloadLimit` checks that the engine quarantines a version it cannot merge and carries on with the
@@ -1256,6 +1275,40 @@ Known answers for the formats (records, hashes, a leave request, published bundl
 an independent Python implementation (`SharingKnownAnswerTests`). Still to come with integration: the same
 adversaries against `VaultSession` and `SyncEngine` (a former member's *segments* refused in `SyncKeyring.verify`,
 read-only writes refused by the transport fake), and anything that depends on the device registry.
+
+**ADR 0011's band sync, phase 1 (prototype, not wired into `VaultSession`)** (`AdversarialBand*Tests.swift`, suite
+"Adversarial: sync state (prototype)", over the fakes of `WatchwordTestSupport`, so these show that each check is made,
+in order, against the right expectation; the cryptography is the log engine's and PR #25's). Each test names its
+adversary: A1 (the store: bands moved, relabelled, replayed, withheld, rolled back, duplicated, tampered with, oversized
+or unreadable; `AdversarialBandSyncTests`), a trusted device of the account that signs junk under its own name (records
+a band should not carry, P6; versions far above anything held, U5), and a revoked device's bands written or served after
+the revocation (P7). By file: `AdversarialBandAdmissionTests` (a version that does not open is kept aside for its bytes
+only where the merger says the bytes are at fault, K4-1; a merger's or keyring's failure of its own is never taken for
+the bytes'; the share of versions not yet opened), `AdversarialBandFitTests` (an own band's size and fit at the shipped
+constants, R7-1, R7-4), `AdversarialBandOwnCopyTests` (when a publish may judge an own band too large from the store
+alone, R9-1), `AdversarialBandStashTests` (what a device that passes a kind over keeps, writes on and joins, R5-1 to
+R5-6, and every exit from a slot), `AdversarialBandUnopenedTests` (a version this device has not opened is never written
+under its signature, R10-1; a slot keeps an entry until it joins, for any carrier, R20-1; a former device ID's band,
+R20-3; registry reads that wait or fail part-way, R20-2, R20-4; and a band refused for a version this build cannot open
+is read again once the merger's admission moves, the item merger's derived from the codec, merge gate M1).
+`AdversarialVaultSyncTests` in "sync with real keys" checks the production sealer's side: only the row's own failures
+are `doesNotOpen` (K4-1, R10-2, R11-4), the band merger's admission epoch is `ItemCodec.admission`'s, with the envelope
+cap `openItem` enforces (M1), and admitting a version stores nothing and leaves the session's write clock where it was
+(`admissionLeavesTheWriteClock`, merge gate r3: S62's failure in the band merger). "sync state (prototype)" also shows
+the refusal epoch holds every value a refusal is checked against (`refusalEpochHoldsEveryInput`, merge gate r3).
+`AdversarialVaultBandKeyringTests`, in "sync with real keys", runs the band engine over the production keyring
+(`VaultBandKeyring`, built in PR #25) with real keys and stores: its refusals, stops and registry reads (review K1 to
+K10; a registry the store cannot read is a `StorageFailure` or a stop, never an empty answer, K10-1; a vault the
+account's directory does not list stops the sync before listing, or defers the band part-way, and its own band is
+neither refused, remembered nor written over, `unlistedVaultStopsAndNeverRefusesTheOwnBand`, merge gate r1 on PR #25,
+finding 2); the band adapter's merger answering the codec's admission epoch (M1), and the stored refusal epoch laid out as the
+engine builds it, the keyring's part after its length (merge gate r1 on PR #25, finding 3; that the length keeps two
+splits of the same bytes apart is "Band sync engine: the refusal epoch's layout") and holding the keyring's own
+refusal inputs (`bandAdapterAdmissionEpochIsTheCodecs`, merge gate r3's item 12; the inputs themselves in "Vault
+session: the band keyring", `keyringRefusalInputsMoveTheEpoch` and `keyringRefusalInputsAreTheValuesEnforced`);
+and a version the band engine admits out of reach leaving the write clock (`bandAdmissionLeavesTheWriteClock`, r3's
+item 11). The finding-by-finding record, and what is accepted for phase 2, is
+ADR 0011's "Phase 1 status"; the package-level suites are in §3 (F7.x band sync).
 
 ### 6.5 Interchange (milestone 7)
 - Zip-slip entry names, nested zip bombs beyond the ratio cap, 1PUX with 10^6 items, CSV cells
@@ -1572,7 +1625,103 @@ finding. `mise run fuzz` builds it with `-sanitize=fuzzer`, splits its time budg
 reads the committed seeds in `Fuzz/Corpus/<target>` and writes findings to `artifacts/`. Built without the
 sanitiser the same executable replays inputs (`WatchwordFuzz replay <target> <file>`), which reproduces a
 finding on any toolchain, and mutates a corpus blindly; the task falls back to that, with a warning, where
-the toolchain has no libFuzzer runtime (`--require` fails instead). Item payloads are JSON decoded by
+the toolchain has no libFuzzer runtime (`--require` fails instead).
+
+The time budget is a bound on the run, in both modes: `mise run fuzz --max-total-time <T>` ends within `T` plus the
+builds plus a bounded overrun a target, whatever the runner's speed. Each target stops at its share of `T` by a clock,
+never after a count of inputs: an input of `amplify` costs several thousand times one of `csv` (about 21 ms against
+about 6 µs on a Mac runner, in the fallback), and the count the fallback once derived from the budget (2,000 a second)
+ran `amplify` alone for 78 to 86 minutes, so on one commit the nightly job passed in 81 to 90 minutes on eleven nights
+and was cancelled at its 90-minute limit on nine (a twenty-first run was cancelled at 15 minutes with the rest of its
+workflow, and ended neither way). The two modes read different clocks at different times: the fallback reads a
+monotonic clock (`ContinuousClock`) before every input; libFuzzer reads the wall clock (`system_clock`) between batches
+of inputs, as below. An input that runs past the per-input timeout (30 seconds, libFuzzer's `-timeout`) is a finding in
+the fallback as under libFuzzer, written to `artifacts/<target>-timeout-…`. The overrun differs by mode. In the fallback
+a watchdog thread ends the process when an input is still running 10 seconds after the timeout, so once its corpus has
+replayed a target ends within its share plus 40 seconds; the input it ends is named (a corpus seed with its path, or a
+mutation with its number), because a hung input never returns to be written out. The corpus replays in full whatever
+the share, because it is the regression check, each seed under the same 40-second bound; the bound above leaves it out
+because today's corpora (at most 8 seeds, none slower than a second on a Mac runner) replay well inside a share, and
+would need restating for a corpus that does not. Under libFuzzer the overrun is larger, because neither limit is checked
+before every input (compiler-rt at llvm-project `eec153d7cb0fd334d6e1f71d66bbfa3619333809`, `compiler-rt/lib/fuzzer/`).
+The time budget is checked only between batches of up to `-mutate_depth` units, 5 by default (`FuzzerLoop.cpp:752`,
+`:900`; `FuzzerFlags.def:42`), in whole seconds of the wall clock since the process started, with a strict `>`
+(`FuzzerInternal.h:42-45`, `:52-55`, `:147`). The timeout is checked by an alarm every `timeout/2 + 1` = 16 seconds
+(`FuzzerUtilPosix.cpp:122`) that ends a unit only once it has seen 30 whole seconds, also by the wall clock
+(`FuzzerLoop.cpp:290-296`). So one unit runs at most about 46 seconds, but a batch can hold five slow units: the first
+can run just under 46 seconds without an alarm seeing 30, and, the alarms being periodic, each of the next four just
+under 32, the last ended by the alarm. Once its corpus has replayed, a target ends within its share plus 46 + 4 × 32 +
+1 = 175 seconds (the 1 for the whole-second check), about three minutes, as long as the runner's wall clock is not
+stepped during the run: a step back lengthens both the budget and the unit timeout by the step. Either way a hang is a
+finding and never a job timeout. The nightly job's 90 minutes cover the worst case of either mode: its 1800 seconds
+give each of the 16 targets a share of 112, so the fuzzing ends within 16 × (112 + 175) = 4,592 seconds (76.5 minutes)
+under libFuzzer and 16 × (112 + 40) = 2,432 (40.5 minutes) in the fallback, and the builds take about three minutes
+each (a fallback run whose targets used their shares took 32.5 minutes in all): about 83 minutes at worst. The `fuzz`
+gate of `mac-run.yml`, the same run, has the same 90 minutes for the same reason.
+
+That bound costs the fallback most of its nightly work on `amplify`, the target built to find a cost out of proportion
+to its input, and the trade is accepted: an equal share of the time for every target is what bounds the job, so the
+target whose inputs cost most gets the fewest. The old count gave every target 240,000 mutations with the fifteen
+targets of the time (1800 / 15 = 120 seconds at 2,000 a second; `amplify` took 78.5 minutes of nightly run
+46142161184), and would give 224,000 with today's sixteen. In its 112 seconds `amplify` now runs about 5,000, 5,241 in
+`mac-run.yml`'s `fuzz` gate (run 48236006751), about a 46th of the old count, while `csv` runs about 19 million. A
+super-linear cost that shows only after more recipes than that goes unfound by the fallback. Weighting the shares
+towards `amplify` buys back only part of it within the 90 minutes above: all 1800 seconds would run about 84,000, a
+third of the old count, which alone took 78.5 minutes.
+
+The fallback's mutations are a sequence fixed by `--seed` and the corpus they are drawn from (the files under
+`Fuzz/Corpus/<target>`, in order), so a replay runs from the repository root on the run's commit; the budget decides
+only how far along it a run gets. Every replay it suggests is bounded by the same timeout, so a replay of a hang ends
+too: a corpus seed or a timeout artifact replays alone (`WatchwordFuzz mutate <target> 0 <seed> --timeout 30 <file>`),
+and a mutation by a count that runs the mutations before it and then it (`WatchwordFuzz mutate <target> <n + 1> <seed>
+--timeout 30 <corpus>`), which the timeout or hang message prints in full. A trap prints no count, so it replays by
+time: the same seed, which each target's log header names beside its share, for ten times the share, and the run stops
+at the trap (`mise-tasks/fuzz` has the command). The original trapped inside its share, so on a machine at least a tenth
+as fast the replay passes that point in the sequence. A trap that reproduces ends the replay as it ended the run, killed
+by the same signal; one that does not ends at the time bound with the line a run with no findings prints (`<target>:
+replayed <n> inputs, then <m> mutations (seed <seed>) in <t>s; …`) and exit status 0, so it depended on something the
+replay does not repeat. That reading needs the replay to have run the inputs it names, so `replay` and `mutate` refuse a
+path that names none, with exit status 2 and the path before any input runs: one that does not exist, or a directory
+with no file directly inside it (empty, or holding only subdirectories, as an unzipped download can). A file is one
+input whatever its length. A replay run from the wrong directory, or against an artifact laid out differently, fails by
+name instead of running nothing and passing. So the tool's exit status says how a command ended, and `mise run fuzz`
+reports each target that failed by it, in the mode that ran it, with the files its run wrote to `artifacts/` (those
+changed after the target began) or "nothing written". In the fallback, 1 is a finding (an input past the timeout is
+written out, one the watchdog ended only named), 2 a refusal (nothing ran), and death by a signal a trap, which writes
+nothing, so its line carries the replay by time. Under libFuzzer, which prints no replay command, 70 is a timeout, 71
+out of memory and 77 a crash, each written out first: libFuzzer writes its current-input buffer whatever is running
+(`DumpCurrentUnit` skips only a buffer never allocated, and the constructor allocates it, `FuzzerLoop.cpp:160`,
+`:176-189`), so with no input running it writes an empty file. Its memory check runs on a thread once a second
+(`FuzzerLoop.cpp:313-325`, `FuzzerDriver.cpp:314-321`), so an `oom-` file is the input running when it noticed, not
+necessarily the one that grew the heap, and between inputs it is the empty `oom-da39a3ee…`; the task marks an empty
+file libFuzzer wrote as "the empty input, or no input was running". 72 is SIGINT or SIGTERM (`FuzzerLoop.cpp:270-277`),
+reported among the other failures with that meaning, and 1 an error of libFuzzer's own. It dies by a signal, writing
+nothing, when it has no handler for the signal (SIGKILL) or its handler cannot run: libFuzzer keeps `SA_ONSTACK` only
+where it was already set (`FuzzerUtilPosix.cpp:83-86`), and with no ASan and Swift's backtracer off nothing sets up an
+alternate signal stack, so a stack overflow, a plausible bug in the nested JSON of 1PUX or CXF, dies by SIGSEGV. One
+`::error::` line each for findings, refusals, crashes and other failures; any of them fails the run, and a refused
+target is never called a finding with inputs in `artifacts/`. A count larger than any run reaches would replay a
+reproducible trap as well, but when nothing traps it does not end in any useful time (about 21 ms an input of
+`amplify`). The fallback's time rules are tested without building the harness: `test:scripts` compiles the file that
+holds them (`Fuzz/Sources/WatchwordFuzz/Mutate.swift`) beside a stand-in target, which runs `mutate` on a fake clock
+(`RunClock`) that moves only by the milliseconds each input spells and has the watchdog's thread decide on every new
+time before the input returns, so every outcome and every duration printed is exact under any load. It checks the
+parsing of budgets and options, the watchdog's grace of 10 seconds (in the run built by the initialiser `mutate` uses; the other
+tests shorten it), the exit statuses (the driver runs `mutate` through the same two functions `WatchwordFuzz` does,
+`mutate(target: arguments:…)` and `exitStatus(of:)`: 0 passed, 1 a finding, 2 a refusal or bad arguments), a path that
+names no input refused before any input runs, a time budget spent exactly (twenty inputs of 100 ms in two seconds,
+then the run ends) and overrun by at most the input under way, a long run of quick inputs left alone by the watchdog,
+the timeout and the watchdog's limit to the millisecond (an input of exactly the timeout passes, one a millisecond over
+is a finding, one at timeout plus grace is ended), a slow seed written out, a hung seed and a hung mutation ended and
+named with their replay commands, and a replay by count ended in the same way. One test runs on the tool's own clock
+and lets the watchdog end an input that truly never returns, about a second (the exception recorded in §2). A run still
+going after 30 seconds has hung and fails its test by name instead of hanging the job; that guard decides no pass. And it runs `mise-tasks/fuzz` itself against a stand-in `swift`, `swiftc` and harness, and pins each target's
+fallback call to a time budget (`mutate <target> <share>s <seed> --timeout 30 --artifact-prefix artifacts/<target>-
+Fuzz/Corpus/<target>`), the line whose count form caused the timeouts, and how it reports targets that fail in either
+mode, by status and by the files written (an earlier run's files are not this run's; an empty file libFuzzer wrote is
+marked as one; libFuzzer's 72 and a death by SIGSEGV each have their line) [`Tests/ScriptTests/test_fuzz_fallback.py`].
+
+Item payloads are JSON decoded by
 Foundation after authentication (§5), so there is no CBOR item decoder to fuzz; the canonical CBOR encoder
 has no decoder at all.
 
@@ -1927,8 +2076,12 @@ run, and its strict build skips with a warning on a compiler older than Swift 6.
   behind; round 4's: mutants `a` and `a-swift-testing` on real output, two at a time, each judged and kept from files
   of its own (`mutant-<n>-<name>.*`, n its place in the file), and names equal ignoring case refused); and
   `cloud-setup.sh` with stand-ins for `curl` and `gpg` (a tarball that does not verify installs nothing and tries
-  nothing else). The job then runs the three audits that need no build, the last failing on a known-flakes entry
-  more than 14 days old [`lint`, `test:scripts`, `audit:actions`, `audit:mise-pins`, `audit:known-flakes`].
+  nothing else). The tests also compile the fuzz fallback's time rules with `swiftc` beside a stand-in target on a
+  fake clock (§6.8; the one script test that needs a compiler, skipped without one except under GitHub Actions), and
+  run `ci:gate fuzz` against a stand-in `mise` (the failure summary carries the lines that name a slow or hung input,
+  and those that sort the targets into findings, refusals and crashes). The job then runs the three audits that need
+  no build, the last failing on a known-flakes entry more than 14 days old [`lint`, `test:scripts`, `audit:actions`,
+  `audit:mise-pins`, `audit:known-flakes`].
 - `app-tests`: `xcodebuild test` for the macOS app and the iOS simulator on `xcode-27`: one leg for macOS, and the
   iOS UI tests split over four legs that run side by side, because one simulator running them all took longer than a
   job may: the tour; `ImportExportTests`; `VaultSharingTests` and `DeviceRevocationTests`; and the rest (the other

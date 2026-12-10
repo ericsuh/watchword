@@ -70,11 +70,11 @@ shown as a conflict, and an edit that changes only the spelling is an edit. Hash
 (values equal byte for byte are canonically equal, so hash alike). A `Set<String>` (tags, excluded hosts) still holds
 one spelling of a member; comparing two of them compares the spelling each holds.
 
-**Canonical form.** `ItemState.init(_:origin:)` reads an `Item` and `ItemState.item` writes one, and the round trip is
-the identity on everything `ItemMerge` produces: the shown value of each group is a fixed function of its register (a
-deletion first, then the latest revision, then a fixed total order), conflicts and retained values are sorted in that
-total order, `fields` is the present fields in the stored order followed by any it does not list by ID, `notes` is the
-visible lines in document order, the history is sorted. So equal states have equal stored forms, and
+**Canonical form.** `ItemState.init(_:origin:work:)` reads an `Item` and `ItemState.item(work:)` writes one, and the
+round trip is the identity on everything `ItemMerge` produces: the shown value of each group is a fixed function of its
+register (a deletion first, then the latest revision, then a fixed total order), conflicts and retained values are
+sorted in that total order, `fields` is the present fields in the stored order followed by any it does not list by ID,
+`notes` is the visible lines in document order, the history is sorted. So equal states have equal stored forms, and
 `merge(a, a) == a` for anything this code wrote. Orders that break ties use `CanonicalWriter`, a length-prefixed
 encoding that is injective and does not depend on hashing order, a locale or a JSON encoder.
 
@@ -339,7 +339,60 @@ group, none superseding another and no two of equal weight (the worst case for t
 of a second — less than encoding and decoding the same payload as JSON takes. Copies of one note-line ID are joined
 in one pass, gathering every distinct text piece once and sorting once: folding them in one at a time re-split and
 re-sorted the text so far at each step, so a record holding 8,000 copies of one ID cost about 13 s of CPU every time
-it was read (Y32). The adversarial suite merges both kinds of record under a time limit. The laws forbid truncating instead: "keep the first *k*" is not associative.
+it was read (Y32).
+
+The adversarial suite asserts this cost as counted work (`MergeWork`), never as time, which measured the machine's
+load as much as the merge. There is one implementation of each step and it takes the caller's counter: a counter is
+made only by a public entry point (`ItemMerge.merge`, `stamped`, `resolve`, `settle`, `canonical`, `NoteText.ordered`,
+...), which makes one and calls the counted function, and no counted function uses an entry point except in a call
+that passes its counter on. The suite reads `Sources/WatchwordSync` to hold both rules, since a step that called an
+uncounted copy of itself did its work off the books with every count in bounds (review of PR #31), as did one that
+held an entry point by reference and called it later (`let union = NoteText.merge`, round 2): a use of an entry point
+that is not a call, qualified (`Self.`, `NoteText.`, `ItemMerge.`, `ItemState.`) or bare where the file binds no value
+of that name, is refused too. So is any counter a counted step charges but its caller's (round 3: the reading saw only
+the text `MergeWork()`, so `.init()`, `MergeWork.init()` or a copy of the caller's counter did the step's work off
+the books): the type is named only as the parameter `work: inout MergeWork`, as `MergeWork()` in an entry point and
+in its charges (`MergeWork.sorting`, `MergeWork.steps`); in a counted step the name `work` appears only as `&work`, as
+a count (`work.valueSteps`, not `work.self`) and as a label, never bound, copied or passed by value; and every `work:`
+argument there is exactly `&work`. The suite checks that the reading refuses each such bypass in snippets
+(`sourceCheckFlagsBypasses`). What is counted:
+
+- *note lines*: each line read, given to the ordering, placed, popped and checked for a cycle; each copy and text
+  piece joined; each line an edit splits and compares, and each cell of its table; each line written out as text;
+- *coverage checks* within one set of values (reading, applying a deletion) and between two (joining), each step of a
+  check's walk over the two vectors, and each vector entry laid out for them;
+- *everything else an item holds*, read, joined, edited, resolved and written: a step per group value, field, stamp,
+  conflict, retained value, discard, field-order ID, history entry and writer, one per entry each time a vector is
+  clamped, unioned or joined, and each sort.
+
+Deliberately not counted: a sort's comparisons (it is charged *n*⌈log₂ *n*⌉, since the number of comparator calls
+depends on the order hashing lays the input out in, and a count that differed between runs would bring back the flake
+a clock had), and what one comparison, hash or copy of a value costs, which is the value's size, charged when it was
+read; decoding the payload; and work of fixed size (the eight attribute groups). The bounds: each pair of distinct
+vectors of a group is checked at most once, each check walks at most both vectors, ordering and joining lines stay
+within *n* log *n* of the lines and text pieces, and everything else is at most six steps per part of the item, up to
+sorting. On a record twice the size every count grows at most 2.5 times and the read's checks at most 4.5 times
+(pairwise, no worse), for the merge, a resolution, an edit and a deletion applied; the walks are held to their bound
+only, since a walk's length depends on how the two vectors' devices interleave, except on a record whose vectors all
+name the same devices, where it must grow with them and no faster. The counts are exact functions of the record: no
+count may depend on the order a set or dictionary iterates in, which differs between runs and between sets holding
+the same elements. The coverage checks stop at the first vector found to cover, so which check finds it depends on
+the order the vectors are tried in; they are tried heaviest first and, between vectors of equal weight, in the order
+of their `CanonicalWriter` bytes (`ItemState.heaviestFirst`), and each walk goes through both vectors' devices in
+byte order (`ItemState.Packed`). Until that tie-break, two vectors of equal weight were tried in hash order, and three
+vectors could cost two checks in one run and three in the next (review of PR #31, round 3). The order decides only
+which check finds a cover, never whether one is found: a vector is covered only by a heavier one. So the records
+need only be large enough for a pairwise or quadratic step to outgrow the linear ones: the counted checks run
+on records an eighth of the payload limit's size and twice that, and the nightly run (`WATCHWORD_LONG_TESTS`) repeats
+them at the payload limit and twice it; each record at the payload limit is merged once in every run, for what the
+merge must keep. (At full size, the doubled records made the suite the longest step of the slowest CI leg.) The counts
+see only what is charged: a new loop over the item's parts that charges nothing is invisible to them, and the source
+check holds the plumbing (who makes a counter, who passes it on), not the charging, so a review of a new step asks what
+it charges. For Y32's step alone there is a lower bound as well: a merge of copies of one line ID charges at least what
+joining them does, so a fold of them that does the join off the books fails it. Counting found one step that was
+not linear: an edit of a group retained each superseded value after recomputing the coverage of the group's discards,
+so a record with thousands of each cost their product; the coverage is now computed once per group. The laws forbid
+truncating instead: "keep the first *k*" is not associative.
 
 ## 7. How this is checked
 
@@ -353,6 +406,7 @@ it was read (Y32). The adversarial suite merges both kinds of record under a tim
 | The write cut over merged state (§9) | `LongRunningLateWriteSimulationTests` | Four devices, one of whose account loses its permission part-way, its later writes made both through `stamped` and as a modified client that names no writer. One device holds late versions aside as they arrive, two merge everything and rebuild at the end from what counts; all three hold the same item, nothing in it is late (against ground truth kept apart from the metadata), and no version of a device that had merged nothing late is held aside. Widened nightly. |
 | Arbitrary metadata | `AdversarialItemMergeTests` | The laws on corrupted records, with canonically equivalent spellings and stamps that omit their own revision among the values, and with every update (edit, resolution, deletion) checked to contain the hostile version it was made on; absurd counts; cyclic, dangling and repeated lines, and removed lines planted under a device's next IDs; values under wrong groups; records at the payload limit, of incomparable values and of copies of one line ID; hostile erasure summaries; a clock naming thousands of devices, then deleted; two versions whose merge is over the payload limit, at the engine. |
 | The engine around it | `LongRunningSyncSimulationTests`, `SyncMergeCaseTests` | N devices, partitions, an eventually consistent store, locks, rollbacks. |
+| The same merge over bands (prototype, ADR 0011 phase 1) | `LongRunningBandSyncSimulationTests` | Devices exchange their joined state in band files (`BandSyncEngine`) through a store that drops, repeats, reorders and freezes listings and races writes; fresh readers then fold the current bands with random earlier versions, in random subsets and orders. A device is revoked part way through each run (two in a long run); what a trusted device held of its work must survive, and no device or reader fetches its bands after the revocation (fetches are counted per name). Devices of the earlier version pass scan status over into their stash, side by side; one upgrades part way through; every observation a trusted device held at a revocation, in its store or its stash, is held by every device and every reader of either version (a stash counts whichever carrier's entries it keeps, so this alone does not show a hand-on). The hand-on is shown by a device M that plants entries of a kind nobody carries and is revoked: those of its small band that a trusted device kept must reach every fresh reader, which only the devices' hand-on can bring. Merges of a changing quarter of the records fail until the end, so versions are carried beside the store's rows in every run (asserted); in run 2 M also fills a band to just under a limit every client uses, so hand-ons are fitted and deferred (asserted), and every device keeps what it deferred; in run 3 one device's stash share is smaller than M's band, so its stash overflows (asserted) and that device is left out of the observation checks. Without permanent deletion every reader holds exactly the devices' items; with it, the erasures are the same everywhere, nothing saved of an item nobody erased is missing, and all agree once kept versions are republished (§5; ADR 0011's open question 1). |
 
 While writing them, each defence was removed in turn (same-value writes collapsed, discards not recorded, the stored
 order dropped, the old supersession rule, group checks off, clamping off, the line join made one-sided) and a test

@@ -268,6 +268,109 @@ is why this job, alone in `ci.yml`, has `actions: read` (`07-supply-chain.md` §
 attempt's listing, which in that run's attempt 2 listed every job, the ones carried over included; GitHub's REST
 description does not say so, and if a later attempt ever listed less, the gate would fail, not pass.
 
+A job cancelled with no runner and no step tested nothing, so it fails the gate like any other, but the gate names it
+apart: a job listed as `completed`, `cancelled`, with no `runner_name` and no steps "never ran". A job that had a runner
+or ran a step is never put there. Three causes list such a job exactly alike: GitHub never gave it a runner (the job's
+page says "The job was not acquired by Runner of type hosted even after multiple attempts"), a newer push cancelled the
+run while the job queued (`ci.yml`'s `concurrency` group with `cancel-in-progress`: "Canceling since a higher priority
+waiting request for CI-refs/pull/N/merge exists"; a re-run of an older run of the branch joins the group too, and
+cancels this run the same way), or a person cancelled it. The first wants the failed jobs re-run; the second, when the
+canceller is a newer run, must not be re-run, since that spends up to twelve macOS jobs on a commit nobody wants and,
+rejoining the same group, is likely to cancel the newer run. Only the annotations tell the three apart, and reading them
+needs `checks: read`, which the job does not have and was not given for words alone.
+
+The gate often starts before the jobs API has caught up with a cancel: GitHub counts `needs:` done once the run is
+cancelled and starts `Required checks` (`always()`) at once, while the listing still shows some of the cancelled jobs
+`queued` for a few seconds. The gates of runs 48088235848 and 48065231941 saw eight jobs queued and four cancelled, as
+did 48232841801's (job 148071589333; the API lists all twelve of each cancelled since). Since every job is in `needs:`,
+a job listed unfinished with no runner and no step is one the run was cancelling: it "had not started when this check
+ran", tested nothing, and is named so in a line of its own among the jobs that never ran, not as a failure ahead of
+them. A job unfinished on a runner is a failure line like any other.
+
+So when a job of the run was cancelled or is not `completed`, the gate asks two more questions it can answer with
+`actions: read`: this attempt (`actions/runs/{id}/attempts/{n}`: its workflow and its head repository and branch), then
+the workflow's runs of that branch (`actions/workflows/{id}/runs?branch=...`), for another run of the same head
+repository, branch and kind (pull request, or push and dispatch) that is newer than this one. A superseded run always
+has one, and with one listed the gate says the run is superseded, there is nothing to re-run and which run counts (the
+greatest such ID listed), whatever cancelled the jobs. A superseded run always has a job cancelled or unfinished in the
+gate's listing (the newer run cancels whatever had not completed); a run whose every job completed, none cancelled, was
+cut short by nothing, so its failures are its own and the gate asks nothing more. "Newer" is by run ID, which a run
+keeps through every re-run, and never by a time: GitHub's REST description says of `run_started_at` "The start time of
+the latest run. Resets on re-run.", and the attempt endpoint's `created_at` is the attempt's (run 43819230576: 06:47:44
+for attempt 1, 07:56:57 for attempt 2, while the run's own is 06:47:44). Ordered by either, re-running an obsolete run
+reverses the answer: the current run, cancelled by the old one's re-run joining the concurrency group, would be told it
+was superseded by the old one, and a re-run of an obsolete run made after a newer run started would be told no newer run
+exists and to re-run. GitHub does not document that IDs grow with creation; in the window below, no run with a higher ID
+was created before one with a lower ID (452 runs, every workflow), and 129 pairs of runs adjacent by ID share a creation
+second, which a time order would leave tied. Matching kind, head repository and branch name is not the same as the
+concurrency group, which is keyed on the ref (`CI-refs/pull/N/merge` for a pull request): it is wider in one way, since
+a newer run of another pull request from the same head branch counts too, which can only make the gate say "superseded"
+where a re-run would have helped, and narrower in another (a renamed head branch, below). A run whose head repository or
+branch the API does not give (a deleted fork) matches nothing. GitHub does not document the order of that listing either
+(newest first today), so no verdict rests on it. A newer run on the page shows this run superseded in any order. The
+gate reads one page of 100 and says no newer run is listed, or names the one that counts, only when that page is the
+whole listing: it holds at least the answer's `total_count` different runs (a run listed twice counts once), this run
+among them. Otherwise a branch with more runs than a page could, listed oldest first, show this run and 99 older ones
+and keep every newer run on the next page. With a newer run on a page that is not the whole listing, the gate says the
+branch's newest run of the same head repository and kind counts, that one or one created after it. No branch has come
+near a page: on 2026-12-09 the busiest branches had 73, 45 and 25 `ci.yml` runs and `main` 20
+(`actions/workflows/{id}/runs?branch=...&per_page=1`, `total_count`), so reading every page would add requests and a
+bound of its own for a case that has not arisen, where saying it cannot tell advises nothing wrong.
+
+Three more things stand between "no newer run is listed" and "there is no newer run", and GitHub promises none of them,
+so the gate says only the first. The `branch` filter must match pull request runs at all: GitHub's REST description
+documents it only as "the name of the branch of the `push`", and the gate uses it to list `pull_request` runs too. If it
+stopped matching them, this run would be missing from the page, and the gate would say it cannot tell, which advises
+nothing wrong. The listing must be current when the gate reads it: the REST description counts `branch` among the
+parameters of a search (those with the 1,000-result cap), and the gate reads it about 3 s after a superseding run is
+created. If that listing lags, the page is whole by its own `total_count`, this run is on it, and the newer run is not.
+And the newer run must carry this run's branch name: the concurrency group is keyed on the pull request's ref, the match
+on the stored `head_branch`, so if a pull request's head branch is renamed while this run queues, the next push's run
+has the new name and `branch=<old name>` never lists it. Either of those last two gives a superseded run the verdict
+below and its advice to re-run, which spends up to twelve macOS jobs and, rejoining the concurrency group, cancels the
+newer run. So the verdict says a newer run is not listed, never that there is none, and its advice to re-run asks the
+reader to look at the pull request or branch for a newer run first. So far the listing has kept up: three of three
+superseded gates on this pull request's branch (check runs 148080969618, 148090769755 and 148102025480) named the run
+created about 3 s before; no rename has been tried against a live run. A possible later refinement, for a `pull_request`
+run: also call the run superseded when this attempt's `pull_requests[]` holds an entry whose `head.sha` differs from the
+run's `head_sha`, which does not depend on the listing. GitHub's REST description says those entries "do not necessarily
+indicate pull requests that triggered the run", so it could only add a "superseded", never take one away.
+
+With no newer run listed, and only jobs that never ran or had not started failing (every other job passed and every job
+is listed), the first error says that no newer run of the workflow is listed for the branch, so no newer push the gate
+can see cancelled them, names runner capacity, a re-run of an older run of the branch and a person's cancel, with the
+words on the job's page, and, no newer run being listed, says to re-run the failed jobs unless someone cancelled the run
+on purpose or the pull request or branch shows a newer run; it says "every other job succeeded" only when one did, and
+"no job of this run ran" when none did. If either request fails, this attempt's head repository or branch is missing,
+the listing gives no `total_count`, the page is not the whole listing, or it lacks this run, it names all three causes
+(runner capacity, another run of the branch, a person), each with its page's words or its remedy, says which of those
+six things kept it from looking, in words true of that case alone, and says it cannot tell. That run-level line comes
+first, before any job's, and the step prints ten errors at most: GitHub makes annotations, which the check and the run's
+summary show, of a step's first ten error lines only
+(https://github.com/actions/toolkit/blob/main/docs/problem-matchers.md, "10 error annotations ... per step"), and the
+rest stay in the log. Run 48228476556, superseded, printed two lines for each of its eleven jobs that never ran before
+saying so, and its check showed ten lines about five jobs and not the one that mattered. With no diagnosis, the
+run-level line is "Not every job of this run succeeded". After it comes one line a job (a job that ran and failed, or a
+job missing or unknown, ahead of one that never ran or had not started), nine at most, or eight and one saying how many
+more there are; every job's line is in the step's log once, and the run-level line and every job's line are in the job
+summary. The words change nothing about what passes: the questions are asked only once the step has failed, and it exits
+1 after them whatever they return.
+
+The figures behind this, from the REST API (`gh api`), for runs created 2026-11-06 to 2026-12-07 inclusive, UTC
+(`actions/runs?created=2026-11-06..2026-12-07`, 452 runs of every workflow), each run's `jobs?filter=all`, and the
+check-run annotations of every job listed `completed`, `cancelled`, with no runner and no steps (113): 23 were "not
+acquired" (17 in `ci.yml`, 10 of those the `macos-15` floor leg; 2 in `security-nightly.yml`; 4 CodeQL), after 15 to 70
+minutes in the queue; 87 were cancelled by a newer push; 3 by a person or a bot. The window had 20 re-runs (the sum of
+`run_attempt - 1`), 9 of them of a `ci.yml` run whose attempt 1 had a not-acquired job. Of the 39 `ci.yml` attempts with
+such a job, all 25 with a newer-push cancel had a newer run (by ID) of the same head repository and branch, created
+before `Required checks` started; the 10 with only not-acquired jobs and no later push had none; in 4 more (3 not
+acquired, 1 a person's cancel) a newer push came before the gate ran, so there "superseded" is the remedy, not the
+cause. Read by `run_started_at` as the API gives it now, 6 of those 25 have no newer run started before the gate,
+because their superseding runs were re-run later (43818944783's, 43819230576, was created at 06:47:44 and now reads
+07:56:56, attempt 2): the reversal that ordering by ID avoids. Nothing in the repository can give a job a runner: the
+words are there so that a run is re-run at once when it should be, never when the gate has seen it superseded, and so
+that nobody looks for a flaky test in either.
+
 The
 individual jobs still show as their own checks on a pull request; they are not listed here because
 their names carry the runner and Xcode (`Package tests (Xcode 27 / macOS 27)`), and a required

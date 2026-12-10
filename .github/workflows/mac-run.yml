@@ -19,7 +19,7 @@ on:
       gate:
         description: The gate to run (a mise task)
         type: choice
-        options: [test, "test:adversarial", build, "build:strict", lint, "app:test", "app:release", "app:screenshots", check]
+        options: [test, "test:adversarial", build, "build:strict", lint, "app:test", "app:release", "app:screenshots", fuzz, check]
         default: test
       filter:
         description: "test: a swift test --filter regex. app:test (ios/macos): an -only-testing identifier. Empty for all"
@@ -88,7 +88,9 @@ jobs:
       inputs.repeat != '' && format(' --repeat={0}', inputs.repeat) || '' }} (Xcode ${{ inputs.xcode }})
     runs-on: ${{ inputs.xcode == '16.4' && 'macos-15' || 'xcode-27' }}
     # ci.yml and screenshots.yml give each platform its own 60-minute job; `all` runs both here, one after the other.
-    timeout-minutes: ${{ startsWith(inputs.gate, 'app:') && inputs.platform == 'all' && 120 || 60 }}
+    # `fuzz` is the nightly's run and gets the nightly's 90 minutes: docs/04-test-plan.md §6.8 bounds it at about 83
+    # under libFuzzer (16 targets x (112 s share + 175 s overrun) plus two builds), past 60.
+    timeout-minutes: ${{ startsWith(inputs.gate, 'app:') && inputs.platform == 'all' && 120 || inputs.gate == 'fuzz' && 90 || 60 }}
     permissions:
       contents: read
     steps:
@@ -140,4 +142,5 @@ jobs:
             adversarial.log
             TestResults
             Screenshots
+            artifacts
           if-no-files-found: ignore

@@ -13,7 +13,7 @@
     enum Replay {
         static func main() {
             let arguments = Array(CommandLine.arguments.dropFirst())
-            do {
+            let status = exitStatus {
                 switch arguments.first {
                 case "list":
                     for target in FuzzTarget.allCases {
@@ -29,42 +29,23 @@
                     }
                     print("\(target.rawValue): replayed \(inputs.count) inputs")
                 case "mutate":
-                    guard arguments.count >= 5, let runs = Int(arguments[2]), let seed = UInt64(arguments[3]) else {
-                        throw Usage()
-                    }
+                    guard arguments.count >= 2 else { throw Usage() }
                     let target = try target(arguments[1])
-                    let corpus = try files(under: Array(arguments[4...])).map(\.bytes)
-                    for bytes in corpus {
-                        target.run(bytes)
-                    }
-                    var mutator = Mutator(seed: seed, corpus: corpus)
-                    for _ in 0..<runs {
-                        target.run(mutator.next())
-                    }
-                    print("\(target.rawValue): replayed \(corpus.count) inputs, then \(runs) mutations (seed \(seed))")
+                    return try mutate(
+                        target: target.rawValue, arguments: Array(arguments[2...]),
+                        mutations: { seed, corpus in
+                            var mutator = Mutator(seed: seed, corpus: corpus)
+                            return { mutator.next() }
+                        }, through: target.run)
                 case "seeds":
                     guard arguments.count == 2 else { throw Usage() }
                     try writeSeeds(to: URL(fileURLWithPath: arguments[1], isDirectory: true))
                 default:
                     throw Usage()
                 }
-            } catch {
-                FileHandle.standardError.write(
-                    Data(
-                        """
-                        \(error)
-                        usage: WatchwordFuzz list
-                               WatchwordFuzz replay <target> <file or directory>...
-                               WatchwordFuzz mutate <target> <runs> <seed> <file or directory>...
-                               WatchwordFuzz seeds <corpus directory>
-
-                        """.utf8))
-                exit(2)
+                return true
             }
-        }
-
-        struct Usage: Error, CustomStringConvertible {
-            var description: String { "bad arguments" }
+            exit(status.rawValue)
         }
 
         struct UnknownTarget: Error, CustomStringConvertible {
@@ -75,26 +56,6 @@
         private static func target(_ name: String) throws -> FuzzTarget {
             guard let target = FuzzTarget(rawValue: name) else { throw UnknownTarget(name: name) }
             return target
-        }
-
-        /// The files named, and the files directly inside the directories named, in a stable order.
-        private static func files(under paths: [String]) throws -> [(path: String, bytes: [UInt8])] {
-            var found: [(String, [UInt8])] = []
-            for path in paths {
-                var isDirectory: ObjCBool = false
-                guard FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory) else { continue }
-                let names =
-                    isDirectory.boolValue
-                    ? try FileManager.default.contentsOfDirectory(atPath: path).sorted().map { path + "/" + $0 }
-                    : [path]
-                for name in names {
-                    var isNested: ObjCBool = false
-                    guard FileManager.default.fileExists(atPath: name, isDirectory: &isNested), !isNested.boolValue
-                    else { continue }
-                    found.append((name, Array(try Data(contentsOf: URL(fileURLWithPath: name)))))
-                }
-            }
-            return found
         }
 
         /// Writes one valid input for each binary format into `<directory>/<target>/`, built with the formats' own
