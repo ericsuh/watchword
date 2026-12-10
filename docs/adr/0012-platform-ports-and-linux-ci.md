@@ -1516,15 +1516,15 @@ Conventions a reviewer applies to core code; this ADR claims no proofs.
     has a stated depth limit. Arithmetic on values from input is checked or saturating, with the outcome handled.
 
 **Enforcement.** `assert-portable-core.sh` (slice 4d) checks what a scan can: D8.1; the bindings named in the core
-(`SQLiteConnection`, `SQLiteValue`, `KeychainBridge`, `LocalAuthenticationBridge`, `CoreGraphicsBridge`); the
-capability casts spelled with `any`, by the pattern `(as[?!]|[^A-Za-z0-9_]is)[[:space:]]+any[[:space:]]` (`as?`,
-`as!` and `is` to an existential), over code only (comments and string literals excluded, as for D8.1's conditionals)
-and only in the core's production sources (`Sources/<core module>`, never its tests, where #9 does not apply: the
-adversarial suite's `(… as Any) is any Encodable` checks, `AdversarialHygieneTests.swift:652-659`, are tests of the
-types, not code under the rule). The pattern cannot tell a thrown error from another value, so each error test #9 allows
-that the pattern matches (today the six `any StorageFailure` tests) is an allowlist entry; a typed-enum test spells no
-`any`, so it is never matched and never listed. Under that scope it matches seven lines today: the six `StorageFailure`
-tests and `SyncPorts.swift:136`, the last gone in slice 4b (D7); three doc comments the raw pattern also matches
+(`SQLiteConnection`, `SQLiteValue`, `KeychainBridge`, `LocalAuthenticationBridge`, `CoreGraphicsBridge`); the capability
+casts spelled with `any`, by the pattern `(as[?!]|[^A-Za-z0-9_]is)[[:space:]]+any[[:space:]]` (`as?`, `as!` and `is` to
+an existential), over code only (comments and string literals excluded, as for D8.1's conditionals) and only in the
+core's production sources (`Sources/<core module>`, never its tests, where #9 does not apply: the adversarial suite's
+`(… as Any) is any Encodable` checks, `AdversarialHygieneTests.swift:652-659`, are tests of the types, not code under
+the rule). The pattern cannot tell a thrown error from another value, so each error test #9 allows that the pattern
+matches (today the six `any StorageFailure` tests) is an allowlist entry; a typed-enum test spells no `any`, so it is
+never matched and never listed. Under that scope it matches seven lines today: the six `StorageFailure` tests and
+`SyncPorts.swift:136`, the last gone in slice 4b (D7); three doc comments the raw pattern also matches
 (`VaultSession+Account.swift:1055`, `BandSyncEngine.swift:3106`, `VaultSharingCode.swift:44`) are not code. It catches
 only the form that spells `any`: without the `ExistentialAny` upcoming feature, Swift 6 accepts a cast to a bare
 protocol name (`merger as? BandRecordMerger`), and a scan cannot tell a bare protocol from a concrete type, so that
@@ -1533,15 +1533,14 @@ make every existential spell `any` and close the gap. It is not adopted here: it
 package and changes the manifest's settings, a decision of its own. `assert-no-dependencies.sh` would not stop it, since
 it refuses `enableExperimentalFeature` and not `enableUpcomingFeature` (`forbidden_settings`, `:228`, applied to each
 target's settings at `:248-251`), so the manifest change is review's to catch. The script also checks reflection calls;
-every `UUID()`, `Date()`, `Date.now`, `.timeIntervalSinceNow`,
-`SystemRandomNumberGenerator()`, `ContinuousClock()` and `Task.sleep` in the core, each allowed only on a listed line
-as a default or convenience form; and the effect APIs that "no effect but through a port" excludes: `FileManager`,
-`FileHandle`, `URLSession`, `Data(contentsOf:`, `.write(to:`, `Data.WritingOptions`, `ProcessInfo`,
-`NotificationCenter`, `UserDefaults`, refused in the core with no exception once slice 4b has moved `StagingFolder`'s
-file calls, `ExportModel`'s staging write and option (`ExportModel.swift:195-202`) and `EmergencyKitModel`'s
-(`EmergencyKitModel.swift:117-119`) behind `StagingFiles` (code
-only: doc comments that name them are not matched). The list is a tripwire, not a proof: an effect it does not name is
-left to review against this section; CLAUDE.md carries the short form.
+every `UUID()`, `Date()`, `Date.now`, `.timeIntervalSinceNow`, `SystemRandomNumberGenerator()`, `ContinuousClock()` and
+`Task.sleep` in the core, each allowed only on a listed line as a default or convenience form; and the effect APIs that
+"no effect but through a port" excludes: `FileManager`, `FileHandle`, `URLSession`, `Data(contentsOf:`, `.write(to:`,
+`Data.WritingOptions`, `ProcessInfo`, `NotificationCenter`, `UserDefaults`, refused in the core with no exception once
+slice 4b has moved `StagingFolder`'s file calls, `ExportModel`'s staging write and option (`ExportModel.swift:195-202`)
+and `EmergencyKitModel`'s (`EmergencyKitModel.swift:117-119`) behind `StagingFiles` (code only: doc comments that name
+them are not matched). The list is a tripwire, not a proof: an effect it does not name is left to review against this
+section; CLAUDE.md carries the short form.
 
 *Why.* The owner's rules. A portable core is what the Linux job tests, so a decision outside it is tested only on a
 Mac, or by nothing (the production composition, `AppEnvironment.swift:121-127`, runs under no test). And a translation
