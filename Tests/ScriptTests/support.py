@@ -106,20 +106,27 @@ header += struct.pack("<IiiHHIIiiII", 40, width, height, 1, 24, 0, len(pixels), 
 open(target, "wb").write(header + pixels)
 '''
 
-# `gh api [--paginate] [--method M] <path> [-F body=@file] [--jq expression]`: answers from $GH_STUB/responses.json
-# (path -> JSON, or a list of pages), applies --jq with the real jq, and records every call in $GH_STUB/calls.jsonl.
+# `gh api [--paginate] [--method M] <path> [-F body=@file] [-f key=value]... [--jq expression]`: answers from
+# $GH_STUB/responses.json (path -> JSON, or a list of pages), applies --jq with the real jq, and records every call in
+# $GH_STUB/calls.jsonl. As in gh, a field without `--method` makes the request a POST, and `-f` fields of a GET are its
+# query string (form-encoded, in the order given), which is how the path is looked up and recorded.
 FAKE_GH = r'''#!/usr/bin/env python3
-import json, os, subprocess, sys
+import json, os, subprocess, sys, urllib.parse
 home = os.environ["GH_STUB"]
 arguments = sys.argv[1:]
 assert arguments[0] == "api", arguments
-method, path, expression, body, paginate, rest = "GET", None, None, None, False, arguments[1:]
+method, path, expression, body, paginate, rest = None, None, None, None, False, arguments[1:]
+fields = []
 while rest:
     word = rest.pop(0)
     if word == "--paginate":
         paginate = True
     elif word == "--method":
         method = rest.pop(0)
+    elif word == "-f":
+        key, equals, value = rest.pop(0).partition("=")
+        assert key and equals, arguments
+        fields.append((key, value))
     elif word == "--jq":
         expression = rest.pop(0)
     elif word == "-F":
@@ -129,6 +136,10 @@ while rest:
     else:
         assert path is None and not word.startswith("-"), arguments
         path = word
+if method is None:
+    method = "POST" if fields or body is not None else "GET"
+if fields and method == "GET":
+    path += ("&" if "?" in path else "?") + urllib.parse.urlencode(fields)
 with open(os.path.join(home, "calls.jsonl"), "a", encoding="utf-8") as log:
     log.write(json.dumps({"method": method, "path": path, "body": body, "paginate": paginate}) + "\n")
 responses = json.load(open(os.path.join(home, "responses.json"), encoding="utf-8"))
