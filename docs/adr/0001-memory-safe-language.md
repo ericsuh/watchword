@@ -92,6 +92,19 @@ a lock-protected box for the engine's state (an `@unchecked Sendable` class outs
 window documented; the first moves more code under the unsafe rules than this does, the second leaves password-derived
 state in memory after a lock.
 
+## Amendment (2026-12-10, ADR 0012): a system-library module for SQLite on Linux
+
+Linux test builds need SQLite's C API, which no Linux toolchain exposes as a module. ADR 0012 decides (slice 3, not
+yet built) that one system-library target, `CSQLite`, declares it: `Sources/CSQLite/module.modulemap` and
+`Sources/CSQLite/shim.h`, whose fixed contents name SQLite's own header and library and nothing else, linked into
+`SecureMemory` on Linux only. They are the only non-Swift files allowed under `Sources/`, and `CSQLite` the only
+target that is not a plain Swift or test target; `assert-unsafe-confined.sh` and `assert-no-dependencies.sh` allow
+exactly those, with that content and that condition, and refuse anything else. No unsafe code moves: the calls stay
+in `SQLiteConnection.swift`, in `SecureMemory`, the one file that imports a C module for SQLite on any platform. The
+declarations still come from the library's own header, so "C functions come only from imported system modules, never
+bound by hand" holds. `dlopen` with hand-written signatures, and vendoring the SQLite amalgamation, were rejected (ADR
+0012, D3).
+
 ## Consequences
 - Developers must justify any new `unsafe` use in review and place it in `SecureMemory`.
 - Argon2id is unavailable without third-party code; see ADR 0003.

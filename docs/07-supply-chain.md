@@ -28,6 +28,14 @@ plugins; and that is checked rather than merely intended. swift-crypto's `Crypto
 platforms it re-exports CryptoKit and compiles no cryptography, but a malicious release could change that, so T1 applies
 to it in full and each bump is reviewed accordingly. `CryptoExtras`, which compiles BoringSSL, is linked on Linux only.
 
+- **[planned: ADR 0012, slice 3]** Linux test builds will link one native library besides: SQLite, from conda-forge's
+  `libsqlite` (3.55.0) through mise, never a Swift package and never an Apple build. It reaches the package through one
+  system-library target, `CSQLite` (a module map and a shim header naming SQLite's own header and library, fixed
+  contents, `pkgConfig: "sqlite3"`, no `providers`), which `SecureMemory` links on Linux only. The tripwires will
+  allow exactly those two files, that target type for that one name, and that one Linux-conditioned dependency, and
+  refuse any other (`assert-unsafe-confined.sh`, `assert-no-dependencies.sh`, with `test:scripts` cases). Its supply
+  side is in §3.3.
+
 - **[enforced]** `.github/scripts/assert-no-dependencies.sh` fails the build if `Package.swift`
   gains a `.binaryTarget`, a `.plugin(`, or `unsafeFlags`; if it depends on any package but swift-crypto at its exact
   version, or on any of its products but `Crypto` and `CryptoExtras`, or links `CryptoExtras` on a platform other
@@ -489,6 +497,27 @@ at run time, so that download is trusted the way the runner image is (§3.3).
   release that was asked for, since the key has signed every release (Z115). **[open]** swiftly itself is
   still unpinned: no published checksum for it is recorded in this repository, and pinning one that was not checked
   against the publisher's would be worse than the opt-in.
+- **Swift on Linux CI, through mise.** **[planned: ADR 0012, slice 2]** The `linux` job will install Swift 6.1.2 and
+  6.4.3 with mise's core `swift` backend, marked `os = ["linux"]` in `mise.toml` so macOS never installs it (there the
+  backend unpacks swift.org's `.pkg` with no signature check, and the compiler that builds the package is Xcode's).
+  On Linux the backend verifies swift.org's detached signature with a key bundle compiled into mise: any key in the
+  bundle, where `cloud-setup.sh` pins one fingerprint, and it checks only that `swift --version` runs, where
+  `cloud-setup.sh` checks the release it reports. swift.org publishes no checksum, so `mise lock` records the URL and
+  the SHA-256 is filled in at the first install. The lock entry is therefore committed only after that first install
+  has been cross-checked: the same tarball verified against `cloud-setup.sh`'s pinned key and release check, the
+  hash compared, and both recorded in the pull request. From then on `MISE_LOCKED=1` makes every CI install
+  hash-checked. **Residual:** the first install is the trust event, repeated at every bump; between bumps the bundled
+  key set matters only if the hash check were bypassed. How a matrix leg selects the non-default version under
+  `MISE_LOCKED=1` is verified in slice 2, not assumed.
+- **SQLite on Linux, through mise from conda-forge.** **[planned: ADR 0012, slice 3]** `conda:libsqlite` at 3.55.0,
+  `os = ["linux"]`, with the conda packages it pulls in (the probe resolved `libzlib`, `libgcc`, `libgomp` and
+  `_openmp_mutex`), each locked by URL and SHA-256 in `mise.lock` for `linux-x64`. This is a new supply source, for a
+  test-only library: conda-forge's builds, trusted as conda-forge made them, pinned rather than reviewed. They run
+  inside Linux test binaries with the checkout's privileges, `contents: read` and no secrets, so a bad package could
+  at worst falsify the Linux job. The test binaries get a run path to a directory holding only `libsqlite3.so*`, so
+  conda's `libgcc_s` and `libgomp` never replace the system runtime (checked with `ldd`). **Residuals:** conda's
+  SQLite is not the SDK's, so a Linux pass says nothing about the SQLite that ships; and a Linux build outside the
+  mise tasks can find a system SQLite through `pkg-config`, which a version test catches only under the tasks.
 - **The runner image itself** is a large trust base (Xcode, Homebrew, preinstalled tooling) that we
   do not control. Accepted: the alternative is self-hosted runners, which trade this for a
   machine we would have to secure ourselves. Revisit if the project ever signs releases in CI.

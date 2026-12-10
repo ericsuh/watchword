@@ -22,6 +22,29 @@ explicitly, not just its happy path.
 Both Swift Testing and XCTest live in the same package; `swift test` runs both (Apple documents
 that a test target may contain both as long as a single test does not mix their APIs).
 
+### 1.1 Which suites run where (ADR 0012)
+
+ADR 0012 (`adr/0012-platform-ports-and-linux-ci.md`) sets where each kind of suite runs; slices 2 to 5 build it, and
+the "today" column is the tree before them. A layer is covered on a platform only where its row says it runs.
+
+| Suites | Linux `swift test` | macOS `swift test` | Entitled Keychain host | App suites |
+| --- | --- | --- | --- | --- |
+| Core suites (every module but the adapters), adversarial areas without a `darwin:` line | yes; in CI from slice 2 (`linux`, Swift 6.1.2 and 6.4.3); today cloud sessions only | yes (`package-tests`, both legs; `adversarial-tests`) | — | — |
+| Port contracts against in-memory implementations and test-only emulations (`EmulatedKeychain`, slice 5) | yes | yes | — | — |
+| Port contracts against portable adapters: the SQLite stores, `FileSyncTransport`, `FileDeviceLocalStore`, `FileSyncStoreMarker` | yes; SQLite from slice 3 (today the SQLite suites are compiled out, and the record-store contract's `.sqlite` case runs the in-memory store, `RecordStoreContractTests.swift:19-23`) | yes | — | — |
+| "Adversarial: local vault store" | from slice 3, required (today `darwin:`) | yes | — | — |
+| Contracts and suites of Apple adapters that run unattended: `CoordinatedFileSyncTransport`, `CloudKitTransport` over `FakeCloudKitDatabase`, `LocalAuthenticationGate` (a stable answer; `.unavailable` with no biometrics), `URLSessionHTTPClient`, the Emergency Kit PDF, and the `darwin:` adversarial areas | — (cannot build) | yes | — | — |
+| `SystemKeychainStore`'s error mapping (`SystemKeychainStoreTests`), and in `swift test` the query shape ("Adversarial: Keychain item protection") | — | yes | yes (error mapping) | macOS leg, unentitled (error mapping) |
+| Keychain contract against `SystemKeychainStore` (slice 5): round trip, replacement, missing items, independence, the prompt, stored attributes | — | — (unsigned: skipped) | yes, local only (`app:test-keychain --team`); **never in CI** | — |
+| Keychain behaviour needing a person or a device state: biometric prompt, enrolment change, locked device, restore | — | — | — | — (manual: `docs/manual-tests/`) |
+| The apps, their composition and app-only services | — | — | — | yes (`app-tests`, macOS and the iOS simulator) |
+
+Rules (`CLAUDE.md`, "Layers, ports and contracts"): one contract per platform-facing port, in `WatchwordTestSupport`,
+run against every implementation on every platform that implementation builds on; an obligation an implementation
+cannot meet is declared in its run, by name and with the reason, never skipped silently; and no implementation stands
+in for another. The macOS legs keep running everything Linux runs, because there `Crypto` is CryptoKit, PBKDF2 is
+CommonCrypto and SQLite is the SDK's: a Linux pass is evidence about the logic, and macOS stays the gate.
+
 ## 2. Architecture for testability
 
 - **Ports and fakes.** Every effectful dependency is a protocol in the core with an in-memory fake
@@ -30,7 +53,10 @@ that a test target may contain both as long as a single test does not mix their 
   `SeededRandom` (deterministic CSPRNG stand-in for tests only; production uses the OS CSPRNG),
   `FakeHTTPClient` (records every request; scripted or `SimulatedPwnedPasswords` responses), `InMemorySyncTransport` (shared between simulated clients,
   supports partitions, reordering, duplication, and a "malicious server" mode that mutates or
-  substitutes records), `FakeIdentityPublisher`.
+  substitutes records), `FakeIdentityPublisher`. A fake's claims about a platform are checked only by a contract run
+  against that platform's adapter (§1.1): from ADR 0012's slice 5, each platform-facing port has one contract, and
+  `FakeKeychain` gives way to `EmulatedKeychain`, which runs the Keychain contract that `SystemKeychainStore` runs in
+  the entitled host.
 - **Scenario builders.** `Scenario.household()` yields two simulated users, each with two devices,
   pre-seeded with the PRD scenarios S1–S4, so a test reads like the requirement.
 - **One façade.** UI code calls `VaultSession`; tests call the same API. UI tests pass launch
@@ -1853,6 +1879,15 @@ run, and its strict build skips with a warning on a compiler older than Swift 6.
   `cloud-setup.sh` with stand-ins for `curl` and `gpg` (a tarball that does not verify installs nothing and tries
   nothing else). The job then runs the three audits that need no build, the last failing on a known-flakes entry
   more than 14 days old [`lint`, `test:scripts`, `audit:actions`, `audit:mise-pins`, `audit:known-flakes`].
+- `linux` and `scripts` (planned, ADR 0012 slice 2; neither exists yet), on `ubuntu-24.04`. `linux` is a matrix over
+  Swift 6.1.2 (Xcode 16.4's) and 6.4.3, both from mise: the dependency tripwire on the manifest as Linux evaluates it,
+  `build`, `test` with the same evidence that both frameworks and every required adversarial area ran, and
+  `test:adversarial`; on 6.4.3 also `build:strict`, the one strict build of the Linux-only branches (`SecureBytes`'
+  Glibc path, and `CSQLite` from slice 3). `scripts` takes from `lint` everything that needs no compiler
+  (`test:scripts`, `audit:actions`, `audit:mise-pins`, `audit:known-flakes`) and adds `audit:unsafe`; `lint` keeps
+  `swift format lint` alone, on macOS. Both join `Required checks`. They add evidence and take none away: the macOS
+  legs above still run the whole package [`audit:dependencies`, `build`, `test`, `test:adversarial`, `build:strict`;
+  `test:scripts`, `audit:actions`, `audit:mise-pins`, `audit:known-flakes`, `audit:unsafe`].
 - `app-tests`: `xcodebuild test` for the macOS app and the iOS simulator on `xcode-27`: one leg for macOS, and the
   iOS UI tests split over four legs that run side by side, because one simulator running them all took longer than a
   job may: the tour; `ImportExportTests`; `VaultSharingTests` and `DeviceRevocationTests`; and the rest (the other

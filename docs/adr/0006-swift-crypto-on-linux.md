@@ -103,6 +103,16 @@ The three questions `07-supply-chain.md` §2 asks of any dependency:
 - **Toolchain floor.** swift-crypto 4.x declares tools 6.1, within the Xcode 16.4 leg. 5.x declares tools 6.2 and would
   drop that leg; stay on 4.x until the floor moves.
 
+## Amendment (2026-12-10, ADR 0012): Linux test builds in CI, with SQLite and a Swift toolchain from mise
+
+Linux builds stay test builds, and macOS stays the gate. ADR 0012 adds (in slices 2 and 3, not yet built) a `linux` CI
+job that runs the package tests on Swift 6.1.2 and 6.4.3, both installed by mise from swift.org's signed tarballs and
+locked by SHA-256, and links Linux builds against SQLite 3.55.0 from conda-forge, installed by mise and locked by
+URL and SHA-256, through a Linux-only system-library target. Neither reaches an Apple build. So the platform
+conditionals this ADR listed as outside cryptography change in one respect: SQLite stops being an Apple-only adapter,
+and "Still Mac-only: the SQLite stores and 'local vault store'" under Consequences stops holding once slice 3 lands.
+What a Linux pass is evidence of does not change: the logic, not the CryptoKit, CommonCrypto and SDK SQLite that ship.
+
 ## Verification of the spike
 - Linux: `swift build --build-tests` and `swift test` on `swift:6.4-noble` (Ubuntu 24.04, **arm64**, Docker on Apple
   silicon), against the same suites at `main` for the before/after counts. Not yet run on the cloud VM's x86_64 or

@@ -4813,10 +4813,45 @@ Fuzz/ (a package of its own, depending on this one by path; nothing in it reache
   Corpus/<target>               committed seed inputs
 ```
 
-Ports (protocols) injected into the core: `KeychainStore`, `BiometricGate`, `RandomSource`,
-`Clock`, `HTTPClient`, `SyncTransport`, `CredentialIdentityPublisher`, `FileAccess`. Milestone 2
-has `RecordStore`, `KeychainStore`, `BiometricGate` and `WallClock`; randomness is an injected
-`RandomNumberGenerator`. The device registry adds `DeviceKeyStore` (this device's signing key:
+The layout above is the tree as built. ADR 0012 (`adr/0012-platform-ports-and-linux-ci.md`) sorts it into four layers
+and is built in slices 2 to 5; until a slice lands, what it moves is where the block above shows it. The manifest
+declares tools 6.0, but the floor is 6.1: swift-crypto 4.5.2's manifest needs it, and Xcode 16.4 ships Swift 6.1.2.
+
+- **Core**, portable by construction: `WatchwordModel`, `WatchwordMatching`, `WatchwordGenerator`,
+  `WatchwordEnvelope`, `WatchwordCrypto`, `WatchwordStore` (the port and `InMemoryRecordStore`), `WatchwordSync`
+  (ports, engines, in-memory implementations), `WatchwordSharing`, `WatchwordHygiene`, `WatchwordInterchange`,
+  `WatchwordAutoFill`, `WatchwordKit` and `WatchwordPresentation`. It imports Foundation, `Crypto` and `SecureMemory`'s
+  portable API, and reaches no file system, database or OS service but through a port it declares; it never
+  constructs an adapter. `SyncStoreMarker` (a port now declared in `WatchwordPlatform`), `AutoSyncDriver` and
+  `PendingDownloads` move into it (slice 4). The monotonic clock of KDF calibration and the platform's auto-lock
+  default, which the session takes from the platform directly today, are injected (slice 4). `StagingFolder` is the
+  one named exception: portable file code, tested on Linux, until a follow-up puts it behind a port.
+- **Portable adapters**, a new module `WatchwordAdapters` (slice 4): `SQLiteRecordStore`, `SQLiteSyncStateStore` and
+  `SQLiteSharingStore` (moved out of `WatchwordStore`, `WatchwordSync` and `WatchwordKit`, which then no longer depend
+  on `SecureMemory`'s SQLite binding), `FileSyncTransport`, `FileDeviceLocalStore`, `FileSyncStoreMarker`; and
+  `URLSessionHTTPClient` if its contract passes over `FoundationNetworking` on Linux. Built and tested on Linux and
+  Apple platforms; SQLite on Linux comes from mise's `conda:libsqlite` through a Linux-only system-library target,
+  `CSQLite` (slice 3).
+- **Apple adapters**, `WatchwordPlatform`, Apple-only: `SystemKeychainStore`, `LocalAuthenticationGate`,
+  `CoordinatedFileSyncTransport`, `CloudKitTransport` with `SystemCloudKitDatabase`, the Emergency Kit PDF,
+  `AppContainer`. Each implements a core port that also has a portable implementation.
+- **App**, `Apps/`: the composition root, the views, and the app-only services (clipboard, sleep notifications,
+  window protection, the scanner), which have no port yet.
+
+`SecureMemory` sits under all four: its portable API (`SecureBytes`, `ConstantTime`, PBKDF2, `SharesExecutor`) is open
+to every layer, its system bindings (`SQLiteConnection`, `KeychainBridge`, `LocalAuthenticationBridge`,
+`CoreGraphicsBridge`) to adapters only. **Dependencies point inwards**: a core module depends only on core modules,
+`SecureMemory` and swift-crypto and carries no platform conditional; `WatchwordAdapters` never depends on
+`WatchwordPlatform`; only `Apps/` and test targets compose adapters. A tripwire in `assert-no-dependencies.sh` will
+check it (slice 4). **Each platform-facing port has one contract** in `WatchwordTestSupport`, run against every
+implementation on every platform it builds on; an obligation an implementation cannot meet is declared, by name and
+with its reason, never skipped, and no implementation stands in for another (slice 5; `SyncTransportContract` and
+`BandTransportContract` are the two that exist). Where each suite runs is in `04-test-plan.md` §1.1.
+
+Ports (protocols) injected into the core, as built. Milestone 2 has `RecordStore`, `KeychainStore`, `BiometricGate`
+and `WallClock`; randomness is an injected `RandomNumberGenerator` (there is no `RandomSource` port), and file access
+has no port of its own: each port that stores something owns its files through its adapter.
+The device registry adds `DeviceKeyStore` (this device's signing key:
 `KeychainDeviceKeyStore` in software, `FakeDeviceKeyStore` in tests, a Secure Enclave adapter to come). Milestone 3 adds `SyncTransport`, `SyncKeyring`, `RecordMerger` and `SyncStateStore`,
 with `InMemorySyncTransport`, `FileSyncTransport` and `InMemorySyncStateStore` in the module and the fakes
 (`FakeSyncKeyring`, `FakeItemMerger`, `SyncTestClient`, `SimulatedServer`) in `WatchwordTestSupport`; the
