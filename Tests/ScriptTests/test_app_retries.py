@@ -7,7 +7,7 @@ report reads the result bundle's tree and xcodebuild's output together, fails wh
 either cannot be read or is in a form it does not know. These tests run the task as it is, with a stand-in `xcodebuild`
 that prints a run's output and a stand-in `xcrun` whose `xcresulttool get test-results tests` answers with a fixture of
 the test tree. The fixtures hold the three cases that matter: a test that failed and then passed (flaky), one that
-failed twice (a failure, not a flake) and one that passed at once. What Xcode 16.4 and 27 really print and write is only
+failed twice (a failure, not a flake) and one that passed at once. What Xcode 27 really prints and writes is only
 checked by a run on a Mac (mac-run.yml)."""
 
 import datetime

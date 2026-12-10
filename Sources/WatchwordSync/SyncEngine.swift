@@ -1684,7 +1684,8 @@ public actor SyncEngine {
     }
 
     /// Whether an envelope's header (magic, version, kind, key) is the one its entry names, read without knowing the
-    /// kind. In simple steps: one long boolean of mixed operators is a type-checker risk on Swift 6.1.
+    /// kind. In simple steps: one long boolean of mixed operators was a type-checker risk on Swift 6.1, no longer
+    /// supported.
     static func headerNames(_ entry: UnknownSyncEntry, envelope: [UInt8]) -> Bool {
         guard envelope.count >= EnvelopeHeader.fixedPrefixLength else { return false }
         guard Array(envelope[0..<4]) == EnvelopeHeader.magic else { return false }

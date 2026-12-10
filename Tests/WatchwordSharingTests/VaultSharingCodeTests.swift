@@ -170,7 +170,8 @@ struct VaultSharingCodeTests {
                 commitment: commitment ?? base, starterNonce: ns ?? base, joinerNonce: nj ?? base)
         }
         let reference = t()
-        // Built one at a time with its type named: as one literal, Swift 6.0 (Xcode 16.4) gives up type-checking it.
+        // Built one at a time with its type named: as one literal, Swift 6.0 (Xcode 16.4, no longer supported) gave up
+        // type-checking it.
         let changed: [UInt8] = Array(repeating: 8, count: 32)
         var variants: [[UInt8]] = []
         variants.append(t(session: Array(repeating: 2, count: 16)))

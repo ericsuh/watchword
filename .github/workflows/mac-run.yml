@@ -45,9 +45,9 @@ on:
         type: string
         default: ""
       xcode:
-        description: "27.0: xcode-27 (macOS 27), every gate. 16.4: macos-15, ci.yml's oldest leg, build and test only"
+        description: "27.0: xcode-27 (macOS 27), every gate; the one Xcode ci.yml runs"
         type: choice
-        options: ["27.0", "16.4"]
+        options: ["27.0"]
         default: "27.0"
 
 # The platform is shown for the app gates, which are the ones that read it; the filter when there is one; and a
@@ -86,7 +86,7 @@ jobs:
       ${{ inputs.gate }}${{ startsWith(inputs.gate, 'app:') && format(' {0}', inputs.platform) || '' }}${{
       inputs.filter != '' && format(' --filter={0}', inputs.filter) || '' }}${{
       inputs.repeat != '' && format(' --repeat={0}', inputs.repeat) || '' }} (Xcode ${{ inputs.xcode }})
-    runs-on: ${{ inputs.xcode == '16.4' && 'macos-15' || 'xcode-27' }}
+    runs-on: xcode-27
     # ci.yml and screenshots.yml give each platform its own 60-minute job; `all` runs both here, one after the other.
     timeout-minutes: ${{ startsWith(inputs.gate, 'app:') && inputs.platform == 'all' && 120 || 60 }}
     permissions:
