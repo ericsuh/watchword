@@ -167,7 +167,10 @@ by hand (`assert-unsafe-confined.sh:15-16`), and no third-party code without an 
   `SystemRandomNumberGenerator()` sites in all), except `ContinuousClock()` at `VaultSession.swift:1740`, which no
   caller can replace. `UUID()` draws from the system in core logic at `ExportModel.swift:169`, `:182`,
   `StagingFolder.swift:42` and `ArchivedItems.swift:65`, `:76` (`into: UUID()`, with an injected generator in scope),
-  and as a default argument in the model (`Item.swift:60`, `Field.swift:42`, `PasskeyCredential.swift:154`). Sleeping is
+  at `AutoSyncDriver.swift:37` once slice 4a has moved that file in (`AutoSyncOutcome.init(_ report: SyncReport)`
+  files its one report under a fresh `UUID()` in a throwaway `AccountSyncReport`, a key nothing reads: the outcome
+  reads only the values, `:16-18`), and as a default argument in the model (`Item.swift:60`, `Field.swift:42`,
+  `PasskeyCredential.swift:154`). Sleeping is
   a default too: `HygieneModel.swift:85` (`Task.sleep`), and `AutoSyncDriver.systemSleep`
   (`Sources/WatchwordPlatform/AutoSyncDriver.swift:86-90`), which also reads the clock through `timeIntervalSinceNow`.
   The core's API carries one Foundation file-system type, in two places:
@@ -1474,7 +1477,13 @@ Conventions a reviewer applies to core code; this ADR claims no proofs.
    `precondition`) is for a violated internal invariant, named at the site.
 2. **Effects only through ports or primitives; time, randomness and identifiers injected.** `UUID()` in core logic
    (`ExportModel.swift:169`, `:182`, `ArchivedItems.swift:65`, `:76`) draws from an injected generator after slice
-   4d (`StagingFolder.swift:42`'s leaves the core in slice 4b, as `FileStagingFiles`' name source, D1); as a default
+   4d (`StagingFolder.swift:42`'s leaves the core in slice 4b, as `FileStagingFiles`' name source, D1). The draw at
+   `AutoSyncDriver.swift:37`, which slice 4a brings into the core unchanged, goes in slice 4d by a parameter:
+   `AutoSyncOutcome.init(_ report: SyncReport, vaultID: UUID)` keys the report by the vault the caller synced.
+   `SyncReport` carries no vault ID (`Sources/WatchwordSync/SyncEngine.swift:121-287`), so there is nothing to key it by
+   deterministically, and an injected generator would draw a meaningless key; the caller knows the vault (today only
+   tests construct it, `Tests/WatchwordPlatformTests/AutoSyncOutcomeTests.swift:55-114`,
+   `AutoSyncDriverTests.swift:169-173`), so the map it builds stays true and nothing is drawn. As a default
    argument for a new value's identifier (`Item.swift:60`, `Field.swift:42`, `PasskeyCredential.swift:154`) it stays, a
    primitive's system source (D8.3). A sleeping default that also reads the clock (`AutoSyncDriver.systemSleep`,
    `timeIntervalSinceNow`) takes the clock as a parameter in slice 4b, after slice 4a has moved it into the core
@@ -1494,8 +1503,12 @@ Conventions a reviewer applies to core code; this ADR claims no proofs.
    and never losing a value nothing supersedes) and has a seeded property test honouring `TestEnvironment`, as
    `LongRunningItemMergeLawTests` does for `ItemMerge`. A merge without its law test is unfinished.
 9. **No reflection and no dynamic tricks**: no reading `Mirror`, no `NSClassFromString`, no `@objc` dispatch, no cast
-   that discovers a capability (`as? any P`; one today, D7). Casting a thrown error to its typed enum is allowed while
-   `throws` is untyped, and a `customMirror` that redacts is allowed. No reliance on unspecified Foundation behaviour:
+   that discovers a capability (`as? any P` on a value that is not a thrown error; one today,
+   `SyncPorts.swift:136`, D7). Testing or casting a thrown error against a typed error enum or an error marker
+   protocol (`StorageFailure`, `Sources/WatchwordStore/RecordStore.swift:9`) is allowed while `throws` is untyped:
+   six sites test `error is any StorageFailure` today (`SyncEngine.swift:954`, `:2546`, `BandSyncEngine.swift:772`,
+   `:3110`, `VaultSession+Bands.swift:154`, `:292`; review r9 said seven, a grep finds these six). A
+   `customMirror` that redacts is allowed. No reliance on unspecified Foundation behaviour:
    `JSONSerialization`, white-space character sets, `Character`-based checks, locale-dependent formatting, a `Date`'s
    description (CLAUDE.md's interchange invariants already say so for parsers).
 10. **Bounded.** Every loop over input is bounded by a stated limit or a finite collection; a loop whose end is not
@@ -1504,7 +1517,10 @@ Conventions a reviewer applies to core code; this ADR claims no proofs.
 
 **Enforcement.** `assert-portable-core.sh` (slice 4d) checks what a scan can: D8.1; the bindings named in the core
 (`SQLiteConnection`, `SQLiteValue`, `KeychainBridge`, `LocalAuthenticationBridge`, `CoreGraphicsBridge`); the
-capability casts and reflection calls; every `UUID()`, `Date()`, `Date.now`, `.timeIntervalSinceNow`,
+capability casts, by the pattern `(as[?!]|[^A-Za-z0-9_]is)[[:space:]]+any[[:space:]]` (`as?`, `as!` and `is` to an
+existential), which cannot tell a thrown error from another value, so the error tests #9 allows are allowlist entries
+(the six `StorageFailure` lines today; with `SyncPorts.swift:136`, the seven lines it matches in the core now, the
+last gone in slice 4b, D7); reflection calls; every `UUID()`, `Date()`, `Date.now`, `.timeIntervalSinceNow`,
 `SystemRandomNumberGenerator()`, `ContinuousClock()` and `Task.sleep` in the core, each allowed only on a listed line
 as a default or convenience form; and the effect APIs that "no effect but through a port" excludes: `FileManager`,
 `FileHandle`, `URLSession`, `Data(contentsOf:`, `.write(to:`, `Data.WritingOptions`, `ProcessInfo`,
@@ -1679,7 +1695,8 @@ they describe. All assume the Xcode 27 floor (the Xcode 16 change lands first). 
    - **4c. Store semantics.** `StoreChange.plan` and the sync-state decisions as core functions (D8.5), with the
      contract obligations that pin them.
    - **4d. The audit and the source tripwire.** The audit of the services and `Apps/` (D8.4), with what it moves; the
-     injected `UUID()` draws (D8.6 #2); `assert-portable-core.sh` with its allowlist (D8.1, D8.6) and its
+     injected `UUID()` draws and `AutoSyncOutcome`'s `vaultID:` (D8.6 #2); `assert-portable-core.sh` with its
+     allowlist (D8.1, D8.6) and its
      `WatchwordTestSupport` import check (D1), run by `mise run audit` and the `linux` job (D6), with `test:scripts`
      cases.
 5. **Contracts, the emulated Keychain, the composition test and the primitives' conformance.** The remaining contracts
