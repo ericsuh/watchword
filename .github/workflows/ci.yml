@@ -10,8 +10,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
-# Least privilege by default. One job has more: `required` adds `actions: read`, to list this run's own jobs, and checks
-# nothing out. Note the trigger is `pull_request`, not `pull_request_target`, so a fork's code never runs with
+# Least privilege by default. One job has more: `required` adds `actions: read`, to list this run's own jobs and, once
+# it has failed with a job cancelled or unfinished, to read this attempt and this workflow's runs of the branch; it
+# checks nothing out. Note the trigger is `pull_request`, not `pull_request_target`, so a fork's code never runs with
 # repository secrets.
 permissions:
   contents: read
@@ -73,10 +74,14 @@ jobs:
         run: mise run build -v
 
       # Both the Swift Testing and XCTest suites; the task fails unless the log shows each framework executed tests,
-      # and writes coverage.txt whether or not they passed.
+      # and writes coverage.txt whether or not they passed. A failed test is re-run once, alone, and each test that
+      # passed only then is reported (a `Flaky test` annotation, a section of the job summary, flaky-tests.txt in the
+      # artifact below); the job passes then only for a test mise-tasks/test/known-flakes.txt lists with its
+      # root-cause branch, never an adversarial one: a flaky test is a bug to fix at its root cause (CLAUDE.md).
       - name: mise run test --coverage
         run: mise run test --coverage --log test-output.log
 
+      # The first run's log and xUnit files (what the re-run was planned from), the re-run's, and flaky-tests.txt.
       - name: Upload logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -84,6 +89,9 @@ jobs:
           name: test-logs-${{ strategy.job-index }}
           path: |
             test-output.log
+            test-output.retry.log
+            test-output*.xml
+            flaky-tests.txt
             coverage.txt
           if-no-files-found: ignore
 
@@ -104,9 +112,22 @@ jobs:
       - name: Install mise
         run: .github/scripts/install-mise.sh
       # Fails if the suite ran zero tests or any area's suite is missing from the output: a renamed or deleted suite
-      # would otherwise pass silently as "fewer tests ran". The list of areas is in mise-tasks/test/adversarial.
+      # would otherwise pass silently as "fewer tests ran". The areas are in mise-tasks/test/adversarial-suites.txt.
+      # A failed test is re-run once, alone, for diagnosis only: a re-run never passes a security test.
       - name: mise run test:adversarial
         run: mise run test:adversarial
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: adversarial-logs
+          path: |
+            adversarial.log
+            adversarial.retry.log
+            adversarial*.xml
+            adversarial-flaky-tests.txt
+          if-no-files-found: ignore
 
   strict-memory-safety:
     # Fails on any construct the compiler classifies as unsafe and that is not marked `unsafe` (ADR 0001, SE-0458).
@@ -163,6 +184,10 @@ jobs:
         run: mise run audit:actions
       - name: mise run audit:mise-pins
         run: mise run audit:mise-pins
+      # A known flake is listed for at most 14 days: past that, the entry fails here until the flake is fixed or the
+      # entry renewed with a reason (CLAUDE.md, "Flaky tests are bugs"). The date is the runner's; nothing is fetched.
+      - name: mise run audit:known-flakes
+        run: mise run audit:known-flakes
 
   app-tests:
     # The Xcode app, unit and UI test suites (milestone 2 in docs/03-implementation-plan.md): AppKit and UIKit, the
@@ -226,7 +251,11 @@ jobs:
         run: mise install xcodegen
 
       # The task regenerates the project from Apps/project.yml first. See mise-tasks/app/test for the signing settings.
-      # An iOS leg passes its group as `--only-testing` or `--skip-testing` (comma-separated identifiers).
+      # An iOS leg passes its group as `--only-testing` or `--skip-testing` (comma-separated identifiers). A failed test
+      # is retried once, and each test that passed only on its retry is reported (a `Flaky test` annotation, a section
+      # of the job summary, TestResults/flaky-tests.txt in the artifact below); the leg passes then only for a test the
+      # known-flakes list names with its root-cause branch: a flaky test is a bug to fix at its root cause (CLAUDE.md,
+      # "Flaky tests are bugs").
       - name: mise run app:test ${{ matrix.platform }}
         env:
           PLATFORM: ${{ matrix.platform }}
@@ -250,6 +279,8 @@ jobs:
         continue-on-error: true
         run: mise run app:test ios --only-testing WatchwordUITests/AutoFillSettingsTests
 
+      # TestResults holds each scheme's bundle and xcodebuild log, flaky-tests.txt, and the raw test tree it was read
+      # from (<platform>.tests.json) with xcresulttool-version.txt.
       - name: Upload result bundles
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -317,25 +348,32 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
-      # To list this run's own jobs; nothing else in this workflow has it, and it reads nothing but run metadata.
+      # To list this run's own jobs, and once failed with a job cancelled or unfinished, this attempt and this
+      # workflow's runs of its branch (the second step says why). Nothing else in this workflow has it, and it reads
+      # nothing but run metadata.
       actions: read
     steps:
       # GitHub-side plumbing with nothing to reproduce locally, so an expression rather than a mise task; each job it
-      # gates names its own. A job result is one of success, failure, cancelled or skipped. It is not enough alone: a
-      # matrix job's result can be `success` with a leg the platform cancelled before it started (run 44175108735),
-      # which is what the next step is for.
+      # gates names its own. A job result is one of success, failure, cancelled or skipped ("Possible values are",
+      # https://docs.github.com/en/actions/reference/workflows-and-actions/contexts#needs-context). It is not enough
+      # alone: a matrix job's result can be `success` with a leg the platform cancelled before it started (run
+      # 44175108735), which is what the next step is for. Its line says no more than `needs` shows, the three results
+      # it tests for, and promises no cause: a cancelled or skipped job has no failure to point at, and the next step
+      # names each job that did not succeed.
       - name: Fail unless every gate job succeeded
         if: >-
           contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
           || contains(needs.*.result, 'skipped')
         run: |
-          echo "::error::A required job did not succeed; its own check on this pull request has the failure"
+          echo "::error::A required job failed, was cancelled or was skipped: the next step names each job that did not succeed"
           exit 1
 
       # Every job of this run attempt, as the API lists them: one entry for each matrix leg, whatever became of it.
-      # This job checks nothing out, so the few lines of `gh api` are inline, as in screenshots.yml's two such jobs;
-      # values reach the script only through `env:`, and `mise run test:scripts` runs it as it is here against a
-      # stand-in `gh` (Tests/ScriptTests/test_required_checks.py).
+      # This job checks nothing out, by design, so no mise task can run in it and its script is inline, however long,
+      # as are screenshots.yml's two such jobs'. The repository, run id and attempt reach the script only through
+      # `env:`, checked for shape before use, and the only other values any request takes are a workflow id and
+      # branch from the API's answer about this attempt (below, where they are checked). `mise run test:scripts` runs
+      # the script as it is here against a stand-in `gh` (Tests/ScriptTests/test_required_checks.py).
       #
       # EXPECTED is every other job's name as GitHub reports it, one a line: a job's `name:` with each matrix leg's
       # values filled in. It is what catches a leg GitHub never created (a mistyped `include`) and a listing that
@@ -374,16 +412,29 @@ jobs:
             Release build (iOS simulator)
         run: |
           set -euo pipefail
-          if ! [[ "$REPO" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ && "$RUN_ID" =~ ^[0-9]{1,20}$ && "$RUN_ATTEMPT" =~ ^[0-9]{1,6}$ ]]; then
+          if ! [[ "$REPO" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ && "$RUN_ID" =~ ^[1-9][0-9]{0,19}$ && "$RUN_ATTEMPT" =~ ^[0-9]{1,6}$ ]]; then
             echo "::error::The repository, run id or attempt is not what it should be; nothing was checked."
             exit 1
           fi
           # A failed request fails the step here (`set -e`): no listing is not a pass. Up to 100 jobs a page, and
-          # every page: a run with more jobs than one page holds must not be judged by its first.
+          # every page: a run with more jobs than one page holds must not be judged by its first. The fourth field is
+          # `no-runner` for a job that had no runner and ran no step, and `runner` otherwise (a word, never empty:
+          # `read` with a tab IFS merges empty fields).
           jobs=$(gh api --paginate "repos/$REPO/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT/jobs?per_page=100" \
-            --jq '(.jobs // [])[] | [.name, .status, (.conclusion // "none")] | @tsv')
-          failed=0 selves=0 seen=""
-          while IFS=$'\t' read -r name status conclusion; do
+            --jq '(.jobs // [])[] | [.name, .status, (.conclusion // "none"),
+              (if (.runner_name // "") == "" and ((.steps // []) | length) == 0 then "no-runner" else "runner" end)]
+              | @tsv')
+          failed=0 selves=0 seen="" succeeded=0 cancelled=0 unfinished=0 unrun=0 waiting=0 broken=0 other=0
+          # What is wrong, a line each, kept until the verdict below is known: `problems` (a job that ran and did not
+          # succeed, or a job missing, doubled or unknown) ahead of `unran` (a job that never ran, or had not started),
+          # so that a failure is never the line cut for one that tested nothing. Newline-separated, as `seen` is, not
+          # arrays: an empty array under `set -u` is an error in macOS's bash 3.2, which runs the script tests.
+          problems="" unran="" listed=0
+          problem() {
+            problems+="$1"$'\n'
+            listed=$((listed + 1))
+          }
+          while IFS=$'\t' read -r name status conclusion ran; do
             [ -n "$name" ] || continue
             if [ "$name" = "$SELF" ]; then
               selves=$((selves + 1))
@@ -391,30 +442,216 @@ jobs:
             fi
             seen+="$name"$'\n'
             if ! grep -Fxq -- "$name" <<<"$EXPECTED"; then
-              echo "::error::Job \"$name\" is not one this gate expects: add it to EXPECTED and to needs in ci.yml"
-              failed=1
+              problem "Job \"$name\" is not one this gate expects: add it to EXPECTED and to needs in ci.yml"
+              failed=1 other=1
             fi
             # Not waited for: every job above is in `needs:`, so one still queued or running here is one that `needs:`
-            # missed (or a listing out of date), and a gate that passed without it would be the hole this step closes.
+            # missed or a listing out of date (a run being cancelled, below), and a gate that passed without it would be
+            # the hole this step closes.
             if [ "$status" != completed ] || [ "$conclusion" != success ]; then
-              echo "::error::Job \"$name\" did not succeed: status $status, conclusion $conclusion"
+              line="Job \"$name\" did not succeed: status $status, conclusion $conclusion"
               failed=1
+              if [ "$conclusion" = cancelled ]; then
+                cancelled=$((cancelled + 1))
+              fi
+              if [ "$status" != completed ]; then
+                unfinished=$((unfinished + 1))
+              fi
+              # Cancelled with no runner and no step: it tested nothing, and it is no test's failure. Three causes list
+              # exactly alike (`runner_name` "", `runner_id` 0, no steps): GitHub never gave it a runner (its page
+              # says "The job was not acquired by Runner of type hosted", run 44175108735), a newer push cancelled the
+              # run while it queued (ci.yml's concurrency group: "Canceling since a higher priority waiting request
+              # ... exists", every job of run 48088235848; a re-run of an older run of the branch joins the group and
+              # cancels it the same way), or a person cancelled it. Named apart so that nobody hunts for a flaky test;
+              # which cause it was is asked below.
+              if [ "$status" = completed ] && [ "$conclusion" = cancelled ] && [ "$ran" = no-runner ]; then
+                unran+="$line; it never ran: it was cancelled with no runner and no step, so it tested nothing and no test failed in it"$'\n'
+                listed=$((listed + 1)) unrun=$((unrun + 1))
+              # Not completed, with no runner and no step: it had not started. This job starts once GitHub counts every
+              # job in `needs:` done, so such a job is one the run was cancelling as it started, before the jobs API
+              # listed it `cancelled` (seconds behind: run 48232841801's gate saw 8 jobs queued and 4 cancelled, and
+              # the API lists all 12 cancelled since). It tested nothing, so it goes with the jobs that never ran, not
+              # ahead of them as a failure, and it is asked about the same way.
+              elif [ "$status" != completed ] && [ "$ran" = no-runner ]; then
+                unran+="$line; it had not started when this check ran: it had no runner and no step, so it tested nothing and no test failed in it"$'\n'
+                listed=$((listed + 1)) waiting=$((waiting + 1))
+              else
+                problem "$line"
+                broken=$((broken + 1))
+              fi
+            else
+              succeeded=$((succeeded + 1))
             fi
           done <<<"$jobs"
           if [ "$selves" -ne 1 ]; then
-            echo "::error::Expected this job (\"$SELF\") once among the run's jobs and found it $selves times: the listing is empty or is not this run's"
-            failed=1
+            problem "Expected this job (\"$SELF\") once among the run's jobs and found it $selves times: the listing is empty or is not this run's"
+            failed=1 other=1
           fi
           while IFS= read -r name; do
             [ -n "$name" ] || continue
             count=$(grep -Fxc -- "$name" <<<"$seen" || true)
             if [ "$count" -ne 1 ]; then
-              echo "::error::Expected job \"$name\" once among the run's jobs and found it $count times: a leg that was never created has not passed"
-              failed=1
+              problem "Expected job \"$name\" once among the run's jobs and found it $count times: a leg that was never created has not passed"
+              failed=1 other=1
             fi
           done <<<"$EXPECTED"
           if [ "$failed" -ne 0 ]; then
-            echo "::error::Not every job of this run succeeded; a job that was cancelled before it ran is not a job that passed"
+            # Only words from here to `exit 1`: the verdict is already red, and nothing below can change it. A job's
+            # annotations say which cause cancelled it, but reading them needs `checks: read`, which this job does not
+            # have. What `actions: read` shows is whether this workflow's runs of the same branch list a newer run. A
+            # superseded run always has one (the newer run joining the concurrency group is what cancels this one); and
+            # with one listed, re-running this run is pointless whatever cancelled its jobs. It is asked whenever a job
+            # was cancelled or is unfinished, since a superseded run always has one so listed when this job starts
+            # (cancelled, or still queued while the listing catches up), and not when every job completed and none was
+            # cancelled: nothing cut that run short, so its failures are its own. "Newer" is by run id, which a re-run
+            # keeps, never by a time: `run_started_at` resets on every re-run (GitHub's REST description says so), and
+            # this attempt's own `created_at` is the attempt's, so either would let a re-run of an obsolete run pass for
+            # the newest. No run of 2026-11-06 to 12-07 with a higher id was created before one with a lower id
+            # (docs/08-repository-hardening.md §5, which also has the check of this rule against every attempt of those
+            # days with such a job). The converse is weaker: no newer run listed means no newer push the gate can see,
+            # not which of the other causes it was, so then they are named. The step can only say what the listing
+            # shows, and two things GitHub does not promise stand between that and "there is no newer run": that the
+            # branch-filtered listing is current when this job reads it (about 3 s after a superseding run is created),
+            # and that the newer run carries this run's branch name, which a pull request's head branch renamed between
+            # the two runs breaks, the concurrency group (`CI-<ref>`) being keyed on the pull request's ref and the
+            # match on kind, head repository and branch name. Either missed, the gate says no newer run is listed and
+            # advises a re-run, so it says so in those words and tells its reader to look at the pull request or branch
+            # first (docs/08-repository-hardening.md §5). The two requests take the workflow id and branch from the
+            # first answer: the id only as digits, in the path; the branch only as a query field (one argv word, which
+            # gh URL-encodes), never printed. Only a run id of the second answer is printed, once it is digits. GitHub
+            # does not document the order of that listing (newest first today), so no verdict rests on it. A newer run
+            # anywhere on the page shows this one superseded, in any order. "No newer run is listed" and "run N is the
+            # one that counts" are claims about runs the page might not show, so they are made only when the page is the
+            # whole listing and holds this run: its `total_count` is a number, and the page lists at least that many
+            # different ids (no branch here has come near 100 runs: docs/08-repository-hardening.md §5). The run named
+            # is the greatest matching id listed. If a request fails, this run's head repository or branch is missing,
+            # the page is not the whole listing, or it lacks this run, `unknown` says which, and the gate says it cannot
+            # tell or, with a newer run, names it as that run or a later one.
+            newer="" unknown="the gate did not look for a newer run" number='^[1-9][0-9]{0,19}$'
+            # Whether $1 is greater than $2 as a number, without arithmetic that a 20-digit value would overflow:
+            # longer, or as long and greater digit by digit (neither has a leading zero; every locale orders 0 to 9).
+            greater() {
+              [ "${#1}" -gt "${#2}" ] || { [ "${#1}" -eq "${#2}" ] && [[ "$1" > "$2" ]]; }
+            }
+            if [ $((cancelled + unfinished)) -gt 0 ]; then
+              # Kind, head repository and branch, each "-" when missing (never empty: `read` with a tab IFS merges
+              # empty fields).
+              key='(if .event == "pull_request" then "pr" else "ref" end),
+                ((.head_repository.full_name // "") | if . == "" then "-" else . end),
+                ((.head_branch // "") | if . == "" then "-" else . end)'
+              unknown="this run's branch could not be read"
+              if own=$(gh api "repos/$REPO/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT" \
+                  --jq "[.workflow_id, $key] | @tsv") \
+                && IFS=$'\t' read -r workflow kind head branch <<<"$own" \
+                && [[ "$workflow" =~ ^[0-9]{1,20}$ ]]; then
+                if [ "$head" = - ] || [ "$branch" = - ]; then
+                  unknown="the API gives this run no head repository or branch"
+                # The first line is the listing's `total_count` (-1 unless it is a number) and how many different ids
+                # the page holds; then a run a line.
+                elif runs=$(gh api --method GET "repos/$REPO/actions/workflows/$workflow/runs" -f branch="$branch" \
+                    -f per_page=100 --jq "([(.total_count | if type == \"number\" then . else -1 end),
+                      ((.workflow_runs // []) | map(.id) | unique | length)] | @tsv),
+                      ((.workflow_runs // [])[] | [.id, $key] | @tsv)"); then
+                  found=0
+                  {
+                    IFS=$'\t' read -r total distinct || true
+                    while IFS=$'\t' read -r id their_kind their_head their_branch; do
+                      [[ "$id" =~ $number ]] || continue
+                      if [ "$id" = "$RUN_ID" ]; then
+                        found=1
+                      elif [ "$their_kind $their_head $their_branch" = "$kind $head $branch" ] \
+                        && greater "$id" "$RUN_ID" && { [ -z "$newer" ] || greater "$id" "$newer"; }; then
+                        newer=$id
+                      fi
+                    done
+                  } <<<"$runs"
+                  if ! [[ "$total" =~ ^[0-9]{1,18}$ && "$distinct" =~ ^[0-9]{1,18}$ ]]; then
+                    unknown="the API did not say how many runs this branch has"
+                  elif [ "$distinct" -lt "$total" ]; then
+                    unknown="this branch has more runs than one page lists"
+                  elif [ "$found" -eq 0 ]; then
+                    unknown="this run is not among the runs listed for its branch"
+                  else
+                    unknown=""
+                  fi
+                else
+                  unknown="this workflow's runs of this branch could not be listed"
+                fi
+              fi
+            fi
+            generic="Not every job of this run succeeded; a job that never ran, or had not started when this check ran, is not a job that passed"
+            verdict=$generic
+            # Jobs with no runner: cancelled (`unrun`) or not yet started (`waiting`), each named apart in its line.
+            idle=$((unrun + waiting))
+            # What "newer" is matched on, so that neither verdict calls a run the branch's newest when the page lists a
+            # greater id of another kind or head repository (merge-gate review of PR #29, round 8).
+            same="from the same head repository and of the same kind (pull request, or push and dispatch)"
+            if [ -n "$newer" ] && [ -z "$unknown" ]; then
+              verdict="Run $newer of this workflow, for the same branch, was created after this one: this run is superseded, so there is nothing to re-run here, whatever cancelled its jobs, and run $newer is the one that counts: it is the newest run listed for this branch $same"
+            elif [ -n "$newer" ]; then
+              verdict="Run $newer of this workflow, for the same branch, was created after this one: this run is superseded, so there is nothing to re-run here, whatever cancelled its jobs, and the one that counts is the branch's newest run $same, run $newer or one created after it ($unknown)"
+            elif [ "$idle" -gt 0 ] && [ "$broken" -eq 0 ] && [ "$other" -eq 0 ]; then
+              if [ "$succeeded" -gt 0 ]; then
+                lead="Every other job succeeded, but $idle never got a runner"
+              elif [ "$waiting" -eq 0 ]; then
+                lead="No job of this run ran: all $unrun were cancelled before they got a runner"
+              else
+                lead="No job of this run ran: none of the $idle got a runner"
+              fi
+              if [ "$waiting" -gt 0 ]; then
+                lead+=" ($waiting still listed as not started when this check ran, as a run's jobs are for a few seconds after it is cancelled)"
+              fi
+              if [ -z "$unknown" ]; then
+                verdict="$lead, and no newer run of this workflow is listed for this branch, so no newer push the gate can see cancelled them: GitHub-hosted runner capacity did (the job's page says \"The job was not acquired by Runner of type hosted\"), a re-run of an older run of this branch did (it says \"Canceling since a higher priority waiting request ... exists\"), or a person cancelled the run. No newer run of this branch is listed, so re-run the failed jobs, unless someone cancelled the run on purpose or the pull request or branch shows a newer run than this one"
+              else
+                verdict="$lead. GitHub-hosted runner capacity cancelled them (the job's page says \"The job was not acquired by Runner of type hosted\": re-run the failed jobs), another run of this branch did (it says \"Canceling since a higher priority waiting request ... exists\": if the branch has a newer run there is nothing to re-run, see that run; if not, re-run the failed jobs), or a person cancelled the run (re-run the failed jobs unless that was on purpose); $unknown, so the gate cannot tell which"
+              fi
+            fi
+            # GitHub makes annotations, which the check and the run's summary show, of a step's first ten `::error::`
+            # lines only, and the rest stay in the log, where a reader looks last (the actions toolkit's
+            # docs/problem-matchers.md; run 48228476556 lost its "superseded" line so, behind eleven jobs' lines). So
+            # the verdict is the first, and there are ten at most: after it, a line a job, nine at most, or eight and
+            # one that says how many more there are. Every job's line is in the log once, past the eighth as a plain
+            # line, and all of them are in the job summary, written last, so that a failure to write it costs no
+            # annotation.
+            echo "::error::$verdict"
+            if [ "$verdict" != "$generic" ]; then
+              echo "$generic"
+            fi
+            shown=9
+            if [ "$listed" -gt 9 ]; then
+              shown=8
+            fi
+            index=0
+            while IFS= read -r line; do
+              [ -n "$line" ] || continue
+              index=$((index + 1))
+              if [ "$index" -le "$shown" ]; then
+                echo "::error::$line"
+                continue
+              fi
+              if [ "$index" -eq $((shown + 1)) ]; then
+                echo "::error::...and $((listed - shown)) more, not made annotations (GitHub keeps ten a step): each is in this step's log below and in the job summary"
+              fi
+              echo "$line"
+            done <<<"$problems$unran"
+            if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+              {
+                echo "### Required checks: run $RUN_ID, attempt $RUN_ATTEMPT"
+                echo
+                echo "$verdict"
+                if [ "$verdict" != "$generic" ]; then
+                  echo
+                  echo "$generic"
+                fi
+                echo
+                while IFS= read -r line; do
+                  if [ -n "$line" ]; then
+                    echo "- $line"
+                  fi
+                done <<<"$problems$unran"
+              } >>"$GITHUB_STEP_SUMMARY"
+            fi
             exit 1
           fi
           echo "Every job of run $RUN_ID, attempt $RUN_ATTEMPT, completed and succeeded:"

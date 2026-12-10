@@ -2,22 +2,36 @@
 #MISE description="Run the package tests (Swift Testing + XCTest) and check that both frameworks ran"
 #USAGE flag "--filter <pattern>" help="Only run tests matching this regex (`swift test --filter`); skips the checks that both frameworks and every adversarial suite ran, since a filter may select only some, but fails if it selects no test at all"
 #USAGE flag "--coverage" help="Collect code coverage and write an llvm-cov report to coverage.txt (best effort, even if tests fail)"
-#USAGE flag "--log <file>" default="test-output.log" help="Where to keep a copy of the test output"
+#USAGE flag "--log <file>" default="test-output.log" help="Where to keep a copy of the test output (the re-run's goes to <stem>.retry.log, the xUnit files beside it)"
+#USAGE flag "--flaky-file <file>" default="flaky-tests.txt" help="Where to list the tests that passed only on their re-run (written only if there are any)"
+#USAGE flag "--known-flakes <file>" help="The tests whose pass on the re-run may leave the task green (default mise-tasks/test/known-flakes.txt); any other, and every adversarial test, fails it"
+#USAGE flag "--no-retry" help="Do not re-run the tests that failed: one run, its result"
 #
 # The package-tests CI job. Both frameworks must keep executing tests, not merely compiling (CLAUDE.md, "Tests"), so
 # the captured output is checked for evidence of each, and for every adversarial area's suite (as `test:adversarial`
 # does), which lets `check` skip a second run of that suite.
+#
+# A test that fails is run once more, alone (rerun.sh, rerun.py), and every test that passed only then is reported: a
+# `Flaky test` annotation, a job-summary section and the --flaky-file list. The task passes then only if each such
+# test is in the known-flakes list (mise-tasks/test/known-flakes.txt), named with the branch or issue fixing its root
+# cause, and none is an adversarial test, whose re-run is diagnosis and never a pass. Package tests flake too, and a
+# flaky test is a bug fixed at its root cause (CLAUDE.md, "Flaky tests are bugs"). A failure that cannot be pinned to
+# named tests (a crash, a build failure) is not re-run, and a second failure fails.
 set -euo pipefail
 
 log="$usage_log"
 coverage="${usage_coverage:-false}"
+here="$(dirname "${BASH_SOURCE[0]}")"
+# shellcheck source=rerun.sh
+source "$here/rerun.sh"
 
 args=(--parallel)
-[ -n "${usage_filter:-}" ] && args+=(--filter "$usage_filter")
 [ "$coverage" = true ] && args+=(--enable-code-coverage)
+filter=()
+[ -n "${usage_filter:-}" ] && filter=(--filter "$usage_filter")
 
 status=0
-swift test "${args[@]}" 2>&1 | tee "$log" || status=$?
+first_run "$log" "$usage_flaky_file" "${args[@]}" ${filter[@]+"${filter[@]}"} || status=$?
 
 if [ "$coverage" = true ]; then
   bin=$(swift build --show-bin-path)
@@ -36,7 +50,12 @@ if [ "$coverage" = true ]; then
   fi
 fi
 
-[ "$status" -eq 0 ] || exit "$status"
+retry_log=
+if [ "$status" -ne 0 ]; then
+  [ "${usage_no_retry:-false}" != true ] || exit "$status"
+  retry_failed_tests "$log" "package tests" "$usage_flaky_file" "${args[@]}" || exit 1
+  retry_log="${log%.log}.retry.log"
+fi
 
 # A filter may select one framework or some suites, so the checks further down do not apply, but it must select
 # something: `swift test` exits 0 with "No matching test cases were run" when a filter matches nothing.
@@ -52,7 +71,9 @@ grep -Eq "Test run with [1-9][0-9]* tests?" "$log" \
 grep -Eq "\[[0-9]+/[1-9][0-9]*\] Testing [A-Za-z]+Tests\.|Test Case .* passed|Executed [1-9][0-9]* tests?" "$log" \
   || { echo "::error::No XCTest tests were executed"; exit 1; }
 
-# Every adversarial area's @Suite must have run (adversarial-suites.txt says why).
+# Every adversarial area's @Suite must have run (adversarial-suites.txt says why). These checks read the first run: a
+# re-run selects only what failed, so it is evidence for nothing else. A suite that failed in the first run is an
+# error whatever its re-run showed (check_adversarial_suites; rerun.py already refused that re-run's pass).
 # shellcheck source=adversarial-suites.sh
-source "$(dirname "${BASH_SOURCE[0]}")/adversarial-suites.sh"
-check_adversarial_suites "$log"
+source "$here/adversarial-suites.sh"
+check_adversarial_suites "$log" ${retry_log:+"$retry_log"}

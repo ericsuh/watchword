@@ -236,10 +236,20 @@ at run time, so that download is trusted the way the runner image is (§3.3).
   its own run attempt (`GET …/actions/runs/{run_id}/attempts/{attempt}/jobs`). It needs that because `needs.*.result`
   cannot be trusted for a matrix job: in run 44175108735 a leg the platform cancelled before it started left
   `needs.package-tests.result` at `success`, and the gate passed (`06-adversarial-review.md` Z119). So it judges each
-  job the API lists. `actions: read` reads run metadata and logs and writes nothing, and the job checks nothing out
-  and runs nothing but its own few lines of `gh api`, which take the repository, run ID and attempt only through
-  `env:` and check their shape before use; `mise run test:scripts` runs those lines as they are in the file against a
-  stand-in `gh` (`Tests/ScriptTests/test_required_checks.py`).
+  job the API lists. Once that has failed with a job cancelled or not yet completed, and only then, it makes two more
+  reads, to look for a newer run of its branch (`08-repository-hardening.md` §5): this attempt
+  (`GET …/actions/runs/{run_id}/attempts/{attempt}`) and this workflow's runs of the attempt's branch
+  (`GET …/actions/workflows/{workflow_id}/runs?branch=…&per_page=100`).
+  `actions: read` reads run metadata and logs and writes nothing, and the job checks nothing out, by design, so no
+  mise task can run in it: it runs nothing but its own script, inline in the workflow file, about 240 lines of bash
+  (some 70 of them comments) around those requests. The repository, run ID and attempt reach it only through `env:`,
+  and their shape is checked before use. The workflow ID and branch that the last request takes come from the API's
+  answer about this attempt: the ID goes into the path only as digits, and the branch, which a fork names, only as a
+  query field (one argument to `gh api -f`, which URL-encodes it), never into a path or a command and never printed;
+  the only value of the last answer that is printed is a run ID, once it is digits. On failure it also appends what it
+  printed to the job summary (`$GITHUB_STEP_SUMMARY`, a file the runner gives the step), because GitHub makes
+  annotations of a step's first ten error lines only. `mise run test:scripts` runs that script as it is in the file
+  against a stand-in `gh` (`Tests/ScriptTests/test_required_checks.py`).
 - **[done]** `persist-credentials: false` on every checkout, so the `GITHUB_TOKEN` is not left in
   `.git/config` for later steps (including any future step that runs third-party code) to read.
 - **[done]** the trigger is `pull_request`, never `pull_request_target`, so a fork's code never
