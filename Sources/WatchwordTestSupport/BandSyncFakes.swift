@@ -182,16 +182,30 @@ public struct CappedBandKeyring: BandKeyring {
 /// locked until the test unlocks it); with `.unclassified`, the call throws an error of a type the engine does not
 /// know, as a phase 2 keyring's own failure might; with `.unknownKey`, the call answers that the keyring does not hold
 /// the key (`SyncKeyringError.unknownKey`, which the port names: a deferral); with `.authenticationFailed`, the call
-/// throws an error the engine takes for the bytes' own elsewhere (review K6-3). An engine made for the test has cached
-/// no band, so the first step that places the record is the one that meets the failure.
+/// throws an error the engine takes for the bytes' own elsewhere (review K6-3); with `.mergeFailed`, an error of a type
+/// the engine knows that is neither a stop, a deferral nor the bytes' (review K7-1); with `.aboveCeiling`, the one
+/// error the engine takes for the bytes' alone (review K9-1). An engine made for the test has cached no band, so the
+/// first step that places the record is the one that meets the failure.
 public actor DigestTripKeyring: BandKeyring {
     public enum Trip: Sendable {
         case lock
         case unclassified
         case unknownKey
         /// `SyncKeyringError.authenticationFailed`: an error of a type the engine takes, from a record or a band, for
-        /// the bytes' own (`isIntrinsic`), from a keyring whose digest fails outside its port's contract.
+        /// the bytes' own (`isIntrinsic`). K5-1's answer for a key held for another vault, which the band checks take
+        /// for the keyring's failure, a stop, since the band has opened under that key (`checkedBand`, review K9's
+        /// residual).
         case authenticationFailed
+        /// `BandRejectionReason.mergeFailed` for the record: an error of a type the engine knows that is neither a
+        /// stop, a deferral nor the bytes' (`isIntrinsic`), from a keyring outside its port's contract. At `checkBand`
+        /// it reached the record loop's catch-all not opened until the merge of PR #24's round 20; it is a stop now
+        /// (`checkedBand`), so no port reaches that branch.
+        case mergeFailed
+        /// `BandRejectionReason.versionAboveCeiling` for the record: the one error of the bytes' alone
+        /// (`BandSyncEngine.refusesTheEntry`), which only the entry's own check makes, here from a keyring outside its
+        /// port's contract at `checkBand`, where it is a stop (`checkedBand`) and takes nothing out of a slot (review
+        /// K9-1).
+        case aboveCeiling
     }
 
     /// The error `.unclassified` throws: neither a deferral, nor a failure of the bytes, nor storage.
@@ -215,6 +229,8 @@ public actor DigestTripKeyring: BandKeyring {
             case .unclassified: throw Unclassified()
             case .unknownKey: throw SyncKeyringError.unknownKey(keyID)
             case .authenticationFailed: throw SyncKeyringError.authenticationFailed
+            case .mergeFailed: throw BandRejectionReason.mergeFailed(recordID)
+            case .aboveCeiling: throw BandRejectionReason.versionAboveCeiling(recordID)
             }
         }
         return try await base.bandDigest(of: recordID, vaultID: vaultID, keyID: keyID)
