@@ -469,15 +469,13 @@ from them, and the slice that builds each one makes the tripwire enforce it.
   form exists); nothing depends on `Dictionary`/`Set` order or `hashValue`; values and enums over classes, no
   inheritance; refined types with checking initialisers (`NormalizedHost`, `VerifiedContact`); invariants as named
   predicates that tests call and `assert` checks, cited by name in doc comments; lifecycles as enums with a
-  transition function; every merge's laws
-  (commutative, associative, idempotent, never losing an unsuperseded value) as a seeded property test; no reflection,
-  no capability casts (`as?`, `as!` or `is` to `any P` on a value that is not a thrown error; testing an error against
-  its typed enum or a marker protocol, `error is any StorageFailure`, is fine, and each such line the scan matches
-  (the `any` form) is on `assert-portable-core.sh`'s allowlist; the scan reads code only, in the core's production
-  sources, and sees only
-  casts that spell `any`, so a cast to a bare protocol name is review's to catch, `ExistentialAny` not being adopted),
-  no unspecified Foundation behaviour; every loop over input bounded, a stated
-  measure where termination is not obvious, arithmetic on input checked or saturating.
+  transition function; every merge's laws (commutative, associative, idempotent, never losing an unsuperseded value) as
+  a seeded property test; no reflection, no capability casts (`as?`, `as!` or `is` to `any P` on a value that is not a
+  thrown error; testing an error against its typed enum or a marker protocol, `error is any StorageFailure`, is fine,
+  and each such line the scan matches (the `any` form) is on `assert-portable-core.sh`'s allowlist; the scan reads code
+  only, in the core's production sources, and sees only casts that spell `any`, so a cast to a bare protocol name is
+  review's to catch, `ExistentialAny` not being adopted), no unspecified Foundation behaviour; every loop over input
+  bounded, a stated measure where termination is not obvious, arithmetic on input checked or saturating.
 - **One contract per platform-facing port, run against every implementation** (ADR 0012 D2 has the definitions). A
   *platform-facing port* is one (the core's, or a thin port a service module declares) whose production implementation
   performs an effect through an OS or platform service. Contracts: `HTTPTransport`, `FileAttributePolicy` and
