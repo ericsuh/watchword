@@ -826,7 +826,7 @@ extension VaultSession {
 
     /// The keys and the account, or `SyncKeyringError.locked`. Every caller below is synchronous from here on, so
     /// a `lock()` cannot land between this check and the use of the keys.
-    private func syncKeys() throws -> (UnlockedKeys, AccountRecord) {
+    func syncKeys() throws -> (UnlockedKeys, AccountRecord) {
         guard let keys, let account else { throw SyncKeyringError.locked }
         return (keys, account)
     }
@@ -934,8 +934,12 @@ extension VaultSession {
     }
 
     /// The devices revoked from the account, whose streams sync no longer reads or waits for (review finding Y6).
-    func syncRetiredAuthors(vaultID: UUID? = nil) async -> Set<UUID> {
-        guard let record = try? await loadAccount(), let view = try? await registry(record) else { return [] }
+    /// Throws where the registry cannot be read, what the store or the registry threw, and `deviceRegistryUnavailable`
+    /// with no account (the band keyring's review K10-1): "nothing revoked" is an answer, never a failed read's. The
+    /// band keyring maps what it throws (`bandRetiredAuthors`); the log's keyring answers none (`VaultSyncAdapter`).
+    func syncRetiredAuthors(vaultID: UUID? = nil) async throws -> Set<UUID> {
+        guard let record = try await loadAccount() else { throw VaultError.deviceRegistryUnavailable }
+        let view = try await registry(record)
         // A shared vault's are those whose revocation counts there, by the same rule as the judge's (Z150).
         if let vaultID, sharing.vaults[vaultID] != nil {
             return sharedRetiredAuthors(vaultID, ownView: view, account: record)
@@ -953,6 +957,14 @@ extension VaultSession {
     func syncOpenItem(_ row: StoredRecord) throws -> Item {
         let (keys, _) = try syncKeys()
         return try openItem(row, keys: keys)
+    }
+
+    /// `syncOpenItem` for a band merger's admission (`ItemSealer.admitItem`): the version is opened to be judged and
+    /// may be stored nowhere, so the write clock is left as it was found (`withoutRaisingWriteClock`, review finding
+    /// S62; merge gate r3 on PR #24). Synchronous, so no `lock()` or merge lands in between.
+    func syncAdmitItem(_ row: StoredRecord) throws -> Item {
+        let (keys, _) = try syncKeys()
+        return try withoutRaisingWriteClock(row.vaultID) { try openItem(row, keys: keys) }
     }
 
     func syncSealItem(_ item: Item) throws -> StoredRecord {
@@ -1305,12 +1317,42 @@ struct VaultSyncAdapter: SyncKeyring, ItemSealer {
         try await session.syncVerifyOwn(signature, over: envelope, at: location)
     }
 
+    /// `SyncKeyring`'s port cannot throw, so a registry that cannot be read answers none here, as it always has: the
+    /// log's `verify` refuses every object while the registry cannot be read (`trustedKeyUnavailable`), so nothing the
+    /// log engine merges or collects rests on this answer. The band keyring throws instead (`VaultBandKeyring`, review
+    /// K10-1), where an empty answer let a retired carrier's entry go.
     func retiredAuthors(vaultID: UUID) async -> Set<UUID> {
-        await session.syncRetiredAuthors(vaultID: vaultID)
+        (try? await session.syncRetiredAuthors(vaultID: vaultID)) ?? []
     }
 
     func openItem(_ row: StoredRecord) async throws -> Item {
         try await session.syncOpenItem(row)
+    }
+
+    /// As `openItem`, leaving the session's write clock where it was (merge gate r3 on PR #24).
+    func admitItem(_ row: StoredRecord) async throws -> Item {
+        try await session.syncAdmitItem(row)
+    }
+
+    /// The failures of `openItem` that are the row's (review finding K4-1): those of the envelope, the AEAD
+    /// (`RecordCipher.open`), the codec, an item that is not the one its row names, and a key ID this device holds for
+    /// another vault (`VaultError.recordMismatch`, review finding R10-2). `VaultError.unknownVault`, a key this device
+    /// does not hold at all, and a locked vault are the reader's own.
+    func rowDoesNotOpen(_ error: any Error) -> Bool {
+        Self.rowDoesNotOpen(error)
+    }
+
+    /// The item codec's admission (`ItemCodec.admission`): its limits, including the envelope cap `openItem` gives
+    /// `RecordCipher.open`, its field kinds and its decoding revision, so that a band refused for a version this build
+    /// could not open is read again by the build that can (review of PR #24, finding M1).
+    var admissionEpoch: [UInt8] { ItemCodec.admission.epoch }
+
+    static func rowDoesNotOpen(_ error: any Error) -> Bool {
+        if ItemSealerFailure.rowDoesNotOpen(error) || error is ItemCodecError { return true }
+        switch error {
+        case CryptoError.authenticationFailed, VaultError.recordMismatch: return true
+        default: return false
+        }
     }
 
     func openMetadata(_ row: StoredRecord) async throws -> VaultMetadata {

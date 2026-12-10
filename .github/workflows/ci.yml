@@ -74,10 +74,14 @@ jobs:
         run: mise run build -v
 
       # Both the Swift Testing and XCTest suites; the task fails unless the log shows each framework executed tests,
-      # and writes coverage.txt whether or not they passed.
+      # and writes coverage.txt whether or not they passed. A failed test is re-run once, alone, and each test that
+      # passed only then is reported (a `Flaky test` annotation, a section of the job summary, flaky-tests.txt in the
+      # artifact below); the job passes then only for a test mise-tasks/test/known-flakes.txt lists with its
+      # root-cause branch, never an adversarial one: a flaky test is a bug to fix at its root cause (CLAUDE.md).
       - name: mise run test --coverage
         run: mise run test --coverage --log test-output.log
 
+      # The first run's log and xUnit files (what the re-run was planned from), the re-run's, and flaky-tests.txt.
       - name: Upload logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -85,6 +89,9 @@ jobs:
           name: test-logs-${{ strategy.job-index }}
           path: |
             test-output.log
+            test-output.retry.log
+            test-output*.xml
+            flaky-tests.txt
             coverage.txt
           if-no-files-found: ignore
 
@@ -105,9 +112,22 @@ jobs:
       - name: Install mise
         run: .github/scripts/install-mise.sh
       # Fails if the suite ran zero tests or any area's suite is missing from the output: a renamed or deleted suite
-      # would otherwise pass silently as "fewer tests ran". The list of areas is in mise-tasks/test/adversarial.
+      # would otherwise pass silently as "fewer tests ran". The areas are in mise-tasks/test/adversarial-suites.txt.
+      # A failed test is re-run once, alone, for diagnosis only: a re-run never passes a security test.
       - name: mise run test:adversarial
         run: mise run test:adversarial
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: adversarial-logs
+          path: |
+            adversarial.log
+            adversarial.retry.log
+            adversarial*.xml
+            adversarial-flaky-tests.txt
+          if-no-files-found: ignore
 
   strict-memory-safety:
     # Fails on any construct the compiler classifies as unsafe and that is not marked `unsafe` (ADR 0001, SE-0458).
@@ -164,6 +184,10 @@ jobs:
         run: mise run audit:actions
       - name: mise run audit:mise-pins
         run: mise run audit:mise-pins
+      # A known flake is listed for at most 14 days: past that, the entry fails here until the flake is fixed or the
+      # entry renewed with a reason (CLAUDE.md, "Flaky tests are bugs"). The date is the runner's; nothing is fetched.
+      - name: mise run audit:known-flakes
+        run: mise run audit:known-flakes
 
   app-tests:
     # The Xcode app, unit and UI test suites (milestone 2 in docs/03-implementation-plan.md): AppKit and UIKit, the
@@ -227,7 +251,11 @@ jobs:
         run: mise install xcodegen
 
       # The task regenerates the project from Apps/project.yml first. See mise-tasks/app/test for the signing settings.
-      # An iOS leg passes its group as `--only-testing` or `--skip-testing` (comma-separated identifiers).
+      # An iOS leg passes its group as `--only-testing` or `--skip-testing` (comma-separated identifiers). A failed test
+      # is retried once, and each test that passed only on its retry is reported (a `Flaky test` annotation, a section
+      # of the job summary, TestResults/flaky-tests.txt in the artifact below); the leg passes then only for a test the
+      # known-flakes list names with its root-cause branch: a flaky test is a bug to fix at its root cause (CLAUDE.md,
+      # "Flaky tests are bugs").
       - name: mise run app:test ${{ matrix.platform }}
         env:
           PLATFORM: ${{ matrix.platform }}
@@ -251,6 +279,8 @@ jobs:
         continue-on-error: true
         run: mise run app:test ios --only-testing WatchwordUITests/AutoFillSettingsTests
 
+      # TestResults holds each scheme's bundle and xcodebuild log, flaky-tests.txt, and the raw test tree it was read
+      # from (<platform>.tests.json) with xcresulttool-version.txt.
       - name: Upload result bundles
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

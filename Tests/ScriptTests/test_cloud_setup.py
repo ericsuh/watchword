@@ -23,7 +23,12 @@ import support  # noqa: E402
 SCRIPT = os.path.join(support.ROOT, ".github", "scripts", "cloud-setup.sh")
 # The system tools the script calls, linked into the scratch `bin` so that PATH can be that directory alone: whether
 # `swift` is found afterwards then depends on what the script installed, not on the machine running the test.
+# Each is taken from the system's own directories, never from the caller's PATH: what comes first there can be a
+# wrapper that needs the caller's PATH to find the real tool (a hosted session's `rm` guard runs "the next rm on PATH",
+# and under this PATH that is itself, so every `rm` failed with "command not found"; mise shims and Homebrew's gnubin
+# are others), which tests the machine running the test, not the script. The VM runs the script with these.
 TOOLS = "bash sh mkdir tee date grep tr awk tar gzip tail find sort uname ln chmod rm sed dirname cat cp mv head".split()
+SYSTEM_PATH = os.pathsep.join(("/usr/bin", "/bin", "/usr/sbin", "/sbin"))
 
 # curl [options] [-o <file>] <url>: answers by what the address is for, as $STUB_CURL says ({kind: "fail" | file to
 # serve}), and writes "curl <kind>" to $STUB_LOG. A kind that is not mentioned is served a few bytes.
@@ -107,9 +112,10 @@ class CloudSetupTests(support.ScriptTestCase):
         with open(SCRIPT, encoding="utf-8") as handle:
             self.pinned_key = re.search(r'^readonly SWIFT_SIGNING_KEY="([0-9A-F]{40})"$', handle.read(), re.M).group(1)
         for tool in TOOLS:
-            found = shutil.which(tool)
-            if found:
-                os.symlink(found, os.path.join(self.bin, tool))
+            found = shutil.which(tool, path=SYSTEM_PATH)
+            if not found:
+                self.fail(f"{tool} is not in {SYSTEM_PATH}; the script needs it")
+            os.symlink(found, os.path.join(self.bin, tool))
         self.install("curl", FAKE_CURL)
         self.install("gpg", FAKE_GPG)
         self.install("apt-get", "#!/bin/sh\nexit 0\n")
