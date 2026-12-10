@@ -1827,7 +1827,7 @@ mise (asserting its `swift --version`, then `audit:dependencies`, `build`, `test
 `audit:actions`, `audit:mise-pins`, `audit:known-flakes` moved from `lint`, plus `audit:unsafe`, which also stays in
 `strict-memory-safety`, and `audit:mise-lock`: nothing that needs a compiler). `lint` then keeps only
 `swift format lint`, on macOS, because swift-format comes with the toolchain and Linux's and Xcode's can disagree. Both
-new jobs join `Required checks`; the macOS package job stays the gate, since only it tests what ships, and asserts that
+new jobs join `Required checks`; the macOS package leg stays the gate, since only it tests what ships, and asserts that
 Xcode's Swift matches the Linux pin. The nightly long run stays on macOS (it exercises the primitives that ship); from
 slice 3 the nightly fuzz job gains a Linux leg, where swift.org's toolchain carries libFuzzer. Each step after checkout
 and Xcode selection is `mise run <task>`; put new CI logic in a task, not inline in a workflow. `security-nightly.yml` —
