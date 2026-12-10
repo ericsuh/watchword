@@ -330,50 +330,70 @@ from them, and the slice that builds each one makes the tripwire enforce it.
   folder's files and (slice 4b) `URLSessionHTTPClient`, rewritten onto the `URLSession` API that corelibs shares.
   *`WatchwordAppleServices`*: today's `WatchwordPlatform`, renamed in slice 4a (not "MacOSServices": it ships in the iOS
   app and the extensions too), `SystemKeychainStore`, `LocalAuthenticationGate`, `CoordinatedFileSyncTransport`,
-  `CloudKitTransport`, the file-attribute port's Apple implementation, the HTTP client's session hardening (TLS floor)
-  and the production composition; plus two Apple-only helpers with no port and no Linux counterpart, the Emergency Kit
-  PDF and `AppContainer`. *`WatchwordLinuxServices`* (slice 4a; `EmulatedKeychain` in slice 5): what a Linux build uses
-  where neither the core's in-memory set nor the common services apply; portable emulations, never wrappers of a Linux
-  API; **test builds only** (no product, app target or shipped module may depend on it), with no platform conditional,
-  so it compiles and its contracts run on macOS too. *App*, `Apps/`: the composition root and app-only services. Under
-  them all, the **primitives** (below). The common services are not core because they perform effects (SQLite through a
-  C binding, files), and the core performs none but through ports: the core is what a verified port would carry over,
-  the services are the effectful edge each platform supplies.
+  `CloudKitTransport`, the Apple implementations of the two thin ports the common services declare (file attributes, and
+  `URLSessionHardening` for the TLS floor) and the production composition; plus two Apple-only helpers with no port and
+  no Linux counterpart, the Emergency Kit PDF and `AppContainer`. *`WatchwordLinuxServices`* (slice 4a;
+  `EmulatedKeychain` in slice 5): what a Linux build uses where neither the core's in-memory set nor the common services
+  apply; portable emulations, never wrappers of a Linux API; **test builds only** (no product, app target or shipped
+  module may depend on it; the ADR's reading of the owner's words, which the owner can overrule), with no platform
+  conditional, so it compiles and its contracts run on macOS too. *App*, `Apps/`: the composition root and app-only
+  services. Under them all, the **primitives** (below). The common services are not core because they perform effects
+  (SQLite through a C binding, files), and the core performs none but through ports: the core is what a verified port
+  would carry over, the services are the effectful edge each platform supplies.
 - **The dependency direction**: core ← `WatchwordCommonServices` ← (`WatchwordAppleServices` |
   `WatchwordLinuxServices`). A core module depends only on core modules, `SecureMemory` and swift-crypto, and names none
   of `SecureMemory`'s system bindings (`SQLiteConnection`, `KeychainBridge`, `LocalAuthenticationBridge`,
-  `CoreGraphicsBridge`), which are for service modules only. The Apple and Linux services never depend on each other;
-  only `Apps/` composes the Apple services, only test targets (and `WatchwordTestSupport`) the Linux services, and
-  `WatchwordTestSupport` names no other service module. Every Apple service's port also has a portable implementation,
-  so the core is testable on Linux. **Test-only stays test-only**: no product of the package contains
-  `WatchwordTestSupport`, `WatchwordLinuxServices` or `WatchwordAppleServicesTestSupport`, no regular target depends on
-  them but `WatchwordTestSupport` on `WatchwordLinuxServices`, and `yaml-audit.py` refuses all three in the Xcode
-  project (slice 4a; today only the first is refused, as a target dependency, `assert-no-dependencies.sh:260-261`, and
-  in the Xcode project, `yaml-audit.py:498`, and no check reads the package's products). Slice 4's tripwires:
-  `assert-no-dependencies.sh` (manifest, 4a) and `assert-portable-core.sh` (sources, 4d). Known gaps today, each closed
-  by slice 4: the SQLite stores and `FileSyncTransport` in core modules; `SyncStoreMarker`, `AutoSyncDriver` and
-  `PendingDownloads` in `WatchwordPlatform`; and the core's breaches of the rules below that ADR 0012 lists (its Context
-  and D7).
-- **No platform conditionals** (D8.1) in the core, `WatchwordTestSupport`, the common services, the Linux services or
-  the test targets of any of them: no `#if os`, `canImport`, `arch`, `targetEnvironment`, `_endian`,
-  `_pointerBitWidth`, `_runtime`, `compiler` or `swift` (one toolchain per platform, Xcode 27's Swift, leaves nothing
-  to bridge). Allowed, on lines `assert-portable-core.sh`'s allowlist names (path, exact text, reason): `#if DEBUG`
-  around a test seam or measurement no release decision reads, the one import shim `#if canImport(FoundationNetworking)`
-  around `import FoundationNetworking` in `URLSessionHTTPClient`'s file, and each `WatchwordAdversarialTests` file's
-  whole-file guard on the Apple framework it tests. A platform difference is a fact the app passes in or an effect
-  behind a port (the data-protection class and backup flag: the file-attribute port, which supplies creation-time
-  options and has no default; only the production composition constructs its Apple implementation, and
-  `AppEnvironment` builds no service of its own outside `--uitest`). Platform code lives in `WatchwordAppleServices`,
-  `Apps/`, and `SecureMemory`'s closed list (`SecureBytes`' C import, dump exclusion and wipe, PBKDF2, one guard per
-  binding, `CSQLite` from slice 3).
+  `CoreGraphicsBridge`), which are for service modules only. A service module may declare a thin port it needs from the
+  platform-specific services, typed with the Foundation types it needs (the file-attribute port and
+  `URLSessionHardening`, both in the common services), held to a contract like a core port. The Apple and Linux services
+  never depend on each other; only `Apps/` composes the Apple services, only test targets (and `WatchwordTestSupport`)
+  the Linux services, and `WatchwordTestSupport` names no other service module. Every Apple service's port also has a
+  portable implementation, so the core is testable on Linux. **Test-only stays test-only**: no product of the package
+  contains `WatchwordTestSupport`, `WatchwordLinuxServices`, `WatchwordCommonServicesTestSupport` (slice 4b: the one
+  `StubURLProtocol`, the contracts of service-declared ports) or `WatchwordAppleServicesTestSupport` (the Apple fakes),
+  no regular target depends on them but `WatchwordTestSupport` on `WatchwordLinuxServices`, and `yaml-audit.py` refuses
+  all four in the Xcode project (slice 4a; today only the first is refused, as a target dependency,
+  `assert-no-dependencies.sh:260-261`, and in the Xcode project, `yaml-audit.py:498`, and no check reads the package's
+  products). Slice 4's tripwires: `assert-no-dependencies.sh` (manifest, 4a) and `assert-portable-core.sh` (sources,
+  4d). Known gaps today, each closed by slice 4: the SQLite stores and `FileSyncTransport` in core modules;
+  `SyncStoreMarker`, `AutoSyncDriver` and `PendingDownloads` in `WatchwordPlatform`; and the core's breaches of the
+  rules below that ADR 0012 lists (its Context and D7).
+- **No platform conditionals** (D8.1). Production sources of the core, the common services and the Linux services
+  carry no `#if` but `#if DEBUG` (around a test seam or measurement no release decision reads) and the one import
+  shim, `#if canImport(FoundationNetworking)` around `import FoundationNetworking` in `URLSessionHTTPClient`'s file:
+  no `os`, `canImport`, `arch`, `targetEnvironment`, `_endian`, `_pointerBitWidth`, `_runtime`, `compiler`, `swift`
+  or `hasFeature` condition (one toolchain per platform leaves nothing to bridge), and no `#available`,
+  `#unavailable` or `@available(<platform or Swift version>, ...)`, which fork per platform without an `#if`
+  (`@available(*, deprecated)` is fine). Their test sources (the portable test-support targets, the test targets of
+  the core, the common services, the Linux services and `SecureMemory`, and `WatchwordAdversarialTests`) may also
+  carry, file by file, the import shim where they name a `FoundationNetworking` type, and **one whole-file guard**:
+  `#if os(Linux)` for a file holding only a declared Linux difference (the HTTP contract's Linux run, the adversarial
+  HTTP suite's redirect exit tests, `Tests/SecureMemoryTests/SQLiteVersionTests.swift`), or `#if canImport(<framework>)`
+  for a file testing an Apple service or holding the Apple half of a split suite. A test that would branch on the
+  platform is two files, and the platform half is a `linux:` or `darwin:` line, so it is required where it compiles.
+  Every allowed line is on `assert-portable-core.sh`'s allowlist (path, exact text, reason); the script (slice 4d)
+  scans exactly the directories ADR 0012 D8.1 lists and fails on a target directory it has not placed. A platform
+  difference is a fact the app passes in or an effect behind a port (the data-protection class and backup flag: the
+  file-attribute port, which supplies creation-time options and has no default). Platform code lives in
+  `WatchwordAppleServices` (and its test support and tests), `Apps/`, and `SecureMemory`'s closed list
+  (`SecureBytes`' C import, dump exclusion and wipe, PBKDF2, one guard per binding, `CSQLite` from slice 3).
+- **One production composition** (slice 4b). `WatchwordAppleServices` exports a single factory that builds every
+  production service, the Keychain (`SystemKeychainStore`) included; both of `AppEnvironment`'s branches and the views
+  get their services from it (the `--uitest` branch passes its in-memory Keychain to a second entry point and still
+  takes staging and file attributes from it). In `Apps/`' app and extension targets no code constructs a service of
+  the common or Apple services except through it, so it is the only constructor of the Apple file-attribute
+  implementation and the Apple `URLSessionHardening`, and a shipped binary cannot be composed with a Linux no-op or
+  without hardening. The core's `StagingFolder.standard` defaults go with it; callers inject (ADR 0012 D2 lists every
+  call site).
 - **The primitives** (D8.2), used directly, like the standard library, never injected: `SecureBytes`, `ConstantTime`,
-  `PBKDF2`, `NonceLedger`, the shared executor, swift-crypto's `Crypto`, the system's randomness, clocks, `UUID()` and
-  sleeping, and Foundation's value types and portable behaviour. The list is closed (adding one amends the ADR); any
-  effect that differs between platforms is a port. Each is held to one specification on every platform: known-answer
-  vectors where deterministic, properties where not (Ed25519 signing is randomised on CryptoKit: verify, never compare
-  bytes). Foundation's caveat: Apple's and swift-corelibs' differ, and the contracts and property tests are what catch
-  it; the core does no I/O through Foundation, and **no Foundation I/O type (`Data.WritingOptions`, `FileManager`,
-  `URLSession`) appears in a core API**.
+  `PBKDF2`, `NonceLedger`, the shared executor, `LockedValue` (slice 4a: a value behind `NSLock`, for mutable state in a
+  `Sendable` type outside `SecureMemory`, since `@unchecked Sendable` is refused there and `Mutex` needs macOS 15),
+  swift-crypto's `Crypto`, the system's randomness, clocks, `UUID()` and sleeping, and Foundation's value types and
+  portable behaviour. The list is closed (adding one amends the ADR); any effect that differs between platforms is a
+  port. Each is held to one specification on every platform: known-answer vectors where deterministic, properties where
+  not (Ed25519 signing is randomised on CryptoKit: verify, never compare bytes). Foundation's caveat: Apple's and
+  swift-corelibs' differ, and the contracts and property tests are what catch it; the core does no I/O through
+  Foundation, and **no Foundation I/O type (`Data.WritingOptions`, `FileManager`, `URLSession`) appears in a core API**.
 - **Injection by parameters and constructors only** (D8.3). No DI framework, service locator, global registry,
   singleton, mutable `static` or task-local carrying a service. A default argument or convenience overload may supply
   a core-defined portable implementation built from the other parameters (`KeychainDeviceKeyStore(keychain:)`), or a
@@ -395,55 +415,59 @@ from them, and the slice that builds each one makes the tripwire enforce it.
   (commutative, associative, idempotent, never losing an unsuperseded value) as a seeded property test; no reflection,
   no capability casts (`as? any P`), no unspecified Foundation behaviour; every loop over input bounded, a stated
   measure where termination is not obvious, arithmetic on input checked or saturating.
-- **One contract per platform-facing port, run against every implementation** (ADR 0012 D2 has the definitions).
-  A *platform-facing port* is one whose production implementation performs an effect through an OS or platform
-  service. Contracts (slice 5; the last two exist): `RecordStore`, `SyncStateStore`, `SharingStateStore`,
-  `VerifiedContactStore`, `DeviceLocalStore`, `SyncStoreMarker`, `KeychainStore`, `BiometricGate`, `DeviceKeyStore`,
-  `HTTPClient`, the file-attribute and staging ports, `SyncTransport`, `BandTransport`. With their first platform
+- **One contract per platform-facing port, run against every implementation** (ADR 0012 D2 has the definitions). A
+  *platform-facing port* is one (the core's, or a thin port a service module declares) whose production implementation
+  performs an effect through an OS or platform service. Contracts: `HTTPClient` and the file-attribute and staging ports
+  (slice 4b); `RecordStore`, `SyncStateStore`, `SharingStateStore`, `VerifiedContactStore`, `DeviceLocalStore`,
+  `SyncStoreMarker`, `KeychainStore`, `BiometricGate`, `DeviceKeyStore` (slice 5); `SyncTransport` and `BandTransport`
+  (exist). `URLSessionHardening`'s conformers run through the `HTTPClient` contract. With their first platform
   implementation: `BandStateStore`, `CredentialIdentityPublisher`, `KeyBundleDirectory`, `SharingBoard`,
-  `ShareAccessControl`. An Apple implementation of a core port lives in `WatchwordAppleServices`, never in `Apps/`.
-  Each contract lives in `WatchwordTestSupport`, shaped like `SyncTransportContract` (named obligations run against a
-  factory, each returning what it found wrong), and **does not import `Testing`**: the test target that runs it turns
-  findings into expectations. An *implementation* is any conformer in `Sources/` or `Apps/`: the services, the core's
-  in-memory implementations and the Linux stand-ins all run it; a decorator (`DeletionRecordingStore`,
-  `KeychainDeviceKeyStore`) runs it over an in-memory inner one; a test double (in `WatchwordTestSupport`, a test
-  target, or Debug-only in `Apps/`, such as `UITestPwnedPasswords`) may. Every conformer (a type or extension whose
-  inheritance clause names a contracted port) is listed in `mise-tasks/test/contract-runs.txt`, with a location
-  (`any:`, `darwin:`, `keychain-host:`, `app:`) and either run or exempt with a reason; the unfiltered `test` task
-  checks `any:` (and `darwin:` on Darwin), `app:test-keychain` checks `keychain-host:`, and a filtered run checks
-  nothing. **An obligation an implementation cannot meet is declared**: a `ContractDeclaration` (port,
-  implementation, obligation, `unmet(reason)` or `manual(case)`), printed as `contract-declared: <Port>
-  <Implementation> <obligation> <kind>: <reason>`, checked against the same list; an `unmet` one still runs under
-  `withKnownIssue`, or as an exit test (`#expect(processExitsWith: .failure)`) when its failure is a trap, and fails
-  the run if it passes. **Never `.enabled(if:)` or a runtime
-  probe**: an implementation that cannot be instantiated in a runner is compiled only into the bundle that can run it
-  (`SystemKeychainStore`'s contract: the signed `WatchwordKeychainContractTests`), and `docs/04-test-plan.md` §1.1
-  records where each runs. **No implementation stands in for another**: never build an in-memory store under a case
-  named for SQLite (`RecordStoreContractTests.swift:19-23` does today, until slice 3), never drop a case without
-  saying so. A new port that a platform implements gets its contract in the same pull request (the file-attribute and
-  staging ports with theirs in slice 4b).
+  `ShareAccessControl`. An Apple implementation of a core port lives in `WatchwordAppleServices`, never in `Apps/`. Each
+  contract lives in `WatchwordTestSupport` (a service-declared port's in `WatchwordCommonServicesTestSupport`), shaped
+  like `SyncTransportContract` (named obligations run against a factory, each returning what it found wrong), and **does
+  not import `Testing`**: the test target that runs it turns findings into expectations. An *implementation* is any
+  conformer in `Sources/` or `Apps/`: the services, the core's in-memory implementations and the Linux stand-ins all run
+  it; a decorator (`DeletionRecordingStore`, `KeychainDeviceKeyStore`) runs it over an in-memory inner one; a test
+  double (in `WatchwordTestSupport`, a test target, or Debug-only in `Apps/`, such as `UITestPwnedPasswords`) may. Every
+  conformer (a type or extension whose inheritance clause names a contracted port) is listed in
+  `mise-tasks/test/contract-runs.txt` (slice 4b), with a location (`any:`, `darwin:`, `linux:`, `keychain-host:`,
+  `app:`) and either run or exempt with a reason; the unfiltered `test` task checks `any:` (and `darwin:` on Darwin,
+  `linux:` on Linux), `app:test-keychain` checks `keychain-host:`, and a filtered run checks nothing. **An obligation an
+  implementation cannot meet is declared**: a `ContractDeclaration` (slice 4b; port, implementation, obligation,
+  `unmet(reason)` or `manual(case)`), printed one line each in
+  ADR 0012 D2's format (port, implementation and obligation as identifiers, a generic one written
+  `CloudKitTransport.FakeCloudKitDatabase`), checked against the same list; an `unmet` one still runs under
+  `withKnownIssue`, or as an exit test (`#expect(processExitsWith: .failure)`) when its failure is a trap, and fails the
+  run if it passes. **Never `.enabled(if:)` or a runtime probe**: an implementation that cannot be instantiated in a
+  runner is compiled only into the bundle that can run it (`SystemKeychainStore`'s contract: the signed
+  `WatchwordKeychainContractTests`), and `docs/04-test-plan.md` §1.1 records where each runs. **No implementation stands
+  in for another**: never build an in-memory store under a case named for SQLite (`RecordStoreContractTests.swift:19-23`
+  does today, until slice 3), never drop a case without saying so. A new port that a platform implements gets its
+  contract in the same pull request (the file-attribute and staging ports with theirs in slice 4b).
 - **Where each suite runs.** Linux `swift test`: every core suite, and every contract against the in-memory
   implementations, the common services (real SQLite from slice 3, the real file system) and the Linux services. macOS
   `swift test`: all of that, plus the Apple services that run unattended (`CoordinatedFileSyncTransport`,
-  `CloudKitTransport` over `FakeCloudKitDatabase`, `LocalAuthenticationGate`'s CI-safe subset, the file-attribute port's
-  Apple mapping, the production composition's smoke path); `URLSessionHTTPClient` runs the `HTTPClient` contract on
-  both, against a URL-loading stub (on Linux the stubbed-redirect obligation is an expected trap, run as an exit test,
-  because corelibs traps on it); the macOS legs keep running the whole package, because the primitives there are
+  `CloudKitTransport` over `FakeCloudKitDatabase`, `LocalAuthenticationGate`'s CI-safe subset, which expects no
+  particular answer for the machine (two calls agree, neither throws, `.enrolled` carries a domain state), the
+  file-attribute port's Apple mapping, the production composition's smoke path); `URLSessionHTTPClient` runs the
+  `HTTPClient` contract on both, against the one `StubURLProtocol`: on macOS with the Apple hardening, on Linux from a
+  whole-file `#if os(Linux)` file with the redirect obligation declared `unmet` and run as an exit test, because
+  corelibs traps on a stubbed redirect; the macOS legs keep running the whole package, because the primitives there are
   CryptoKit, CommonCrypto and the SDK's SQLite. The entitled Keychain host (`app:test-keychain`, local, signed): the
   Keychain contract against `SystemKeychainStore`; CI cannot sign, so CI checks only its error mapping and query shape.
   The app suites (`app:test`): the apps, on macOS and the iOS simulator.
 - **The Linux Keychain analogue is `EmulatedKeychain`**, in `WatchwordLinuxServices` (slice 5), never in a product,
   with a biometric gate over the same model; it replaces `FakeKeychain` (one emulation, not two). The Keychain
-  contract's source is compiled a second time into the Xcode bundle (as `SystemKeychainStoreTests.swift` is, listed in
-  `yaml-audit.py`'s `OUTSIDE_SOURCES`), so it imports nothing from `WatchwordTestSupport`; `WatchwordTestSupport`
-  never becomes a product (`yaml-audit.py:498` refuses it in every Xcode target). The production composition is
-  factored into `WatchwordAppleServices`, is the only place the Apple file-attribute implementation and the HTTP
-  hardening are constructed, and runs as a smoke path on macOS with `EmulatedKeychain`, asserting the attribute policy
-  it composed is the Apple one (slice 5); a manual case checks the protection class on an iOS device. No production
-  Linux
-  secret store is written. Keychain behaviours that need a person or a device state (a biometric prompt, an enrolment
-  change, a locked device, a restore) are declared manual for `SystemKeychainStore` and point at
-  `docs/manual-tests/`; don't describe them as checked.
+  contract's source and the composition's Testing-free smoke path are compiled a second time into the Xcode bundle (as
+  `SystemKeychainStoreTests.swift` is, listed in `yaml-audit.py`'s `OUTSIDE_SOURCES`), so they import nothing from
+  `WatchwordTestSupport`; the bundle's driver lives under `Apps/`, and every test in it requires the entitlement
+  (a `try #require` in the suite's initialiser), so an unsigned run fails rather than skips.
+  `WatchwordTestSupport` never becomes a product (`yaml-audit.py:498` refuses it in every Xcode target). The
+  composition runs as a smoke path on macOS with `EmulatedKeychain`, asserting the attribute policy it composed is the
+  Apple one (slice 5); a manual case checks the protection class on an iOS device. No production Linux secret store is
+  written. Keychain behaviours that need a person or a device state (a biometric prompt, an enrolment change, a locked
+  device, a restore) are declared manual for `SystemKeychainStore` and point at `docs/manual-tests/`; don't describe
+  them as checked.
 
 ### `WatchwordHygiene` invariants
 
@@ -1614,10 +1638,13 @@ skipped this step kept adding bugs to the mechanisms they introduced; rounds tha
   transport"`, `"…: CloudKit transport"`) has a `darwin:` line: required on macOS, reported as not required on Linux
   (`mise-tasks/test/adversarial-suites.sh`), so a Linux run's tests and adversarial gates pass outright. From ADR
   0012's slice 3, `"local vault store"` builds on Linux against real SQLite and loses its `darwin:` prefix, and the
-  Keychain suite now nested in its file's `#if canImport(SQLite3)` moves under a Security guard of its own; a
-  `darwin:` line is for a suite that cannot build off Apple platforms, never one that merely has not been tried.
-- **Contract suites** (ADR 0012, built in slice 5; "Layers, ports and contracts" above): one per platform-facing port
-  in `WatchwordTestSupport`, run by every implementation's test target, on every platform that implementation builds
+  Keychain suite now nested in its file's `#if canImport(SQLite3)` moves to a file of its own under a whole-file
+  `#if canImport(Security)`. From slice 4b the HTTP suite tests a common service: it is renamed `"HTTP client"`, loses
+  `darwin:`, and runs on both, its redirect cases split into a Darwin file and a Linux file of exit tests. A `darwin:`
+  line is for a suite that cannot build off Apple platforms, never one that merely has not been tried.
+- **Contract suites** (ADR 0012, from slice 4b, most in slice 5; "Layers, ports and contracts" above): one per
+  platform-facing port in `WatchwordTestSupport` (or the declaring service's test support), run by every
+  implementation's test target, on every platform that implementation builds
   on. A test target never re-implements a contract's checks locally, an implementation that cannot meet an obligation
   declares it in its run (name and reason, printed), and no case is quietly served by another implementation.
 - Any PR touching crypto, envelope, sharing, `SecureMemory`, or a Keychain/LocalAuthentication
@@ -1770,24 +1797,28 @@ Supply-chain rules that apply to edits in `.github/`:
 - Xcode selection goes through `.github/scripts/select-xcode.sh`, not a third-party action.
 - Build tools reach CI only through mise with `MISE_LOCKED=1`, so every tool needs a `mise.lock` entry (URL and
   SHA-256). Bump a tool by editing `mise.toml` and running `mise lock --platform macos-arm64,linux-x64`; commit both
-  files. mise itself is pinned by version and SHA-256 in `.github/scripts/install-mise.sh` (and again in
-  `cloud-setup.sh`; `mise run audit:mise-pins`, in the `lint` job, fails if they differ), and a bump is reviewed like an
-  action pin. That script also writes mise's CI settings to `$GITHUB_ENV`, including `MISE_TASK_RUN_AUTO_INSTALL=0`, so
-  a job that needs a tool installs it by name (`mise install xcodegen`). ADR 0012 adds two Linux-only tools (`os =
-  ["linux"]`), each a reviewed lock entry for `linux-x64` only: `swift` (slice 2, the release of the Swift CI's Xcode
-  reports, bumped with Xcode, and with `.swift-version`), whose checksum mise records as BLAKE3, and only at the first
-  install, since swift.org publishes a signature and no checksum; that tarball is verified against `cloud-setup.sh`'s
-  single pinned key and release check and its BLAKE3 digest compared with the lock before it is committed; and
-  `conda:libsqlite` (slice 3), with the conda packages it pulls in, each by URL and SHA-256. `mise run audit:mise-lock`
-  (slice 2) refuses an entry CI installs with no checksum, any `macos-*` entry for either tool (`mise lock --platform
-  macos-arm64,linux-x64` writes them, so these tools are locked for `linux-x64` alone), a `.swift-version` that differs
-  from the `swift` pin, and a SQLite version-test constant that differs from the `conda:libsqlite` pin. A Linux-only
-  tool must never be installed or linked on macOS (`docs/07-supply-chain.md` §2, §3.3). Cloud sessions keep
-  `cloud-setup.sh`'s own Swift: from slice 2, `MISE_DISABLE_TOOLS` is `xcodegen,swift` in `cloud-setup.sh`,
-  `cloud-verify.sh` and the session environment (`docs/09-cloud-sessions.md` §2), kept equal by a script test, because a
-  set variable replaces mise's `disable_tools` setting rather than adding to it. From slice 3 they install
-  `conda:libsqlite` as root, and every test run loads it with the session's push access and network: a larger exposure
-  than CI's, stated in `docs/07-supply-chain.md` §3.3.
+  files. (From ADR 0012's slice 2 the command is per tool: `mise lock --platform macos-arm64,linux-x64 <tool>` for `gh`
+  and `xcodegen`, `mise lock --platform linux-x64 <tool>` for the Linux-only tools below, since the unscoped form writes
+  macOS entries for them; `audit:mise-lock` prints the right command when it refuses.) mise itself is pinned by version
+  and SHA-256 in `.github/scripts/install-mise.sh` (and again in `cloud-setup.sh`; `mise run audit:mise-pins`, in the
+  `lint` job, fails if they differ), and a bump is reviewed like an action pin. That script also writes mise's CI
+  settings to `$GITHUB_ENV`, including `MISE_TASK_RUN_AUTO_INSTALL=0`, so a job that needs a tool installs it by name
+  (`mise install xcodegen`). ADR 0012 adds two Linux-only tools (`os = ["linux"]`), each a reviewed lock entry for
+  `linux-x64` only: `swift` (slice 2, the release of the Swift CI's Xcode reports, bumped with Xcode, and with
+  `.swift-version`), whose checksum mise records as BLAKE3, and only at the first install, since swift.org publishes a
+  signature and no checksum; that tarball is verified against `cloud-setup.sh`'s single pinned key and release check and
+  its BLAKE3 digest compared with the lock before it is committed; and `conda:libsqlite` (slice 3), with the conda
+  packages it pulls in, each by URL and SHA-256. `mise run audit:mise-lock` (slice 2) refuses an entry CI installs with
+  no checksum, any `macos-*` entry for either tool (`mise lock --platform macos-arm64,linux-x64` writes them, so these
+  tools are locked for `linux-x64` alone), a `.swift-version` that differs from the `swift` pin, and a SQLite
+  version-test constant that differs from the `conda:libsqlite` pin. A Linux-only tool must never be installed or linked
+  on macOS (`docs/07-supply-chain.md` §2, §3.3). Cloud sessions keep `cloud-setup.sh`'s own Swift: from slice 2,
+  `MISE_DISABLE_TOOLS` is `xcodegen,swift` in `cloud-setup.sh`, `cloud-verify.sh` and the session environment
+  (`docs/09-cloud-sessions.md` §2), kept equal by a script test, because a set variable replaces mise's `disable_tools`
+  setting rather than adding to it. The fourth setter, `install-mise.sh:50` (CI's Linux runners), stays `xcodegen`
+  alone, because the `linux` job needs mise's Swift; a script test asserts it names no `swift`. From slice 3 they
+  install `conda:libsqlite` as root, and every test run loads it with the session's push access and network: a larger
+  exposure than CI's, stated in `docs/07-supply-chain.md` §3.3.
 
 - `cloud-setup.sh` installs a toolchain as root on a cloud session's VM. A download that does not verify against the
   pinned key, or is not the release asked for, ends the attempt: never add a fallback that runs after a failed

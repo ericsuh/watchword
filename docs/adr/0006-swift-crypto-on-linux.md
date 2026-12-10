@@ -117,12 +117,8 @@ primitives the core uses directly rather than through a port (D8.2), held to one
 known-answer vectors where the primitive is deterministic, properties where it is not (Ed25519 signing, randomised on
 CryptoKit), never byte-for-byte agreement.
 
-**An open decision, for the owner: swift-crypto 5.x.** "Toolchain floor" above kept the package on 4.x because 5.x
-declares tools 6.2 and would have dropped the Xcode 16.4 leg. The owner has since dropped Xcode 16 and Swift 6.1, so
-that reason is gone. Whether to move to 5.x is a T1 decision under `07-supply-chain.md` §2 (a new major version of
-the one exception to "no third-party dependencies": its API and its BoringSSL, reviewed as a bump), not something the
-floor change or ADR 0012 decides. Until the owner decides, the package stays on 4.5.2 and
-`assert-no-dependencies.sh` keeps naming it.
+ADR 0012 does not decide swift-crypto 5.x: that is the owner's T1 decision under `07-supply-chain.md` §2, recorded
+with the toolchain floor's own amendment.
 
 ## Verification of the spike
 - Linux: `swift build --build-tests` and `swift test` on `swift:6.4-noble` (Ubuntu 24.04, **arm64**, Docker on Apple
