@@ -162,18 +162,19 @@ authenticate to, and the GitHub proxy handles git.
    does not run a login shell, so mise's shims are not on `PATH`: run pinned tools as
    `mise exec -- <tool>`. A failure here is logged as a warning and never blocks the Swift setup.
 
-   *Planned (ADR 0012).* Slice 2 adds `swift` to the repository's `mise.toml`, for the Linux CI leg only. The
-   session keeps the toolchain of step 3, verified against the pinned key: the script's own install disables it
-   (`MISE_LINUX_DISABLED_TOOLS="xcodegen,swift"`), `cloud-verify.sh` defaults to the same, and the session
-   environment's `MISE_DISABLE_TOOLS` (§2) must say the same, because the variable replaces mise's `disable_tools`
-   setting rather than adding to it; a script test keeps the three equal. Slice 3 adds `conda:libsqlite`, which the
-   script does install, as root: from then on every Linux build path, this script's warm-up and `cloud-verify.sh`'s
-   plain-`swift` fallback included, sources the helper that points `PKG_CONFIG_PATH` and the run path at a directory
-   holding only mise's `libsqlite3`. Two failure modes outside it: this image already carries Ubuntu's
-   `libsqlite3-dev` 3.45.1, so a bare `swift build` compiles against that and the unconditional Linux SQLite version
-   test fails (the fix is to build through the tasks, after `mise install` if it failed); with no `sqlite3.h` at all
-   the build stops at `Sources/CSQLite/shim.h`. Installing conda's library here widens what it can reach: it is
-   loaded by every test run, in a session with push access (`07-supply-chain.md` §3.3).
+   *Planned (ADR 0012).* Slice 2 adds `swift` to the repository's `mise.toml`, for the Linux CI leg only. The session
+   keeps the toolchain of step 3, verified against the pinned key: the script's own install disables it
+   (`MISE_LINUX_DISABLED_TOOLS="xcodegen,swift"`), `cloud-verify.sh` defaults to the same, and the session environment's
+   `MISE_DISABLE_TOOLS` (§2) must say the same, because the variable replaces mise's `disable_tools` setting rather than
+   adding to it; a script test keeps the three equal. Slice 3 adds `conda:libsqlite`, which the script does install, as
+   root: from then on every Linux build path, this script's warm-up included, sources the helper that points
+   `PKG_CONFIG_PATH` and the run path at a directory holding only mise's `libsqlite3`, and `cloud-verify.sh`'s
+   plain-`swift` fallback, for a session where mise failed, stops with the instruction to run
+   `mise install conda:libsqlite` rather than build against the system's SQLite. Two failure modes outside it: this
+   image already carries Ubuntu's `libsqlite3-dev` 3.45.1, so a bare `swift build` compiles against that and the
+   unconditional Linux SQLite version test fails (the fix is to build through the tasks, after `mise install` if it
+   failed); with no `sqlite3.h` at all the build stops at `Sources/CSQLite/shim.h`. Installing conda's library here
+   widens what it can reach: it is loaded by every test run, in a session with push access (`07-supply-chain.md` §3.3).
 6. Warms `.build` with `swift build --build-tests`, bounded by `timeout 150`.
 7. Verifies, and **announces its own failure**: everything is logged to
    `/var/log/watchword-cloud-setup.log`, and if no toolchain is present at the end the script appends

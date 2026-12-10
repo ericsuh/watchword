@@ -92,7 +92,7 @@ a lock-protected box for the engine's state (an `@unchecked Sendable` class outs
 window documented; the first moves more code under the unsafe rules than this does, the second leaves password-derived
 state in memory after a lock.
 
-## Amendment (2026-12-10, ADR 0012): a system-library module for SQLite on Linux
+## Amendment (2026-12-10, ADR 0012): a system-library module for SQLite on Linux, and `LockedValue`
 
 Linux test builds need SQLite's C API, which no Linux toolchain exposes as a module. ADR 0012 decides (slice 3, not
 yet built) that one system-library target, `CSQLite`, declares it: `Sources/CSQLite/module.modulemap` and
@@ -106,6 +106,16 @@ bound by hand" holds. `dlopen` with hand-written signatures, and vendoring the S
 0012, D3). The same ADR classes `SecureMemory`'s portable API as the primitive layer the core uses directly (D8.2),
 keeps its system bindings for the service modules alone, and closes the list of `SecureMemory`'s platform
 conditionals (D8.1).
+
+It also adds one `@unchecked Sendable` type to `SecureMemory` (slice 4a), `LockedValue`: a lock-protected box, the form
+the 2026-11-16 amendment above rejected for the hygiene engine's state as an `@unchecked Sendable` class outside
+`SecureMemory`. Here it lives inside `SecureMemory`, as `NonceLedger` does, so the unchecked claim is made once and
+every caller's use is checked by the compiler; it is needed because a portable `Sendable` type that must mutate (the
+HTTP client's per-request delegate, the shared test doubles) has no other form while `Mutex` needs macOS 15 and iOS 18.
+Its soundness rests on its signature, which ADR 0012 fixes: `final class LockedValue<T: Sendable>: @unchecked Sendable`,
+`withLock<R: Sendable>(_ body: (inout T) throws -> R) rethrows -> R`, over `NSLock`. The guarded value and every result
+are `Sendable`, so no reference to the state leaves the lock, and its conformance tests check that signature and mutual
+exclusion.
 
 ## Consequences
 - Developers must justify any new `unsafe` use in review and place it in `SecureMemory`.

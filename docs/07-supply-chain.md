@@ -544,12 +544,13 @@ at run time, so that download is trusted the way the runner image is (§3.3).
   directory holding only `libsqlite3.so*`, a copy of `sqlite3.h` (conda's `include/` holds zlib's headers too) and a
   generated `sqlite3.pc` whose `Cflags` and `Libs` point at those alone, used for both `PKG_CONFIG_PATH` (compile and
   link) and the test binaries' run path (load); slice 3 checks `readelf -d` and `ldd`. Every Linux build path sources it
-  (the build and test tasks, `fuzz`, `test:long`, `test:mutate`, `rerun.sh`, `cloud-setup.sh`'s warm-up and
-  `cloud-verify.sh`'s fallback). **Residuals:** conda's SQLite is not the SDK's, so a Linux pass says nothing about the
-  SQLite that ships. A build that misses the helper links whatever `pkg-config` finds (3.45.1 on the cloud image), and a
-  binary linked without the helper's run path loads the system's library of the same soname, so an unconditional Linux
-  test (`Tests/SecureMemoryTests/SQLiteVersionTests.swift`) asserts the loaded `sqlite_version()` equals the pin and
-  fails otherwise; one with no `sqlite3.h` at all does not compile (ADR 0012, D3).
+  (the build and test tasks, `fuzz`, `test:long`, `test:mutate`, `rerun.sh` and `cloud-setup.sh`'s warm-up);
+  `cloud-verify.sh`'s plain-`swift` fallback stops instead, asking for `mise install conda:libsqlite`. **Residuals:**
+  conda's SQLite is not the SDK's, so a Linux pass says nothing about the SQLite that ships. A build that misses the
+  helper links whatever `pkg-config` finds (3.45.1 on the cloud image), and a binary linked without the helper's run
+  path loads the system's library of the same soname, so an unconditional Linux test
+  (`Tests/SecureMemoryTests/SQLiteVersionTests.swift`) asserts the loaded `sqlite_version()` equals the pin and fails
+  otherwise; one with no `sqlite3.h` at all does not compile (ADR 0012, D3).
 - **The runner image itself** is a large trust base (Xcode, Homebrew, preinstalled tooling) that we
   do not control. Accepted: the alternative is self-hosted runners, which trade this for a
   machine we would have to secure ourselves. Revisit if the project ever signs releases in CI.
