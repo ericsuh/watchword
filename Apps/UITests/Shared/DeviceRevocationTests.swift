@@ -41,7 +41,7 @@ final class DeviceRevocationTests: XCTestCase {
         XCTAssertTrue(app.element(AccessibilityID.Unlock.passwordChanged).appears(within: 15))
         unlock.click()
         unlock.enterText(password)
-        app.tapWhenEnabled(AccessibilityID.Unlock.ignoreChange)
+        app.tapWhenEnabled(AccessibilityID.Unlock.ignoreChange, at: .outsideForm)
         XCTAssertTrue(app.buttons["items.add"].appears(within: 15), app.debugDescription)
 
         // The device that changed it is removed, with a new password.
@@ -51,11 +51,11 @@ final class DeviceRevocationTests: XCTestCase {
         XCTAssertTrue(
             app.element(AccessibilityID.Devices.row(other)).appears(within: 10), app.debugDescription)
         XCTAssertTrue(app.element(AccessibilityID.Devices.thisDevice).isPresent, "this device is not marked")
-        app.tap(AccessibilityID.Devices.revoke(other))
-        app.enter(password, into: AccessibilityID.Devices.current)
-        app.enter(Self.newPassword, into: AccessibilityID.Devices.new)
-        app.enter(Self.newPassword, into: AccessibilityID.Devices.confirmation)
-        app.tap(AccessibilityID.Devices.confirm)
+        app.tap(AccessibilityID.Devices.revoke(other), at: .either)
+        app.enter(password, into: AccessibilityID.Devices.current, at: .either)
+        app.enter(Self.newPassword, into: AccessibilityID.Devices.new, at: .either)
+        app.enter(Self.newPassword, into: AccessibilityID.Devices.confirmation, at: .either)
+        app.tap(AccessibilityID.Devices.confirm, at: .outsideForm)
         app.waitForText("was removed", in: AccessibilityID.Devices.notice)
         XCTAssertTrue(app.buttons[AccessibilityID.Devices.confirm].disappears(within: 5), "still open")
         XCTAssertFalse(app.element(AccessibilityID.Devices.revoke(other)).isPresent, "a removed device offered again")

@@ -227,12 +227,13 @@ enum AccessibilityID {
     }
 
     enum Debug {
+        static let peerRename = "debug.peerRename"
         static let peerJoin = "debug.peerJoin"
         static let peerPassword = "debug.peerPassword"
         static let peerImplausible = "debug.peerImplausible"
         static let householdAccept = "debug.householdAccept"
         /// Stand-ins for the other person at a vault sharing code session (`UITestPeer`): they type what this screen
-        /// shows, read out what theirs shows, scan this screen, or are scanned.
+        /// shows, read out what theirs shows, scan this screen, or are scanned. Each is a hook (`HookReport`).
         static let memberJoins = "debug.memberJoins"
         static let fillMemberCode = "debug.fillMemberCode"
         static let scanMember = "debug.scanMember"
@@ -241,5 +242,49 @@ enum AccessibilityID {
         static let memberStarts = "debug.memberStarts"
         static let memberInvites = "debug.memberInvites"
         static let lockNow = "debug.lockNow"
+        /// The line that says what the last UI-test hook did. Its accessibility value is that run's `HookReport`.
+        static let peerStatus = "debug.peerStatus"
+
+        #if DEBUG
+            /// Where a run of a UI-test hook (one of the Debug-only buttons that drive `UITestPeer`) has got to, as the
+            /// status line's accessibility value: `"<run> <hook> <phase>"`, such as `"4 debug.peerPassword started"`.
+            /// Runs are numbered from 1 in each launch, and every hook button's own value is the number of runs started
+            /// so far, so a test that reads the button before its tap knows which run the tap began
+            /// (`isRun(of:after:)`), and can tell a tap that started nothing, a hook still working, and a hook that
+            /// failed apart (docs/04-test-plan.md §5). Debug builds only, as the hooks are; the UI-test bundles build
+            /// in Debug and compile this file too.
+            struct HookReport: Equatable, Sendable {
+                enum Phase: String, Sendable {
+                    case started, succeeded, failed
+                }
+
+                let run: Int
+                let hook: String
+                let phase: Phase
+
+                init(run: Int, hook: String, phase: Phase) {
+                    self.run = run
+                    self.hook = hook
+                    self.phase = phase
+                }
+
+                /// Parses a status line's value; `nil` for anything that is not exactly one report as `value` writes
+                /// it (a run number written otherwise, "+4" or "04", which `Int` would read, included).
+                init?(value: String) {
+                    let parts = value.split(separator: " ", omittingEmptySubsequences: false)
+                    guard parts.count == 3, let run = Int(parts[0]), run > 0, String(run) == parts[0],
+                        !parts[1].isEmpty, let phase = Phase(rawValue: String(parts[2]))
+                    else { return nil }
+                    self.init(run: run, hook: String(parts[1]), phase: phase)
+                }
+
+                var value: String { "\(run) \(hook) \(phase.rawValue)" }
+
+                /// Whether this is a run of `hook` begun after `runs` runs had started: the run a tap made then began.
+                func isRun(of hook: String, after runs: Int) -> Bool {
+                    self.hook == hook && run > runs
+                }
+            }
+        #endif
     }
 }

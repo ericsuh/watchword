@@ -20,6 +20,13 @@ final class ScreenshotTourTests: XCTestCase {
         // A hang fails with a report rather than eating the job (`app:test` turns the allowances on). The tour
         // is every flow at once.
         executionTimeAllowance = 1800
+        // Each iteration of the test (a retry, a repeat) runs in this one process: the list of captures is the run's.
+        MainActor.assumeIsolated { Screens.begin() }
+    }
+
+    override func tearDown() {
+        MainActor.assumeIsolated { Screens.end() }
+        super.tearDown()
     }
 
     @MainActor
@@ -133,8 +140,7 @@ final class ScreenshotTourTests: XCTestCase {
 
         // The item is published, renamed on the other device, and renamed here before this device has seen that.
         app.syncNow()
-        app.buttons["debug.peerRename"].click()
-        XCTAssertTrue(app.staticTexts["debug.peerStatus"].appears(within: 15), app.debugDescription)
+        app.runPeerHook(AccessibilityID.Debug.peerRename, expecting: "Renamed")
         app.closeSettings()
         app.itemRow("Library").firstMatch.click()
         let edit = app.buttons["detail.edit"].firstMatch
@@ -191,65 +197,67 @@ final class ScreenshotTourTests: XCTestCase {
         app.openScreen(AccessibilityID.Settings.vaults)
         XCTAssertTrue(app.element(AccessibilityID.Vaults.row("Personal")).appears(within: 10))
         Screens.capture("vault-list", in: app, showing: "The vaults: Personal only, before any is created")
-        app.tap(AccessibilityID.Vaults.add)
-        app.enter("Household", into: AccessibilityID.Vaults.newName)
+        app.tap(AccessibilityID.Vaults.add, at: .outsideForm)
+        app.enter("Household", into: AccessibilityID.Vaults.newName, at: .top)
         Screens.capture("vault-new", in: app, showing: "Naming a new vault")
-        app.tap(AccessibilityID.Vaults.create)
-        app.tap(AccessibilityID.Vaults.row("Household"))
+        app.tap(AccessibilityID.Vaults.create, at: .outsideForm)
+        app.tap(AccessibilityID.Vaults.row("Household"), at: .either)
         XCTAssertTrue(app.element(AccessibilityID.Vault.share).appears(within: 10), app.debugDescription)
         Screens.capture("vault-detail", in: app, showing: "A vault of one's own, not shared yet")
-        app.tap(AccessibilityID.Vault.share)
+        app.tap(AccessibilityID.Vault.share, at: .either)
         app.confirm("Share")
-        app.tap(AccessibilityID.Vault.invite)
+        app.tap(AccessibilityID.Vault.invite, at: .either)
         XCTAssertTrue(app.element(AccessibilityID.Invite.startSession).appears(within: 10), app.debugDescription)
         Screens.capture("invite-start", in: app, showing: "Inviting: what a vault sharing code session asks of both")
-        app.tap(AccessibilityID.Invite.startSession)
+        app.tap(AccessibilityID.Invite.startSession, at: .top)
         XCTAssertTrue(app.element(AccessibilityID.Invite.number).appears(within: 15), app.debugDescription)
         app.element(AccessibilityID.Invite.number).click()
         Screens.capture(
             "invite-sharing-code", in: app, showing: "The vault sharing code and its QR code, for them to type or scan")
-        app.tap(AccessibilityID.Debug.memberJoins)
-        XCTAssertTrue(app.element(AccessibilityID.Invite.typedCode).appears(within: 15), app.debugDescription)
+        app.runHook(AccessibilityID.Debug.memberJoins, at: .below, expecting: "typed the vault sharing code")
+        app.waitForStep(AccessibilityID.Invite.typedCode, within: 15)
         app.element(AccessibilityID.Invite.typedCode).click()
         Screens.capture(
             "invite-their-code", in: app, showing: "Their device answered: type the six digits on their screen")
-        app.tap(AccessibilityID.Debug.fillMemberCode)
-        app.tapWhenEnabled(AccessibilityID.Invite.confirmCode)
-        XCTAssertTrue(app.element(AccessibilityID.Invite.ownCode).appears(within: 15), app.debugDescription)
+        app.runHook(AccessibilityID.Debug.fillMemberCode, at: .below, expecting: "confirmation code from their screen")
+        app.tapWhenEnabled(AccessibilityID.Invite.confirmCode, at: .top)
+        app.waitForStep(AccessibilityID.Invite.ownCode, within: 15)
         app.element(AccessibilityID.Invite.ownCode).click()
         Screens.capture(
             "invite-own-code", in: app, showing: "Their code matched: this device's code for them, and the role")
-        app.tap(AccessibilityID.Debug.memberTypes)
-        app.tap(AccessibilityID.Invite.send)
-        XCTAssertTrue(app.element(AccessibilityID.Invite.sent).appears(within: 15), app.debugDescription)
+        app.runHook(AccessibilityID.Debug.memberTypes, at: .top, expecting: "typed the confirmation code")
+        app.tap(AccessibilityID.Invite.send, at: .top)
+        app.waitForStep(AccessibilityID.Invite.sent, within: 15)
         app.element(AccessibilityID.Invite.sent).click()
         Screens.capture("invite-sent", in: app, showing: "The invitation went to their device inside the session")
-        app.tap(AccessibilityID.Debug.memberAcceptsSession)
-        app.waitForText("accepted the invitation", in: "debug.peerStatus", timeout: 20)
+        app.runHook(AccessibilityID.Debug.memberAcceptsSession, at: .top, expecting: "accepted the invitation")
         // Done closes the whole screen from here; the invitation screen's own Done only goes back a step.
         app.closeScreen()
 
         app.syncNow(expecting: ".")
         app.openScreen(AccessibilityID.Settings.vaults)
-        app.tap(AccessibilityID.Vaults.row("Household"))
+        app.tap(AccessibilityID.Vaults.row("Household"), at: .either)
         let member = app.descendants(matching: .any).matching(
             NSPredicate(
                 format: "identifier BEGINSWITH %@ AND NOT identifier ENDSWITH %@", "vault.member.Member ", ".role")
         ).firstMatch
-        XCTAssertTrue(member.appears(within: 15), app.debugDescription)
+        // The member is listed once the app's sync has their acceptance: on a timeout, the status line (read from
+        // Settings, since the vault's screen has none) says how the last hook ended.
+        app.waitForStep(member, named: "a member of Household", within: 15, statusIn: .settings)
         Screens.capture(
             "vault-members", in: app, showing: "The shared vault's members: the owner and the person invited")
         // The full code, behind the start screen's secondary action.
-        app.tap(AccessibilityID.Vault.invite)
-        app.tap(AccessibilityID.Invite.fullCode)
+        app.tap(AccessibilityID.Vault.invite, at: .either)
+        app.tap(AccessibilityID.Invite.fullCode, at: .either)
         XCTAssertTrue(app.element(AccessibilityID.Invite.account).appears(within: 10), app.debugDescription)
-        app.tap(AccessibilityID.Invite.uiTestFill)
-        app.tapWhenEnabled(AccessibilityID.Invite.lookUp)
-        XCTAssertTrue(app.element(AccessibilityID.Invite.invitee).appears(within: 15), app.debugDescription)
+        app.runHook(AccessibilityID.Invite.uiTestFill, at: .below, expecting: "their account ID")
+        app.tapWhenEnabled(AccessibilityID.Invite.lookUp, at: .top)
+        // The lookup finds the bundle the hook published.
+        app.waitForStep(AccessibilityID.Invite.invitee, within: 15)
         app.closeScreen()
 
         app.openScreen(AccessibilityID.Settings.vaults)
-        app.tap(AccessibilityID.Vault.ownSafetyNumber)
+        app.tap(AccessibilityID.Vault.ownSafetyNumber, at: .either)
         XCTAssertTrue(app.element(AccessibilityID.Vault.fingerprint).appears(within: 10))
         app.element(AccessibilityID.Vault.fingerprint).click()
         Screens.capture(
@@ -258,30 +266,30 @@ final class ScreenshotTourTests: XCTestCase {
 
         // Joining the other person's vault.
         app.openScreen(AccessibilityID.Settings.vaults)
-        app.tap(AccessibilityID.Vaults.accept)
+        app.tap(AccessibilityID.Vaults.accept, at: .either)
         XCTAssertTrue(app.element(AccessibilityID.Accept.number).appears(within: 10), app.debugDescription)
-        app.tap(AccessibilityID.Debug.memberStarts)
+        app.runHook(AccessibilityID.Debug.memberStarts, at: .below, expecting: "started a vault sharing code session")
         app.element(AccessibilityID.Accept.number).click()
         Screens.capture("accept-number", in: app, showing: "Accepting: their vault sharing code, typed or scanned")
-        app.tapWhenEnabled(AccessibilityID.Accept.joinWithNumber)
-        XCTAssertTrue(app.element(AccessibilityID.Accept.ownCode).appears(within: 20), app.debugDescription)
+        app.tapWhenEnabled(AccessibilityID.Accept.joinWithNumber, at: .top)
+        app.waitForStep(AccessibilityID.Accept.ownCode, within: 20)
         app.element(AccessibilityID.Accept.ownCode).click()
         Screens.capture(
             "accept-codes", in: app, showing: "This device's six digits for them, and a field for theirs")
-        app.tap(AccessibilityID.Debug.memberTypes)
-        app.tap(AccessibilityID.Debug.fillMemberCode)
-        app.tapWhenEnabled(AccessibilityID.Accept.confirmCode)
-        XCTAssertTrue(app.element(AccessibilityID.Accept.awaitingInvitation).appears(within: 15), app.debugDescription)
-        app.tap(AccessibilityID.Debug.memberInvites)
-        XCTAssertTrue(app.element(AccessibilityID.Accept.confirmText).appears(within: 20), app.debugDescription)
+        app.runHook(AccessibilityID.Debug.memberTypes, at: .below, expecting: "typed the confirmation code")
+        app.runHook(AccessibilityID.Debug.fillMemberCode, at: .below, expecting: "confirmation code from their screen")
+        app.tapWhenEnabled(AccessibilityID.Accept.confirmCode, at: .top)
+        app.waitForStep(AccessibilityID.Accept.awaitingInvitation, within: 15)
+        app.runHook(AccessibilityID.Debug.memberInvites, at: .below, expecting: "sent the invitation")
+        app.waitForStep(AccessibilityID.Accept.confirmText, within: 20)
         app.element(AccessibilityID.Accept.confirmText).click()
         Screens.capture("accept-confirm", in: app, showing: "Their invitation arrived: join only on a yes")
-        app.tap(AccessibilityID.Accept.join)
-        XCTAssertTrue(app.element(AccessibilityID.Accept.joined).appears(within: 20), app.debugDescription)
+        app.tap(AccessibilityID.Accept.join, at: .top)
+        app.waitForStep(AccessibilityID.Accept.joined, within: 20)
         app.closeScreen()
         app.openScreen(AccessibilityID.Settings.vaults)
-        app.tap(AccessibilityID.Vaults.accept)
-        app.tap(AccessibilityID.Accept.fullCode)
+        app.tap(AccessibilityID.Vaults.accept, at: .either)
+        app.tap(AccessibilityID.Accept.fullCode, at: .either)
         XCTAssertTrue(app.element(AccessibilityID.Accept.code).appears(within: 10), app.debugDescription)
         app.element(AccessibilityID.Accept.code).click()
         Screens.capture("accept-invitation", in: app, showing: "The fallback: pasting an invitation sent as text")
@@ -297,7 +305,7 @@ final class ScreenshotTourTests: XCTestCase {
         XCTAssertTrue(
             app.element(AccessibilityID.Quarantine.row(0)).appears(within: 15), app.debugDescription)
         Screens.capture("quarantine", in: app, showing: "A change held aside, with its item, vault and device")
-        app.tap(AccessibilityID.Quarantine.discard(0))
+        app.tap(AccessibilityID.Quarantine.discard(0), at: .either)
         app.confirm("Discard")
         XCTAssertTrue(app.element(AccessibilityID.Quarantine.empty).appears(within: 15), app.debugDescription)
         app.closeScreen()
@@ -311,7 +319,7 @@ final class ScreenshotTourTests: XCTestCase {
         app.addLogin(title: "Forum", host: "forum.example", username: "pat", password: "password")
         app.addLogin(title: "Shop", host: "shop.example", username: "pat", password: "password")
         app.openScreen(AccessibilityID.Settings.hygiene)
-        app.tap(AccessibilityID.Hygiene.checkNow)
+        app.tap(AccessibilityID.Hygiene.checkNow, at: .either)
         app.waitForText("checked", in: AccessibilityID.Hygiene.status, timeout: 20)
         XCTAssertTrue(app.element(AccessibilityID.Hygiene.section("breached")).appears(within: 10))
         Screens.capture(
@@ -325,29 +333,29 @@ final class ScreenshotTourTests: XCTestCase {
         app.openScreen(AccessibilityID.Settings.importItems)
         XCTAssertTrue(app.element(AccessibilityID.Import.vault).appears(within: 10))
         Screens.capture("import", in: app, showing: "Importing: the vault and the other app's format")
-        app.tap(AccessibilityID.Import.uiTestSample)
+        app.tap(AccessibilityID.Import.uiTestSample, at: .either)
         XCTAssertTrue(app.element(AccessibilityID.Import.duplicate("Library")).appears(within: 15))
         app.element(AccessibilityID.Import.duplicate("Library")).click()
         Screens.capture("import-review", in: app, showing: "The import's review: a duplicate waiting for a choice")
-        app.tap(AccessibilityID.Import.choice("Library") + ".merge")
-        app.reveal(AccessibilityID.Import.host("www.citylibrary.org"))
+        app.tap(AccessibilityID.Import.choice("Library") + ".merge", at: .either)
+        app.reveal(AccessibilityID.Import.host("www.citylibrary.org"), at: .either)
         let host = app.switches[AccessibilityID.Import.host("www.citylibrary.org")].firstMatch
         XCTAssertTrue(host.appears(within: 15), app.debugDescription)
         Screens.capture(
             "import-merge", in: app,
             showing: "A merge naming the website and sign-in details it would add, none accepted, the password hidden")
         host.toggleOn()
-        app.tapWhenEnabled(AccessibilityID.Import.commit)
+        app.tapWhenEnabled(AccessibilityID.Import.commit, at: .below)
         app.waitForText("merged", in: AccessibilityID.Import.summary)
         Screens.capture("import-done", in: app, showing: "What the import did")
-        app.tap(AccessibilityID.Import.done)
+        app.tap(AccessibilityID.Import.done, at: .top)
 
         app.openScreen(AccessibilityID.Settings.export)
         XCTAssertTrue(app.element(AccessibilityID.Export.warning).appears(within: 10))
         Screens.capture("export", in: app, showing: "Export and backup, with the standing plaintext warning")
-        app.chooseExportKind("applePasswordsCSV")
-        app.enter(OnboardingAndUnlockTests.password, into: AccessibilityID.Export.password)
-        app.tap(AccessibilityID.Export.run)
+        app.chooseExportKind("applePasswordsCSV", at: .top)
+        app.enter(OnboardingAndUnlockTests.password, into: AccessibilityID.Export.password, at: .either)
+        app.tap(AccessibilityID.Export.run, at: .either)
         app.waitForText("item(s) in the file", in: AccessibilityID.Export.count)
         app.element(AccessibilityID.Export.count).click()
         Screens.capture(
@@ -358,17 +366,17 @@ final class ScreenshotTourTests: XCTestCase {
         app.closeScreen()
         app.openScreen(AccessibilityID.Settings.export)
         XCTAssertTrue(app.element(AccessibilityID.Export.warning).appears(within: 10))
-        app.chooseExportKind("archive")
-        app.enter(OnboardingAndUnlockTests.password, into: AccessibilityID.Export.password)
-        app.enter("garden shed padlock", into: AccessibilityID.Export.passphrase)
-        app.enter("garden shed padlock", into: AccessibilityID.Export.passphraseConfirmation)
-        app.tap(AccessibilityID.Export.run)
+        app.chooseExportKind("archive", at: .top)
+        app.enter(OnboardingAndUnlockTests.password, into: AccessibilityID.Export.password, at: .either)
+        app.enter("garden shed padlock", into: AccessibilityID.Export.passphrase, at: .either)
+        app.enter("garden shed padlock", into: AccessibilityID.Export.passphraseConfirmation, at: .either)
+        app.tap(AccessibilityID.Export.run, at: .either)
         app.waitForText("item(s) in the file", in: AccessibilityID.Export.count)
         app.closeScreen()
 
         app.openScreen(AccessibilityID.Settings.restore)
-        app.enter("garden shed padlock", into: AccessibilityID.Import.passphrase)
-        app.tap(AccessibilityID.Import.uiTestArchive)
+        app.enter("garden shed padlock", into: AccessibilityID.Import.passphrase, at: .either)
+        app.tap(AccessibilityID.Import.uiTestArchive, at: .either)
         XCTAssertTrue(
             app.element(AccessibilityID.Import.archiveDate).appears(within: 20), app.debugDescription)
         app.element(AccessibilityID.Import.archiveDate).click()
@@ -398,7 +406,7 @@ final class ScreenshotTourTests: XCTestCase {
             "unlock-password-changed", in: app, showing: "The old password refused, and the way out if that was not you"
         )
         unlock.enterText(password)
-        app.tapWhenEnabled(AccessibilityID.Unlock.ignoreChange)
+        app.tapWhenEnabled(AccessibilityID.Unlock.ignoreChange, at: .outsideForm)
         XCTAssertTrue(app.buttons["items.add"].appears(within: 15), app.debugDescription)
 
         app.openScreen(AccessibilityID.Settings.devices)
@@ -406,12 +414,12 @@ final class ScreenshotTourTests: XCTestCase {
         XCTAssertTrue(
             app.element(AccessibilityID.Devices.row(other)).appears(within: 15), app.debugDescription)
         Screens.capture("devices", in: app, showing: "The account's devices, with the other one's password change")
-        app.tap(AccessibilityID.Devices.revoke(other))
-        app.enter(password, into: AccessibilityID.Devices.current)
-        app.enter(DeviceRevocationTests.newPassword, into: AccessibilityID.Devices.new)
-        app.enter(DeviceRevocationTests.newPassword, into: AccessibilityID.Devices.confirmation)
+        app.tap(AccessibilityID.Devices.revoke(other), at: .either)
+        app.enter(password, into: AccessibilityID.Devices.current, at: .either)
+        app.enter(DeviceRevocationTests.newPassword, into: AccessibilityID.Devices.new, at: .either)
+        app.enter(DeviceRevocationTests.newPassword, into: AccessibilityID.Devices.confirmation, at: .either)
         Screens.capture("device-revoke", in: app, showing: "Removing a device, changing the password in the same step")
-        app.tap(AccessibilityID.Devices.confirm)
+        app.tap(AccessibilityID.Devices.confirm, at: .outsideForm)
         app.waitForText("was removed", in: AccessibilityID.Devices.notice)
         Screens.capture("devices-after-revoke", in: app, showing: "The other device removed")
         app.closeScreen()

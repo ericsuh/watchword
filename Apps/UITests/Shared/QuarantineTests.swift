@@ -29,7 +29,7 @@ final class QuarantineTests: XCTestCase {
         XCTAssertTrue(
             app.staticTexts.matching(NSPredicate(format: "label == %@ OR value == %@", "Library", "Library"))
                 .firstMatch.isPresent, "the held-aside version does not name its item")
-        app.tap(AccessibilityID.Quarantine.discard(0))
+        app.tap(AccessibilityID.Quarantine.discard(0), at: .either)
         // Keeping is the default: the dialog's cancel keeps it, and only its Discard removes it.
         app.confirm("Discard")
         XCTAssertTrue(app.element(AccessibilityID.Quarantine.empty).appears(within: 15), app.debugDescription)

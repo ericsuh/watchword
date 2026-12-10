@@ -196,7 +196,9 @@ struct SyncNoticeActionButton: View {
 
 #if DEBUG
     /// The section that drives the rest of the UI-test household (`UITestPeer`). A `--uitest` launch only; a release
-    /// build has none.
+    /// build has none. Each hook button's accessibility value is the number of hook runs started so far, and the
+    /// status line's is where the last run has got to (`AccessibilityID.Debug.HookReport`), so that a test follows its
+    /// own run from the tap to the outcome (docs/04-test-plan.md §5).
     struct UITestSection: View {
         @Environment(AppModel.self) private var model
 
@@ -204,29 +206,83 @@ struct SyncNoticeActionButton: View {
             Section("UI test: another device") {
                 Button("Rename items on the other device") { Task { await model.renameOnOtherDevice() } }
                     .disabled(model.isWorking)
-                    .accessibilityIdentifier("debug.peerRename")
+                    .accessibilityIdentifier(AccessibilityID.Debug.peerRename)
+                    .accessibilityValue("\(model.uiTestHookRuns)")
                 Button("Add the other device") { Task { await model.joinOtherDevice() } }
                     .disabled(model.isWorking)
                     .accessibilityIdentifier(AccessibilityID.Debug.peerJoin)
+                    .accessibilityValue("\(model.uiTestHookRuns)")
                 Button("Change the password on the other device") {
                     Task { await model.changePasswordOnOtherDevice() }
                 }
                 .disabled(model.isWorking)
                 .accessibilityIdentifier(AccessibilityID.Debug.peerPassword)
+                .accessibilityValue("\(model.uiTestHookRuns)")
                 Button("Make an implausible edit on the other device") {
                     Task { await model.makeImplausibleEditOnOtherDevice() }
                 }
                 .disabled(model.isWorking)
                 .accessibilityIdentifier(AccessibilityID.Debug.peerImplausible)
+                .accessibilityValue("\(model.uiTestHookRuns)")
                 Button("The other person accepts the invitation") {
                     Task { await model.householdAcceptsInvitation() }
                 }
                 .disabled(model.isWorking || model.uiTestInvitation == nil)
                 .accessibilityIdentifier(AccessibilityID.Debug.householdAccept)
-                if let status = model.uiTestPeerStatus {
-                    Text(status).font(.footnote).foregroundStyle(.secondary)
-                        .accessibilityIdentifier("debug.peerStatus")
-                }
+                .accessibilityValue("\(model.uiTestHookRuns)")
+                UITestHookStatus()
+            }
+        }
+    }
+
+    /// The button of a UI-test hook on a screen other than Settings (the sharing screens' "(UI test)" buttons, which
+    /// act for the other person or stand in for the camera): its accessibility value is the number of hook runs started
+    /// so far (docs/04-test-plan.md §5). `action` is one of `AppModel`'s hooks, which reports its run through
+    /// `runHook`; the screen's form carries the status line (`UITestHookStatusSection`).
+    struct UITestHookButton: View {
+        @Environment(AppModel.self) private var app
+        let title: String
+        let hook: String
+        let action: @MainActor () async -> Void
+
+        init(_ title: String, hook: String, action: @escaping @MainActor () async -> Void) {
+            self.title = title
+            self.hook = hook
+            self.action = action
+        }
+
+        var body: some View {
+            Button(title) { Task { await action() } }
+                .accessibilityIdentifier(hook)
+                .accessibilityValue("\(app.uiTestHookRuns)")
+        }
+    }
+
+    /// What the last UI-test hook did, in words (with why the household member's screen stopped looking, once it has:
+    /// `AppModel.uiTestStatusLine`), with its run's report as the accessibility value
+    /// (`AccessibilityID.Debug.peerStatus`, `HookReport`); nothing until a hook has run in this launch. "UI test:"
+    /// first, so that a screenshot of a screen the line is on says what it is (docs/04-test-plan.md §5.1).
+    struct UITestHookStatus: View {
+        @Environment(AppModel.self) private var app
+
+        var body: some View {
+            if let status = app.uiTestStatusLine {
+                Text(verbatim: "UI test: \(status)").font(.footnote).foregroundStyle(.secondary)
+                    .accessibilityIdentifier(AccessibilityID.Debug.peerStatus)
+                    .accessibilityValue(app.uiTestHookReport?.value ?? "")
+            }
+        }
+    }
+
+    /// The status line as a section of its own, for a screen whose steps hold hooks: placed after the steps, outside
+    /// them, so it stays on the screen when a hook's run moves the screen to a step that has no hook of its own (their
+    /// invitation arriving, a scan read) and the run's end can still be read there.
+    struct UITestHookStatusSection: View {
+        @Environment(AppModel.self) private var app
+
+        var body: some View {
+            if app.uiTestPeer != nil, app.uiTestPeerStatus != nil {
+                Section { UITestHookStatus() }
             }
         }
     }
