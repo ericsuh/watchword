@@ -4770,7 +4770,7 @@ fuzz target. The adversarial areas are "encrypted Watchword archive" and "interc
 ## 15. Module and target layout
 
 ```
-Package.swift (SwiftPM, tools 6.0, Swift 6 language mode)
+Package.swift (SwiftPM, tools 6.2, Swift 6 language mode)
   Sources/WatchwordModel        pure data types, Codable/CBOR, scopes, fields
   Sources/WatchwordMatching     host normalisation, scope scoring, shadowing
   Sources/WatchwordGenerator    password / passphrase / PIN generation, entropy

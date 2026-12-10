@@ -54,10 +54,11 @@ It does: a separate change, #35 (merged as `4d8db7b` before this ADR's slice 1),
 `UnsafeMarker`'s pre-6.2 stand-in and `build:strict`'s pre-6.2 skip, and recorded the floor and why the manifests
 declare tools version 6.2 rather than 6.4 (CodeQL's default setup builds the package with an Xcode 26.x). This ADR
 builds on that floor, one Swift on Linux, the one Xcode 27 ships (D5), and leaves the floor's own text to #35
-(`CLAUDE.md`, the 2026-12-10 amendments to ADRs 0001 and 0006). As #35 puts it, 6.2 excludes every compiler older than
-SE-0458 (6.0 and 6.1), and Swift 6.2 and 6.3 (Xcode 26) can still build the package but are neither supported nor
-tested. One consequence this ADR carries: CodeQL's default setup builds with one of them, which is no reason for a
-compiler conditional (D8.1) but is a reason a slice checks `Analyze (swift)` on its pull request.
+(`CLAUDE.md`, ADR 0001's amendment "Swift 6.4 is the floor" and ADR 0006's "the toolchain floor moved"). As #35 puts it,
+6.2 excludes every compiler older than SE-0458 (6.0 and 6.1), and Swift 6.2 and 6.3 (Xcode 26) can still build the
+package but are neither supported nor tested. One consequence this ADR carries: CodeQL's default setup builds with one
+of them, which is no reason for a compiler conditional (D8.1) but is a reason a slice checks `Analyze (swift)` on its
+pull request.
 
 And on the network. This ADR's previous draft kept one platform conditional in the common services, an import shim
 (`#if canImport(FoundationNetworking)` around `import FoundationNetworking`, because corelibs keeps `URLSession` in a
@@ -1155,8 +1156,8 @@ as the Linux analogue**: it has no biometric or lock model, so the session's qui
 
   Slice 2 confirms both forms and writes them into `CLAUDE.md` and `07-supply-chain.md` §3.3 in place of the single
   command. The audit above refuses any other platform's entry for the two Linux tools, and its message prints the
-  per-tool commands, so a bump of `gh` the old way fails with the fix in the error. The macOS legs assert that
-  `mise ls --current` lists no `swift`.
+  per-tool commands, so a bump of `gh` the old way fails with the fix in the error. The macOS package job asserts
+  that `mise ls --current` lists no `swift`.
 - On macOS the tool is filtered out: there the compiler that builds the package is Xcode's.
 - **Cloud sessions keep their own Swift, and take SQLite from mise.** `cloud-setup.sh` installs mise's tools with
   `MISE_DISABLE_TOOLS="$MISE_LINUX_DISABLED_TOOLS"` (`cloud-setup.sh:62`, `:146-147`), today `xcodegen`, so a
@@ -1198,7 +1199,7 @@ ships.
 - A new job, **`scripts`** (`ubuntu-24.04`): `test:scripts`, `audit:actions`, `audit:mise-pins` and
   `audit:known-flakes` move there from the macOS `lint` job, which keeps `swift format lint` alone (swift-format comes
   with Xcode, and Linux 6.4.x and Xcode 27's copy can disagree on a rule). `scripts` also runs `audit:unsafe`, which
-  **stays** in `strict-memory-safety` (`ci.yml:153-154`) as well: there it guards the build it sits beside, and in
+  **stays** in `strict-memory-safety` (`ci.yml:142-143`) as well: there it guards the build it sits beside, and in
   `scripts` it runs on Linux's tools too and reports without waiting for a macOS runner. From slice 2 it also runs
   `audit:mise-lock` (D5). None of these needs a compiler. `assert-portable-core.sh` (D8, slice 4d) does: it finds the
   target directories from `swift package dump-package`, which needs a Swift that reads tools version 6.2, and the
@@ -1212,21 +1213,21 @@ ships.
   strict-memory-safety, app-test and release-build jobs stay as they are, except that the package leg asserts Xcode's
   Swift matches the Linux pin (D5).
 - **The nightly jobs, a narrowing of the instruction to move every non-Apple job to Linux.** The long randomised run
-  (`security-nightly.yml`, `long-adversarial`) needs no Apple tool, but it stays on `xcode-27`: its value is hours
-  of randomised merges and envelopes over the primitives that ship (CryptoKit, CommonCrypto, the SDK's SQLite), and a
-  Linux run would exercise BoringSSL and conda's SQLite instead. The fuzz job is the other way round: on `xcode-27`
-  the toolchain may have no libFuzzer runtime, and `mise-tasks/fuzz:43-73` then falls back to replaying seeds with
-  blind mutation, while swift.org's Linux toolchains carry libFuzzer. So slice 3 (once the root package, which
-  `Fuzz/` depends on by path, links SQLite on Linux) adds a Linux leg to the nightly fuzz job running `mise run fuzz
-  --require`, coverage-guided; the macOS leg stays, replaying the corpus against what ships.
+  (`security-nightly.yml`, `long-adversarial`) needs no Apple tool, but it stays on `xcode-27`: its value is hours of
+  randomised merges and envelopes over the primitives that ship (CryptoKit, CommonCrypto, the SDK's SQLite), and a Linux
+  run would exercise BoringSSL and conda's SQLite instead. The fuzz job is the other way round: on `xcode-27` the
+  toolchain may have no libFuzzer runtime, and `mise-tasks/fuzz` (its probe at `:75-80`, its fallback from `:165`) then
+  falls back to replaying seeds with blind mutation, while swift.org's Linux toolchains carry libFuzzer. So slice 3
+  (once the root package, which `Fuzz/` depends on by path, links SQLite on Linux) adds a Linux leg to the nightly fuzz
+  job running `mise run fuzz --require`, coverage-guided; the macOS leg stays, replaying the corpus against what ships.
 
 *Why.* A Linux leg makes the cloud session's evidence a gate's evidence, and compiles the Linux-only branches under
 `-strict-memory-safety` for the first time. Jobs that need no Apple tool should not wait for a macOS runner. One Linux
 leg, not two: with Swift 6.1 dropped there is no older compiler to catch failures for, and a leg on any Swift other
 than Xcode's would test a language version that ships nowhere.
 
-*Rejected.* **Moving the package tests off macOS**: the macOS legs test what ships (CryptoKit, CommonCrypto, the SDK's
-SQLite). **Narrowing them to the platform subset now**: possible once the Linux job has a record, not before.
+*Rejected.* **Moving the package tests off macOS**: the macOS package job tests what ships (CryptoKit, CommonCrypto, the
+SDK's SQLite). **Narrowing it to the platform subset now**: possible once the Linux job has a record, not before.
 
 ### D7. The smaller seams, in scope because each is the core reaching a platform service directly
 
@@ -1506,8 +1507,8 @@ Conventions a reviewer applies to core code; this ADR claims no proofs.
    that discovers a capability (`as? any P` on a value that is not a thrown error; one today,
    `SyncPorts.swift:136`, D7). Testing or casting a thrown error against a typed error enum or an error marker
    protocol (`StorageFailure`, `Sources/WatchwordStore/RecordStore.swift:9`) is allowed while `throws` is untyped:
-   six sites test `error is any StorageFailure` today (`SyncEngine.swift:954`, `:2546`, `BandSyncEngine.swift:772`,
-   `:3110`, `VaultSession+Bands.swift:154`, `:292`). A `customMirror` that redacts is allowed. No reliance on
+   six sites test `error is any StorageFailure` today (`SyncEngine.swift:954`, `:2547`, `BandSyncEngine.swift:773`,
+   `:3111`, `VaultSession+Bands.swift:154`, `:292`). A `customMirror` that redacts is allowed. No reliance on
    unspecified Foundation behaviour:
    `JSONSerialization`, white-space character sets, `Character`-based checks, locale-dependent formatting, a `Date`'s
    description (CLAUDE.md's interchange invariants already say so for parsers).

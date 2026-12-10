@@ -527,16 +527,16 @@ from them, and the slice that builds each one makes the tripwire enforce it.
   `swift test`: all of that, plus the Apple services that run unattended (`CoordinatedFileSyncTransport`,
   `CloudKitTransport` over `FakeCloudKitDatabase`, `LocalAuthenticationGate`'s CI-safe subset, which expects no
   particular answer for the machine (two calls agree, neither throws, `.enrolled` carries a domain state), the Apple
-  `FileAttributePolicy`'s purpose mapping, for iOS and macOS, `URLSessionTransport`, the production composition's
-  smoke path). The `HTTPTransport` contract runs against the one `StubURLProtocol`, never the network:
-  `ScriptedHTTPTransport` everywhere, `URLSessionTransport` (the transport that ships) on macOS, and
-  `CorelibsURLSessionTransport` on Linux, where a redirect a URL-loading class reports traps in corelibs before any
-  delegate is asked, so that obligation is declared `unmet` and run as an exit test. "Adversarial: HTTP client" (the
-  client's logic over the scripted transport) runs everywhere; the transport-level cases run as "Adversarial: HTTP
-  transport" on macOS and "Adversarial: HTTP transport, Linux" on Linux. The macOS legs keep running the whole
-  package, because the primitives there are CryptoKit, CommonCrypto and the SDK's SQLite. The entitled Keychain host
-  (`app:test-keychain`, local, signed): the Keychain contract against `SystemKeychainStore`; CI cannot sign, so CI
-  checks only its error mapping and query shape. The app suites (`app:test`): the apps, on macOS and the iOS simulator.
+  `FileAttributePolicy`'s purpose mapping, for iOS and macOS, `URLSessionTransport`, the production composition's smoke
+  path). The `HTTPTransport` contract runs against the one `StubURLProtocol`, never the network: `ScriptedHTTPTransport`
+  everywhere, `URLSessionTransport` (the transport that ships) on macOS, and `CorelibsURLSessionTransport` on Linux,
+  where a redirect a URL-loading class reports traps in corelibs before any delegate is asked, so that obligation is
+  declared `unmet` and run as an exit test. "Adversarial: HTTP client" (the client's logic over the scripted transport)
+  runs everywhere; the transport-level cases run as "Adversarial: HTTP transport" on macOS and "Adversarial: HTTP
+  transport, Linux" on Linux. The macOS package job keeps running the whole package, because the primitives there are
+  CryptoKit, CommonCrypto and the SDK's SQLite. The entitled Keychain host (`app:test-keychain`, local, signed): the
+  Keychain contract against `SystemKeychainStore`; CI cannot sign, so CI checks only its error mapping and query shape.
+  The app suites (`app:test`): the apps, on macOS and the iOS simulator.
 - **The Linux Keychain analogue is `EmulatedKeychain`**, in `WatchwordLinuxServices` (slice 5), never in a product, with
   a biometric gate over the same model; it replaces `FakeKeychain` (one emulation, not two). The Keychain contract's
   source and the composition's Testing-free smoke path are compiled a second time into the Xcode bundle (as
