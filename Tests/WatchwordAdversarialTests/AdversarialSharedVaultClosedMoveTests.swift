@@ -573,8 +573,9 @@ extension AdversarialSharedVaultTests {
         crafted.version = stored.version + 1
         if inflated {
             // Read as every merge reads it, capped at the version's own number: still all of the old ID's work.
+            var work = MergeWork()
             #expect(
-                ItemMerge.seenByOthers(ItemState(crafted, origin: revision), of: oldID, besides: UUID())
+                ItemMerge.seenByOthers(ItemState(crafted, origin: revision, work: &work), of: oldID, besides: UUID())
                     >= unpublished,
                 "the claim covers none of the old ID's unpublished work: nothing is tested")
         }

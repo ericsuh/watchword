@@ -911,8 +911,19 @@ later edit still supersedes); removed note lines planted under the IDs of anothe
 merges the record; canonically equivalent spellings of one value; stamps whose vector omits their own revision; cyclic, dangling,
 self-anchored and repeated note lines and a chain thousands deep; values filed under groups they do not belong to,
 unknown groups and second spellings; repeated field IDs, devices and stamps, and stamps that claim to supersede each
-other; records at the payload limit full of mutually incomparable values, or of copies of one note-line ID, under a
-time limit; a clock naming thousands of devices, deleted (the tombstone must still be accepted); the semilattice laws
+other; records at the payload limit full of mutually incomparable values, of vectors naming hundreds of devices
+(incomparable, or each covering the next), of values sharing one vector, of values beside as many discards, or of
+copies of one note-line ID, the cost of merging, resolving, editing and deleting them counted (`MergeWork`: lines,
+coverage checks and their walks, everything else read and written) against stated bounds and against a record twice
+the size, never timed, on records an eighth of the payload limit's size (the nightly run adds the payload limit; each
+record at the limit is merged once, for what it must keep), the copies' join held by a lower bound on what it charges,
+the counts the same whatever order a set iterates in (`countsDoNotDependOnHashOrder`: vectors of equal weight, built
+in every order into sets laid out differently; `coverageOrderIsCanonical`: the order they are tried in is weight, then
+`CanonicalWriter` bytes, for every permutation), and the module's sources read to hold that a counter is made only at
+an entry point, spelt `MergeWork()`, that a counted step charges only its caller's (`work: &work`, never a copy,
+another name or a new one), and that every use of an entry point, call or reference, passes one on
+(`countedWorkHasNoBypass`, with the bypasses it must refuse in `sourceCheckFlagsBypasses`; a helper that charges
+nothing is not seen); a clock naming thousands of devices, deleted (the tombstone must still be accepted); the semilattice laws
 and "no honest value dropped unless a value of its group claims to supersede it" on randomly corrupted records
 (widened nightly); erasure summaries that overflow, lie or do not decode; and records that open to different items.
 `mergeOverThePayloadLimit` checks that the engine quarantines a version it cannot merge and carries on with the

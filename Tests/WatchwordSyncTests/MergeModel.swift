@@ -4,6 +4,27 @@ import WatchwordTestSupport
 
 @testable import WatchwordSync
 
+/// The merge's steps without counting their work, for the tests that check what the merge computes rather than what
+/// it costs. Production has no uncounted form of any of them: each takes the caller's `MergeWork`, and only a public
+/// entry point makes one (docs/10-sync-correctness.md §6). These live in the test target, where nothing measured can
+/// reach them.
+extension ItemState {
+    init(_ item: Item, origin: Revision) {
+        var work = MergeWork()
+        self.init(item, origin: origin, work: &work)
+    }
+
+    func joined(_ other: ItemState) -> ItemState {
+        var work = MergeWork()
+        return joined(other, work: &work)
+    }
+
+    var item: Item {
+        var work = MergeWork()
+        return item(work: &work)
+    }
+}
+
 /// A pure model of several devices editing and exchanging one item, for checking `ItemMerge` against its
 /// specification (docs/10-sync-correctness.md) without an engine, a store or keys.
 ///
