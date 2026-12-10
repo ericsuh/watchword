@@ -343,9 +343,13 @@ from them, and the slice that builds each one makes the tripwire enforce it.
   `URLSession`, whose file is the module's one whole-file `#if os(Linux)`. **The network** (slice 4b, the owner's
   decision): `HTTPTransport`, a core port in `WatchwordHygiene` over the core's own plain values (send these bytes,
   return status, headers and body; a redirect comes back as a response, never followed; the transport stops reading
-  one byte past the limit), and `TransportHTTPClient`, the client's logic (limits, deadline, the request's exact
-  headers, the checks), in `WatchwordHygiene` too: it does no I/O. Today's `URLSessionHTTPClient` is split between
-  them. *App*, `Apps/`: the composition root and app-only
+  one byte past the limit; its errors are `HTTPTransportError`, `responseTooLarge`, `unexpectedResponse` and
+  `invalidRequest`; what a loading system adds below it regardless, URLSession's `Accept` and `Accept-Encoding`, is a
+  documented constant on the transport that the header obligation allows, never a declaration), and
+  `TransportHTTPClient`, the client's logic (limits, deadline, the request's exact headers, the checks, mapping the
+  port's errors to its own), in `WatchwordHygiene` too: it does no I/O. `URLSessionTransport` is built with the
+  client's `Limits` for its session's timeouts, and the factory passes the one value to both. Today's
+  `URLSessionHTTPClient` is split between them. *App*, `Apps/`: the composition root and app-only
   services. Under them all, the **primitives** (below). The common services are not core because they perform effects
   (SQLite through a C binding, files), and the core performs none but through ports: the core is what a verified port
   would carry over, the services are the effectful edge each platform supplies.
@@ -409,10 +413,19 @@ from them, and the slice that builds each one makes the tripwire enforce it.
   call site). **Staging is asked by purpose** (`StagingFiles`: export, Emergency Kit), never by protection class, and
   the Apple policy maps purposes as today: export `completeUnlessOpen`, Emergency Kit `complete`, vault and
   device-local files (`FileSyncStoreMarker` among them) `completeUntilFirstUserAuthentication`, device-local files
-  and the staging folder excluded from backup. No change may downgrade a purpose's class or backup exclusion.
-  **`StagingFiles` borrows `SecureBytes`**: it writes them through `withMutableDataCopy`, keeps no reference, and the
-  caller zeroises them; the Emergency Kit renderer hands over `SecureBytes` through
-  `SecureBytes(wiping: NSMutableData)`, so the Z84/Z134 wipe survives ("Adversarial: Emergency Kit staging").
+  and the staging folder (its own purpose, `stagingFolder`, no class) excluded from backup. No change may downgrade a
+  purpose's class or backup exclusion. `FileAttributePolicy` has two calls, `creationOptions(for:purpose:)` before
+  creating and `apply(to:purpose:)` after, both taking the URL; its writing options never hold `.atomic` or
+  `.withoutOverwriting`, and the files SQLite creates itself count under their directory's announcement.
+  **`StagingFiles` is stage, remove and sweep** (`FileStagingFiles` in the common services; `StagingSweeper` and the
+  pure naming rules stay in the core), and every implementation must **create exclusively** (`.withoutOverwriting`,
+  never `.atomic`: an existing file or a symbolic link at the staged name is refused), leave nothing behind when a
+  write fails, and replace a non-directory at the folder's path before writing (Z129), "Adversarial: staging files".
+  **`StagingFiles` borrows `SecureBytes`**: it writes them through `withMutableDataCopy` and keeps no reference; the
+  caller zeroises them when it no longer needs them, not after each call (the Emergency Kit in a `defer`, the export
+  at `discardFile()`, since it stages the same buffer again after a cancelled save); the Emergency Kit renderer
+  hands over `SecureBytes` through `SecureBytes(wiping: NSMutableData)`, so the Z84/Z134 wipe survives
+  ("Adversarial: Emergency Kit staging").
 - **The primitives** (D8.2), used directly, like the standard library, never injected: `SecureBytes`, `ConstantTime`,
   `PBKDF2`, `NonceLedger`, the shared executor, `LockedValue` (slice 4a: `LockedValue<T: Sendable>`, whose
   `withLock<R: Sendable>` keeps every reference to the state inside the lock, for mutable state in a `Sendable` type
@@ -451,8 +464,11 @@ from them, and the slice that builds each one makes the tripwire enforce it.
   `DeviceLocalStore`, `SyncStoreMarker`, `KeychainStore`, `BiometricGate`, `DeviceKeyStore` (slice 5); `SyncTransport`
   and `BandTransport` (exist). `HTTPClient` is not platform-facing from slice 4b: its one production implementation is
   core logic over `HTTPTransport`. `FileAttributePolicy`'s contract holds the policy to its own duties (a total mapping,
-  attributes that read back where the platform allows); "asks before creating every file" is each consuming port's
-  obligation, checked through a recording decorator. With their first platform implementation: `BandStateStore`,
+  writing options holding nothing but a protection class, attributes that read back where the platform allows; the
+  protection class is `manual` for the Apple policy, with its iOS case in `docs/manual-tests/` from the same slice);
+  "asks before creating every file" is each consuming port's obligation, checked through a recording decorator, and
+  until slice 5 brings those contracts, slice 4b checks it in each consuming service's own suite, so the vault's
+  file protection is never unchecked. With their first platform implementation: `BandStateStore`,
   `CredentialIdentityPublisher`, `KeyBundleDirectory`, `SharingBoard`, `ShareAccessControl`. An Apple implementation of
   a core port lives in `WatchwordAppleServices`, never in `Apps/`. Each contract lives in `WatchwordTestSupport` (a
   service-declared port's in `WatchwordCommonServicesTestSupport`), shaped like `SyncTransportContract` (named
@@ -460,7 +476,8 @@ from them, and the slice that builds each one makes the tripwire enforce it.
   target that runs it turns findings into expectations. An *implementation* is any conformer in `Sources/` or `Apps/`:
   the services, the core's in-memory implementations and the Linux stand-ins all run it; a decorator
   (`DeletionRecordingStore`, `KeychainDeviceKeyStore`) runs it over an in-memory inner one; a test double (in
-  `WatchwordTestSupport`, a test target, or Debug-only in `Apps/`, such as `UITestPwnedPasswords`) may. Every conformer
+  `WatchwordTestSupport`, a test target, or Debug-only in `Apps/`; none of `Apps/` doubles a contracted port today,
+  `UITestPwnedPasswords` doubling the uncontracted `HTTPClient`) may. Every conformer
   (a type or extension whose inheritance clause names a contracted port) is listed in
   `mise-tasks/test/contract-runs.txt` (slice 4b), with a location (`any:`, `darwin:`, `linux:`, `keychain-host:`,
   `app:`, following from where the conformer compiles: its module's platforms, narrowed by a whole-file guard on its
@@ -1680,8 +1697,10 @@ skipped this step kept adding bugs to the mechanisms they introduced; rounds tha
   unguarded file that a Darwin file runs over `URLSessionTransport`, the transport that ships, as `"HTTP transport"`
   (`darwin:`), and a Linux file runs over the Linux test transport, its reported-redirect cases as exit tests, as
   `"HTTP transport, Linux"` (`linux:`, a prefix `adversarial-suites.sh` learns in that slice: required on Linux,
-  reported as not required on Darwin). Slice 4b also adds `"Emergency Kit staging"` (no prefix: the PDF's buffer wiped
-  through `StagingFiles`) and `"Emergency Kit staging, renderer"` (`darwin:`). A `darwin:` line is for a suite that
+  reported as not required on Darwin). Slice 4b also adds `"staging files"` (no prefix: exclusive creation, a link or
+  file at the staged name, nothing left on failure and Z129, against every `StagingFiles` implementation),
+  `"Emergency Kit staging"` (no prefix: the PDF's buffer wiped through `StagingFiles`) and
+  `"Emergency Kit staging, renderer"` (`darwin:`). A `darwin:` line is for a suite that
   cannot build off Apple platforms, never one that merely has not been tried.
 - **Contract suites** (ADR 0012, from slice 4b, most in slice 5; "Layers, ports and contracts" above): one per
   platform-facing port in `WatchwordTestSupport` (or the declaring service's test support), run by every

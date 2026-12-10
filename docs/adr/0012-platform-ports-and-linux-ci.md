@@ -203,7 +203,8 @@ by hand (`assert-unsafe-confined.sh:15-16`), and no third-party code without an 
    `WatchwordPresentation`. It uses the primitives (D8.2, Foundation among them, with its caveats) and nothing else, and
    performs no effect but through a port it declares. `SyncStoreMarker` moves from `WatchwordPlatform` into the core,
    and so do `AutoSyncDriver` and `PendingDownloads` (into `WatchwordSync` or `WatchwordKit`, by what each imports);
-   `StagingFolder`'s naming and sweeping stay in the core over a file port, its file calls go to the common services.
+   `StagingFolder`'s pure naming rules (as `StagingLayout`) and `StagingSweeper` stay in the core over the
+   `StagingFiles` port; its file calls, Z129's check and the sweep's walk go to the common services.
 2. **`WatchwordCommonServices`** (new; slice 4a): the real implementations that build and run on every platform.
    `SQLiteRecordStore`, `SQLiteSyncStateStore` and `SQLiteSharingStore` (moved out of `WatchwordStore`,
    `WatchwordSync` and `WatchwordKit`), `FileSyncTransport`, `FileDeviceLocalStore`, `FileSyncStoreMarker` and the
@@ -218,18 +219,56 @@ by hand (`assert-unsafe-confined.sh:15-16`), and no third-party code without an 
      type appears in a core API (D8.2). The rule this sets: **a service module may declare a thin port it needs from
      the platform-specific services**, held to a contract like a core port (D2); the platform-specific modules
      implement it.
-     - *Asked by purpose.* A service asks for the options of a **purpose**, a common-services enum, never for a class,
-       and each service's purpose is fixed in its source: `vault` (the SQLite stores), `deviceLocal`
-       (`FileDeviceLocalStore`, and `FileSyncStoreMarker`, which is one, `SyncStoreMarker.swift:39-48`, and whose file
-       is excluded from backup today; a restored marker would claim a zone this device never saw, which the
-       `storeReset` logic reads), and the two staging purposes `StagingFiles` passes through, `export` and
-       `emergencyKit`. The Apple implementation maps them as today's call sites do, so nothing is downgraded: on iOS
-       `vault` and `deviceLocal` are `completeUntilFirstUserAuthentication`, `export` is `completeUnlessOpen`
-       (`ExportView.swift:186-187`), `emergencyKit` is `complete` (`EmergencyKitView.swift:110-111`); `deviceLocal` and
-       the staging folder are excluded from backup on iOS and macOS, as today (`FileDeviceLocalStore.swift:209-211`,
-       `StagingFolder.swift:128-130`); macOS gets no class, as today. The mapping is a pure function of the purpose and
-       the platform family, so the Apple implementation's suite tests the iOS table and the macOS table, both on macOS;
-       the factory (D2) supplies the family it was compiled for.
+     - *Asked by purpose.* A service asks by **purpose**, a common-services enum, never for a class, and each
+       service's purpose is fixed in its source: `vault` (the SQLite stores), `deviceLocal` (`FileDeviceLocalStore`,
+       and `FileSyncStoreMarker`, which is one, `SyncStoreMarker.swift:39-48`, and whose file is excluded from backup
+       today; a restored marker would claim a zone this device never saw, which the `storeReset` logic reads), the two
+       staging purposes `StagingFiles` passes through for the file it stages, `export` and `emergencyKit`, and
+       `stagingFolder`, for the staging folder itself and each staged file's sub-folder. The Apple implementation maps
+       them as today's call sites do, so nothing is downgraded: on iOS `vault` and `deviceLocal` are
+       `completeUntilFirstUserAuthentication`, `export` is `completeUnlessOpen` (`ExportView.swift:186-187`),
+       `emergencyKit` is `complete` (`EmergencyKitView.swift:110-111`); `deviceLocal` and `stagingFolder` are excluded
+       from backup on iOS and macOS, as today (`FileDeviceLocalStore.swift:209-211`, `StagingFolder.swift:127-133`),
+       and `stagingFolder` carries no class, as today (the folder and the sub-folders are created without attributes,
+       `StagingFolder.swift:43`, `:66`); macOS gets no class, as today. *A purpose of its own for the folder, rather
+       than announcing it under `export`*: the folder holds both purposes' files, so neither describes it, and
+       `export` would give it, and on iOS by default whatever is created in it, a class it does not have today;
+       `stagingFolder` keeps today's attributes exactly. The mapping is a pure function of the purpose and the platform
+       family, so the Apple implementation's suite tests the iOS table and the macOS table, both on macOS; the factory
+       (D2) supplies the family it was compiled for.
+     - *Its signature.* Both calls take the item's URL and its purpose, so a recording decorator sees what was
+       announced, for what, and where:
+
+       ```swift
+       public enum FilePurpose: String, CaseIterable, Sendable {
+           case vault, deviceLocal, export, emergencyKit, stagingFolder
+       }
+
+       public struct FileCreationOptions {
+           public var writing: Data.WritingOptions                  // a file: its protection class, nothing else
+           public var directoryAttributes: [FileAttributeKey: Any]  // a directory: its protection class
+       }
+
+       public protocol FileAttributePolicy: Sendable {
+           /// Announces `url`, about to be created for `purpose`, and returns what to create it with.
+           func creationOptions(for url: URL, purpose: FilePurpose) -> FileCreationOptions
+           /// Sets on `url`, which exists, what only an existing item carries (exclusion from backup), and its
+           /// purpose's protection class where the service did not create it (a directory, an earlier build's file).
+           func apply(to url: URL, purpose: FilePurpose) throws
+       }
+       ```
+
+       A service calls `creationOptions` before it creates a file or directory and creates it with what comes back
+       (a file with `writing`, a directory through `createDirectory(at:withIntermediateDirectories:attributes:)`),
+       then `apply` once it exists. `writing` never holds `.atomic` or `.withoutOverwriting`: those are the caller's
+       to choose, not the platform's (the policy's contract checks it), so no policy can turn an exclusive creation
+       into an overwrite. **Files SQLite creates itself** (the database, `-wal`, `-shm`, a rollback `-journal`)
+       cannot be announced one by one before they exist, nor created with options: each SQLite store announces its
+       directory for `vault` before the connection opens (`creationOptions` if it creates the directory, `apply` if it
+       exists), so SQLite's files inherit the class, and applies `vault` to whichever of the database files already
+       exist, as today (`SQLiteRecordStore.swift:36-44`), for a file an earlier build created. Today the class is set
+       only after the connection has opened and migrated (`:34-36`), so the database and its first `-wal` are created
+       with whatever class the directory had; from slice 4b they are created in a directory that already has it.
      - *Creation-time.* It supplies the options a file is **created** with (`FileDeviceLocalStore`'s
        `.completeFileProtectionUntilFirstUserAuthentication` at creation, `FileDeviceLocalStore.swift:200-205`, and
        SQLite's `-wal` and `-shm` created inside a directory that already carries the class), and the attributes set on
@@ -239,54 +278,127 @@ by hand (`assert-unsafe-confined.sh:15-16`), and no third-party code without an 
        required constructor argument, and only the production composition (D2) passes the Apple implementation.
      - *Two contracts, one per side of the seam.* The **`FileAttributePolicy` contract** (in
        `WatchwordCommonServicesTestSupport`) holds the policy to what a policy owes: its mapping is total (every
-       purpose, every case of the enum, gives options, the same each time), and what it applies to a file reads back
-       through `URLResourceValues` where the platform allows (backup exclusion on Apple platforms; the no-op applies
-       nothing and nothing reads back; the protection class, which macOS ignores, is declared `manual` for the Apple
-       policy and left to the iOS manual case). **"Asks before creating"** is the consuming services' obligation, so
-       it lives in each consuming port's contract (`RecordStore`, `SyncStateStore`, `SharingStateStore`,
-       `VerifiedContactStore`, `DeviceLocalStore`, `SyncStoreMarker`, `StagingFiles`): every file and directory the
-       implementation creates (the database, `-wal`, `-shm`, the folders, each staged file) was announced to its policy
-       for its purpose before it existed, checked through a `FileCreationAudit` the run's factory supplies. For the
-       common services that audit is `RecordingFileAttributePolicy`, a recording decorator in
-       `WatchwordCommonServicesTestSupport` over the policy the service was built with, compared with a listing of the
-       service's directory; an implementation that creates no file (the core's in-memory ones) supplies an empty audit,
-       so the obligation runs for every implementation. The contracts live in `WatchwordTestSupport`, which cannot name
-       `FileAttributePolicy`, so `FileCreationAudit` is a test-support protocol that names only paths and purposes'
-       raw names.
+       purpose, every case of the enum, gives options, the same each time and for any URL), `writing` holds no option
+       but a protection class (never `.atomic` or `.withoutOverwriting`), and what `apply` sets reads back through
+       `URLResourceValues` where the platform allows (backup exclusion on Apple platforms; the no-op applies nothing
+       and nothing reads back; the protection class, which macOS ignores, is declared `manual` for the Apple policy
+       and left to an iOS manual case that slice 4b adds with the declaration, D2). **"Asks before creating"** is the
+       consuming services' obligation, so it lives in each consuming port's contract (`RecordStore`,
+       `SyncStateStore`, `SharingStateStore`, `VerifiedContactStore`, `DeviceLocalStore`, `SyncStoreMarker`,
+       `StagingFiles`): every file and directory the implementation creates (its folders, the database, each staged
+       file) was announced to its policy, by either call, for its purpose before it existed; a file SQLite creates is
+       accepted under its directory's announcement for the same purpose, by name only (the database's own name, and
+       that name with `-wal`, `-shm` or `-journal` appended). It is checked through a `FileCreationAudit` the run's
+       factory supplies. For the common services that audit is `RecordingFileAttributePolicy`, a recording decorator
+       in `WatchwordCommonServicesTestSupport` over the policy the service was built with, which records each call's
+       URL, its purpose and whether anything was already at the URL, compared with a listing of the service's
+       directory afterwards; an implementation that creates no file (the core's in-memory ones) supplies an empty
+       audit, so the obligation runs for every implementation. The contracts live in `WatchwordTestSupport`, which
+       cannot name `FileAttributePolicy`, so `FileCreationAudit` is a test-support protocol that names only paths and
+       purposes' raw names. **Until those contracts exist (slice 5), slice 4b checks the same property in each
+       consuming service's own suite**, in the slice that removes the stores' `#if os(iOS)` blocks and moves their
+       class behind the policy, so the protection of the vault's files is checked at every commit in between: an "asks
+       before creating" test over `RecordingFileAttributePolicy` in "SQLite record store"
+       (`Tests/WatchwordStoreTests/SQLiteRecordStoreTests.swift:8`), "SQLite sync state store"
+       (`Tests/WatchwordSyncTests/SyncStateStoreTests.swift:574`), "Device-local file store"
+       (`Tests/WatchwordPlatformTests/FileDeviceLocalStoreTests.swift:8`) and "Sync store marker"
+       (`Tests/WatchwordPlatformTests/SyncStoreMarkerTests.swift:7`), each where slice 4a moved it, and in a new "SQLite
+       sharing store" suite, since `SQLiteSharingStore` (`Sources/WatchwordKit/SQLiteSharingStore.swift:16`, both the
+       `SharingStateStore` and the `VerifiedContactStore`) has no suite of its own today. Slice 5's contracts subsume
+       the five tests, which go when the contract runs replace them.
    - *Staging: `StagingFiles`.* The core's staging port, declared in `WatchwordPresentation` and implemented in the
-     common services over `FileAttributePolicy`:
+     common services as `FileStagingFiles`, over `FileAttributePolicy`. Its whole operation set is today's
+     `StagingFolder` API (`StagingFolder.swift:40`, `:76`, `:86`) with the bytes in place of the write closure:
 
      ```swift
-     func stage(_ contents: SecureBytes, purpose: StagingPurpose, named: String) throws -> URL
+     public protocol StagingFiles: Sendable {
+         /// Writes `contents` into a sub-folder of its own as `named` and returns the file. Borrows `contents`.
+         func stage(_ contents: SecureBytes, purpose: StagingPurpose, named: String) throws -> URL
+         /// Removes one staged file with its sub-folder; a URL not staged here is left alone.
+         func remove(_ file: URL)
+         /// Removes everything staged, and the folders an earlier build staged in.
+         func sweep()
+     }
      ```
 
-     The purpose is `export` or `emergencyKit`, never an option, so
-     `ExportModel.stage(options:)` and `EmergencyKitModel.stagePDF(options:render:)` lose their
-     `Data.WritingOptions`. **The contents are borrowed**: the implementation reads them once, writes them through
+     `FileStagingFiles` is today's `StagingFolder` with its file calls (`StagingFolder.swift:14-135`): the folder
+     `Watchword Staging` under the directory it is built with; a sub-folder per staged file, named from a source it
+     is built with (the factory passes the system's `UUID()`, which `:42` draws today; a contract run passes a
+     scripted one, so it knows the staged path in advance); `remove` touching only a file staged there (`:76-82`);
+     `sweep` taking the folder and only those earlier builds' `Export-<UUID>` folders that hold one regular file
+     (`:86-106`); Z129's `prepareFolder` (`:56-68`); and `stagedFiles()` for tests (`:109-117`; no production caller,
+     so not on the port). Its pure rules (the folder's name, `safeName`, the `Export-<UUID>` name test) stay in the
+     core as `StagingLayout`, which `FileStagingFiles` uses and the core's suites test on every platform; every check
+     of what is on disk is the implementation's, and in the contract. `StagingSweeper` stays in the core,
+     `@MainActor` and lock-sensitive, over `any StagingFiles` (`init(staging:locks:)`, no default), calling `sweep()`
+     once at launch, at every lock and unlock and at termination, as today (`:137-168`); `ExportModel` and
+     `EmergencyKitModel` take `any StagingFiles` and call `stage` and `remove` where they call `StagingFolder` today.
+     The purpose is `export` or `emergencyKit`, never an option, so `ExportModel.stage(options:)` and
+     `EmergencyKitModel.stagePDF(options:render:)` lose their `Data.WritingOptions`.
+
+     **Exclusive creation and the folder's own path become the port's obligations** (slice 4b). Today they are the
+     callers' options: `ExportModel.stage(options:)` writes with `options.union(.withoutOverwriting)`
+     (`ExportModel.swift:195-205`), `EmergencyKitModel.stagePDF` with
+     `options.subtracting(.atomic).union(.withoutOverwriting)` (`EmergencyKitModel.swift:117-119`), and only
+     "Screen models: Emergency Kit and revealed secrets" (`EmergencyKitScreenTests.swift:77-79`) and "Emergency Kit
+     PDF"'s `written()` (`EmergencyKitDocumentTests.swift:38-40`) check them. With the options gone nothing else would
+     require them, and review r6 probed what that costs (corelibs, Linux Swift 6.4.1): `NSData.write(to:options:)`
+     without `.withoutOverwriting` follows a symbolic link at the target name and overwrites what it points to; with
+     it the write is refused (`EEXIST`). So `FileStagingFiles` writes with the policy's `writing` plus
+     `.withoutOverwriting`, never `.atomic` (whose temporary file is renamed over the name, replacing a link where an
+     exclusive creation refuses it), and the `StagingFiles` contract holds every implementation to:
+     - `refusesExistingFile`: with a regular file already at the staged name, `stage` throws and the file is
+       unchanged;
+     - `refusesLinkAtName`: with a symbolic link at the staged name, `stage` throws and the link's target is
+       unchanged, so nothing is written through it (the two together are exclusive creation, observed on disk rather
+       than read from the options);
+     - `leavesNothingOnFailure`: when the write throws, for those reasons or any other, the sub-folder `stage` made is
+       gone and nothing staged is added (today `:46-51`);
+     - `replacesNonDirectoryFolder` (Z129): with a file, or a symbolic link to a directory elsewhere, at the folder's
+       path, `stage` removes it, makes a real directory and writes nothing through the link (today `prepareFolder`,
+       checked by "Screen models: staged files", `StagingTests.swift:101`);
+     - and it writes exactly the bytes, keeps no reference to them, removes only its own (`remove`, and `sweep`'s
+       earlier folders), and asks before creating (above).
+
+     The first four are adversarial obligations: **"Adversarial: staging files"** (no prefix, every platform; listed
+     in `adversarial-suites.txt` from slice 4b) runs them against every `StagingFiles` implementation that
+     `contract-runs.txt` lists at its location, each test's doc comment naming the adversary who can write the
+     temporary directory (A8 of `docs/02-architecture.md` §2, or another program in an unsandboxed build's per-user
+     temporary directory, as `StagingTests.swift:95-100` states). An exclusive-creation test stays where `written()`
+     was: "Emergency Kit PDF" stages the renderer's `SecureBytes` through `FileStagingFiles` over
+     `AppleFileAttributePolicy` (purpose `emergencyKit`) with a scripted name source, checks the page, and checks that
+     staging again at the same name throws; the screen-model test that read the options
+     (`EmergencyKitScreenTests.swift:77-79`) checks instead that the model stages with purpose `emergencyKit`.
+
+     **The contents are borrowed**: the implementation reads them once, writes them through
      `SecureBytes.withMutableDataCopy` (`SecureBytes.swift:174-183`, whose copy is zeroed in the object itself on
      return, the Z126 property, `AdversarialSecureCopyTests.swift:14`) with `NSData.write(to:options:)`, so no
-     bridged `Data` copy is made, and never keeps a reference; the caller owns the buffer and zeroises it after the
-     call returns or throws. The export already holds its plaintext in `SecureBytes` (`ExportModel.swift:85`), so its
-     `Data(contents)` copy (`:200-202`) goes. **The Emergency Kit keeps its wipe** (Z84, Z134). Today the only wiping
-     path is `EmergencyKitDocument.write(_:to:options:)` (`EmergencyKitDocument.swift:36-40`, which resets its
-     `NSMutableData` on exit) over a buffer reserved up front so it never reallocates (`renderCapacity`, `:42-45`);
-     `pdf(for:)` (`:31-33`) returns an unwiped bridged `Data` and is documented as for tests and previews. Slice 4b
-     replaces both with `pdf(for:) -> SecureBytes`: it renders into the same reserved `NSMutableData` and hands it to
-     a new `SecureBytes(wiping: NSMutableData)` in `SecureMemory`, which copies the bytes out inside `SecureMemory`
-     (no bridge to `Data`) and resets the object itself, so a reference anything else kept sees zeros, as
-     `withMutableDataCopy` does in the other direction. `EmergencyKitModel` stages that buffer and zeroises it in a
-     `defer`. What stays beyond reach is what it is today: Core Graphics' and Core Text's own copies while drawing.
-     *Rejected*: a scoped `withPDF(for:) { … }` handing the `NSMutableData` to the body, which keeps the renderer's
-     wipe but makes `StagingFiles` take an `NSMutableData` (or a bridged `Data`, whose copy behaviour is the question)
-     while the export hands it `SecureBytes`; one borrowed type for both purposes is simpler to hold to a contract.
-     The wipe is an adversarial obligation from slice 4b: "Adversarial: Emergency Kit staging" (core, every platform)
-     checks that `SecureBytes(wiping:)` zeroes an `NSMutableData` a second reference holds, that `EmergencyKitModel`
-     zeroises the PDF after `StagingFiles` returns and after it throws, and that the common `StagingFiles` writes
-     exactly the bytes and keeps no reference; its Apple half, "Adversarial: Emergency Kit staging, renderer"
-     (`darwin:`, whole-file guarded), checks through a package-level render hook that the renderer's own buffer is
-     zero once `pdf(for:)` returns. Today no test checks the wipe at all: "Emergency Kit PDF"'s `written()`
+     bridged `Data` copy is made, and never keeps a reference. **The caller owns the buffer and zeroises it when it no
+     longer needs it**, not after every call: `EmergencyKitModel` in a `defer` around its `stage` call; the export at
+     `discardFile()` (`ExportModel.swift:223-228`), as today, because it keeps `contents` until then and stages the
+     same buffer again after a cancelled save (`finishSaving(saved:)` discards only once saved, `:209-212`), and a
+     zeroised `SecureBytes` traps when read, on purpose. The export already holds its plaintext in `SecureBytes`
+     (`ExportModel.swift:85`), so its `Data(contents)` copy (`:200-202`) goes. **The Emergency Kit keeps its wipe**
+     (Z84, Z134). Today the only wiping path is `EmergencyKitDocument.write(_:to:options:)`
+     (`EmergencyKitDocument.swift:36-40`, which resets its `NSMutableData` on exit) over a buffer reserved up front so
+     it never reallocates (`renderCapacity`, `:42-45`); `pdf(for:)` (`:31-33`) returns an unwiped bridged `Data` and
+     is documented as for tests and previews. Slice 4b replaces both with `pdf(for:) -> SecureBytes`: it renders into
+     the same reserved `NSMutableData` and hands it to a new `SecureBytes(wiping: NSMutableData)` in `SecureMemory`,
+     which copies the bytes out inside `SecureMemory` (no bridge to `Data`) and resets the object itself, so a
+     reference anything else kept sees zeros, as `withMutableDataCopy` does in the other direction.
+     `EmergencyKitModel` stages that buffer and zeroises it in the `defer`. What stays beyond reach is what it is
+     today: Core Graphics' and Core Text's own copies while drawing. *Rejected*: a scoped `withPDF(for:) { … }`
+     handing the `NSMutableData` to the body, which keeps the renderer's wipe but makes `StagingFiles` take an
+     `NSMutableData` (or a bridged `Data`, whose copy behaviour is the question) while the export hands it
+     `SecureBytes`; one borrowed type for both purposes is simpler to hold to a contract. The wipe is an adversarial
+     obligation from slice 4b: "Adversarial: Emergency Kit staging" (core, every platform) checks that
+     `SecureBytes(wiping:)` zeroes an `NSMutableData` a second reference holds, that `EmergencyKitModel` zeroises the
+     PDF after `StagingFiles` returns and after it throws, and that the common `StagingFiles` writes exactly the bytes
+     and keeps no reference; its Apple half, "Adversarial: Emergency Kit staging, renderer" (`darwin:`, whole-file
+     guarded), checks through a package-level render hook that the renderer's own buffer is zero once `pdf(for:)`
+     returns. Today no test checks the wipe at all: "Emergency Kit PDF"'s `written()`
      (`Tests/WatchwordPlatformTests/EmergencyKitDocumentTests.swift:26-41`) checks the write path and
-     `withoutOverwriting`, and it is rewritten over the bytes path.
+     `withoutOverwriting`, and keeps its exclusive-creation check over `StagingFiles` (above).
 
 3. **`WatchwordAppleServices`**, today's `WatchwordPlatform` renamed (slice 4a, with its test target): Apple only.
    `SystemKeychainStore`, `LocalAuthenticationGate`, `CoordinatedFileSyncTransport`, `CloudKitTransport` with
@@ -334,14 +446,26 @@ shim the owner declined. Slice 4b splits it in three:
   documentation already promises (`:190-191`), and the client decides what it means. The size bound is the
   transport's to keep, because only it sees the bytes arrive: it stops reading one byte past the limit and throws, so
   a hostile server cannot make it buffer the body first. Its other obligations, in its contract: send exactly the
-  method, URL, headers and body given and nothing it can avoid (each transport declares what its platform adds
-  regardless; Apple's adds `Accept` and `Accept-Encoding`, `URLSessionHTTPClient.swift:33-34`), keep no cookie, cache
-  or credential between requests, answer only from the URL asked, and stop and throw promptly when its task is
-  cancelled. That is the whole port: send these bytes, return the status, headers and body.
+  method, URL, headers and body given and nothing it can avoid, keep no cookie, cache or credential between requests,
+  answer only from the URL asked, and stop and throw promptly when its task is cancelled. What a platform's loading
+  system adds below the transport regardless is a **documented constant of the transport**, not a declaration: a
+  static list with its doc comment (`URLSessionTransport.platformAddedHeaders`, `Accept` and `Accept-Encoding`, as
+  `URLSessionHTTPClient.swift:33-34` documents today; empty for the Linux transport), which the obligation allows.
+  The stub sees the request above that layer, so the obligation is met, not declared `unmet` (D2: an `unmet`
+  declaration that passes fails the run). **Its errors are `HTTPTransportError`**, declared beside the port:
+  `responseTooLarge` (the body passed the request's limit; reading stopped there), `unexpectedResponse` (the answer
+  was not HTTP over `https` from the URL asked: another host, another path, a redirect the loading system followed)
+  and `invalidRequest` (a URL the transport cannot form, which `HTTPSURL` rules out; checked anyway, as `:150-153`
+  does today). Anything else the loading system throws (its idle timeout, a lost connection, `CancellationError`)
+  passes through unchanged. That is the whole port: send these bytes, return the status, headers and body.
 - *`TransportHTTPClient`*, the one production `HTTPClient`, in `WatchwordHygiene` over any `HTTPTransport`. It holds
   everything that decides: the limits and their clamping, the overall deadline (still injected), the request it hands
   over (exactly the caller's headers, `User-Agent: Watchword` if none, `Accept-Language: *` if none, nothing else), a
-  second check that the body is within the limit, and the errors (`URLSessionHTTPClientError`, `:8-17`, renamed). It
+  second check that the body is within the limit, and the errors (`URLSessionHTTPClientError`, `:8-17`, renamed
+  `TransportHTTPClientError`, same four cases). It maps the port's errors case for case (`responseTooLarge`,
+  `unexpectedResponse`, `invalidRequest`), its own second size check to `responseTooLarge` and its deadline to
+  `timedOut`, and lets every other error through unchanged, since the hygiene clients treat every thrown error alike,
+  as "try again later" (`URLSessionHTTPClient.swift:6-7`). It
   performs no I/O, so it is core, and it goes in `WatchwordHygiene` because that module declares `HTTPClient` and its
   two clients send through it (`PwnedPasswordsClient.swift:69`, `BreachedAccounts.swift:139`; `WatchwordKit` only passes
   one along, `VaultSession+Hygiene.swift:13`): the port, its client and the code that drives them stay together, and the
@@ -352,15 +476,21 @@ shim the owner declined. Slice 4b splits it in three:
   storage; its timeouts; TLS 1.2 at least; `waitsForConnectivity = false`; `httpShouldUsePipelining = false`; at most
   two connections per host), `protocolClasses` set to exactly its own list (the stub's class in tests, otherwise what
   a fresh `.ephemeral` configuration carries), and `httpAdditionalHeaders` and `connectionProxyDictionary` cleared,
-  so nothing else goes into a request (a proxy the system configures still applies, as today, `:37-38`). Its
-  configuration test asserts each setting, and it has no option that turns any of them off: the only Apple transport
-  is the hardened one. **`CorelibsURLSessionTransport`**, in `WatchwordLinuxServices`, is a test transport for Linux
-  runs: a data task whose delegate counts the body in `urlSession(_:dataTask:didReceive:)` (which ran under a
-  URL-loading stub on Linux, probed) and refuses redirects in the completion-handler form, its per-request state in
-  `LockedValue` (below), and none of the Apple-only hardening, which corelibs cannot express (and
-  `httpShouldUsePipelining`, which corelibs deprecates, is not set: `build:strict` builds with `-warnings-as-errors`,
-  `mise-tasks/build/strict:25`). It imports `FoundationNetworking` unconditionally, under its file's whole-file
-  `#if os(Linux)`.
+  so nothing else goes into a request (a proxy the system configures still applies, as today, `:37-38`). **Its
+  timeouts come from the client's `Limits`**, which it is constructed with (`URLSessionTransport(limits:)`, the
+  core's `TransportHTTPClient.Limits`, clamped by their initialiser as today, `:46-73`): `timeoutIntervalForRequest`
+  is `idleTimeout` and `timeoutIntervalForResource` is `totalTimeout`, as today (`:119-120`), and each request's
+  idle timeout also goes into its `URLRequest` (`:132`, `:155`). The factory (D2) builds one `Limits` and passes the
+  same value to the transport and to `TransportHTTPClient`, so the session's resource timeout and the client's
+  deadline cannot disagree. Its configuration test asserts each setting, `timeoutIntervalForResource == totalTimeout`
+  among them, and it has no option that turns any of them off: the only Apple transport is the hardened one.
+  **`CorelibsURLSessionTransport`**, in `WatchwordLinuxServices`, is a test transport for Linux runs: a data task
+  whose delegate counts the body in `urlSession(_:dataTask:didReceive:)` (which ran under a URL-loading stub on
+  Linux, probed) and refuses redirects in the completion-handler form, its per-request state in
+  `LockedValue` (below), its timeouts from the same `Limits` its test's factory passes, and none of the Apple-only
+  hardening, which corelibs cannot express (and `httpShouldUsePipelining`, which corelibs deprecates, is not set:
+  `build:strict` builds with `-warnings-as-errors`, `mise-tasks/build/strict:25`). It imports `FoundationNetworking`
+  unconditionally, under its file's whole-file `#if os(Linux)`.
 
 *Corelibs and redirects, probed* (Linux Swift 6.4.1). A URL-loading class that reports a redirect (`wasRedirectedTo`)
 traps the process in corelibs ("The URLSession swift-corelibs-foundation implementation doesn't currently handle
@@ -512,9 +642,10 @@ record store), not by the library under it; Foundation's values (`Date`, `Data`,
     listed with that reason instead.
   - *Test doubles* in `WatchwordTestSupport` or a test target (`ArmedRecordStore`, `WithholdingTransport`,
     `SimulatedTransport`, `ResettableSyncTransport`, `HostileBandTransport`, `RecordingShareAccess`,
-    `ScriptedHTTPTransport`), and the
-    Debug-only UI-test doubles in `Apps/` (`UITestPwnedPasswords`, `Apps/Shared/UITestPeer.swift:234`), exist to
-    break or script a port; they may run the contract and need not. A double that claims to model a platform is not
+    `ScriptedHTTPTransport`), and any Debug-only UI-test double in `Apps/` of a contracted port, exist to break or
+    script a port; they may run the contract and need not. `Apps/` holds no such double today: `UITestPwnedPasswords`
+    (`Apps/Shared/UITestPeer.swift:234`) doubles `HTTPClient`, which is not contracted (above), so it is no conformer
+    to list. A double that claims to model a platform is not
     a double: it is a Linux stand-in, and lives in `WatchwordLinuxServices` (as `EmulatedKeychain` does).
 
 **The rules.**
@@ -592,7 +723,7 @@ record store), not by the library under it; Foundation's values (`Date`, `Data`,
   any: run FileAttributePolicy NoFileAttributePolicy
   any: run FileAttributePolicy RecordingFileAttributePolicy
   darwin: run FileAttributePolicy AppleFileAttributePolicy
-  darwin: contract-declared: FileAttributePolicy AppleFileAttributePolicy protectionClassReadsBack manual: ios-files
+  darwin: contract-declared: FileAttributePolicy AppleFileAttributePolicy classReadsBack manual: file-protection
   any: run StagingFiles FileStagingFiles
   ```
 
@@ -629,7 +760,8 @@ record store), not by the library under it; Foundation's values (`Date`, `Data`,
   Mac: two calls agree, neither throws, and an `.enrolled` answer carries a non-empty domain state; no obligation
   expects a particular answer for the machine. The `HTTPTransport` contract runs against a URL-loading stub, never the
   network: `ScriptedHTTPTransport` everywhere; `URLSessionTransport` on macOS from the Apple services' test target,
-  every obligation met; `CorelibsURLSessionTransport` on Linux from
+  every obligation met (what URLSession adds below it is its documented `platformAddedHeaders`, which the header
+  obligation allows, not a declaration); `CorelibsURLSessionTransport` on Linux from
   `Tests/WatchwordLinuxServicesTests/HTTPTransportContractLinuxTests.swift`, one whole-file `#if os(Linux)` on the
   allowlist, with `refusesReportedRedirect` declared `unmet` and run as an exit test. The client's logic,
   `TransportHTTPClient`, runs on both from `WatchwordHygieneTests` over `ScriptedHTTPTransport`.
@@ -668,20 +800,20 @@ record store), not by the library under it; Foundation's values (`Date`, `Data`,
     (`AppEnvironment` constructs it today, `:121-127`), `LocalAuthenticationGate`, the SQLite stores,
     `AppleFileAttributePolicy` for the family it was compiled for, the `AppContainer` stores (`FileDeviceLocalStore` at
     `Sources/WatchwordPlatform/AppContainer.swift:33`, `FileSyncStoreMarker` at `:42`), and `URLSessionTransport` with
-    `TransportHTTPClient` over it once production constructs a hygiene client (today nothing does: the production
-    branch passes no hygiene settings). `stagingFiles(temporaryDirectory:)` returns only the staging files, over
-    `AppleFileAttributePolicy`, in a folder under the directory it is given: the app passes
-    `FileManager.default.temporaryDirectory`, as `StagingFolder.standard` does today (`StagingFolder.swift:26-31`),
-    and the composition test a directory of its own, so it never touches the real `$TMPDIR/Watchword Staging`. It
-    builds no sweeper: `StagingSweeper` is `@MainActor` and registers with the app's `LockSignal`
-    (`StagingFolder.swift:149`), so the app keeps building it, over the factory's staging and with `locks:`, as
-    `AppModel` does today (`Apps/Shared/AppModel.swift:67`). `AppEnvironment` sweeps through it before choosing a
-    branch, and the `--uitest` branch keeps its in-memory ports (`InMemoryRecordStore`, `InMemoryKeychainStore`,
-    `UnavailableBiometricGate`, `AppEnvironment.swift:82-109`) and takes only its staging from it, since the UI export
-    tests stage files and that branch may construct neither the Apple implementation itself nor the Linux no-op
-    (which no Xcode target links). The Keychain-taking `services` compiles only in `DEBUG`, so no Release build can
-    compose a vault over a Keychain other than the system's; in the package it serves the composition test below, and
-    `Apps/` never calls it (the scan below names it).
+    `TransportHTTPClient` over it, both from one `TransportHTTPClient.Limits` (D1, *The network*), once production
+    constructs a hygiene client (today nothing does: the production branch passes no hygiene settings).
+    `stagingFiles(temporaryDirectory:)` returns only the staging files, over `AppleFileAttributePolicy`, in a folder
+    under the directory it is given: the app passes `FileManager.default.temporaryDirectory`, as
+    `StagingFolder.standard` does today (`StagingFolder.swift:26-31`), and the composition test a directory of its own,
+    so it never touches the real `$TMPDIR/Watchword Staging`. It builds no sweeper: `StagingSweeper` is `@MainActor` and
+    registers with the app's `LockSignal` (`StagingFolder.swift:149`), so the app keeps building it, over the factory's
+    staging and with `locks:`, as `AppModel` does today (`Apps/Shared/AppModel.swift:67`). `AppEnvironment` sweeps
+    through it before choosing a branch, and the `--uitest` branch keeps its in-memory ports (`InMemoryRecordStore`,
+    `InMemoryKeychainStore`, `UnavailableBiometricGate`, `AppEnvironment.swift:82-109`) and takes only its staging from
+    it, since the UI export tests stage files and that branch may construct neither the Apple implementation itself nor
+    the Linux no-op (which no Xcode target links). The Keychain-taking `services` compiles only in `DEBUG`, so no
+    Release build can compose a vault over a Keychain other than the system's; in the package it serves the composition
+    test below, and `Apps/` never calls it (the scan below names it).
   - *The core's defaults go; callers inject.* `staging: StagingFolder = .standard` in `ExportModel`
     (`Sources/WatchwordPresentation/ExportModel.swift:90`) and `EmergencyKitModel` (`EmergencyKitModel.swift:43`),
     `StagingFolder.standard` itself (`StagingFolder.swift:31`), and `StagingSweeper`'s
@@ -715,10 +847,14 @@ record store), not by the library under it; Foundation's values (`Date`, `Data`,
   `SystemKeychainStore` itself (local only). Its suite, "Production composition", is listed `darwin:` in
   `required-suites.txt`. What it cannot cover: signing and entitlements (the App Group container, the Keychain access
   group in CI), real CloudKit and iCloud Drive, biometric prompts, and the app's own lifecycle, which stay with the app
-  suites and `docs/manual-tests/`; and the data-protection class itself, which macOS ignores. A manual case in
-  `docs/manual-tests/` (slice 5) checks on an iOS device, with `FileManager.attributesOfItem` and `.protectionKey`, that
-  the vault's files carry `completeUntilFirstUserAuthentication`, a staged export `completeUnlessOpen`, and a staged
-  Emergency Kit `complete`.
+  suites and `docs/manual-tests/`; and the data-protection class itself, which macOS ignores. That is the manual case
+  slice 4b adds with the Apple policy's `manual` declaration, so the declaration never names a case that is not
+  there: `docs/manual-tests/file-protection.md`, "Each file Watchword creates carries its purpose's protection class
+  (iPhone and iPad)", listed in that folder's README. On an iOS device, from Xcode's debugger attached to a Debug
+  build (`FileManager.attributesOfItem(atPath:)` and `.protectionKey` at a breakpoint, so nothing that reads them
+  ships), it checks that the vault's files and the device-local files carry `completeUntilFirstUserAuthentication`, a
+  staged export `completeUnlessOpen`, a staged Emergency Kit `complete`, and the staging folder no class of its own.
+  The composition test of slice 5 points at it rather than adding another.
 - The macOS package legs keep running the whole package suite, core included: on Apple platforms `Crypto` is
   CryptoKit and PBKDF2 is CommonCrypto, so the core's cryptography is itself a platform dependency, chosen at compile
   time (ADR 0006). The macOS-only work is the Apple services' contract runs and the app suites.
@@ -1016,9 +1152,9 @@ SQLite). **Narrowing them to the platform subset now**: possible once the Linux 
 - `AutoLockSettings.platformDefault`'s `#if os(macOS)` (`AutoLockPolicy.swift:21-27`) becomes
   `AutoLockSettings.default(for:)` over a core enum of device classes that the app passes: the app supplies the fact,
   the core keeps the choice (D8.1, D8.4).
-- `StagingFolder` (`StagingFolder.swift:26`, `:42-43`, `:128-133`) keeps its names and sweep rules in the core and
-  reaches its files through a port implemented in the common services, its backup flag through
-  `FileAttributePolicy` (D1).
+- `StagingFolder` (`StagingFolder.swift:26`, `:42-43`, `:128-133`) keeps its pure naming rules in the core
+  (`StagingLayout`), with `StagingSweeper` over the `StagingFiles` port, whose common implementation does the file
+  calls, Z129's check and the sweep's walk, and takes its backup flag from `FileAttributePolicy` (D1).
 - `merger as? any BandRecordMerger` (`SyncPorts.swift:136`) becomes a requirement of the port the engine holds (D8.6).
 - The two byte-identical copies of `FakeCloudKitDatabase` and of `StubURLProtocol` (in `WatchwordPlatformTests` and
   `WatchwordAdversarialTests`) become one each, in non-product test-support targets under `Sources/`, depended on by
@@ -1258,11 +1394,12 @@ Conventions a reviewer applies to core code; this ADR claims no proofs.
 1. **Total where possible.** A function fails by a typed error, never by trapping on its input; a trap (`!`, `try!`,
    `precondition`) is for a violated internal invariant, named at the site.
 2. **Effects only through ports or primitives; time, randomness and identifiers injected.** `UUID()` in core logic
-   (`ExportModel.swift:169`, `:182`, `StagingFolder.swift:42`, `ArchivedItems.swift:65`, `:76`) draws from an
-   injected generator after slice 4d; as a default argument for a new value's identifier (`Item.swift:60`,
-   `Field.swift:42`, `PasskeyCredential.swift:154`) it stays, a primitive's system source (D8.3). A sleeping default
-   that also reads the clock (`AutoSyncDriver.systemSleep`, `timeIntervalSinceNow`) takes the clock as a parameter in
-   slice 4b, after slice 4a has moved it into the core unchanged.
+   (`ExportModel.swift:169`, `:182`, `ArchivedItems.swift:65`, `:76`) draws from an injected generator after slice
+   4d (`StagingFolder.swift:42`'s leaves the core in slice 4b, as `FileStagingFiles`' name source, D1); as a default
+   argument for a new value's identifier (`Item.swift:60`, `Field.swift:42`, `PasskeyCredential.swift:154`) it stays, a
+   primitive's system source (D8.3). A sleeping default that also reads the clock (`AutoSyncDriver.systemSleep`,
+   `timeIntervalSinceNow`) takes the clock as a parameter in slice 4b, after slice 4a has moved it into the core
+   unchanged.
 3. **Deterministic.** No output, stored byte or decision depends on `Dictionary` or `Set` iteration order or on
    `hashValue` (seeded per process); order by a defined key, as `CanonicalWriter` bytes do in the merge.
 4. **Values and enums over classes**; no inheritance among the core's own types; actors where state is shared, and a
@@ -1433,16 +1570,24 @@ they describe. All assume the Xcode 27 floor (the Xcode 16 change lands first). 
      prefix; `WatchwordCommonServicesTestSupport`; `WatchwordLinuxServices`, with its first members,
      `NoFileAttributePolicy` and `CorelibsURLSessionTransport`. `FileAttributePolicy`, declared in the common services
      (asked by purpose, creation-time options, no default), with its contract, both implementations and the Apple
-     purpose mapping's test, and the stores' `#if os(iOS)` blocks gone; `StagingFiles` with its contract,
-     `StagingFolder` behind it, `Data.WritingOptions` out of `ExportModel.stage` and `EmergencyKitModel.stagePDF`, both
-     staging borrowed `SecureBytes`, the Emergency Kit renderer handing over `SecureBytes` through
-     `SecureBytes(wiping: NSMutableData)`, and the two "Adversarial: Emergency Kit staging" suites; the consuming ports'
-     "asks before creating" obligation with `FileCreationAudit` and `RecordingFileAttributePolicy`; the production
+     purpose mapping's test, its `manual` declaration with the iOS case it names
+     (`docs/manual-tests/file-protection.md`), and the stores' `#if os(iOS)` blocks gone, each consuming service's
+     existing suite gaining its "asks before creating" test over `RecordingFileAttributePolicy` in the same commit (D1:
+     the record store, sync state, device-local and marker suites, and a new "SQLite sharing store" suite);
+     `StagingFiles` (stage, remove, sweep) with its contract, exclusive creation and Z129 among its obligations,
+     `FileStagingFiles` and `StagingLayout` in place of `StagingFolder`, `StagingSweeper` over the port,
+     `Data.WritingOptions` out of `ExportModel.stage` and `EmergencyKitModel.stagePDF`, both staging borrowed
+     `SecureBytes` (zeroised by the caller when done: a `defer`, and `discardFile()`), the Emergency Kit renderer
+     handing over `SecureBytes` through `SecureBytes(wiping: NSMutableData)`, "Emergency Kit PDF"'s exclusive-creation
+     test over `StagingFiles`, and "Adversarial: staging files" and the two "Adversarial: Emergency Kit staging" suites;
+     `FileCreationAudit` and `RecordingFileAttributePolicy`, for the `StagingFiles` contract now and the other
+     consuming contracts in 5; the production
      composition factory in the Apple services, its `DEBUG`-only Keychain entry point and
      `stagingFiles(temporaryDirectory:)`, with the `.standard` defaults removed and every call site D2 lists moved to
      it; `HTTPTransport` in `WatchwordHygiene` with its contract, `ScriptedHTTPTransport` and the one `StubURLProtocol`
      in `WatchwordTestSupport`, `TransportHTTPClient` taking the client's logic, `URLSessionTransport` in the Apple
-     services with today's hardening and its configuration test, `CorelibsURLSessionTransport` in
+     services with today's hardening, its timeouts from the client's `Limits` and its configuration test,
+     `HTTPTransportError` and the client's mapping of it, `CorelibsURLSessionTransport` in
      `WatchwordLinuxServices` over `LockedValue` in its one guarded file, the macOS HTTP suites run unchanged before and
      after the split, the contract run on both platforms (the Linux reported redirect declared `unmet`, an exit test
      matching corelibs' message), and the adversarial suite divided into "Adversarial: HTTP client" and the two
@@ -1459,7 +1604,9 @@ they describe. All assume the Xcode 27 floor (the Xcode 16 change lands first). 
    `WatchwordLinuxServices`; `WatchwordKeychainContractTests` running the Keychain contract and the composition's smoke
    path in the signed scheme (its driver under `Apps/`, its shared sources in `OUTSIDE_SOURCES`), and the
    `.enabled(if:)` conditions gone; the composition's package test, its smoke path and its on-disk backup-exclusion
-   check, and the iOS manual case for the three protection classes (D2); the primitives' conformance suite (D8.2).
+   check, pointing at slice 4b's iOS manual case for the protection classes (D2); the "asks before creating" tests
+   slice 4b added to the consuming services' suites, replaced by those contracts' obligation; the primitives'
+   conformance suite (D8.2).
 
 ## Out of scope, recorded as follow-ups
 

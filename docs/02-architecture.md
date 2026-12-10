@@ -4826,14 +4826,22 @@ per platform, the Linux one the swift.org release of what CI's Xcode reports.
   resolution, auto-lock, hygiene, sharing), and never constructs a service. `SyncStoreMarker` (a port now declared
   in `WatchwordPlatform`), `AutoSyncDriver` and `PendingDownloads` move into it (slice 4a). The monotonic clock of KDF
   calibration becomes injected and the platform's auto-lock default a fact the app passes (slice 4b), and the staging
-  folder's file calls move out of it, to the common services behind `StagingFiles`, a port the core declares that
-  takes a purpose (export, Emergency Kit) and borrowed `SecureBytes`, which the caller zeroises, replacing the
-  file-protection options `ExportModel.stage(options:)` and `EmergencyKitModel.stagePDF(options:render:)` take today
-  (slice 4b); the Emergency Kit renderer hands over `SecureBytes` through `SecureBytes(wiping: NSMutableData)`, so its
-  wipe (Z84, Z134) survives, and the `.standard` staging defaults go, and callers inject. The network becomes a thin
-  core port, `HTTPTransport` in `WatchwordHygiene` (slice 4b, the owner's choice): our own plain request and response
-  values, a redirect returned as a response and never followed, the body bounded as it arrives; the client's logic
-  (limits, deadline, the request's exact headers, the checks) is `TransportHTTPClient`, in the core beside it.
+  folder's file calls move out of it, to the common services behind `StagingFiles`, a port the core declares (stage,
+  remove, sweep; `StagingSweeper` and the pure naming rules stay in the core) whose `stage` takes a purpose (export,
+  Emergency Kit) and borrowed `SecureBytes`, which the caller zeroises when it no longer needs them (the export at
+  `discardFile()`, since it stages the same buffer again after a cancelled save), and whose contract requires
+  exclusive creation (an existing file or a symbolic link at the staged name refused, never an `.atomic` write),
+  nothing left behind on a failed write, and Z129's replacement of a non-directory at the folder's path
+  ("Adversarial: staging files"), replacing the file-protection options `ExportModel.stage(options:)` and
+  `EmergencyKitModel.stagePDF(options:render:)` take today (slice 4b); the Emergency Kit renderer hands over
+  `SecureBytes` through `SecureBytes(wiping: NSMutableData)`, so its wipe (Z84, Z134) survives, and the `.standard`
+  staging defaults go, and callers inject. The network becomes a thin core port, `HTTPTransport` in `WatchwordHygiene`
+  (slice 4b, the owner's choice): our own plain request and response values, a redirect returned as a response and never
+  followed, the body bounded as it arrives; the client's logic (limits, deadline, the request's exact headers, the
+  checks) is `TransportHTTPClient`, in the core beside it, which maps the port's `HTTPTransportError` to its own. What
+  URLSession adds below the transport regardless (`Accept`, `Accept-Encoding`) is a documented constant of the
+  transport, which the contract allows; `URLSessionTransport` is built with the client's `Limits`, and the factory
+  passes one value to both.
 - **Primitives**, used directly, never injected: `SecureMemory`'s `SecureBytes`, `ConstantTime`, PBKDF2, `NonceLedger`,
   shared executor and `LockedValue` (slice 4a: `LockedValue<T: Sendable>` behind `NSLock`, whose
   `withLock<R: Sendable>` keeps the state inside the lock, for portable `Sendable` state), swift-crypto's
@@ -4849,14 +4857,19 @@ per platform, the Linux one the swift.org release of what CI's Xcode reports.
   and tested on Linux and Apple platforms, with **no platform conditional at all**: the network, which would have needed
   an import shim, is a core port instead. The data-protection class and backup exclusion come through
   `FileAttributePolicy`, asked by purpose (vault files; device-local files, `FileSyncStoreMarker` among them; export;
-  Emergency Kit), which supplies creation-time options, has no default, and is constructed for shipping only by the
-  production composition; the Apple mapping keeps today's classes and exclusions (vault and device-local files
-  `completeUntilFirstUserAuthentication`, export `completeUnlessOpen`, Emergency Kit `complete`, on iOS, none on
-  macOS; device-local files and the staging folder excluded from backup). It **declares** that thin port itself, typed
+  Emergency Kit; the staging folder), with two calls that take the URL and the purpose (`creationOptions` before
+  creating, `apply` after), which supplies creation-time options, has no default, and is constructed for shipping
+  only by the production composition; the Apple mapping keeps today's classes and exclusions (vault and device-local
+  files `completeUntilFirstUserAuthentication`, export `completeUnlessOpen`, Emergency Kit `complete`, on iOS, none on
+  macOS; the staging folder no class; device-local files and the staging folder excluded from backup). The files
+  SQLite creates itself inherit the class of the directory the store announced before opening. It **declares** that
+  thin port itself, typed
   with the Foundation types the calls take: a service module may declare a port it needs from the platform-specific
   services, held to a contract like a core port; no core module calls it. Its contract holds a policy to a total
-  mapping and to attributes that read back; that every file was announced before it was created is each consuming
-  port's obligation, checked with a recording decorator. SQLite on Linux comes from mise's `conda:libsqlite` through a
+  mapping, to writing options holding only a protection class, and to attributes that read back (the class itself by
+  an iOS manual case, from slice 4b); that every file was announced before it was created is each consuming port's
+  obligation, checked with a recording decorator, in each consuming service's suite from slice 4b and in their
+  contracts from slice 5. SQLite on Linux comes from mise's `conda:libsqlite` through a
   Linux-only system-library target, `CSQLite` (slice 3). Not core, because it performs effects: the core is what a
   verified port would carry over, the services are the edge each platform supplies.
 - **`WatchwordAppleServices`**, today's `WatchwordPlatform` renamed (slice 4a), Apple-only (it ships in the iOS app
