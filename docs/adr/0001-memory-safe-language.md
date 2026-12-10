@@ -103,7 +103,9 @@ exactly those, with that content and that condition, and refuse anything else. N
 in `SQLiteConnection.swift`, in `SecureMemory`, the one file that imports a C module for SQLite on any platform. The
 declarations still come from the library's own header, so "C functions come only from imported system modules, never
 bound by hand" holds. `dlopen` with hand-written signatures, and vendoring the SQLite amalgamation, were rejected (ADR
-0012, D3).
+0012, D3). The same ADR classes `SecureMemory`'s portable API as the primitive layer the core uses directly (D8.2),
+keeps its system bindings for the service modules alone, and closes the list of `SecureMemory`'s platform
+conditionals (D8.1).
 
 ## Consequences
 - Developers must justify any new `unsafe` use in review and place it in `SecureMemory`.

@@ -29,11 +29,12 @@ the "today" column is the tree before them. A layer is covered on a platform onl
 
 | Suites | Linux `swift test` | macOS `swift test` | Entitled Keychain host | App suites |
 | --- | --- | --- | --- | --- |
-| Core suites (every module but the adapters), adversarial areas without a `darwin:` line | yes; in CI from slice 2 (`linux`, Swift 6.1.2 and 6.4.3); today cloud sessions only | yes (`package-tests`, both legs; `adversarial-tests`) | — | — |
-| Port contracts against in-memory implementations and test-only emulations (`EmulatedKeychain`, slice 5) | yes | yes | — | — |
-| Port contracts against portable adapters: the SQLite stores, `FileSyncTransport`, `FileDeviceLocalStore`, `FileSyncStoreMarker` | yes; SQLite from slice 3 (today the SQLite suites are compiled out, and the record-store contract's `.sqlite` case runs the in-memory store, `RecordStoreContractTests.swift:19-23`) | yes | — | — |
+| Core suites (every module but the services), adversarial areas without a `darwin:` line | yes; in CI from slice 2 (`linux`, Swift 6.1.2 and 6.4.3); today cloud sessions only | yes (`package-tests`, both legs; `adversarial-tests`) | — | — |
+| Primitives' conformance (ADR 0012 D8.2, slice 5): known-answer vectors where deterministic, properties where not (Ed25519 signing verified, never compared) | yes (BoringSSL, `CryptoExtras`) | yes (CryptoKit, CommonCrypto: what ships) | — | — |
+| Port contracts against the core's in-memory implementations and `WatchwordLinuxServices` (`EmulatedKeychain`, slice 5; the file-attribute port's recording no-op, slice 4) | yes | yes | — | — |
+| Port contracts against `WatchwordCommonServices`: the SQLite stores, `FileSyncTransport`, `FileDeviceLocalStore`, `FileSyncStoreMarker`, including that the file-attribute port was applied to every file and directory each creates | yes; SQLite from slice 3 (today the SQLite suites are compiled out, and the record-store contract's `.sqlite` case runs the in-memory store, `RecordStoreContractTests.swift:19-23`) | yes | — | — |
 | "Adversarial: local vault store" | from slice 3, required (today `darwin:`) | yes | — | — |
-| Contracts and suites of Apple adapters that run unattended: `CoordinatedFileSyncTransport`, `CloudKitTransport` over `FakeCloudKitDatabase`, `LocalAuthenticationGate` (a stable answer; `.unavailable` with no biometrics), `URLSessionHTTPClient`, the Emergency Kit PDF, and the `darwin:` adversarial areas | — (cannot build) | yes | — | — |
+| Contracts and suites of `WatchwordAppleServices` that run unattended: `CoordinatedFileSyncTransport`, `CloudKitTransport` over `FakeCloudKitDatabase`, `LocalAuthenticationGate` (a stable answer; `.unavailable` with no biometrics), `URLSessionHTTPClient`, the Emergency Kit PDF, the file-attribute port's Apple implementation, and the `darwin:` adversarial areas | — (cannot build) | yes | — | — |
 | `SystemKeychainStore`'s error mapping (`SystemKeychainStoreTests`), and in `swift test` the query shape ("Adversarial: Keychain item protection") | — | yes | yes (error mapping) | macOS leg, unentitled (error mapping) |
 | Keychain contract against `SystemKeychainStore` (slice 5): round trip, replacement, missing items, independence, the prompt, stored attributes | — | — (unsigned: skipped) | yes, local only (`app:test-keychain --team`); **never in CI** | — |
 | Keychain behaviour needing a person or a device state: biometric prompt, enrolment change, locked device, restore | — | — | — | — (manual: `docs/manual-tests/`) |
@@ -54,9 +55,9 @@ CommonCrypto and SQLite is the SDK's: a Linux pass is evidence about the logic, 
   `FakeHTTPClient` (records every request; scripted or `SimulatedPwnedPasswords` responses), `InMemorySyncTransport` (shared between simulated clients,
   supports partitions, reordering, duplication, and a "malicious server" mode that mutates or
   substitutes records), `FakeIdentityPublisher`. A fake's claims about a platform are checked only by a contract run
-  against that platform's adapter (§1.1): from ADR 0012's slice 5, each platform-facing port has one contract, and
-  `FakeKeychain` gives way to `EmulatedKeychain`, which runs the Keychain contract that `SystemKeychainStore` runs in
-  the entitled host.
+  against that platform's service (§1.1): from ADR 0012's slice 5, each platform-facing port has one contract, and
+  `FakeKeychain` gives way to `EmulatedKeychain` (in the test-only `WatchwordLinuxServices`), which runs the Keychain
+  contract that `SystemKeychainStore` runs in the entitled host.
 - **Scenario builders.** `Scenario.household()` yields two simulated users, each with two devices,
   pre-seeded with the PRD scenarios S1–S4, so a test reads like the requirement.
 - **One façade.** UI code calls `VaultSession`; tests call the same API. UI tests pass launch
@@ -1884,7 +1885,8 @@ run, and its strict build skips with a warning on a compiler older than Swift 6.
   `build`, `test` with the same evidence that both frameworks and every required adversarial area ran, and
   `test:adversarial`; on 6.4.3 also `build:strict`, the one strict build of the Linux-only branches (`SecureBytes`'
   Glibc path, and `CSQLite` from slice 3). `scripts` takes from `lint` everything that needs no compiler
-  (`test:scripts`, `audit:actions`, `audit:mise-pins`, `audit:known-flakes`) and adds `audit:unsafe`; `lint` keeps
+  (`test:scripts`, `audit:actions`, `audit:mise-pins`, `audit:known-flakes`) and adds `audit:unsafe` (and, from
+  slice 4, the portable-core tripwire, `assert-portable-core.sh`); `lint` keeps
   `swift format lint` alone, on macOS. Both join `Required checks`. They add evidence and take none away: the macOS
   legs above still run the whole package [`audit:dependencies`, `build`, `test`, `test:adversarial`, `build:strict`;
   `test:scripts`, `audit:actions`, `audit:mise-pins`, `audit:known-flakes`, `audit:unsafe`].

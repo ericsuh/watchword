@@ -4813,40 +4813,58 @@ Fuzz/ (a package of its own, depending on this one by path; nothing in it reache
   Corpus/<target>               committed seed inputs
 ```
 
-The layout above is the tree as built. ADR 0012 (`adr/0012-platform-ports-and-linux-ci.md`) sorts it into four layers
-and is built in slices 2 to 5; until a slice lands, what it moves is where the block above shows it. The manifest
-declares tools 6.0, but the floor is 6.1: swift-crypto 4.5.2's manifest needs it, and Xcode 16.4 ships Swift 6.1.2.
+The layout above is the tree as built. ADR 0012 (`adr/0012-platform-ports-and-linux-ci.md`) sorts it into a core,
+primitives, three service modules and the app, and is built in slices 2 to 5; until a slice lands, what it moves is
+where the block above shows it. The manifest declares tools 6.0, but the floor is 6.1: swift-crypto 4.5.2's manifest
+needs it, and Xcode 16.4 ships Swift 6.1.2.
 
 - **Core**, portable by construction: `WatchwordModel`, `WatchwordMatching`, `WatchwordGenerator`,
   `WatchwordEnvelope`, `WatchwordCrypto`, `WatchwordStore` (the port and `InMemoryRecordStore`), `WatchwordSync`
   (ports, engines, in-memory implementations), `WatchwordSharing`, `WatchwordHygiene`, `WatchwordInterchange`,
-  `WatchwordAutoFill`, `WatchwordKit` and `WatchwordPresentation`. It imports Foundation, `Crypto` and `SecureMemory`'s
-  portable API, and reaches no file system, database or OS service but through a port it declares; it never
-  constructs an adapter. `SyncStoreMarker` (a port now declared in `WatchwordPlatform`), `AutoSyncDriver` and
-  `PendingDownloads` move into it (slice 4). The monotonic clock of KDF calibration and the platform's auto-lock
-  default, which the session takes from the platform directly today, are injected (slice 4). `StagingFolder` is the
-  one named exception: portable file code, tested on Linux, until a follow-up puts it behind a port.
-- **Portable adapters**, a new module `WatchwordAdapters` (slice 4): `SQLiteRecordStore`, `SQLiteSyncStateStore` and
-  `SQLiteSharingStore` (moved out of `WatchwordStore`, `WatchwordSync` and `WatchwordKit`, which then no longer depend
-  on `SecureMemory`'s SQLite binding), `FileSyncTransport`, `FileDeviceLocalStore`, `FileSyncStoreMarker`; and
+  `WatchwordAutoFill`, `WatchwordKit` and `WatchwordPresentation`. It uses Foundation and the primitives, performs no
+  effect but through a port it declares, holds every decision (vault reads and writes, conflicts, sync resolution,
+  auto-lock, hygiene, sharing), and never constructs a service. `SyncStoreMarker` (a port now declared in
+  `WatchwordPlatform`), `AutoSyncDriver` and `PendingDownloads` move into it (slice 4), and so do the monotonic clock
+  of KDF calibration, the platform's auto-lock default and the staging folder's file calls, which become injected or
+  go behind ports (slice 4).
+- **Primitives**, used directly, never injected: `SecureMemory`'s `SecureBytes`, `ConstantTime`, PBKDF2, `NonceLedger`
+  and shared executor, swift-crypto's `Crypto`, and the system's randomness and clocks. A closed list: one
+  platform-independent API each, an implementation per platform chosen at compile time, and one specification tested
+  on every platform (known answers where deterministic, properties where not). Anything else that differs between
+  platforms is a port.
+- **`WatchwordCommonServices`** (slice 4): `SQLiteRecordStore`, `SQLiteSyncStateStore` and `SQLiteSharingStore`
+  (moved out of `WatchwordStore`, `WatchwordSync` and `WatchwordKit`, which then no longer depend on `SecureMemory`'s
+  SQLite binding), `FileSyncTransport`, `FileDeviceLocalStore`, `FileSyncStoreMarker`, the staging folder's files; and
   `URLSessionHTTPClient` if its contract passes over `FoundationNetworking` on Linux. Built and tested on Linux and
-  Apple platforms; SQLite on Linux comes from mise's `conda:libsqlite` through a Linux-only system-library target,
-  `CSQLite` (slice 3).
-- **Apple adapters**, `WatchwordPlatform`, Apple-only: `SystemKeychainStore`, `LocalAuthenticationGate`,
+  Apple platforms, with no platform conditional: the data-protection class and backup exclusion come through a
+  file-attribute port. SQLite on Linux comes from mise's `conda:libsqlite` through a Linux-only system-library target,
+  `CSQLite` (slice 3). Not core, because it performs effects: the core is what a verified port would carry over, the
+  services are the edge each platform supplies.
+- **`WatchwordAppleServices`**, today's `WatchwordPlatform` renamed (slice 4), Apple-only (it ships in the iOS app and
+  the extensions too, hence not "macOS"): `SystemKeychainStore`, `LocalAuthenticationGate`,
   `CoordinatedFileSyncTransport`, `CloudKitTransport` with `SystemCloudKitDatabase`, the Emergency Kit PDF,
-  `AppContainer`. Each implements a core port that also has a portable implementation.
+  `AppContainer`, the file-attribute port's Apple implementation. Each implements a core port that also has a
+  portable implementation.
+- **`WatchwordLinuxServices`** (slice 4; `EmulatedKeychain` in slice 5): what a Linux build uses where neither the
+  core's in-memory set nor the common services apply. Test builds only: no product, app target or shipped module
+  depends on it. No platform conditional, so it compiles and its contracts run on macOS too.
 - **App**, `Apps/`: the composition root, the views, and the app-only services (clipboard, sleep notifications,
-  window protection, the scanner), which have no port yet.
+  window protection, the scanner), which translate and perform and decide nothing.
 
-`SecureMemory` sits under all four: its portable API (`SecureBytes`, `ConstantTime`, PBKDF2, `SharesExecutor`) is open
-to every layer, its system bindings (`SQLiteConnection`, `KeychainBridge`, `LocalAuthenticationBridge`,
-`CoreGraphicsBridge`) to adapters only. **Dependencies point inwards**: a core module depends only on core modules,
-`SecureMemory` and swift-crypto and carries no platform conditional; `WatchwordAdapters` never depends on
-`WatchwordPlatform`; only `Apps/` and test targets compose adapters. A tripwire in `assert-no-dependencies.sh` will
-check it (slice 4). **Each platform-facing port has one contract** in `WatchwordTestSupport`, run against every
+**Dependencies point inwards**: core ← `WatchwordCommonServices` ← (`WatchwordAppleServices` |
+`WatchwordLinuxServices`). A core module depends only on core modules, `SecureMemory` and swift-crypto, names none of
+`SecureMemory`'s system bindings (`SQLiteConnection`, `KeychainBridge`, `LocalAuthenticationBridge`,
+`CoreGraphicsBridge`), which are for services only, and carries no platform conditional; nor do the common or Linux
+services. Platform code lives in the Apple services, `Apps/` and a closed list in `SecureMemory`. The Apple and Linux
+services never depend on each other; only `Apps/` composes the Apple services, only test targets the Linux services.
+Dependencies reach the core as parameters and constructor arguments only. Tripwires in `assert-no-dependencies.sh`
+and a new `assert-portable-core.sh` will check it (slice 4). **Ports are thin**: each states the smallest set of
+operations the platform supplies, and validation, ordering, conditional writes, retry and naming are written once in
+the core over it. **Each platform-facing port has one contract** in `WatchwordTestSupport`, run against every
 implementation on every platform it builds on; an obligation an implementation cannot meet is declared, by name and
 with its reason, never skipped, and no implementation stands in for another (slice 5; `SyncTransportContract` and
-`BandTransportContract` are the two that exist). Where each suite runs is in `04-test-plan.md` §1.1.
+`BandTransportContract` are the two that exist). Where each suite runs is in `04-test-plan.md` §1.1; the rules for
+code in the core (D8 of the ADR) are in `CLAUDE.md`, "Layers, ports and contracts".
 
 Ports (protocols) injected into the core, as built. Milestone 2 has `RecordStore`, `KeychainStore`, `BiometricGate`
 and `WallClock`; randomness is an injected `RandomNumberGenerator` (there is no `RandomSource` port), and file access

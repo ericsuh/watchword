@@ -112,6 +112,9 @@ URL and SHA-256, through a Linux-only system-library target. Neither reaches an 
 conditionals this ADR listed as outside cryptography change in one respect: SQLite stops being an Apple-only adapter,
 and "Still Mac-only: the SQLite stores and 'local vault store'" under Consequences stops holding once slice 3 lands.
 What a Linux pass is evidence of does not change: the logic, not the CryptoKit, CommonCrypto and SDK SQLite that ship.
+ADR 0012 also names `Crypto` one of the primitives the core uses directly rather than through a port (D8.2), held to
+one specification on every platform: known-answer vectors where the primitive is deterministic, properties where it
+is not (Ed25519 signing, randomised on CryptoKit), never byte-for-byte agreement.
 
 ## Verification of the spike
 - Linux: `swift build --build-tests` and `swift test` on `swift:6.4-noble` (Ubuntu 24.04, **arm64**, Docker on Apple

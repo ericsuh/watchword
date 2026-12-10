@@ -179,8 +179,10 @@ Read `docs/02-architecture.md` before changing anything security-relevant; its s
 cited throughout the code. `docs/01-prd.md` requirement IDs (`F6.6`, `SEC6`, …) are the other half of
 that vocabulary and appear in doc comments.
 
-Fifteen shipped modules, dependency-ordered, plus test support (ADR 0012 sorts them into four layers and adds a
-sixteenth, `WatchwordAdapters`; see "Layers, ports and contracts" below for the rules and what is not built yet):
+Fifteen shipped modules, dependency-ordered, plus test support (ADR 0012 sorts them into a core, primitives, service
+modules and the app, adds two service modules, `WatchwordCommonServices` and the test-only `WatchwordLinuxServices`,
+and renames `WatchwordPlatform` to `WatchwordAppleServices`; see "Layers, ports and contracts" below for the rules and
+what is not built yet):
 
 - **`WatchwordModel`** — pure data types (`Item`, `Field`, `ServiceScope`). No dependencies.
 - **`WatchwordMatching`** — the AutoFill security boundary. Depends on `WatchwordModel`.
@@ -315,51 +317,87 @@ lists what is open (file protection and the screens, Credential Exchange, restor
 tree is as the module list above describes. Review code against these rules now: a change may not move the tree away
 from them, and the slice that builds each one makes the tripwire enforce it.
 
-- **Four layers.** *Core*, portable by construction: `WatchwordModel`, `WatchwordMatching`, `WatchwordGenerator`,
+- **The layers.** *Core*, portable by construction: `WatchwordModel`, `WatchwordMatching`, `WatchwordGenerator`,
   `WatchwordEnvelope`, `WatchwordCrypto`, `WatchwordStore` (the port and `InMemoryRecordStore`), `WatchwordSync`
   (ports, engines, in-memory implementations), `WatchwordSharing`, `WatchwordHygiene`, `WatchwordInterchange`,
   `WatchwordAutoFill`, `WatchwordKit` (the session, policies, ports and in-memory implementations) and
-  `WatchwordPresentation`. *Portable adapters*, `WatchwordAdapters` (slice 4): the real implementations that build
-  and run on Linux and Apple platforms, the three SQLite stores, `FileSyncTransport`, `FileDeviceLocalStore` and
-  `FileSyncStoreMarker`, moved out of the core and `WatchwordPlatform`. *Apple adapters*, `WatchwordPlatform`, Apple
-  only: `SystemKeychainStore`, `LocalAuthenticationGate`, `CoordinatedFileSyncTransport`, `CloudKitTransport`, the
-  Emergency Kit PDF, `AppContainer`. *App*, `Apps/`: the composition root and app-only services. `SecureMemory` sits
-  under all four; its portable API (`SecureBytes`, `ConstantTime`, PBKDF2, `SharesExecutor`) is open to every layer,
-  its system bindings (`SQLiteConnection`, `KeychainBridge`, `LocalAuthenticationBridge`, `CoreGraphicsBridge`) to
-  adapters only.
-- **The dependency direction.** A core module depends only on core modules, `SecureMemory` and swift-crypto, names
-  none of `SecureMemory`'s system bindings, reaches no file system, database or OS service but through a port it
-  declares, never constructs an adapter, and carries no platform conditional (`#if os(...)`, `canImport` of an Apple
-  framework; compiler and `DEBUG` conditionals are not platform conditionals). `WatchwordAdapters` depends on the core
-  and `SecureMemory`, never on `WatchwordPlatform`; `WatchwordPlatform` may depend on both; only `Apps/` and test
-  targets compose them. Every Apple adapter's port also has a portable implementation (in `WatchwordAdapters`, the
-  core's in-memory set or `WatchwordTestSupport`), so the core is testable on Linux. Known exceptions today, each
-  removed by a named slice: the SQLite stores and `FileSyncTransport` in core modules, `SyncStoreMarker`,
-  `AutoSyncDriver` and `PendingDownloads` in `WatchwordPlatform`, `ContinuousClock()` at `VaultSession.swift:1740` and
-  `AutoLockSettings.platformDefault`'s `#if os(macOS)` (all slice 4). `StagingFolder` (`WatchwordPresentation`,
-  portable Foundation file code, tested on Linux) stays a named exception until a follow-up puts it behind a port.
+  `WatchwordPresentation`. *`WatchwordCommonServices`* (slice 4): the real implementations that build and run on
+  every platform, the three SQLite stores, `FileSyncTransport`, `FileDeviceLocalStore`, `FileSyncStoreMarker` and the
+  staging folder's files. *`WatchwordAppleServices`*: today's `WatchwordPlatform`, renamed in slice 4 (not
+  "MacOSServices": it ships in the iOS app and the extensions too), `SystemKeychainStore`, `LocalAuthenticationGate`,
+  `CoordinatedFileSyncTransport`, `CloudKitTransport`, the Emergency Kit PDF, `AppContainer`, the file-attribute
+  port's Apple implementation. *`WatchwordLinuxServices`* (slice 4; `EmulatedKeychain` in slice 5): what a Linux build
+  uses where neither the core's in-memory set nor the common services apply; **test builds only** (no product, app
+  target or shipped module may depend on it, as with `WatchwordTestSupport`), with no platform conditional, so it
+  compiles and its contracts run on macOS too. *App*, `Apps/`: the composition root and app-only services. Under them
+  all, the **primitives** (below). The common services are not core because they perform effects (SQLite through a C
+  binding, files), and the core performs none but through ports: the core is what a verified port would carry over,
+  the services are the effectful edge each platform supplies.
+- **The dependency direction**: core ← `WatchwordCommonServices` ← (`WatchwordAppleServices` |
+  `WatchwordLinuxServices`). A core module depends only on core modules, `SecureMemory` and swift-crypto, and names
+  none of `SecureMemory`'s system bindings (`SQLiteConnection`, `KeychainBridge`, `LocalAuthenticationBridge`,
+  `CoreGraphicsBridge`), which are for service modules only. The Apple and Linux services never depend on each other;
+  only `Apps/` composes the Apple services, only test targets (and `WatchwordTestSupport`) the Linux services, and
+  `WatchwordTestSupport` names no other service module. Every Apple service's port also has a portable implementation,
+  so the core is testable on Linux. Slice 4's tripwires: `assert-no-dependencies.sh` (manifest) and
+  `assert-portable-core.sh` (sources). Known gaps today, each closed by slice 4: the SQLite stores and
+  `FileSyncTransport` in core modules; `SyncStoreMarker`, `AutoSyncDriver` and `PendingDownloads` in
+  `WatchwordPlatform`; and the core's breaches of the rules below that ADR 0012 lists (its Context and D7).
+- **No platform conditionals** (D8.1) in the core, its test targets, the common services or the Linux services: no
+  `#if os`, `canImport`, `arch`, `targetEnvironment`, `_endian`, `_pointerBitWidth`, `_runtime`. Allowed, on lines the
+  tripwire lists: `#if DEBUG` around a test seam or measurement no release decision reads, and `#if compiler`/`swift`
+  to bridge the 6.1 and 6.4 toolchains with both branches meaning the same. A platform difference is a fact the app
+  passes in or an effect behind a port (the data-protection class and backup flag: the file-attribute port). Platform
+  code lives in `WatchwordAppleServices`, `Apps/`, and `SecureMemory`'s closed list (`SecureBytes`' C import, dump
+  exclusion and wipe, PBKDF2, the pre-6.2 `unsafe` stand-in, one guard per binding, `CSQLite` from slice 3).
+- **The primitives** (D8.2), used directly, like the standard library, never injected: `SecureBytes`, `ConstantTime`,
+  `PBKDF2`, `NonceLedger`, the shared executor, swift-crypto's `Crypto`, and the system's randomness and clocks. The
+  list is closed (adding one amends the ADR); anything else that differs between platforms is a port. Each is held to
+  one specification on every platform: known-answer vectors where deterministic, properties where not (Ed25519 signing
+  is randomised on CryptoKit: verify, never compare bytes).
+- **Injection by parameters and constructors only** (D8.3). No DI framework, service locator, global registry,
+  singleton, mutable `static` or task-local carrying a service. A default argument or convenience overload may supply
+  a core-defined portable implementation built from the other parameters (`KeychainDeviceKeyStore(keychain:)`), or a
+  system source of randomness or time where a form taking the injected value exists; never a platform service.
+- **Decisions live in the core** (D8.4): vault reads and writes, conflicts, sync resolution and scheduling, auto-lock,
+  hygiene, sharing, what a screen offers. Services and `Apps/` translate and perform. If a line there could be wrong in
+  a way a core test on Linux would catch, it belongs in the core.
+- **Thin ports** (D8.5). A port's doc comment states the smallest set of operations the platform supplies; validation,
+  ordering, conditional writes, retry and naming are the core's. A port whose implementations repeat a decision has it
+  made a core function (`StoreChange.plan` for `RecordStore`; the pending-deletion, removal and quarantine rules for
+  `SyncStateStore`, slice 4).
+- **Code written as if it will be verified** (D8.6): total functions with typed errors, traps only for named internal
+  invariants; effects only through ports or primitives, time, randomness and IDs injected (no bare `UUID()`, `Date()`
+  in core logic); nothing depends on `Dictionary`/`Set` order or `hashValue`; values and enums over classes, no
+  inheritance; refined types with checking initialisers (`NormalizedHost`, `VerifiedContact`); invariants as named
+  predicates that tests call and `assert` checks, cited by name in doc comments; lifecycles as enums with a transition
+  function; every merge's laws (commutative, associative, idempotent, never losing an unsuperseded value) as a seeded
+  property test; no reflection, no capability casts (`as? any P`), no unspecified Foundation behaviour; every loop over
+  input bounded, a stated measure where termination is not obvious, arithmetic on input checked or saturating.
 - **One contract per platform-facing port, run against every implementation.** Each lives in `WatchwordTestSupport`,
   shaped like `SyncTransportContract` (named obligations run against a factory, each returning what it found wrong):
   `RecordStore`, `SyncStateStore`, `SharingStateStore`, `VerifiedContactStore`, `DeviceLocalStore`, `SyncStoreMarker`,
-  `KeychainStore`, `BiometricGate`, `DeviceKeyStore`, `HTTPClient`, `SyncTransport`, `BandTransport` (slice 5; the
-  last two exist). Every implementation in `Sources/` runs it: adapters, in-memory implementations and test-only
-  emulations; test-local wrappers that only inject failures are exempt. **An obligation an implementation cannot meet
-  is declared in its contract run, by name and with the reason, and printed in the output; never skipped silently,
-  never `.enabled(if:)`.** **No implementation stands in for another**: never build an in-memory store under a case
-  named for SQLite (`RecordStoreContractTests.swift:19-23` does today, until slice 3), never drop a case without
-  saying so. A new port that a platform implements gets its contract in the same pull request.
-- **Where each suite runs.** Linux `swift test`: every contract against the in-memory implementations, the portable
-  adapters (real SQLite from slice 3, the real file system) and the emulations, plus every core suite. macOS `swift
-  test`: all of that, plus the Apple adapters that run unattended (`CoordinatedFileSyncTransport`, `CloudKitTransport`
-  over `FakeCloudKitDatabase`, `LocalAuthenticationGate`'s CI-safe subset, `URLSessionHTTPClient`); the macOS legs
-  keep running the whole package, because `Crypto` there is CryptoKit and PBKDF2 CommonCrypto. The entitled Keychain
-  host (`app:test-keychain`, local, signed): the Keychain contract against `SystemKeychainStore`; CI cannot sign, so
-  CI checks only its error mapping and query shape. The app suites (`app:test`): the apps, on macOS and the iOS
-  simulator.
-- **The Linux Keychain analogue is `EmulatedKeychain`**, in `WatchwordTestSupport` (slice 5), never in a product; it
-  replaces `FakeKeychain` (one emulation, not two). No production Linux secret store is written. Keychain behaviours
-  that need a person or a device state (a biometric prompt, an enrolment change, a locked device, a restore) are
-  declared manual for `SystemKeychainStore` and point at `docs/manual-tests/`; don't describe them as checked.
+  `KeychainStore`, `BiometricGate`, `DeviceKeyStore`, `HTTPClient`, the file-attribute port, `SyncTransport`,
+  `BandTransport` (slice 5; the last two exist). Every implementation in `Sources/` runs it: the services of all three
+  modules and the core's in-memory implementations; test-local wrappers that only inject failures are exempt. **An
+  obligation an implementation cannot meet is declared in its contract run, by name and with the reason, and printed
+  in the output; never skipped silently, never `.enabled(if:)`.** **No implementation stands in for another**: never
+  build an in-memory store under a case named for SQLite (`RecordStoreContractTests.swift:19-23` does today, until
+  slice 3), never drop a case without saying so. A new port that a platform implements gets its contract in the same
+  pull request.
+- **Where each suite runs.** Linux `swift test`: every core suite, and every contract against the in-memory
+  implementations, the common services (real SQLite from slice 3, the real file system) and the Linux services. macOS
+  `swift test`: all of that, plus the Apple services that run unattended (`CoordinatedFileSyncTransport`,
+  `CloudKitTransport` over `FakeCloudKitDatabase`, `LocalAuthenticationGate`'s CI-safe subset,
+  `URLSessionHTTPClient`); the macOS legs keep running the whole package, because the primitives there are CryptoKit,
+  CommonCrypto and the SDK's SQLite. The entitled Keychain host (`app:test-keychain`, local, signed): the Keychain
+  contract against `SystemKeychainStore`; CI cannot sign, so CI checks only its error mapping and query shape. The app
+  suites (`app:test`): the apps, on macOS and the iOS simulator.
+- **The Linux Keychain analogue is `EmulatedKeychain`**, in `WatchwordLinuxServices` (slice 5), never in a product, with
+  a biometric gate over the same model; it replaces `FakeKeychain` (one emulation, not two). No production Linux
+  secret store is written. Keychain behaviours that need a person or a device state (a biometric prompt, an enrolment
+  change, a locked device, a restore) are declared manual for `SystemKeychainStore` and point at
+  `docs/manual-tests/`; don't describe them as checked.
 
 ### `WatchwordHygiene` invariants
 
@@ -1389,8 +1427,9 @@ directions are tested; keep both when adjusting constants.
   to keep the marker necessary on both.
 - `WatchwordMatching` deliberately does not import AuthenticationServices; it mirrors
   `ASCredentialServiceIdentifier` with its own `ServiceIdentifier` so the logic is testable under
-  plain `swift test`. Keep core modules platform-independent; adapters belong in `WatchwordAdapters` (portable) or
-  `WatchwordPlatform` (Apple only), and only UI and OS glue in `Apps/` ("Layers, ports and contracts" above).
+  plain `swift test`. Keep core modules platform-independent; services belong in `WatchwordCommonServices`
+  (portable), `WatchwordAppleServices` (today `WatchwordPlatform`) or the test-only `WatchwordLinuxServices`, and only
+  UI and OS glue in `Apps/` ("Layers, ports and contracts" above).
 - Doc comments cite the requirement or architecture section that motivates the code. Follow that —
   the "why" is load-bearing here, and `docs/` is updated in the same PR as the behaviour it describes.
 - British spelling in prose and comments (normalisation, zeroisation); American in API names
