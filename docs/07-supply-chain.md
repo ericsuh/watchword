@@ -540,8 +540,9 @@ at run time, so that download is trusted the way the runner image is (§3.3).
   network allowlist and any credentials in its environment. Using the image's archive-signed `libsqlite3-dev` (3.45.1)
   there instead was rejected: sessions and CI would test different libraries, and the version test would have to depend
   on the environment (ADR 0012, D2, D3). conda's `lib/` also holds `libgcc_s.so`, `libgomp`, `libatomic`, `libquadmath`,
-  `libitm` and `libz`, and its `sqlite3.pc` points the linker at all of it, so a helper the tasks source builds one
-  directory holding only `libsqlite3.so*`, a copy of `sqlite3.h` (conda's `include/` holds zlib's headers too) and a
+  `libitm` and `libz`, and its `sqlite3.pc` points the linker at all of it (`-L` the whole `lib/`, with `-lz` under
+  `Libs.private`), so a helper the tasks source builds one directory holding only `libsqlite3.so*`, a copy of
+  `sqlite3.h` (conda's `include/` holds only it and `sqlite3ext.h`; the isolation is for `lib/`) and a
   generated `sqlite3.pc` whose `Cflags` and `Libs` point at those alone, used for both `PKG_CONFIG_PATH` (compile and
   link) and the test binaries' run path (load); slice 3 checks `readelf -d` and `ldd`. Every Linux build path sources it
   (the build and test tasks, `fuzz`, `test:long`, `test:mutate`, `rerun.sh` and `cloud-setup.sh`'s warm-up);

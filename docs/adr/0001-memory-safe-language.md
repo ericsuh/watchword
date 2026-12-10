@@ -111,11 +111,13 @@ It also adds one `@unchecked Sendable` type to `SecureMemory` (slice 4a), `Locke
 the 2026-11-16 amendment above rejected for the hygiene engine's state as an `@unchecked Sendable` class outside
 `SecureMemory`. Here it lives inside `SecureMemory`, as `NonceLedger` does, so the unchecked claim is made once and
 every caller's use is checked by the compiler; it is needed because a portable `Sendable` type that must mutate (the
-HTTP client's per-request delegate, the shared test doubles) has no other form while `Mutex` needs macOS 15 and iOS 18.
-Its soundness rests on its signature, which ADR 0012 fixes: `final class LockedValue<T: Sendable>: @unchecked Sendable`,
+Linux test transport's per-request delegate, the shared test doubles) has no other form while `Mutex` needs macOS 15 and
+iOS 18. Its soundness rests on its signature, which ADR 0012 fixes:
+`final class LockedValue<T: Sendable>: @unchecked Sendable`,
 `withLock<R: Sendable>(_ body: (inout T) throws -> R) rethrows -> R`, over `NSLock`. The guarded value and every result
 are `Sendable`, so no reference to the state leaves the lock, and its conformance tests check that signature and mutual
-exclusion.
+exclusion. Slice 4b also gives `SecureBytes` an initialiser that takes and wipes an `NSMutableData` (the Emergency Kit's
+rendered PDF, ADR 0012 D1): its copy out of the object is an unsafe construct, so it lives here too.
 
 ## Consequences
 - Developers must justify any new `unsafe` use in review and place it in `SecureMemory`.
