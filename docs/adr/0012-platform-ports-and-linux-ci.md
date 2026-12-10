@@ -539,7 +539,7 @@ shim the owner declined. Slice 4b splits it in three:
   Linux, probed) and refuses redirects in the completion-handler form, its per-request state in
   `LockedValue` (below), its timeouts from the same `Limits` its test's factory passes, and none of the Apple-only
   hardening, which corelibs cannot express (and `httpShouldUsePipelining`, which corelibs deprecates, is not set:
-  `build:strict` builds with `-warnings-as-errors`, `mise-tasks/build/strict:25`). It imports `FoundationNetworking`
+  `build:strict` builds with `-warnings-as-errors`, `mise-tasks/build/strict:13`). It imports `FoundationNetworking`
   unconditionally, under its file's whole-file `#if os(Linux)`.
 
 *Corelibs and redirects, probed* (Linux Swift 6.4.1). A URL-loading class that reports a redirect (`wasRedirectedTo`)
@@ -1156,8 +1156,8 @@ as the Linux analogue**: it has no biometric or lock model, so the session's qui
 
   Slice 2 confirms both forms and writes them into `CLAUDE.md` and `07-supply-chain.md` §3.3 in place of the single
   command. The audit above refuses any other platform's entry for the two Linux tools, and its message prints the
-  per-tool commands, so a bump of `gh` the old way fails with the fix in the error. The macOS package job asserts
-  that `mise ls --current` lists no `swift`.
+  per-tool commands, so a bump of `gh` the old way fails with the fix in the error. The macOS package leg asserts that
+  `mise ls --current` lists no `swift`.
 - On macOS the tool is filtered out: there the compiler that builds the package is Xcode's.
 - **Cloud sessions keep their own Swift, and take SQLite from mise.** `cloud-setup.sh` installs mise's tools with
   `MISE_DISABLE_TOOLS="$MISE_LINUX_DISABLED_TOOLS"` (`cloud-setup.sh:62`, `:146-147`), today `xcodegen`, so a
@@ -1226,7 +1226,7 @@ ships.
 leg, not two: with Swift 6.1 dropped there is no older compiler to catch failures for, and a leg on any Swift other
 than Xcode's would test a language version that ships nowhere.
 
-*Rejected.* **Moving the package tests off macOS**: the macOS package job tests what ships (CryptoKit, CommonCrypto, the
+*Rejected.* **Moving the package tests off macOS**: the macOS package leg tests what ships (CryptoKit, CommonCrypto, the
 SDK's SQLite). **Narrowing it to the platform subset now**: possible once the Linux job has a record, not before.
 
 ### D7. The smaller seams, in scope because each is the core reaching a platform service directly
@@ -1526,7 +1526,7 @@ the rule). The pattern cannot tell a thrown error from another value, so each er
 matches (today the six `any StorageFailure` tests) is an allowlist entry; a typed-enum test spells no `any`, so it is
 never matched and never listed. Under that scope it matches seven lines today: the six `StorageFailure` tests and
 `SyncPorts.swift:136`, the last gone in slice 4b (D7); three doc comments the raw pattern also matches
-(`VaultSession+Account.swift:1055`, `BandSyncEngine.swift:3106`, `VaultSharingCode.swift:44`) are not code. It catches
+(`VaultSession+Account.swift:1055`, `BandSyncEngine.swift:3107`, `VaultSharingCode.swift:44`) are not code. It catches
 only the form that spells `any`: without the `ExistentialAny` upcoming feature, Swift 6 accepts a cast to a bare
 protocol name (`merger as? BandRecordMerger`), and a scan cannot tell a bare protocol from a concrete type, so that
 form, like a typed-enum error test (`error is SharedVaultError`), is left to review. Enabling `ExistentialAny` would

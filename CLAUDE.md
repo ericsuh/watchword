@@ -533,7 +533,7 @@ from them, and the slice that builds each one makes the tripwire enforce it.
   where a redirect a URL-loading class reports traps in corelibs before any delegate is asked, so that obligation is
   declared `unmet` and run as an exit test. "Adversarial: HTTP client" (the client's logic over the scripted transport)
   runs everywhere; the transport-level cases run as "Adversarial: HTTP transport" on macOS and "Adversarial: HTTP
-  transport, Linux" on Linux. The macOS package job keeps running the whole package, because the primitives there are
+  transport, Linux" on Linux. The macOS package leg keeps running the whole package, because the primitives there are
   CryptoKit, CommonCrypto and the SDK's SQLite. The entitled Keychain host (`app:test-keychain`, local, signed): the
   Keychain contract against `SystemKeychainStore`; CI cannot sign, so CI checks only its error mapping and query shape.
   The app suites (`app:test`): the apps, on macOS and the iOS simulator.

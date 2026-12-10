@@ -58,7 +58,7 @@ while a filtered run checks nothing (slice 4b, with the first contracts); a run 
 its own under one allowlisted whole-file guard (ADR 0012 D8.1), never behind a runtime check, and every suite in a
 whole-file-guarded file, in any target, has its own display name, listed with its location in `adversarial-suites.txt`,
 `mise-tasks/test/required-suites.txt` (slice 3; read only by the unfiltered `test`) or `contract-runs.txt`, so it is
-required where it compiles; and no implementation stands in for another. The macOS package job keeps running everything
+required where it compiles; and no implementation stands in for another. The macOS package leg keeps running everything
 Linux runs, because there `Crypto` is CryptoKit, PBKDF2 is CommonCrypto and SQLite is the SDK's: a Linux pass is
 evidence about the logic, and macOS stays the gate.
 
