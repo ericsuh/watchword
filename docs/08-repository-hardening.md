@@ -252,12 +252,13 @@ removes the human read of the diff that is the actual control.
 ## 5. Branch protection on `main`
 
 Require one check, `Required checks`: the last job in `ci.yml`, which needs every other job there
-and fails unless each succeeded — both package-test legs, the adversarial suite, strict memory
+and fails unless each succeeded — the package tests, the adversarial suite, strict memory
 safety, lint (with the script tests and the action-pinning and mise-pin audits), the macOS and
 iOS-simulator app tests and the two Release builds on the `xcode-27` (macOS 27) runner.
 
 "Each succeeded" is judged leg by leg, from the API, not from `needs.*.result`. A matrix job's result is not its
-legs' together: in run 44175108735 the `Package tests (Xcode 16.4 / macOS 15)` leg waited 33 minutes for a runner
+legs' together: in run 44175108735 the `Package tests (Xcode 16.4 / macOS 15)` leg (dropped with Xcode 16 on
+2026-12-10; `package-tests` is one job now, but `app-tests` and `release-build` are still matrices) waited 33 minutes for a runner
 and was cancelled by the platform without running a step, `needs.package-tests.result` was still `success`, and this
 check passed (`06-adversarial-review.md` Z119). So the job lists every job of its own run attempt
 (`gh api …/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT/jobs`, every page) and fails unless each one but itself is

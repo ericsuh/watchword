@@ -640,12 +640,6 @@ class FuzzGateSummaryTests(support.ScriptTestCase):
         summary = done.stdout.split(header, 1)[1].strip().splitlines()
         self.assertEqual(summary, self.FINDINGS + self.ERRORS)
 
-    def test_the_fuzz_gate_is_refused_on_xcode_16_4(self):
-        done = self.gate("16.4")
-        self.assertEqual(done.returncode, 2)
-        self.assertIn("security-nightly.yml runs fuzz on Xcode 27.0 (xcode-27) only", done.stdout)
-        self.assertFalse(os.path.exists(self.path("mise.log")))
-
 
 if __name__ == "__main__":
     unittest.main()

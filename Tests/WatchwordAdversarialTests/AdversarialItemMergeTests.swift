@@ -207,7 +207,7 @@ struct AdversarialItemMergeTests {
     /// (SEC9) bounds the number of values. A deletion applied to an item checks its two values against each register
     /// it writes to again (`settle`): one more vector in each, which the `+ 1` allows.
     static func readComparisonBound(_ items: [Item]) -> Int {
-        // Typed steps: Swift 6.1 (Xcode 16.4) cannot type-check this as one closure chain in reasonable time.
+        // Typed steps: Swift 6.1 (Xcode 16.4, no longer supported) could not type-check this as one closure chain.
         var bound = 0
         for item in items {
             for group in vectors(item).values {

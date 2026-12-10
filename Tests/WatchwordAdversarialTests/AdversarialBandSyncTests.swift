@@ -298,7 +298,8 @@ struct AdversarialBandSyncTests {
         let keyringEpoch = await a.keyring.verificationEpoch(vaultID: H.vault)
         // The keyring's epoch after its length, eight little-endian bytes (merge gate r1 on PR #25, finding 3).
         let length = (0..<8).map { UInt8(truncatingIfNeeded: keyringEpoch.count >> (8 * $0)) }
-        // Built in typed steps: as one `+` chain of array literals, Swift 6.1 (Xcode 16.4) cannot type-check it.
+        // Built in typed steps: as one `+` chain of array literals, Swift 6.1 (Xcode 16.4, no longer supported) could
+        // not type-check it.
         func expectedEpoch(_ configuration: BandSyncConfiguration) -> [UInt8] {
             var epoch: [UInt8] = length
             epoch.append(contentsOf: keyringEpoch)

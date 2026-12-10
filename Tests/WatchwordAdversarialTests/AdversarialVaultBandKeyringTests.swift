@@ -994,7 +994,8 @@ extension AdversarialVaultSyncTests {
         #expect(keyringEpoch == (try await f.a.session.bandVerificationEpoch(vaultID: f.vaultID)))
         let length: [UInt8] = [32, 0, 0, 0, 0, 0, 0, 0]
         #expect(keyringEpoch.count == 32)
-        // Built in typed steps: as one `+` chain of array literals, Swift 6.1 (Xcode 16.4) cannot type-check it.
+        // Built in typed steps: as one `+` chain of array literals, Swift 6.1 (Xcode 16.4, no longer supported) could
+        // not type-check it.
         var expected = length
         expected.append(contentsOf: keyringEpoch)
         expected.append(0xFE)
