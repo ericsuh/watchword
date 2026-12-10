@@ -22,6 +22,46 @@ explicitly, not just its happy path.
 Both Swift Testing and XCTest live in the same package; `swift test` runs both (Apple documents
 that a test target may contain both as long as a single test does not mix their APIs).
 
+### 1.1 Which suites run where (ADR 0012)
+
+ADR 0012 (`adr/0012-platform-ports-and-linux-ci.md`) sets where each kind of suite runs; slices 2 to 5 build it, and
+the "today" column is the tree before them. A layer is covered on a platform only where its row says it runs.
+
+| Suites | Linux `swift test` | macOS `swift test` | Entitled Keychain host | App suites |
+| --- | --- | --- | --- | --- |
+| Core suites (every module but the services), adversarial areas without a `darwin:` line | yes; in CI from slice 2 (`linux`, one leg on the Swift CI's Xcode reports); today cloud sessions only | yes (`package-tests`; `adversarial-tests`) | — | — |
+| Primitives' conformance (ADR 0012 D8.2, slice 5): known-answer vectors where deterministic, properties where not (Ed25519 signing verified, never compared) | yes (BoringSSL, `CryptoExtras`) | yes (CryptoKit, CommonCrypto: what ships) | — | — |
+| Port contracts against the core's in-memory implementations, the doubles in `WatchwordTestSupport` that run them, and `WatchwordLinuxServices`' portable members (`EmulatedKeychain`, slice 5; `NoFileAttributePolicy` and the recording decorator over it, slice 4b); from slice 4b the `HTTPTransport` contract against `ScriptedHTTPTransport`, and the client's logic (`TransportHTTPClient`, in `WatchwordHygiene`) over it, with "Adversarial: HTTP client"; "Adversarial: Emergency Kit staging" (the PDF's `SecureBytes` wiped through `StagingFiles`; a retained `NSMutableData` keeps its non-zero length, every byte zero) | yes | yes | — | — |
+| Port contracts against `WatchwordCommonServices`: the SQLite stores, `FileSyncTransport`, `FileDeviceLocalStore`, `FileSyncStoreMarker` and (slice 4b) `StagingFiles` by purpose, each consuming port's contract including that every file and directory it created was announced to its `FileAttributePolicy` first (through `RecordingFileAttributePolicy`; SQLite's own files under their directory's announcement), which slice 4b checks in each consuming service's existing suite ("SQLite record store", "SQLite sync state store", "Device-local file store", "Sync store marker", and a new "SQLite sharing store") until slice 5's contracts replace those tests; the `StagingFiles` contract's exclusive creation (an existing file or a symbolic link at the name refused, at the write itself, `FileStagingFiles.writeExclusively`), the sub-folder's exclusive creation (an existing directory or a link at its path refused, never followed), nothing left on a failed write (a name one byte past `NAME_MAX`) and Z129, run as "Adversarial: staging files" (slice 4b, with its own `FileStagingFiles` factory in `Tests/WatchwordAdversarialTests`; the common services' test target runs the other obligations) | yes; SQLite from slice 3 (today the SQLite suites are compiled out, and the record-store contract's `.sqlite` case runs the in-memory store, `RecordStoreContractTests.swift:19-23`) | yes | — | — |
+| Linux-only runs, each in a file of its own under one whole-file `#if os(Linux)` on `assert-portable-core.sh`'s allowlist, each declaring a suite of its own listed `linux:` so the run is required: the SQLite version test (suite "SQLite version", `Tests/SecureMemoryTests/SQLiteVersionTests.swift`, slice 3: the loaded SQLite is the pinned one; listed in `mise-tasks/test/required-suites.txt`); from slice 4b the `HTTPTransport` contract against `CorelibsURLSessionTransport` (the test transport, itself in a guarded file of `WatchwordLinuxServices`) through `StubURLProtocol`, its `refusesReportedRedirect` obligation declared `unmet` and run as an exit test that matches corelibs' message on standard error, because corelibs traps on a reported redirect before any delegate is asked (its `contract-ran:` line matched by `contract-runs.txt`); and "Adversarial: HTTP transport, Linux", the transport-level cases over it, reported redirects as exit tests (`adversarial-suites.txt`) | yes | — (not compiled: on macOS the SDK's SQLite ships, and the shipped transport is the Apple one) | — | — |
+| "Adversarial: HTTP transport" (today "Adversarial: Apple adapters: HTTP client", `darwin:`, which also holds the client-level cases until slice 4b moves them to "Adversarial: HTTP client"): from slice 4b the transport-level cases from an unguarded file, run from a Darwin file over `URLSessionTransport`, the transport that ships | — (its Linux counterpart is the row above) | yes, required (`darwin:`) | — | — |
+| "Adversarial: local vault store" | from slice 3, required (today `darwin:`) | yes | — | — |
+| Contracts and suites of `WatchwordAppleServices` that run unattended: `CoordinatedFileSyncTransport`, `CloudKitTransport` over `FakeCloudKitDatabase`, `LocalAuthenticationGate` (environment-free: two calls agree, neither throws, `.enrolled` carries a domain state; no answer expected for the machine), `URLSessionTransport` (slice 4b: the `HTTPTransport` contract, every obligation met, and its configuration test: TLS 1.2 at least, no connectivity waiting, no pipelining, `protocolClasses` exactly its own list, no `httpAdditionalHeaders` or `connectionProxyDictionary`), the Emergency Kit PDF (handing over `SecureBytes`, slice 4b) and "Adversarial: Emergency Kit staging, renderer" (through `pdf(for:observingBuffer:)`: the renderer's buffer keeps the length it had when handed over, non-zero, and is all zeros), `AppleFileAttributePolicy` (the `FileAttributePolicy` contract, its protection class declared `manual` with its iOS case, `docs/manual-tests/file-protection.md`, added in the same slice; and its purpose mapping for the iOS and the macOS family: export `completeUnlessOpen`, Emergency Kit `complete`, vault and device-local `completeUntilFirstUserAuthentication` on iOS, none on macOS; backup exclusion for device-local files and the staging folder), and the `darwin:` adversarial areas; every suite here is whole-file guarded and listed `darwin:` (`required-suites.txt` from slice 3, whose `darwin: URLSession HTTP client` slice 4b removes in the commit that divides that suite between the client's suites and "URLSession transport", `adversarial-suites.txt`, or `contract-runs.txt`) | — (cannot build) | yes | — | — |
+| `SystemKeychainStore`'s error mapping (`SystemKeychainStoreTests`), and in `swift test` the query shape ("Adversarial: Keychain item protection") | — | yes | yes (error mapping) | macOS leg, unentitled (error mapping) |
+| Keychain contract against `SystemKeychainStore` (slice 5): round trip, replacement, missing items, independence, stored attributes; the prompt declared `manual` | — | not run here: the contract run is compiled only into the signed bundle (ADR 0012 D2, D4), not skipped | yes, local only (`app:test-keychain --team`, the `WatchwordKeychainContractTests` bundle, every test of which requires the entitlement, so an unsigned run fails rather than skips); **never in CI**, which cannot sign | — |
+| Production composition smoke path (slice 5): the composition factory `WatchwordAppleServices` exports (slice 4b), with the real common and Apple services in a temporary directory (its staging too, through `stagingFiles(temporaryDirectory:)`, so the real staging folder is untouched); suite "Production composition", listed `darwin:`; create, save, lock, unlock, read back, then check on disk what the Apple policy set (the device-local directory and the staging folder excluded from backup, the SQLite store not); the protection class is left to the mapping test and the manual case | — (cannot build) | yes, through the `DEBUG`-only Keychain-taking entry point, with `EmulatedKeychain` | yes, through the production entry point, which builds `SystemKeychainStore` itself; local only (the smoke path is a Testing-free file in `OUTSIDE_SOURCES`) | — (signing, entitlements, real CloudKit and iCloud Drive, biometric prompts and the app lifecycle stay with the app suites and `docs/manual-tests/`; the protection classes, on an iOS device, are slice 4b's manual case, `docs/manual-tests/file-protection.md`: the vault's and device-local files, a staged export, a staged Emergency Kit, the staging folder) |
+| Keychain behaviour needing a person or a device state: biometric prompt, enrolment change, locked device, restore | — | — | — | — (manual: `docs/manual-tests/`) |
+| The apps, their composition and app-only services | — | — | — | yes (`app-tests`, macOS and the iOS simulator) |
+
+Rules (`CLAUDE.md`, "Layers, ports and contracts"; the definitions of *platform-facing port* and *implementation* are in
+ADR 0012 D2): one contract per platform-facing port, in `WatchwordTestSupport` (a port a service module declares: in its
+test support), run against every implementation on every platform that implementation builds on; an obligation an
+implementation cannot meet is declared in its run as a `contract-declared:` line, by name and with the reason, never
+skipped silently, and an `unmet` one fails the run if it passes (run as an exit test when its failure is a trap,
+matching the trap's message on standard error); every run prints `contract-ran: <Port> <Implementation>`, the
+implementation always the conforming type under test; no run is gated by `.enabled(if:)` or a runtime probe, so where an
+implementation is not run is a fact of the build that this table records; `mise-tasks/test/contract-runs.txt` lists
+every conformer, as `run` (matched by its `contract-ran:` line) or `exempt` with a reason, and every expected
+declaration, each with its location (`any:`, `darwin:`, `linux:`, `keychain-host:`, `app:`, following from where the
+conformer compiles), and the unfiltered `test` task (`app:test-keychain` for its own location) fails on a difference,
+while a filtered run checks nothing (slice 4b, with the first contracts); a run for one platform only sits in a file of
+its own under one allowlisted whole-file guard (ADR 0012 D8.1), never behind a runtime check, and every suite in a
+whole-file-guarded file, in any target, has its own display name, listed with its location in `adversarial-suites.txt`,
+`mise-tasks/test/required-suites.txt` (slice 3; read only by the unfiltered `test`) or `contract-runs.txt`, so it is
+required where it compiles; and no implementation stands in for another. The macOS package leg keeps running everything
+Linux runs, because there `Crypto` is CryptoKit, PBKDF2 is CommonCrypto and SQLite is the SDK's: a Linux pass is
+evidence about the logic, and macOS stays the gate.
+
 ## 2. Architecture for testability
 
 - **Ports and fakes.** Every effectful dependency is a protocol in the core with an in-memory fake
@@ -30,7 +70,10 @@ that a test target may contain both as long as a single test does not mix their 
   `SeededRandom` (deterministic CSPRNG stand-in for tests only; production uses the OS CSPRNG),
   `FakeHTTPClient` (records every request; scripted or `SimulatedPwnedPasswords` responses), `InMemorySyncTransport` (shared between simulated clients,
   supports partitions, reordering, duplication, and a "malicious server" mode that mutates or
-  substitutes records), `FakeIdentityPublisher`.
+  substitutes records), `FakeIdentityPublisher`. A fake's claims about a platform are checked only by a contract run
+  against that platform's service (§1.1): from ADR 0012's slice 5, each platform-facing port has one contract, and
+  `FakeKeychain` gives way to `EmulatedKeychain` (in the test-only `WatchwordLinuxServices`), which runs the Keychain
+  contract that `SystemKeychainStore` runs in the entitled host.
 - **Scenario builders.** `Scenario.household()` yields two simulated users, each with two devices,
   pre-seeded with the PRD scenarios S1–S4, so a test reads like the requirement.
 - **One façade.** UI code calls `VaultSession`; tests call the same API. UI tests pass launch
@@ -1748,7 +1791,29 @@ other does, and reported as not required on Linux, where they cannot compile.
   16 MiB over the limit refused; a server that never answers, and one that sends headers and a few bytes, given up
   on at the deadline (injected, already passed, so no test waits on a clock); redirects to another host and to plain
   HTTP never followed; a body that reaches the limit and keeps coming refused; time limits of infinity, NaN or less
-  than nothing held to their range. Not covered: a compressed body (a stub bypasses URLSession's decoding).
+  than nothing held to their range. Not covered: a compressed body (a stub bypasses URLSession's decoding). Planned
+  (ADR 0012, slice 4b, the owner's choice of a transport port): the client is split into `TransportHTTPClient`, its
+  logic, in `WatchwordHygiene`, over a thin `HTTPTransport` port, with `URLSessionTransport` (Apple, hardened, what
+  ships) and a Linux test transport over corelibs' `URLSession`; this suite passes unchanged on macOS against the old
+  client and against the split one first. Its cases are then divided: the client-level ones (the deadline, the
+  clamped limits, the exact headers, a body past the limit handed back anyway) go to "Adversarial: HTTP client" over
+  a scripted transport, run everywhere; the transport-level ones (the oversized and endless bodies, the redirects,
+  the stall ended by cancellation, an answer from another URL) become plain functions run on macOS by "Adversarial:
+  HTTP transport" (`darwin:`) over `URLSessionTransport`, and on Linux by "Adversarial: HTTP transport, Linux"
+  (`linux:`) over the test transport, its reported-redirect cases as exit tests that match corelibs' message on
+  standard error.
+- **"Adversarial: staging files"** (planned, ADR 0012 slice 4b; every platform, no prefix; its own `FileStagingFiles`
+  factory in `Tests/WatchwordAdversarialTests`, unscanned by the hook tripwire). The adversary who can
+  write the temporary directory (A8, or another program in an unsandboxed build's per-user temporary directory),
+  against every `StagingFiles` implementation `contract-runs.txt` lists: a regular file or a symbolic link planted at
+  the name is refused by the write itself (`FileStagingFiles.writeExclusively`, called on a URL in a directory the
+  test made, since `stage` would throw at the sub-folder first), never overwritten or written through (exclusive
+  creation, today only the callers' `.withoutOverwriting`, `ExportModel.swift:195-205`,
+  `EmergencyKitModel.swift:123-124`); a directory or a link to one at the sub-folder's path is refused, never
+  followed (it is created without intermediate directories, `StagingFolder.swift:43`); a write made to fail by a name
+  one byte past `NAME_MAX` leaves no file and no sub-folder behind; a file or a link at the folder's own path is
+  replaced by a real directory before anything is written (Z129, today in "Screen models: staged files",
+  `StagingTests.swift:101`).
 - **"Adversarial: Apple adapters: iCloud Drive transport"** (`AdversarialCoordinatedFileSyncTransportTests`, Mac). A1
   writing the sync folder: a stream directory replaced by a link is neither listed, read nor written through under
   coordination; planted placeholders outside the layout are not objects, and one beside a present object changes
@@ -1970,6 +2035,22 @@ leg, and the strict build's skip on compilers older than Swift 6.2, were dropped
   the targets into findings, refusals and crashes). The job then runs the three audits that need no build, the last
   failing on a known-flakes entry more than 14 days old [`lint`, `test:scripts`, `audit:actions`, `audit:mise-pins`,
   `audit:known-flakes`].
+- `linux` and `scripts` (planned, ADR 0012 slice 2; neither exists yet), on `ubuntu-24.04`. `linux` is one leg on the
+  swift.org release of the Swift CI's Xcode reports (Xcode 27's), from mise: an assertion that `swift --version` reports
+  the pin, the dependency tripwire on the manifest as Linux evaluates it, `build`, `test` with the same evidence that
+  both frameworks and every required adversarial area ran, `test:adversarial`, and `build:strict`, the one strict build
+  of the Linux-only branches (`SecureBytes`' Glibc path, and `CSQLite` from slice 3), and from slice 4d the
+  portable-core tripwire, `assert-portable-core.sh`, which finds its target directories with
+  `swift package dump-package` and so needs the pinned Swift. `scripts` takes from `lint` everything that needs no
+  compiler (`test:scripts`, `audit:actions`, `audit:mise-pins`, `audit:known-flakes`), adds `audit:mise-lock` (every
+  `swift` lock entry carries a `blake3:` checksum, no Linux-only tool has a macOS entry, `.swift-version` and the SQLite
+  version test's constant match their pins) and a copy of `audit:unsafe` (which also stays where it runs today, in
+  `strict-memory-safety`, `ci.yml:142-143`), none of which needs a compiler; `lint` keeps `swift format lint` alone, on
+  macOS. Both join `Required checks`. They add evidence and take none away: the macOS package leg still runs the whole
+  package, and asserts that Xcode's Swift matches the Linux pin. From slice 3 the nightly fuzz job gains a Linux leg
+  (`fuzz --require`: swift.org's toolchain carries libFuzzer); the long randomised run stays on macOS, on the primitives
+  that ship [`audit:dependencies`, `build`, `test`, `test:adversarial`, `build:strict`; `test:scripts`, `audit:actions`,
+  `audit:mise-pins`, `audit:mise-lock`, `audit:known-flakes`, `audit:unsafe`].
 - `app-tests`: `xcodebuild test` for the macOS app and the iOS simulator on `xcode-27`: one leg for macOS, and the
   iOS UI tests split over four legs that run side by side, because one simulator running them all took longer than a
   job may: the tour; `ImportExportTests`; `VaultSharingTests` and `DeviceRevocationTests`; and the rest (the other

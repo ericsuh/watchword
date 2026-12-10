@@ -111,6 +111,23 @@ swift-crypto on 4.x: 5.x's tools version (6.2) is within the floor. The pin stay
 own merits, reviewed as any change to the one third-party dependency is (`07-supply-chain.md` §2), with the pinned
 commits and `Package.resolved` updated together.
 
+## Amendment (2026-12-10, ADR 0012): Linux test builds in CI, with SQLite and a Swift toolchain from mise
+
+Linux builds stay test builds, and macOS stays the gate. ADR 0012 adds (in slices 2 and 3, not yet built) a `linux` CI
+job that runs the package tests on one Swift, the release matching what CI's Xcode 27 reports, installed by mise from
+swift.org's signed tarball and locked by its BLAKE3 checksum (what mise records for this backend), and links Linux
+builds against SQLite 3.55.0 from conda-forge, installed by mise and locked by URL and SHA-256, through a Linux-only
+system-library target. Neither reaches an Apple build. So the platform conditionals this ADR listed as outside
+cryptography change in one respect: SQLite stops being an Apple-only adapter, and "Still Mac-only: the SQLite stores and
+'local vault store'" under Consequences stops holding once slice 3 lands. What a Linux pass is evidence of does not
+change: the logic, not the CryptoKit, CommonCrypto and SDK SQLite that ship. ADR 0012 also names `Crypto` one of the
+primitives the core uses directly rather than through a port (D8.2), held to one specification on every platform:
+known-answer vectors where the primitive is deterministic, properties where it is not (Ed25519 signing, randomised on
+CryptoKit), never byte-for-byte agreement.
+
+ADR 0012 does not decide swift-crypto 5.x: that is the owner's T1 decision under `07-supply-chain.md` §2, which the
+toolchain-floor amendment above leaves to a bump made on its own merits.
+
 ## Verification of the spike
 - Linux: `swift build --build-tests` and `swift test` on `swift:6.4-noble` (Ubuntu 24.04, **arm64**, Docker on Apple
   silicon), against the same suites at `main` for the before/after counts. Not yet run on the cloud VM's x86_64 or

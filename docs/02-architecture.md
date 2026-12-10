@@ -4770,7 +4770,7 @@ fuzz target. The adversarial areas are "encrypted Watchword archive" and "interc
 ## 15. Module and target layout
 
 ```
-Package.swift (SwiftPM, tools 6.0, Swift 6 language mode)
+Package.swift (SwiftPM, tools 6.2, Swift 6 language mode)
   Sources/WatchwordModel        pure data types, Codable/CBOR, scopes, fields
   Sources/WatchwordMatching     host normalisation, scope scoring, shadowing
   Sources/WatchwordGenerator    password / passphrase / PIN generation, entropy
@@ -4813,10 +4813,125 @@ Fuzz/ (a package of its own, depending on this one by path; nothing in it reache
   Corpus/<target>               committed seed inputs
 ```
 
-Ports (protocols) injected into the core: `KeychainStore`, `BiometricGate`, `RandomSource`,
-`Clock`, `HTTPClient`, `SyncTransport`, `CredentialIdentityPublisher`, `FileAccess`. Milestone 2
-has `RecordStore`, `KeychainStore`, `BiometricGate` and `WallClock`; randomness is an injected
-`RandomNumberGenerator`. The device registry adds `DeviceKeyStore` (this device's signing key:
+The layout above is the tree as built. ADR 0012 (`adr/0012-platform-ports-and-linux-ci.md`) sorts it into a core,
+primitives, three service modules and the app, and is built in slices 2 to 5; until a slice lands, what it moves is
+where the block above shows it. It builds on the Xcode 27 floor (Xcode 16 and Swift 6.0/6.1 dropped 2026-12-10, #35):
+one Swift per platform, the Linux one the swift.org release of what CI's Xcode reports.
+
+- **Core**, portable by construction: `WatchwordModel`, `WatchwordMatching`, `WatchwordGenerator`,
+  `WatchwordEnvelope`, `WatchwordCrypto`, `WatchwordStore` (the port and `InMemoryRecordStore`), `WatchwordSync`
+  (ports, engines, in-memory implementations), `WatchwordSharing`, `WatchwordHygiene`, `WatchwordInterchange`,
+  `WatchwordAutoFill`, `WatchwordKit` and `WatchwordPresentation`. It uses the primitives (Foundation among them),
+  performs no effect but through a port it declares, holds every decision (vault reads and writes, conflicts, sync
+  resolution, auto-lock, hygiene, sharing), and never constructs a service. `SyncStoreMarker` (a port now declared
+  in `WatchwordPlatform`), `AutoSyncDriver` and `PendingDownloads` move into it (slice 4a). The monotonic clock of KDF
+  calibration becomes injected and the platform's auto-lock default a fact the app passes (slice 4b), and the staging
+  folder's file calls move out of it, to the common services behind `StagingFiles`, a port the core declares (stage,
+  remove, sweep; `StagingSweeper` and the pure naming rules stay in the core) whose `stage` takes a purpose (export,
+  Emergency Kit) and borrowed `SecureBytes`, which the caller zeroises when it no longer needs them (the export at
+  `discardFile()`, since it stages the same buffer again after a cancelled save), and whose contract requires
+  exclusive creation (an existing file or a symbolic link at the staged name refused, never an `.atomic` write,
+  tested at the write itself), each sub-folder created exclusively (an existing directory or a link at its path
+  refused, never followed, so never with intermediate directories), nothing left behind on a failed write, and Z129's
+  replacement of a non-directory at the folder's path
+  ("Adversarial: staging files"), replacing the file-protection options `ExportModel.stage(options:)` and
+  `EmergencyKitModel.stagePDF(options:render:)` take today (slice 4b); the Emergency Kit renderer hands over
+  `SecureBytes` through `SecureBytes(wiping: NSMutableData)`, so its wipe (Z84, Z134) survives, and the `.standard`
+  staging defaults go, and callers inject. The network becomes a thin core port, `HTTPTransport` in `WatchwordHygiene`
+  (slice 4b, the owner's choice): our own plain request and response values, a redirect returned as a response and never
+  followed, the body bounded as it arrives; the client's logic (limits, deadline, the request's exact headers, the
+  checks) is `TransportHTTPClient`, in the core beside it, which maps the port's `HTTPTransportError` to its own. What
+  URLSession adds below the transport regardless (`Accept`, `Accept-Encoding`) is a documented constant of the
+  transport, which the contract allows; `URLSessionTransport` is built with the client's `Limits`, and the factory
+  passes one value to both.
+- **Primitives**, used directly, never injected: `SecureMemory`'s `SecureBytes`, `ConstantTime`, PBKDF2, `NonceLedger`,
+  shared executor and `LockedValue` (slice 4a: `LockedValue<T: Sendable>` behind `NSLock`, whose
+  `withLock<R: Sendable>` keeps the state inside the lock, for portable `Sendable` state), swift-crypto's
+  `Crypto`, the system's randomness, clocks, `UUID()` and sleeping, and Foundation's value types and portable behaviour.
+  A closed list: one platform-independent API each, an implementation per platform chosen at compile time, and one
+  specification tested on every platform (known answers where deterministic, properties where not). Any effect that
+  differs between platforms is a port. Foundation's caveat: Apple's and swift-corelibs' are different implementations,
+  so the core does no I/O through it, names no Foundation I/O type in its API, and relies on the contracts and property
+  tests to catch a difference.
+- **`WatchwordCommonServices`** (slice 4a): `SQLiteRecordStore`, `SQLiteSyncStateStore` and `SQLiteSharingStore` (moved
+  out of `WatchwordStore`, `WatchwordSync` and `WatchwordKit`, which then no longer depend on `SecureMemory`'s SQLite
+  binding), `FileSyncTransport`, `FileDeviceLocalStore`, `FileSyncStoreMarker` and the staging folder's files. Built
+  and tested on Linux and Apple platforms, with **no platform conditional at all**: the network, which would have needed
+  an import shim, is a core port instead. The data-protection class and backup exclusion come through
+  `FileAttributePolicy`, asked by purpose (vault files; device-local files, `FileSyncStoreMarker` among them; export;
+  Emergency Kit; the staging folder), with two calls that take the URL and the purpose (`creationOptions` before
+  creating, `apply` after), which supplies creation-time options, has no default, and is constructed for shipping
+  only by the production composition; the Apple mapping keeps today's classes and exclusions (vault and device-local
+  files `completeUntilFirstUserAuthentication`, export `completeUnlessOpen`, Emergency Kit `complete`, on iOS, none on
+  macOS; the staging folder no class; device-local files and the staging folder excluded from backup). The files
+  SQLite creates itself inherit the class of the directory the store announced before opening. It **declares** that
+  thin port itself, typed
+  with the Foundation types the calls take: a service module may declare a port it needs from the platform-specific
+  services, held to a contract like a core port; no core module calls it. Its contract holds a policy to a total
+  mapping, to writing options holding only a protection class, and to attributes that read back (the class itself by
+  an iOS manual case, from slice 4b); that every file was announced before it was created is each consuming port's
+  obligation, checked with a recording decorator, in each consuming service's suite from slice 4b and in their
+  contracts from slice 5. SQLite on Linux comes from mise's `conda:libsqlite` through a
+  Linux-only system-library target, `CSQLite` (slice 3). Not core, because it performs effects: the core is what a
+  verified port would carry over, the services are the edge each platform supplies.
+- **`WatchwordAppleServices`**, today's `WatchwordPlatform` renamed (slice 4a), Apple-only (it ships in the iOS app
+  and the extensions too, hence not "macOS"): `SystemKeychainStore`, `LocalAuthenticationGate`,
+  `CoordinatedFileSyncTransport`, `CloudKitTransport` with `SystemCloudKitDatabase`, `URLSessionTransport` (slice 4b:
+  the shipped `HTTPTransport`, today's exchange with today's hardening: TLS 1.2 at least, no connectivity waiting, no
+  pipelining, `protocolClasses` exactly its own, no added headers or proxy dictionary), `AppleFileAttributePolicy`, and
+  the production composition (slice 4b): one factory whose
+  `services(container:keychainService:keychainAccessGroup:configuration:hygiene:)` builds every vault service, the
+  Keychain included, and the hygiene settings from plain options (never settings that carry services), and whose
+  `stagingFiles(temporaryDirectory:)` returns the staging files alone, under the directory given,
+  for the sweep before any session, the views and the `--uitest` branch, which keeps its in-memory ports (the app
+  builds the `@MainActor` sweeper over it, with its lock signal); a Keychain-taking entry point for package tests
+  compiles only in `DEBUG` and is never called from `Apps/` (ADR 0012 D2 gives the signatures). Each of these services
+  implements a port (the core's, or one the common services declare) that also has a portable implementation. Two
+  members are Apple-only helpers with no port and no Linux counterpart: the Emergency Kit PDF (handing over
+  `SecureBytes` from slice 4b) and `AppContainer`.
+- **`WatchwordLinuxServices`** (slice 4b, with `NoFileAttributePolicy` and `CorelibsURLSessionTransport`;
+  `EmulatedKeychain` in slice 5): what a Linux build uses where neither the core's in-memory set nor the common
+  services apply: portable emulations (the Keychain, the `FileAttributePolicy` no-op), and one wrapper of a Linux API,
+  the test transport over corelibs' `URLSession`. Test builds only (ADR 0012's reading of the owner's words): no
+  product contains it and no app target or shipped module depends on it, checked in the manifest and the Xcode project
+  (slice 4a). Its one platform conditional is the whole-file `#if os(Linux)` on that transport's file, which imports
+  `FoundationNetworking`; everything else in it compiles and runs its contracts on macOS too. Linux therefore
+  exercises a different transport from the one that ships, and the shared `HTTPTransport` contract, run against both,
+  is what catches a divergence, as for SQLite and the emulated Keychain.
+- **App**, `Apps/`: the composition root, the views, and the app-only services (clipboard, sleep notifications,
+  window protection, the scanner), which translate and perform and decide nothing.
+
+**Dependencies point inwards**: core ← `WatchwordCommonServices` ← (`WatchwordAppleServices` |
+`WatchwordLinuxServices`). A core module depends only on core modules, `SecureMemory` and swift-crypto, names none of
+`SecureMemory`'s system bindings (`SQLiteConnection`, `KeychainBridge`, `LocalAuthenticationBridge`,
+`CoreGraphicsBridge`), which are for services only, and carries no platform conditional; nor do the common services,
+nor the Linux services but for the one guarded file of their test transport. Platform code lives in the Apple services,
+`Apps/`, a closed list in `SecureMemory` and that one file. The Apple and Linux
+services never depend on each other; only `Apps/` composes the Apple services, only test targets the Linux services.
+Dependencies reach the core as parameters and constructor arguments only. Tripwires in `assert-no-dependencies.sh`
+(slice 4a) and a new `assert-portable-core.sh` (slice 4d) will check it. **Ports are thin**: each states the smallest
+set of operations the platform supplies, and validation, ordering, conditional writes, retry and naming are written once
+in the core over it. **Each platform-facing port has one contract** in `WatchwordTestSupport` (a service-declared port's
+in that module's test support), run against every implementation on every platform it builds on; an obligation an
+implementation cannot meet is declared, by name and with its reason, never skipped, every run prints a `contract-ran:`
+line the tripwire matches, and no implementation stands in for another (slices 4b and 5; `SyncTransportContract` and
+`BandTransportContract` are the two that exist). A *platform-facing port* is one whose production implementation
+performs an effect through an OS or platform service: `RecordStore`, `SyncStateStore`, `SharingStateStore`,
+`VerifiedContactStore`, `DeviceLocalStore`, `SyncStoreMarker`, `KeychainStore`, `BiometricGate`, `DeviceKeyStore`,
+`HTTPTransport`, `FileAttributePolicy` and `StagingFiles` (slice 4b; the rest slice 5), `SyncTransport` and
+`BandTransport` (`HTTPClient` stops being one in slice 4b: its production implementation is core logic over
+`HTTPTransport`); `BandStateStore`, `CredentialIdentityPublisher`, `KeyBundleDirectory`, `SharingBoard` and
+`ShareAccessControl` get theirs with their first platform implementation. An *implementation* is any conformer in
+`Sources/` or `Apps/`; decorators run the contract over an in-memory inner one, and test doubles may. A port and its
+contract land in the same pull request. ADR 0012 D2 has the full lists, what is excluded and why (`CloudKitDatabase` is
+a seam inside `CloudKitTransport`, not a core port), the `contract-declared:` format and the `contract-runs.txt`
+tripwire with its locations. Where each suite runs is in `04-test-plan.md` §1.1; the rules for code in the core (D8 of
+the ADR) are in `CLAUDE.md`, "Layers, ports and contracts".
+
+Ports (protocols) injected into the core, as built. Milestone 2 has `RecordStore`, `KeychainStore`, `BiometricGate`
+and `WallClock`; randomness is an injected `RandomNumberGenerator` (there is no `RandomSource` port), and file access
+has no port of its own: each port that stores something owns its files through its adapter.
+The device registry adds `DeviceKeyStore` (this device's signing key:
 `KeychainDeviceKeyStore` in software, `FakeDeviceKeyStore` in tests, a Secure Enclave adapter to come). Milestone 3 adds `SyncTransport`, `SyncKeyring`, `RecordMerger` and `SyncStateStore`,
 with `InMemorySyncTransport`, `FileSyncTransport` and `InMemorySyncStateStore` in the module and the fakes
 (`FakeSyncKeyring`, `FakeItemMerger`, `SyncTestClient`, `SimulatedServer`) in `WatchwordTestSupport`; the

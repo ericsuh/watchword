@@ -103,12 +103,40 @@ written above for those compilers no longer hold.
   parses as a call to a function named `unsafe`, and with the stand-in gone no such function exists, so it fails the
   build ("cannot find 'unsafe' in scope", checked on Swift 6.4.1) rather than marking anything.
 - The package's tools version is 6.2 (not 6.4: CodeQL's default setup builds it with Xcode 26.x), so the reason given
-  above for not raising it (keeping the Xcode 16 leg) is gone. The `strict-memory-safety` CI job (`mise run
-  build:strict`: `-strict-memory-safety` and `-warnings-as-errors`, then the confinement tripwire) remains the gate; the
-  build task no longer skips on a compiler older than Swift 6.2, since none is supported. Adopting SwiftPM's
-  `strictMemorySafety()` setting, which the decision above deferred to tools version 6.2, is still not done: it would
-  turn the same diagnostics into warnings in every ordinary `swift build`, and the dependency tripwire's allowlist of
-  target settings would have to admit it. That is a separate change, not part of dropping the old toolchain.
+  above for not raising it (keeping the Xcode 16 leg) is gone. The `strict-memory-safety` CI job
+  (`mise run build:strict`: `-strict-memory-safety` and `-warnings-as-errors`, then the confinement tripwire) remains
+  the gate; the build task no longer skips on a compiler older than Swift 6.2, since none is supported. Adopting
+  SwiftPM's `strictMemorySafety()` setting, which the decision above deferred to tools version 6.2, is still not done:
+  it would turn the same diagnostics into warnings in every ordinary `swift build`, and the dependency tripwire's
+  allowlist of target settings would have to admit it. That is a separate change, not part of dropping the old
+  toolchain.
+
+## Amendment (2026-12-10, ADR 0012): a system-library module for SQLite on Linux, and `LockedValue`
+
+Linux test builds need SQLite's C API, which no Linux toolchain exposes as a module. ADR 0012 decides (slice 3, not
+yet built) that one system-library target, `CSQLite`, declares it: `Sources/CSQLite/module.modulemap` and
+`Sources/CSQLite/shim.h`, whose fixed contents name SQLite's own header and library and nothing else, linked into
+`SecureMemory` on Linux only. They are the only non-Swift files allowed under `Sources/`, and `CSQLite` the only
+target that is not a plain Swift or test target; `assert-unsafe-confined.sh` and `assert-no-dependencies.sh` allow
+exactly those, with that content and that condition, and refuse anything else. No unsafe code moves: the calls stay
+in `SQLiteConnection.swift`, in `SecureMemory`, the one file that imports a C module for SQLite on any platform. The
+declarations still come from the library's own header, so "C functions come only from imported system modules, never
+bound by hand" holds. `dlopen` with hand-written signatures, and vendoring the SQLite amalgamation, were rejected (ADR
+0012, D3). The same ADR classes `SecureMemory`'s portable API as the primitive layer the core uses directly (D8.2),
+keeps its system bindings for the service modules alone, and closes the list of `SecureMemory`'s platform
+conditionals (D8.1).
+
+It also adds one `@unchecked Sendable` type to `SecureMemory` (slice 4a), `LockedValue`: a lock-protected box, the form
+the 2026-11-16 amendment above rejected for the hygiene engine's state as an `@unchecked Sendable` class outside
+`SecureMemory`. Here it lives inside `SecureMemory`, as `NonceLedger` does, so the unchecked claim is made once and
+every caller's use is checked by the compiler; it is needed because a portable `Sendable` type that must mutate (the
+Linux test transport's per-request delegate, the shared test doubles) has no other form while `Mutex` needs macOS 15 and
+iOS 18. Its soundness rests on its signature, which ADR 0012 fixes:
+`final class LockedValue<T: Sendable>: @unchecked Sendable`,
+`withLock<R: Sendable>(_ body: (inout T) throws -> R) rethrows -> R`, over `NSLock`. The guarded value and every result
+are `Sendable`, so no reference to the state leaves the lock, and its conformance tests check that signature and mutual
+exclusion. Slice 4b also gives `SecureBytes` an initialiser that takes and wipes an `NSMutableData` (the Emergency Kit's
+rendered PDF, ADR 0012 D1): its copy out of the object is an unsafe construct, so it lives here too.
 
 ## Consequences
 - Developers must justify any new `unsafe` use in review and place it in `SecureMemory`.
