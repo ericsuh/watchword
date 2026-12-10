@@ -265,7 +265,7 @@ gates a merge; `ci.yml` does.
 
 | Input | Values | Meaning |
 | --- | --- | --- |
-| `gate` | `test`, `test:adversarial`, `build`, `build:strict`, `lint`, `app:test`, `app:release`, `app:screenshots`, `check` | The steps of the matching `ci.yml` job (below); `app:screenshots` is `screenshots.yml`'s capture |
+| `gate` | `test`, `test:adversarial`, `build`, `build:strict`, `lint`, `app:test`, `app:release`, `app:screenshots`, `fuzz`, `check` | The steps of the matching `ci.yml` job (below); `app:screenshots` is `screenshots.yml`'s capture, `fuzz` `security-nightly.yml`'s fuzz job |
 | `filter` | empty, or one line not starting with `-` | `test`: a `swift test --filter` regex. `app:test` with `ios` or `macos`: an `-only-testing` identifier such as `WatchwordMacUITests/OnboardingAndUnlockTests`. Must match at least one test |
 | `platform` | `macos`, `ios`, `all` | `app:test`, `app:release` and `app:screenshots` only; `all` runs both schemes in one job (120-minute limit) and takes no filter |
 | `appearance` | `light`, `dark` | `app:screenshots` only: `dark` captures the dark set |
@@ -279,8 +279,12 @@ Each gate runs what its `ci.yml` job runs: `test` is the package-tests job (`aud
 `audit:known-flakes`), `app:release` is the release-build job (the Release configuration built and read for
 Debug-only facilities), and `build`, `test:adversarial` and `app:test` are their own job's step. The exceptions: a filtered `test`
 runs only the matching tests, without coverage or the audit and build steps; `app:test` omits the iOS leg's
-best-effort AutoFill step; and `check` has no `ci.yml` job, being `mise.toml`'s local aggregate. A request that
-cannot mean what it says is refused before anything builds: a filter that starts with `-` or is given to a gate
+best-effort AutoFill step; `fuzz` is the nightly's `fuzz --max-total-time 1800` (findings in the artifact's
+`artifacts/`, and in the fallback a slow or hung input named, with its replay command, in the failure summary, as is a
+corpus path that names no input; the summary's `::error::` lines sort the targets into findings, with the files each
+wrote, refusals and crashes), in the nightly job's 90 minutes rather than 60, since its worst case under libFuzzer is
+about 83 (`docs/04-test-plan.md` §6.8); and `check` has no `ci.yml` job, being `mise.toml`'s local aggregate. A request
+that cannot mean what it says is refused before anything builds: a filter that starts with `-` or is given to a gate
 other than `test` and `app:test`, `app:test all` with a filter, `appearance` or `device` on any gate but
 `app:screenshots` (and `ipad` with `macos`), and `repeat` on any gate but `app:test` or outside 2 to 100. A filtered run that
 executed no test fails too, where `swift test` and `xcodebuild` would report it as passing.
