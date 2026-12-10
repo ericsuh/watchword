@@ -423,17 +423,23 @@ from them, and the slice that builds each one makes the tripwire enforce it.
   **`StagingFiles` is stage, remove and sweep** (`FileStagingFiles` in the common services; `StagingSweeper` and the
   pure naming rules stay in the core), and every implementation must **create exclusively** (`.withoutOverwriting`,
   never `.atomic`: an existing file or a symbolic link at the staged name is refused, tested at the write itself,
-  `FileStagingFiles.writeExclusively`, a `package` function listed in `test_hooks` and `hook_lines`), create each
+  `FileStagingFiles.writeExclusively`, a `package` function listed in `test_hooks` and `hook_lines`, its call in
+  `stage` **required** there, not merely allowed, since the tests call it directly and only that floor pins that
+  `stage` writes through it), create each
   sub-folder exclusively (`withIntermediateDirectories: false`: an existing directory or a symbolic link at its path is
   refused, never followed; never relax it to `true`, which follows a link to a directory the adversary chose), leave
   no file and no sub-folder behind when a write fails, and replace a non-directory at the folder's path before writing
-  (Z129), "Adversarial: staging files".
+  (Z129), "Adversarial: staging files" (with its own `FileStagingFiles` factory in `Tests/WatchwordAdversarialTests`,
+  which the hook tripwire does not scan; the common services' test target runs the other obligations).
   **`StagingFiles` borrows `SecureBytes`**: it writes them through `withMutableDataCopy` and keeps no reference; the
   caller zeroises them when it no longer needs them, not after each call (the Emergency Kit in a `defer`, the export
   at `discardFile()`, since it stages the same buffer again after a cancelled save); the Emergency Kit renderer
   hands over `SecureBytes` through `SecureBytes(wiping: NSMutableData)`, so the Z84/Z134 wipe survives
   ("Adversarial: Emergency Kit staging"; the renderer's buffer is observed through a parameter of a `package` overload,
-  `pdf(for:observingBuffer:)`, never stored state, listed in `test_hooks` and `hook_lines`).
+  `pdf(for:observingBuffer:)`, never stored state, listed in `test_hooks` and `hook_lines` with its call in
+  `pdf(for:)` required, for the same reason; the test checks the retained buffer keeps its non-zero length, all zeros).
+  Today a listed hook line is a ceiling only (`assert-unsafe-confined.sh:105-113`); slice 4b adds the floor for these
+  two calls, with a `test:scripts` case in which deleting the call fails.
 - **The primitives** (D8.2), used directly, like the standard library, never injected: `SecureBytes`, `ConstantTime`,
   `PBKDF2`, `NonceLedger`, the shared executor, `LockedValue` (slice 4a: `LockedValue<T: Sendable>`, whose
   `withLock<R: Sendable>` keeps every reference to the state inside the lock, for mutable state in a `Sendable` type
