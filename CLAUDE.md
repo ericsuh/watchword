@@ -400,17 +400,20 @@ from them, and the slice that builds each one makes the tripwire enforce it.
   `SecureMemory`'s closed list (`SecureBytes`' C import, dump exclusion and wipe, PBKDF2, one guard per binding,
   `CSQLite` from slice 3), and the Linux transport's one file.
 - **One production composition** (slice 4b; signatures in ADR 0012 D2). `WatchwordAppleServices` exports a single
-  factory: `services(container:keychainService:keychainAccessGroup:configuration:)` builds every vault service, the
-  Keychain (`SystemKeychainStore`) included, and `URLSessionTransport` once production builds a hygiene client;
+  factory: `services(container:keychainService:keychainAccessGroup:configuration:hygiene:)` builds every vault
+  service, the Keychain (`SystemKeychainStore`) included, and, given plain `HygieneOptions`, the hygiene settings over
+  `URLSessionTransport` and the device-local store; the app never passes `HygieneSettings` (or, once production syncs,
+  `SyncSettings`: a `sync:` parameter of plain options comes then), since they carry services;
   `stagingFiles(temporaryDirectory:)` returns only the staging files over `AppleFileAttributePolicy`, in a folder under
   the directory given (the app passes the system's, a test its own), for the sweep before any session, the views and
   the `--uitest` branch, which keeps its in-memory ports; the app keeps building the `@MainActor` `StagingSweeper` over
-  it with `locks:`; and a Keychain-taking `services(container:keychain:configuration:)` compiles only in `DEBUG`, for
-  package tests, and `Apps/` never calls it. In `Apps/`' app and extension targets no code constructs a service of the
-  common or Apple services except through the factory, so it is the only constructor of `AppleFileAttributePolicy`
-  and `URLSessionTransport`; a shipped binary cannot be composed with a Linux stand-in, and the only Apple transport
-  is the hardened one. The core's `StagingFolder.standard` defaults go with it; callers inject (ADR 0012 D2 lists every
-  call site). **Staging is asked by purpose** (`StagingFiles`: export, Emergency Kit), never by protection class, and
+  it with `locks:`; and a Keychain-taking `services(container:keychain:configuration:hygiene:)` compiles only in
+  `DEBUG`, for package tests, and `Apps/` never calls it. In `Apps/`' app and extension targets no code constructs a
+  service of the common or Apple services except through the factory, so it is the only constructor of
+  `AppleFileAttributePolicy` and `URLSessionTransport`; a shipped binary cannot be composed with a Linux stand-in, and
+  the only Apple transport is the hardened one. The core's `StagingFolder.standard` defaults go with it; callers
+  inject (ADR 0012 D2 lists every call site). **Staging is asked by purpose** (`StagingFiles`: export, Emergency Kit),
+  never by protection class, and
   the Apple policy maps purposes as today: export `completeUnlessOpen`, Emergency Kit `complete`, vault and
   device-local files (`FileSyncStoreMarker` among them) `completeUntilFirstUserAuthentication`, device-local files
   and the staging folder (its own purpose, `stagingFolder`, no class) excluded from backup. No change may downgrade a
@@ -419,13 +422,18 @@ from them, and the slice that builds each one makes the tripwire enforce it.
   `.withoutOverwriting`, and the files SQLite creates itself count under their directory's announcement.
   **`StagingFiles` is stage, remove and sweep** (`FileStagingFiles` in the common services; `StagingSweeper` and the
   pure naming rules stay in the core), and every implementation must **create exclusively** (`.withoutOverwriting`,
-  never `.atomic`: an existing file or a symbolic link at the staged name is refused), leave nothing behind when a
-  write fails, and replace a non-directory at the folder's path before writing (Z129), "Adversarial: staging files".
+  never `.atomic`: an existing file or a symbolic link at the staged name is refused, tested at the write itself,
+  `FileStagingFiles.writeExclusively`, a `package` function listed in `test_hooks` and `hook_lines`), create each
+  sub-folder exclusively (`withIntermediateDirectories: false`: an existing directory or a symbolic link at its path is
+  refused, never followed; never relax it to `true`, which follows a link to a directory the adversary chose), leave
+  no file and no sub-folder behind when a write fails, and replace a non-directory at the folder's path before writing
+  (Z129), "Adversarial: staging files".
   **`StagingFiles` borrows `SecureBytes`**: it writes them through `withMutableDataCopy` and keeps no reference; the
   caller zeroises them when it no longer needs them, not after each call (the Emergency Kit in a `defer`, the export
   at `discardFile()`, since it stages the same buffer again after a cancelled save); the Emergency Kit renderer
   hands over `SecureBytes` through `SecureBytes(wiping: NSMutableData)`, so the Z84/Z134 wipe survives
-  ("Adversarial: Emergency Kit staging").
+  ("Adversarial: Emergency Kit staging"; the renderer's buffer is observed through a parameter of a `package` overload,
+  `pdf(for:observingBuffer:)`, never stored state, listed in `test_hooks` and `hook_lines`).
 - **The primitives** (D8.2), used directly, like the standard library, never injected: `SecureBytes`, `ConstantTime`,
   `PBKDF2`, `NonceLedger`, the shared executor, `LockedValue` (slice 4a: `LockedValue<T: Sendable>`, whose
   `withLock<R: Sendable>` keeps every reference to the state inside the lock, for mutable state in a `Sendable` type
@@ -1698,7 +1706,8 @@ skipped this step kept adding bugs to the mechanisms they introduced; rounds tha
   (`darwin:`), and a Linux file runs over the Linux test transport, its reported-redirect cases as exit tests, as
   `"HTTP transport, Linux"` (`linux:`, a prefix `adversarial-suites.sh` learns in that slice: required on Linux,
   reported as not required on Darwin). Slice 4b also adds `"staging files"` (no prefix: exclusive creation, a link or
-  file at the staged name, nothing left on failure and Z129, against every `StagingFiles` implementation),
+  file at the staged name refused at the write, the sub-folder created exclusively, nothing left on failure and Z129,
+  against every `StagingFiles` implementation),
   `"Emergency Kit staging"` (no prefix: the PDF's buffer wiped through `StagingFiles`) and
   `"Emergency Kit staging, renderer"` (`darwin:`). A `darwin:` line is for a suite that
   cannot build off Apple platforms, never one that merely has not been tried.

@@ -4830,8 +4830,10 @@ per platform, the Linux one the swift.org release of what CI's Xcode reports.
   remove, sweep; `StagingSweeper` and the pure naming rules stay in the core) whose `stage` takes a purpose (export,
   Emergency Kit) and borrowed `SecureBytes`, which the caller zeroises when it no longer needs them (the export at
   `discardFile()`, since it stages the same buffer again after a cancelled save), and whose contract requires
-  exclusive creation (an existing file or a symbolic link at the staged name refused, never an `.atomic` write),
-  nothing left behind on a failed write, and Z129's replacement of a non-directory at the folder's path
+  exclusive creation (an existing file or a symbolic link at the staged name refused, never an `.atomic` write,
+  tested at the write itself), each sub-folder created exclusively (an existing directory or a link at its path
+  refused, never followed, so never with intermediate directories), nothing left behind on a failed write, and Z129's
+  replacement of a non-directory at the folder's path
   ("Adversarial: staging files"), replacing the file-protection options `ExportModel.stage(options:)` and
   `EmergencyKitModel.stagePDF(options:render:)` take today (slice 4b); the Emergency Kit renderer hands over
   `SecureBytes` through `SecureBytes(wiping: NSMutableData)`, so its wipe (Z84, Z134) survives, and the `.standard`
@@ -4878,8 +4880,9 @@ per platform, the Linux one the swift.org release of what CI's Xcode reports.
   the shipped `HTTPTransport`, today's exchange with today's hardening: TLS 1.2 at least, no connectivity waiting, no
   pipelining, `protocolClasses` exactly its own, no added headers or proxy dictionary), `AppleFileAttributePolicy`, and
   the production composition (slice 4b): one factory whose
-  `services(container:keychainService:keychainAccessGroup:configuration:)` builds every vault service, the Keychain
-  included, and whose `stagingFiles(temporaryDirectory:)` returns the staging files alone, under the directory given,
+  `services(container:keychainService:keychainAccessGroup:configuration:hygiene:)` builds every vault service, the
+  Keychain included, and the hygiene settings from plain options (never settings that carry services), and whose
+  `stagingFiles(temporaryDirectory:)` returns the staging files alone, under the directory given,
   for the sweep before any session, the views and the `--uitest` branch, which keeps its in-memory ports (the app
   builds the `@MainActor` sweeper over it, with its lock signal); a Keychain-taking entry point for package tests
   compiles only in `DEBUG` and is never called from `Apps/` (ADR 0012 D2 gives the signatures). Each of these services

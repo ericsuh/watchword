@@ -247,6 +247,7 @@ by hand (`assert-unsafe-confined.sh:15-16`), and no third-party code without an 
        public struct FileCreationOptions {
            public var writing: Data.WritingOptions                  // a file: its protection class, nothing else
            public var directoryAttributes: [FileAttributeKey: Any]  // a directory: its protection class
+           public init(writing: Data.WritingOptions, directoryAttributes: [FileAttributeKey: Any])
        }
 
        public protocol FileAttributePolicy: Sendable {
@@ -260,7 +261,10 @@ by hand (`assert-unsafe-confined.sh:15-16`), and no third-party code without an 
 
        A service calls `creationOptions` before it creates a file or directory and creates it with what comes back
        (a file with `writing`, a directory through `createDirectory(at:withIntermediateDirectories:attributes:)`),
-       then `apply` once it exists. `writing` never holds `.atomic` or `.withoutOverwriting`: those are the caller's
+       then `apply` once it exists. A service that sets attributes of its own merges them into what comes back
+       before creating: `FileDeviceLocalStore` adds `.posixPermissions: 0o700` to `directoryAttributes`
+       (`FileDeviceLocalStore.swift:193`, set again after creation at `:187`), a key the policy never returns, so
+       neither overrides the other. `writing` never holds `.atomic` or `.withoutOverwriting`: those are the caller's
        to choose, not the platform's (the policy's contract checks it), so no policy can turn an exclusive creation
        into an overwrite. **Files SQLite creates itself** (the database, `-wal`, `-shm`, a rollback `-journal`)
        cannot be announced one by one before they exist, nor created with options: each SQLite store announces its
@@ -344,30 +348,51 @@ by hand (`assert-unsafe-confined.sh:15-16`), and no third-party code without an 
      PDF"'s `written()` (`EmergencyKitDocumentTests.swift:38-40`) check them. With the options gone nothing else would
      require them, and review r6 probed what that costs (corelibs, Linux Swift 6.4.1): `NSData.write(to:options:)`
      without `.withoutOverwriting` follows a symbolic link at the target name and overwrites what it points to; with
-     it the write is refused (`EEXIST`). So `FileStagingFiles` writes with the policy's `writing` plus
-     `.withoutOverwriting`, never `.atomic` (whose temporary file is renamed over the name, replacing a link where an
-     exclusive creation refuses it), and the `StagingFiles` contract holds every implementation to:
-     - `refusesExistingFile`: with a regular file already at the staged name, `stage` throws and the file is
-       unchanged;
-     - `refusesLinkAtName`: with a symbolic link at the staged name, `stage` throws and the link's target is
-       unchanged, so nothing is written through it (the two together are exclusive creation, observed on disk rather
-       than read from the options);
-     - `leavesNothingOnFailure`: when the write throws, for those reasons or any other, the sub-folder `stage` made is
-       gone and nothing staged is added (today `:46-51`);
+     it the write is refused (`EEXIST`). So `FileStagingFiles` creates every staged file through one function,
+     `package func writeExclusively(_ contents: SecureBytes, to url: URL, purpose: StagingPurpose) throws`, which
+     `stage` calls once the sub-folder exists: it announces `url` to the policy and writes with the policy's `writing`
+     plus `.withoutOverwriting`, never `.atomic` (whose temporary file is renamed over the name, replacing a link where
+     an exclusive creation refuses it). It is the production write path made visible to the package so that a test can
+     reach it, not a seam that changes behaviour, and it is listed all the same in `assert-unsafe-confined.sh`'s
+     `test_hooks` (the name) and `hook_lines` (its definition and its one call, in `stage`) from slice 4b, as CLAUDE.md
+     asks of a `package` member tests call (Z168, Z172), so no other line in `Sources/` or `Apps/` can call it. A test
+     cannot reach the write through `stage`: the sub-folder is created with `withIntermediateDirectories: false`
+     (`StagingFolder.swift:43`), so planting at the staged name means creating the sub-folder first, and `stage` then
+     throws at the `mkdir` (review r7 probed it, corelibs, Linux Swift 6.4.1: Cocoa error 516, `EEXIST`) before any
+     write, whatever the write's options. The contract reaches the write through its factory, which returns the
+     implementation and its write function (`FileStagingFiles`' run, in the common services' test target, passes
+     `writeExclusively`; `WatchwordTestSupport` imports no service module, D1). It holds every implementation to:
+     - `refusesExistingFile`: with a regular file already at a URL in a directory the test made, the write function
+       throws and the file is unchanged;
+     - `refusesLinkAtName`: with a symbolic link there, the write function throws, the link is still a link and its
+       target is unchanged, so nothing is written through it (the two together are exclusive creation, observed at
+       the write itself rather than read from the options);
+     - `createsFolderExclusively`: with a directory, or a symbolic link to a directory elsewhere, already at the
+       sub-folder's path (which the scripted name source tells the test), `stage` throws, nothing is written into
+       either, and the link is left as it was: the sub-folder is created with `withIntermediateDirectories: false`
+       and never followed (today `:43`). Relaxing that to `true` is forbidden: review r7's probe showed that creating
+       intermediate directories (`mkdir -p`) succeeds over a symbolic link to a directory, so the plaintext would land
+       in a directory the adversary chose, and over an existing directory, which the adversary may be able to read;
+     - `leavesNothingOnFailure`: when the write throws, nothing is left under the folder that was not there before
+       (no file, and not the sub-folder `stage` made; today `:46-51`). The test makes the write fail portably, as
+       root too, with a name of 256 bytes, one past `NAME_MAX` on Linux and on APFS: the sub-folder's creation never
+       sees it and the file's creation refuses it (`ENAMETOOLONG`), and the naming rule does not shorten a name
+       (`safeName`, `:120-123`; a `StagingLayout` that ever does makes the test use its limit plus one);
      - `replacesNonDirectoryFolder` (Z129): with a file, or a symbolic link to a directory elsewhere, at the folder's
        path, `stage` removes it, makes a real directory and writes nothing through the link (today `prepareFolder`,
        checked by "Screen models: staged files", `StagingTests.swift:101`);
      - and it writes exactly the bytes, keeps no reference to them, removes only its own (`remove`, and `sweep`'s
        earlier folders), and asks before creating (above).
 
-     The first four are adversarial obligations: **"Adversarial: staging files"** (no prefix, every platform; listed
+     The first five are adversarial obligations: **"Adversarial: staging files"** (no prefix, every platform; listed
      in `adversarial-suites.txt` from slice 4b) runs them against every `StagingFiles` implementation that
      `contract-runs.txt` lists at its location, each test's doc comment naming the adversary who can write the
      temporary directory (A8 of `docs/02-architecture.md` §2, or another program in an unsandboxed build's per-user
      temporary directory, as `StagingTests.swift:95-100` states). An exclusive-creation test stays where `written()`
-     was: "Emergency Kit PDF" stages the renderer's `SecureBytes` through `FileStagingFiles` over
-     `AppleFileAttributePolicy` (purpose `emergencyKit`) with a scripted name source, checks the page, and checks that
-     staging again at the same name throws; the screen-model test that read the options
+     was: "Emergency Kit PDF" writes the renderer's `SecureBytes` with `FileStagingFiles.writeExclusively` over
+     `AppleFileAttributePolicy` (purpose `emergencyKit`) to a URL in a directory the test made, checks the page, then
+     writes again to the same URL and checks that it throws and the page is unchanged (staging twice under one
+     scripted name would throw at the sub-folder, before the write); the screen-model test that read the options
      (`EmergencyKitScreenTests.swift:77-79`) checks instead that the model stages with purpose `emergencyKit`.
 
      **The contents are borrowed**: the implementation reads them once, writes them through
@@ -395,10 +420,14 @@ by hand (`assert-unsafe-confined.sh:15-16`), and no third-party code without an 
      `SecureBytes(wiping:)` zeroes an `NSMutableData` a second reference holds, that `EmergencyKitModel` zeroises the
      PDF after `StagingFiles` returns and after it throws, and that the common `StagingFiles` writes exactly the bytes
      and keeps no reference; its Apple half, "Adversarial: Emergency Kit staging, renderer" (`darwin:`, whole-file
-     guarded), checks through a package-level render hook that the renderer's own buffer is zero once `pdf(for:)`
-     returns. Today no test checks the wipe at all: "Emergency Kit PDF"'s `written()`
-     (`Tests/WatchwordPlatformTests/EmergencyKitDocumentTests.swift:26-41`) checks the write path and
-     `withoutOverwriting`, and keeps its exclusive-creation check over `StagingFiles` (above).
+     guarded), checks that the renderer's own buffer is zero once `pdf(for:)` returns, through a `package` overload,
+     `pdf(for:observingBuffer:)`, whose closure parameter is handed the renderer's `NSMutableData` before it is wiped,
+     so the test keeps a reference and reads it after the call; `pdf(for:)` calls it with a closure that does nothing.
+     It is a parameter, never stored state: a stored hook would need `nonisolated(unsafe)` or `@unchecked`, which
+     `assert-unsafe-confined.sh:70` refuses outside `SecureMemory`. Slice 4b lists it in `test_hooks` and its
+     definition and its one call in `hook_lines`. Today no test checks the wipe at all: "Emergency Kit PDF"'s
+     `written()` (`Tests/WatchwordPlatformTests/EmergencyKitDocumentTests.swift:26-41`) checks the write path and
+     `withoutOverwriting`, and keeps its exclusive-creation check over `writeExclusively` (above).
 
 3. **`WatchwordAppleServices`**, today's `WatchwordPlatform` renamed (slice 4a, with its test target): Apple only.
    `SystemKeychainStore`, `LocalAuthenticationGate`, `CoordinatedFileSyncTransport`, `CloudKitTransport` with
@@ -745,7 +774,10 @@ record store), not by the library under it; Foundation's values (`Date`, `Data`,
     today's whole-file-guarded test files ("CloudKit transport", "Coordinated iCloud Drive transport", "Emergency Kit
     PDF", "System Keychain store" and "URLSession HTTP client", all in `WatchwordPlatformTests`), and each later slice
     adds its own: in 4b, `darwin: Apple file attribute policy` (the purpose mapping) and
-    `darwin: URLSession transport` (its configuration test); in 5, `darwin: Production composition` (the composition
+    `darwin: URLSession transport` (its configuration test), and 4b removes `darwin: URLSession HTTP client` in the
+    commit that divides that suite (*The network*): the client's half runs everywhere, unguarded, and the transport's
+    is `URLSession transport`, so the macOS `test` never looks for a name no suite carries (as
+    `adversarial-suites.txt:31` is renamed, below); in 5, `darwin: Production composition` (the composition
     test and its smoke path);
   - contract runs by their `contract-ran:` lines, above.
 
@@ -777,7 +809,8 @@ record store), not by the library under it; Foundation's values (`Date`, `Data`,
     public enum ProductionComposition {
         /// The app and the extensions: every vault service, the Keychain built here.
         public static func services(
-            container: URL, keychainService: String, keychainAccessGroup: String?, configuration: VaultConfiguration
+            container: URL, keychainService: String, keychainAccessGroup: String?, configuration: VaultConfiguration,
+            hygiene: HygieneOptions?
         ) throws -> ProductionServices
         /// The staging files alone, in a folder under `temporaryDirectory`: the sweep before any session, the views'
         /// exports, and the `--uitest` branch.
@@ -785,9 +818,18 @@ record store), not by the library under it; Foundation's values (`Date`, `Data`,
         #if DEBUG
             /// Package tests only: every vault service over the Keychain given.
             public static func services(
-                container: URL, keychain: any KeychainStore, configuration: VaultConfiguration
+                container: URL, keychain: any KeychainStore, configuration: VaultConfiguration,
+                hygiene: HygieneOptions?
             ) throws -> ProductionServices
         #endif
+    }
+    public struct HygieneOptions: Sendable {  // WatchwordKit, beside HygieneSettings: plain values, no service
+        public var userAgent: HygieneUserAgent
+        public var policy: HygienePolicy
+        public var scanPolicy: ScanPolicy
+        public var cacheCapacity: Int
+        public var cacheMaximumBytes: Int
+        public var limits: TransportHTTPClient.Limits  // the client's, and the transport's timeouts
     }
     public struct ProductionServices {  // the session, the device-local store, the marker
         public let session: VaultSession
@@ -796,12 +838,22 @@ record store), not by the library under it; Foundation's values (`Date`, `Data`,
     }
     ```
 
-    `services(container:keychainService:keychainAccessGroup:configuration:)` builds `SystemKeychainStore` itself
-    (`AppEnvironment` constructs it today, `:121-127`), `LocalAuthenticationGate`, the SQLite stores,
+    `services(container:keychainService:keychainAccessGroup:configuration:hygiene:)` builds `SystemKeychainStore`
+    itself (`AppEnvironment` constructs it today, `:121-127`), `LocalAuthenticationGate`, the SQLite stores,
     `AppleFileAttributePolicy` for the family it was compiled for, the `AppContainer` stores (`FileDeviceLocalStore` at
-    `Sources/WatchwordPlatform/AppContainer.swift:33`, `FileSyncStoreMarker` at `:42`), and `URLSessionTransport` with
-    `TransportHTTPClient` over it, both from one `TransportHTTPClient.Limits` (D1, *The network*), once production
-    constructs a hygiene client (today nothing does: the production branch passes no hygiene settings).
+    `Sources/WatchwordPlatform/AppContainer.swift:33`, `FileSyncStoreMarker` at `:42`), and, when `hygiene` is given,
+    `HygieneSettings` from it: `URLSessionTransport` with `TransportHTTPClient` over it, both from the options' one
+    `TransportHTTPClient.Limits` (D1, *The network*), and that same `FileDeviceLocalStore` as its local store. It takes
+    plain options because the settings carry services: `VaultConfiguration.hygiene` is a `HygieneSettings?`
+    (`Sources/WatchwordKit/VaultSession.swift:33`) whose fields and initialiser require an `http: any HTTPClient` and
+    a `localStore: any DeviceLocalStore` (`VaultSession+Hygiene.swift:12-15`, `:36-49`), so an app that built them would
+    construct services outside the factory. The factory throws if the `configuration` it is given already holds
+    `hygiene`, and sets it itself; today the production branch passes no hygiene settings, and the app passes `nil`
+    until milestone 6 configures hygiene. Sync follows the same rule when production syncs (milestone 3's open work,
+    `AppEnvironment.swift:17-18`): `SyncSettings` carries its state store and transport (`VaultSession.swift:53-56`),
+    so it is never passed in; the factory gains a `sync: SyncOptions?` parameter of plain values (which transport, its
+    container or folder, the `SyncConfiguration`) and builds `SyncSettings` over `SQLiteSyncStateStore` beside the
+    record store and the transport named, both entry points growing alike.
     `stagingFiles(temporaryDirectory:)` returns only the staging files, over `AppleFileAttributePolicy`, in a folder
     under the directory it is given: the app passes `FileManager.default.temporaryDirectory`, as
     `StagingFolder.standard` does today (`StagingFolder.swift:26-31`), and the composition test a directory of its own,
@@ -1213,8 +1265,9 @@ change may not move code away from them.
   `#if os(Linux)` on `CorelibsURLSessionTransport`'s file (D1), whose unconditional `import FoundationNetworking`
   exists on Linux only. The rest of that module compiles and runs on macOS too, and a second guarded file there
   amends this list.
-- **Test sources** (`WatchwordTestSupport`, the two other test-support targets that are portable, and the test targets
-  of the core, the common services, `WatchwordLinuxServices` and `SecureMemory`, plus `WatchwordAdversarialTests`)
+- **Test sources** (`WatchwordTestSupport`, the other portable test-support target,
+  `WatchwordCommonServicesTestSupport`, and the test targets of the core, the common services,
+  `WatchwordLinuxServices` and `SecureMemory`, plus `WatchwordAdversarialTests`)
   are held to the same refusal, with three forms the allowlist may admit, per file, each entry naming the path, the
   line's exact text and its reason:
   - `#if DEBUG` around the test of a `DEBUG` seam (today `AdversarialBandStashTests.swift:294`);
@@ -1578,20 +1631,23 @@ they describe. All assume the Xcode 27 floor (the Xcode 16 change lands first). 
      `FileStagingFiles` and `StagingLayout` in place of `StagingFolder`, `StagingSweeper` over the port,
      `Data.WritingOptions` out of `ExportModel.stage` and `EmergencyKitModel.stagePDF`, both staging borrowed
      `SecureBytes` (zeroised by the caller when done: a `defer`, and `discardFile()`), the Emergency Kit renderer
-     handing over `SecureBytes` through `SecureBytes(wiping: NSMutableData)`, "Emergency Kit PDF"'s exclusive-creation
-     test over `StagingFiles`, and "Adversarial: staging files" and the two "Adversarial: Emergency Kit staging" suites;
+     handing over `SecureBytes` through `SecureBytes(wiping: NSMutableData)` with its `package` overload
+     `pdf(for:observingBuffer:)`, `FileStagingFiles.writeExclusively` (both registered in `test_hooks` and
+     `hook_lines`), "Emergency Kit PDF"'s exclusive-creation test over `writeExclusively`, and "Adversarial: staging
+     files" and the two "Adversarial: Emergency Kit staging" suites;
      `FileCreationAudit` and `RecordingFileAttributePolicy`, for the `StagingFiles` contract now and the other
      consuming contracts in 5; the production
-     composition factory in the Apple services, its `DEBUG`-only Keychain entry point and
-     `stagingFiles(temporaryDirectory:)`, with the `.standard` defaults removed and every call site D2 lists moved to
-     it; `HTTPTransport` in `WatchwordHygiene` with its contract, `ScriptedHTTPTransport` and the one `StubURLProtocol`
-     in `WatchwordTestSupport`, `TransportHTTPClient` taking the client's logic, `URLSessionTransport` in the Apple
-     services with today's hardening, its timeouts from the client's `Limits` and its configuration test,
-     `HTTPTransportError` and the client's mapping of it, `CorelibsURLSessionTransport` in
+     composition factory in the Apple services (taking `HygieneOptions`, never `HygieneSettings`), its `DEBUG`-only
+     Keychain entry point and `stagingFiles(temporaryDirectory:)`, with the `.standard` defaults removed and every
+     call site D2 lists moved to it; `HTTPTransport` in `WatchwordHygiene` with its contract, `ScriptedHTTPTransport`
+     and the one `StubURLProtocol` in `WatchwordTestSupport`, `TransportHTTPClient` taking the client's logic,
+     `URLSessionTransport` in the Apple services with today's hardening, its timeouts from the client's `Limits` and
+     its configuration test, `HTTPTransportError` and the client's mapping of it, `CorelibsURLSessionTransport` in
      `WatchwordLinuxServices` over `LockedValue` in its one guarded file, the macOS HTTP suites run unchanged before and
      after the split, the contract run on both platforms (the Linux reported redirect declared `unmet`, an exit test
      matching corelibs' message), and the adversarial suite divided into "Adversarial: HTTP client" and the two
-     transport suites (D8.1); the other D7 seams (the injectable clock, `AutoLockSettings.default(for:)`, the capability
+     transport suites (D8.1), with `required-suites.txt`'s `darwin: URLSession HTTP client` removed in the same commit;
+     the other D7 seams (the injectable clock, `AutoLockSettings.default(for:)`, the capability
      cast) and `AutoSyncDriver.systemSleep`'s clock (D8.6 #2).
    - **4c. Store semantics.** `StoreChange.plan` and the sync-state decisions as core functions (D8.5), with the
      contract obligations that pin them.
