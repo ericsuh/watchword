@@ -40,7 +40,7 @@ mise-tasks/                Build, test, audit and app tasks behind `mise run` (C
 
 ## Building and testing
 
-Requires Xcode 16.4 or newer (Xcode 26 for the strict-memory-safety job) and
+Requires Xcode 27.0 or newer (Swift 6.4) and
 [mise](https://mise.jdx.dev). CI runs these same tasks, so a failing check reproduces locally with
 the command in its step name.
 

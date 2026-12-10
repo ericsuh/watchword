@@ -52,7 +52,7 @@ mise run fmt                                           # swift format --in-place
 mise run audit                                         # dependency, unsafe, strict-build, action-pin, mise-pin, known-flakes tripwires
 mise run audit:known-flakes                            # fails on a known-flakes entry more than 14 days old (offline: by its date)
 mise run audit:actions                                 # every `uses:` a 40-hex SHA; reads the workflows as YAML and refuses what it cannot read
-mise run build:strict                                  # -strict-memory-safety, warnings as errors; skips before Swift 6.2
+mise run build:strict                                  # -strict-memory-safety, warnings as errors
 
 # Apps (macOS only; mirrors the app-tests CI job). Each regenerates the project from Apps/project.yml first.
 mise run app:generate                                  # xcodegen; refuses an XcodeGen other than mise.toml's
@@ -107,10 +107,17 @@ whose only entitlement is its own Keychain access group, so a free Personal Team
 command line (`--team` or `DEVELOPMENT_TEAM`), never in `Apps/project.yml`, and xcodebuild runs with
 `-allowProvisioningUpdates`. It sets `WATCHWORD_REQUIRE_KEYCHAIN`, so a missing entitlement fails instead of skipping.
 
-Requires Xcode 16.4+ (Xcode 26 for strict memory safety). Other developer tools come from the project-level
-`mise.toml`, never Homebrew or the global mise config; Swift and swift-format come from the selected Xcode. CI runs the same matrix: Xcode 16.4 on
-macOS 15 and Xcode 27.0 on macOS 27 (the `xcode-27` runner; GitHub keys macOS images by Xcode major, so there is
-no `macos-27` label).
+Requires Xcode 27.0+ (Swift 6.4). Xcode 16 and Swift 6.0/6.1 are not supported (dropped 2026-12-10, by the owner's
+decision to support only Xcode 27 and its Swift): there is no floor leg, no fallback for compilers that predate
+SE-0458's `unsafe`, and code written around their type checker (typed steps, `Sendable` results) keeps its form but is
+no longer a rule for new code. Both manifests declare `swift-tools-version: 6.2`, not 6.4: CodeQL's default setup builds
+the package on GitHub's standard macOS image, whose default Xcode is 26.x (Swift 6.2/6.3), and a 6.4 manifest would fail
+`Analyze (swift)` there (docs/07-supply-chain.md §3.4). 6.2 excludes every compiler older than SE-0458 (6.0/6.1); Swift
+6.2/6.3 (Xcode 26) can still build the package but are neither supported nor tested. Raising the toolchain does not
+raise the deployment targets (macOS 14, iOS 17). Other developer tools come from the project-level `mise.toml`, never
+Homebrew or the global mise config; Swift and swift-format come from the selected Xcode. CI runs the same toolchain:
+Xcode 27.0 on macOS 27 (the `xcode-27` runner; GitHub keys macOS images by Xcode major, so there is no `macos-27`
+label).
 
 ### Xcode MCP server (local macOS sessions only)
 
@@ -147,8 +154,9 @@ server, and the base image cannot be replaced. So in a cloud session:
   evidence about the logic, not about what ships. Push the branch and
   dispatch `.github/workflows/mac-run.yml` on it (`mise run ci:gate`, `docs/09-cloud-sessions.md` §5) to compile and
   test it on a macOS runner; until a run passes, say so rather than reporting a layer as verified.
-- The toolchain is Swift 6.4, newer than the Xcode 16.4 CI leg. A clean cloud build is not evidence
-  that leg passes.
+- The toolchain is Swift 6.4.1 (`.swift-version`), the same language version as Xcode 27.0's Swift 6.4.0 but not the
+  same compiler build, and without CryptoKit or the Apple SDKs. A clean cloud build is evidence about the portable
+  code, not that the macOS CI jobs pass.
 
 If an agent needs the real toolchain, the answer is Remote Control on a Mac (`claude
 --remote-control`), not a cloud session — that is the only arrangement with `xcodebuild`, a
@@ -1323,11 +1331,15 @@ directions are tested; keep both when adjusting constants.
   `.github/scripts/assert-unsafe-confined.sh` tripwire (a marked construct would compile anywhere, and
   `@_silgen_name`-style bindings are not flagged by the compiler at all). No symlinks or non-Swift files
   under `Sources/`, no custom target paths, no experimental features (`assert-no-dependencies.sh`). Inside
-  `SecureMemory`, every unsafe construct is marked `unsafe (expression)` — **with the space**: Swift 6.2+
-  parses it as the keyword, and on Swift 6.0/6.1 it is a call to the stand-in in `UnsafeMarker.swift`.
-  An outer `unsafe` does not cover closure bodies; mark each level. Calls to stdlib `withUnsafe*` are
-  flagged by Swift 6.3 but not 6.4, so pass a method reference (`src.withUnsafeBytes(dst.copyMemory(from:))`)
-  to keep the marker necessary on both.
+  `SecureMemory`, every unsafe construct is marked with the `unsafe` keyword (SE-0458): `unsafe (expression)`, the
+  form the module uses throughout, or `unsafe expression`, which Swift 6.4 parses the same way. Never
+  `unsafe(expression)` without the space: that parses as a call to a function named `unsafe`, and since the Swift
+  6.0/6.1 stand-in (`UnsafeMarker.swift`) was removed with those compilers, there is none, so it fails the build
+  ("cannot find 'unsafe' in scope") — loudly, which is the safe failure.
+  An outer `unsafe` does not cover closure bodies; mark each level. Calls to stdlib `withUnsafe*` were
+  flagged by Swift 6.3 (Xcode 26, not supported) but are not by 6.4, so the module passes a method reference
+  (`src.withUnsafeBytes(dst.copyMemory(from:))`), which keeps the marker necessary whichever way a compiler
+  classifies the call; keep that form.
 - `WatchwordMatching` deliberately does not import AuthenticationServices; it mirrors
   `ASCredentialServiceIdentifier` with its own `ServiceIdentifier` so the logic is testable under
   plain `swift test`. Keep core modules platform-independent; adapters belong in `Apps/`.
@@ -1508,7 +1520,7 @@ claiming a layer is covered.
 
 ## CI
 
-`.github/workflows/ci.yml` — `package-tests` (2-runner matrix), `adversarial-tests`,
+`.github/workflows/ci.yml` — `package-tests` (one job, Xcode 27.0 on `xcode-27`), `adversarial-tests`,
 `strict-memory-safety`, `lint` (swift-format, the script tests, and the action-pinning, mise-pin and known-flakes
 audits), `app-tests` (a macOS leg and four iOS-simulator legs, each a group of UI-test classes
 passed to `app:test` as `--only-testing`/`--skip-testing`), `release-build` (`app:release` for macOS and the iOS
@@ -1543,7 +1555,8 @@ and a count past nine, every job's line once in the log and all in the job summa
 has seen superseded, never says "every other job succeeded" when none did, and the verdict stays red whatever it finds
 (`docs/08-repository-hardening.md` §5). A job or matrix leg added, renamed or removed in `ci.yml` is added to
 `EXPECTED` and `needs:` in the same change; `test_required_checks.py` fails until it is. Everything Xcode-, AppKit- or
-screen-dependent runs on `xcode-27`; only the Xcode 16.4 floor leg stays on `macos-15`. Each step after checkout and Xcode selection is
+screen-dependent runs on `xcode-27`, and since the Xcode 16.4 / macOS 15 floor leg was dropped (2026-12-10) so does
+every other macOS job: none uses `macos-15`. Each step after checkout and Xcode selection is
 `mise run <task>`; put new CI logic in a task, not inline in a workflow. `security-nightly.yml` — long randomised
 runs, the libFuzzer harness in `Fuzz/` (`mise run fuzz`), and the audit that every `uses:` is a 40-hex
 commit SHA, which also gates pull requests in `lint`. `mac-run.yml` — dispatch-only, one gate on one branch on a macOS runner (`mise run ci:gate`), so a cloud

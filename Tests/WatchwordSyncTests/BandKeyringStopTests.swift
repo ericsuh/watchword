@@ -1052,8 +1052,8 @@ struct BandRefusalEpochLayoutTests {
         // keyring ‖ 0xFE ‖ inputs is `1 FE FE 5` both ways.
         let first = BandSyncEngine.refusalEpoch(keyring: [1], inputs: [0xFE, 5], admission: [7])
         let second = BandSyncEngine.refusalEpoch(keyring: [1, 0xFE], inputs: [5], admission: [7])
-        // Both sides typed: with only the right side cast, Swift 6.1 (Xcode 16.4) failed this check while printing
-        // equal values for both sides.
+        // Both sides typed: with only the right side cast, Swift 6.1 (Xcode 16.4, no longer supported) failed this
+        // check while printing equal values for both sides.
         let firstBytes: [UInt8] = [1] + [0xFE] + [0xFE, 5]
         let secondBytes: [UInt8] = [1, 0xFE] + [0xFE] + [5]
         #expect(firstBytes == secondBytes)

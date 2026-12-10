@@ -4,7 +4,11 @@
 `needs.*.result`, and a matrix job's result turned out not to be its legs' together: in run 44175108735 the Xcode 16.4
 leg of the package tests was cancelled by the platform after 33 minutes without a runner, having run no step, the
 matrix job's result was still `success`, and the gate went green (docs/06-adversarial-review.md Z119). The step tested
-here asks the API for every job of the run attempt instead, and holds them to a list of the jobs it expects."""
+here asks the API for every job of the run attempt instead, and holds them to a list of the jobs it expects.
+
+The Xcode 16.4 leg was dropped with Xcode 16 (2026-12-10), and `package-tests` is one job now; the runs below are
+replayed as they would list today's jobs, that leg left out, and the cancelled leg the tests play is the package
+tests' remaining job."""
 
 import itertools
 import json
@@ -24,7 +28,7 @@ AUDIT = os.path.join(support.ROOT, ".github", "scripts", "yaml-audit.py")
 STEP = "Fail unless every job of this run succeeded"
 REPO = "ericsuh/watchword"
 LISTING = f"repos/{REPO}/actions/runs/44175108735/attempts/1/jobs?per_page=100"
-CANCELLED_LEG = "Package tests (Xcode 16.4 / macOS 15)"
+CANCELLED_LEG = "Package tests (Xcode 27 / macOS 27)"
 # What the step asks when a job was cancelled: this attempt, then the runs of its branch of this workflow.
 ATTEMPT = f"repos/{REPO}/actions/runs/44175108735/attempts/1"
 WORKFLOW_ID = 383674041
@@ -295,12 +299,12 @@ class RequiredChecksTests(support.ScriptTestCase):
 
     # Run 48088235848's gate, as its log lists the jobs (job 147608759775): a newer push cancelled every job while it
     # queued, and `Required checks` (`always()`) started before the jobs API had caught up, so four jobs were listed
-    # cancelled and eight still queued, none with a runner. The API lists all twelve cancelled since.
+    # cancelled and eight still queued, none with a runner. The API lists all twelve cancelled since. One of the four
+    # was the Xcode 16.4 leg, since dropped, so it is left out here: three cancelled and eight queued.
     RUN_48088235848 = (
         ("App tests (iOS simulator, the rest)", "completed", "cancelled"),
         ("App tests (iOS simulator, tour)", "queued", None),
         ("App tests (macOS)", "queued", None),
-        ("Package tests (Xcode 16.4 / macOS 15)", "completed", "cancelled"),
         ("Package tests (Xcode 27 / macOS 27)", "completed", "cancelled"),
         ("swift-format lint", "queued", None),
         ("Release build (iOS simulator)", "queued", None),
@@ -312,6 +316,7 @@ class RequiredChecksTests(support.ScriptTestCase):
     )
     # Run 48232841801's gate, from its log and annotations (job 148071589333, started 2026-12-09T05:27:25Z, head
     # bb8411c): eight queued and four cancelled, none with a runner; run 48236137266 of the branch had superseded it.
+    # The Xcode 16.4 leg, one of the four and since dropped, is left out.
     RUN_48232841801 = (
         ("Release build (iOS simulator)", "queued", None),
         ("App tests (iOS simulator, sharing and devices)", "queued", None),
@@ -323,16 +328,16 @@ class RequiredChecksTests(support.ScriptTestCase):
         ("Strict memory safety", "queued", None),
         ("Release build (macOS)", "completed", "cancelled"),
         ("swift-format lint", "queued", None),
-        ("Package tests (Xcode 16.4 / macOS 15)", "completed", "cancelled"),
         ("App tests (iOS simulator, the rest)", "queued", None),
     )
 
     def test_a_superseded_run_is_never_sent_to_be_run_again(self):
         """Run 48088235848: a newer push cancelled every job while it queued, and `Required checks` still ran
         (`always()`), seconds later, while the jobs API still listed eight of them queued and four cancelled, none
-        with a runner. None ran, so nothing "that ran succeeded", and a re-run would spend twelve macOS jobs on a
-        commit nobody wants and cancel the newer run in the same group. (Once the API caught up, every job lists as
-        one that never got a runner: `test_a_superseded_run_says_so_first`.)"""
+        with a runner (three cancelled here: the fourth was the Xcode 16.4 leg, since dropped). None ran, so nothing
+        "that ran succeeded", and a re-run would spend every macOS job on a commit nobody wants and cancel the newer
+        run in the same group. (Once the API caught up, every job lists as one that never got a runner:
+        `test_a_superseded_run_says_so_first`.)"""
         newer = self.run_entry(48088235999, "2026-11-17T21:30:00Z")
         result = self.check_with_runs(self.gate_listing(self.RUN_48088235848), [newer])
         self.assert_fails(
@@ -342,7 +347,7 @@ class RequiredChecksTests(support.ScriptTestCase):
             "run 48088235999 is the one that counts",
             "is not a job that passed",
         )
-        self.assertEqual(result.stdout.count(self.NEVER_RAN), 4)
+        self.assertEqual(result.stdout.count(self.NEVER_RAN), 3)
         self.assertEqual(result.stdout.count(self.NOT_STARTED), 8)
         self.assert_no_rerun_advice(result)
         self.assertNotIn(self.OTHERS_PASSED, result.stdout)

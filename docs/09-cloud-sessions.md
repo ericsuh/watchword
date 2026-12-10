@@ -250,9 +250,11 @@ the signer by fingerprint, because a keyserver lookup is not something the sessi
 carries. A verification failure is therefore never a keyserver problem; §3 says what the script does
 about one.
 
-Mind the compiler-version gap: a cloud session builds with Swift 6.4, while `ci.yml` also runs the
-Xcode 16.4 leg on macOS 15. Something can compile cleanly in a cloud session and still fail that
-older leg. Cloud-session green is a signal, not the gate — `ci.yml` is the gate.
+Mind the platform gap: a cloud session builds with Swift 6.4.1 on Linux, and `ci.yml` builds with Xcode 27.0's Swift
+6.4.0 on macOS 27, the only toolchain the project supports since Xcode 16 was dropped (2026-12-10). The language
+version is the same, so the old worry (code that compiles on 6.4 and fails an older compiler's type checker) is
+gone, but the compiler builds, the SDKs and CryptoKit still differ. Cloud-session green is a signal, not the gate —
+`ci.yml` is the gate.
 
 ## 5. Mac-only gates from a cloud session (`mac-run.yml`)
 
@@ -269,10 +271,10 @@ gates a merge; `ci.yml` does.
 | `appearance` | `light`, `dark` | `app:screenshots` only: `dark` captures the dark set |
 | `device` | `iphone`, `ipad` | `app:screenshots` with `ios` or `all` only: `ipad` captures on an iPad simulator |
 | `repeat` | empty, or 2 to 100 | `app:test` only: run the selected tests that many times, stopping at and failing on the first failure, with no retry (`app:test --repeat`). Empty runs them once, with the one retry `ci.yml` makes |
-| `xcode` | `27.0`, `16.4` | `xcode-27` (macOS 27), every gate; or `macos-15`, `ci.yml`'s oldest leg, `build` and `test` only |
+| `xcode` | `27.0` | `xcode-27` (macOS 27), every gate: the one Xcode `ci.yml` runs. The input stays so that a dispatch names its toolchain, and a later Xcode is one more choice |
 
 Each gate runs what its `ci.yml` job runs: `test` is the package-tests job (`audit:dependencies`, `build -v`,
-`test --coverage`), `build:strict` is the strict-memory-safety job (`build:strict --require`, then `audit:unsafe`),
+`test --coverage`), `build:strict` is the strict-memory-safety job (`build:strict`, then `audit:unsafe`),
 `lint` is the lint job (`lint`, then `test:scripts`, `audit:actions`, `audit:mise-pins` and
 `audit:known-flakes`), `app:release` is the release-build job (the Release configuration built and read for
 Debug-only facilities), and `build`, `test:adversarial` and `app:test` are their own job's step. The exceptions: a filtered `test`
@@ -284,9 +286,7 @@ wrote, refusals and crashes), in the nightly job's 90 minutes rather than 60, si
 about 83 (`docs/04-test-plan.md` §6.8); and `check` has no `ci.yml` job, being `mise.toml`'s local aggregate. A request
 that cannot mean what it says is refused before anything builds: a filter that starts with `-` or is given to a gate
 other than `test` and `app:test`, `app:test all` with a filter, `appearance` or `device` on any gate but
-`app:screenshots` (and `ipad` with `macos`), `repeat` on any gate but `app:test` or outside 2 to 100, and on Xcode
-16.4 any gate but `build` and `test`
-(16.4 cannot build `-strict-memory-safety` at all, and `ci.yml` runs everything else on 27.0). A filtered run that
+`app:screenshots` (and `ipad` with `macos`), and `repeat` on any gate but `app:test` or outside 2 to 100. A filtered run that
 executed no test fails too, where `swift test` and `xcodebuild` would report it as passing.
 
 The step is `mise run ci:gate <gate> --platform=<platform> --appearance=<appearance> --device=<device>

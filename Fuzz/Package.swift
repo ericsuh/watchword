@@ -1,4 +1,4 @@
-// swift-tools-version: 6.0
+// swift-tools-version: 6.2
 import PackageDescription
 
 // The libFuzzer harness for the parsers that face hostile bytes (docs/04-test-plan.md §6.8).
