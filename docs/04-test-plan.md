@@ -260,10 +260,13 @@ with password re-entry, import of 1PUX/CSV fixtures.
   their code, the scanned account, their invitation, the invitee a lookup finds) prints that line when it times out, so
   the reason reaches the test that waited for their reveal; and so does every failure of the step helpers (`reveal`,
   `tapWhenEnabled`, `waitForText`, `runHook`, through `failShowingHookStatus`, which reads the line only once the test
-  is failing). A wait on a screen with no line (the vault's members after they joined, the vaults list after joining
-  theirs) reads it from Settings after closing the screen. `runHook` (and `runPeerHook`, from any screen) reveals the
-  button as a form row (`.top` or `.below`, which every caller names and `runHook` requires, so the check for a row
-  under the top bar applies), waits for it to be enabled, reads the count, taps once, and waits for a report of a later
+  is failing). It reads the line without moving anything, so that the screen XCUITest records with the failure is the
+  one the step failed on: from the Done button of the account screen's sheet, or else of Settings, which carry the line
+  as their accessibility value (`AccessibilityID.Debug.DoneStatus`, the report, a line break, the words) wherever the
+  form is scrolled and on screens that draw no line (the vault's members after they joined, the vaults list after
+  joining theirs), or else from the line itself where it is drawn; a failure there scrolls, taps and closes nothing.
+  `runHook` (and `runPeerHook`, from any screen) reveals the button as a form row (`.top`, `.below` or `.either`, never
+  `.outsideForm`, which `runHook` refuses, so the check for a row under the top bar applies), waits for it to be enabled, reads the count, taps once, and waits for a report of a later
   run: none within 10 s is "the tap did not start it", a report of `failed` fails with the app's own words, and
   `started` that never ends fails as a hook that had not finished. It scrolls for the line only when the line is absent
   from the hierarchy after a run has begun (the button's count has risen), never for one that gave no snapshot or that

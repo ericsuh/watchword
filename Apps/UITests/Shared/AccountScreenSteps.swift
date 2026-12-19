@@ -642,7 +642,9 @@ extension XCUIApplication {
         /// The report, if it is of the run being waited for and has got as far as was asked.
         var report: AccessibilityID.Debug.HookReport?
         var description: String {
-            value.isEmpty && label.isEmpty ? "nothing (no status line)" : "'\(label)' (\(value))"
+            value.isEmpty && label.isEmpty
+                ? "nothing (no hook has run, or this screen has no Done button or status line)"
+                : "'\(label)' (\(value))"
         }
     }
 
@@ -700,69 +702,51 @@ extension XCUIApplication {
     }
 
     /// `waitForStep` for a step found by a predicate (`named` is what the failure calls it; `target`, its identifier
-    /// if it has one, for the tree), or on a screen that has no status line (`statusIn: .settings`: a vault's members,
-    /// the vaults list), where the line is read from Settings once the wait has failed.
+    /// if it has one, for the tree).
     func waitForStep(
         _ step: XCUIElement, named name: String, target: String? = nil, within timeout: TimeInterval,
-        statusIn place: HookStatusPlace = .screen, file: StaticString = #filePath, line: UInt = #line
+        file: StaticString = #filePath, line: UInt = #line
     ) {
         guard !step.appears(within: timeout) else { return }
         failShowingHookStatus(
-            "\(name) did not appear within \(Int(timeout)) s", tree: "step \(name)", target: target, statusIn: place,
-            file: file, line: line)
-    }
-
-    /// Where a failure reads the UI-test status line: on the screen shown (the line is the last row of a sharing
-    /// screen, and of Settings' hook section), or in Settings, for an account screen that has none.
-    enum HookStatusPlace {
-        case screen
-        case settings
+            "\(name) did not appear within \(Int(timeout)) s", tree: "step \(name)", target: target, file: file,
+            line: line)
     }
 
     /// Fails the test with `message`, the element tree attached first (`reason`, `target`), and the UI-test status line
     /// as it reads now (`hookStatusNow`): every step helper fails this way (`reveal`, `tapWhenEnabled`, `waitForText`,
     /// `waitForStep`, `runHook`), so that in a vault sharing code flow no wait fails without saying how the last hook
     /// ended and whether the household member's screen stopped looking (docs/04-test-plan.md §5). Asked only once the
-    /// test is failing, so it costs a passing step nothing; on a screen with no line it says so.
+    /// test is failing, so it costs a passing step nothing. Nothing is scrolled, tapped or closed on the way: the
+    /// screen XCUITest records with the failure is the one the step failed on (review of PR #32, round 10).
     func failShowingHookStatus(
-        _ message: String, tree reason: String, target: String?, statusIn place: HookStatusPlace = .screen,
-        file: StaticString = #filePath, line: UInt = #line
+        _ message: String, tree reason: String, target: String?, file: StaticString = #filePath, line: UInt = #line
     ) {
         attachTree(reason, target: target)
-        let status: HookStatus
-        switch place {
-        case .screen: status = hookStatusNow(towardsEnd: true)
-        case .settings: status = hookStatusInSettings()
-        }
-        XCTFail("\(message); the UI-test status line reads \(status.description)", file: file, line: line)
+        XCTFail("\(message); the UI-test status line reads \(hookStatusNow().description)", file: file, line: line)
     }
 
-    /// The UI-test status line as it reads now, for a failure's message: scrolled to, at most four times, if the form
-    /// has not built it (harmless once the test is failing), towards the form's end (a sharing screen's line) or back
-    /// (Settings', at its top), and nothing if no hook has drawn it.
-    private func hookStatusNow(towardsEnd: Bool) -> HookStatus {
-        let line = staticTexts[AccessibilityID.Debug.peerStatus].firstMatch
-        for _ in 0..<4 where !line.isPresent {
-            scroll(towardsEnd: towardsEnd, to: AccessibilityID.Debug.peerStatus)
-        }
+    /// The UI-test status line as it reads now, for a failure's message, from where it is already in the hierarchy,
+    /// moving nothing: the Done button of the account screen's sheet, or else Settings' (each carries the line as its
+    /// value, `AccessibilityID.Debug.DoneStatus`, wherever the form is scrolled), or else the line itself if it is
+    /// drawn. Nothing on a screen with none of them (an editor, the unlock screen), which the message says.
+    private func hookStatusNow() -> HookStatus {
         var status = HookStatus()
-        if line.isPresent, let snapshot = try? line.snapshot() {
+        for done in [buttons[AccessibilityID.screenDone].firstMatch, buttons["settings.done"].firstMatch]
+        where done.isPresent {
+            guard let snapshot = try? done.snapshot(),
+                let carried = AccessibilityID.Debug.DoneStatus(value: (snapshot.value as? String) ?? "")
+            else { continue }
+            status.label = carried.line
+            status.value = carried.report
+            return status
+        }
+        let shown = staticTexts[AccessibilityID.Debug.peerStatus].firstMatch
+        if shown.isPresent, let snapshot = try? shown.snapshot() {
             status.label = snapshot.label
             status.value = (snapshot.value as? String) ?? ""
         }
         return status
-    }
-
-    /// The status line as Settings shows it, for a failure on an account screen that has none: the screen's sheet is
-    /// closed first with its Done button, if it has one, without failing if it does not close (the test is failing
-    /// already, and the message is this failure's), then the line is read at the top of Settings.
-    private func hookStatusInSettings() -> HookStatus {
-        let done = buttons[AccessibilityID.screenDone].firstMatch
-        if done.isPresent, done.canBeHit {
-            done.click()
-            _ = done.disappears(within: 5)
-        }
-        return hookStatusNow(towardsEnd: false)
     }
 
     /// Whether a hook run has begun since `button` said `runs`: its value, the launch's count of runs, has risen. A

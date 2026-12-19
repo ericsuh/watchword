@@ -285,6 +285,29 @@ enum AccessibilityID {
                     self.hook == hook && run > runs
                 }
             }
+
+            /// The status line as the Done buttons carry it (Settings' `settings.done` and an account screen's
+            /// `screenDone`), as their accessibility value: the run's report (`HookReport.value`, or nothing), a line
+            /// break, then the line's words, "UI test:" first; an empty value until a hook has run in this launch. A
+            /// toolbar button is in the hierarchy wherever the form is scrolled, so a failing step reads the line there
+            /// without moving or closing the screen before its failure is recorded (docs/04-test-plan.md §5).
+            struct DoneStatus: Equatable, Sendable {
+                let report: String
+                let line: String
+
+                init(report: String, line: String) {
+                    self.report = report
+                    self.line = line
+                }
+
+                /// Parses a Done button's value; `nil` for one with no line break (no hook has run, or not this form).
+                init?(value: String) {
+                    guard let cut = value.firstIndex(of: "\n") else { return nil }
+                    self.init(report: String(value[..<cut]), line: String(value[value.index(after: cut)...]))
+                }
+
+                var value: String { "\(report)\n\(line)" }
+            }
         #endif
     }
 }

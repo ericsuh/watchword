@@ -94,6 +94,9 @@ struct SettingsView: View {
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }.accessibilityIdentifier("settings.done")
+                        #if DEBUG
+                            .modifier(UITestStatusOnDone())
+                        #endif
                 }
             }
             .alert("Enter your account password", isPresented: $askingPassword) {
@@ -271,6 +274,21 @@ struct SyncNoticeActionButton: View {
                     .accessibilityIdentifier(AccessibilityID.Debug.peerStatus)
                     .accessibilityValue(app.uiTestHookReport?.value ?? "")
             }
+        }
+    }
+
+    /// The status line on a Done button, as its accessibility value (`AccessibilityID.Debug.DoneStatus`), the same
+    /// words and report as `UITestHookStatus` shows: a failing step reads it from there, without scrolling the form or
+    /// closing the sheet (docs/04-test-plan.md §5). Nothing drawn, so the screen looks as it does without it.
+    struct UITestStatusOnDone: ViewModifier {
+        @Environment(AppModel.self) private var app
+
+        func body(content: Content) -> some View {
+            content.accessibilityValue(
+                app.uiTestStatusLine.map {
+                    AccessibilityID.Debug.DoneStatus(report: app.uiTestHookReport?.value ?? "", line: "UI test: \($0)")
+                        .value
+                } ?? "")
         }
     }
 

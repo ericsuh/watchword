@@ -25,7 +25,7 @@ final class VaultSharingTests: XCTestCase {
         ).firstMatch
         // On a timeout, the status line (read from Settings, since the vault's screen has none) says how the last
         // hook ended.
-        app.waitForStep(member, named: "a member of \(vault)", within: 15, statusIn: .settings)
+        app.waitForStep(member, named: "a member of \(vault)", within: 15)
         let shown = app.descendants(matching: .any).matching(
             NSPredicate(format: "identifier BEGINSWITH %@ AND identifier ENDSWITH %@", "vault.member.Member ", ".role")
         ).firstMatch
@@ -192,7 +192,7 @@ final class VaultSharingTests: XCTestCase {
         app.syncNow(expecting: ".")
         app.openScreen(AccessibilityID.Settings.vaults)
         let joinedRow = AccessibilityID.Vaults.row("Shared by the household member")
-        app.waitForStep(app.element(joinedRow), named: joinedRow, target: joinedRow, within: 20, statusIn: .settings)
+        app.waitForStep(app.element(joinedRow), named: joinedRow, target: joinedRow, within: 20)
         app.closeScreen()
     }
 }

@@ -243,7 +243,7 @@ final class ScreenshotTourTests: XCTestCase {
         ).firstMatch
         // The member is listed once the app's sync has their acceptance: on a timeout, the status line (read from
         // Settings, since the vault's screen has none) says how the last hook ended.
-        app.waitForStep(member, named: "a member of Household", within: 15, statusIn: .settings)
+        app.waitForStep(member, named: "a member of Household", within: 15)
         Screens.capture(
             "vault-members", in: app, showing: "The shared vault's members: the owner and the person invited")
         // The full code, behind the start screen's secondary action.

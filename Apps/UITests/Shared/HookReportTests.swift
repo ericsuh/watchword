@@ -10,7 +10,7 @@ import XCTest
 /// `mise run app:test`'s flaky-test report (`mise-tasks/app/flaky-tests.py`) names a test that passed only on its retry
 /// from the result bundle or, failing that, from xcodebuild's XCTest lines alone (Swift Testing's name a test by its
 /// display name, not an identifier), and no Swift Testing test has yet run in `Apps/` on either Xcode of the matrix.
-/// This four-test parser check is not the place to try the first.
+/// This small parser check is not the place to try the first.
 final class HookReportTests: XCTestCase {
     private typealias Report = AccessibilityID.Debug.HookReport
 
@@ -84,5 +84,22 @@ final class HookReportTests: XCTestCase {
         XCTAssertFalse(tenth.isRun(of: AccessibilityID.Debug.memberTypes, after: 10))
         let twelfth = Report(run: 12, hook: AccessibilityID.Debug.memberTypes, phase: .started)
         XCTAssertTrue(twelfth.isRun(of: AccessibilityID.Debug.memberTypes, after: 2))
+    }
+
+    /// The status line as the Done buttons carry it (`AccessibilityID.Debug.DoneStatus`), which a failing step reads
+    /// in place of scrolling for the line: the report and the words come back as written, split at the first line
+    /// break only (an app error's words may hold another), an empty report stays empty, and a value with no break (a
+    /// Done button no hook has given a line yet) is no status. A reader that split at the last break, or took a
+    /// break-less value for a line, fails here.
+    func testDoneStatusReadsBackAsWritten() {
+        typealias Done = AccessibilityID.Debug.DoneStatus
+        let written = Done(report: "4 debug.memberTypes failed", line: "UI test: They could not type it.\nTry again.")
+        XCTAssertEqual(written.value, "4 debug.memberTypes failed\nUI test: They could not type it.\nTry again.")
+        XCTAssertEqual(Done(value: written.value), written)
+        XCTAssertEqual(
+            Done(value: "\nUI test: The other device renamed it."),
+            Done(report: "", line: "UI test: The other device renamed it."))
+        XCTAssertNil(Done(value: ""))
+        XCTAssertNil(Done(value: "4 debug.memberTypes failed"))
     }
 }
