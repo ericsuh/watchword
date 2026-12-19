@@ -737,7 +737,9 @@ extension XCUIApplication {
         if let shown = drawnStatusLine() {
             return "\(shown.description), as drawn"
         }
-        return "nothing (\(describe(reads)), and no status line is drawn)"
+        let why = describe(reads, noLine: "no hook has run in this launch")
+        let unknown = !reads.isEmpty && reads.allSatisfy { if case .unanswered = $0.read { true } else { false } }
+        return "\(unknown ? "unknown" : "nothing") (\(why), and no status line is drawn)"
     }
 
     /// The status line as it is drawn, if it is in the hierarchy and its query answers.
@@ -749,7 +751,7 @@ extension XCUIApplication {
 
     /// What one Done button there gave: the status line it carries (`AccessibilityID.Debug.DoneStatus`), no line (no
     /// hook has run in this launch), or no answer to its query.
-    enum DoneRead: Equatable {
+    private enum DoneRead {
         case carries(AccessibilityID.Debug.DoneStatus)
         case noLine
         case unanswered
@@ -778,14 +780,16 @@ extension XCUIApplication {
         return nil
     }
 
-    /// Why the Done buttons gave no line, each by name: "screen.done carries no line (no hook has run in this
-    /// launch)", "settings.done did not answer", or that there is no Done button.
-    private func describe(_ reads: [(name: String, read: DoneRead)]) -> String {
+    /// What the Done buttons gave, each by name: "settings.done carries '…' (…)", "screen.done carries no line
+    /// (`noLine`)", "settings.done did not answer", or that there is no Done button. `noLine` is what a button with
+    /// no line means where it is asked: before any hook run that no hook has run in this launch, after one that
+    /// succeeded that its value does not reach XCUITest.
+    private func describe(_ reads: [(name: String, read: DoneRead)], noLine: String) -> String {
         guard !reads.isEmpty else { return "this screen has no Done button" }
         return reads.map { (name: String, read: DoneRead) -> String in
             switch read {
             case .carries(let status): return "\(name) carries '\(status.line)' (\(status.report))"
-            case .noLine: return "\(name) carries no line (no hook has run in this launch)"
+            case .noLine: return "\(name) carries no line (\(noLine))"
             case .unanswered: return "\(name) did not answer"
             }
         }.joined(separator: ", ")
@@ -817,7 +821,7 @@ extension XCUIApplication {
         attachTree("Done after \(hook)", target: quoted?.name ?? reads.first?.name)
         let now = drawnStatusLine().map { $0.description } ?? "nothing drawn"
         XCTFail(
-            "\(hook) succeeded and the status line read \(end.description) (now \(now)), but \(describe(reads)): a "
+            "\(hook) succeeded and the status line read \(end.description) (now \(now)), but \(describe(reads, noLine: "its value is not reaching XCUITest")): a "
                 + "failing step reads the line there (docs/04-test-plan.md §5)", file: file, line: line)
     }
 

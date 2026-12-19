@@ -264,8 +264,9 @@ with password re-entry, import of 1PUX/CSV fixtures.
   report, a line break, the words) wherever the form is scrolled and on screens that draw no line (the vault's members
   after they joined, the vaults list after joining theirs), or else from the line itself where it is drawn; a failure
   there scrolls, taps and closes nothing. Its words name where they read the line (`on screen.done`, `on settings.done`,
-  `as drawn`) or, for each Done button there, why it gave none (no line: no hook has run in this launch; a query that
-  did not answer). `runHook` (and `runPeerHook`, from any screen) reveals the button as a form row (`.top`, `.below` or
+  `as drawn`) or, for each Done button there, why it gave none (no line, which means no hook has run in this launch, or,
+  in the check after a hook run that succeeded, that the button's value is not reaching XCUITest; a query that did not
+  answer). `runHook` (and `runPeerHook`, from any screen) reveals the button as a form row (`.top`, `.below` or
   `.either`, never `.outsideForm`, which `runHook` refuses, so the check for a row under the top bar applies), waits for
   it to be enabled, reads the count, taps once, and waits for a report of a later run: none within 10 s is "the tap did
   not start it", a report of `failed` fails with the app's own words, and `started` that never ends fails as a hook that
