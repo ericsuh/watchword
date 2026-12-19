@@ -726,58 +726,95 @@ extension XCUIApplication {
 
     /// The UI-test status line as it reads now, in words for a failure's message, from where it is already in the
     /// hierarchy, moving nothing: the Done button of the account screen's sheet, or else Settings' (each carries the
-    /// line as its value wherever the form is scrolled, `statusOnDone`), or else the line itself if it is drawn. A
-    /// screen with a Done button that carries nothing has had no hook run in this launch; one with neither a Done
-    /// button nor a drawn line (an editor, the unlock screen) says so.
+    /// line as its value wherever the form is scrolled, `statusOnDone`), or else the line itself if it is drawn. Where
+    /// none of them gives it, the words say why: a Done button that carries nothing (no hook has run in this launch),
+    /// one whose query did not answer, or neither a Done button nor a drawn line (an editor, the unlock screen).
     private func hookStatusNow() -> String {
         let done = statusOnDone()
         if let carried = done.status {
             return HookStatus(label: carried.line, value: carried.report).description
         }
-        let shown = staticTexts[AccessibilityID.Debug.peerStatus].firstMatch
-        if shown.isPresent, let snapshot = try? shown.snapshot() {
-            return HookStatus(label: snapshot.label, value: (snapshot.value as? String) ?? "").description
+        if let shown = drawnStatusLine() {
+            return shown.description
         }
-        return done.found
+        if done.unanswered {
+            return "unknown (the Done button's query did not answer, and no status line is drawn)"
+        }
+        return done.answered
             ? "nothing (the Done button carries no line: no hook has run in this launch)"
             : "nothing (this screen has no Done button, and draws no status line)"
     }
 
-    /// The status line as the Done buttons carry it (`AccessibilityID.Debug.DoneStatus`): the account screen's sheet's
-    /// first, then Settings'. `found` says whether either button is there; `status`, the first that carries a line.
-    private func statusOnDone() -> (found: Bool, status: AccessibilityID.Debug.DoneStatus?) {
-        var found = false
-        for done in [buttons[AccessibilityID.screenDone].firstMatch, buttons["settings.done"].firstMatch]
-        where done.isPresent {
-            found = true
-            if let snapshot = try? done.snapshot(),
-                let carried = AccessibilityID.Debug.DoneStatus(value: (snapshot.value as? String) ?? "")
-            {
-                return (true, carried)
-            }
-        }
-        return (found, nil)
+    /// The status line as it is drawn, if it is in the hierarchy and its query answers.
+    private func drawnStatusLine() -> HookStatus? {
+        let shown = staticTexts[AccessibilityID.Debug.peerStatus].firstMatch
+        guard shown.isPresent, let snapshot = try? shown.snapshot() else { return nil }
+        return HookStatus(label: snapshot.label, value: (snapshot.value as? String) ?? "")
     }
 
-    /// After a hook run that succeeded, the Done button of the screen it ran on must carry the line the status line
-    /// shows (`end`: its words and this run's report), within 5 s (a toolbar may be drawn a frame after the form): the
-    /// check, on every hook run, that the read every failing step relies on (`hookStatusNow`) works on this platform,
-    /// so that a Done button whose value never reaches XCUITest fails here, naming itself, and not later as a failure
-    /// message that says no hook has run (review of PR #32, round 11).
+    /// What the Done buttons carry (`AccessibilityID.Debug.DoneStatus`), the account screen's sheet's first, then
+    /// Settings': `status`, the first that carries a line; `answered`, whether either button is there and gave a
+    /// snapshot; `unanswered`, whether one is there and did not; `identifier`, the first one there, for a tree.
+    private func statusOnDone() -> (
+        status: AccessibilityID.Debug.DoneStatus?, answered: Bool, unanswered: Bool, identifier: String?
+    ) {
+        var answered = false
+        var unanswered = false
+        var identifier: String?
+        for name in [AccessibilityID.screenDone, "settings.done"] {
+            let done = buttons[name].firstMatch
+            guard done.isPresent else { continue }
+            identifier = identifier ?? name
+            guard let snapshot = try? done.snapshot() else {
+                unanswered = true
+                continue
+            }
+            answered = true
+            if let carried = AccessibilityID.Debug.DoneStatus(value: (snapshot.value as? String) ?? "") {
+                return (carried, answered, unanswered, identifier)
+            }
+        }
+        return (nil, answered, unanswered, identifier)
+    }
+
+    /// After a hook run that succeeded, a Done button there (the account screen's sheet's, or else Settings', as
+    /// `hookStatusNow` reads them) must carry the line as the status line shows it, within 5 s (a toolbar may be drawn
+    /// a frame after the form): the line as it read when the run ended (`end`), or as it reads now, if something
+    /// after the run moved it on (the household member's screen stopping, `AppModel.uiTestMemberStoppedLooking`). It
+    /// is the check, on every hook run, that the read every failing step relies on works on this platform, so that a
+    /// Done button whose value never reaches XCUITest fails here, naming itself, and not later as a failure message
+    /// that says no hook has run (review of PR #32, rounds 11 and 12).
     private func requireStatusOnDone(as end: HookStatus, hook: String, file: StaticString, line: UInt) {
-        let expected = AccessibilityID.Debug.DoneStatus(report: end.value, line: end.label)
+        typealias Done = AccessibilityID.Debug.DoneStatus
+        let ended = Done(report: end.value, line: end.label)
         let deadline = Date().addingTimeInterval(5)
         var done = statusOnDone()
-        while done.status != expected, Date() < deadline {
+        var now = drawnStatusLine()
+        func mirrors() -> Bool {
+            guard let carried = done.status else { return false }
+            return carried == ended || now.map { carried == Done(report: $0.value, line: $0.label) } == true
+        }
+        while !mirrors(), Date() < deadline {
             _ = XCTWaiter().wait(for: [XCTestExpectation(description: "a quarter of a second")], timeout: 0.25)
             done = statusOnDone()
+            now = drawnStatusLine()
         }
-        guard done.status != expected else { return }
-        attachTree("Done after \(hook)", target: AccessibilityID.screenDone)
-        let carried = done.status.map { "'\($0.line)' (\($0.report))" } ?? (done.found ? "nothing" : "no Done button")
+        guard !mirrors() else { return }
+        attachTree("Done after \(hook)", target: done.identifier)
+        let carried: String
+        if let status = done.status {
+            carried = "the Done button carries '\(status.line)' (\(status.report))"
+        } else if done.unanswered {
+            carried = "the Done button's query did not answer"
+        } else if done.answered {
+            carried = "the Done button carries nothing"
+        } else {
+            carried = "no Done button is there"
+        }
+        let reads = now.map { $0.description } ?? "nothing drawn"
         XCTFail(
-            "\(hook) succeeded and the status line reads \(end.description), but the Done button carries \(carried): "
-                + "a failing step reads the line there (docs/04-test-plan.md §5)", file: file, line: line)
+            "\(hook) succeeded and the status line read \(end.description) (now \(reads)), but \(carried): a failing "
+                + "step reads the line there (docs/04-test-plan.md §5)", file: file, line: line)
     }
 
     /// Whether a hook run has begun since `button` said `runs`: its value, the launch's count of runs, has risen. A
