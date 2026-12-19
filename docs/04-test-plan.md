@@ -267,25 +267,24 @@ with password re-entry, import of 1PUX/CSV fixtures.
   row (`.top`, `.below` or `.either`, never `.outsideForm`, which `runHook` refuses, so the check for a row under the
   top bar applies), waits for it to be enabled, reads the count, taps once, and waits for a report of a later run: none
   within 10 s is "the tap did not start it", a report of `failed` fails with the app's own words, and `started` that
-  never ends fails as a hook that had not finished. A run that succeeded must then be on a Done button too (the
-  sheet's, or else Settings', as a failure reads them), the same words and report within 5 s, as the line read when the
-  run ended or as it reads now (the household member's screen can stop looking just after), so that every hook run
-  checks the read a failing step relies on, and a Done button whose value never reaches XCUITest fails there, by name,
-  rather than as a later failure's "no hook has run". While a run is
-  followed, it scrolls for the line only when the line is absent from the hierarchy after a run has begun (the button's
-  count has risen), never for one that gave no snapshot or that no run has drawn yet. Each timeout is only a bound on a
-  hang; the test proceeds the moment the app reports. `debug.lockNow` (export and import) is not a hook: it locks this
-  device at once, and the test waits for the lock screen itself. The report's parser has a test of its own,
-  `HookReportTests`, which launches nothing and runs with the other UI tests: each field reads back against values
-  written out by hand (runs of one to three digits, three hooks, every phase), anything but one report as the writer
-  writes it is refused ("+4" and "04" included), and a report of another hook, or of this hook's run before or at the
-  count read before the tap, is not the tap's. It kills a parser that ignores the run or the hook or reads a run's first
-  digit only, and a writer that writes its last digit only (mutants run on Linux, in a scratch package). It also reads
-  the Done buttons' value back (`DoneStatus`): split at the first line break only, an empty report kept, and a value
-  with no break no status, so a reader that split at the last break or took a value with no break for a line fails. It
-  stays XCTest, as the rest of the bundle: the flaky-test report of `app:test` names a retried test from xcodebuild's
-  XCTest lines when the result bundle cannot be read, and no Swift Testing test has run in `Apps/` yet.
-  `PublishCheckTests` is the other such test, for the same reasons: the check of a sync's report
+  never ends fails as a hook that had not finished. A run that succeeded must then be on a Done button too (the sheet's,
+  or else Settings', as a failure reads them), the same words and report within 5 s, as the line read when the run ended
+  or as it reads now (the household member's screen can stop looking just after), so that every hook run checks the read
+  a failing step relies on, and a Done button whose value never reaches XCUITest fails there, by name, rather than as a
+  later failure's "no hook has run". While a run is followed, it scrolls for the line only when the line is absent from
+  the hierarchy after a run has begun (the button's count has risen), never for one that gave no snapshot or that no run
+  has drawn yet. Each timeout is only a bound on a hang; the test proceeds the moment the app reports. `debug.lockNow`
+  (export and import) is not a hook: it locks this device at once, and the test waits for the lock screen itself. The
+  report's parser has a test of its own, `HookReportTests`, which launches nothing and runs with the other UI tests:
+  each field reads back against values written out by hand (runs of one to three digits, three hooks, every phase),
+  anything but one report as the writer writes it is refused ("+4" and "04" included), and a report of another hook, or
+  of this hook's run before or at the count read before the tap, is not the tap's. It kills a parser that ignores the
+  run or the hook or reads a run's first digit only, and a writer that writes its last digit only (mutants run on Linux,
+  in a scratch package). It also reads the Done buttons' value back (`DoneStatus`): split at the first line break only,
+  an empty report kept, and a value with no break no status, so a reader that split at the last break or took a value
+  with no break for a line fails. It stays XCTest, as the rest of the bundle: the flaky-test report of `app:test` names
+  a retried test from xcodebuild's XCTest lines when the result bundle cannot be read, and no Swift Testing test has run
+  in `Apps/` yet. `PublishCheckTests` is the other such test, for the same reasons: the check of a sync's report
   (`Apps/Shared/UITestPublishCheck.swift`, Debug only) is compiled into both UI-test bundles, which link `WatchwordKit`
   and `WatchwordSync` for it, and runs over real `AccountSyncReport` values with no app launched. Each reason fails
   alone over a report that otherwise passes, with its own words (the transport, account-wide and a vault's; standing
