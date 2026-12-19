@@ -23,8 +23,8 @@ final class VaultSharingTests: XCTestCase {
             NSPredicate(
                 format: "identifier BEGINSWITH %@ AND NOT identifier ENDSWITH %@", "vault.member.Member ", ".role")
         ).firstMatch
-        // On a timeout, the status line (read from Settings, since the vault's screen has none) says how the last
-        // hook ended.
+        // On a timeout, the status line (read from the Done button, since the vault's screen draws none) says how the
+        // last hook ended.
         app.waitForStep(member, named: "a member of \(vault)", within: 15)
         let shown = app.descendants(matching: .any).matching(
             NSPredicate(format: "identifier BEGINSWITH %@ AND identifier ENDSWITH %@", "vault.member.Member ", ".role")

@@ -241,8 +241,8 @@ final class ScreenshotTourTests: XCTestCase {
             NSPredicate(
                 format: "identifier BEGINSWITH %@ AND NOT identifier ENDSWITH %@", "vault.member.Member ", ".role")
         ).firstMatch
-        // The member is listed once the app's sync has their acceptance: on a timeout, the status line (read from
-        // Settings, since the vault's screen has none) says how the last hook ended.
+        // The member is listed once the app's sync has their acceptance: on a timeout, the status line (read from the
+        // Done button, since the vault's screen draws none) says how the last hook ended.
         app.waitForStep(member, named: "a member of Household", within: 15)
         Screens.capture(
             "vault-members", in: app, showing: "The shared vault's members: the owner and the person invited")

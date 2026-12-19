@@ -213,86 +213,90 @@ with password re-entry, import of 1PUX/CSV fixtures.
   `memberInvites`, `scanMember`, and the full code's `debug.inviteFill`). Each runs through `AppModel.runHook`, and the
   sharing screens draw theirs with `UITestHookButton`. Each hook button's accessibility value is the number of runs
   begun so far, and the status line (`AccessibilityID.Debug.peerStatus`, its text starting "UI test:") carries a
-  machine-readable report of the latest run as its value (`AccessibilityID.Debug.HookReport`, Debug builds only:
-  `<run> <hook> started|succeeded|failed`), set to `started` before the hook's first await and to `succeeded` or
-  `failed` (with the error's wording and value in the label) when it ends, only if no later run has begun by then
-  (`uiTestHookEnded`: a sharing screen's hook buttons stay enabled while a hook works, and an earlier run's end must not
-  replace the report of the run a test is following; its failure still shows on the app's error line). A hook whose
-  result the screen takes hands it over inside the run, so `succeeded` means the screen has it: a code or a session's
-  number is filled in before the run ends (`then:`); their answer (`memberJoins`) or their invitation (`memberInvites`)
-  is looked for until the screen's step leaves waiting (`uiTestScreenTakesAnswer`: the screen's own timer refresh, if
-  one is running, is let finish first, on Observation and not a timer, then the screen looks once more, and only once:
-  their step has returned, so what it wrote to the in-memory sharing board is there (`memberJoins` only writes there;
-  `memberInvites` has also synced, through `checkPublished`), each screen's `refresh` reads the whole answer in one
-  call, and the look cannot be skipped by a timer refresh starting in between, so a screen still waiting
-  after it is a regression and fails the run as `screenStillWaiting(looks: 1)`); and a scan (`scanMember`) must move the
-  screen's step on (`SharingCodeScreen`, the sharing models as the hooks see them). A refresh or a scan the screen
-  refused (its error line), a session that stopped there (`.failed`), a scan the screen did not take and a screen still
-  waiting each fail the run with the reason. The line is the last row of Settings' section, and on a sharing screen a
-  section of its own after the step's sections (`UITestHookStatusSection`), so it stays on screen when a run moves the
-  screen to a step with no hook (their invitation arriving). Nothing a hook asks for fails silently: a guard that used
-  to return without a word (no peer, no invitation, nothing to scan, no session number, nothing to rename, in `AppModel`
-  and in `UITestPeer`) fails the run now; a step of theirs that returns a status instead of throwing has it checked (a
-  code their device refused, `codeRefused` with the tries left; a session that stopped; any step but the one the action
-  leads to), and so has every sync of theirs (`UITestPeer.checkPublished(syncing:)`, over `syncAll`'s per-vault report,
-  decided by `UITestPublishCheck`), which fails the run when the report says something was not published or a stream
-  stopped: the transport; a standing in
-  the device registry that is not active (revoked, not registered, or a registry that could not be evaluated) or a
-  registry unavailable; a password change not given to it; a move of its sync records incomplete; its own device key
-  unreadable or a registration under way; its stream's next number taken, exhausted or not verified as its own, or a
-  record kind this version cannot read; a shared vault's pass stopped (transport, an ID that does not commit, a key that
-  could not be read, a later format, a failed step); a vault held for a restore's carry or an unfinished take-out; and
-  any vault whose engine only downloaded (`deferredUntilUnlock`), with one exception the session states after the sync:
-  a shared vault it holds with no verified ledger (`VaultInfo.isSharedUnavailable`), which by design has no key to write
-  with here. The other device has no sharing configured, so after the tour's sharing section its password change only
-  downloads in the two shared vaults while the change and every other vault are published. The Personal vault is never
-  excused, and every reason that holds a whole sync to downloading (locked, its own key, a registration, its standing, a
-  new password, a move) sends the Personal vault down that path too, so a locked session's sync, which the check before
-  passed, fails. Each hook's path was run on Linux, `UITestPeer` compiled over the package and the sharing screens'
-  models driven through the hooks, to show what a successful run reports, that one look takes each answer, and that the
-  locked case fails. Those runs reach only the check's passing branch, so the decision has a committed test of its own,
-  `PublishCheckTests` (below). The other person's screen, which looks for the app's answer on a timer after
-  `memberStarts`,
-  outside any run, records why it stopped (an error, a session that stopped, no answer in two minutes): every later hook
-  that acts for them fails with it, the reason stays on the status line for the rest of the launch
-  (`AppModel.uiTestStatusLine`), and `memberStarts`'s report becomes `failed` if it is still the last run. In a vault
-  sharing code flow, every wait for the screen's next step after the other person has been asked to act (`waitForStep`:
-  their code, the scanned account, their invitation, the invitee a lookup finds) prints that line when it times out, so
-  the reason reaches the test that waited for their reveal; and so does every failure of the step helpers (`reveal`,
-  `tapWhenEnabled`, `waitForText`, `runHook`, through `failShowingHookStatus`, which reads the line only once the test
-  is failing). It reads the line without moving anything, so that the screen XCUITest records with the failure is the
-  one the step failed on: from the Done button of the account screen's sheet, or else of Settings, which carry the line
-  as their accessibility value (`AccessibilityID.Debug.DoneStatus`, the report, a line break, the words) wherever the
-  form is scrolled and on screens that draw no line (the vault's members after they joined, the vaults list after
-  joining theirs), or else from the line itself where it is drawn; a failure there scrolls, taps and closes nothing.
-  `runHook` (and `runPeerHook`, from any screen) reveals the button as a form row (`.top`, `.below` or `.either`, never
-  `.outsideForm`, which `runHook` refuses, so the check for a row under the top bar applies), waits for it to be enabled, reads the count, taps once, and waits for a report of a later
-  run: none within 10 s is "the tap did not start it", a report of `failed` fails with the app's own words, and
-  `started` that never ends fails as a hook that had not finished. It scrolls for the line only when the line is absent
-  from the hierarchy after a run has begun (the button's count has risen), never for one that gave no snapshot or that
-  no run has drawn yet. Each timeout is only a bound on a hang; the test proceeds the moment the app reports.
-  `debug.lockNow` (export and import) is not a hook: it locks this device at once, and the test waits for the lock
-  screen itself. The report's parser has a test of its own, `HookReportTests`, which launches nothing and runs with the
-  other UI tests: each field reads back against values written out by hand (runs of one to three digits, three hooks,
-  every phase), anything but one report as the writer writes it is refused ("+4" and "04" included), and a report of
-  another hook, or of this hook's run before or at the count read before the tap, is not the tap's. It kills a parser
-  that ignores the run or the hook or reads a run's first digit only, and a writer that writes its last digit only
-  (mutants run on Linux, in a scratch package). It stays XCTest, as the rest of the bundle: the flaky-test report of
-  `app:test` names a retried test from xcodebuild's XCTest lines when the result bundle cannot be read, and no Swift
-  Testing test has run in `Apps/` yet. `PublishCheckTests` is the other such test, for the same reasons: the check of a
-  sync's report (`Apps/Shared/UITestPublishCheck.swift`, Debug only) is compiled into both UI-test bundles, which link
-  `WatchwordKit` and `WatchwordSync` for it, and runs over real `AccountSyncReport` values with no app launched. Each
-  reason fails alone over a report that otherwise passes, with its own words (the transport, account-wide and a
-  vault's; standing revoked, unknown or not evaluated; the registry; a new password; a move; the own key unreadable or
-  registering; a stream taken, unverified or exhausted, or a newer format; each shared-vault flag and failure; a carry;
-  a take-out; the Personal vault missing or only downloaded); the Personal vault is excused by no list, nor is a sync
-  with no Personal vault ID; a vault that only downloaded fails unless it is in the closed set; and the closed set taken
-  from the session's list (`closedSharedVaults(among:)`, generic so that `VaultInfo`, which has no public initialiser,
-  goes in as it is) is the shared-unavailable vaults that are neither disputed nor Personal. It kills a check with the
-  Personal vault's test dropped, the closed set ignored or round 4's (no download-only check), standing `nil`
-  accepted, the own-key wait, the registry, the carry or a shared vault's failure unchecked, a report with no Personal
-  vault accepted, and a closed set that takes every listed vault, a disputed one or the Personal one (mutants run on
-  Linux, each a copy of the file in its own test target of a scratch package over the same `Sources/`).
+  machine-readable report of the latest run as its value (`AccessibilityID.Debug.HookReport`, Debug builds only: `<run>
+  <hook> started|succeeded|failed`), set to `started` before the hook's first await and to `succeeded` or `failed` (with
+  the error's wording and value in the label) when it ends, only if no later run has begun by then (`uiTestHookEnded`: a
+  sharing screen's hook buttons stay enabled while a hook works, and an earlier run's end must not replace the report of
+  the run a test is following; its failure still shows on the app's error line). A hook whose result the screen takes
+  hands it over inside the run, so `succeeded` means the screen has it: a code or a session's number is filled in before
+  the run ends (`then:`); their answer (`memberJoins`) or their invitation (`memberInvites`) is looked for until the
+  screen's step leaves waiting (`uiTestScreenTakesAnswer`: the screen's own timer refresh, if one is running, is let
+  finish first, on Observation and not a timer, then the screen looks once more, and only once: their step has returned,
+  so what it wrote to the in-memory sharing board is there (`memberJoins` only writes there; `memberInvites` has also
+  synced, through `checkPublished`), each screen's `refresh` reads the whole answer in one call, and the look cannot be
+  skipped by a timer refresh starting in between, so a screen still waiting after it is a regression and fails the run
+  as `screenStillWaiting(looks: 1)`); and a scan (`scanMember`) must move the screen's step on (`SharingCodeScreen`, the
+  sharing models as the hooks see them). A refresh or a scan the screen refused (its error line), a session that stopped
+  there (`.failed`), a scan the screen did not take and a screen still waiting each fail the run with the reason. The
+  line is the last row of Settings' section, and on a sharing screen a section of its own after the step's sections
+  (`UITestHookStatusSection`), so it stays on screen when a run moves the screen to a step with no hook (their
+  invitation arriving). Nothing a hook asks for fails silently: a guard that used to return without a word (no peer, no
+  invitation, nothing to scan, no session number, nothing to rename, in `AppModel` and in `UITestPeer`) fails the run
+  now; a step of theirs that returns a status instead of throwing has it checked (a code their device refused,
+  `codeRefused` with the tries left; a session that stopped; any step but the one the action leads to), and so has every
+  sync of theirs (`UITestPeer.checkPublished(syncing:)`, over `syncAll`'s per-vault report, decided by
+  `UITestPublishCheck`), which fails the run when the report says something was not published or a stream stopped: the
+  transport; a standing in the device registry that is not active (revoked, not registered, or a registry that could not
+  be evaluated) or a registry unavailable; a password change not given to it; a move of its sync records incomplete; its
+  own device key unreadable or a registration under way; its stream's next number taken, exhausted or not verified as
+  its own, or a record kind this version cannot read; a shared vault's pass stopped (transport, an ID that does not
+  commit, a key that could not be read, a later format, a failed step); a vault held for a restore's carry or an
+  unfinished take-out; and any vault whose engine only downloaded (`deferredUntilUnlock`), with one exception the
+  session states after the sync: a shared vault it holds with no verified ledger (`VaultInfo.isSharedUnavailable`),
+  which by design has no key to write with here. The other device has no sharing configured, so after the tour's sharing
+  section its password change only downloads in the two shared vaults while the change and every other vault are
+  published. The Personal vault is never excused, and every reason that holds a whole sync to downloading (locked, its
+  own key, a registration, its standing, a new password, a move) sends the Personal vault down that path too, so a
+  locked session's sync, which the check before passed, fails. Each hook's path was run on Linux, `UITestPeer` compiled
+  over the package and the sharing screens' models driven through the hooks, to show what a successful run reports, that
+  one look takes each answer, and that the locked case fails. Those runs reach only the check's passing branch, so the
+  decision has a committed test of its own, `PublishCheckTests` (below). The other person's screen, which looks for the
+  app's answer on a timer after `memberStarts`, outside any run, records why it stopped (an error, a session that
+  stopped, no answer in two minutes): every later hook that acts for them fails with it, the reason stays on the status
+  line for the rest of the launch (`AppModel.uiTestStatusLine`), and `memberStarts`'s report becomes `failed` if it is
+  still the last run. In a vault sharing code flow, every wait for the screen's next step after the other person has
+  been asked to act (`waitForStep`: their code, the scanned account, their invitation, the invitee a lookup finds)
+  prints that line when it times out, so the reason reaches the test that waited for their reveal; and so does every
+  failure of the step helpers (`reveal`, `tapWhenEnabled`, `waitForText`, `runHook`, through `failShowingHookStatus`,
+  which reads the line only once the test is failing). It reads the line without moving anything, so that the screen
+  XCUITest records with the failure is the one the step failed on: from the Done button of the account screen's sheet,
+  or else of Settings, which carry the line as their accessibility value (`AccessibilityID.Debug.DoneStatus`, the
+  report, a line break, the words) wherever the form is scrolled and on screens that draw no line (the vault's members
+  after they joined, the vaults list after joining theirs), or else from the line itself where it is drawn; a failure
+  there scrolls, taps and closes nothing. `runHook` (and `runPeerHook`, from any screen) reveals the button as a form
+  row (`.top`, `.below` or `.either`, never `.outsideForm`, which `runHook` refuses, so the check for a row under the
+  top bar applies), waits for it to be enabled, reads the count, taps once, and waits for a report of a later run: none
+  within 10 s is "the tap did not start it", a report of `failed` fails with the app's own words, and `started` that
+  never ends fails as a hook that had not finished. A run that succeeded must then be on the Done button too, the same
+  words and report within 5 s, so that every hook run checks the read a failing step relies on, and a Done button whose
+  value never reaches XCUITest fails there, by name, rather than as a later failure's "no hook has run". While a run is
+  followed, it scrolls for the line only when the line is absent from the hierarchy after a run has begun (the button's
+  count has risen), never for one that gave no snapshot or that no run has drawn yet. Each timeout is only a bound on a
+  hang; the test proceeds the moment the app reports. `debug.lockNow` (export and import) is not a hook: it locks this
+  device at once, and the test waits for the lock screen itself. The report's parser has a test of its own,
+  `HookReportTests`, which launches nothing and runs with the other UI tests: each field reads back against values
+  written out by hand (runs of one to three digits, three hooks, every phase), anything but one report as the writer
+  writes it is refused ("+4" and "04" included), and a report of another hook, or of this hook's run before or at the
+  count read before the tap, is not the tap's. It kills a parser that ignores the run or the hook or reads a run's first
+  digit only, and a writer that writes its last digit only (mutants run on Linux, in a scratch package). It also reads
+  the Done buttons' value back (`DoneStatus`): split at the first line break only, an empty report kept, and a value
+  with no break no status, so a reader that split at the last break or took a value with no break for a line fails. It
+  stays XCTest, as the rest of the bundle: the flaky-test report of `app:test` names a retried test from xcodebuild's
+  XCTest lines when the result bundle cannot be read, and no Swift Testing test has run in `Apps/` yet.
+  `PublishCheckTests` is the other such test, for the same reasons: the check of a sync's report
+  (`Apps/Shared/UITestPublishCheck.swift`, Debug only) is compiled into both UI-test bundles, which link `WatchwordKit`
+  and `WatchwordSync` for it, and runs over real `AccountSyncReport` values with no app launched. Each reason fails
+  alone over a report that otherwise passes, with its own words (the transport, account-wide and a vault's; standing
+  revoked, unknown or not evaluated; the registry; a new password; a move; the own key unreadable or registering; a
+  stream taken, unverified or exhausted, or a newer format; each shared-vault flag and failure; a carry; a take-out; the
+  Personal vault missing or only downloaded); the Personal vault is excused by no list, nor is a sync with no Personal
+  vault ID; a vault that only downloaded fails unless it is in the closed set; and the closed set taken from the
+  session's list (`closedSharedVaults(among:)`, generic so that `VaultInfo`, which has no public initialiser, goes in as
+  it is) is the shared-unavailable vaults that are neither disputed nor Personal. It kills a check with the Personal
+  vault's test dropped, the closed set ignored or round 4's (no download-only check), standing `nil` accepted, the
+  own-key wait, the registry, the carry or a shared vault's failure unchecked, a report with no Personal vault accepted,
+  and a closed set that takes every listed vault, a disputed one or the Personal one (mutants run on Linux, each a copy
+  of the file in its own test target of a scratch package over the same `Sources/`).
 - Their logic is tested on Linux without a simulator: every account screen's state and decisions are a model in
   `WatchwordPresentation` (`02-architecture.md` §15), and `WatchwordPresentationTests` drives those models over real
   `VaultSession`s ("Screen models: vaults", "… devices", "… a password changed by someone else", "… held-aside

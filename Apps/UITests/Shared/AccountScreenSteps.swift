@@ -622,7 +622,7 @@ extension XCUIApplication {
             identifier, after: started.run - 1, timeout: finishWithin, begun: { true }, until: { $0.phase != .started })
         switch end.report?.phase {
         case .succeeded? where end.label.contains(text):
-            return
+            requireStatusOnDone(as: end, hook: identifier, file: file, line: line)
         case .succeeded?:
             XCTFail("\(identifier) succeeded and says \(end.description), not \(text)", file: file, line: line)
         case .failed?:
@@ -642,9 +642,7 @@ extension XCUIApplication {
         /// The report, if it is of the run being waited for and has got as far as was asked.
         var report: AccessibilityID.Debug.HookReport?
         var description: String {
-            value.isEmpty && label.isEmpty
-                ? "nothing (no hook has run, or this screen has no Done button or status line)"
-                : "'\(label)' (\(value))"
+            value.isEmpty && label.isEmpty ? "nothing (no status line)" : "'\(label)' (\(value))"
         }
     }
 
@@ -723,30 +721,63 @@ extension XCUIApplication {
         _ message: String, tree reason: String, target: String?, file: StaticString = #filePath, line: UInt = #line
     ) {
         attachTree(reason, target: target)
-        XCTFail("\(message); the UI-test status line reads \(hookStatusNow().description)", file: file, line: line)
+        XCTFail("\(message); the UI-test status line reads \(hookStatusNow())", file: file, line: line)
     }
 
-    /// The UI-test status line as it reads now, for a failure's message, from where it is already in the hierarchy,
-    /// moving nothing: the Done button of the account screen's sheet, or else Settings' (each carries the line as its
-    /// value, `AccessibilityID.Debug.DoneStatus`, wherever the form is scrolled), or else the line itself if it is
-    /// drawn. Nothing on a screen with none of them (an editor, the unlock screen), which the message says.
-    private func hookStatusNow() -> HookStatus {
-        var status = HookStatus()
-        for done in [buttons[AccessibilityID.screenDone].firstMatch, buttons["settings.done"].firstMatch]
-        where done.isPresent {
-            guard let snapshot = try? done.snapshot(),
-                let carried = AccessibilityID.Debug.DoneStatus(value: (snapshot.value as? String) ?? "")
-            else { continue }
-            status.label = carried.line
-            status.value = carried.report
-            return status
+    /// The UI-test status line as it reads now, in words for a failure's message, from where it is already in the
+    /// hierarchy, moving nothing: the Done button of the account screen's sheet, or else Settings' (each carries the
+    /// line as its value wherever the form is scrolled, `statusOnDone`), or else the line itself if it is drawn. A
+    /// screen with a Done button that carries nothing has had no hook run in this launch; one with neither a Done
+    /// button nor a drawn line (an editor, the unlock screen) says so.
+    private func hookStatusNow() -> String {
+        let done = statusOnDone()
+        if let carried = done.status {
+            return HookStatus(label: carried.line, value: carried.report).description
         }
         let shown = staticTexts[AccessibilityID.Debug.peerStatus].firstMatch
         if shown.isPresent, let snapshot = try? shown.snapshot() {
-            status.label = snapshot.label
-            status.value = (snapshot.value as? String) ?? ""
+            return HookStatus(label: snapshot.label, value: (snapshot.value as? String) ?? "").description
         }
-        return status
+        return done.found
+            ? "nothing (the Done button carries no line: no hook has run in this launch)"
+            : "nothing (this screen has no Done button, and draws no status line)"
+    }
+
+    /// The status line as the Done buttons carry it (`AccessibilityID.Debug.DoneStatus`): the account screen's sheet's
+    /// first, then Settings'. `found` says whether either button is there; `status`, the first that carries a line.
+    private func statusOnDone() -> (found: Bool, status: AccessibilityID.Debug.DoneStatus?) {
+        var found = false
+        for done in [buttons[AccessibilityID.screenDone].firstMatch, buttons["settings.done"].firstMatch]
+        where done.isPresent {
+            found = true
+            if let snapshot = try? done.snapshot(),
+                let carried = AccessibilityID.Debug.DoneStatus(value: (snapshot.value as? String) ?? "")
+            {
+                return (true, carried)
+            }
+        }
+        return (found, nil)
+    }
+
+    /// After a hook run that succeeded, the Done button of the screen it ran on must carry the line the status line
+    /// shows (`end`: its words and this run's report), within 5 s (a toolbar may be drawn a frame after the form): the
+    /// check, on every hook run, that the read every failing step relies on (`hookStatusNow`) works on this platform,
+    /// so that a Done button whose value never reaches XCUITest fails here, naming itself, and not later as a failure
+    /// message that says no hook has run (review of PR #32, round 11).
+    private func requireStatusOnDone(as end: HookStatus, hook: String, file: StaticString, line: UInt) {
+        let expected = AccessibilityID.Debug.DoneStatus(report: end.value, line: end.label)
+        let deadline = Date().addingTimeInterval(5)
+        var done = statusOnDone()
+        while done.status != expected, Date() < deadline {
+            _ = XCTWaiter().wait(for: [XCTestExpectation(description: "a quarter of a second")], timeout: 0.25)
+            done = statusOnDone()
+        }
+        guard done.status != expected else { return }
+        attachTree("Done after \(hook)", target: AccessibilityID.screenDone)
+        let carried = done.status.map { "'\($0.line)' (\($0.report))" } ?? (done.found ? "nothing" : "no Done button")
+        XCTFail(
+            "\(hook) succeeded and the status line reads \(end.description), but the Done button carries \(carried): "
+                + "a failing step reads the line there (docs/04-test-plan.md §5)", file: file, line: line)
     }
 
     /// Whether a hook run has begun since `button` said `runs`: its value, the launch's count of runs, has risen. A
