@@ -157,8 +157,10 @@ class DurationHelperTests(support.ScriptTestCase):
         self.helper(CURRENT_LOG, "--maximum-allowance", "200")
         self.assertIn("testUnlock 90 s of 200 s (45%)", self.read("durations.txt"))
         os.remove(self.path("durations.txt"))
-        self.helper(LOG, "--default-allowance", "900", "--maximum-allowance", "300")
+        result = self.helper(LOG, "--default-allowance", "900", "--maximum-allowance", "300")
         self.assertIn("QuarantineTests/testDiscardAHeldAsideVersion 100 s of 300 s (33%)", self.read("durations.txt"))
+        # A test that printed no allowance asked for none: only a printed one above the ceiling is reported as asked.
+        self.assertNotIn("QuarantineTests/testDiscardAHeldAsideVersion printed an allowance", result.stdout)
 
     def test_a_run_that_ended_with_no_result_is_a_warning(self):
         """A run the runner cut off with no result line and no `exceeded` line (a crash of the runner, or an allowance
@@ -233,6 +235,17 @@ class DurationHelperTests(support.ScriptTestCase):
         self.assertIn("could not write all of --out (IsADirectoryError); every line is below", result.stdout)
         self.assertIn("could not write the job summary (IsADirectoryError)", result.stdout)
         self.assertIn("UI-test durations (iOS)", result.stdout)
+
+    def test_a_result_line_whose_number_does_not_read_is_no_result(self):
+        # A test's own output can print anything, a result line with a number that is not one included.
+        log = """Test Case '-[WatchwordUITests.OnboardingTests testUnlock]' started (Iteration 1 of 1).
+Test Case '-[M.C t]' passed (. seconds).
+Test Case '-[WatchwordUITests.OnboardingTests testUnlock]' passed (1.2.3 seconds).
+"""
+        result = self.helper(log)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertIn("OnboardingTests/testUnlock ended with no result", result.stdout)
 
     def test_wrong_arguments_are_refused(self):
         for arguments in (["--default-allowance", "0"], ["--maximum-allowance", "0"], ["--warn-share", "0"],

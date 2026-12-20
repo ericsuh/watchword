@@ -20,8 +20,8 @@ beside its allowance here, where it can be seen while there is still a margin:
 - a "UI-test durations" section appended to $GITHUB_STEP_SUMMARY, when it is set.
 
 Where it reads: xcodebuild's output, which app:test keeps beside the bundle (<results>/<platform>.log). A run begins
-at `Test Case '-[Module.Class test]' started` and ends at its `passed`/`failed (N seconds)` line (a `skipped` one is
-left out), at `exceeded execution time allowance` (counted as the whole allowance), or at the runner's restart (no
+at `Test Case '-[Module.Class test]' started` and ends at its `passed`/`failed (N seconds)` line, N a decimal number
+(a `skipped` one is left out, and one whose N is not a number is no result line), at `exceeded execution time allowance` (counted as the whole allowance), or at the runner's restart (no
 duration: counted as unknown). Its allowance is the one the test printed (`ALLOWANCE <seconds> [-[Class test]]`, from
 `allowance(_:)` in Apps/UITests/Shared/UIQuery.swift), or --default-allowance (app:test's
 `-default-test-execution-time-allowance`) for a test that printed none, and never more than --maximum-allowance
@@ -30,7 +30,8 @@ for, so a printed 1800 is measured against 600, the limit the run really had.
 
 Everything read is a test run's output: the file is capped, links are not followed, names are cut to one line and
 escaped before they reach a workflow command or Markdown. Exits 0 unless its arguments are wrong (a file it cannot
-write, --out or the job summary, is a warning): the exit status of app:test is xcodebuild's.
+write, --out or the job summary, is a warning, and so is an unexpected error): the exit status of app:test is
+xcodebuild's. The warning for an allowance above --maximum-allowance is for one a test printed, never the default.
 """
 
 import argparse
@@ -45,10 +46,10 @@ MAX_NAME = 300
 STARTED = re.compile(r"Test Case '-\[(?:[^\s.\]]+\.)?([^\s\]]+) ([^\s\]]+)\]' started")
 # `Test Case '-[WatchwordUITests.VaultSharingTests testInvite]' passed (225.468 seconds).`
 ENDED = re.compile(
-    r"Test Case '-\[(?:[^\s.\]]+\.)?([^\s\]]+) ([^\s\]]+)\]' (passed|failed|skipped) \(([0-9.]+) seconds\)")
+    r"Test Case '-\[(?:[^\s.\]]+\.)?([^\s\]]+) ([^\s\]]+)\]' (passed|failed|skipped) \(([0-9]+(?:\.[0-9]+)?) seconds\)")
 # `Test case 'VaultSharingTests.testInvite()' passed on 'iPhone 17 - Watchword (123)' (225.4 seconds)`
 CURRENT = re.compile(
-    r"Test [Cc]ase '([^'\s.]+)\.([^'\s.(]+)\(\)' (passed|failed|skipped) on '[^']*' \(([0-9.]+) seconds\)")
+    r"Test [Cc]ase '([^'\s.]+)\.([^'\s.(]+)\(\)' (passed|failed|skipped) on '[^']*' \(([0-9]+(?:\.[0-9]+)?) seconds\)")
 EXCEEDED = re.compile(r"Test Case '-\[(?:[^\s.\]]+\.)?([^\s\]]+) ([^\s\]]+)\]' exceeded execution time allowance")
 RESTARTED = "Restarting after unexpected exit, crash, or test timeout"
 # `ALLOWANCE 600 [-[VaultSharingTests testInvite]]`, printed by the test's setUp.
@@ -162,6 +163,15 @@ def main(arguments):
     if options.default_allowance <= 0 or options.maximum_allowance <= 0 or not 0 < options.warn_share <= 1:
         parser.error("--default-allowance and --maximum-allowance must be positive and --warn-share in (0, 1]")
     platform = one_line(options.platform)
+    try:
+        return report(options, platform)
+    except Exception as error:  # noqa: BLE001 - app:test's status is xcodebuild's; this report only informs it.
+        print(f"::warning::{command_data(platform)}: test-durations.py stopped on an unexpected {type(error).__name__}")
+        return 0
+
+
+def report(options, platform):
+    """Reads the log, prints and writes the report; see the module's docstring."""
 
     runs = read_runs(options.log)
     if runs is None:
@@ -199,8 +209,9 @@ def main(arguments):
             entry["exceeded"] = True
         elif run.duration is None:
             entry["unknown"] += 1
-        if asked > options.maximum_allowance:
-            entry["asked"] = max(entry["asked"] or 0, asked)
+        # Only an allowance the test printed: a default above the ceiling is bounded too, but no test asked for it.
+        if run.allowance is not None and run.allowance > options.maximum_allowance:
+            entry["asked"] = max(entry["asked"] or 0, run.allowance)
         if share is not None:
             entry["share"] = max(entry["share"], share)
 
