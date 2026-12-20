@@ -230,7 +230,7 @@ class DurationHelperTests(support.ScriptTestCase):
                    "--out", self.path("a directory")]  # fmt: skip
         result = self.run_process(command, GITHUB_STEP_SUMMARY=self.path("a directory"))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("could not write --out (IsADirectoryError); the lines below are in the log only", result.stdout)
+        self.assertIn("could not write all of --out (IsADirectoryError); every line is below", result.stdout)
         self.assertIn("could not write the job summary (IsADirectoryError)", result.stdout)
         self.assertIn("UI-test durations (iOS)", result.stdout)
 

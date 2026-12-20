@@ -209,8 +209,8 @@ def main(arguments):
             for line in lines:
                 handle.write(line + "\n")
     except OSError as error:
-        print(f"::warning::{command_data(platform)}: test-durations.py could not write --out "
-              f"({type(error).__name__}); the lines below are in the log only")
+        print(f"::warning::{command_data(platform)}: test-durations.py could not write all of --out "
+              f"({type(error).__name__}); every line is below")
     print(f"UI-test durations ({platform}), each against its allowance; the rule is at most "
           f"{options.warn_share:.0%} of it (docs/04-test-plan.md §5.2):")
     for line in lines:

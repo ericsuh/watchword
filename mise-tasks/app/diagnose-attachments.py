@@ -289,7 +289,7 @@ def report(export_dir, bundle):
     if pictures:
         print(f"{bundle}: {pictures} picture(s) not shown (screenshots: the result bundle holds them)")
     if unread:
-        print(f"::warning::{bundle}: {unread} more attachment(s) not read (over {TOTAL} lines)")
+        print(f"::warning::{bundle}: {unread} more attachment(s) not shown (over {TOTAL} lines)")
     if shown == 0 and not (named or skipped or pictures):
         print(f"{bundle}: the manifest lists no attachments")
     elif shown == 0:
