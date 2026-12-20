@@ -4,16 +4,19 @@
 #USAGE flag "--coverage" help="Collect code coverage and write an llvm-cov report to coverage.txt (best effort, even if tests fail)"
 #USAGE flag "--log <file>" default="test-output.log" help="Where to keep a copy of the test output (the re-run's goes to <stem>.retry.log, the xUnit files beside it)"
 #USAGE flag "--flaky-file <file>" default="flaky-tests.txt" help="Where to list the tests that passed only on their re-run (written only if there are any)"
+#USAGE flag "--known-flakes <file>" help="The tests whose pass on the re-run may leave the task green (default mise-tasks/test/known-flakes.txt); any other, and every adversarial test, fails it"
 #USAGE flag "--no-retry" help="Do not re-run the tests that failed: one run, its result"
 #
 # The package-tests CI job. Both frameworks must keep executing tests, not merely compiling (CLAUDE.md, "Tests"), so
 # the captured output is checked for evidence of each, and for every adversarial area's suite (as `test:adversarial`
 # does), which lets `check` skip a second run of that suite.
 #
-# A test that fails is run once more, alone, and the task passes if it passes then, but names it as flaky
-# (rerun.sh, rerun.py): a `::warning title=Flaky test::`, a job-summary section and the --flaky-file list. Package
-# tests flake too, and a flaky test is a bug fixed at its root cause (CLAUDE.md, "Flaky tests are bugs"). A failure that
-# cannot be pinned to named tests (a crash, a build failure) is not re-run, and a second failure fails.
+# A test that fails is run once more, alone (rerun.sh, rerun.py), and every test that passed only then is reported: a
+# `Flaky test` annotation, a job-summary section and the --flaky-file list. The task passes then only if each such
+# test is in the known-flakes list (mise-tasks/test/known-flakes.txt), named with the branch or issue fixing its root
+# cause, and none is an adversarial test, whose re-run is diagnosis and never a pass. Package tests flake too, and a
+# flaky test is a bug fixed at its root cause (CLAUDE.md, "Flaky tests are bugs"). A failure that cannot be pinned to
+# named tests (a crash, a build failure) is not re-run, and a second failure fails.
 set -euo pipefail
 
 log="$usage_log"
@@ -69,8 +72,8 @@ grep -Eq "\[[0-9]+/[1-9][0-9]*\] Testing [A-Za-z]+Tests\.|Test Case .* passed|Ex
   || { echo "::error::No XCTest tests were executed"; exit 1; }
 
 # Every adversarial area's @Suite must have run (adversarial-suites.txt says why). These checks read the first run: a
-# re-run selects only what failed, so it is evidence for nothing else. A suite that failed in the first run counts
-# only if its re-run passed (check_adversarial_suites).
+# re-run selects only what failed, so it is evidence for nothing else. A suite that failed in the first run is an
+# error whatever its re-run showed (check_adversarial_suites; rerun.py already refused that re-run's pass).
 # shellcheck source=adversarial-suites.sh
 source "$here/adversarial-suites.sh"
 check_adversarial_suites "$log" ${retry_log:+"$retry_log"}

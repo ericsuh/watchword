@@ -12,10 +12,28 @@ public enum SyncKeyringError: Error, Equatable, Sendable {
     case untrustedAuthor(UUID)
     /// Signature or decryption failed. One error for every cause, as in `CryptoError.authenticationFailed`.
     case authenticationFailed
-    /// The vault is locked and this device holds no copy of the key signatures are checked against (it was never
-    /// unlocked since enrolment, or the Keychain could not be read or written). Nothing verifies until the next unlock
-    /// refreshes the copy; the object stays on the transport.
+    /// Nothing to verify against yet, or not yet known whether the author, the key or the vault can be trusted here:
+    /// an answer about what this device knows now, never a verdict on the object, which stays on the transport and is
+    /// checked again at a later sync. The log's keyring answers it where the vault is locked and this device holds no
+    /// copy of the key signatures are checked against (it was never unlocked since enrolment, or the Keychain could not
+    /// be read or written; the next unlock refreshes the copy), where the registry cannot be evaluated, and where
+    /// `verifyOwn` cannot tell (docs/02-architecture.md §7.6). The band keyring answers it while unlocked too, wherever
+    /// an answer would rest on local state its verification epoch does not hold: a vault the account's directory does
+    /// not list, no account row, whether the vault is shared not yet known (§7.11; `BandKeyring`'s rule). The log
+    /// engine reports it as why nothing could be told; the band engine stops its pass on it, or defers the band, and
+    /// never remembers it.
     case trustedKeyUnavailable
+    /// This keyring does not serve the vault at all: a fact about the vault, not about one object (review K1-2). The
+    /// band keyring answers it for a shared vault (docs/02-architecture.md §7.11), whose writes are judged against its
+    /// membership chain and need ADR 0011's decision 3 and P4 before bands can carry it. An engine stops its pass for
+    /// the vault: nothing is fetched, refused, kept aside or remembered for it.
+    case notPermitted(UUID)
+    /// A failure the port does not name, as an engine reports it (`BandRejectionReason.keyring(.other)`): an error of a
+    /// type the engine does not know, a keyring's or a store's outside their contracts (review finding R13-5). Never
+    /// the bytes' fault, so never remembered as a refusal and never a reason to keep a record aside for its bytes
+    /// (review K1-2). No keyring is expected to throw it. The band engine ends its pass on it, reported (`endsPass`;
+    /// the merge of PR #24's round 13).
+    case other
 }
 
 /// The sync layer's only access to keys (docs/02-architecture.md §7.1, §15). Keeping sealing, opening, signing and
@@ -37,7 +55,7 @@ public protocol SyncKeyring: Sendable {
     func sign(_ envelope: [UInt8], at location: SyncObjectLocation) async throws -> [UInt8]
     /// Checks that `signature` over `envelope` was made by `location.author` and that the author may write to
     /// `location.vaultID`. Needs public keys only, so it works while locked. Throws `untrustedAuthor` or
-    /// `authenticationFailed`.
+    /// `authenticationFailed`, and `trustedKeyUnavailable` while there is nothing to check against (§7.6).
     func verify(_ signature: [UInt8], over envelope: [UInt8], at location: SyncObjectLocation) async throws
     /// Checks that `signature` over `envelope` is *this device's own*: the account key's and this device's key's, as
     /// this account's registry holds them, for an object at `location`, a location in this device's own stream. Not
@@ -100,6 +118,27 @@ public struct KindRoutingMerger: RecordMerger {
     public func joinErasureSummaries(_ first: [UInt8], _ second: [UInt8], kind: EnvelopeKind) async throws -> [UInt8] {
         guard let merger = mergers[kind] else { throw NoMerger(kind: kind) }
         return try await merger.joinErasureSummaries(first, second, kind: kind)
+    }
+
+    /// What its routed mergers' admissions depend on (`BandRecordMerger.admissionEpoch`; review finding R20-1, the
+    /// merge of PR #24's round 21): for each kind it routes, in raw-value order, the kind's raw value, the length of
+    /// its merger's admission epoch as four bytes (big-endian), then those bytes. A merger that is not a
+    /// `BandRecordMerger` has no admission, so its length is zero. Prefix-free, so no two routings give the same bytes,
+    /// and it moves whenever a routed merger's epoch does (`ItemRecordMerger`'s is its sealer's, in production the item
+    /// codec's admission, `ItemCodec.admission.epoch`: review of PR #24, finding M1). It is ready for the band engine:
+    /// `KindRoutingMerger` is not a `BandRecordMerger` yet, since that needs an `admit` that routes, which phase 2 adds
+    /// with scan status and vault metadata in the bands, each routed merger's epoch then derived from its codec as the
+    /// item merger's is (ADR 0011, "Phase 2 needs").
+    public var admissionEpoch: [UInt8] {
+        get async {
+            var epoch: [UInt8] = []
+            for (kind, merger) in mergers.sorted(by: { $0.key.rawValue < $1.key.rawValue }) {
+                let bytes = await (merger as? any BandRecordMerger)?.admissionEpoch ?? []
+                let length = UInt32(clamping: bytes.count)
+                epoch += [kind.rawValue] + (0..<4).map { UInt8(truncatingIfNeeded: length >> (24 - 8 * $0)) } + bytes
+            }
+            return epoch
+        }
     }
 }
 

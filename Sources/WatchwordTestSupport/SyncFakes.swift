@@ -120,8 +120,23 @@ public actor FakeAccountKeys {
         retired
     }
 
+    /// The devices whose signatures verify now.
+    func trustedDevices() -> Set<UUID> {
+        Set(deviceSecrets.keys)
+    }
+
+    /// The IDs of every key of `vaultID`.
+    func keyIDs(vaultID: UUID) -> Set<UUID> {
+        Set(vaultKeys[vaultID].map { Array($0.keys) } ?? [])
+    }
+
     func key(vaultID: UUID, keyID: UUID) -> [UInt8]? {
         vaultKeys[vaultID]?[keyID]
+    }
+
+    /// Whether `keyID` is a key of some vault this device holds.
+    func holds(keyID: UUID) -> Bool {
+        vaultKeys.values.contains { $0[keyID] != nil }
     }
 
     func current(vaultID: UUID) -> (UUID, [UInt8])? {
@@ -252,9 +267,23 @@ public actor FakeSyncKeyring: SyncKeyring {
         return row
     }
 
-    /// Opens a row sealed by `sealRecord`.
+    /// Opens a row sealed by `sealRecord`, with `VaultSession`'s classification of the key it names (`rowKey`).
     public func openRecord(_ row: StoredRecord, schemaVersion: UInt64) async throws -> [UInt8] {
-        try await open(row.envelope, context: Self.recordContext(row, schemaVersion: schemaVersion))
+        guard !isLocked else { throw SyncKeyringError.locked }
+        let key = try await rowKey(row)
+        return try FakeCipher.open(
+            row.envelope, context: Self.recordContext(row, schemaVersion: schemaVersion), key: key,
+            maximumLength: Envelope.maximumLength)
+    }
+
+    /// The key that opens a stored row, failing as `VaultSession.vaultKey(opening:keys:)` fails, so that the engine
+    /// suites run production's path (review finding R10-2): a key this device does not hold at all is the reader's
+    /// own (`VaultError.unknownVault`), a key it holds for another vault is the row's (`VaultError.recordMismatch`).
+    /// Never `SyncKeyringError.unknownKey`, a deferral production gives for a band, not for a record.
+    func rowKey(_ row: StoredRecord) async throws -> [UInt8] {
+        if let key = await keys.key(vaultID: row.vaultID, keyID: row.keyID) { return key }
+        if await keys.holds(keyID: row.keyID) { throw VaultError.recordMismatch(row.recordID) }
+        throw VaultError.unknownVault(row.vaultID)
     }
 
     public static func recordContext(_ row: StoredRecord, schemaVersion: UInt64) -> EnvelopeContext {
@@ -266,22 +295,20 @@ public actor FakeSyncKeyring: SyncKeyring {
     /// Opens an item row, with `VaultSession`'s identity check against the row.
     public func openItem(_ row: StoredRecord) async throws -> Item {
         guard !isLocked else { throw SyncKeyringError.locked }
-        guard let key = await keys.key(vaultID: row.vaultID, keyID: row.keyID) else {
-            throw SyncKeyringError.unknownKey(row.keyID)
-        }
+        let key = try await rowKey(row)
         let plaintext = try FakeCipher.open(
-            row.envelope, context: Self.itemContext(row), key: key, maximumLength: ItemCodec.maximumPayloadLength + 4096
+            row.envelope, context: Self.itemContext(row), key: key, maximumLength: ItemCodec.maximumEnvelopeLength
         )
         let item = try ItemCodec.decode(plaintext)
         guard item.id == row.recordID, item.vaultID == row.vaultID, item.version == row.version else {
-            throw SyncKeyringError.authenticationFailed
+            throw VaultError.recordMismatch(row.recordID)
         }
         return item
     }
 }
 
 /// `ItemRecordMerger` over the fake keyring: the production merger, with only the sealing faked.
-public struct FakeItemMerger: RecordMerger {
+public struct FakeItemMerger: BandRecordMerger {
     public let keyring: FakeSyncKeyring
     let base: ItemRecordMerger
 
@@ -292,6 +319,12 @@ public struct FakeItemMerger: RecordMerger {
 
     public func merge(local: StoredRecord, remote: StoredRecord) async throws -> MergeDecision {
         try await base.merge(local: local, remote: remote)
+    }
+
+    public var admissionEpoch: [UInt8] { get async { await base.admissionEpoch } }
+
+    public func admit(_ record: StoredRecord) async throws {
+        try await base.admit(record)
     }
 
     public func erasureSummary(of record: StoredRecord) async throws -> [UInt8] {
@@ -309,7 +342,22 @@ public struct FakeItemMerger: RecordMerger {
     }
 }
 
-extension FakeSyncKeyring: ItemSealer {}
+extension FakeSyncKeyring: ItemSealer {
+    /// The production codec's admission: the fake opens items with `ItemCodec`, under its envelope cap.
+    public nonisolated var admissionEpoch: [UInt8] { ItemCodec.admission.epoch }
+
+    /// `openItem`: the fake keeps no write clock, so an admission has nothing to leave alone.
+    public func admitItem(_ row: StoredRecord) async throws -> Item { try await openItem(row) }
+
+    /// What `VaultSession`'s adapter names the row's, as far as the fake reaches: the envelope, the AEAD, the codec's
+    /// refusal of a payload that opened, an item that is not the row's (review finding K4-1), and a key ID held for
+    /// another vault (`VaultError.recordMismatch`, review finding R10-2).
+    public nonisolated func rowDoesNotOpen(_ error: any Error) -> Bool {
+        if ItemSealerFailure.rowDoesNotOpen(error) || error is ItemCodecError { return true }
+        if case VaultError.recordMismatch = error { return true }
+        return false
+    }
+}
 
 /// A merger for records the fakes do not read (`FakeSyncKeyring.sealRecord`): the remote version must open, and the
 /// higher (version, device) stamp stands, a last-writer-wins register. A deletion erases a version at or below its

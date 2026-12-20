@@ -27,7 +27,8 @@ extension ItemMerge {
     /// history only grow): so a version that holds anything a write made, or the effect of one, holds a value
     /// attributed to that write, and is judged by it (docs/10-sync-correctness.md §9).
     public static func attributedValues(_ item: Item, origin: Revision) -> [AttributedValue] {
-        let state = ItemState(item, origin: origin)
+        var work = MergeWork()
+        let state = ItemState(item, origin: origin, work: &work)
         var values: [AttributedValue] = []
         for (group, register) in state.registers {
             for value in register { values.append(attributed(value, in: group)) }

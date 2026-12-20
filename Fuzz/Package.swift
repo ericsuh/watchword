@@ -1,4 +1,4 @@
-// swift-tools-version: 6.0
+// swift-tools-version: 6.2
 import PackageDescription
 
 // The libFuzzer harness for the parsers that face hostile bytes (docs/04-test-plan.md §6.8).
@@ -20,7 +20,8 @@ import PackageDescription
 let package = Package(
     name: "WatchwordFuzz",
     platforms: [
-        .macOS(.v14)
+        // 15 for Synchronization's `Atomic`, which the fallback's watchdog reads (Mutate.swift).
+        .macOS(.v15)
     ],
     products: [
         .executable(name: "WatchwordFuzz", targets: ["WatchwordFuzz"])

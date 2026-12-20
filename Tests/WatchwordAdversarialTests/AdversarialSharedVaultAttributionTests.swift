@@ -19,15 +19,29 @@ extension AdversarialSharedVaultTests {
     /// A household of an owner, a member who will be removed and a member who stays, both of the latter behind views
     /// of the transport the store controls; the bank item saved by the owner and written once, inside the cut, by
     /// `inCutWriter` (its title). Returns the in-cut revision.
+    ///
+    /// With `removedDeviceOrdersLast`, the removed member's device orders after the remaining member's
+    /// (`UUID.precedes`), for a test whose concurrent writes are settled by the device order. Device IDs follow from
+    /// the devices' keys (Z157), so from the seed, which `WATCHWORD_TEST_SEED` changes every night: the order is made
+    /// here, by giving the two roles to the two accounts in the order their devices sort, never required of a seed.
     static func householdBeforeARemoval(
-        _ household: SharedVaultHousehold, seed: UInt64, inCutWriter: (SharingAccount, SharingAccount) -> SharingAccount
+        _ household: SharedVaultHousehold, seed: UInt64, removedDeviceOrdersLast: Bool = false,
+        inCutWriter: (SharingAccount, SharingAccount) -> SharingAccount
     ) async throws -> (
         vaultID: UUID, bank: Item, owner: SharingAccount, removed: SharingAccount, removedView: WithholdingTransport,
         member: SharingAccount, memberView: WithholdingTransport, inCut: Revision
     ) {
         let owner = try await household.account(seed: seed)
-        let (removed, removedView) = try await household.withheldAccount(seed: seed + 17)
-        let (member, memberView) = try await household.withheldAccount(seed: seed + 34)
+        var (removed, removedView) = try await household.withheldAccount(seed: seed + 17)
+        var (member, memberView) = try await household.withheldAccount(seed: seed + 34)
+        // Nothing has given either account a role yet: the two are interchangeable until the invitations below.
+        if removedDeviceOrdersLast {
+            let removedDevice = try #require(await removed.session.deviceIDForTest())
+            let memberDevice = try #require(await member.session.deviceIDForTest())
+            if !memberDevice.precedes(removedDevice) {
+                (removed, removedView, member, memberView) = (member, memberView, removed, removedView)
+            }
+        }
         let vaultID = try await owner.session.createVault(name: "Household").id
         try await owner.session.shareVault(vaultID)
         try await owner.invite(removed, to: vaultID, as: .readWrite, owner: owner)
@@ -165,7 +179,9 @@ extension AdversarialSharedVaultTests {
     @Test("a removed member's late rename, stored again by a device that merged it, counts on no device")
     func lateRenameStoredAgain() async throws {
         let household = SharedVaultHousehold()
-        let setup = try await Self.householdBeforeARemoval(household, seed: 1_630) { removed, _ in removed }
+        let setup = try await Self.householdBeforeARemoval(household, seed: 1_630, removedDeviceOrdersLast: true) {
+            removed, _ in removed
+        }
         let (vaultID, owner, removed, member) = (setup.vaultID, setup.owner, setup.removed, setup.member)
         let removedDevice = try #require(await removed.session.deviceIDForTest())
         let memberDevice = try #require(await member.session.deviceIDForTest())
@@ -182,7 +198,9 @@ extension AdversarialSharedVaultTests {
         let key = RecordKey(recordID: vaultID, kind: .vaultMetadata)
         let lateRow = try #require(await removed.session.storedRowForTest(key))
         let memberRow = try #require(await member.session.storedRowForTest(key))
-        try #require(lateRow.version == memberRow.version && memberDevice.precedes(removedDevice))
+        // One rename each from the same row; the device order is the fixture's construction, restated.
+        try #require(lateRow.version == memberRow.version, "\(lateRow.version) \(memberRow.version)")
+        try #require(memberDevice.precedes(removedDevice))
         try await removed.session.sync()
         try await member.session.sync()
         try await member.session.sync()

@@ -2,7 +2,9 @@
 #MISE description="Long randomised adversarial runs, as the nightly workflow does (WATCHWORD_LONG_TESTS=1)"
 #USAGE flag "--seed <n>" help="WATCHWORD_TEST_SEED (a UInt64) for this run; omit it for each test's fixed fallback seed. Pass a failing nightly's seed to replay it"
 #
-# docs/04-test-plan.md §1. Tests opt into wider iteration budgets through TestEnvironment.
+# docs/04-test-plan.md §1. Tests opt into wider iteration budgets through TestEnvironment. One run and its result: no
+# re-run of a failed test, here above all, where the adversarial target runs with wider budgets and a seed to replay (a
+# re-run never passes an adversarial test, CLAUDE.md "Flaky tests are bugs"; test_package_retries.py holds this).
 set -euo pipefail
 
 export WATCHWORD_LONG_TESTS=1

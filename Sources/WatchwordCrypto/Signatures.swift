@@ -36,6 +36,11 @@ public enum SignatureDomain: UInt8, Sendable, CaseIterable {
     /// ID, and done again at each unlock until complete. A record planted in the local database could otherwise make
     /// this device take another device's pending deletions, copied into its state file, for its own.
     case deviceMigration = 11
+    /// A band file of state-based sync (docs/adr/0011-state-based-sync.md, decision 1; docs/02-architecture.md §7.11),
+    /// over `name ‖ 0x00 ‖ envelope` as a log segment's. A domain of its own rather than `logSegment`'s: the two messages
+    /// have the same shape and differ only in the name, and a domain keeps a segment's signature from ever verifying as
+    /// a band's, or the reverse, whatever a later format does to names.
+    case syncBand = 12
 }
 
 public enum Signatures {

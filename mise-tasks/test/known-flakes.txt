@@ -1,0 +1,17 @@
+# The tests whose pass on a retry may leave a run green (CLAUDE.md, "Flaky tests are bugs"), read by `mise run test`
+# (rerun.py) and `mise run app:test` (app/flaky-tests.py) through known_flakes.py. A test that passed only on its retry
+# and is not here fails the run: fix it at its root cause, or add it here, in the same pull request, with the branch
+# or issue that fixes it. Remove its line in the pull request that lands that fix. Every retried pass is reported
+# either way (a `Flaky test` annotation and a section of the job summary).
+#
+# One line each: `<test identifier> <root cause> added=YYYY-MM-DD`. The identifier is what the report prints: a package
+# test's `Module.Type/function(labels:)`, an app test's `Bundle/Class/test()`. The root cause is a branch
+# (`claude/flake-…`), `#<issue>` or an issue or pull request URL. An adversarial (WatchwordAdversarialTests) test can
+# never be listed: a re-run never passes a security test.
+#
+# An entry counts for 14 days from its date (UTC). After that a retried pass of the test fails the run, and so does
+# `mise run audit:known-flakes` (the `lint` job), until the root cause is fixed and the line removed, or the line is
+# renewed with a reason: `<test identifier> <root cause> added=YYYY-MM-DD renewed=YYYY-MM-DD <why it is not fixed yet>`
+# (a later renewal replaces the date and the reason).
+WatchwordSyncTests.LongRunningItemMergeLawTests/randomHistories(_:) claude/flake-item-merge-law-note added=2026-12-09
+WatchwordSyncTests.LongRunningSyncSimulationTests/convergence(_:) claude/flake-sync-simulation-copy-precondition added=2026-12-09

@@ -65,6 +65,18 @@ public enum ItemMerge {
         _ edited: Item, previous: Item?, previousOrigin: Revision? = nil, revision: Revision,
         using generator: inout some RandomNumberGenerator
     ) -> Item {
+        var work = MergeWork()
+        return stamped(
+            edited, previous: previous, previousOrigin: previousOrigin, revision: revision, using: &generator,
+            work: &work)
+    }
+
+    /// `stamped`, counting its work (`MergeWork`): reading `previous`, each group compared and each value retained,
+    /// the notes' diff, and writing the result.
+    static func stamped(
+        _ edited: Item, previous: Item?, previousOrigin: Revision?, revision: Revision,
+        using generator: inout some RandomNumberGenerator, work: inout MergeWork
+    ) -> Item {
         guard let previous else {
             // Read as an item without sync metadata written by `revision`: every group and line is stamped with it.
             // Its lines are numbered as every device would number them from the notes alone; nobody can have filed
@@ -79,44 +91,50 @@ public enum ItemMerge {
             fresh.discards = [:]
             // Every entry of a new item is its creator's, whatever a copied entry named before (S43).
             fresh.history = fresh.history.map(ItemState.content(of:))
-            return ItemState(fresh, origin: revision).item
+            return ItemState(fresh, origin: revision, work: &work).item(work: &work)
         }
         let nonce: UInt64 = generator.next()
         let origin = previousOrigin ?? Revision(version: previous.version, device: zeroDevice)
-        var state = ItemState(previous, origin: origin)
+        var state = ItemState(previous, origin: origin, work: &work)
         var clock = state.clock
         clock.record(revision)
         let stamp = GroupStamp(revision: revision, seen: clock)
+        var steps = 2 * MergeWork.steps(clock)
 
         var desired: [ItemGroup: ItemGroupValue] = [:]
         for group in ItemGroup.attributes where group != .fieldOrder { desired[group] = edited.value(of: group) }
         var fieldIDs: [UUID] = []
+        steps += edited.fields.count
         for field in edited.fields where desired[.field(field.id)] == nil {
             desired[.field(field.id)] = .field(field)
             fieldIDs.append(field.id)
         }
-        for group in Set(state.registers.keys).union(desired.keys) {
+        let groups = Set(state.registers.keys).union(desired.keys)
+        steps += groups.count
+        for group in groups {
             // A field group the edit does not hold is a removed field.
             let new = desired[group] ?? .field(nil)
-            let old = state.shown(group)?.value
+            let old = state.shown(group, work: &work)?.value
             // Compared byte for byte, as every `ItemGroupValue` is.
             guard old != new else { continue }
             // The edit settles what is shown; the conflicting values it supersedes are kept, not discarded. Those
             // equal to the value shown were replaced with it, knowingly.
-            for value in state.registers[group] ?? [] where value.value != old { state.retain(value) }
+            state.retain((state.registers[group] ?? []).filter { $0.value != old }, work: &work)
             state.registers[group] = [ConflictingValue(stamp: stamp, value: new)]
         }
         // Adding or removing a field is not a reorder: the stored order stands unless the fields no longer follow it.
-        if ItemState.arranged(Set(fieldIDs), order: state.order.ids) != fieldIDs {
+        if ItemState.arranged(Set(fieldIDs), order: state.order.ids, work: &work) != fieldIDs {
             state.order = ItemState.FieldOrder(stamp: stamp, ids: fieldIDs)
         }
-        state.lines = NoteText.edit(state.lines, to: edited.notes, revision: revision, nonce: nonce)
+        state.lines = NoteText.edit(state.lines, to: edited.notes, revision: revision, nonce: nonce, work: &work)
+        steps += edited.history.count
         for entry in edited.history { state.record(entry, by: revision) }
         state.clock = clock
         state.base = edited
         state.base.createdAt = min(edited.createdAt, previous.createdAt)
         state.base.modifiedAt = max(edited.modifiedAt, previous.modifiedAt)
-        return state.item
+        work.valueSteps += steps
+        return state.item(work: &work)
     }
 
     /// `stamped`, with the line nonce drawn from the system's generator: what production calls. A test that needs
@@ -139,8 +157,20 @@ public enum ItemMerge {
     public static func resolve(
         _ item: Item, group: ItemGroup, choosing value: ItemGroupValue, origin: Revision, revision: Revision
     ) -> Item {
-        var state = ItemState(item, origin: origin)
-        guard group != .fieldOrder, belongs(value, to: group) else { return written(state.item, as: revision) }
+        var work = MergeWork()
+        return resolve(item, group: group, choosing: value, origin: origin, revision: revision, work: &work)
+    }
+
+    /// `resolve`, counting its work (`MergeWork`): reading the item, dropping the group's retained values, and
+    /// writing the result.
+    static func resolve(
+        _ item: Item, group: ItemGroup, choosing value: ItemGroupValue, origin: Revision, revision: Revision,
+        work: inout MergeWork
+    ) -> Item {
+        var state = ItemState(item, origin: origin, work: &work)
+        guard group != .fieldOrder, belongs(value, to: group) else {
+            return written(state.item(work: &work), as: revision)
+        }
         let seen = state.clock
         var clock = seen
         clock.record(revision)
@@ -148,22 +178,26 @@ public enum ItemMerge {
         // What the person had before them: everything the item held when they chose, not the choice itself, which a
         // later edit may yet retain.
         if !seen.isEmpty { state.discards[group, default: []].insert(ItemDiscard(revision: revision, seen: seen)) }
+        work.valueSteps += 2 * MergeWork.steps(seen) + state.retained.count
         state.retained = state.retained.filter { Self.group(of: $0.value) != group }
         state.clock = clock
-        return written(state.item, as: revision)
+        return written(state.item(work: &work), as: revision)
     }
 
     /// Every conflict a person should be shown, by group: the values written concurrently with the one shown and
     /// different from it, each once. Concurrent writes of the *same* value are all kept in `Item.conflicts` (dropping
     /// one would make the merge depend on the order versions arrive in) but are not a conflict to resolve.
     public static func conflicts(of item: Item) -> [ItemGroup: [ConflictingValue]] {
+        var work = MergeWork()
         var result: [ItemGroup: [ConflictingValue]] = [:]
         for (group, values) in item.conflicts where group.isKnown && group != .fieldOrder {
             guard let shown = item.value(of: group) else { continue }
             var distinct: [ItemGroupValue: ConflictingValue] = [:]
             // In order, so the stamp kept for a value written more than once is the latest.
-            for value in sortedCanonically(values) where value.value != shown { distinct[value.value] = value }
-            if !distinct.isEmpty { result[group] = sortedCanonically(distinct.values) }
+            for value in sortedCanonically(values, work: &work) where value.value != shown {
+                distinct[value.value] = value
+            }
+            if !distinct.isEmpty { result[group] = sortedCanonically(distinct.values, work: &work) }
         }
         return result
     }
@@ -182,8 +216,19 @@ public enum ItemMerge {
     ///
     /// Traps on versions of different items: a caller checks identity first, as `ItemRecordMerger` does.
     public static func merge(_ a: Item, origin originA: Revision, _ b: Item, origin originB: Revision) -> Item {
+        var work = MergeWork()
+        return merge(a, origin: originA, b, origin: originB, work: &work)
+    }
+
+    /// `merge`, counting the work of reading both versions and joining them (`MergeWork`), for the adversarial
+    /// suite's bounds on what a crafted record can cost.
+    static func merge(
+        _ a: Item, origin originA: Revision, _ b: Item, origin originB: Revision, work: inout MergeWork
+    ) -> Item {
         precondition(a.id == b.id && a.vaultID == b.vaultID, "merging versions of different items")
-        return ItemState(a, origin: originA).joined(ItemState(b, origin: originB)).item
+        let stateA = ItemState(a, origin: originA, work: &work)
+        let stateB = ItemState(b, origin: originB, work: &work)
+        return stateA.joined(stateB, work: &work).item(work: &work)
     }
 
     /// `item` as the merge reads it from a row written as `origin`, in the one form the merge writes: what `merge`
@@ -192,7 +237,8 @@ public enum ItemMerge {
     /// no value under a group it does not belong to, one field and one note line per ID, `fields` and `notes` as the
     /// metadata arranges them.
     public static func canonical(_ item: Item, origin: Revision) -> Item {
-        ItemState(item, origin: origin).item
+        var work = MergeWork()
+        return ItemState(item, origin: origin, work: &work).item(work: &work)
     }
 
     /// `item` as the version `revision` writes, for a merge result a device stores. Only the version changes: the
@@ -228,7 +274,8 @@ public enum ItemMerge {
 
     /// The edits the item contains. An item from before sync has no clock; the row it was read from stands in.
     public static func effectiveClock(_ item: Item, origin: Revision) -> VersionVector {
-        ItemState(item, origin: origin).clock
+        var work = MergeWork()
+        return ItemState(item, origin: origin, work: &work).clock
     }
 
     /// What a permanent deletion does to a version of the item it erased.
@@ -269,8 +316,18 @@ public enum ItemMerge {
     /// deletions and kept the same edits hold the same item, whichever order they learned of them in. No deletion is
     /// given anything another one had seen.
     public static func settle(_ item: Item, origin: Revision, against erasures: ItemErasures) -> Settlement {
+        var work = MergeWork()
+        return settle(item, origin: origin, against: erasures, work: &work)
+    }
+
+    /// `settle`, counting its work (`MergeWork`): reading the item, each deletion's writes and the coverage checks
+    /// they take (`ItemState.maximal`), and writing a version that is kept.
+    static func settle(_ item: Item, origin: Revision, against erasures: ItemErasures, work: inout MergeWork)
+        -> Settlement
+    {
         guard !erasures.elements.isEmpty else { return .keep }
-        var state = ItemState(item, origin: origin)
+        var state = ItemState(item, origin: origin, work: &work)
+        work.valueSteps += MergeWork.steps(state.clock) + erasures.elements.reduce(0) { $0 + MergeWork.steps($1.seen) }
         if state.clock.isCovered(by: erasures.seen) { return .erase }
         var changed = false
         var met = true
@@ -285,18 +342,21 @@ public enum ItemMerge {
             for value in writes {
                 guard let group = group(of: value) else { continue }
                 let before = Set(state.registers[group] ?? [])
-                let after = ItemState.maximal(before.union([ConflictingValue(stamp: stamp, value: value)]))
+                work.valueSteps += before.count
+                let after = ItemState.maximal(
+                    before.union([ConflictingValue(stamp: stamp, value: value)]), work: &work)
                 if Set(after) != before {
                     state.registers[group] = after
                     changed = true
                 }
             }
             // Registers that hold the write, or a value that supersedes it, come with a clock that covers it.
+            work.valueSteps += 3 * MergeWork.steps(seen)
             if !seen.isCovered(by: state.clock) { met = false }
             state.clock.formUnion(seen)
         }
         guard changed || !met else { return .keep }
-        return .kept(state.item)
+        return .kept(state.item(work: &work))
     }
 
     // MARK: - Groups
@@ -337,8 +397,13 @@ public enum ItemMerge {
 
     /// Values in a fixed total order: by revision, then by the canonical encoding of the value and of what its writer
     /// had seen. Between honest writes the revision decides; the rest makes the order total on anything.
-    static func sortedCanonically(_ values: some Collection<ConflictingValue>) -> [ConflictingValue] {
+    ///
+    /// Counted in `work` as a sort is (`MergeWork.sorting`), with a step per value.
+    static func sortedCanonically(_ values: some Collection<ConflictingValue>, work: inout MergeWork)
+        -> [ConflictingValue]
+    {
         guard values.count > 1 else { return Array(values) }
+        work.valueSteps += values.count + MergeWork.sorting(values.count)
         // Two values of one revision are rare (one write gives one value), so the encoding is made only then.
         func bytes(_ value: ConflictingValue) -> [UInt8] {
             var writer = CanonicalWriter()

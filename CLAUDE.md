@@ -37,31 +37,35 @@ mise run test                                          # Swift Testing + XCTest;
 mise run test --filter WatchwordGeneratorTests.PasswordGeneratorTests   # one Swift Testing suite, by type name
 mise run test --filter WatchwordMatchingTests.ItemRankerTests   # one XCTest class; a filter matching no test fails
 mise run test --coverage                               # also writes an llvm-cov report to coverage.txt
-                                                       # a failed test is re-run once, alone, and reported if it passed then; --no-retry
+                                                       # a failed test is re-run once, alone, and reported; its pass counts only if
+                                                       # mise-tasks/test/known-flakes.txt lists it, for 14 days (never an adversarial test); --no-retry
 mise run test:adversarial                              # security suite only (its own CI job)
 mise run test:long --seed 1234                         # the nightly long randomised run; replay a nightly's seed
 mise run test:scripts                                  # the repository's own scripts (workflow steps, app tasks, audits, cloud-setup.sh), against stand-in tools
-mise run test:mutate mutants.json --baseline           # each mutant in a warm copy of HEAD outside the checkout: KILLED/SURVIVED/BUILD-FAILED/ERROR
-mise run test:mutate --clean-slots                     # remove those copies (about 1.2 GB each; `mise run clean` does too)
+mise run test:mutate mutants.json                      # each mutant in a warm copy of HEAD in the user's cache, after its filter's
+                                                       # baseline: KILLED/SURVIVED/BUILD-FAILED/TIMEOUT/ERROR; exits 0 only if every one was KILLED
+mise run test:mutate --clean-slots                     # remove those copies (about 1.3 GB each; `mise run clean` does too)
 mise run fuzz --max-total-time 60                      # libFuzzer over every target in Fuzz/ (--target <name>, --list)
 
 mise run lint                                          # swift format lint --strict (alias fmt:check)
 mise run fmt                                           # swift format --in-place
-mise run audit                                         # dependency, unsafe, strict-build, action-pin, mise-pin tripwires
+mise run audit                                         # dependency, unsafe, strict-build, action-pin, mise-pin, known-flakes tripwires
+mise run audit:known-flakes                            # fails on a known-flakes entry more than 14 days old (offline: by its date)
 mise run audit:actions                                 # every `uses:` a 40-hex SHA; reads the workflows as YAML and refuses what it cannot read
-mise run build:strict                                  # -strict-memory-safety, warnings as errors; skips before Swift 6.2
+mise run build:strict                                  # -strict-memory-safety, warnings as errors
 
 # Apps (macOS only; mirrors the app-tests CI job). Each regenerates the project from Apps/project.yml first.
 mise run app:generate                                  # xcodegen; refuses an XcodeGen other than mise.toml's
 mise run app:build [ios|macos]                         # both by default; --configuration Release
 mise run app:test [ios|macos]                          # both by default; --only-testing/--skip-testing <ids,…> (need a platform), --results, --simulator
-                                                       # a failed test is retried once and reported if the retry passed; --no-retry, --repeat <n>
+                                                       # a failed test is retried once and reported; the pass counts only if the
+                                                       # known-flakes list names it, for 14 days; --no-retry, --repeat <n>
 mise run app:release [ios|macos]                       # Release builds, read for the Debug-only UI-test switch (the release-build CI job)
 mise run app:diagnose [TestResults]                    # a failed run's summary, runner logs, crash reports; ends in STEP lines and "UI-test summary"
 mise run app:screenshots [ios|macos]                   # the screenshot tour: Screenshots/<set>/*.png, index and a one-PNG contact sheet; --appearance dark, --device ipad
 mise run app:test-keychain --team <ID>                 # real Keychain round trip, signed with your team (local only)
 mise run clean                                         # .build, generated project, logs, result bundles
-mise run ci:gate <gate> [--filter=…] [--platform …]   # one gate as its ci.yml job runs it, plus a failure summary: what mac-run.yml runs (app:screenshots too)
+mise run ci:gate <gate> [--filter=…] [--platform …]   # one gate as its ci.yml job runs it, plus a failure summary: what mac-run.yml runs (app:screenshots and fuzz too)
                                                        # app:test --repeat=<n>: n runs, no retry (checking a flaky test's fix on a Mac runner)
 ```
 
@@ -108,10 +112,17 @@ whose only entitlement is its own Keychain access group, so a free Personal Team
 command line (`--team` or `DEVELOPMENT_TEAM`), never in `Apps/project.yml`, and xcodebuild runs with
 `-allowProvisioningUpdates`. It sets `WATCHWORD_REQUIRE_KEYCHAIN`, so a missing entitlement fails instead of skipping.
 
-Requires Xcode 16.4+ (Xcode 26 for strict memory safety). Other developer tools come from the project-level
-`mise.toml`, never Homebrew or the global mise config; Swift and swift-format come from the selected Xcode. CI runs the same matrix: Xcode 16.4 on
-macOS 15 and Xcode 27.0 on macOS 27 (the `xcode-27` runner; GitHub keys macOS images by Xcode major, so there is
-no `macos-27` label).
+Requires Xcode 27.0+ (Swift 6.4). Xcode 16 and Swift 6.0/6.1 are not supported (dropped 2026-12-10, by the owner's
+decision to support only Xcode 27 and its Swift): there is no floor leg, no fallback for compilers that predate
+SE-0458's `unsafe`, and code written around their type checker (typed steps, `Sendable` results) keeps its form but is
+no longer a rule for new code. Both manifests declare `swift-tools-version: 6.2`, not 6.4: CodeQL's default setup builds
+the package on GitHub's standard macOS image, whose default Xcode is 26.x (Swift 6.2/6.3), and a 6.4 manifest would fail
+`Analyze (swift)` there (docs/07-supply-chain.md §3.4). 6.2 excludes every compiler older than SE-0458 (6.0/6.1); Swift
+6.2/6.3 (Xcode 26) can still build the package but are neither supported nor tested. Raising the toolchain does not
+raise the deployment targets (macOS 14, iOS 17). Other developer tools come from the project-level `mise.toml`, never
+Homebrew or the global mise config; Swift and swift-format come from the selected Xcode. CI runs the same toolchain:
+Xcode 27.0 on macOS 27 (the `xcode-27` runner; GitHub keys macOS images by Xcode major, so there is no `macos-27`
+label).
 
 ### Xcode MCP server (local macOS sessions only)
 
@@ -148,8 +159,9 @@ server, and the base image cannot be replaced. So in a cloud session:
   evidence about the logic, not about what ships. Push the branch and
   dispatch `.github/workflows/mac-run.yml` on it (`mise run ci:gate`, `docs/09-cloud-sessions.md` §5) to compile and
   test it on a macOS runner; until a run passes, say so rather than reporting a layer as verified.
-- The toolchain is Swift 6.4, newer than the Xcode 16.4 CI leg. A clean cloud build is not evidence
-  that leg passes.
+- The toolchain is Swift 6.4.1 (`.swift-version`), the same language version as Xcode 27.0's Swift 6.4.0 but not the
+  same compiler build, and without CryptoKit or the Apple SDKs. A clean cloud build is evidence about the portable
+  code, not that the macOS CI jobs pass.
 
 If an agent needs the real toolchain, the answer is Remote Control on a Mac (`claude
 --remote-control`), not a cloud session — that is the only arrangement with `xcodebuild`, a
@@ -206,8 +218,11 @@ Fifteen shipped modules, dependency-ordered, plus test support:
   `ItemRecordMerger` (the one item merger, over an `ItemSealer`), `KindRoutingMerger`, `SyncEngine`, the `WriteJudge`
   port a shared vault's engine asks before it applies anything,
   `DeletionRecordingStore`, `AccountObjectLocation` (names of the account's own objects), `AutoSyncPolicy` (when to
-  sync, pure), and `SQLiteSyncStateStore` (`sync.sqlite`, beside the record store). Depends on
-  `WatchwordModel`, `WatchwordEnvelope`, `WatchwordStore`, and `SecureMemory` for `SQLiteConnection` only; no CryptoKit.
+  sync, pure), and `SQLiteSyncStateStore` (`sync.sqlite`, beside the record store). Beside `SyncEngine`, the band
+  sync prototype (ADR 0011 phase 1, not used by `VaultSession`): `BandSyncEngine`, `BandPayload`, `BandTransport`,
+  and the `BandKeyring`/`BandRecordMerger` ports, for which `ItemSealer` also answers `admissionEpoch` and
+  `admitItem`. Depends on `WatchwordModel`, `WatchwordEnvelope`, `WatchwordStore`, and `SecureMemory` for
+  `SQLiteConnection` only; no CryptoKit.
 - **`WatchwordSharing`** — milestone 4's protocol core for shared vaults: the signed membership chain
   (`MembershipRecord`, `MembershipRules`, `MembershipLedger`, `writePermission`, `writeStanding` and the
   `WriteCut`, `administratorStanding` for the vault's name, `status(of:)`), fingerprint
@@ -280,7 +295,8 @@ Fifteen shipped modules, dependency-ordered, plus test support:
   entries; for sync `FakeSyncKeyring` over a keyed checksum that is not cryptography, `FakeItemMerger`,
   `SyncTestClient`, `SimulatedServer`, `ResettableSyncTransport` (a store that can be reset as a CloudKit zone is,
   and records every create), and `SyncTransportContract` (the transport contract, run against every
-  transport); for AutoFill `FakeCredentialVault`, `FakeCredentialIdentityPublisher`,
+  transport); for the band prototype `BandHousehold`, `BandTestClient`, `HostileBandTransport`, the band fakes and
+  `BandTransportContract`; for AutoFill `FakeCredentialVault`, `FakeCredentialIdentityPublisher`,
   `AutoFillHarness` and the S1 to S4 items in `AutoFillFixtures`; for hygiene `FakeHTTPClient`, which records every
   request, `RecordingPwnedRangeCache`, `SimulatedPwnedPasswords`, and `HygieneSessionFixture` (a session with hygiene
   on); for sharing, with real keys, `HostileSharingStore`,
@@ -422,10 +438,12 @@ An import file is hostile (adversary A7); `docs/02-architecture.md` §14 is the 
   fuzz and adversarial suites assume linear work.
 - Exporters return plaintext bytes and a report and do nothing else. Password re-entry, file protection and the OS
   Credential Exchange calls belong to the session and the apps.
-- The fuzz harness is its own package (`Fuzz/`, built only by `mise run fuzz`) so the shipped manifest never mentions
-  it; libFuzzer's entry point in `Fuzz/Sources/WatchwordFuzz/LibFuzzerEntry.swift` is the one pointer outside
-  `SecureMemory`, and both tripwires hold it there. A new parser of hostile bytes gets a target in `FuzzTarget` and a
-  seed in `Fuzz/Corpus/<target>/`.
+- The fuzz harness is its own package (`Fuzz/`) so the shipped manifest never mentions it. The package is built only
+  by `mise run fuzz`; `test:scripts` compiles `Fuzz/Sources/WatchwordFuzz/Mutate.swift` alone with `swiftc`, so that
+  file imports only Foundation and Synchronization. libFuzzer's entry point in
+  `Fuzz/Sources/WatchwordFuzz/LibFuzzerEntry.swift` is the one pointer outside `SecureMemory`, and both tripwires hold
+  it there. A new parser of hostile bytes gets a target in `FuzzTarget` and a seed in `Fuzz/Corpus/<target>/` (the
+  fallback refuses a corpus directory with no file in it).
 
 ### `SyncEngine` invariants
 
@@ -1318,11 +1336,15 @@ directions are tested; keep both when adjusting constants.
   `.github/scripts/assert-unsafe-confined.sh` tripwire (a marked construct would compile anywhere, and
   `@_silgen_name`-style bindings are not flagged by the compiler at all). No symlinks or non-Swift files
   under `Sources/`, no custom target paths, no experimental features (`assert-no-dependencies.sh`). Inside
-  `SecureMemory`, every unsafe construct is marked `unsafe (expression)` — **with the space**: Swift 6.2+
-  parses it as the keyword, and on Swift 6.0/6.1 it is a call to the stand-in in `UnsafeMarker.swift`.
-  An outer `unsafe` does not cover closure bodies; mark each level. Calls to stdlib `withUnsafe*` are
-  flagged by Swift 6.3 but not 6.4, so pass a method reference (`src.withUnsafeBytes(dst.copyMemory(from:))`)
-  to keep the marker necessary on both.
+  `SecureMemory`, every unsafe construct is marked with the `unsafe` keyword (SE-0458): `unsafe (expression)`, the
+  form the module uses throughout, or `unsafe expression`, which Swift 6.4 parses the same way. Never
+  `unsafe(expression)` without the space: that parses as a call to a function named `unsafe`, and since the Swift
+  6.0/6.1 stand-in (`UnsafeMarker.swift`) was removed with those compilers, there is none, so it fails the build
+  ("cannot find 'unsafe' in scope") — loudly, which is the safe failure.
+  An outer `unsafe` does not cover closure bodies; mark each level. Calls to stdlib `withUnsafe*` were
+  flagged by Swift 6.3 (Xcode 26, not supported) but are not by 6.4, so the module passes a method reference
+  (`src.withUnsafeBytes(dst.copyMemory(from:))`), which keeps the marker necessary whichever way a compiler
+  classifies the call; keep that form.
 - `WatchwordMatching` deliberately does not import AuthenticationServices; it mirrors
   `ASCredentialServiceIdentifier` with its own `ServiceIdentifier` so the logic is testable under
   plain `swift test`. Keep core modules platform-independent; adapters belong in `Apps/`.
@@ -1362,32 +1384,82 @@ skipped this step kept adding bugs to the mechanisms they introduced; rounds tha
 - **Flaky tests are bugs.** A test that fails and then passes with nothing changed points at a test that is poorly
   abstracted, misses a checkpoint (it acts before the state it needs exists), leaves asynchronous work unawaited or
   undetected, or sits on unreliable test infrastructure. CI retries a failed app test once (`mise run app:test`), and
-  re-runs a failed package test once, alone (`mise run test`, `test:adversarial`), but a retry is a safety net: a test
-  that passed only on a retry is reported (the job summary, a `::warning::` and a `flaky-tests.txt`), and is fixed at
-  its root cause on its own branch and worktree, following the rule-first policy above, so that it never needs the
-  retry. Never fix a flake with a longer timeout, a sleep, or a skip. Check a fix by repetition with no retry
+  re-runs a failed package test once, alone (`mise run test`, `test:adversarial`), so that a flake whose fix is under
+  way does not block everyone. A retry is relied on only for a listed test, for at most 14 days, and is never the fix.
+  Every test that passed only on a retry is reported (a `Flaky test` annotation, a job-summary section, a
+  `flaky-tests.txt`), and its pass counts only if
+  `mise-tasks/test/known-flakes.txt` names it with the branch or issue fixing its root cause: any other retried pass
+  fails the job, and so `Required checks`, with an error telling the author to fix the test or list it. A new flake
+  thus blocks the pull request that met it until a root-cause branch exists (listing it is a reviewed line naming that
+  branch and the date, `added=YYYY-MM-DD`); remove the line in the pull request that lands the fix. An entry counts for
+  14 days from its date (UTC): after that the retried pass fails again, and `mise run audit:known-flakes` (in the `lint`
+  job) fails every pull request, until the flake is fixed or the line renewed with its reason (`renewed=YYYY-MM-DD
+  <why it is not fixed yet>`). The check is by date, offline, not a look at the branch: no network or token in a gate.
+  **An adversarial test never qualifies**, and the list refuses one: its re-run is diagnosis ("failed, then passed when
+  run alone"), and the step fails, because a
+  nondeterministic failure of a security test may be the violation it checks for (`lockWinsDuringArchiveDerivation` is
+  "lock() always wins"). `test:long` runs once, with no re-run. Each flake is fixed at its root cause on its own branch
+  and worktree, following the rule-first policy above, so that it never needs the retry. Never fix a flake with a
+  longer timeout, a sleep, or a skip. Check a fix by repetition with no retry
   (`mise run app:test <platform> --only-testing <id> --repeat 30`, or `mac-run.yml`'s `repeat` input from a cloud
   session; for a package test, `mise run test --no-retry --filter <id>` in a loop). The package tests aim to be
   deterministic (seeded randomness, an injected clock, no sleeps), but they flake too: a month of runs found four
-  (`AdversarialSharedVaultAttributionTests.lateRenameStoredAgain`, `ItemMergeLawTests`' random histories,
-  `AdversarialArchiveTests.lockWinsDuringArchiveDerivation`, `SyncSimulationTests`). Their re-run
-  (`mise-tasks/test/rerun.py`) selects exactly the failed tests, from the xUnit files `swift test --xunit-output`
-  writes, and runs nothing when it cannot account for the whole failure (a crash, a target that reported failures
-  with no failed test named, more than 20 failures). The gates that both frameworks and every adversarial suite ran
-  read the first run; a suite that failed there counts only if its re-run passed, and a re-run never makes present a
-  suite the first run did not run to its end.
+  (`AdversarialSharedVaultTests/lateRenameStoredAgain()`, `LongRunningItemMergeLawTests/randomHistories(_:)`,
+  `AdversarialArchiveTests/lockWinsDuringArchiveDerivation()`, `LongRunningSyncSimulationTests/convergence(_:)`: type
+  names, which the list and a filter match, not the files' names; the two that are not adversarial are listed). Their
+  re-run (`mise-tasks/test/rerun.py`) selects exactly the failed tests, from the xUnit files `swift
+  test --xunit-output` writes, and runs nothing when it cannot account for the whole failure (a crash, a target that
+  reported failures with no failed test named, more than 20 failures). The gates that both frameworks and every
+  adversarial suite ran read the first run, and an adversarial suite that failed there is an error whatever its re-run
+  showed. The app report (`mise-tasks/app/flaky-tests.py`) reads the result bundle's tree and xcodebuild's output
+  together and fails where they disagree, and where either cannot be read or is in a form it does not know (a node
+  type outside Xcode's published schemas, named with where it is in the tree; no test case; no XCTest result line):
+  neither is trusted alone. The one exception is a run xcodebuild failed in which neither source names a test (it did
+  not compile, or its runner never started): one plain line says so, with no `Flaky test` annotation, and the run fails
+  on xcodebuild's status. Each source counts as naming no test only in a form the report knows (no tree printed, or a
+  known tree with no test in it; an output with no line of any test's activity), so a format change stays loud, and a
+  run xcodebuild passed is never read that way. A retried app test needed its retry when it failed and then did not
+  fail, whether it passed, was skipped or ended as an expected failure: only a failure makes a second run, so each is
+  reported, and it counts only if listed and its retry passed or ended as an expected failure. A skipped retry is no
+  evidence the test passes and never counts, listed or not, in either path (the package re-run fails a test skipped on
+  its re-run). Every run prints the tree's node types and skeleton to the log, so a CI log holds a real tree; the
+  node-type list, the shape of a retry in the tree and the output's line forms held on the one macOS run that retried a
+  test (Mac run 48253798933, Xcode 27) and stay unproven on iOS until a simulator run retries one, and the package
+  re-run, run for real only on Linux, until a macOS leg runs it.
 - **Mutation checks** run with `mise run test:mutate <mutants.json>`, never by editing a checkout: an agent that
   mutated a worktree in place and was interrupted (a container restart) left the mutant there. The file lists each
-  mutant's `name`, `file`, exact `find` (it must match exactly once in HEAD's file, or the mutant is an ERROR), `replace`
-  and the `filter` (a `swift test --filter` regex) that should kill it. Each runs in a slot, a copy of HEAD under
-  `$TMPDIR/watchword-mutate-slots/`, `--jobs N` at a time (default half the cores, at most 4); `--baseline` runs each
-  filter unmutated first. Results: KILLED, SURVIVED, BUILD-FAILED (the compiler's refusal is not a kill) and ERROR, as
-  a table and `mutation-results.json`; exit 1 if any survived (`--report-only` reports), 3 if the checkout changed.
-  Slots are kept warm between runs and locked while one uses them: a `.build` moved to another path rebuilds
-  everything, so a new slot pays one full build (4 to 5 minutes on four cores) and a warm one only the incremental
-  build of the mutated module and its dependents (6 to 20 s a mutant in `WatchwordSync`); on four cores two warm slots
-  ran nine mutants 1.4 to 1.7 times as fast as one. Each slot is put back to HEAD before and after each mutant and after
-  an interruption. `mise run test:mutate --clean-slots` reclaims the disk.
+  mutant's `name` (unique ignoring case), `file`, exact `find` (it must match exactly once in HEAD's file, or the mutant
+  is an ERROR), `replace` and the `filter` (a `swift test --filter` regex) that should kill it. Each runs in a slot, a
+  copy of HEAD under
+  `${XDG_CACHE_HOME:-~/.cache}/watchword-mutate-slots/<repository>-<hash>/`, shared by the repository's worktrees,
+  `--jobs N` at a time (default half the cores, at most 4). Every filter is first run unmutated (its baseline, always):
+  a mutant whose baseline failed is an ERROR, never a kill. Verdicts come from the run's xUnit files alone, never the
+  console. A mutant is KILLED only when they name a failed test the filter selects that is not a known flake: a crash
+  SwiftPM names as a test's failure (XCTest under `--parallel`) is a kill, since that test passed on HEAD; a crash it
+  names no test for (Swift Testing's file is cut off), a failure only of other tests or of known flakes, a filter whose
+  files name no passed test, and a run that passed fewer of the baseline's tests are ERRORs, and a timeout with no
+  failed test named a TIMEOUT. SURVIVED needs exit 0 and every test the baseline passed passed again. Results: KILLED,
+  SURVIVED, BUILD-FAILED (the compiler's refusal is not a kill), TIMEOUT and ERROR, as a table and
+  `mutation-results.json`; exit 0 only if every mutant was KILLED, 1 if any survived or reached no verdict
+  (`--report-only` exits 0 once the results are written), 2 for a bad request, 3 if the checkout changed (the results
+  file and its logs, where asked to write them, aside). The tool removes and writes only what it made, by construction
+  rather than by checks on what it is given: the slots live in a private directory (mode 0700, the user's, under
+  ancestors no other user can write; anything else is refused, and the place is not an option), a slot is removed or
+  reset only if it carries the tool's marker and its checkout and `.build` are real directories (a link there makes the
+  slot half made, and it is made again, the link unlinked and never followed), files are created with `O_EXCL |
+  O_NOFOLLOW`, no directory but a slot is ever removed, lock files are never unlinked, and a slots directory that is,
+  holds or is inside the checkout, its git directory or a worktree is refused. The results go only to a new file or over
+  the tool's own earlier results (it carries `"tool"`), never in a git directory, over a tracked path or through a link,
+  and a logs directory is emptied only if a run made it (its marker, JSON naming the tool and the user, verified like a
+  slot's, and nothing but a run's files). A mutant's log and xUnit files there are `mutant-<n>-<name>.*`, n its place in
+  the file, so no two mutants share a file, whatever their names or the file system's case folding. Slots made under
+  `$TMPDIR` before round 2 are not found: remove them by hand.
+  Slots are kept warm between runs and locked while one uses them: a `.build` moved to another path rebuilds everything,
+  so a new slot pays one full build (4 to 5 minutes on four cores) and a warm one only the incremental build of the
+  mutated module and its dependents (6 to 20 s a mutant in `WatchwordSync`); on four cores two warm slots ran nine
+  mutants 1.4 to 1.7 times as fast as one. Each slot is put back to HEAD before and after each mutant and after an
+  interruption. A clone's slots number at most what its concurrent runs needed at once (about 1.3 GB each); `mise run
+  test:mutate --clean-slots`, from any worktree, reclaims the disk, and exits 1 naming any slot it could not remove.
 - **Swift Testing** for new suites: `@Suite("display name")`, `@Test("behaviour sentence", arguments:)`.
   Parameterised tests over two sequences use `zip(a, b)`, not two `arguments:` labels.
 - **XCTest** survives in `WatchwordMatchingTests` only. Both frameworks must keep executing tests —
@@ -1400,7 +1472,8 @@ skipped this step kept adding bugs to the mechanisms they introduced; rounds tha
   `"hygiene and breach checks"`, `"sharing and membership"`, `"import parsers"`,
   `"account enrolment and device registry"`, `"hygiene in the vault session"`,
   `"shared vaults through the session"`, `"encrypted Watchword archive"`, `"interchange through the session"`,
-  `"synced breach-check results"`, `"device-local store files"`), so **renaming a suite breaks CI deliberately** — update
+  `"synced breach-check results"`, `"account screens"`, `"device-local store files"`, `"sync state (prototype)"`), so
+  **renaming a suite breaks CI deliberately** — update
   `mise-tasks/test/adversarial-suites.txt` alongside it (both `test` and `test:adversarial` read it). The suite's
   display name is `"Adversarial: <area>"`, and the check wants Swift Testing's own `Suite "Adversarial: <area>" passed`
   line, once: a suite that is disabled or skipped counts as missing, as does one whose name merely contains
@@ -1414,7 +1487,11 @@ skipped this step kept adding bugs to the mechanisms they introduced; rounds tha
   agreements).
 - Randomness is injected: production uses `SystemRandomNumberGenerator`, tests use the SplitMix64
   `SeededGenerator` from `WatchwordTestSupport`. Never make production code reach for a seeded generator, and never sleep in a
-  test — time will come from an injected `Clock`.
+  test — time will come from an injected `Clock`. One recorded exception: `test_fuzz_fallback.py`'s
+  `test_the_tools_own_clock_ends_an_input_that_never_returns` lets the fuzz fallback's watchdog end a genuinely hung
+  input on the real clock, about one second (the tool's least timeout, no grace), because what it checks is the
+  tool's own clock wired to the watchdog, which an injected clock replaces; it asserts no duration. The fallback's
+  other time rules are tested on a fake `RunClock` (`Fuzz/Sources/WatchwordFuzz/Mutate.swift`). Add no other.
 - `WATCHWORD_LONG_TESTS=1` and `WATCHWORD_TEST_SEED` are the nightly workflow's knobs for extended
   randomised runs; new long-running tests should honour them via `TestEnvironment`. `test:long` runs the
   adversarial target plus any test whose identifier contains `LongRunning` (the sync simulations are
@@ -1422,6 +1499,12 @@ skipped this step kept adding bugs to the mechanisms they introduced; rounds tha
   enrolment and a revocation; the membership ledger's convergence property is `LongRunningMembershipForkTests`; the
   merge's laws are `LongRunningItemMergeLawTests` and `LongRunningItemMergeExhaustiveTests`), so name a new
   randomised suite that way to have the nightly widen it.
+- `TestVault` adds `WATCHWORD_TEST_SEED` to every seed, so device, vault and record IDs change every night. A test that
+  needs an order between them builds it: it compares the IDs it got and gives the roles to suit what it tests (the
+  owner is the device that sorts first in `lateRenameLaunderedThroughAMember`, the one that sorts later in
+  `reorderedRestore`), and never requires the order of a seed, by a `#require` or a bounded search over seeds.
+  Where no role is left to assign, draw the cheapest thing that decides the value (a device key, not a household) under
+  a bound whose failure probability the comment states (`restoredDeviceKeys`).
 - Known-answer vectors come from the RFC that defines the primitive, or from an independent
   implementation (Python `hashlib`/`cryptography`), never from round-tripping our own code.
 
@@ -1443,9 +1526,9 @@ claiming a layer is covered.
 
 ## CI
 
-`.github/workflows/ci.yml` — `package-tests` (2-runner matrix), `adversarial-tests`,
-`strict-memory-safety`, `lint` (swift-format, the script tests, and the action-pinning and mise-pin audits),
-`app-tests` (a macOS leg and four iOS-simulator legs, each a group of UI-test classes
+`.github/workflows/ci.yml` — `package-tests` (one job, Xcode 27.0 on `xcode-27`), `adversarial-tests`,
+`strict-memory-safety`, `lint` (swift-format, the script tests, and the action-pinning, mise-pin and known-flakes
+audits), `app-tests` (a macOS leg and four iOS-simulator legs, each a group of UI-test classes
 passed to `app:test` as `--only-testing`/`--skip-testing`), `release-build` (`app:release` for macOS and the iOS
 simulator: the only job that compiles the Release configuration, read afterwards for the Debug-only UI-test switch),
 and `required` (`Required checks`), the one check branch protection names, so renaming a matrix leg for a runner bump
@@ -1453,9 +1536,33 @@ never strands `main` waiting on a check that no longer reports. It needs every o
 `needs.*.result`, which reads `success` for a matrix job whose leg was cancelled before it ran (run 44175108735,
 `docs/06-adversarial-review.md` Z119): its inline `gh api` step (`actions: read`, no checkout) lists every job of the
 run attempt and fails unless each but itself (recognised by its name, `SELF`) is completed and successful and the names
-are exactly `EXPECTED`. A job or matrix leg added, renamed or removed in `ci.yml` is added to `EXPECTED` and `needs:` in
-the same change; `test_required_checks.py` fails until it is. Everything Xcode-, AppKit- or
-screen-dependent runs on `xcode-27`; only the Xcode 16.4 floor leg stays on `macos-15`. Each step after checkout and Xcode selection is
+are exactly `EXPECTED`. A job cancelled with no runner and no step fails it too, named as one that never ran; that
+listing is the same whether GitHub never gave it a runner ("not acquired by Runner of type hosted"), a newer push
+superseded the run (`cancel-in-progress`), or a person cancelled it, and only the annotations (`checks: read`, not
+granted) tell them apart. A job still unfinished with no runner when the gate starts (a run being cancelled lists its
+jobs `queued` for a few seconds after `needs:` counts them done) "had not started" and is named among those that never
+ran, after real failures. So, once failed with a job cancelled or unfinished, the step asks for the branch's runs of the
+workflow: with a newer one from the same head repository and of the same kind (pull request, or push and dispatch),
+newer by run ID (which a re-run keeps; never by `run_started_at`, which a re-run resets, nor the attempt's
+`created_at`), it says the run is superseded, that there is nothing to re-run, and which run counts (the greatest such
+ID listed); with none listed, and only never-ran or not-started jobs failing, it names runner capacity, an
+older run's re-run or a person's cancel and, saying no newer run is listed, advises a re-run unless someone cancelled it
+or the pull request shows a newer run. It can say only what the listing shows: GitHub documents the `branch` filter
+for push runs only, and promises neither that the branch-filtered listing is current seconds after a newer run is
+created nor that a pull request's head branch keeps its name (the concurrency group is keyed on the ref, the match on
+the branch name). GitHub does not document the listing's
+order either, so the gate says no newer run is listed, or names the one that counts, only when the one page it reads
+(100 runs at most) holds at least `total_count` different runs, this one among them; no branch has yet come near 100. If
+it cannot tell (a request fails, this run's head repository or branch is missing, or the page is not the whole listing
+or lacks this run), it names all three causes, how to tell them apart and their remedies, and which of those kept it
+from looking; with a newer run, it says the branch's newest such run counts, that one or a later one. That run-level line
+is the step's first error, and it prints ten at most (GitHub annotates a step's first ten only): one a job after it, eight
+and a count past nine, every job's line once in the log and all in the job summary. It never advises re-running a run it
+has seen superseded, never says "every other job succeeded" when none did, and the verdict stays red whatever it finds
+(`docs/08-repository-hardening.md` §5). A job or matrix leg added, renamed or removed in `ci.yml` is added to
+`EXPECTED` and `needs:` in the same change; `test_required_checks.py` fails until it is. Everything Xcode-, AppKit- or
+screen-dependent runs on `xcode-27`, and since the Xcode 16.4 / macOS 15 floor leg was dropped (2026-12-10) so does
+every other macOS job: none uses `macos-15`. Each step after checkout and Xcode selection is
 `mise run <task>`; put new CI logic in a task, not inline in a workflow. `security-nightly.yml` — long randomised
 runs, the libFuzzer harness in `Fuzz/` (`mise run fuzz`), and the audit that every `uses:` is a 40-hex
 commit SHA, which also gates pull requests in `lint`. `mac-run.yml` — dispatch-only, one gate on one branch on a macOS runner (`mise run ci:gate`), so a cloud
@@ -1514,7 +1621,9 @@ Supply-chain rules that apply to edits in `.github/`:
   checkout, and the trigger as `pull_request` — never `pull_request_target`. The two jobs with more
   (`pull-requests: write` in `claude-pr.yml` and in `screenshots.yml`'s `comment`) check out and run nothing from
   the pull request; a job that runs the pull request's code never holds a write token. `ci.yml`'s `required` adds
-  `actions: read` (read-only, to list its own run's jobs) and checks nothing out either.
+  `actions: read` (read-only: to list its own run attempt's jobs and, once failed with a job cancelled or unfinished, to
+  read the attempt and the workflow's runs of its branch; the workflow ID and branch come from the API, the ID only as
+  digits in the path, the branch only as a `-f` query field, and neither is printed) and checks nothing out either.
 - Xcode selection goes through `.github/scripts/select-xcode.sh`, not a third-party action.
 - Build tools reach CI only through mise with `MISE_LOCKED=1`, so every tool needs a `mise.lock` entry
   (URL and SHA-256). Bump a tool by editing `mise.toml` and running

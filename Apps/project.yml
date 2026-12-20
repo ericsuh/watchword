@@ -18,7 +18,7 @@ settings:
     MARKETING_VERSION: "0.2.0"
     CURRENT_PROJECT_VERSION: "1"
     ENABLE_USER_SCRIPT_SANDBOXING: YES
-    # SE-0458 for the app and extension code too (Xcode 26+; older Xcodes ignore the setting). The
+    # SE-0458 for the app and extension code too (every supported Xcode, 27 and later, honours it). The
     # package targets get the same check from the strict-memory-safety CI job.
     SWIFT_STRICT_MEMORY_SAFETY: YES
     SWIFT_TREAT_WARNINGS_AS_ERRORS: YES
@@ -204,10 +204,16 @@ targets:
   WatchwordUITests:
     type: bundle.ui-testing
     platform: iOS
-    # The app's accessibility identifiers, compiled into the tests too so both sides name elements alike.
-    sources: [UITests/Shared, UITests/iOS, Shared/AccessibilityID.swift]
+    # The app's accessibility identifiers, compiled into the tests too so both sides name elements alike; and the
+    # Debug-only check of whether a UI-test hook's sync published (UITestPublishCheck.swift), so PublishCheckTests runs
+    # it over the package's real report types, which is why the two products it imports are linked here.
+    sources: [UITests/Shared, UITests/iOS, Shared/AccessibilityID.swift, Shared/UITestPublishCheck.swift]
     dependencies:
       - target: Watchword-iOS
+      - package: Watchword
+        product: WatchwordKit
+      - package: Watchword
+        product: WatchwordSync
     settings:
       base:
         TEST_TARGET_NAME: Watchword-iOS
@@ -217,9 +223,13 @@ targets:
   WatchwordMacUITests:
     type: bundle.ui-testing
     platform: macOS
-    sources: [UITests/Shared, UITests/macOS, Shared/AccessibilityID.swift]
+    sources: [UITests/Shared, UITests/macOS, Shared/AccessibilityID.swift, Shared/UITestPublishCheck.swift]
     dependencies:
       - target: Watchword-macOS
+      - package: Watchword
+        product: WatchwordKit
+      - package: Watchword
+        product: WatchwordSync
     settings:
       base:
         TEST_TARGET_NAME: Watchword-macOS

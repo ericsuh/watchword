@@ -30,8 +30,9 @@ extension ItemMerge {
     public static func reattributed(
         _ item: Item, origin: Revision, from device: UUID, above published: UInt64, to writer: UUID
     ) -> Item {
-        var state = ItemState(item, origin: origin)
-        guard device != writer else { return state.item }
+        var work = MergeWork()
+        var state = ItemState(item, origin: origin, work: &work)
+        guard device != writer else { return state.item(work: &work) }
         let bound = max(published, seenByOthers(state, of: device, besides: writer))
         func ours(_ owner: UUID) -> Bool { owner == device || owner == writer }
         func revision(_ revision: Revision) -> Revision {
@@ -65,7 +66,7 @@ extension ItemMerge {
                 line.after = line.after.map(id)
                 line.removedBy = line.removedBy.map(revision)
                 return line
-            })
+            }, work: &work)
         state.history = state.history.mapValues { Set($0.map(revision)) }
         state.retained = Set(state.retained.map(value))
         state.discards = state.discards.mapValues { discards in
@@ -75,7 +76,7 @@ extension ItemMerge {
                     return ItemDiscard(revision: discard.revision.map(revision), seen: vector(discard.seen))
                 })
         }
-        return state.item
+        return state.item(work: &work)
     }
 
     /// The most of `device`'s work on the record that `state` shows a third device (neither `device` nor `besides`)

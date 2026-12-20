@@ -8,7 +8,9 @@
 # an app is built from and whether a Release build is clean, and cloud-setup.sh which toolchain runs as root in a
 # cloud session. Tests/ScriptTests runs them as they are (the workflows' `run:` blocks are read out of the files)
 # against stand-ins for `gh`, `mise`, `xcrun`, `sips`, `swift`, `xcodebuild`, `curl` and `gpg`, so it needs only
-# python3 (3.9 or later, which is what Xcode's command line tools bring), bash and jq, on Linux or macOS.
+# python3 (3.9 or later, which is what Xcode's command line tools bring), bash and jq, on Linux or macOS. The one
+# exception is the fuzz fallback's time rules (test_fuzz_fallback.py), which compile one Swift file with `swiftc`: they
+# skip where it is missing, except under GitHub Actions.
 set -euo pipefail
 
 for tool in python3 jq; do

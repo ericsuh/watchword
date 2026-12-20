@@ -1471,11 +1471,11 @@ extension VaultSession {
     /// top of what the engine accepts (U5) would otherwise lift every device's next write above every other
     /// device's ceiling, and an administrator's next rename, or anyone's next edit, would be quarantined there as
     /// implausible. What is stored raises the clock where it is stored or sealed. Synchronous, so no `lock()` or
-    /// merge can land in between.
-    func withoutRaisingWriteClock<T>(_ vaultID: UUID, _ body: () -> T) -> T {
+    /// merge can land in between. A band merger's admission opens under it too (`syncAdmitItem`), and may throw.
+    func withoutRaisingWriteClock<T>(_ vaultID: UUID, _ body: () throws -> T) rethrows -> T {
         let clock = highestVersionSeen[vaultID]
         defer { highestVersionSeen[vaultID] = clock }
-        return body()
+        return try body()
     }
 
     private func attributedValuesOpening(_ row: StoredRecord, keys: UnlockedKeys)

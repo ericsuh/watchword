@@ -236,10 +236,20 @@ at run time, so that download is trusted the way the runner image is (§3.3).
   its own run attempt (`GET …/actions/runs/{run_id}/attempts/{attempt}/jobs`). It needs that because `needs.*.result`
   cannot be trusted for a matrix job: in run 44175108735 a leg the platform cancelled before it started left
   `needs.package-tests.result` at `success`, and the gate passed (`06-adversarial-review.md` Z119). So it judges each
-  job the API lists. `actions: read` reads run metadata and logs and writes nothing, and the job checks nothing out
-  and runs nothing but its own few lines of `gh api`, which take the repository, run ID and attempt only through
-  `env:` and check their shape before use; `mise run test:scripts` runs those lines as they are in the file against a
-  stand-in `gh` (`Tests/ScriptTests/test_required_checks.py`).
+  job the API lists. Once that has failed with a job cancelled or not yet completed, and only then, it makes two more
+  reads, to look for a newer run of its branch (`08-repository-hardening.md` §5): this attempt
+  (`GET …/actions/runs/{run_id}/attempts/{attempt}`) and this workflow's runs of the attempt's branch
+  (`GET …/actions/workflows/{workflow_id}/runs?branch=…&per_page=100`).
+  `actions: read` reads run metadata and logs and writes nothing, and the job checks nothing out, by design, so no
+  mise task can run in it: it runs nothing but its own script, inline in the workflow file, about 240 lines of bash
+  (some 70 of them comments) around those requests. The repository, run ID and attempt reach it only through `env:`,
+  and their shape is checked before use. The workflow ID and branch that the last request takes come from the API's
+  answer about this attempt: the ID goes into the path only as digits, and the branch, which a fork names, only as a
+  query field (one argument to `gh api -f`, which URL-encodes it), never into a path or a command and never printed;
+  the only value of the last answer that is printed is a run ID, once it is digits. On failure it also appends what it
+  printed to the job summary (`$GITHUB_STEP_SUMMARY`, a file the runner gives the step), because GitHub makes
+  annotations of a step's first ten error lines only. `mise run test:scripts` runs that script as it is in the file
+  against a stand-in `gh` (`Tests/ScriptTests/test_required_checks.py`).
 - **[done]** `persist-credentials: false` on every checkout, so the `GITHUB_TOKEN` is not left in
   `.git/config` for later steps (including any future step that runs third-party code) to read.
 - **[done]** the trigger is `pull_request`, never `pull_request_target`, so a fork's code never
@@ -482,6 +492,9 @@ at run time, so that download is trusted the way the runner image is (§3.3).
 - **The runner image itself** is a large trust base (Xcode, Homebrew, preinstalled tooling) that we
   do not control. Accepted: the alternative is self-hosted runners, which trade this for a
   machine we would have to secure ourselves. Revisit if the project ever signs releases in CI.
+  Since 2026-12-10 that is one image: every macOS job runs on `xcode-27` with Xcode 27.0, the only supported toolchain
+  (Swift 6.4; both manifests declare `swift-tools-version: 6.2`, see §3.4). The Xcode 16.4 leg on `macos-15`, and
+  with it a second image and Xcode, was dropped by the owner's decision.
 - **`continue-on-error` on the AutoFill UI test** can hide a real failure in that one job.
   Accepted deliberately — simulator AutoFill automation is unreliable — and it is scoped to a
   single `-only-testing` invocation so it cannot mask the rest of the suite.
@@ -500,11 +513,16 @@ alternative — an advanced-setup `codeql.yml` with pinned `github/codeql-action
 on the action but not on the queries, and adds a workflow that can drift from the default suite.
 Revisit if the repository ever needs custom queries or a pinned query pack version.
 
-Two properties to keep in mind:
+Properties to keep in mind:
 
 - **The check name tracks the language set.** `Analyze (swift)` becomes a different context if a
   second language is enabled, so a branch-protection list naming the old one stops gating without
   failing. Re-verify §9 of `08-repository-hardening.md` after any language change.
+- **It builds on GitHub's standard macOS image with that image's default Xcode**, not on the `xcode-27` runner CI
+  uses (its Swift run on 2026-12-10 used `macos-26-arm64`, Xcode 26.x, Swift 6.2/6.3). So the manifests' tools
+  version must stay at or below that Xcode's Swift: both declare 6.2, although Xcode 27 is the only supported
+  toolchain (CLAUDE.md). Raise it only once default setup builds with Xcode 27, and check `Analyze (swift)` passes on
+  the pull request that raises it.
 - **Default setup can be reconfigured from the web UI** by anyone with admin, including turning it
   off, and that leaves no diff in the repository. Treat `code-scanning/default-setup` as part of
   the settings surface to re-verify, not as something the tree protects.
@@ -522,7 +540,7 @@ so that dismissing it in the web UI is never the only record:
 in an order that does not lock you out, are in `08-repository-hardening.md`:
 
 - Branch protection on `main`: require `Required checks`, the `ci.yml` job that fails unless
-  `package-tests` (both runners), `adversarial-tests`, `strict-memory-safety`, `lint` (which also
+  `package-tests`, `adversarial-tests`, `strict-memory-safety`, `lint` (which also
   runs the script tests and the action-pinning and mise-pin audits), every `app-tests` leg and
   both `release-build` legs succeeded. It holds every job the API lists for its run attempt, leg by leg, to
   `completed` and `success`, and to a list of the jobs it expects, rather than trusting `needs.*.result`, which

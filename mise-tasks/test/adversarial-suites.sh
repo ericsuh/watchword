@@ -15,9 +15,10 @@
 #
 # A suite that failed is told apart (exit 4) only when the log holds Swift Testing's one line for that, `<symbol> Suite
 # "Adversarial: <area>" failed after <n> seconds`, and no other line about the suite: it ran to its end and some test
-# in it failed. `test` and `test:adversarial` re-run the failed tests once (rerun.sh); such a suite counts as having
-# run only if the re-run's log shows its own pass, once, by the same rule. A re-run never makes present a suite the
-# first run did not run to its end: missing, skipped, reported twice, or failed beside a pass all stay errors.
+# in it failed. It is an error whatever its re-run showed: `test` and `test:adversarial` re-run a failed test once
+# (rerun.sh), but for an adversarial test that is diagnosis, never a pass (CLAUDE.md, "Flaky tests are bugs"), so the
+# re-run's log only adds a line saying whether the suite then passed. rerun.py refuses the same pass first; this is
+# the same rule held a second time. Missing, skipped, reported twice, or failed beside a pass are errors too.
 #
 # awk reads the log as bytes (`LC_ALL=C`). The result symbol is not ASCII, and a byte-oriented awk classes its bytes
 # by the caller's locale: in a Latin-1 locale the first byte of the tick is a letter, and every genuine pass was
@@ -96,12 +97,11 @@ check_adversarial_suites() { # check_adversarial_suites <log> [<log of the re-ru
     case "$result" in
       0) ;;
       4)
+        echo "::error::Adversarial suite failed: $suite"; missing=1
         again=1
         [ -z "$retry" ] || { again=0; suite_result "$retry" "$suite" || again=$?; }
         if [ "$again" -eq 0 ]; then
-          echo "Adversarial suite failed, then passed when its failed tests were re-run: $suite"
-        else
-          echo "::error::Adversarial suite failed: $suite"; missing=1
+          echo "  (its failed tests passed when re-run alone: diagnosis only, a re-run never passes a security test)"
         fi
         ;;
       2) echo "::error::Adversarial suite skipped or failed: $suite"; missing=1 ;;

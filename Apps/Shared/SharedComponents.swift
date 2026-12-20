@@ -208,6 +208,9 @@ private struct CloseSheetButton: ViewModifier {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { closer.close() }
                         .accessibilityIdentifier(AccessibilityID.screenDone)
+                        #if DEBUG
+                            .modifier(UITestStatusOnDone())
+                        #endif
                 }
             }
         }

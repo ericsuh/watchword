@@ -111,27 +111,83 @@ import WatchwordSharing
     }
 #endif
 
+/// What the scan button hands a scan to: a sharing screen's model (`InvitationModel`, `AcceptInvitationModel`,
+/// `MemberVerificationModel`), whose `cameraScanned` checks it. All Release needs of the screen.
+@MainActor
+protocol ScanTarget: AnyObject, Sendable {
+    func cameraScanned(_ payload: String) async
+}
+
+extension InvitationModel: ScanTarget {}
+extension AcceptInvitationModel: ScanTarget {}
+extension MemberVerificationModel: ScanTarget {}
+
+#if DEBUG
+    /// A sharing screen's model as the UI-test hooks drive it: each of the three already has every member but
+    /// `failureMessage`. The hooks judge from it whether the screen has taken what they handed it
+    /// (docs/04-test-plan.md §5); it decides nothing. Debug builds only, as the hooks are.
+    @MainActor
+    protocol SharingCodeScreen: ScanTarget {
+        associatedtype Step: Equatable
+        var step: Step { get }
+        var isWaiting: Bool { get }
+        var isWorking: Bool { get }
+        var errorMessage: String? { get }
+        /// What the screen says, if its step is the one at which the session stopped (`.failed`).
+        var failureMessage: String? { get }
+        func refresh() async
+    }
+
+    extension InvitationModel: SharingCodeScreen {
+        var failureMessage: String? {
+            if case .failed(let message) = step { return message }
+            return nil
+        }
+    }
+
+    extension AcceptInvitationModel: SharingCodeScreen {
+        var failureMessage: String? {
+            if case .failed(let message) = step { return message }
+            return nil
+        }
+    }
+
+    extension MemberVerificationModel: SharingCodeScreen {
+        var failureMessage: String? {
+            if case .failed(let message) = step { return message }
+            return nil
+        }
+    }
+
+    /// The screen `ScanCodeButton` takes: in Debug the whole sharing screen, which its UI-test stand-in hands to
+    /// `AppModel.uiTestScan`.
+    typealias ScannedScreen = SharingCodeScreen
+#else
+    /// The screen `ScanCodeButton` takes: in Release only what the camera's scan goes to.
+    typealias ScannedScreen = ScanTarget
+#endif
+
 /// The control that scans the other person's screen: the camera on iPhone and iPad; nothing on a Mac, which shows
-/// codes and does not scan them (ADR 0010). Under `--uitest` (Debug only, iPhone and iPad) a stand-in reads the UI-test
-/// household member's screen instead, as the file-picker stand-ins do, so XCUITests drive the same model entry point
-/// (`cameraScanned`) the camera does.
-struct ScanCodeButton: View {
+/// codes and does not scan them (ADR 0010). What is read goes to `screen.cameraScanned`. Under `--uitest` (Debug only,
+/// iPhone and iPad) a stand-in reads the UI-test household member's screen instead, as the file-picker stand-ins do,
+/// so XCUITests drive the same model entry point the camera does.
+struct ScanCodeButton<Screen: ScannedScreen>: View {
     let title: String
     let accessibilityID: String
     /// What the household member's screen shows, for the stand-in.
-    let uiTestPayload: @MainActor () async -> String?
-    let onScan: @MainActor (String) async -> Void
+    let uiTestPayload: @MainActor () async throws -> String?
+    let screen: Screen
     @Environment(AppModel.self) private var app
     @State private var scanning = false
 
     init(
-        title: String, accessibilityID: String, uiTestPayload: @escaping @MainActor () async -> String?,
-        onScan: @escaping @MainActor (String) async -> Void
+        title: String, accessibilityID: String, uiTestPayload: @escaping @MainActor () async throws -> String?,
+        screen: Screen
     ) {
         self.title = title
         self.accessibilityID = accessibilityID
         self.uiTestPayload = uiTestPayload
-        self.onScan = onScan
+        self.screen = screen
     }
 
     var body: some View {
@@ -144,17 +200,20 @@ struct ScanCodeButton: View {
                 }
                 .accessibilityIdentifier(accessibilityID)
                 .sheet(isPresented: $scanning) {
-                    CodeScannerView { payload in Task { await onScan(payload) } }
+                    CodeScannerView { payload in Task { await screen.cameraScanned(payload) } }
                 }
             #endif
             // iPhone and iPad only, like the camera it stands in for: a Mac scans nothing, so a UI test of a scan on a
             // Mac would test a path no Mac has.
             #if DEBUG && os(iOS)
+                // A UI-test hook (`AppModel.uiTestScan`): it reports its run, and succeeds only once the screen has
+                // taken the scan.
                 if app.uiTestPeer != nil {
-                    Button("Scan the household member's screen (UI test)") {
-                        Task { if let payload = await uiTestPayload() { await onScan(payload) } }
+                    UITestHookButton(
+                        "Scan the household member's screen (UI test)", hook: AccessibilityID.Debug.scanMember
+                    ) {
+                        await app.uiTestScan(uiTestPayload, into: screen)
                     }
-                    .accessibilityIdentifier(AccessibilityID.Debug.scanMember)
                 }
             #endif
         }

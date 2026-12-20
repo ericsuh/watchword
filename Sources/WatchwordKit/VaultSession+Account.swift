@@ -204,14 +204,21 @@ struct RegistryView: Sendable {
 /// (docs/02-architecture.md §7.8). `0x02 ‖ account signature (64) ‖ device signature`.
 enum DualSignature {
     static let version: UInt8 = 2
+    /// The account key's Ed25519 signature.
+    static let accountSignatureLength = 64
+    /// The most a device signature may take (either algorithm's is 64 bytes today). Named, with the two above, so that
+    /// the band keyring's refusal inputs read the bounds `decode` checks (`BandKeyringRefusalInputs`).
+    static let maximumDeviceSignatureLength = 128
 
     static func encode(account: [UInt8], device: [UInt8]) -> [UInt8] {
         [version] + account + device
     }
 
     static func decode(_ bytes: [UInt8]) -> (account: [UInt8], device: [UInt8])? {
-        guard bytes.count > 65, bytes.count <= 1 + 64 + 128, bytes[0] == version else { return nil }
-        return (Array(bytes[1..<65]), Array(bytes[65...]))
+        let deviceStart = 1 + accountSignatureLength
+        guard bytes.count > deviceStart, bytes.count <= deviceStart + maximumDeviceSignatureLength, bytes[0] == version
+        else { return nil }
+        return (Array(bytes[1..<deviceStart]), Array(bytes[deviceStart...]))
     }
 }
 

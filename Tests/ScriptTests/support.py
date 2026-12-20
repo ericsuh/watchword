@@ -106,20 +106,27 @@ header += struct.pack("<IiiHHIIiiII", 40, width, height, 1, 24, 0, len(pixels), 
 open(target, "wb").write(header + pixels)
 '''
 
-# `gh api [--paginate] [--method M] <path> [-F body=@file] [--jq expression]`: answers from $GH_STUB/responses.json
-# (path -> JSON, or a list of pages), applies --jq with the real jq, and records every call in $GH_STUB/calls.jsonl.
+# `gh api [--paginate] [--method M] <path> [-F body=@file] [-f key=value]... [--jq expression]`: answers from
+# $GH_STUB/responses.json (path -> JSON, or a list of pages), applies --jq with the real jq, and records every call in
+# $GH_STUB/calls.jsonl. As in gh, a field without `--method` makes the request a POST, and `-f` fields of a GET are its
+# query string (form-encoded, in the order given), which is how the path is looked up and recorded.
 FAKE_GH = r'''#!/usr/bin/env python3
-import json, os, subprocess, sys
+import json, os, subprocess, sys, urllib.parse
 home = os.environ["GH_STUB"]
 arguments = sys.argv[1:]
 assert arguments[0] == "api", arguments
-method, path, expression, body, paginate, rest = "GET", None, None, None, False, arguments[1:]
+method, path, expression, body, paginate, rest = None, None, None, None, False, arguments[1:]
+fields = []
 while rest:
     word = rest.pop(0)
     if word == "--paginate":
         paginate = True
     elif word == "--method":
         method = rest.pop(0)
+    elif word == "-f":
+        key, equals, value = rest.pop(0).partition("=")
+        assert key and equals, arguments
+        fields.append((key, value))
     elif word == "--jq":
         expression = rest.pop(0)
     elif word == "-F":
@@ -129,6 +136,10 @@ while rest:
     else:
         assert path is None and not word.startswith("-"), arguments
         path = word
+if method is None:
+    method = "POST" if fields or body is not None else "GET"
+if fields and method == "GET":
+    path += ("&" if "?" in path else "?") + urllib.parse.urlencode(fields)
 with open(os.path.join(home, "calls.jsonl"), "a", encoding="utf-8") as log:
     log.write(json.dumps({"method": method, "path": path, "body": body, "paginate": paginate}) + "\n")
 responses = json.load(open(os.path.join(home, "responses.json"), encoding="utf-8"))
@@ -180,12 +191,27 @@ def workflow_script(step_name, workflow=WORKFLOW):
     return textwrap.dedent("\n".join(body)) + "\n"
 
 
+def linked_scratch(add_cleanup, prefix):
+    """A new temporary directory, named through a symbolic link to it, both removed when the test (or class) ends.
+    On macOS $TMPDIR is under /var, a link to /private/var, so a path a test builds and the same path resolved differ;
+    on Linux they did not, and two tests that compared one with the other passed here and failed on a Mac (PR #26).
+    The link gives every machine the Mac's case. The rule it holds the tests to: a script compares paths only after
+    resolving them (realpath), and a test expects a path in the form the script means it, the one it was given or the
+    resolved one, never whichever its own temporary directory happens to be. add_cleanup is a test's addCleanup, or a
+    class's addClassCleanup."""
+    real = tempfile.mkdtemp(prefix=prefix)
+    add_cleanup(shutil.rmtree, real, ignore_errors=True)
+    link = real + "-link"
+    os.symlink(real, link)
+    add_cleanup(os.unlink, link)
+    return link
+
+
 class ScriptTestCase(unittest.TestCase):
     """A scratch directory with a `bin` of stand-in tools that comes first on PATH."""
 
     def setUp(self):
-        self.scratch = tempfile.mkdtemp(prefix="watchword-script-test-")
-        self.addCleanup(shutil.rmtree, self.scratch, ignore_errors=True)
+        self.scratch = linked_scratch(self.addCleanup, "watchword-script-test-")
         self.bin = os.path.join(self.scratch, "bin")
         os.mkdir(self.bin)
         self.environment = {
@@ -200,6 +226,22 @@ class ScriptTestCase(unittest.TestCase):
 
     def path(self, *parts):
         return os.path.join(self.scratch, *parts)
+
+    def copy_of_tasks(self, *directories):
+        """Copies mise-tasks/<directory> for each directory into the scratch directory, for a test that must see
+        what a run leaves beside the scripts (the real tree's __pycache__ may already hold what this run would
+        write)."""
+        for directory in directories:
+            shutil.copytree(os.path.join(ROOT, "mise-tasks", directory), self.path("mise-tasks", directory),
+                            ignore=shutil.ignore_patterns("__pycache__"))
+        return self.path("mise-tasks")
+
+    def assertNoBytecode(self, root):
+        """Under `python3 -I`, PYTHONDONTWRITEBYTECODE is ignored (-I implies -E): a task that loads a module by path
+        must pass -B, or the import writes __pycache__ beside the scripts (merge-gate review of PR #26, round 3)."""
+        written = [os.path.join(where, name) for where, names, _ in os.walk(root) for name in names
+                   if name == "__pycache__"]
+        self.assertEqual(written, [], "a task wrote bytecode beside its scripts")
 
     def install(self, name, text):
         """Puts an executable stand-in called name on PATH."""
@@ -325,6 +367,8 @@ if "-derivedDataPath" in arguments and os.environ.get("STUB_PRODUCTS"):
         os.makedirs(os.path.dirname(target), exist_ok=True)
         with open(target, "wb") as handle:
             handle.write(contents.encode("latin-1"))
+if arguments[0] in ("test", "test-without-building") and os.environ.get("STUB_TEST_EXIT"):
+    sys.exit(int(os.environ["STUB_TEST_EXIT"]))  # the tests fail, the build (build-for-testing) does not
 sys.exit(int(os.environ.get("STUB_EXIT", "0")))
 '''
 

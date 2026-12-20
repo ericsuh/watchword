@@ -51,7 +51,7 @@ struct RecordCriticalityTests {
     static func intended(_ kind: EnvelopeKind) -> RecordCriticality {
         switch kind {
         case .item, .vaultKeyWrap, .membership, .accountHeader, .logSegment, .snapshot, .vaultMetadata,
-            .vaultDirectory, .deviceRegistry, .archive:
+            .vaultDirectory, .deviceRegistry, .archive, .syncBand:
             return .critical
         case .scanStatus:
             return .ignorable

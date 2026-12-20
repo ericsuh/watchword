@@ -23,7 +23,6 @@ import os
 import re
 import shutil
 import sys
-import tempfile
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -44,8 +43,7 @@ def xcodebuild_commands(text):
 class AppTaskTestCase(support.ScriptTestCase):
     @classmethod
     def setUpClass(cls):
-        cls.upstream = tempfile.mkdtemp(prefix="watchword-script-test-packages-")
-        cls.addClassCleanup(shutil.rmtree, cls.upstream, ignore_errors=True)
+        cls.upstream = support.linked_scratch(cls.addClassCleanup, "watchword-script-test-packages-")
         cls.sources = support.PackageSources(cls.upstream)
 
     def setUp(self):
@@ -55,6 +53,10 @@ class AppTaskTestCase(support.ScriptTestCase):
         self.write("stub.log", "")
         os.makedirs(self.path("Apps", "Watchword.xcodeproj"))
         shutil.copytree(TASKS, self.path("mise-tasks", "app"))
+        # app:test's flaky-test report reads the known-flakes list and its parser from mise-tasks/test.
+        os.makedirs(self.path("mise-tasks", "test"))
+        for name in ("known_flakes.py", "known-flakes.txt"):
+            shutil.copy(os.path.join(os.path.dirname(TASKS), "test", name), self.path("mise-tasks", "test", name))
         os.makedirs(self.path(".github", "scripts"))
         shutil.copy(PICK_SIMULATOR, self.path(".github", "scripts", "pick-simulator.sh"))
         self.tripwire = support.pinned_tripwire(self, self.sources)
@@ -261,12 +263,22 @@ class ResolvedPackagesTests(AppTaskTestCase):
         self.assertEqual(self.actions(), ["-resolvePackageDependencies"])
 
     def test_passing_tests_do_not_excuse_another_commit(self):
-        result = self.task("test", usage_platform="macos")
+        # A passing run as xcodebuild prints it and as the bundle's tree holds it: the flaky-test report fails a run
+        # whose results it cannot read from both.
+        output = self.write(
+            "output.txt", "Test Case '-[WatchwordMacUITests.OnboardingTests testCreate]' passed (1.2 seconds).\n")
+        tests = {"testNodes": [{"nodeType": "UI test bundle", "name": "WatchwordMacUITests", "children": [
+            {"nodeType": "Test Suite", "name": "OnboardingTests", "children": [
+                {"nodeType": "Test Case", "name": "testCreate()", "nodeIdentifier": "OnboardingTests/testCreate()",
+                 "result": "Passed"}]}]}]}
+        self.write("tests.json", json.dumps(tests))
+        self.install("xcrun", f'#!/bin/sh\n[ "$1 $2" = "xcresulttool get" ] && cat "{self.path("tests.json")}"\nexit 0\n')
+        result = self.task("test", usage_platform="macos", STUB_OUTPUT=output)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.actions(), ["-resolvePackageDependencies", "test"])
         self.write("stub.log", "")
         newer = self.sources.plan(swift_asn1=self.sources.at("swift-asn1", 1))
-        result = self.task("test", usage_platform="macos", STUB_REBUILT=newer)
+        result = self.task("test", usage_platform="macos", STUB_REBUILT=newer, STUB_OUTPUT=output)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertEqual(self.actions(), ["-resolvePackageDependencies", "test"])
         self.assertIn("::error::App tests failed: packages(not the pinned commits)", result.stdout)

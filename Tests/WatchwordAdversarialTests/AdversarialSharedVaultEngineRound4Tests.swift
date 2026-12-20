@@ -12,7 +12,7 @@ import WatchwordTestSupport
 extension VaultSession {
     /// For tests: the devices whose streams this device does not read in `vaultID`.
     func retiredInVault(_ vaultID: UUID) async -> Set<UUID> {
-        await syncRetiredAuthors(vaultID: vaultID)
+        (try? await syncRetiredAuthors(vaultID: vaultID)) ?? []
     }
 
     /// For tests: whether this device recorded the segment at `sequence` of `device`'s stream.

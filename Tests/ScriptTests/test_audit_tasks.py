@@ -124,12 +124,14 @@ class AdversarialSuitesTests(support.ScriptTestCase):
 
     FAILED = '✘ Suite "Adversarial: crypto core" failed after 0.2 seconds with 1 issue.'
 
-    def test_a_failed_suite_counts_only_if_its_re_run_passed(self):
+    def test_a_failed_suite_fails_whatever_its_re_run_showed(self):
+        """A re-run of an adversarial test is diagnosis: its pass is reported and never turns the failure green
+        (CLAUDE.md, "Flaky tests are bugs")."""
         base = self.full_log(without=("crypto core",), darwin=False) + [self.FAILED]
         result = self.check_with_retry(base, ["◇ Test run started.", passed("crypto core")])
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("Adversarial suite failed, then passed when its failed tests were re-run: crypto core\n",
-                      result.stdout)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("::error::Adversarial suite failed: crypto core\n", result.stdout)
+        self.assertIn("passed when re-run alone: diagnosis only", result.stdout)
         for name, retry in (
             ("no pass", ["◇ Test run started."]),
             ("failed again", [self.FAILED]),
@@ -310,7 +312,7 @@ class MisePinsTests(support.ScriptTestCase):
         with open(os.path.join(support.ROOT, ".github", "workflows", "ci.yml"), encoding="utf-8") as handle:
             workflow = handle.read()
         lint = workflow[workflow.index("\n  lint:\n") : workflow.index("\n  app-tests:\n")]
-        for task in ("audit:actions", "audit:mise-pins", "test:scripts"):
+        for task in ("audit:actions", "audit:mise-pins", "audit:known-flakes", "test:scripts"):
             with self.subTest(task=task):
                 self.assertIn(f"        run: mise run {task}\n", lint)
         needs = next(line for line in workflow.splitlines() if line.strip().startswith("needs: [package-tests"))

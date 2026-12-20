@@ -341,6 +341,121 @@ struct AdversarialVaultSyncTests {
         await #expect(throws: SyncKeyringError.locked) { try await adapter.sign([1, 2, 3], at: location) }
     }
 
+    /// Review finding K4-1. Threat: A1 (or a revoked device, A2's residual) puts a version into a band that does not
+    /// open: altered ciphertext, a cut envelope, a row moved to another record. The production sealer must say so as
+    /// the bytes' (`BandAdmissionError.doesNotOpen`), and only then: a key this device does not hold at all, or a
+    /// locked vault, is the reader's own, so that a genuine band is never remembered refused for its bytes because of a
+    /// failure of this device's. A key it holds for another vault is the bytes' (review finding R10-2: S38 never lets
+    /// this vault's key in under that ID here, so no retry can open it; R11-3: it may still be genuine, kept aside).
+    @Test("the band merger over the vault's sealer names only the row's own failures as not opening")
+    func admitClassifiesOnlyTheRowsFailures() async throws {
+        let f = try await Self.fixture()
+        let adapter = VaultSyncAdapter(session: f.b.session)
+        let merger = ItemRecordMerger(sealer: adapter, deviceID: Self.deviceB)
+        let row = try #require(try await f.b.store.records(in: f.vaultID, kind: .item).first)
+        try await merger.admit(row)
+        var altered = row
+        altered.envelope[altered.envelope.count - 1] ^= 0x01
+        var cut = row
+        cut.envelope = Array(row.envelope.prefix(20))
+        var moved = row
+        moved.recordID = UUID()
+        for bad in [altered, cut, moved] {
+            await #expect(throws: BandAdmissionError.doesNotOpen(bad.recordID)) { try await merger.admit(bad) }
+        }
+        var unheld = row
+        unheld.keyID = UUID()
+        await #expect(throws: VaultError.unknownVault(row.vaultID)) { try await merger.admit(unheld) }
+        // A key this device holds for another vault: S38 keeps this vault's key out under that ID, so no retry here can
+        // open it, and the bytes are at fault as far as this device can tell (review findings R10-2 and R11-3).
+        let work = try await f.b.session.createVault(name: "Work")
+        let workKey = try #require(await f.b.session.keys?.vaultKeys.values.first { $0.vaultID == work.id })
+        var elsewhere = row
+        elsewhere.keyID = workKey.key.keyID
+        await #expect(throws: BandAdmissionError.doesNotOpen(row.recordID)) { try await merger.admit(elsewhere) }
+        // A row whose own shape is wrong for its opener is the bytes' too (review finding R11-4): a vault description
+        // filed under another record, and a row of another kind given to the scan-status opener. A trusted writer can
+        // seal either with a context that matches its entry, so only the opener can tell.
+        let description = try #require(try await f.b.store.records(in: work.id, kind: .vaultMetadata).first)
+        var misfiled = description
+        misfiled.recordID = UUID()
+        await #expect(throws: VaultError.recordMismatch(misfiled.recordID)) { try await adapter.openMetadata(misfiled) }
+        await #expect(throws: VaultError.recordMismatch(row.recordID)) { try await adapter.openScanStatus(row) }
+        #expect(VaultSyncAdapter.rowDoesNotOpen(VaultError.recordMismatch(row.recordID)))
+        #expect(VaultSyncAdapter.rowDoesNotOpen(ItemCodecError.malformedPayload))
+        #expect(!VaultSyncAdapter.rowDoesNotOpen(VaultError.unknownVault(row.vaultID)))
+        #expect(!VaultSyncAdapter.rowDoesNotOpen(CryptoError.nonceReuseDetected))
+        await f.b.session.lock()
+        await #expect(throws: SyncKeyringError.locked) { try await merger.admit(row) }
+    }
+
+    /// Merge-gate finding M1 on PR #24. The threat is none: an honest upgrade. A band engine remembers a band refused
+    /// for a version that did not open only under the merger's admission epoch, so the production merger's epoch must
+    /// move with what decides whether an item opens here. It is the item codec's (`ItemCodec.admission`), derived from
+    /// the values the opener enforces, and the envelope cap it holds is the one `openItem` gives `RecordCipher.open`:
+    /// one byte over it is refused for its length, the cap itself is not.
+    @Test("the production band merger's admission is the item codec's, and the cap it holds is the one enforced")
+    func admissionEpochIsTheCodecs() async throws {
+        let f = try await Self.fixture()
+        let adapter = VaultSyncAdapter(session: f.b.session)
+        let merger = ItemRecordMerger(sealer: adapter, deviceID: Self.deviceB)
+        #expect(await merger.admissionEpoch == ItemCodec.admission.epoch)
+        let row = try #require(try await f.b.store.records(in: f.vaultID, kind: .item).first)
+        func padded(to length: Int) -> StoredRecord {
+            var long = row
+            long.envelope += [UInt8](repeating: 0, count: length - row.envelope.count)
+            return long
+        }
+        let over = padded(to: ItemCodec.maximumEnvelopeLength + 1)
+        await #expect(throws: EnvelopeError.tooLarge(over.envelope.count)) { try await adapter.openItem(over) }
+        await #expect(throws: BandAdmissionError.doesNotOpen(row.recordID)) { try await merger.admit(over) }
+        do {
+            _ = try await adapter.openItem(padded(to: ItemCodec.maximumEnvelopeLength))
+            Issue.record("a padded envelope opened")
+        } catch {
+            #expect(error as? EnvelopeError != .tooLarge(ItemCodec.maximumEnvelopeLength), "the cap is enforced lower")
+            #expect(VaultSyncAdapter.rowDoesNotOpen(error))
+        }
+    }
+
+    /// Merge-gate review r3 on PR #24: the S62 failure, in the band merger. Threat: a trusted device of the account
+    /// (an insider holding every key; in phase 2 any member, under decision 3's trust) publishes in its band an item
+    /// version far above anything held, here 2^40, which a band reader admits and then stores nowhere: the stash join
+    /// and the parking of an own band's versions admit before U5's reach check (on purpose: only an entry marked opened
+    /// is handed on in this device's bands, and one out of reach still is), and every join admits a version it does
+    /// not hold byte for byte, including one it then keeps aside. Admission opened through `openItem`, which raises the
+    /// session's write clock (`highestVersionSeen`) to the version opened, so this device's next edit was written at
+    /// 2^40 + 1: out of every other device's reach for as long as their stores stay below it, and, for a version at the
+    /// ceiling, above it, refused by every reader for its bytes. Admission now opens through `ItemSealer.admitItem`,
+    /// which leaves the clock as it found it, as the log engine's judge does (`withoutRaisingWriteClock`); the same
+    /// row opened by the log engine's route still raises it, so the check is not vacuous.
+    @Test("admitting a band version stores nothing and leaves the write clock where it was")
+    func admissionLeavesTheWriteClock() async throws {
+        let f = try await Self.fixture()
+        var planted = Item(vaultID: f.vaultID, title: "Planted", scopes: [], fields: [])
+        planted.version = 1 << 40
+        let row = try await VaultSyncAdapter(session: f.a.session).sealItem(planted)
+        let adapter = VaultSyncAdapter(session: f.b.session)
+        let merger = ItemRecordMerger(sealer: adapter, deviceID: Self.deviceB)
+        let before = try await f.b.session.save(Item(vaultID: f.vaultID, title: "Before", scopes: [], fields: []))
+        let clock = await f.b.session.highestVersionSeen[f.vaultID]
+        #expect(clock == before.version)
+
+        try await merger.admit(row)
+        #expect(try await f.b.store.record(row.key) == nil, "admission stored the version")
+        #expect(await f.b.session.highestVersionSeen[f.vaultID] == clock)
+        var altered = row
+        altered.envelope[altered.envelope.count - 1] ^= 0x01
+        await #expect(throws: BandAdmissionError.doesNotOpen(row.recordID)) { try await merger.admit(altered) }
+        #expect(await f.b.session.highestVersionSeen[f.vaultID] == clock)
+        let after = try await f.b.session.save(Item(vaultID: f.vaultID, title: "After", scopes: [], fields: []))
+        #expect(after.version == before.version + 1)
+
+        // The log engine's open (a merge, whose result is stored) is unchanged: it raises the clock.
+        _ = try await adapter.openItem(row)
+        #expect(await f.b.session.highestVersionSeen[f.vaultID] == 1 << 40)
+    }
+
     /// Threat: an insider device signs an object in another device's stream. The keyring refuses to sign as anyone
     /// but this device; `insiderCannotWriteAsAnotherDevice` shows a device that signs anyway is refused by the
     /// others, because each device's signature is checked against its own key in the registry (D9).
