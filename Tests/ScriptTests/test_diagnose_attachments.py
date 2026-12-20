@@ -218,6 +218,50 @@ class DiagnoseAttachmentsTests(unittest.TestCase):
         self.assertIn("::warning::", output)
         self.assertIn("1 more process(es) of the app not shown (over 3000 lines)", output)
 
+    def budget_filling_spindump(self):
+        # Eight processes of the app: seven of SPINDUMP_LINES and the eighth cut to 200, exactly TOTAL lines.
+        lines = ["Date/Time:        2026-12-08 06:05:08.123 +0000", "Steps:            1001", ""]
+        for n in range(8):
+            lines += [f"Process:          Watchword [{100 + n}]"]
+            lines += [f"  1001  frame_{n}_{k}" for k in range(SPINDUMP_ROWS)]
+        return ("\n".join(lines) + "\n").encode()
+
+    def test_a_picture_after_the_line_budget_is_spent_is_not_counted(self):
+        # XCUITest's failure screenshot after a spindump that used every line: skipped like any picture, not counted.
+        self.write("spindump.txt", self.budget_filling_spindump())
+        self.write("screen.png", support.png(2, 2, lambda x, y: (x, y, 0)))
+        self.manifest(
+            [
+                {"exportedFileName": "spindump.txt", "suggestedHumanReadableName": "spindump.txt"},
+                {"exportedFileName": "screen.png", "suggestedHumanReadableName": "kXCTAttachmentLegacyScreenImage.png"},
+            ]
+        )
+        output = self.run_helper()
+        self.assertIn("Process:          Watchword [107] (first 200 lines)", output)
+        self.assertNotIn("::warning::", output)
+        self.assertNotIn("not read", output)
+
+    def test_attachments_after_the_line_budget_is_spent_are_counted_once(self):
+        self.write("spindump.txt", self.budget_filling_spindump())
+        self.write("tree.txt", b"late tree line\n")
+        self.write("video.mp4", b"\0" * 1000)
+        self.write("screen.png", support.png(2, 2, lambda x, y: (x, y, 0)))
+        self.manifest(
+            [
+                {"exportedFileName": "spindump.txt", "suggestedHumanReadableName": "spindump.txt"},
+                {"exportedFileName": "tree.txt", "suggestedHumanReadableName": "element tree.txt"},
+                {"exportedFileName": "screen.png", "suggestedHumanReadableName": "screen.png"},
+                {"exportedFileName": "video.mp4", "suggestedHumanReadableName": "screen recording.mp4"},
+            ]
+        )
+        output = self.run_helper()
+        self.assertEqual(output.count("::warning::"), 1, output[-2000:])
+        self.assertIn("::warning::macOS: 2 more attachment(s) not read (over 3000 lines)", output)
+        self.assertNotIn("late tree line", output)
+        self.assertNotIn("screen recording.mp4", output)
+        last = output.rstrip("\n").splitlines()[-1]
+        self.assertEqual(last, "::warning::macOS: 2 more attachment(s) not read (over 3000 lines)")
+
     def test_a_text_attachment_over_the_size_limit_is_named(self):
         self.write("log.txt", b"a line of log\n" * ((3 << 20) // 14))
         self.manifest([{"exportedFileName": "log.txt", "suggestedHumanReadableName": "log.txt"}])

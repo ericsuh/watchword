@@ -14,8 +14,8 @@ large, prints one line saying so, with its size, and none of its text. A spindum
 truncated or corrupt gzip) prints the app's processes read before that, and a line saying it was cut short (or, with
 none read, one line saying that and nothing more). App processes past the TOTAL lines are counted in a warning.
 
-The last line says what came of it all: where nothing was printed, how many attachments were named and not shown,
-or, with none named either, that the failed tests had no text attachments.
+Where nothing was printed, a last line says how many attachments were named and not shown, or, with none named either,
+that the failed tests had no text attachments.
 
 A file is a spindump only by its header, the lines before its first `Process:` line, within its first HEADER_LINES
 lines: that header must hold a `Date/Time:` line and a `Steps:` line (spindump's sample count). The form is that of
@@ -23,7 +23,9 @@ macOS's spindump; no XCUITest attachment has yet been read against it, so a spin
 other attachment (printed from its first line if small enough and text, else named with its size). A crash report
 names its process (its fourth line) before its `Date/Time:` line and has no `Steps:`, and a log that quotes a
 `Process:` line has neither, so both are read as text, from their first line, as before spindumps were read. Any
-other attachment too large or not text is named with its size, so a reader knows it is there.
+other attachment too large or not text is named with its size, so a reader knows it is there. Pictures (by their names'
+endings: .png, .jpg, .jpeg, .heic) are skipped, never named or counted. Once TOTAL lines are printed, no further
+attachment is read: those left, pictures aside, are counted in one warning at the end.
 """
 
 import gzip
@@ -152,11 +154,12 @@ def main(arguments):
     printed = 0
     shown = 0
     named = 0
+    unread = 0
     for test_name, name, path in entries(export_dir):
-        if printed >= TOTAL:
-            print(f"::warning::{bundle}: more text attachments not shown (over {TOTAL} lines)")
-            break
         if name.lower().endswith((".png", ".jpg", ".jpeg", ".heic")):
+            continue
+        if printed >= TOTAL:
+            unread += 1
             continue
         # A spindump first, whatever its size: a small one is text too, and its first lines are its header and other
         # processes, not the app's thread.
@@ -204,6 +207,8 @@ def main(arguments):
         print("::endgroup::")
         printed += min(budget, len(lines))
         shown += 1
+    if unread:
+        print(f"::warning::{bundle}: {unread} more attachment(s) not read (over {TOTAL} lines)")
     if shown == 0 and named:
         print(f"{bundle}: nothing of the failed tests' attachments printed; {named} named above, not shown")
     elif shown == 0:
