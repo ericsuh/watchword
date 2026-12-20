@@ -149,8 +149,9 @@ with password re-entry, import of 1PUX/CSV fixtures.
   found and dismissed (a dozen queries each time). A stalled query is also an error of its own: after three
   30-second attempts XCUITest records "Failed to get matching snapshots: Timed out while evaluating UI query." as a
   failure of the test (the tour failed that way looking for a Settings row, the app idle, nothing it checks wrong).
-  Four rules keep a slow simulator from turning that into a hang (iOS legs killed at their 600 s allowance, 1800 s
-  for the tour, and the runner restarted, losing the report; `ios-sim-ui-query-stall-hang`), and a fifth, last, keeps
+  Four rules keep a slow simulator from turning that into a hang (iOS legs killed at their 600 s allowance, the
+  single tour test that once ran under 1800 s included, and the runner restarted, losing the report;
+  `ios-sim-ui-query-stall-hang`), and a fifth, last, keeps
   each test independent of the ones before it, but for one exception it names:
   - **A lookup names the element type it expects.** A query for any element (`descendants(matching: .any)`) took
     three times a typed one on CI simulators (median 1.5 s against 0.5 s over 24 passing iOS legs), drew most of the
@@ -205,8 +206,9 @@ with password re-entry, import of 1PUX/CSV fixtures.
     new cache in the runner goes behind the same observer. The one exception is the macOS scroll sign (`macScrollSign`,
     `AccountScreenSteps.swift`), which way the machine's scroll wheel moves a form: it is learnt only from a scroll that
     moved its target, so forgotten at each test it would expose every test to a form whose target does not move until
-    the sign is right; kept for the runner, only the tests before a scroll in the runner has moved its target are (on
-    a Mac whose sign is the default, none).
+    the sign is right; kept for the runner, the tests before a scroll in the runner has moved its target are exposed,
+    and so are the tests after a scroll that read a movement not its own (a row appearing above the target) as the
+    wrong way and turned a right sign wrong, until a scroll that moves the form turns it back.
 
   The long tests
   (the tour, import and export, sharing, devices, the quarantine) print `STEP <time> [<test>] <step>` before each step

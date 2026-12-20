@@ -12,8 +12,8 @@ import XCTest
 /// other person's vault; the security report; import; export, backup and restore; and a password changed elsewhere and
 /// the device removed for it. One test once went through all of them in one launch, and on the iOS legs it took 43 to
 /// 79 % of its 1800-second allowance (and the sharing test, the same flows in small, ran past its 600 s): a test that
-/// long keeps no margin (docs/04-test-plan.md §5.2). A part sets up what its flow needs itself, as the other UI tests do
-/// (an account, an item, a first sync), so that what each one pictures and asserts does not depend on another part
+/// long keeps no margin (docs/04-test-plan.md §5.2). A part sets up what its flow needs itself, as the other UI tests
+/// do (an account, an item, a first sync), so that what each one pictures and asserts does not depend on another part
 /// having run.
 ///
 /// The app is launched with `--uitest` (in-memory ports, an account this test creates), and the other device and the

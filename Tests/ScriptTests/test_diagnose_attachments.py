@@ -69,14 +69,14 @@ class DiagnoseAttachmentsTests(unittest.TestCase):
         self.assertFalse(os.path.exists(outside))
         self.assertIn("no text attachments", self.run_helper())
 
-    def spindump(self):
+    def spindump(self, filler=80000):
         lines = ["Date/Time:        2026-12-08 06:05:08 +0000", ""]
         lines += ["Process:          SpringBoard [101]", "  Thread 0x1    1001 samples", "  1001  springboard_frame", ""]
         lines += ["Process:          Watchword [29844]", "  Thread 0x2    DispatchQueue \"com.apple.main-thread\"(1)"]
         lines += [f"  1001  app_frame_{n}" for n in range(SPINDUMP_ROWS)]
         lines += ["", "Process:          WatchwordUITests-Runner [9767]", "  1001  runner_frame", ""]
         # Large enough that the whole is never printed as text.
-        lines += [f"Process:          filler{n} [{n}]\n  frame" for n in range(80000)]
+        lines += [f"Process:          filler{n} [{n}]\n  frame" for n in range(filler)]
         return ("\n".join(lines) + "\n").encode()
 
     def test_a_spindump_prints_the_app_processes_only(self):
@@ -90,6 +90,16 @@ class DiagnoseAttachmentsTests(unittest.TestCase):
         self.assertNotIn("springboard_frame", output)
         self.assertNotIn("runner_frame", output)
         self.assertNotIn("filler", output)
+
+    def test_a_small_spindump_that_is_text_prints_the_app_processes_only(self):
+        self.write("spindump.txt", self.spindump(filler=0))
+        self.manifest([{"exportedFileName": "spindump.txt", "suggestedHumanReadableName": "spindump.txt"}])
+        output = self.run_helper()
+        self.assertIn(": spindump.txt: Process:          Watchword [29844]", output)
+        self.assertIn("app_frame_0\n", output)
+        self.assertNotIn("Date/Time", output)
+        self.assertNotIn("springboard_frame", output)
+        self.assertNotIn("runner_frame", output)
 
     def test_a_compressed_spindump_is_read_too(self):
         self.write("spindump.gz", gzip.compress(self.spindump()))

@@ -6,8 +6,9 @@ import XCTest
     /// Kept for the whole runner, the one exception to "what a test learns lasts no longer than the test"
     /// (docs/04-test-plan.md §5): it is a fact about the machine (which way its scroll wheel moves a form), learnt only
     /// from a scroll that moved its target. Forgotten at each test, every test would be exposed to a form whose target
-    /// does not move until the sign is right; kept, only the tests before a scroll in the runner has moved its target
-    /// are (on a Mac whose sign is the default, none).
+    /// does not move until the sign is right; kept, the tests before a scroll in the runner has moved its target are
+    /// exposed, and so are the tests after a scroll that read a movement not its own (a row appearing above the target)
+    /// as the wrong way and turned a right sign wrong, until a scroll that moves the form turns it back.
     @MainActor private var macScrollSign: CGFloat = 1
 #endif
 
@@ -15,7 +16,7 @@ import XCTest
 /// `AccessibilityID` (Apps/Shared/AccessibilityID.swift, compiled into these bundles too).
 extension XCUIApplication {
     /// The first element with `identifier`, of `type` when the caller names one, else of the type the identifier was
-    /// first seen with in this run (`ElementTypes`), and of any type only for one not seen yet. A lookup of any type
+    /// first seen with in this test (`ElementTypes`), and of any type only for one not seen yet. A lookup of any type
     /// costs about three times a typed one on a CI simulator and stalls more often (docs/04-test-plan.md §5).
     func element(_ identifier: String, as type: XCUIElement.ElementType? = nil) -> XCUIElement {
         descendants(matching: type ?? ElementTypes.type(of: identifier) ?? .any)[identifier].firstMatch

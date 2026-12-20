@@ -6,10 +6,11 @@ Reads the export's manifest.json and prints every attachment that is text (a .tx
 UTF-8 without NUL), one GitHub Actions group each, under its test's name. Each is cut to PER_ATTACHMENT lines and
 the whole to TOTAL lines, so a runaway tree cannot bury the rest of the log. Never fails: the job has already failed.
 
-A spindump (XCUITest takes one when a UI query times out, docs/04-test-plan.md §5) is too large to print whole: of it,
-only the processes of the app under test are printed (`Process:` blocks whose name starts with "Watchword", the UI-test
-runner aside), SPINDUMP_LINES lines each, since what the app's main thread was doing is what says why it did not answer
-the query. Any other attachment too large or not text is named with its size, so a reader knows it is there.
+A spindump (XCUITest takes one when a UI query times out, docs/04-test-plan.md §5), of any size, is never printed
+whole: of it, only the processes of the app under test are printed (`Process:` blocks whose name starts with
+"Watchword", the UI-test runner aside), SPINDUMP_LINES lines each, since what the app's main thread was doing is what
+says why it did not answer the query. Any other attachment too large or not text is named with its size, so a reader
+knows it is there.
 """
 
 import gzip
@@ -106,9 +107,11 @@ def main(arguments):
             break
         if name.lower().endswith((".png", ".jpg", ".jpeg", ".heic")):
             continue
-        text = text_of(path)
-        if text is None:
-            processes = app_processes(path)
+        # A spindump first, whatever its size: a small one is text too, and its first lines are its header and other
+        # processes, not the app's thread.
+        processes = app_processes(path)
+        text = None if processes else text_of(path)
+        if processes or text is None:
             for process, lines in processes:
                 budget = min(SPINDUMP_LINES, TOTAL - printed)
                 if budget <= 0:
