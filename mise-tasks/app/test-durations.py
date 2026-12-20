@@ -29,8 +29,8 @@ duration: counted as unknown). Its allowance is the one the test printed (`ALLOW
 for, so a printed 1800 is measured against 600, the limit the run really had.
 
 Everything read is a test run's output: the file is capped, links are not followed, names are cut to one line and
-escaped before they reach a workflow command or Markdown. Exits 0 unless its arguments are wrong: the exit status of
-app:test is xcodebuild's.
+escaped before they reach a workflow command or Markdown. Exits 0 unless its arguments are wrong (a file it cannot
+write, --out or the job summary, is a warning): the exit status of app:test is xcodebuild's.
 """
 
 import argparse
@@ -204,9 +204,13 @@ def main(arguments):
         if share is not None:
             entry["share"] = max(entry["share"], share)
 
-    with open(options.out, "a", encoding="utf-8") as handle:
-        for line in lines:
-            handle.write(line + "\n")
+    try:
+        with open(options.out, "a", encoding="utf-8") as handle:
+            for line in lines:
+                handle.write(line + "\n")
+    except OSError as error:
+        print(f"::warning::{command_data(platform)}: test-durations.py could not write --out "
+              f"({type(error).__name__}); the lines below are in the log only")
     print(f"UI-test durations ({platform}), each against its allowance; the rule is at most "
           f"{options.warn_share:.0%} of it (docs/04-test-plan.md §5.2):")
     for line in lines:
@@ -240,29 +244,38 @@ def main(arguments):
 
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
-        with open(summary, "a", encoding="utf-8") as handle:
-            handle.write(f"\n### UI-test durations: {platform}\n\n")
-            handle.write(f"Each test against its execution-time allowance. The rule is at most "
-                         f"{options.warn_share:.0%} (docs/04-test-plan.md §5.2); "
-                         f"{len(over)} of {len(order)} tests went over it or ended with no result.\n\n")
-            handle.write("| Test | Runs | Typical | Slowest | Allowance | Slowest share | Activities | Queries |\n")
-            handle.write("|---|---|---|---|---|---|---|---|\n")
-            for name in order:
-                entry = worst[name]
-                typical = describe(statistics.median(entry["took"])) if entry["took"] else "?"
-                slowest = describe(max(entry["took"])) if entry["took"] else "?"
-                if entry["exceeded"]:
-                    share = "exceeded"
-                elif not entry["took"]:
-                    share = "unknown"
-                else:
-                    share = f"{entry['share']:.0%}"
-                mark = " ⚠" if name in over else ""
-                handle.write(f"| `{name.replace('`', chr(39)).replace('|', '/')}`{mark} | {len(entry['activities'])} "
-                             f"| {typical} | {slowest} | {describe(entry['allowance'])} | {share} "
-                             f"| {statistics.median(entry['activities']):.0f} "
-                             f"| {statistics.median(entry['queries']):.0f} |\n")
+        try:
+            write_summary(summary, platform, options, order, worst, over)
+        except OSError as error:
+            print(f"::warning::{command_data(platform)}: test-durations.py could not write the job summary "
+                  f"({type(error).__name__})")
     return 0
+
+
+def write_summary(summary, platform, options, order, worst, over):
+    """Appends the "UI-test durations" section to the job summary at summary."""
+    with open(summary, "a", encoding="utf-8") as handle:
+        handle.write(f"\n### UI-test durations: {platform}\n\n")
+        handle.write(f"Each test against its execution-time allowance. The rule is at most "
+                     f"{options.warn_share:.0%} (docs/04-test-plan.md §5.2); "
+                     f"{len(over)} of {len(order)} tests went over it or ended with no result.\n\n")
+        handle.write("| Test | Runs | Typical | Slowest | Allowance | Slowest share | Activities | Queries |\n")
+        handle.write("|---|---|---|---|---|---|---|---|\n")
+        for name in order:
+            entry = worst[name]
+            typical = describe(statistics.median(entry["took"])) if entry["took"] else "?"
+            slowest = describe(max(entry["took"])) if entry["took"] else "?"
+            if entry["exceeded"]:
+                share = "exceeded"
+            elif not entry["took"]:
+                share = "unknown"
+            else:
+                share = f"{entry['share']:.0%}"
+            mark = " ⚠" if name in over else ""
+            handle.write(f"| `{name.replace('`', chr(39)).replace('|', '/')}`{mark} | {len(entry['activities'])} "
+                         f"| {typical} | {slowest} | {describe(entry['allowance'])} | {share} "
+                         f"| {statistics.median(entry['activities']):.0f} "
+                         f"| {statistics.median(entry['queries']):.0f} |\n")
 
 
 if __name__ == "__main__":

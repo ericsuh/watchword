@@ -224,6 +224,16 @@ class DurationHelperTests(support.ScriptTestCase):
         self.assertIn("could not read xcodebuild's output", result.stdout)
         self.assertFalse(os.path.exists(self.path("durations.txt")))
 
+    def test_files_it_cannot_write_are_warnings_and_no_failure(self):
+        os.mkdir(self.path("a directory"))
+        command = [sys.executable, "-I", HELPER, "--platform", "iOS", "--log", self.write("run.log", LOG),
+                   "--out", self.path("a directory")]  # fmt: skip
+        result = self.run_process(command, GITHUB_STEP_SUMMARY=self.path("a directory"))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("could not write --out (IsADirectoryError); the lines below are in the log only", result.stdout)
+        self.assertIn("could not write the job summary (IsADirectoryError)", result.stdout)
+        self.assertIn("UI-test durations (iOS)", result.stdout)
+
     def test_wrong_arguments_are_refused(self):
         for arguments in (["--default-allowance", "0"], ["--maximum-allowance", "0"], ["--warn-share", "0"],
                           ["--warn-share", "2"]):  # fmt: skip

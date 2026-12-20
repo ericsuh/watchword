@@ -9,6 +9,7 @@ import json
 import os
 import subprocess
 import sys
+import types
 import unittest
 import zlib
 
@@ -51,6 +52,7 @@ class DiagnoseAttachmentsTests(unittest.TestCase):
         self.assertIn("::group::macOS: VaultSharingTests/testCreateRenameShareAndInvite(): element tree", output)
         self.assertIn("target vaults.add: frame {{1, 2}, {3, 4}}", output)
         self.assertNotIn("PNG", output)
+        self.assertIn("macOS: 1 picture(s) not shown (screenshots: the result bundle holds them)", output)
 
     def test_one_long_attachment_is_cut(self):
         self.write("tree.txt", "".join(f"line {n}\n" for n in range(1000)).encode())
@@ -74,8 +76,8 @@ class DiagnoseAttachmentsTests(unittest.TestCase):
         self.assertNotIn("outside the export", output)
         self.assertIn("macOS: 1 manifest entry not in the expected form, skipped", output)
         self.assertIn("attachment missing.txt is listed, but its file is missing or not a plain file", output)
-        self.assertIn("printed; 1 named above, not shown, and 1 manifest entry skipped", output)
-        self.assertNotIn("no text attachments", output)
+        self.assertIn("no attachment printed; each one listed is named or counted above", output)
+        self.assertNotIn("lists no attachments", output)
 
     def spindump(self, filler=80000, app=True):
         # The header of macOS's spindump: a `Date/Time:` line first, then `Steps:` (the sample count) before the first
@@ -129,8 +131,8 @@ class DiagnoseAttachmentsTests(unittest.TestCase):
         output = self.run_helper()
         self.assertIn("attachment spindump.txt (", output)
         self.assertIn("is a spindump with no process of the app under test in it; not shown", output)
-        self.assertIn("nothing of the failed tests' attachments printed; 1 named above, not shown", output)
-        self.assertNotIn("no text attachments", output)
+        self.assertIn("no attachment printed; each one listed is named or counted above", output)
+        self.assertNotIn("lists no attachments", output)
         self.assertNotIn("Date/Time", output)
         self.assertNotIn("springboard_frame", output)
         self.assertNotIn("runner_frame", output)
@@ -185,7 +187,7 @@ class DiagnoseAttachmentsTests(unittest.TestCase):
             ]
         )
         output = self.run_helper()
-        self.assertIn(f"attachment spindump ({len(corrupt)} bytes) not shown: not text, or too large", output)
+        self.assertIn(f"attachment spindump ({len(corrupt)} bytes) not shown: not text", output)
         self.assertIn("target vaults.add: frame {{1, 2}, {3, 4}}", output)
 
     def test_a_truncated_compressed_spindump_prints_what_was_read(self):
@@ -288,22 +290,22 @@ class DiagnoseAttachmentsTests(unittest.TestCase):
         self.manifest([{"exportedFileName": "screen_1", "suggestedHumanReadableName": "screen: reveal vaults.add"}])
         output = self.run_helper()
         self.assertNotIn("screen: reveal vaults.add", output)
-        self.assertIn("no text attachments", output)
+        self.assertIn("macOS: 1 picture(s) not shown (screenshots: the result bundle holds them)", output)
 
     def test_a_text_named_attachment_holding_a_nul_is_named_not_printed(self):
         self.write("tree.txt", b"tree\0line\n")
         self.manifest([{"exportedFileName": "tree.txt", "suggestedHumanReadableName": "element tree.txt"}])
         output = self.run_helper()
-        self.assertIn("attachment element tree.txt (10 bytes) not shown: not text, or too large", output)
+        self.assertIn("attachment element tree.txt (10 bytes) not shown: not text", output)
 
     def test_a_text_attachment_over_the_size_limit_is_named(self):
         self.write("log.txt", b"a line of log\n" * ((3 << 20) // 14))
         self.manifest([{"exportedFileName": "log.txt", "suggestedHumanReadableName": "log.txt"}])
         output = self.run_helper()
         self.assertIn("attachment log.txt (", output)
-        self.assertIn("not shown: not text, or too large", output)
-        self.assertIn("1 named above, not shown", output)
-        self.assertNotIn("no text attachments", output)
+        self.assertIn("not shown: too large", output)
+        self.assertIn("no attachment printed; each one listed is named or counted above", output)
+        self.assertNotIn("lists no attachments", output)
         self.assertNotIn("a line of log", output)
 
     def test_an_attachment_that_is_not_text_is_named(self):
@@ -311,19 +313,19 @@ class DiagnoseAttachmentsTests(unittest.TestCase):
         self.manifest([{"exportedFileName": "video.mp4", "suggestedHumanReadableName": "screen recording.mp4"}])
         output = self.run_helper()
         self.assertIn("attachment screen recording.mp4 (1000 bytes) not shown", output)
-        self.assertIn("nothing of the failed tests' attachments printed; 1 named above, not shown", output)
+        self.assertIn("no attachment printed; each one listed is named or counted above", output)
 
     def test_an_unreadable_manifest_is_a_warning_not_an_absence(self):
         self.write("manifest.json", b"{not json")
         output = self.run_helper()
         self.assertIn("::warning::macOS: manifest.json could not be read; no attachment was looked at", output)
-        self.assertNotIn("no text attachments", output)
+        self.assertNotIn("lists no attachments", output)
 
     def test_a_manifest_that_is_not_a_list_is_a_warning(self):
         self.write("manifest.json", json.dumps({"tests": []}).encode())
         output = self.run_helper()
         self.assertIn("::warning::macOS: manifest.json is not a list of tests; no attachment was looked at", output)
-        self.assertNotIn("no text attachments", output)
+        self.assertNotIn("lists no attachments", output)
 
     def test_attachments_that_are_not_a_list_are_skipped_and_the_rest_printed(self):
         self.write("tree.txt", b"tree line\n")
@@ -355,7 +357,52 @@ class DiagnoseAttachmentsTests(unittest.TestCase):
         output = self.run_helper()
         self.assertNotIn("attachment photo", output)
         self.assertNotIn("attachment image", output)
-        self.assertIn("no text attachments", output)
+        self.assertIn("macOS: 2 picture(s) not shown", output)
+
+    def test_a_link_in_the_export_is_never_followed(self):
+        # The export is a test run's output: a link in it to a file outside must not bring that file into the log.
+        outside = os.path.join(os.path.dirname(self.export), "secret-outside.txt")
+        with open(outside, "w", encoding="utf-8") as handle:
+            handle.write("text outside the export\n")
+        self.addCleanup(os.remove, outside)
+        os.symlink(outside, os.path.join(self.export, "tree.txt"))
+        self.manifest([{"exportedFileName": "tree.txt", "suggestedHumanReadableName": "element tree.txt"}])
+        output = self.run_helper()
+        self.assertNotIn("text outside the export", output)
+        self.assertIn("attachment element tree.txt is listed, but its file is missing or not a plain file", output)
+
+    def test_null_attachments_are_none_not_a_skipped_entry(self):
+        self.write("manifest.json", json.dumps([{"testIdentifier": "A/testOne()", "attachments": None}]).encode())
+        output = self.run_helper()
+        self.assertNotIn("not in the expected form", output)
+        self.assertIn("macOS: the manifest lists no attachments", output)
+
+    def test_an_empty_manifest_lists_no_attachments(self):
+        self.write("manifest.json", b"[]")
+        output = self.run_helper()
+        self.assertEqual(output, "macOS: the manifest lists no attachments\n")
+
+    def test_only_pictures_are_counted_and_the_closing_line_says_so(self):
+        self.write("screen.png", support.png(2, 2, lambda x, y: (x, y, 0)))
+        self.manifest([{"exportedFileName": "screen.png", "suggestedHumanReadableName": "screen.png"}])
+        output = self.run_helper()
+        self.assertIn("macOS: 1 picture(s) not shown", output)
+        self.assertIn("no attachment printed; each one listed is named or counted above", output)
+        self.assertNotIn("lists no attachments", output)
+
+    def test_a_file_that_cannot_be_read_says_so(self):
+        # As root a mode cannot make a file unreadable, so the helper's own open is made to fail. Its source is run
+        # into a fresh module, not imported, so no bytecode is written beside the task's scripts.
+        helper = types.ModuleType("diagnose_attachments")
+        with open(HELPER, encoding="utf-8") as handle:
+            exec(compile(handle.read(), HELPER, "exec"), helper.__dict__)
+        self.write("tree.txt", b"tree line\n")
+
+        def refuse(*arguments, **keywords):
+            raise PermissionError("refused")
+
+        helper.open = refuse
+        self.assertEqual(helper.read_text(os.path.join(self.export, "tree.txt")), (None, "could not be read"))
 
     def test_text_whose_name_ends_like_a_picture_is_printed(self):
         self.write("notes.png", b"hello from a text file\n")

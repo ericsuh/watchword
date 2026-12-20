@@ -8,11 +8,14 @@ each, under its test's name, cut to PER_ATTACHMENT lines; the whole is cut to TO
 the rest of the log. Never fails: the job has already failed, so an unexpected error ends in a warning and exit 0.
 
 Each attachment the manifest lists is accounted for, by a line of its own or in a count:
-- a picture (PNG, JPEG or HEIC by its first bytes, whatever its name; no text begins with those bytes) is skipped
-  without a line: XCUITest attaches its failure screenshots, and a log cannot show them;
-- an entry whose file is missing, a link or not a plain file gets a line saying so, budget or not (it reads nothing);
-- a spindump is read as below, text is printed, and anything else (not text, or over MAX_BYTES) is named with its size;
-- once TOTAL lines are printed nothing more is read: the plain files left, pictures aside, are counted in one warning.
+- an entry whose file is missing, a link or not a plain file gets a line saying so, budget or not (it reads nothing,
+  and a link is never followed, so nothing in the export can point outside it);
+- a picture (PNG, JPEG or HEIC by its first bytes, whatever its name; no text begins with those bytes) is not printed
+  but counted, in one line at the end: XCUITest attaches its failure screenshots, and a log cannot show them;
+- a spindump is read as below, text is printed, and anything else is named with its size and why it is not shown
+  (not text, over MAX_BYTES, or a file that could not be read);
+- once TOTAL lines are printed, only a file's first bytes are read, to tell a picture: the plain files left that are
+  not pictures are counted in one warning.
 An entry not in the expected form (a test or attachment that is not an object, attachments that are not a list, a file
 name missing or with a path in it) is counted in one line, and a manifest that cannot be read, or is not a list of
 tests, gets one warning and nothing else.
@@ -26,8 +29,8 @@ so, with its size, and none of its text. A spindump that ends early or is damage
 the app's processes read before that, and a line saying it was cut short (or, with none read, one line saying that and
 nothing more). App processes past the TOTAL lines are counted in a warning.
 
-Where nothing was printed, a last line says how many attachments were named and manifest entries skipped, or, with
-neither, that the failed tests had no text attachments.
+Where nothing was printed, a last line says that every attachment listed is named or counted above, or, where the
+manifest listed none (and skipped none), that it lists no attachments.
 
 A file is a spindump only by its header, the lines before its first `Process:` line, within its first HEADER_LINES
 lines: that header must hold a `Date/Time:` line and a `Steps:` line (spindump's sample count). The form is that of
@@ -55,21 +58,27 @@ HEADER_FIELD = re.compile(r"^(Date/Time|Steps):\s")
 HEIF_BRANDS = (b"heic", b"heix", b"hevc", b"hevx", b"heim", b"heis", b"mif1", b"msf1")
 
 
-def text_of(path):
-    """The file's text, or None if it is not text (an image, a binary) or too large to be worth reading."""
+def read_text(path):
+    """(the file's text, None), or (None, why not): "not a plain file", "too large", "could not be read" or "not text".
+    """
+    size = size_of(path)
+    if size is None:
+        return None, "not a plain file"
+    if size > MAX_BYTES:
+        return None, "too large"
     try:
-        if os.path.islink(path) or not os.path.isfile(path) or os.path.getsize(path) > MAX_BYTES:
-            return None
         with open(path, "rb") as handle:
-            data = handle.read()
+            data = handle.read(MAX_BYTES + 1)
     except OSError:
-        return None
+        return None, "could not be read"
+    if len(data) > MAX_BYTES:
+        return None, "too large"
     if b"\0" in data:
-        return None
+        return None, "not text"
     try:
-        return data.decode("utf-8")
+        return data.decode("utf-8"), None
     except UnicodeDecodeError:
-        return None
+        return None, "not text"
 
 
 def spindump_of(path):
@@ -79,9 +88,10 @@ def spindump_of(path):
     ended early or was damaged (a truncated or corrupt gzip) after its header, in which case processes holds what was
     read before that. A file that cannot be opened, or fails before its header is recognised, is no spindump here.
     """
+    size = size_of(path)
+    if size is None or size > SPINDUMP_MAX_BYTES:
+        return None
     try:
-        if os.path.islink(path) or not os.path.isfile(path) or os.path.getsize(path) > SPINDUMP_MAX_BYTES:
-            return None
         with open(path, "rb") as probe:
             compressed = probe.read(2) == b"\x1f\x8b"
         opener = gzip.open if compressed else open
@@ -124,7 +134,10 @@ def spindump_of(path):
 
 
 def size_of(path):
-    """The file's size in bytes, or None for a link or anything that is not a plain file."""
+    """The file's size in bytes, or None for a link or anything that is not a plain file.
+
+    The one test of a link: every reader asks it first, so nothing in the export can point outside it.
+    """
     try:
         if os.path.islink(path) or not os.path.isfile(path):
             return None
@@ -134,11 +147,13 @@ def size_of(path):
 
 
 def is_picture(path):
-    """Whether the plain file at path begins as a PNG, a JPEG or a HEIC/HEIF picture does.
+    """Whether path is a plain file that begins as a PNG, a JPEG or a HEIC/HEIF picture does.
 
     No UTF-8 text begins with PNG's 0x89 or JPEG's 0xFF, and a HEIF picture is taken only with its first two bytes
     NUL (the high bytes of its first box's size, which is small), which no text holds, so no text is a picture.
     """
+    if size_of(path) is None:
+        return False
     try:
         with open(path, "rb") as handle:
             head = handle.read(12)
@@ -213,6 +228,7 @@ def report(export_dir, bundle):
     shown = 0
     named = 0
     unread = 0
+    pictures = 0
     for test_name, name, path in found:
         size = size_of(path)
         if size is None:
@@ -221,6 +237,7 @@ def report(export_dir, bundle):
             named += 1
             continue
         if is_picture(path):
+            pictures += 1
             continue
         if printed >= TOTAL:
             unread += 1
@@ -256,9 +273,9 @@ def report(export_dir, bundle):
             elif cut_short:
                 print(f"{about}: the spindump ends early or is damaged; nothing after that point was read")
             continue
-        text = text_of(path)
+        text, why_not = read_text(path)
         if text is None:
-            print(f"{bundle}: {test_name}: attachment {name} ({size} bytes) not shown: not text, or too large")
+            print(f"{bundle}: {test_name}: attachment {name} ({size} bytes) not shown: {why_not}")
             named += 1
             continue
         lines = text.splitlines()
@@ -269,13 +286,14 @@ def report(export_dir, bundle):
         print("::endgroup::")
         printed += min(budget, len(lines))
         shown += 1
+    if pictures:
+        print(f"{bundle}: {pictures} picture(s) not shown (screenshots: the result bundle holds them)")
     if unread:
         print(f"::warning::{bundle}: {unread} more attachment(s) not read (over {TOTAL} lines)")
-    if shown == 0 and (named or skipped):
-        print(f"{bundle}: nothing of the failed tests' attachments printed; {named} named above, not shown"
-              + (f", and {skipped} manifest entr{'y' if skipped == 1 else 'ies'} skipped" if skipped else ""))
+    if shown == 0 and not (named or skipped or pictures):
+        print(f"{bundle}: the manifest lists no attachments")
     elif shown == 0:
-        print(f"{bundle}: no text attachments in the failed tests")
+        print(f"{bundle}: no attachment printed; each one listed is named or counted above")
     return 0
 
 
