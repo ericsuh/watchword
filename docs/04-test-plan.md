@@ -160,16 +160,13 @@ with password re-entry, import of 1PUX/CSV fixtures.
     single-line field or `Text` passes it (`element(_:as:)`, `reveal(_:as:)`, `waitForText(_:in:as:)`). Every other
     lookup by identifier uses the type that identifier was first seen with in the test, learnt from the snapshot
     `reveal` takes anyway (`ElementTypes`, `Apps/UITests/Shared/UIQuery.swift`; iOS), and asks for any element only
-    for one not yet seen. The table is per test. The rule, for every UI test: state a test writes lasts no longer than
-    the test (what it learns in the runner included), so that no test's outcome depends on which tests ran before it.
-    The cost: each test pays the untyped first lookup again for every identifier it looks up without a type, about a
-    second more each than a typed one (the 1.5 s against 0.5 s above). An observer XCTest calls as each test starts
-    empties it (registered once, on the table's first use, so no class's `setUp` has to remember to), and a type seen
-    in one test, on a launch that has ended, never decides a lookup in another, whatever order the runner takes the
-    tests in. Prefix predicates (`identifier BEGINSWITH`) stay untyped: the rows they find are typed
-    differently by platform. On iOS this also ended a failed wait in every typed field: `hasKeyboardFocus` never
-    became true of a field looked up as any element, so `enterText`'s focus check waited out its three two-second
-    attempts and tapped three more times before every field the sharing and export screens type into (the vault's
+    for one not yet seen. The table is per test (below, "what a test learns lasts no longer than the test"). The cost,
+    on iOS, where only a snapshot teaches the table: every lookup a test makes of an identifier without a type, before
+    its first snapshot of it in that test or with none at all, is untyped, about a second more than a typed one (the 1.5
+    s against 0.5 s above). Prefix predicates (`identifier BEGINSWITH`) stay untyped: the rows they find are typed
+    differently by platform. On iOS this also ended a failed wait in every typed field: `hasKeyboardFocus` never became
+    true of a field looked up as any element, so `enterText`'s focus check waited out its three two-second attempts and
+    tapped three more times before every field the sharing and export screens type into (the vault's
     name: 43 retried taps against 7 checks that succeeded; the export password: 46 against 1), up to 155 s of one
     test's run (§5.2).
   - **Look before waiting.** `waitForExistence` and a predicate expectation look first about a second after they
@@ -194,6 +191,13 @@ with password re-entry, import of 1PUX/CSV fixtures.
     instead of failing at the step that stalled). Every UI-test class sets `continueAfterFailure = false`, so the
     test ends there with its `STEP` line and the tree. `app:diagnose` prints the 150 lines of the session log before
     a query's timeout, which is where XCUITest says what it saw while it waited.
+  - **What a test learns lasts no longer than the test.** State a test writes, in the app it launched or in the
+    test runner, is gone when the next test starts, so that no test's outcome depends on which tests ran before it
+    in the same runner: each test launches the app itself over in-memory ports, the tour's parts each launch on their
+    own, and what the helpers learn in the runner (`ElementTypes`' table of element types, and on macOS the sign of a
+    scroll that moves a form on, `MacScrollSign`, both in `Apps/UITests/Shared/UIQuery.swift`) is forgotten as each
+    test starts, by an observer XCTest calls then (registered once, on first use, so no class's `setUp` has to
+    remember to). A new cache in the runner goes behind the same observer.
 
   The long tests
   (the tour, import and export, sharing, devices, the quarantine) print `STEP <time> [<test>] <step>` before each step

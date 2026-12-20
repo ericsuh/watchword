@@ -16,9 +16,10 @@ import os
 /// the table lives in the test process of one platform.
 ///
 /// What a test learns lasts no longer than the test (docs/04-test-plan.md §5): the table is emptied as each test
-/// starts (`ForgetTypesAtEachTest`), so a type seen in one test, on a launch of the app that has ended, decides no
-/// lookup of another, and no test's outcome depends on which tests ran before it in the same runner. The cost is one
-/// untyped lookup per identifier per test, about a second more than a typed one, where a test names no type. The
+/// starts (`ForgetAtEachTest`), so a type seen in one test, on a launch of the app that has ended, decides no
+/// lookup of another, and no test's outcome depends on which tests ran before it in the same runner. The cost, on iOS
+/// (where only a snapshot teaches the table): every lookup a test makes of an identifier without a type, before its
+/// first snapshot of it in this test or with none at all, is untyped, about a second more than a typed one. The
 /// observer is registered on first use of the table, not in each class's `setUp`, so a class that forgets to call it
 /// cannot keep an earlier test's types: the test running then started with the table empty, and every later one is
 /// told.
@@ -41,11 +42,16 @@ enum ElementTypes {
     /// The observer that empties the table as each test starts, registered with XCTest once, on first use (a static
     /// constant's initialiser runs once, here on the main actor), and kept here so that it lives as long as the
     /// process whatever the observation centre does with its own reference.
-    private static let forgetsAtEachTest: ForgetTypesAtEachTest = {
-        let observer = ForgetTypesAtEachTest()
+    private static let forgetsAtEachTest: ForgetAtEachTest = {
+        let observer = ForgetAtEachTest()
         XCTestObservationCenter.shared.addTestObserver(observer)
         return observer
     }()
+
+    /// Registers the observer that empties the per-test state as each test starts, if it is not registered yet.
+    static func observeTests() {
+        _ = forgetsAtEachTest
+    }
 
     /// The type `identifier` was first seen with, or `nil` if it has not been seen in this test.
     static func type(of identifier: String) -> XCUIElement.ElementType? {
@@ -70,11 +76,46 @@ enum ElementTypes {
     }
 }
 
-/// Empties `ElementTypes`' table as each test case starts. Its one callback touches nothing but that table's lock
-/// (`ElementTypes.forget()`, `nonisolated`), so it is correct whichever thread or actor XCTest calls it on.
-private final class ForgetTypesAtEachTest: NSObject, XCTestObservation {
+#if os(macOS)
+    /// The sign of a scroll-wheel delta that moves a form towards its end, as `scroll` has found it in this test.
+    ///
+    /// Learnt from the first scroll of a test that moved its target, and forgotten as each test starts, like the
+    /// element types (docs/04-test-plan.md §5): kept from an earlier test, it would save the test a scroll that a test
+    /// run alone spends, so a test's scrolls would depend on which tests ran before it. Behind a lock of its own for
+    /// the same reason as `ElementTypes`' table: `forget()` is called from whatever thread XCTest tells its observers
+    /// on.
+    @MainActor
+    enum MacScrollSign {
+        nonisolated private static let sign = OSAllocatedUnfairLock<CGFloat>(initialState: 1)
+
+        /// The sign to scroll by: 1 until a scroll of this test has shown it to be -1.
+        static var current: CGFloat {
+            ElementTypes.observeTests()
+            return sign.withLock { $0 }
+        }
+
+        /// The last scroll moved the form the wrong way: every later scroll of this test goes the other way.
+        static func turnRound() {
+            ElementTypes.observeTests()
+            sign.withLock { $0 = -$0 }
+        }
+
+        /// Back to 1: called as each test starts, from any isolation.
+        nonisolated static func forget() {
+            sign.withLock { $0 = 1 }
+        }
+    }
+#endif
+
+/// Empties the per-test state (`ElementTypes`' table, and on macOS `MacScrollSign`) as each test case starts. Its one
+/// callback touches nothing but those locks (each `forget()` is `nonisolated`), so it is correct whichever thread or
+/// actor XCTest calls it on.
+private final class ForgetAtEachTest: NSObject, XCTestObservation {
     func testCaseWillStart(_ testCase: XCTestCase) {
         ElementTypes.forget()
+        #if os(macOS)
+            MacScrollSign.forget()
+        #endif
     }
 }
 

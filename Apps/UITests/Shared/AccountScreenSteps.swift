@@ -1,10 +1,5 @@
 import XCTest
 
-#if os(macOS)
-    /// The sign of a scroll-wheel delta that moves a form towards its end, as `scroll` has found it.
-    @MainActor private var macScrollSign: CGFloat = 1
-#endif
-
 /// Steps the account-screen UI tests and the screenshot tour share. Elements are found by the identifiers in
 /// `AccessibilityID` (Apps/Shared/AccessibilityID.swift, compiled into these bundles too).
 extension XCUIApplication {
@@ -350,12 +345,12 @@ extension XCUIApplication {
             let window = frontmost == nil ? windows.firstMatch.scrollViews.firstMatch : nil
             for candidate in [holding, frontmost, window].compactMap({ $0 })
             where candidate.exists && isOnScreen(candidate) {
-                candidate.scroll(byDeltaX: 0, deltaY: (towardsEnd ? -240 : 240) * macScrollSign)
+                candidate.scroll(byDeltaX: 0, deltaY: (towardsEnd ? -240 : 240) * MacScrollSign.current)
                 // Which sign of deltaY moves a form on is learnt from the first scroll that moved the target: had
                 // it moved the wrong way, the sign is turned round for every scroll after.
                 if let before, target.exists {
                     let moved = target.frame.midY - before
-                    if moved != 0, (moved > 0) == towardsEnd { macScrollSign = -macScrollSign }
+                    if moved != 0, (moved > 0) == towardsEnd { MacScrollSign.turnRound() }
                 }
                 return
             }
