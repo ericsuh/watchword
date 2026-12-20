@@ -2,10 +2,20 @@
 
 Usage: python3 -I diagnose-attachments.py <export directory> <bundle name>
 
-Reads the export's manifest.json and prints every attachment that is text (at most MAX_BYTES, decoding as UTF-8 with
-no NUL, whatever its name), one GitHub Actions group each, under its test's name. Each is cut to PER_ATTACHMENT lines
-(a spindump to SPINDUMP_LINES for each process of the app, below) and the whole to TOTAL lines, so a runaway tree
-cannot bury the rest of the log. Never fails: the job has already failed.
+Reads the export's manifest.json and, for each attachment it lists, in order, prints the attachment if it is text (a
+plain file of at most MAX_BYTES whose bytes decode as UTF-8 with no NUL, whatever its name), one GitHub Actions group
+each, under its test's name, cut to PER_ATTACHMENT lines; the whole is cut to TOTAL lines, so a runaway tree cannot bury
+the rest of the log. Never fails: the job has already failed, so an unexpected error ends in a warning and exit 0.
+
+Each attachment the manifest lists is accounted for, by a line of its own or in a count:
+- a picture (PNG, JPEG or HEIC by its first bytes, whatever its name; no text begins with those bytes) is skipped
+  without a line: XCUITest attaches its failure screenshots, and a log cannot show them;
+- an entry whose file is missing, a link or not a plain file gets a line saying so, budget or not (it reads nothing);
+- a spindump is read as below, text is printed, and anything else (not text, or over MAX_BYTES) is named with its size;
+- once TOTAL lines are printed nothing more is read: the plain files left, pictures aside, are counted in one warning.
+An entry not in the expected form (a test or attachment that is not an object, attachments that are not a list, a file
+name missing or with a path in it) is counted in one line, and a manifest that cannot be read, or is not a list of
+tests, gets one warning and nothing else.
 
 A spindump (XCUITest attaches one when a UI query times out; docs/04-test-plan.md §5, the diagnose step), of any size up
 to SPINDUMP_MAX_BYTES, is never printed whole (a larger one is read as any other attachment: named as too large): of it,
@@ -16,19 +26,15 @@ so, with its size, and none of its text. A spindump that ends early or is damage
 the app's processes read before that, and a line saying it was cut short (or, with none read, one line saying that and
 nothing more). App processes past the TOTAL lines are counted in a warning.
 
-Where nothing was printed, a last line says how many attachments were named and not shown, or, with none named either,
-that the failed tests had no text attachments.
+Where nothing was printed, a last line says how many attachments were named and manifest entries skipped, or, with
+neither, that the failed tests had no text attachments.
 
 A file is a spindump only by its header, the lines before its first `Process:` line, within its first HEADER_LINES
 lines: that header must hold a `Date/Time:` line and a `Steps:` line (spindump's sample count). The form is that of
 macOS's spindump; no XCUITest attachment has yet been read against it, so a spindump in another form is read as any
 other attachment (printed from its first line if small enough and text, else named with its size). A crash report
 names its process (its fourth line) before its `Date/Time:` line and has no `Steps:`, and a log that quotes a
-`Process:` line has neither, so both are read as text, from their first line, as before spindumps were read. Any
-other attachment too large or not text is named with its size, so a reader knows it is there. Pictures (by the ending
-of the name shown or of the exported file's name: .png, .jpg, .jpeg, .heic) are skipped, never named or counted, and so
-is an entry whose file is missing or not a plain file. Once TOTAL lines are printed, no further attachment is read:
-those left, pictures and missing files aside, are counted in one warning at the end.
+`Process:` line has neither, so both are read as text, from their first line, as before spindumps were read.
 """
 
 import gzip
@@ -46,7 +52,7 @@ SPINDUMP_MAX_BYTES = 256 << 20
 HEADER_LINES = 200
 PROCESS = re.compile(r"^Process:\s+(\S.*?)\s+\[\d+\]")
 HEADER_FIELD = re.compile(r"^(Date/Time|Steps):\s")
-PICTURES = (".png", ".jpg", ".jpeg", ".heic")
+HEIF_BRANDS = (b"heic", b"heix", b"hevc", b"hevx", b"heim", b"heis", b"mif1", b"msf1")
 
 
 def text_of(path):
@@ -127,27 +133,61 @@ def size_of(path):
         return None
 
 
+def is_picture(path):
+    """Whether the plain file at path begins as a PNG, a JPEG or a HEIC/HEIF picture does.
+
+    No UTF-8 text begins with PNG's 0x89 or JPEG's 0xFF, and a HEIF picture is taken only with its first two bytes
+    NUL (the high bytes of its first box's size, which is small), which no text holds, so no text is a picture.
+    """
+    try:
+        with open(path, "rb") as handle:
+            head = handle.read(12)
+    except OSError:
+        return False
+    return (
+        head.startswith(b"\x89PNG\r\n\x1a\n")
+        or head.startswith(b"\xff\xd8\xff")
+        or (head[:2] == b"\0\0" and head[4:8] == b"ftyp" and head[8:12] in HEIF_BRANDS)
+    )
+
+
 def entries(export_dir):
-    """[(test name, attachment name, path)] from the manifest, keeping only plain files inside export_dir."""
+    """([(test name, attachment name, path)], entries skipped, problem) from the manifest.
+
+    path is inside export_dir by construction (a file name with no path in it), and may name nothing; the caller checks.
+    problem is None, or says why the manifest gave nothing at all.
+    """
     try:
         with open(os.path.join(export_dir, "manifest.json"), encoding="utf-8") as handle:
             manifest = json.load(handle)
     except (OSError, ValueError):
-        return []
+        return [], 0, "manifest.json could not be read"
+    if not isinstance(manifest, list):
+        return [], 0, "manifest.json is not a list of tests"
     found = []
-    for test in manifest if isinstance(manifest, list) else []:
+    skipped = 0
+    for test in manifest:
         if not isinstance(test, dict):
+            skipped += 1
             continue
         test_name = test.get("testIdentifier") or test.get("testName") or "a test"
-        for attachment in test.get("attachments", []) or []:
+        attachments = test.get("attachments", [])
+        if attachments is None:
+            attachments = []
+        if not isinstance(attachments, list):
+            skipped += 1
+            continue
+        for attachment in attachments:
             if not isinstance(attachment, dict):
+                skipped += 1
                 continue
             exported = attachment.get("exportedFileName")
             if not isinstance(exported, str) or os.path.basename(exported) != exported or exported in ("", ".", ".."):
+                skipped += 1
                 continue
             name = attachment.get("suggestedHumanReadableName") or exported
             found.append((str(test_name), str(name), os.path.join(export_dir, exported)))
-    return found
+    return found, skipped, None
 
 
 def main(arguments):
@@ -155,17 +195,35 @@ def main(arguments):
         print("usage: diagnose-attachments.py <export directory> <bundle name>")
         return 0
     export_dir, bundle = arguments
+    try:
+        return report(export_dir, bundle)
+    except Exception as error:  # noqa: BLE001 - never fail the step: the job has already failed.
+        print(f"::warning::{bundle}: the attachment helper stopped on an unexpected {type(error).__name__}")
+        return 0
+
+
+def report(export_dir, bundle):
+    found, skipped, problem = entries(export_dir)
+    if problem is not None:
+        print(f"::warning::{bundle}: {problem}; no attachment was looked at")
+        return 0
+    if skipped:
+        print(f"{bundle}: {skipped} manifest entr{'y' if skipped == 1 else 'ies'} not in the expected form, skipped")
     printed = 0
     shown = 0
     named = 0
     unread = 0
-    for test_name, name, path in entries(export_dir):
-        if name.lower().endswith(PICTURES) or os.path.basename(path).lower().endswith(PICTURES):
+    for test_name, name, path in found:
+        size = size_of(path)
+        if size is None:
+            print(f"{bundle}: {test_name}: attachment {name} is listed, but its file is missing or not a plain file;"
+                  " not shown")
+            named += 1
+            continue
+        if is_picture(path):
             continue
         if printed >= TOTAL:
-            # Only what could have been read counts: a missing file or a link prints nothing within the budget either.
-            if size_of(path) is not None:
-                unread += 1
+            unread += 1
             continue
         # A spindump first, whatever its size: a small one is text too, and its first lines are its header and other
         # processes, not the app's thread.
@@ -185,7 +243,7 @@ def main(arguments):
                 print("::endgroup::")
                 printed += shown_lines
                 shown += 1
-            about = f"{bundle}: {test_name}: attachment {name} ({size_of(path)} bytes)"
+            about = f"{bundle}: {test_name}: attachment {name} ({size} bytes)"
             if unprinted:
                 print(f"::warning::{about}: {unprinted} more process(es) of the app not shown (over {TOTAL} lines)")
             if not processes and cut_short:
@@ -200,10 +258,8 @@ def main(arguments):
             continue
         text = text_of(path)
         if text is None:
-            size = size_of(path)
-            if size is not None:
-                print(f"{bundle}: {test_name}: attachment {name} ({size} bytes) not shown: not text, or too large")
-                named += 1
+            print(f"{bundle}: {test_name}: attachment {name} ({size} bytes) not shown: not text, or too large")
+            named += 1
             continue
         lines = text.splitlines()
         budget = min(PER_ATTACHMENT, TOTAL - printed)
@@ -215,8 +271,9 @@ def main(arguments):
         shown += 1
     if unread:
         print(f"::warning::{bundle}: {unread} more attachment(s) not read (over {TOTAL} lines)")
-    if shown == 0 and named:
-        print(f"{bundle}: nothing of the failed tests' attachments printed; {named} named above, not shown")
+    if shown == 0 and (named or skipped):
+        print(f"{bundle}: nothing of the failed tests' attachments printed; {named} named above, not shown"
+              + (f", and {skipped} manifest entr{'y' if skipped == 1 else 'ies'} skipped" if skipped else ""))
     elif shown == 0:
         print(f"{bundle}: no text attachments in the failed tests")
     return 0

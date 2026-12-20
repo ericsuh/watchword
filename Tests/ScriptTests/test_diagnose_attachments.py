@@ -59,16 +59,23 @@ class DiagnoseAttachmentsTests(unittest.TestCase):
         self.assertIn("line 299\n", output)
         self.assertNotIn("line 300\n", output)
 
-    def test_names_outside_the_export_and_missing_files_are_ignored(self):
+    def test_names_outside_the_export_are_skipped_and_missing_files_named(self):
         outside = os.path.join(os.path.dirname(self.export), "outside.txt")
+        with open(outside, "w", encoding="utf-8") as handle:
+            handle.write("outside the export\n")
+        self.addCleanup(os.remove, outside)
         self.manifest(
             [
                 {"exportedFileName": "../outside.txt", "suggestedHumanReadableName": "escape.txt"},
                 {"exportedFileName": "missing.txt", "suggestedHumanReadableName": "missing.txt"},
             ]
         )
-        self.assertFalse(os.path.exists(outside))
-        self.assertIn("no text attachments", self.run_helper())
+        output = self.run_helper()
+        self.assertNotIn("outside the export", output)
+        self.assertIn("macOS: 1 manifest entry not in the expected form, skipped", output)
+        self.assertIn("attachment missing.txt is listed, but its file is missing or not a plain file", output)
+        self.assertIn("printed; 1 named above, not shown, and 1 manifest entry skipped", output)
+        self.assertNotIn("no text attachments", output)
 
     def spindump(self, filler=80000, app=True):
         # The header of macOS's spindump: a `Date/Time:` line first, then `Steps:` (the sample count) before the first
@@ -273,11 +280,12 @@ class DiagnoseAttachmentsTests(unittest.TestCase):
         output = self.run_helper()
         self.assertNotIn("::warning::", output)
         self.assertNotIn("not read", output)
+        self.assertIn("attachment missing.txt is listed, but its file is missing or not a plain file", output)
 
-    def test_a_picture_is_known_by_its_exported_name_too(self):
+    def test_a_picture_is_known_by_its_bytes_whatever_its_names(self):
         # The repository's own failure screenshot is named "screen: <reason>", with no extension.
-        self.write("screen_1.png", support.png(2, 2, lambda x, y: (x, y, 0)))
-        self.manifest([{"exportedFileName": "screen_1.png", "suggestedHumanReadableName": "screen: reveal vaults.add"}])
+        self.write("screen_1", support.png(2, 2, lambda x, y: (x, y, 0)))
+        self.manifest([{"exportedFileName": "screen_1", "suggestedHumanReadableName": "screen: reveal vaults.add"}])
         output = self.run_helper()
         self.assertNotIn("screen: reveal vaults.add", output)
         self.assertIn("no text attachments", output)
@@ -305,9 +313,54 @@ class DiagnoseAttachmentsTests(unittest.TestCase):
         self.assertIn("attachment screen recording.mp4 (1000 bytes) not shown", output)
         self.assertIn("nothing of the failed tests' attachments printed; 1 named above, not shown", output)
 
-    def test_an_unreadable_manifest_prints_nothing_and_succeeds(self):
+    def test_an_unreadable_manifest_is_a_warning_not_an_absence(self):
         self.write("manifest.json", b"{not json")
-        self.assertIn("no text attachments", self.run_helper())
+        output = self.run_helper()
+        self.assertIn("::warning::macOS: manifest.json could not be read; no attachment was looked at", output)
+        self.assertNotIn("no text attachments", output)
+
+    def test_a_manifest_that_is_not_a_list_is_a_warning(self):
+        self.write("manifest.json", json.dumps({"tests": []}).encode())
+        output = self.run_helper()
+        self.assertIn("::warning::macOS: manifest.json is not a list of tests; no attachment was looked at", output)
+        self.assertNotIn("no text attachments", output)
+
+    def test_attachments_that_are_not_a_list_are_skipped_and_the_rest_printed(self):
+        self.write("tree.txt", b"tree line\n")
+        manifest = [
+            {"testIdentifier": "A/testOne()", "attachments": 5},
+            {"testIdentifier": "B/testTwo()", "attachments": [{"exportedFileName": "tree.txt"}]},
+        ]
+        self.write("manifest.json", json.dumps(manifest).encode())
+        output = self.run_helper()
+        self.assertIn("macOS: 1 manifest entry not in the expected form, skipped", output)
+        self.assertIn("tree line\n", output)
+        self.assertNotIn("Traceback", output)
+
+    def test_an_unexpected_error_ends_in_a_warning_and_success(self):
+        # JSON nested past Python's recursion limit raises RecursionError, which nothing else expects.
+        self.write("manifest.json", b"[" * 100000)
+        output = self.run_helper()
+        self.assertIn("::warning::macOS: the attachment helper stopped on an unexpected RecursionError", output)
+
+    def test_jpeg_and_heic_pictures_are_skipped_whatever_their_names(self):
+        self.write("photo.bin", b"\xff\xd8\xff\xe0" + b"\0" * 64)
+        self.write("image.bin", b"\0\0\0\x18ftypheic" + b"\0" * 64)
+        self.manifest(
+            [
+                {"exportedFileName": "photo.bin", "suggestedHumanReadableName": "photo"},
+                {"exportedFileName": "image.bin", "suggestedHumanReadableName": "image"},
+            ]
+        )
+        output = self.run_helper()
+        self.assertNotIn("attachment photo", output)
+        self.assertNotIn("attachment image", output)
+        self.assertIn("no text attachments", output)
+
+    def test_text_whose_name_ends_like_a_picture_is_printed(self):
+        self.write("notes.png", b"hello from a text file\n")
+        self.manifest([{"exportedFileName": "notes.png", "suggestedHumanReadableName": "notes.png"}])
+        self.assertIn("hello from a text file\n", self.run_helper())
 
 
 if __name__ == "__main__":
