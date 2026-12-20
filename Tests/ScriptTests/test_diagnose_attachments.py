@@ -188,10 +188,44 @@ class DiagnoseAttachmentsTests(unittest.TestCase):
         self.assertIn(": spindump: Process:          Watchword [29844] (first 400 lines)", output)
         self.assertIn("app_frame_0\n", output)
         self.assertIn("app_frame_398\n", output)
-        self.assertIn("the spindump ends early or is damaged; only what was read before that is shown", output)
+        self.assertIn("the spindump ends early or is damaged; only the app's processes read before that are shown",
+                      output)
         self.assertNotIn("springboard_frame", output)
 
-    def test_a_large_attachment_that_is_no_spindump_is_named(self):
+    def test_a_spindump_cut_short_before_the_app_process_says_so_once(self):
+        # The header is read, then the stream ends inside the filler, before the app's process.
+        tail = '\nProcess:          Watchword [29844]\n  1001  app_frame_late\n'.encode()
+        whole = gzip.compress(self.spindump(app=False) + tail)
+        self.write("spindump.gz", whole[: len(whole) // 2])
+        self.manifest([{"exportedFileName": "spindump.gz", "suggestedHumanReadableName": "spindump"}])
+        output = self.run_helper()
+        self.assertIn("ends early or is damaged before any process of the app was read; not shown", output)
+        self.assertNotIn("no process of the app under test in it", output)
+        self.assertNotIn("only the app's processes read before that are shown", output)
+        self.assertNotIn("app_frame_late", output)
+
+    def test_app_processes_past_the_line_budget_are_counted_in_a_warning(self):
+        lines = ["Date/Time:        2026-12-08 06:05:08.123 +0000", "Steps:            1001", ""]
+        for n in range(9):
+            lines += [f"Process:          Watchword [{100 + n}]"]
+            lines += [f"  1001  frame_{n}_{k}" for k in range(SPINDUMP_ROWS)]
+        self.write("spindump.txt", ("\n".join(lines) + "\n").encode())
+        self.manifest([{"exportedFileName": "spindump.txt", "suggestedHumanReadableName": "spindump.txt"}])
+        output = self.run_helper()
+        self.assertIn("Process:          Watchword [107] (first 200 lines)", output)
+        self.assertNotIn("frame_8_0\n", output)
+        self.assertIn("::warning::", output)
+        self.assertIn("1 more process(es) of the app not shown (over 3000 lines)", output)
+
+    def test_a_text_attachment_over_the_size_limit_is_named(self):
+        self.write("log.txt", b"a line of log\n" * ((3 << 20) // 14))
+        self.manifest([{"exportedFileName": "log.txt", "suggestedHumanReadableName": "log.txt"}])
+        output = self.run_helper()
+        self.assertIn("attachment log.txt (", output)
+        self.assertIn("not shown: not text, or too large", output)
+        self.assertNotIn("a line of log", output)
+
+    def test_an_attachment_that_is_not_text_is_named(self):
         self.write("video.mp4", b"\0" * 1000)
         self.manifest([{"exportedFileName": "video.mp4", "suggestedHumanReadableName": "screen recording.mp4"}])
         output = self.run_helper()

@@ -6,12 +6,13 @@ Reads the export's manifest.json and prints every attachment that is text (a .tx
 UTF-8 without NUL), one GitHub Actions group each, under its test's name. Each is cut to PER_ATTACHMENT lines and
 the whole to TOTAL lines, so a runaway tree cannot bury the rest of the log. Never fails: the job has already failed.
 
-A spindump (XCUITest takes one when a UI query times out, docs/04-test-plan.md §5), of any size, is never printed
-whole: of it, only the processes of the app under test are printed (`Process:` blocks whose name starts with
-"Watchword", the UI-test runner aside), SPINDUMP_LINES lines each, since what the app's main thread was doing is what
-says why it did not answer the query. A spindump with no such process (one taken after the app had gone), small or
-large, prints one line saying so, with its size, and none of its text. A spindump that ends early or is damaged
-(a truncated or corrupt gzip) prints the app's processes read before that, and a line saying it was cut short.
+A spindump (XCUITest attaches one when a UI query times out; docs/04-test-plan.md §5, the diagnose step), of any size,
+is never printed whole: of it, only the processes of the app under test are printed (`Process:` blocks whose name starts
+with "Watchword", the UI-test runner aside), SPINDUMP_LINES lines each, since what the app's main thread was doing is
+what says why it did not answer the query. A spindump with no such process (one taken after the app had gone), small or
+large, prints one line saying so, with its size, and none of its text. A spindump that ends early or is damaged (a
+truncated or corrupt gzip) prints the app's processes read before that, and a line saying it was cut short (or, with
+none read, one line saying that and nothing more). App processes past the TOTAL lines are counted in a warning.
 
 A file is a spindump only by its header, the lines before its first `Process:` line, within its first HEADER_LINES
 lines: that header must hold a `Date/Time:` line and a `Steps:` line (spindump's sample count). The form is that of
@@ -158,10 +159,12 @@ def main(arguments):
         spindump = spindump_of(path)
         if spindump is not None:
             processes, cut_short = spindump
+            unprinted = 0
             for process, lines in processes:
                 budget = min(SPINDUMP_LINES, TOTAL - printed)
                 if budget <= 0:
-                    break
+                    unprinted += 1
+                    continue
                 shown_lines = min(budget, len(lines))
                 print(f"::group::{bundle}: {test_name}: {name}: {process.strip()} (first {shown_lines} lines)")
                 for line in lines[:budget]:
@@ -170,10 +173,16 @@ def main(arguments):
                 printed += shown_lines
                 shown += 1
             about = f"{bundle}: {test_name}: attachment {name} ({size_of(path)} bytes)"
-            if not processes:
+            if unprinted:
+                print(f"::warning::{about}: {unprinted} more process(es) of the app not shown (over {TOTAL} lines)")
+            if not processes and cut_short:
+                print(f"{about} is a spindump that ends early or is damaged before any process of the app was read;"
+                      " not shown")
+            elif not processes:
                 print(f"{about} is a spindump with no process of the app under test in it; not shown")
-            if cut_short:
-                print(f"{about}: the spindump ends early or is damaged; only what was read before that is shown")
+            elif cut_short:
+                print(f"{about}: the spindump ends early or is damaged; only the app's processes read before that"
+                      " are shown")
             continue
         text = text_of(path)
         if text is None:
