@@ -8,10 +8,13 @@ run, from xcodebuild's output, and never fails the task. These tests run the hel
 Xcode 16.4 and 27 print, and the task as it is with a stand-in xcodebuild; what a real run prints is checked on a Mac
 (mac-run.yml)."""
 
+import contextlib
 import datetime
+import io
 import json
 import os
 import sys
+import types
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -246,6 +249,49 @@ Test Case '-[WatchwordUITests.OnboardingTests testUnlock]' passed (1.2.3 seconds
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertNotIn("Traceback", result.stderr)
         self.assertIn("OnboardingTests/testUnlock ended with no result", result.stdout)
+
+    def test_a_run_ended_by_the_next_test_s_start_says_so(self):
+        log = """Test Case '-[WatchwordUITests.OnboardingTests testUnlock]' started (Iteration 1 of 1).
+Test Case '-[WatchwordUITests.OnboardingTests testUnlock]' passed (1.2.3 seconds).
+Test Case '-[WatchwordUITests.OnboardingTests testCreate]' started (Iteration 1 of 1).
+Test Case '-[WatchwordUITests.OnboardingTests testCreate]' passed (10.0 seconds).
+"""
+        warnings = self.warnings(self.helper(log))
+        self.assertEqual(len(warnings), 1, warnings)
+        self.assertIn("OnboardingTests/testUnlock ended with no result (a run: the next test started)", warnings[0])
+        self.assertNotIn("restarted", warnings[0])
+
+    def test_a_long_run_and_a_lost_run_are_both_in_the_one_warning(self):
+        log = """Test Case '-[WatchwordUITests.OnboardingTests testUnlock]' started (Iteration 1 of 2).
+Test Case '-[WatchwordUITests.OnboardingTests testUnlock]' passed (250.0 seconds).
+Test Case '-[WatchwordUITests.OnboardingTests testUnlock]' started (Iteration 2 of 2).
+    t =   590.00s Tap "Unlock" Button
+Restarting after unexpected exit, crash, or test timeout in OnboardingTests.testUnlock(); summary will include totals
+"""
+        warnings = self.warnings(self.helper(log))
+        self.assertEqual(len(warnings), 1, warnings)
+        self.assertIn("took 250 s of its 600 s allowance (42%)", warnings[0])
+        self.assertIn("; and ended with no result (a run: the runner restarted)", warnings[0])
+        self.assertIn("| `OnboardingTests/testUnlock` ⚠ | 2 | 250 s | 250 s | 600 s | 42%, 1 unknown |",
+                      self.read("summary.md"))
+
+    def test_an_unexpected_error_is_a_warning_and_exit_0(self):
+        # The helper's source run into a fresh module (no bytecode written), its reader made to raise what nothing
+        # expects.
+        helper = types.ModuleType("test_durations")
+        with open(HELPER, encoding="utf-8") as handle:
+            exec(compile(handle.read(), HELPER, "exec"), helper.__dict__)
+
+        def broken(path):
+            raise RuntimeError("unexpected")
+
+        helper.read_runs = broken
+        printed = io.StringIO()
+        with contextlib.redirect_stdout(printed):
+            status = helper.main(["--platform", "iOS", "--log", self.write("run.log", LOG),
+                                  "--out", self.path("durations.txt")])  # fmt: skip
+        self.assertEqual(status, 0)
+        self.assertIn("::warning::iOS: test-durations.py stopped on an unexpected RuntimeError", printed.getvalue())
 
     def test_wrong_arguments_are_refused(self):
         for arguments in (["--default-allowance", "0"], ["--maximum-allowance", "0"], ["--warn-share", "0"],

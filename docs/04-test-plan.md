@@ -505,7 +505,8 @@ What keeps it:
   allowance, with its top-level activities and its queries at any depth (the measure of a step's work), on standard
   output and in `TestResults/test-durations.txt`; a `::warning title=UI test near its allowance::` for a test whose
   slowest run used more than a third, that ran into its allowance, or one of whose runs ended with no result (the
-  runner restarted with no `exceeded` line, so its duration is unknown and nothing shows a margin); and a "UI-test
+  next test started, the runner restarted or the log ended with no result or `exceeded` line, so its duration is
+  unknown and nothing shows a margin), one warning per test naming every reason that applies; and a "UI-test
   durations" table in the job summary. It never fails the job: the warning is the prompt to split the test or make it do
   less, on its own branch, as for a flaky test (CLAUDE.md, "Flaky tests are bugs").
   `Tests/ScriptTests/test_test_durations.py` tests it.

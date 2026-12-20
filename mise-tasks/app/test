@@ -34,12 +34,13 @@
 # -run-tests-until-failure`), for showing a flake and its fix on a Mac runner (`mise run ci:gate app:test --repeat`).
 # The package tests re-run a failed test once too, under the same list (`mise run test`, mise-tasks/test/rerun.sh).
 #
-# Every UI test keeps a margin under its execution-time allowance (docs/04-test-plan.md §5.2): its typical duration
-# on the slowest CI leg at most a third of it. Wherever the output is kept (--results, or a retrying run),
-# test-durations.py sets every run against its allowance after each scheme's tests, from xcodebuild's output: a line
-# per run in <results>/test-durations.txt (uploaded with the bundles), a `::warning title=UI test near its allowance::`
-# for a test above a third, and a "UI-test durations" table in $GITHUB_STEP_SUMMARY. It reports and never fails the
-# task: a test near its allowance is split or made to do less, and the allowance (600 s, which is also the ceiling a
+# Every UI test keeps a margin under its execution-time allowance (docs/04-test-plan.md §5.2): its typical duration on
+# the slowest CI leg at most a third of it. Wherever the output is kept (--results, or a retrying run),
+# test-durations.py sets every run against its allowance after each scheme's tests, from xcodebuild's output: a line per
+# run in <results>/test-durations.txt (uploaded with the bundles), a `::warning title=UI test near its allowance::` for
+# a test above a third, one that ran into its allowance, one with a run that ended with no result, or one that printed
+# an allowance above the ceiling, and a "UI-test durations" table in $GITHUB_STEP_SUMMARY. It reports and never fails
+# the task: a test near its allowance is split or made to do less, and the allowance (600 s, which is also the ceiling a
 # test may set) is never raised to make room.
 set -euo pipefail
 # shellcheck source=signing.sh
