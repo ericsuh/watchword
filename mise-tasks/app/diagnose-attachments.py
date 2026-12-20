@@ -14,6 +14,9 @@ large, prints one line saying so, with its size, and none of its text. A spindum
 truncated or corrupt gzip) prints the app's processes read before that, and a line saying it was cut short (or, with
 none read, one line saying that and nothing more). App processes past the TOTAL lines are counted in a warning.
 
+The last line says what came of it all: where nothing was printed, how many attachments were named and not shown,
+or, with none named either, that the failed tests had no text attachments.
+
 A file is a spindump only by its header, the lines before its first `Process:` line, within its first HEADER_LINES
 lines: that header must hold a `Date/Time:` line and a `Steps:` line (spindump's sample count). The form is that of
 macOS's spindump; no XCUITest attachment has yet been read against it, so a spindump in another form is read as any
@@ -148,6 +151,7 @@ def main(arguments):
     export_dir, bundle = arguments
     printed = 0
     shown = 0
+    named = 0
     for test_name, name, path in entries(export_dir):
         if printed >= TOTAL:
             print(f"::warning::{bundle}: more text attachments not shown (over {TOTAL} lines)")
@@ -178,17 +182,19 @@ def main(arguments):
             if not processes and cut_short:
                 print(f"{about} is a spindump that ends early or is damaged before any process of the app was read;"
                       " not shown")
+                named += 1
             elif not processes:
                 print(f"{about} is a spindump with no process of the app under test in it; not shown")
+                named += 1
             elif cut_short:
-                print(f"{about}: the spindump ends early or is damaged; only the app's processes read before that"
-                      " are shown")
+                print(f"{about}: the spindump ends early or is damaged; nothing after that point was read")
             continue
         text = text_of(path)
         if text is None:
             size = size_of(path)
             if size is not None:
                 print(f"{bundle}: {test_name}: attachment {name} ({size} bytes) not shown: not text, or too large")
+                named += 1
             continue
         lines = text.splitlines()
         budget = min(PER_ATTACHMENT, TOTAL - printed)
@@ -198,7 +204,9 @@ def main(arguments):
         print("::endgroup::")
         printed += min(budget, len(lines))
         shown += 1
-    if shown == 0:
+    if shown == 0 and named:
+        print(f"{bundle}: nothing of the failed tests' attachments printed; {named} named above, not shown")
+    elif shown == 0:
         print(f"{bundle}: no text attachments in the failed tests")
     return 0
 

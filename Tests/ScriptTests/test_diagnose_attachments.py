@@ -122,6 +122,8 @@ class DiagnoseAttachmentsTests(unittest.TestCase):
         output = self.run_helper()
         self.assertIn("attachment spindump.txt (", output)
         self.assertIn("is a spindump with no process of the app under test in it; not shown", output)
+        self.assertIn("nothing of the failed tests' attachments printed; 1 named above, not shown", output)
+        self.assertNotIn("no text attachments", output)
         self.assertNotIn("Date/Time", output)
         self.assertNotIn("springboard_frame", output)
         self.assertNotIn("runner_frame", output)
@@ -188,8 +190,7 @@ class DiagnoseAttachmentsTests(unittest.TestCase):
         self.assertIn(": spindump: Process:          Watchword [29844] (first 400 lines)", output)
         self.assertIn("app_frame_0\n", output)
         self.assertIn("app_frame_398\n", output)
-        self.assertIn("the spindump ends early or is damaged; only the app's processes read before that are shown",
-                      output)
+        self.assertIn("the spindump ends early or is damaged; nothing after that point was read", output)
         self.assertNotIn("springboard_frame", output)
 
     def test_a_spindump_cut_short_before_the_app_process_says_so_once(self):
@@ -201,7 +202,7 @@ class DiagnoseAttachmentsTests(unittest.TestCase):
         output = self.run_helper()
         self.assertIn("ends early or is damaged before any process of the app was read; not shown", output)
         self.assertNotIn("no process of the app under test in it", output)
-        self.assertNotIn("only the app's processes read before that are shown", output)
+        self.assertNotIn("nothing after that point was read", output)
         self.assertNotIn("app_frame_late", output)
 
     def test_app_processes_past_the_line_budget_are_counted_in_a_warning(self):
@@ -223,6 +224,8 @@ class DiagnoseAttachmentsTests(unittest.TestCase):
         output = self.run_helper()
         self.assertIn("attachment log.txt (", output)
         self.assertIn("not shown: not text, or too large", output)
+        self.assertIn("1 named above, not shown", output)
+        self.assertNotIn("no text attachments", output)
         self.assertNotIn("a line of log", output)
 
     def test_an_attachment_that_is_not_text_is_named(self):
@@ -230,7 +233,7 @@ class DiagnoseAttachmentsTests(unittest.TestCase):
         self.manifest([{"exportedFileName": "video.mp4", "suggestedHumanReadableName": "screen recording.mp4"}])
         output = self.run_helper()
         self.assertIn("attachment screen recording.mp4 (1000 bytes) not shown", output)
-        self.assertIn("no text attachments", output)
+        self.assertIn("nothing of the failed tests' attachments printed; 1 named above, not shown", output)
 
     def test_an_unreadable_manifest_prints_nothing_and_succeeds(self):
         self.write("manifest.json", b"{not json")
