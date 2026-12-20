@@ -13,7 +13,7 @@ beside its allowance here, where it can be seen while there is still a margin:
   with the result bundles, TestResults/test-durations.txt): the test, its duration, its allowance, the share of it
   used, how many top-level XCUITest activities (`t = …s <activity>` lines) it made, and how many accessibility queries
   at any depth (`Find the …`, `Checking existence of …`, …), the measure of the query work a test does;
-- `::warning title=UI test near its allowance::<platform>: <test> took …`, once per test, naming every reason that
+- `::warning title=UI test near its allowance::<platform>: <test> …`, once per test, naming every reason that
   applies: a run that ended used more than --warn-share of its allowance (a third by default, the rule's line; the
   warning gives that run's duration and allowance, the one that used the most), it ran into its allowance, or one of its
   runs ended with no result (its duration unknown, so nothing says it kept the margin; the warning says what ended it);
@@ -157,6 +157,14 @@ def describe(seconds):
     return f"{seconds:.0f} s"
 
 
+def allowances(seconds):
+    """Allowances as a phrase, each once: "600 s allowance", or "300 s and 600 s allowances" for runs that differed."""
+    named = [describe(each) for each in sorted(set(seconds))]
+    if len(named) == 1:
+        return f"{named[0]} allowance"
+    return f"{', '.join(named[:-1])} and {named[-1]} allowances"
+
+
 def as_xctest_holds(seconds):
     """The allowance XCTest applies for a printed one: `executionTimeAllowance` is rounded up to a whole minute, and
     never less than one (Apple's documentation of the property). `allowance(_:)` refuses anything but whole minutes, so
@@ -209,20 +217,21 @@ def report(options, platform):
             said = f"{describe(run.duration)} of {describe(allowance)} ({share:.0%})"
         lines.append(f"{platform}: {name} {said}, {run.activities} activities, {run.queries} queries")
         if name not in worst:
-            worst[name] = {"took": [], "allowance": allowance, "share": 0.0, "exceeded": False, "activities": [],
-                           "queries": [], "unknown": 0, "cuts": [], "asked": None,
-                           "slowest": None}
+            # Each reason keeps the allowances of its own runs, so no clause gives one run's allowance beside another
+            # run's outcome (review of PR #33, round 17, L1): a test's runs can differ (a printed line lost or late).
+            worst[name] = {"took": [], "allowances": [], "share": 0.0, "exceeded": [], "activities": [],
+                           "queries": [], "unknown": [], "cuts": [], "asked": None, "slowest": None}
             order.append(name)
         entry = worst[name]
-        entry["allowance"] = allowance
+        entry["allowances"].append(allowance)
         entry["activities"].append(run.activities)
         entry["queries"].append(run.queries)
         if took is not None:
             entry["took"].append(took)
         if run.exceeded:
-            entry["exceeded"] = True
+            entry["exceeded"].append(allowance)
         elif run.duration is None:
-            entry["unknown"] += 1
+            entry["unknown"].append(allowance)
             if run.cut not in entry["cuts"]:
                 entry["cuts"].append(run.cut)
         # Only an allowance the test printed: a default above the ceiling is bounded too, but no test asked for it.
@@ -251,15 +260,15 @@ def report(options, platform):
         entry = worst[name]
         details = []
         if entry["exceeded"]:
-            details.append(f"exceeded its {describe(entry['allowance'])} allowance")
+            details.append(f"exceeded its {allowances(entry['exceeded'])}")
         if entry["share"] > options.warn_share:
             took, allowance = entry["slowest"]
             details.append(f"took {describe(took)} of its {describe(allowance)} allowance ({entry['share']:.0%})")
         if entry["unknown"]:
-            runs_said = "a run" if entry["unknown"] == 1 else f"{entry['unknown']} runs"
+            lost = len(entry["unknown"])
+            runs_said = "a run" if lost == 1 else f"{lost} runs"
             details.append(f"ended with no result ({runs_said}: {', '.join(entry['cuts'])}); its duration is "
-                           "unknown, so nothing shows it kept its margin under its "
-                           f"{describe(entry['allowance'])} allowance")
+                           f"unknown, so nothing shows it kept its margin under its {allowances(entry['unknown'])}")
         print(f"::warning title=UI test near its allowance::{command_data(platform)}: {command_data(name)} "
               f"{'; and '.join(details)}; the rule is at most {options.warn_share:.0%} (docs/04-test-plan.md §5.2)")
     # A number above the ceiling is refused where it is written (`allowance(_:)`); one that got through anyway is
@@ -302,10 +311,12 @@ def write_summary(summary, platform, options, order, worst, over):
             else:
                 share = f"{entry['share']:.0%}"
             if entry["unknown"] and entry["took"]:
-                share += f", {entry['unknown']} unknown"  # the slowest of the runs that ended, not of them all
+                share += f", {len(entry['unknown'])} unknown"  # the slowest of the runs that ended, not of them all
             mark = " ⚠" if name in over else ""
+            low, high = min(entry["allowances"]), max(entry["allowances"])
+            allowance = describe(low) if low == high else f"{low:.0f} to {high:.0f} s"
             handle.write(f"| `{name.replace('`', chr(39)).replace('|', '/')}`{mark} | {len(entry['activities'])} "
-                         f"| {typical} | {slowest} | {describe(entry['allowance'])} | {share} "
+                         f"| {typical} | {slowest} | {allowance} | {share} "
                          f"| {statistics.median(entry['activities']):.0f} "
                          f"| {statistics.median(entry['queries']):.0f} |\n")
 

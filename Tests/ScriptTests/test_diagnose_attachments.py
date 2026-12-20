@@ -213,6 +213,8 @@ class DiagnoseAttachmentsTests(unittest.TestCase):
         self.assertNotIn("no process of the app under test in it", output)
         self.assertNotIn("nothing after that point was read", output)
         self.assertNotIn("app_frame_late", output)
+        self.assertIn("macOS: no attachment printed; each one listed is named or counted above", output)
+        self.assertNotIn("lists no attachments", output)
 
     def test_app_processes_past_the_line_budget_are_counted_in_a_warning(self):
         lines = ["Date/Time:        2026-12-08 06:05:08.123 +0000", "Steps:            1001", ""]
@@ -361,6 +363,33 @@ class DiagnoseAttachmentsTests(unittest.TestCase):
         self.assertNotIn("attachment image", output)
         self.assertIn("macOS: 2 picture(s) not shown", output)
 
+    def test_text_that_reads_like_a_heif_header_after_two_letters_is_printed(self):
+        # A HEIF picture begins with its box size, whose first two bytes are NUL; text cannot, so text holding "ftyp"
+        # and a brand at the same offsets is still text.
+        self.write("notes.txt", b"abcdftypheic is the brand of a HEIC picture\n")
+        self.manifest([{"exportedFileName": "notes.txt", "suggestedHumanReadableName": "notes.txt"}])
+        output = self.run_helper()
+        self.assertIn("abcdftypheic is the brand of a HEIC picture", output)
+        self.assertNotIn("picture(s) not shown", output)
+
+    def test_a_spindump_header_is_read_within_its_first_lines_only(self):
+        # HEADER_LINES lines before the first `Process:` line are a header; one more and the file is read as text.
+        def dump(header_lines):
+            lines = ["Date/Time:        2026-12-08 06:05:08.123 +0000", "Steps:            1001"]
+            lines += [f"Note:             {n}" for n in range(header_lines - len(lines))]
+            lines += ["Process:          Watchword [29844]", "  1001  app_frame_0", ""]
+            return ("\n".join(lines) + "\n").encode()
+
+        self.write("spindump.txt", dump(200))
+        self.manifest([{"exportedFileName": "spindump.txt", "suggestedHumanReadableName": "spindump.txt"}])
+        output = self.run_helper()
+        self.assertIn(": spindump.txt: Process:          Watchword [29844]", output)
+        self.assertNotIn("Note:", output)
+        self.write("spindump.txt", dump(201))
+        output = self.run_helper()
+        self.assertNotIn(": spindump.txt: Process:          Watchword [29844]", output)
+        self.assertIn("Note:             0", output)
+
     def test_a_link_in_the_export_is_never_followed(self):
         # The export is a test run's output: a link in it to a file outside must not bring that file into the log.
         outside = os.path.join(os.path.dirname(self.export), "secret-outside.txt")
@@ -372,6 +401,9 @@ class DiagnoseAttachmentsTests(unittest.TestCase):
         output = self.run_helper()
         self.assertNotIn("text outside the export", output)
         self.assertIn("attachment element tree.txt is listed, but its file is missing or not a plain file", output)
+        # Named, so counted: the closing line must not then say the manifest lists none (review of PR #33, r17, L3).
+        self.assertIn("macOS: no attachment printed; each one listed is named or counted above", output)
+        self.assertNotIn("lists no attachments", output)
 
     def test_null_attachments_are_none_not_a_skipped_entry(self):
         self.write("manifest.json", json.dumps([{"testIdentifier": "A/testOne()", "attachments": None}]).encode())

@@ -289,6 +289,40 @@ Test Case '-[WatchwordUITests.OnboardingTests testUnlock]' passed (250.0 seconds
         self.assertIn("exceeded its 600 s allowance; and took 250 s of its 600 s allowance (42%)", warnings[0])
         self.assertNotIn("took 600 s", warnings[0])
 
+    def test_runs_under_different_allowances_are_each_named_with_their_own(self):
+        """A first run whose ALLOWANCE line never arrived ran under the default; its retry printed 300. Each clause
+        gives the allowance of the runs it is about, and the table both (review of PR #33, round 17, L1)."""
+        log = """Test Case '-[WatchwordUITests.OnboardingTests testUnlock]' started (Iteration 1 of 2).
+Test Case '-[WatchwordUITests.OnboardingTests testUnlock]' exceeded execution time allowance of 10 minutes.
+Test Case '-[WatchwordUITests.OnboardingTests testUnlock]' started (Iteration 2 of 2).
+ALLOWANCE 300 [-[OnboardingTests testUnlock]]
+Test Case '-[WatchwordUITests.OnboardingTests testUnlock]' passed (150.0 seconds).
+"""
+        warnings = self.warnings(self.helper(log))
+        self.assertEqual(len(warnings), 1, warnings)
+        self.assertIn("exceeded its 600 s allowance; and took 150 s of its 300 s allowance (50%)", warnings[0])
+        self.assertIn("| `OnboardingTests/testUnlock` ⚠ | 2 | 375 s | 600 s | 300 to 600 s | exceeded |",
+                      self.read("summary.md"))  # fmt: skip
+        lost = log.replace("exceeded execution time allowance of 10 minutes.", "started (Iteration 9 of 9).", 1)
+        lost = lost.replace("Test Case '-[WatchwordUITests.OnboardingTests testUnlock]' started (Iteration 9 of 9).",
+                            "Restarting after unexpected exit, crash, or test timeout")
+        warnings = self.warnings(self.helper(lost))
+        self.assertEqual(len(warnings), 1, warnings)
+        self.assertIn("took 150 s of its 300 s allowance (50%); and ended with no result (a run: the runner "
+                      "restarted)", warnings[0])  # fmt: skip
+        self.assertIn("kept its margin under its 600 s allowance; the rule", warnings[0])
+        # The long run is not the last: its own allowance, not the last run's, stands beside its share.
+        later = """Test Case '-[WatchwordUITests.OnboardingTests testUnlock]' started (Iteration 1 of 2).
+ALLOWANCE 300 [-[OnboardingTests testUnlock]]
+Test Case '-[WatchwordUITests.OnboardingTests testUnlock]' passed (150.0 seconds).
+Test Case '-[WatchwordUITests.OnboardingTests testUnlock]' started (Iteration 2 of 2).
+ALLOWANCE 600 [-[OnboardingTests testUnlock]]
+Test Case '-[WatchwordUITests.OnboardingTests testUnlock]' passed (100.0 seconds).
+"""
+        warnings = self.warnings(self.helper(later))
+        self.assertEqual(len(warnings), 1, warnings)
+        self.assertIn("took 150 s of its 300 s allowance (50%)", warnings[0])
+
     def test_a_run_the_log_ends_in_says_so(self):
         log = """Test Case '-[WatchwordUITests.OnboardingTests testUnlock]' started (Iteration 1 of 1).
     t =    12.00s Tap "Unlock" Button
@@ -301,7 +335,9 @@ Test Case '-[WatchwordUITests.OnboardingTests testUnlock]' passed (250.0 seconds
         """XCTest rounds `executionTimeAllowance` up to a whole minute, at least one: a printed 90 ran under 120 s and a
         printed 0 under 60 s, not under the default (review of PR #33, round 16, L2). `allowance(_:)` refuses both;
         this is for a number that got past it."""
-        for printed, expected in (("90", "50 s of 120 s (42%)"), ("0", "50 s of 60 s (83%)")):
+        # 61 rounds down to a minute but XCTest rounds it up: the case that tells the two apart.
+        for printed, expected in (("90", "50 s of 120 s (42%)"), ("61", "50 s of 120 s (42%)"),
+                                  ("0", "50 s of 60 s (83%)")):  # fmt: skip
             with self.subTest(printed=printed):
                 log = CURRENT_LOG.replace("ALLOWANCE 300", "ALLOWANCE " + printed).replace("(90.5 ", "(50.0 ")
                 self.assertIn("ALLOWANCE " + printed + " ", log)

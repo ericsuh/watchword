@@ -114,12 +114,24 @@ class AllowanceTests(unittest.TestCase):
         self.fail("UIQuery.swift no longer sets executionTimeAllowance")
 
     def test_no_test_asks_for_more_than_the_ceiling(self):
-        asked = []
+        """Every call passes an integer literal of whole minutes up to the ceiling: XCTest rounds an allowance up to a
+        minute, so any other number is not the one the run had. A call this cannot read (an expression, `1.5e2`, a
+        name) is refused, not passed over (review of PR #33, round 17, L2); only the definition and the comments and
+        strings that name it are not calls."""
+        asked, unread = [], []
         for path in swift_files():
-            for match in re.finditer(r"\ballowance\(([0-9.]+)\)", read(path)):
-                asked.append((os.path.relpath(path, support.ROOT), float(match.group(1))))
+            where = os.path.relpath(path, support.ROOT)
+            for number, line in enumerate(read(path).splitlines(), 1):
+                code = line.split("//", 1)[0]
+                # Not a call: the definition, or a string or backticks naming it (`self.allowance(…)` is one).
+                for match in re.finditer(r"(?<![\w\"`])(?<!func )allowance\(", code):
+                    argument = re.match(r"\s*([^()]*?)\s*\)", code[match.end():])
+                    if argument and re.fullmatch(r"[0-9]+", argument.group(1)):
+                        asked.append((where, int(argument.group(1))))
+                    else:
+                        unread.append((where, number, line.strip()))
         self.assertTrue(asked, "no allowance(…) call found")
-        # Whole minutes only: XCTest rounds an allowance up to one, so any other number is not the one the run had.
+        self.assertEqual(unread, [], "allowance(…) takes an integer literal: write the number of seconds")
         self.assertEqual([entry for entry in asked if not (60 <= entry[1] <= CEILING and entry[1] % 60 == 0)], [])
 
     def test_allowance_refuses_more_than_the_ceiling_where_it_is_written(self):
