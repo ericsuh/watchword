@@ -275,6 +275,41 @@ Restarting after unexpected exit, crash, or test timeout in OnboardingTests.test
         self.assertIn("| `OnboardingTests/testUnlock` ⚠ | 2 | 250 s | 250 s | 600 s | 42%, 1 unknown |",
                       self.read("summary.md"))
 
+    def test_a_run_into_the_allowance_and_a_long_retry_are_each_their_own_run_s_numbers(self):
+        """The usual case after a retry: the first run is killed at the allowance and the retry passes in 250 s. The
+        warning gives the retry's 250 s beside its 42 %, never the killed run's 600 s beside it, which no run took
+        (review of PR #33, round 16, M1)."""
+        log = """Test Case '-[WatchwordUITests.OnboardingTests testUnlock]' started (Iteration 1 of 2).
+Test Case '-[WatchwordUITests.OnboardingTests testUnlock]' exceeded execution time allowance of 10 minutes.
+Test Case '-[WatchwordUITests.OnboardingTests testUnlock]' started (Iteration 2 of 2).
+Test Case '-[WatchwordUITests.OnboardingTests testUnlock]' passed (250.0 seconds).
+"""
+        warnings = self.warnings(self.helper(log))
+        self.assertEqual(len(warnings), 1, warnings)
+        self.assertIn("exceeded its 600 s allowance; and took 250 s of its 600 s allowance (42%)", warnings[0])
+        self.assertNotIn("took 600 s", warnings[0])
+
+    def test_a_run_the_log_ends_in_says_so(self):
+        log = """Test Case '-[WatchwordUITests.OnboardingTests testUnlock]' started (Iteration 1 of 1).
+    t =    12.00s Tap "Unlock" Button
+"""
+        warnings = self.warnings(self.helper(log))
+        self.assertEqual(len(warnings), 1, warnings)
+        self.assertIn("OnboardingTests/testUnlock ended with no result (a run: the log ends)", warnings[0])
+
+    def test_a_printed_allowance_is_measured_as_xctest_rounds_it(self):
+        """XCTest rounds `executionTimeAllowance` up to a whole minute, at least one: a printed 90 ran under 120 s and a
+        printed 0 under 60 s, not under the default (review of PR #33, round 16, L2). `allowance(_:)` refuses both;
+        this is for a number that got past it."""
+        for printed, expected in (("90", "50 s of 120 s (42%)"), ("0", "50 s of 60 s (83%)")):
+            with self.subTest(printed=printed):
+                log = CURRENT_LOG.replace("ALLOWANCE 300", "ALLOWANCE " + printed).replace("(90.5 ", "(50.0 ")
+                self.assertIn("ALLOWANCE " + printed + " ", log)
+                if os.path.exists(self.path("durations.txt")):
+                    os.remove(self.path("durations.txt"))
+                self.helper(log)
+                self.assertIn("OnboardingTests/testUnlock " + expected, self.read("durations.txt"))
+
     def test_an_unexpected_error_is_a_warning_and_exit_0(self):
         # The helper's source run into a fresh module (no bytecode written), its reader made to raise what nothing
         # expects.

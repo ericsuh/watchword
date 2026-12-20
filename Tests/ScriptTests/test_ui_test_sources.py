@@ -119,12 +119,17 @@ class AllowanceTests(unittest.TestCase):
             for match in re.finditer(r"\ballowance\(([0-9.]+)\)", read(path)):
                 asked.append((os.path.relpath(path, support.ROOT), float(match.group(1))))
         self.assertTrue(asked, "no allowance(…) call found")
-        self.assertEqual([entry for entry in asked if not 0 < entry[1] <= CEILING], [])
+        # Whole minutes only: XCTest rounds an allowance up to one, so any other number is not the one the run had.
+        self.assertEqual([entry for entry in asked if not (60 <= entry[1] <= CEILING and entry[1] % 60 == 0)], [])
 
     def test_allowance_refuses_more_than_the_ceiling_where_it_is_written(self):
         source = read(UIQUERY)
         self.assertRegex(source, r"static var maximumAllowance: TimeInterval \{ " + str(CEILING) + r" \}")
-        self.assertRegex(source, r"guard seconds > 0, seconds <= Self\.maximumAllowance else \{\s*XCTFail")
+        self.assertRegex(
+            source,
+            r"guard seconds >= 60, seconds <= Self\.maximumAllowance, "
+            r"seconds\.truncatingRemainder\(dividingBy: 60\) == 0 else \{\s*XCTFail",
+        )
 
 
 class AppTestsJobTests(unittest.TestCase):

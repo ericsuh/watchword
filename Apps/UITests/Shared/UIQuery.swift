@@ -146,14 +146,17 @@ extension XCTestCase {
     ///
     /// More than `maximumAllowance` is refused here, where it is written: xcodebuild holds every test to app:test's
     /// `-maximum-test-execution-time-allowance` whatever it sets, so a larger number would only make the report measure
-    /// the run against a limit it never had (review of PR #33, M1). The test then fails in `setUp` and runs under the
+    /// the run against a limit it never had (review of PR #33, M1). So is a number that is not a whole number of
+    /// minutes: XCTest rounds `executionTimeAllowance` up to a whole minute, at least one, so asking for 90 s would run
+    /// under 120 s and print 90 (review of PR #33, round 16, L2). The test then fails in `setUp` and runs under the
     /// default. This is the one place an allowance is set (`test:scripts` checks that nothing else assigns
-    /// `executionTimeAllowance`), so every test's allowance is printed.
+    /// `executionTimeAllowance`), so every test's allowance is printed, as the number it ran under.
     func allowance(_ seconds: TimeInterval, file: StaticString = #filePath, line: UInt = #line) {
-        guard seconds > 0, seconds <= Self.maximumAllowance else {
+        guard seconds >= 60, seconds <= Self.maximumAllowance, seconds.truncatingRemainder(dividingBy: 60) == 0 else {
             XCTFail(
-                "allowance(\(seconds)) is outside 0 to \(Int(Self.maximumAllowance)) s, app:test's ceiling: a test "
-                    + "that needs more is split, never given more (docs/04-test-plan.md §5.2)", file: file, line: line)
+                "allowance(\(seconds)) is not a whole number of minutes from 60 to \(Int(Self.maximumAllowance)) s, "
+                    + "app:test's ceiling: XCTest rounds up to a minute, and a test that needs more is split, never "
+                    + "given more (docs/04-test-plan.md §5.2)", file: file, line: line)
             return
         }
         executionTimeAllowance = seconds

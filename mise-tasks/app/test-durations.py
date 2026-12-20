@@ -14,9 +14,9 @@ beside its allowance here, where it can be seen while there is still a margin:
   used, how many top-level XCUITest activities (`t = …s <activity>` lines) it made, and how many accessibility queries
   at any depth (`Find the …`, `Checking existence of …`, …), the measure of the query work a test does;
 - `::warning title=UI test near its allowance::<platform>: <test> took …`, once per test, naming every reason that
-  applies: its slowest run used more than --warn-share of its allowance (a third by default, the rule's line), it ran
-  into its allowance, or one of its runs ended with no result (its duration unknown, so nothing says it kept the
-  margin; the warning says what ended it);
+  applies: a run that ended used more than --warn-share of its allowance (a third by default, the rule's line; the
+  warning gives that run's duration and allowance, the one that used the most), it ran into its allowance, or one of its
+  runs ended with no result (its duration unknown, so nothing says it kept the margin; the warning says what ended it);
 - the same warning, once per test, for a test that printed an allowance above --maximum-allowance;
 - a "UI-test durations" section appended to $GITHUB_STEP_SUMMARY, when it is set.
 
@@ -25,10 +25,11 @@ Where it reads: xcodebuild's output, which app:test keeps beside the bundle (<re
 `skipped` one is left out, and one whose N is not a number is no result line), at `exceeded execution time allowance`
 (counted as the whole allowance), or with no result at the next test's start, the runner's restart or the log's end (no
 duration: counted as unknown). Its allowance is the one the test printed (`ALLOWANCE <seconds> [-[Class test]]`, from
-`allowance(_:)` in Apps/UITests/Shared/UIQuery.swift), or --default-allowance (app:test's
-`-default-test-execution-time-allowance`) for a test that printed none, and never more than --maximum-allowance
-(app:test's `-maximum-test-execution-time-allowance`): xcodebuild holds every test to that ceiling whatever it asked
-for, so a printed 1800 is measured against 600, the limit the run really had.
+`allowance(_:)` in Apps/UITests/Shared/UIQuery.swift), rounded up to a whole minute and at least 60 s, as XCTest rounds
+`executionTimeAllowance`, or --default-allowance (app:test's `-default-test-execution-time-allowance`) for a test that
+printed none, and never more than --maximum-allowance (app:test's `-maximum-test-execution-time-allowance`): xcodebuild
+holds every test to that ceiling whatever it asked for, so a printed 1800 is measured against 600, the limit the run
+really had.
 
 Everything read is a test run's output: the file is capped, links are not followed, names are cut to one line and
 escaped before they reach a workflow command or Markdown. Exits 0 unless its arguments are wrong (a file it cannot
@@ -37,6 +38,7 @@ xcodebuild's. The warning for an allowance above --maximum-allowance is for one 
 """
 
 import argparse
+import math
 import os
 import re
 import statistics
@@ -155,6 +157,13 @@ def describe(seconds):
     return f"{seconds:.0f} s"
 
 
+def as_xctest_holds(seconds):
+    """The allowance XCTest applies for a printed one: `executionTimeAllowance` is rounded up to a whole minute, and
+    never less than one (Apple's documentation of the property). `allowance(_:)` refuses anything but whole minutes, so
+    this changes only a number that got past it, a printed 0 or 90 included."""
+    return max(60, math.ceil(seconds / 60) * 60)
+
+
 def main(arguments):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--platform", required=True)
@@ -189,7 +198,7 @@ def report(options, platform):
     lines, worst, order = [], {}, []
     for run in runs:
         name = one_line(run.name)
-        asked = run.allowance or options.default_allowance
+        asked = options.default_allowance if run.allowance is None else as_xctest_holds(run.allowance)
         allowance = min(asked, options.maximum_allowance)
         if run.exceeded:
             took, share, said = allowance, None, f"exceeded its {describe(allowance)} allowance"
@@ -201,7 +210,8 @@ def report(options, platform):
         lines.append(f"{platform}: {name} {said}, {run.activities} activities, {run.queries} queries")
         if name not in worst:
             worst[name] = {"took": [], "allowance": allowance, "share": 0.0, "exceeded": False, "activities": [],
-                           "queries": [], "unknown": 0, "cuts": [], "asked": None}
+                           "queries": [], "unknown": 0, "cuts": [], "asked": None,
+                           "slowest": None}
             order.append(name)
         entry = worst[name]
         entry["allowance"] = allowance
@@ -218,8 +228,9 @@ def report(options, platform):
         # Only an allowance the test printed: a default above the ceiling is bounded too, but no test asked for it.
         if run.allowance is not None and run.allowance > options.maximum_allowance:
             entry["asked"] = max(entry["asked"] or 0, run.allowance)
-        if share is not None:
-            entry["share"] = max(entry["share"], share)
+        if share is not None and share > entry["share"]:
+            # The finished run the share is of, so the warning names one run's numbers, never another run's beside it.
+            entry["share"], entry["slowest"] = share, (run.duration, allowance)
 
     try:
         with open(options.out, "a", encoding="utf-8") as handle:
@@ -242,8 +253,8 @@ def report(options, platform):
         if entry["exceeded"]:
             details.append(f"exceeded its {describe(entry['allowance'])} allowance")
         if entry["share"] > options.warn_share:
-            details.append(f"took {describe(max(entry['took']))} of its {describe(entry['allowance'])} allowance "
-                           f"({entry['share']:.0%})")
+            took, allowance = entry["slowest"]
+            details.append(f"took {describe(took)} of its {describe(allowance)} allowance ({entry['share']:.0%})")
         if entry["unknown"]:
             runs_said = "a run" if entry["unknown"] == 1 else f"{entry['unknown']} runs"
             details.append(f"ended with no result ({runs_said}: {', '.join(entry['cuts'])}); its duration is "
