@@ -496,21 +496,26 @@ went on focus checks that could not succeed (§5) and about a second each on wai
 
 What keeps it:
 
-- `allowance(_:)` (`Apps/UITests/Shared/UIQuery.swift`) sets a test's allowance and prints `ALLOWANCE <s> [<test>]`;
+- `allowance(_:)` (`Apps/UITests/Shared/UIQuery.swift`) sets a test's allowance and writes `ALLOWANCE <s> [<test>]`
+  straight to standard output (not through `print`'s buffer, which a runner killed at its allowance never flushes);
   `app:test` sets the default and the ceiling to 600 s, so no test can run longer. Because xcodebuild clamps quietly and
   XCTest rounds an allowance up to a whole minute (at least one), a larger number or one that is not a whole number of
   minutes is refused where it is written (`allowance(_:)` fails the test), and the report measures every run against the
-  limit it really had, `min(printed rounded up to a minute, 600)`, and warns about a printed number above the ceiling.
-  Nothing else may set `executionTimeAllowance` (`test:scripts` checks the sources), so every test's allowance is
+  limit it really had: for a run xcodebuild stopped, the one its `exceeded … of N minutes` line names; otherwise
+  `min(printed rounded up to a minute, 600)`; and for a run whose line was lost, the default, said to be assumed. It
+  warns about a printed number above the ceiling. Nothing else may set `executionTimeAllowance`, and every
+  `allowance(…)` call passes an integer literal (`test:scripts` checks the sources), so every test's allowance is
   printed.
 - `app:test` runs `mise-tasks/app/test-durations.py` after each scheme's tests: each run's duration against its
-  allowance, with its top-level activities and its queries at any depth (the measure of a step's work), on standard
-  output and in `TestResults/test-durations.txt`; a `::warning title=UI test near its allowance::` for a test whose
-  slowest run used more than a third (that run's own duration and allowance), that ran into its allowance, or one of
-  whose runs ended with no result (the next test started, the runner restarted or the log ended with no result or
-  `exceeded` line, so its duration is unknown and nothing shows a margin), one warning per test naming every reason that
-  applies; and a "UI-test durations" table in the job summary. It never fails the job: the warning is the prompt to
-  split the test or make it do less, on its own branch, as for a flaky test (CLAUDE.md, "Flaky tests are bugs").
+  allowance, to one decimal, with its top-level activities and its queries at any depth (the measure of a step's work),
+  on standard output and in `TestResults/test-durations.txt`; a `::warning title=UI test near its allowance::` for a
+  test a run of which used more than a third of its allowance (the warning gives the run that used the most, its
+  duration, share and allowance), that ran into its allowance, or one of whose runs ended with no result (the next test
+  started, the runner restarted or the log ended with no result or `exceeded` line, so its duration is unknown and
+  nothing shows a margin), one warning per test naming every reason that applies, each with its own runs' allowances;
+  and a "UI-test durations" table in the job summary (median and longest duration, allowance, largest share: the longest
+  run and the largest share are each the most of any run). It never fails the job: the warning is the prompt to split
+  the test or make it do less, on its own branch, as for a flaky test (CLAUDE.md, "Flaky tests are bugs").
   `Tests/ScriptTests/test_test_durations.py` tests it.
 - The sharing test was split into `testCreateRenameAndShareAVault` and `testInviteWithAVaultSharingCode`, and the tour
   into its nine parts (§5.1); the third part, vaults and the invitation, measured 160 to 271 s on its first runs, so the

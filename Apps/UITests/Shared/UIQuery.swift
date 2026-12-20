@@ -139,7 +139,7 @@ extension XCUIElement {
 }
 
 extension XCTestCase {
-    /// Sets the test's execution-time allowance and prints it as `ALLOWANCE <seconds> [<test>]`, the line app:test's
+    /// Sets the test's execution-time allowance and writes it as `ALLOWANCE <seconds> [<test>]`, the line app:test's
     /// duration report reads to measure each run against the allowance it had (`mise-tasks/app/test-durations.py`,
     /// docs/04-test-plan.md §5.2). A test's typical duration on the slowest CI leg stays within a third of this; a
     /// test that needs more is split into tests that each prove one flow, and this number is never raised to make room.
@@ -160,7 +160,10 @@ extension XCTestCase {
             return
         }
         executionTimeAllowance = seconds
-        print("ALLOWANCE \(Int(seconds)) [\(name)]")
+        // Written straight to the file descriptor, not through `print`'s buffer: a runner killed at its allowance
+        // never flushes, and the run likeliest to lose its line is the one the report most needs it for (review of
+        // PR #33, round 18, L1). The report still trusts xcodebuild's own word over this line for a run it stopped.
+        try? FileHandle.standardOutput.write(contentsOf: Data("ALLOWANCE \(Int(seconds)) [\(name)]\n".utf8))
     }
 
     /// app:test's `-maximum-test-execution-time-allowance` (`mise-tasks/app/test`), the most any test can have.

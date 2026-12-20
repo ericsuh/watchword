@@ -116,15 +116,19 @@ class AllowanceTests(unittest.TestCase):
     def test_no_test_asks_for_more_than_the_ceiling(self):
         """Every call passes an integer literal of whole minutes up to the ceiling: XCTest rounds an allowance up to a
         minute, so any other number is not the one the run had. A call this cannot read (an expression, `1.5e2`, a
-        name) is refused, not passed over (review of PR #33, round 17, L2); only the definition and the comments and
-        strings that name it are not calls."""
+        name) is refused, not passed over (review of PR #33, round 17, L2), however the call is spelt (round 18, N1);
+        only the definition and the comments and strings that name it are not calls."""
         asked, unread = [], []
         for path in swift_files():
             where = os.path.relpath(path, support.ROOT)
             for number, line in enumerate(read(path).splitlines(), 1):
-                code = line.split("//", 1)[0]
-                # Not a call: the definition, or a string or backticks naming it (`self.allowance(…)` is one).
-                for match in re.finditer(r"(?<![\w\"`])(?<!func )allowance\(", code):
+                # Strings out first (a string can hold "//" or name the function), then the comment.
+                code = re.sub(r'"(?:[^"\\]|\\.)*"', '""', line).split("//", 1)[0]
+                # A call however it is spelt: `self.allowance(…)`, `` `allowance`(…) ``, `allowance (…)`; the
+                # definition is the one occurrence after `func`.
+                for match in re.finditer(r"(?<![\w`])(`?)allowance\1\s*\(", code):
+                    if re.search(r"\bfunc\s*$", code[: match.start()]):
+                        continue
                     argument = re.match(r"\s*([^()]*?)\s*\)", code[match.end():])
                     if argument and re.fullmatch(r"[0-9]+", argument.group(1)):
                         asked.append((where, int(argument.group(1))))

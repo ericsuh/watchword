@@ -91,6 +91,8 @@ ALLOWANCE 300 [-[OnboardingTests testUnlock]]
 Test case 'OnboardingTests.testUnlock()' passed on 'iPhone 17 - Watchword (4242)' (90.5 seconds)
 """
 
+START = "Test Case '-[WatchwordUITests.OnboardingTests testUnlock]' started (Iteration 1 of 1).\n"
+
 
 class DurationHelperTests(support.ScriptTestCase):
     def helper(self, log, *arguments, **environment):
@@ -109,10 +111,12 @@ class DurationHelperTests(support.ScriptTestCase):
         self.assertEqual(
             self.read("durations.txt").splitlines(),
             [
-                "iOS: VaultSharingTests/testInviteWithAVaultSharingCode 250 s of 600 s (42%), 5 activities, 3 queries",
-                "iOS: QuarantineTests/testDiscardAHeldAsideVersion 100 s of 600 s (17%), 1 activities, 1 queries",
+                "iOS: VaultSharingTests/testInviteWithAVaultSharingCode 250.1 s of 600 s (41.7%), 5 activities, "
+                "3 queries",
+                "iOS: QuarantineTests/testDiscardAHeldAsideVersion 100 s of 600 s (16.7%), allowance assumed "
+                "(the run printed none), 1 activities, 1 queries",
                 "iOS: DeviceRevocationTests/testRevoke exceeded its 600 s allowance, 1 activities, 1 queries",
-                "iOS: DeviceRevocationTests/testRevoke 150 s of 600 s (25%), 0 activities, 0 queries",
+                "iOS: DeviceRevocationTests/testRevoke 150 s of 600 s (25.0%), 0 activities, 0 queries",
             ],
         )
 
@@ -123,7 +127,7 @@ class DurationHelperTests(support.ScriptTestCase):
         self.assertTrue(
             warnings[0].startswith(
                 "::warning title=UI test near its allowance::iOS: VaultSharingTests/testInviteWithAVaultSharingCode "
-                "took 250 s of its 600 s allowance (42%)"
+                "took 250.1 s (41.7%) of its 600 s allowance"
             ),
             warnings,
         )
@@ -137,7 +141,8 @@ class DurationHelperTests(support.ScriptTestCase):
     def test_a_test_s_own_allowance_wins_over_the_default(self):
         self.helper(CURRENT_LOG, "--default-allowance", "600")
         self.assertEqual(
-            self.read("durations.txt"), "iOS: OnboardingTests/testUnlock 90 s of 300 s (30%), 0 activities, 0 queries\n"
+            self.read("durations.txt"),
+            "iOS: OnboardingTests/testUnlock 90.5 s of 300 s (30.2%), 0 activities, 0 queries\n",
         )
 
     def test_an_allowance_above_the_ceiling_is_measured_against_the_ceiling(self):
@@ -146,22 +151,24 @@ class DurationHelperTests(support.ScriptTestCase):
         used 42 % of the limit it really had (review of PR #33, M1). The printed number is warned about too."""
         result = self.helper(LOG.replace("ALLOWANCE 600 [-[VaultSharingTests", "ALLOWANCE 900 [-[VaultSharingTests"))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("testInviteWithAVaultSharingCode 250 s of 600 s (42%)", self.read("durations.txt"))
+        self.assertIn("testInviteWithAVaultSharingCode 250.1 s of 600 s (41.7%)", self.read("durations.txt"))
         warnings = self.warnings(result)
         self.assertIn(
-            "VaultSharingTests/testInviteWithAVaultSharingCode took 250 s of its 600 s allowance (42%)", warnings[0])
+            "VaultSharingTests/testInviteWithAVaultSharingCode took 250.1 s (41.7%) of its 600 s allowance",
+            warnings[0])
         printed = [line for line in warnings if "printed an allowance of 900 s" in line]
         self.assertEqual(len(printed), 1, warnings)
         self.assertIn("above xcodebuild's ceiling of 600 s", printed[0])
-        self.assertIn("| `VaultSharingTests/testInviteWithAVaultSharingCode` ⚠ | 1 | 250 s | 250 s | 600 s | 42% |",
+        self.assertIn("| `VaultSharingTests/testInviteWithAVaultSharingCode` ⚠ | 1 | 250.1 s | 250.1 s | 600 s "
+                      "| 41.7% |",
                       self.read("summary.md"))  # fmt: skip
 
     def test_the_ceiling_can_be_set_and_bounds_the_default_too(self):
         self.helper(CURRENT_LOG, "--maximum-allowance", "200")
-        self.assertIn("testUnlock 90 s of 200 s (45%)", self.read("durations.txt"))
+        self.assertIn("testUnlock 90.5 s of 200 s (45.2%)", self.read("durations.txt"))
         os.remove(self.path("durations.txt"))
         result = self.helper(LOG, "--default-allowance", "900", "--maximum-allowance", "300")
-        self.assertIn("QuarantineTests/testDiscardAHeldAsideVersion 100 s of 300 s (33%)", self.read("durations.txt"))
+        self.assertIn("QuarantineTests/testDiscardAHeldAsideVersion 100 s of 300 s (33.3%)", self.read("durations.txt"))
         # A test that printed no allowance asked for none: only a printed one above the ceiling is reported as asked.
         self.assertNotIn("QuarantineTests/testDiscardAHeldAsideVersion printed an allowance", result.stdout)
 
@@ -181,7 +188,7 @@ class DurationHelperTests(support.ScriptTestCase):
         result = self.helper(log)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn(
-            "iOS: QuarantineTests/testDiscardAHeldAsideVersion ended with no result (allowance 600 s)",
+            "iOS: QuarantineTests/testDiscardAHeldAsideVersion ended with no result (600 s allowance)",
             self.read("durations.txt"),
         )
         warnings = self.warnings(result)
@@ -198,7 +205,7 @@ class DurationHelperTests(support.ScriptTestCase):
         self.assertIn("### UI-test durations: iOS", summary)
         self.assertIn("2 of 3 tests went over it or ended with no result.", summary)
         self.assertIn(
-            "| `VaultSharingTests/testInviteWithAVaultSharingCode` ⚠ | 1 | 250 s | 250 s | 600 s | 42% | 5 | 3 |",
+            "| `VaultSharingTests/testInviteWithAVaultSharingCode` ⚠ | 1 | 250.1 s | 250.1 s | 600 s | 41.7% | 5 | 3 |",
             summary,
         )
         self.assertIn(
@@ -270,9 +277,9 @@ Restarting after unexpected exit, crash, or test timeout in OnboardingTests.test
 """
         warnings = self.warnings(self.helper(log))
         self.assertEqual(len(warnings), 1, warnings)
-        self.assertIn("took 250 s of its 600 s allowance (42%)", warnings[0])
+        self.assertIn("took 250 s (41.7%) of its 600 s allowance (assumed for a run that printed none)", warnings[0])
         self.assertIn("; and ended with no result (a run: the runner restarted)", warnings[0])
-        self.assertIn("| `OnboardingTests/testUnlock` ⚠ | 2 | 250 s | 250 s | 600 s | 42%, 1 unknown |",
+        self.assertIn("| `OnboardingTests/testUnlock` ⚠ | 2 | 250 s | 250 s | 600 s (2 assumed) | 41.7%, 1 unknown |",
                       self.read("summary.md"))
 
     def test_a_run_into_the_allowance_and_a_long_retry_are_each_their_own_run_s_numbers(self):
@@ -286,12 +293,14 @@ Test Case '-[WatchwordUITests.OnboardingTests testUnlock]' passed (250.0 seconds
 """
         warnings = self.warnings(self.helper(log))
         self.assertEqual(len(warnings), 1, warnings)
-        self.assertIn("exceeded its 600 s allowance; and took 250 s of its 600 s allowance (42%)", warnings[0])
+        self.assertIn("exceeded its 600 s allowance; and took 250 s (41.7%) of its 600 s allowance (assumed for a "
+                      "run that printed none)", warnings[0])  # fmt: skip
         self.assertNotIn("took 600 s", warnings[0])
 
     def test_runs_under_different_allowances_are_each_named_with_their_own(self):
-        """A first run whose ALLOWANCE line never arrived ran under the default; its retry printed 300. Each clause
-        gives the allowance of the runs it is about, and the table both (review of PR #33, round 17, L1)."""
+        """A first run whose ALLOWANCE line was lost (its limit xcodebuild's word when it stopped it, else assumed) and
+        a retry that printed 300: each clause gives the allowance of the runs it is about, and the table both (review
+        of PR #33, rounds 17 and 18)."""
         log = """Test Case '-[WatchwordUITests.OnboardingTests testUnlock]' started (Iteration 1 of 2).
 Test Case '-[WatchwordUITests.OnboardingTests testUnlock]' exceeded execution time allowance of 10 minutes.
 Test Case '-[WatchwordUITests.OnboardingTests testUnlock]' started (Iteration 2 of 2).
@@ -300,7 +309,7 @@ Test Case '-[WatchwordUITests.OnboardingTests testUnlock]' passed (150.0 seconds
 """
         warnings = self.warnings(self.helper(log))
         self.assertEqual(len(warnings), 1, warnings)
-        self.assertIn("exceeded its 600 s allowance; and took 150 s of its 300 s allowance (50%)", warnings[0])
+        self.assertIn("exceeded its 600 s allowance; and took 150 s (50.0%) of its 300 s allowance", warnings[0])
         self.assertIn("| `OnboardingTests/testUnlock` ⚠ | 2 | 375 s | 600 s | 300 to 600 s | exceeded |",
                       self.read("summary.md"))  # fmt: skip
         lost = log.replace("exceeded execution time allowance of 10 minutes.", "started (Iteration 9 of 9).", 1)
@@ -308,9 +317,10 @@ Test Case '-[WatchwordUITests.OnboardingTests testUnlock]' passed (150.0 seconds
                             "Restarting after unexpected exit, crash, or test timeout")
         warnings = self.warnings(self.helper(lost))
         self.assertEqual(len(warnings), 1, warnings)
-        self.assertIn("took 150 s of its 300 s allowance (50%); and ended with no result (a run: the runner "
+        self.assertIn("took 150 s (50.0%) of its 300 s allowance; and ended with no result (a run: the runner "
                       "restarted)", warnings[0])  # fmt: skip
-        self.assertIn("kept its margin under its 600 s allowance; the rule", warnings[0])
+        self.assertIn("kept its margin under its 600 s allowance (assumed for a run that printed none); the rule",
+                      warnings[0])  # fmt: skip
         # The long run is not the last: its own allowance, not the last run's, stands beside its share.
         later = """Test Case '-[WatchwordUITests.OnboardingTests testUnlock]' started (Iteration 1 of 2).
 ALLOWANCE 300 [-[OnboardingTests testUnlock]]
@@ -321,7 +331,70 @@ Test Case '-[WatchwordUITests.OnboardingTests testUnlock]' passed (100.0 seconds
 """
         warnings = self.warnings(self.helper(later))
         self.assertEqual(len(warnings), 1, warnings)
-        self.assertIn("took 150 s of its 300 s allowance (50%)", warnings[0])
+        self.assertIn("took 150 s (50.0%) of its 300 s allowance", warnings[0])
+
+    def test_a_stopped_run_is_measured_against_the_limit_xcodebuild_names(self):
+        """xcodebuild names the limit a run it stopped had; no lost or late ALLOWANCE line (the one a killed runner is
+        likeliest to lose) or default replaces it (review of PR #33, round 18, L1)."""
+        log = ("Test Case '-[WatchwordUITests.OnboardingTests testUnlock]' started (Iteration 1 of 1).\n"
+               "Test Case '-[WatchwordUITests.OnboardingTests testUnlock]' exceeded execution time allowance of 5 "
+               "minutes. Test failed.\n")  # fmt: skip
+        result = self.helper(log)
+        self.assertIn("OnboardingTests/testUnlock exceeded its 300 s allowance, 0 activities",
+                      self.read("durations.txt"))  # fmt: skip
+        self.assertNotIn("assumed", result.stdout)
+        self.assertIn("| 1 | 300 s | 300 s | 300 s | exceeded |", self.read("summary.md"))
+        # xcodebuild's word wins over a printed number too.
+        os.remove(self.path("durations.txt"))
+        printed = "(Iteration 1 of 1).\nALLOWANCE 600 [-[OnboardingTests testUnlock]]\n"
+        self.helper(log.replace("(Iteration 1 of 1).\n", printed))
+        self.assertIn("exceeded its 300 s allowance", self.read("durations.txt"))
+
+    def test_the_table_s_longest_and_largest_share_are_each_their_own_maximum(self):
+        """A 250 s run under 600 s (41.7%) and a 150 s run under 300 s (50%): the longest run and the largest share are
+        different runs, and the table names its columns for what they are (review of PR #33, round 18, L2)."""
+        log = """Test Case '-[WatchwordUITests.OnboardingTests testUnlock]' started (Iteration 1 of 2).
+ALLOWANCE 600 [-[OnboardingTests testUnlock]]
+Test Case '-[WatchwordUITests.OnboardingTests testUnlock]' passed (250.0 seconds).
+Test Case '-[WatchwordUITests.OnboardingTests testUnlock]' started (Iteration 2 of 2).
+ALLOWANCE 300 [-[OnboardingTests testUnlock]]
+Test Case '-[WatchwordUITests.OnboardingTests testUnlock]' passed (150.0 seconds).
+"""
+        self.helper(log)
+        summary = self.read("summary.md")
+        self.assertIn("| Test | Runs | Typical | Longest | Allowance | Largest share | Activities | Queries |", summary)
+        self.assertIn("Longest and Largest share are each the most of any run", summary)
+        self.assertIn("| `OnboardingTests/testUnlock` ⚠ | 2 | 200 s | 250 s | 300 to 600 s | 50.0% |", summary)
+
+    def test_a_margin_is_never_rounded_away(self):
+        """200.4 s of 600 s is 33.4 %, over the line, and read "200 s (33%)" against "at most 33%"; a 599.6 s pass read
+        "600 s of 600 s (100%)" (review of PR #33, round 18, L3)."""
+        log = START.replace("Iteration 1 of 1", "Iteration 1 of 2") + (
+            "ALLOWANCE 600 [-[OnboardingTests testUnlock]]\n"
+            "Test Case '-[WatchwordUITests.OnboardingTests testUnlock]' passed (200.4 seconds).\n")
+        warnings = self.warnings(self.helper(log))
+        self.assertEqual(len(warnings), 1, warnings)
+        self.assertIn("took 200.4 s (33.4%) of its 600 s allowance; the rule is at most 33.3%", warnings[0])
+        os.remove(self.path("durations.txt"))
+        self.helper(log.replace("(200.4 seconds)", "(599.6 seconds)"))
+        self.assertIn("testUnlock 599.6 s of 600 s (99.9%)", self.read("durations.txt"))
+
+    def test_every_allowance_and_every_cause_is_named_once(self):
+        """Three lost runs under three allowances name all three; two runs lost the same way name the cause once
+        (review of PR #33, round 18, N2)."""
+        restart = "Restarting after unexpected exit, crash, or test timeout\n"
+        log = ""
+        for allowance in ("60", "120", "300"):
+            log += START + f"ALLOWANCE {allowance} [-[OnboardingTests testUnlock]]\n" + restart
+        warnings = self.warnings(self.helper(log))
+        self.assertEqual(len(warnings), 1, warnings)
+        self.assertIn("(3 runs: the runner restarted)", warnings[0])
+        self.assertIn("under its 60 s, 120 s and 300 s allowances;", warnings[0])
+
+    def test_the_number_printed_above_the_ceiling_is_the_one_named(self):
+        # 901 is what the test asked for; the rounding to 960 is XCTest's and never what the warning reports.
+        result = self.helper(CURRENT_LOG.replace("ALLOWANCE 300", "ALLOWANCE 901"))
+        self.assertIn("printed an allowance of 901 s, above xcodebuild's ceiling of 600 s", result.stdout)
 
     def test_a_run_the_log_ends_in_says_so(self):
         log = """Test Case '-[WatchwordUITests.OnboardingTests testUnlock]' started (Iteration 1 of 1).
@@ -336,8 +409,8 @@ Test Case '-[WatchwordUITests.OnboardingTests testUnlock]' passed (100.0 seconds
         printed 0 under 60 s, not under the default (review of PR #33, round 16, L2). `allowance(_:)` refuses both;
         this is for a number that got past it."""
         # 61 rounds down to a minute but XCTest rounds it up: the case that tells the two apart.
-        for printed, expected in (("90", "50 s of 120 s (42%)"), ("61", "50 s of 120 s (42%)"),
-                                  ("0", "50 s of 60 s (83%)")):  # fmt: skip
+        for printed, expected in (("90", "50 s of 120 s (41.7%)"), ("61", "50 s of 120 s (41.7%)"),
+                                  ("0", "50 s of 60 s (83.3%)")):  # fmt: skip
             with self.subTest(printed=printed):
                 log = CURRENT_LOG.replace("ALLOWANCE 300", "ALLOWANCE " + printed).replace("(90.5 ", "(50.0 ")
                 self.assertIn("ALLOWANCE " + printed + " ", log)
@@ -408,7 +481,7 @@ class AppTestDurationTests(AppTaskTestCase):
         self.write("output.txt", log)
         result = self.run_task(usage_results="TestResults")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("testInviteWithAVaultSharingCode 250 s of 600 s (42%)",
+        self.assertIn("testInviteWithAVaultSharingCode 250.1 s of 600 s (41.7%)",
                       self.read("TestResults", "test-durations.txt"))  # fmt: skip
         self.assertIn("printed an allowance of 1800 s", result.stdout)
 
