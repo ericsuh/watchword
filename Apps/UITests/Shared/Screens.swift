@@ -18,6 +18,11 @@ import XCTest
 /// Only a `--uitest` launch may be captured: in-memory ports and an account made by the test itself, so no real vault,
 /// Keychain item or secret is ever in a picture. The Secret Key and the passwords that do appear belong to that
 /// throwaway account and are generated afresh on every run.
+///
+/// The list of captures lives exactly as long as one run of the tour: `begin()` in `setUp`, `end()` in `tearDown`,
+/// and a capture or an index outside them fails. Every iteration of a test runs in one test process (a retry,
+/// `-test-iterations`, `--repeat`), so a list kept for the whole process made a retried tour fail on its first
+/// screen, already captured by the run that failed (run 48025582954, docs/04-test-plan.md §5.1).
 @MainActor
 enum Screens {
     /// The name of the text attachment that lists every captured screen, one `name<TAB>caption` line each, which is
@@ -28,8 +33,30 @@ enum Screens {
     /// capturing: `light` or `dark`.
     static let appearanceVariable = "WATCHWORD_SCREENSHOT_APPEARANCE"
 
-    /// Every screen captured so far in this test process, in order.
-    private static var captured: [(name: String, caption: String)] = []
+    /// Every screen captured so far in this run of the tour, in order; nil outside one (before `begin()`, after
+    /// `end()`).
+    private static var captured: [(name: String, caption: String)]?
+
+    /// Starts a run of the tour with nothing captured. Called from the tour's `setUp`, so each iteration of the test
+    /// (a retry, a repeat) numbers its screens from one.
+    static func begin() {
+        captured = []
+    }
+
+    /// Ends the run: from here on a capture fails until the next `begin()`. Called from the tour's `tearDown`.
+    static func end() {
+        captured = nil
+    }
+
+    /// The list of the run under way, or a failure that says the run was never begun.
+    private static func run(file: StaticString, line: UInt) -> [(name: String, caption: String)]? {
+        guard let captured else {
+            let advice = "call Screens.begin() in setUp and Screens.end() in tearDown"
+            XCTFail("no tour is running: \(advice)", file: file, line: line)
+            return nil
+        }
+        return captured
+    }
 
     /// `07-item-detail` for the seventh screen: the name of its attachment and, later, of its file.
     private static func numbered(_ name: String, at position: Int) -> String {
@@ -72,6 +99,7 @@ enum Screens {
         _ name: String, in app: XCUIApplication, showing caption: String = "",
         file: StaticString = #filePath, line: UInt = #line
     ) {
+        guard let captured = run(file: file, line: line) else { return }
         let allowed = Set("abcdefghijklmnopqrstuvwxyz0123456789-")
         let wellFormed =
             !name.isEmpty && name.count <= 40 && name.allSatisfy(allowed.contains)
@@ -108,7 +136,7 @@ enum Screens {
         XCTContext.runActivity(named: "Screen \(label)") { $0.add(attachment) }
         // A tab or a line break in a caption would break the index's one-line-per-screen format.
         let oneLine = caption.split(whereSeparator: { $0.isNewline || $0 == "\t" }).joined(separator: " ")
-        captured.append((name, oneLine))
+        Screens.captured = captured + [(name, oneLine)]
     }
 
     #if !os(macOS)
@@ -127,7 +155,8 @@ enum Screens {
 
     /// Attaches the list of everything captured so far in this run. A tour calls it last: a tour that fails part way
     /// attaches no index, and the task reports that rather than an incomplete set.
-    static func attachIndex() {
+    static func attachIndex(file: StaticString = #filePath, line: UInt = #line) {
+        guard let captured = run(file: file, line: line) else { return }
         let lines = captured.enumerated().map { "\(numbered($1.name, at: $0 + 1))\t\($1.caption)\n" }.joined()
         let attachment = XCTAttachment(string: lines)
         attachment.name = indexName

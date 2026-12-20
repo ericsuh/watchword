@@ -23,8 +23,9 @@ final class SyncConflictTests: XCTestCase {
         app.addItem(title: "Library")
         app.openSettings()
         app.syncNow()
-        app.buttons["debug.peerRename"].click()
-        XCTAssertTrue(app.staticTexts["debug.peerStatus"].appears(within: 30), app.debugDescription)
+        // The first hook of the run also enrols the other device and syncs it twice: it keeps the 30 s it had before
+        // hooks reported their runs (review of PR #32, round 8).
+        app.runPeerHook(AccessibilityID.Debug.peerRename, expecting: "Renamed", finishWithin: 30)
         app.closeSettings()
 
         // Meanwhile it is renamed here too, before this device has seen the other rename.
