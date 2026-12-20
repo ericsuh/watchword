@@ -2,17 +2,19 @@
 
 Usage: python3 -I diagnose-attachments.py <export directory> <bundle name>
 
-Reads the export's manifest.json and prints every attachment that is text (a .txt name, or bytes that decode as
-UTF-8 without NUL), one GitHub Actions group each, under its test's name. Each is cut to PER_ATTACHMENT lines and
-the whole to TOTAL lines, so a runaway tree cannot bury the rest of the log. Never fails: the job has already failed.
+Reads the export's manifest.json and prints every attachment that is text (at most MAX_BYTES, decoding as UTF-8 with
+no NUL, whatever its name), one GitHub Actions group each, under its test's name. Each is cut to PER_ATTACHMENT lines
+(a spindump to SPINDUMP_LINES for each process of the app, below) and the whole to TOTAL lines, so a runaway tree
+cannot bury the rest of the log. Never fails: the job has already failed.
 
-A spindump (XCUITest attaches one when a UI query times out; docs/04-test-plan.md §5, the diagnose step), of any size,
-is never printed whole: of it, only the processes of the app under test are printed (`Process:` blocks whose name starts
-with "Watchword", the UI-test runner aside), SPINDUMP_LINES lines each, since what the app's main thread was doing is
-what says why it did not answer the query. A spindump with no such process (one taken after the app had gone), small or
-large, prints one line saying so, with its size, and none of its text. A spindump that ends early or is damaged (a
-truncated or corrupt gzip) prints the app's processes read before that, and a line saying it was cut short (or, with
-none read, one line saying that and nothing more). App processes past the TOTAL lines are counted in a warning.
+A spindump (XCUITest attaches one when a UI query times out; docs/04-test-plan.md §5, the diagnose step), of any size up
+to SPINDUMP_MAX_BYTES, is never printed whole (a larger one is read as any other attachment: named as too large): of it,
+only the processes of the app under test are printed (`Process:` blocks whose name starts with "Watchword", the UI-test
+runner aside), SPINDUMP_LINES lines each, since what the app's main thread was doing is what says why it did not answer
+the query. A spindump with no such process (one taken after the app had gone), small or large, prints one line saying
+so, with its size, and none of its text. A spindump that ends early or is damaged (a truncated or corrupt gzip) prints
+the app's processes read before that, and a line saying it was cut short (or, with none read, one line saying that and
+nothing more). App processes past the TOTAL lines are counted in a warning.
 
 Where nothing was printed, a last line says how many attachments were named and not shown, or, with none named either,
 that the failed tests had no text attachments.
@@ -23,9 +25,10 @@ macOS's spindump; no XCUITest attachment has yet been read against it, so a spin
 other attachment (printed from its first line if small enough and text, else named with its size). A crash report
 names its process (its fourth line) before its `Date/Time:` line and has no `Steps:`, and a log that quotes a
 `Process:` line has neither, so both are read as text, from their first line, as before spindumps were read. Any
-other attachment too large or not text is named with its size, so a reader knows it is there. Pictures (by their names'
-endings: .png, .jpg, .jpeg, .heic) are skipped, never named or counted. Once TOTAL lines are printed, no further
-attachment is read: those left, pictures aside, are counted in one warning at the end.
+other attachment too large or not text is named with its size, so a reader knows it is there. Pictures (by the ending
+of the name shown or of the exported file's name: .png, .jpg, .jpeg, .heic) are skipped, never named or counted, and so
+is an entry whose file is missing or not a plain file. Once TOTAL lines are printed, no further attachment is read:
+those left, pictures and missing files aside, are counted in one warning at the end.
 """
 
 import gzip
@@ -43,6 +46,7 @@ SPINDUMP_MAX_BYTES = 256 << 20
 HEADER_LINES = 200
 PROCESS = re.compile(r"^Process:\s+(\S.*?)\s+\[\d+\]")
 HEADER_FIELD = re.compile(r"^(Date/Time|Steps):\s")
+PICTURES = (".png", ".jpg", ".jpeg", ".heic")
 
 
 def text_of(path):
@@ -156,10 +160,12 @@ def main(arguments):
     named = 0
     unread = 0
     for test_name, name, path in entries(export_dir):
-        if name.lower().endswith((".png", ".jpg", ".jpeg", ".heic")):
+        if name.lower().endswith(PICTURES) or os.path.basename(path).lower().endswith(PICTURES):
             continue
         if printed >= TOTAL:
-            unread += 1
+            # Only what could have been read counts: a missing file or a link prints nothing within the budget either.
+            if size_of(path) is not None:
+                unread += 1
             continue
         # A spindump first, whatever its size: a small one is text too, and its first lines are its header and other
         # processes, not the app's thread.

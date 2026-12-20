@@ -262,6 +262,32 @@ class DiagnoseAttachmentsTests(unittest.TestCase):
         last = output.rstrip("\n").splitlines()[-1]
         self.assertEqual(last, "::warning::macOS: 2 more attachment(s) not read (over 3000 lines)")
 
+    def test_a_missing_file_after_the_line_budget_is_spent_is_not_counted(self):
+        self.write("spindump.txt", self.budget_filling_spindump())
+        self.manifest(
+            [
+                {"exportedFileName": "spindump.txt", "suggestedHumanReadableName": "spindump.txt"},
+                {"exportedFileName": "missing.txt", "suggestedHumanReadableName": "missing.txt"},
+            ]
+        )
+        output = self.run_helper()
+        self.assertNotIn("::warning::", output)
+        self.assertNotIn("not read", output)
+
+    def test_a_picture_is_known_by_its_exported_name_too(self):
+        # The repository's own failure screenshot is named "screen: <reason>", with no extension.
+        self.write("screen_1.png", support.png(2, 2, lambda x, y: (x, y, 0)))
+        self.manifest([{"exportedFileName": "screen_1.png", "suggestedHumanReadableName": "screen: reveal vaults.add"}])
+        output = self.run_helper()
+        self.assertNotIn("screen: reveal vaults.add", output)
+        self.assertIn("no text attachments", output)
+
+    def test_a_text_named_attachment_holding_a_nul_is_named_not_printed(self):
+        self.write("tree.txt", b"tree\0line\n")
+        self.manifest([{"exportedFileName": "tree.txt", "suggestedHumanReadableName": "element tree.txt"}])
+        output = self.run_helper()
+        self.assertIn("attachment element tree.txt (10 bytes) not shown: not text, or too large", output)
+
     def test_a_text_attachment_over_the_size_limit_is_named(self):
         self.write("log.txt", b"a line of log\n" * ((3 << 20) // 14))
         self.manifest([{"exportedFileName": "log.txt", "suggestedHumanReadableName": "log.txt"}])
