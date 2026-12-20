@@ -99,6 +99,17 @@ enum Screens {
         #endif
     }
 
+    /// Puts an iPad back in portrait after a part of the tour (its `tearDown`), so that the tests the runner takes next
+    /// see the device as they would alone (docs/04-test-plan.md §5, "what a test learns lasts no longer than the
+    /// test").
+    static func restoreDevice() {
+        #if os(iOS)
+            if UIDevice.current.userInterfaceIdiom == .pad {
+                XCUIDevice.shared.orientation = .portrait
+            }
+        #endif
+    }
+
     /// Attaches a picture of the app as it is now: the app's window on macOS (not the whole screen, which would show
     /// whatever else is on the machine), the whole screen on iOS (so the keyboard and system dialogs are in it).
     ///

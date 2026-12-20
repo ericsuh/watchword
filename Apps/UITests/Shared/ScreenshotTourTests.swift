@@ -38,7 +38,10 @@ final class ScreenshotTourTests: XCTestCase {
     }
 
     override func tearDown() {
-        MainActor.assumeIsolated { Screens.end() }
+        MainActor.assumeIsolated {
+            Screens.end()
+            Screens.restoreDevice()
+        }
         super.tearDown()
     }
 
