@@ -224,7 +224,8 @@ def main(arguments):
         else:
             runs_said = "a run" if entry["unknown"] == 1 else f"{entry['unknown']} runs"
             detail = (f"ended with no result ({runs_said}: the runner restarted or the log stops); its duration is "
-                      f"unknown, so nothing shows it kept its margin under its {describe(entry['allowance'])} allowance")
+                      "unknown, so nothing shows it kept its margin under its "
+                      f"{describe(entry['allowance'])} allowance")
         print(f"::warning title=UI test near its allowance::{command_data(platform)}: {command_data(name)} {detail}; "
               f"the rule is at most {options.warn_share:.0%} (docs/04-test-plan.md §5.2)")
     # A number above the ceiling is refused where it is written (`allowance(_:)`); one that got through anyway is

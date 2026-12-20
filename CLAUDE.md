@@ -103,10 +103,11 @@ them alone and writes `Screenshots/<set>/<NN-name>.png`, `index.md`, `index.html
 `Screenshots/watchword-screens-<set>.png` (every screen in one picture), failing on a missing or blank picture or a set
 in the wrong appearance. Only a complete set (every part's index present, every listed screen pictured) is written
 there: anything less goes to `Screenshots/<set>-incomplete/`, whose index says first what is wrong, with what the
-unfinished parts captured and XCUITest's own failure screenshots. `--uitest-appearance=light` or `=dark` (Debug only, with `--uitest`) draws the app in that
-appearance whatever the machine's is; the task passes one for every set, so `Screenshots/macos` is light on a Mac in
-Dark Mode. macOS UI tests also need "automation mode" enabled on the machine, which needs an administrator; CI runners
-have it. Real Keychain round trips need a signed, entitled process, so `swift test` and CI skip them.
+unfinished parts captured and XCUITest's own failure screenshots. `--uitest-appearance=light` or `=dark` (Debug only,
+with `--uitest`) draws the app in that appearance whatever the machine's is; the task passes one for every set, so
+`Screenshots/macos` is light on a Mac in Dark Mode. macOS UI tests also need "automation mode" enabled on the machine,
+which needs an administrator; CI runners have it. Real Keychain round trips need a signed, entitled process, so
+`swift test` and CI skip them.
 `app:test-keychain` runs `SystemKeychainStoreTests` in the `WatchwordKeychainTests` bundle, hosted by a do-nothing app
 whose only entitlement is its own Keychain access group, so a free Personal Team can sign it; the team ID goes on the
 command line (`--team` or `DEVELOPMENT_TEAM`), never in `Apps/project.yml`, and xcodebuild runs with

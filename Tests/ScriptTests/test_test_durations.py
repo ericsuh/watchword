@@ -192,9 +192,13 @@ class DurationHelperTests(support.ScriptTestCase):
         summary = self.read("summary.md")
         self.assertIn("### UI-test durations: iOS", summary)
         self.assertIn("2 of 3 tests went over it or ended with no result.", summary)
-        self.assertIn("| `VaultSharingTests/testInviteWithAVaultSharingCode` ⚠ | 1 | 250 s | 250 s | 600 s | 42% | 5 | 3 |",
-                      summary)  # fmt: skip
-        self.assertIn("| `DeviceRevocationTests/testRevoke` ⚠ | 2 | 375 s | 600 s | 600 s | exceeded | 0 | 0 |", summary)
+        self.assertIn(
+            "| `VaultSharingTests/testInviteWithAVaultSharingCode` ⚠ | 1 | 250 s | 250 s | 600 s | 42% | 5 | 3 |",
+            summary,
+        )
+        self.assertIn(
+            "| `DeviceRevocationTests/testRevoke` ⚠ | 2 | 375 s | 600 s | 600 s | exceeded | 0 | 0 |", summary
+        )
         self.assertIn("| `QuarantineTests/testDiscardAHeldAsideVersion` | 1 | 100 s |", summary)
         self.assertNotIn("AutoFillSettingsTests", summary)
 
@@ -260,7 +264,8 @@ class AppTestDurationTests(AppTaskTestCase):
         self.assertEqual(len(self.read("TestResults", "test-durations.txt").splitlines()), 4)
 
     def test_a_printed_allowance_above_the_ceiling_is_reported_against_it(self):
-        self.write("output.txt", LOG.replace("ALLOWANCE 600 [-[VaultSharingTests", "ALLOWANCE 1800 [-[VaultSharingTests"))
+        log = LOG.replace("ALLOWANCE 600 [-[VaultSharingTests", "ALLOWANCE 1800 [-[VaultSharingTests")
+        self.write("output.txt", log)
         result = self.run_task(usage_results="TestResults")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("testInviteWithAVaultSharingCode 250 s of 600 s (42%)",

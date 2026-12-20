@@ -8,12 +8,12 @@ import os
 /// costs about three times what a typed one does on a CI simulator (a median of 1.5 s against 0.5 s over 24 passing
 /// iOS legs), and a tap on an element found that way makes a second, typed lookup before the touch is sent; such
 /// queries were a third of all the time the iOS UI tests spent, and most of the "Timed out while evaluating UI query"
-/// stalls on a slow simulator. The helpers whose target is a button by contract (`tap`, `openScreen`, ...) and `enter`
-/// name their type outright. Any other lookup by identifier (`XCUIApplication.element(_:)`) uses the type the
-/// identifier was first seen with in this test, learnt from a snapshot the helpers take anyway
-/// (`XCUIApplication.details(of:)`), and asks for any element only for an identifier not seen yet. The first sighting
-/// wins within a test, and the type is the platform's own (a container is `other` on iOS and `group` on macOS), since
-/// the table lives in the test process of one platform.
+/// stalls on a slow simulator. The helpers whose target is a button (`tap`, `openScreen`, ...) and `enter` name their
+/// type outright; a `NavigationLink`, whose type no run has shown, is passed to them as `nil`. Any other lookup by
+/// identifier (`XCUIApplication.element(_:)`, such a link included) uses the type the identifier was first seen with
+/// in this test, learnt from a snapshot the helpers take anyway (`XCUIApplication.details(of:)`), and asks for any
+/// element only for an identifier not seen yet. The first sighting wins within a test, and the type is the platform's
+/// own (a container is `other` on iOS and `group` on macOS), since the table lives in the test process of one platform.
 ///
 /// What a test learns lasts no longer than the test (docs/04-test-plan.md §5): the table is emptied as each test starts
 /// (`ForgetTypesAtEachTest`), so a type seen in one test, on a launch of the app that has ended, decides no lookup of

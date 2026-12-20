@@ -10,6 +10,7 @@ import os
 import subprocess
 import sys
 import unittest
+import zlib
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import support  # noqa: E402
@@ -69,11 +70,19 @@ class DiagnoseAttachmentsTests(unittest.TestCase):
         self.assertFalse(os.path.exists(outside))
         self.assertIn("no text attachments", self.run_helper())
 
-    def spindump(self, filler=80000):
-        lines = ["Date/Time:        2026-12-08 06:05:08 +0000", ""]
-        lines += ["Process:          SpringBoard [101]", "  Thread 0x1    1001 samples", "  1001  springboard_frame", ""]
-        lines += ["Process:          Watchword [29844]", "  Thread 0x2    DispatchQueue \"com.apple.main-thread\"(1)"]
-        lines += [f"  1001  app_frame_{n}" for n in range(SPINDUMP_ROWS)]
+    def spindump(self, filler=80000, app=True):
+        # The header of macOS's spindump: a `Date/Time:` line first, then `Steps:` (the sample count) before the first
+        # `Process:` line, which is what the helper recognises a spindump by.
+        lines = ["Date/Time:        2026-12-08 06:05:08.123 +0000", "End time:         2026-12-08 06:05:18.130 +0000"]
+        lines += ["OS Version:       macOS 27.0 (Build 27A100)", "Architecture:     arm64e", "Report Version:   60", ""]
+        lines += ["Command:          spindump", "Path:             /usr/sbin/spindump", ""]
+        lines += ["Duration:         10.01s", "Steps:            1001 (10ms sampling interval)", ""]
+        lines += ["Process:          SpringBoard [101]", "  Thread 0x1    1001 samples"]
+        lines += ["  1001  springboard_frame", ""]
+        if app:
+            lines += ["Process:          Watchword [29844]"]
+            lines += ['  Thread 0x2    DispatchQueue "com.apple.main-thread"(1)']
+            lines += [f"  1001  app_frame_{n}" for n in range(SPINDUMP_ROWS)]
         lines += ["", "Process:          WatchwordUITests-Runner [9767]", "  1001  runner_frame", ""]
         # Large enough that the whole is never printed as text.
         lines += [f"Process:          filler{n} [{n}]\n  frame" for n in range(filler)]
@@ -105,6 +114,82 @@ class DiagnoseAttachmentsTests(unittest.TestCase):
         self.write("spindump.gz", gzip.compress(self.spindump()))
         self.manifest([{"exportedFileName": "spindump.gz", "suggestedHumanReadableName": "spindump"}])
         self.assertIn("app_frame_0\n", self.run_helper())
+
+    def test_a_small_spindump_with_no_app_process_is_named_not_printed(self):
+        # Taken after the app had gone: its text is the header and other processes, which say nothing of the app.
+        self.write("spindump.txt", self.spindump(filler=0, app=False))
+        self.manifest([{"exportedFileName": "spindump.txt", "suggestedHumanReadableName": "spindump.txt"}])
+        output = self.run_helper()
+        self.assertIn("attachment spindump.txt (", output)
+        self.assertIn("is a spindump with no process of the app under test in it; not shown", output)
+        self.assertNotIn("Date/Time", output)
+        self.assertNotIn("springboard_frame", output)
+        self.assertNotIn("runner_frame", output)
+
+    def test_a_crash_report_naming_the_app_is_printed_as_text_from_its_first_line(self):
+        # A legacy-format crash report names its process on its fourth line, before its `Date/Time:`, and has no
+        # `Steps:`: it is no spindump, and is printed whole, from its first line.
+        report = [
+            "Incident Identifier: 3F0E4B6C-0000-4000-8000-000000000001",
+            "CrashReporter Key:   0123456789abcdef",
+            "Hardware Model:      iPhone17,1",
+            "Process:               Watchword [29844]",
+            "Path:                  /private/var/containers/Bundle/Application/Watchword.app/Watchword",
+            "Identifier:            app.watchword",
+            "Date/Time:             2026-12-08 06:05:08.123 +0000",
+            "Report Version:        104",
+            "",
+            "Exception Type:  EXC_CRASH (SIGABRT)",
+            "Thread 0 Crashed:",
+            "0   libsystem_kernel.dylib  0x1 __pthread_kill + 8",
+        ]
+        self.write("crash.txt", ("\n".join(report) + "\n").encode())
+        self.manifest([{"exportedFileName": "crash.txt", "suggestedHumanReadableName": "crash report.txt"}])
+        output = self.run_helper()
+        self.assertIn(": crash report.txt (12 lines, first 12 shown)", output)
+        for line in report:
+            self.assertIn(line + "\n", output)
+        self.assertNotIn("spindump", output)
+
+    def test_a_log_with_a_date_and_process_lines_but_no_steps_is_printed_as_text(self):
+        # `Date/Time:` alone is no spindump's header: a log that quotes one and a `Process:` line is printed whole.
+        log = ["UI-test note: a query stalled", "Date/Time:        2026-12-08 06:05:08 +0000"]
+        log += ["Process:          Watchword [29844]", "  1001  app_frame_0", "UI-test note: the step failed"]
+        self.write("log.txt", ("\n".join(log) + "\n").encode())
+        self.manifest([{"exportedFileName": "log.txt", "suggestedHumanReadableName": "runner log.txt"}])
+        output = self.run_helper()
+        self.assertIn(": runner log.txt (5 lines, first 5 shown)", output)
+        self.assertIn("UI-test note: a query stalled\n", output)
+
+    def test_a_corrupt_compressed_attachment_is_named_and_the_rest_still_printed(self):
+        # Damaged deflate data raises zlib.error, which once stopped the helper and every attachment after it.
+        corrupt = bytearray(gzip.compress(self.spindump()))
+        corrupt[10:20] = b"\xff" * 10
+        with self.assertRaises(zlib.error):
+            gzip.decompress(bytes(corrupt))
+        self.write("spindump.gz", bytes(corrupt))
+        self.write("tree.txt", b"target vaults.add: frame {{1, 2}, {3, 4}}\n")
+        self.manifest(
+            [
+                {"exportedFileName": "spindump.gz", "suggestedHumanReadableName": "spindump"},
+                {"exportedFileName": "tree.txt", "suggestedHumanReadableName": "element tree.txt"},
+            ]
+        )
+        output = self.run_helper()
+        self.assertIn(f"attachment spindump ({len(corrupt)} bytes) not shown: not text, or too large", output)
+        self.assertIn("target vaults.add: frame {{1, 2}, {3, 4}}", output)
+
+    def test_a_truncated_compressed_spindump_prints_what_was_read(self):
+        # A gzip cut short raises EOFError at its end, after the app's process has been read: that stands.
+        whole = gzip.compress(self.spindump())
+        self.write("spindump.gz", whole[: len(whole) // 2])
+        self.manifest([{"exportedFileName": "spindump.gz", "suggestedHumanReadableName": "spindump"}])
+        output = self.run_helper()
+        self.assertIn(": spindump: Process:          Watchword [29844] (first 400 lines)", output)
+        self.assertIn("app_frame_0\n", output)
+        self.assertIn("app_frame_398\n", output)
+        self.assertIn("the spindump ends early or is damaged; only what was read before that is shown", output)
+        self.assertNotIn("springboard_frame", output)
 
     def test_a_large_attachment_that_is_no_spindump_is_named(self):
         self.write("video.mp4", b"\0" * 1000)

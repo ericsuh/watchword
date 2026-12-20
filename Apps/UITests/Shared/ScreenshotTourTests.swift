@@ -249,12 +249,12 @@ final class ScreenshotTourTests: XCTestCase {
         app.enter("Household", into: AccessibilityID.Vaults.newName, at: .top)
         Screens.capture("vault-new", in: app, showing: "Naming a new vault")
         app.tap(AccessibilityID.Vaults.create, at: .outsideForm)
-        app.tap(AccessibilityID.Vaults.row("Household"), at: .either)
+        app.tap(AccessibilityID.Vaults.row("Household"), as: nil, at: .either)
         XCTAssertTrue(app.element(AccessibilityID.Vault.share, as: .button).appears(within: 10), app.debugDescription)
         Screens.capture("vault-detail", in: app, showing: "A vault of one's own, not shared yet")
         app.tap(AccessibilityID.Vault.share, at: .either)
         app.confirm("Share")
-        app.tap(AccessibilityID.Vault.invite, at: .either)
+        app.tap(AccessibilityID.Vault.invite, as: nil, at: .either)
         XCTAssertTrue(
             app.element(AccessibilityID.Invite.startSession, as: .button).appears(within: 10), app.debugDescription)
         Screens.capture("invite-start", in: app, showing: "Inviting: what a vault sharing code session asks of both")
@@ -285,7 +285,7 @@ final class ScreenshotTourTests: XCTestCase {
 
         app.syncNow(expecting: ".")
         app.openScreen(AccessibilityID.Settings.vaults)
-        app.tap(AccessibilityID.Vaults.row("Household"), at: .either)
+        app.tap(AccessibilityID.Vaults.row("Household"), as: nil, at: .either)
         let member = app.descendants(matching: .any).matching(
             NSPredicate(
                 format: "identifier BEGINSWITH %@ AND NOT identifier ENDSWITH %@", "vault.member.Member ", ".role")
@@ -311,14 +311,14 @@ final class ScreenshotTourTests: XCTestCase {
         app.tap(AccessibilityID.Vaults.add, at: .outsideForm)
         app.enter("Household", into: AccessibilityID.Vaults.newName, at: .top)
         app.tap(AccessibilityID.Vaults.create, at: .outsideForm)
-        app.tap(AccessibilityID.Vaults.row("Household"), at: .either)
+        app.tap(AccessibilityID.Vaults.row("Household"), as: nil, at: .either)
         app.tap(AccessibilityID.Vault.share, at: .either)
         app.confirm("Share")
         XCTAssertTrue(app.element(AccessibilityID.Vault.member("You")).appears(within: 10), app.debugDescription)
         // The lookup below goes straight to the role only for someone this device has checked, as part 3's session
         // checks the other person: so a session as far as their code matching (that pins them), left unsent.
         step("the other person checked in a session")
-        app.tap(AccessibilityID.Vault.invite, at: .either)
+        app.tap(AccessibilityID.Vault.invite, as: nil, at: .either)
         app.tap(AccessibilityID.Invite.startSession, at: .top)
         XCTAssertTrue(app.element(AccessibilityID.Invite.number).appears(within: 15), app.debugDescription)
         app.runHook(AccessibilityID.Debug.memberJoins, at: .below, expecting: "typed the vault sharing code")
@@ -334,8 +334,8 @@ final class ScreenshotTourTests: XCTestCase {
         app.closeScreen()
         step("their full code, behind the start screen's secondary action")
         app.openScreen(AccessibilityID.Settings.vaults)
-        app.tap(AccessibilityID.Vaults.row("Household"), at: .either)
-        app.tap(AccessibilityID.Vault.invite, at: .either)
+        app.tap(AccessibilityID.Vaults.row("Household"), as: nil, at: .either)
+        app.tap(AccessibilityID.Vault.invite, as: nil, at: .either)
         app.tap(AccessibilityID.Invite.fullCode, at: .either)
         XCTAssertTrue(app.element(AccessibilityID.Invite.account).appears(within: 10), app.debugDescription)
         app.runHook(AccessibilityID.Invite.uiTestFill, at: .below, expecting: "their account ID")
@@ -345,7 +345,7 @@ final class ScreenshotTourTests: XCTestCase {
         app.closeScreen()
         step("this account's own")
         app.openScreen(AccessibilityID.Settings.vaults)
-        app.tap(AccessibilityID.Vault.ownSafetyNumber, at: .either)
+        app.tap(AccessibilityID.Vault.ownSafetyNumber, as: nil, at: .either)
         XCTAssertTrue(app.element(AccessibilityID.Vault.fingerprint).appears(within: 10))
         app.element(AccessibilityID.Vault.fingerprint).click()
         Screens.capture(
@@ -363,7 +363,7 @@ final class ScreenshotTourTests: XCTestCase {
         app.syncNow(expecting: ".")
         step("joining the other person's vault")
         app.openScreen(AccessibilityID.Settings.vaults)
-        app.tap(AccessibilityID.Vaults.accept, at: .either)
+        app.tap(AccessibilityID.Vaults.accept, as: nil, at: .either)
         XCTAssertTrue(
             app.element(AccessibilityID.Accept.number, as: .textField).appears(within: 10), app.debugDescription)
         app.runHook(AccessibilityID.Debug.memberStarts, at: .below, expecting: "started a vault sharing code session")
@@ -386,7 +386,7 @@ final class ScreenshotTourTests: XCTestCase {
         app.waitForStep(AccessibilityID.Accept.joined, within: 20)
         app.closeScreen()
         app.openScreen(AccessibilityID.Settings.vaults)
-        app.tap(AccessibilityID.Vaults.accept, at: .either)
+        app.tap(AccessibilityID.Vaults.accept, as: nil, at: .either)
         app.tap(AccessibilityID.Accept.fullCode, at: .either)
         XCTAssertTrue(app.element(AccessibilityID.Accept.code).appears(within: 10), app.debugDescription)
         app.element(AccessibilityID.Accept.code).click()

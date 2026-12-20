@@ -18,7 +18,7 @@ final class VaultSharingTests: XCTestCase {
     private func expectMember(in app: XCUIApplication, vault: String, role: String) {
         app.syncNow(expecting: ".")
         app.openScreen(AccessibilityID.Settings.vaults)
-        app.tap(AccessibilityID.Vaults.row(vault), at: .either)
+        app.tap(AccessibilityID.Vaults.row(vault), as: nil, at: .either)
         let member = app.descendants(matching: .any).matching(
             NSPredicate(
                 format: "identifier BEGINSWITH %@ AND NOT identifier ENDSWITH %@", "vault.member.Member ", ".role")
@@ -41,7 +41,7 @@ final class VaultSharingTests: XCTestCase {
         app.tap(AccessibilityID.Vaults.add, at: .outsideForm)
         app.enter("Household", into: AccessibilityID.Vaults.newName, at: .top)
         app.tap(AccessibilityID.Vaults.create, at: .outsideForm)
-        app.tap(AccessibilityID.Vaults.row("Household"), at: .either)
+        app.tap(AccessibilityID.Vaults.row("Household"), as: nil, at: .either)
     }
 
     /// Shares the open vault: this account is its only member until someone is invited.
@@ -57,7 +57,7 @@ final class VaultSharingTests: XCTestCase {
     private func sharedVault(_ app: XCUIApplication) {
         createdVault(app)
         shareOpenVault(app)
-        app.tap(AccessibilityID.Vault.invite, at: .either)
+        app.tap(AccessibilityID.Vault.invite, as: nil, at: .either)
     }
 
     /// A vault is created, renamed and shared, and keeps its new name through a sync (PRD F2.1, F4.1). The invitation
@@ -83,7 +83,7 @@ final class VaultSharingTests: XCTestCase {
         app.closeScreen()
         app.syncNow(expecting: ".")
         app.openScreen(AccessibilityID.Settings.vaults)
-        app.tap(AccessibilityID.Vaults.row("Family"), at: .either)
+        app.tap(AccessibilityID.Vaults.row("Family"), as: nil, at: .either)
         app.waitForText("Family", in: AccessibilityID.Vault.name, timeout: 10)
         XCTAssertTrue(app.element(AccessibilityID.Vault.member("You")).appears(within: 10), app.debugDescription)
         app.closeScreen()
@@ -170,7 +170,7 @@ final class VaultSharingTests: XCTestCase {
             app.openSettings()
             app.syncNow(expecting: ".")
             app.openScreen(AccessibilityID.Settings.vaults)
-            app.tap(AccessibilityID.Vaults.accept, at: .either)
+            app.tap(AccessibilityID.Vaults.accept, as: nil, at: .either)
 
             step("scan their screen")
             XCTAssertTrue(
@@ -211,7 +211,7 @@ final class VaultSharingTests: XCTestCase {
         app.openSettings()
         app.syncNow(expecting: ".")
         app.openScreen(AccessibilityID.Settings.vaults)
-        app.tap(AccessibilityID.Vaults.accept, at: .either)
+        app.tap(AccessibilityID.Vaults.accept, as: nil, at: .either)
 
         step("their code, typed")
         XCTAssertTrue(

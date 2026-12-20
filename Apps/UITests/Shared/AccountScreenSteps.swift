@@ -455,15 +455,19 @@ extension XCUIApplication {
     }
 
     /// Opens Settings and, from it, the account screen whose row has `identifier`, which opens in a sheet of its own.
-    /// A click that did not open it (one made while Settings was still settling) is made once more. The row is a
-    /// button, and looked up as one, and a row of Settings, shown by then (`showSettings`), so it is revealed without
-    /// the wait for a screen still arriving (`reveal`'s `onShownScreen`).
-    func openScreen(_ identifier: String, file: StaticString = #filePath, line: UInt = #line) {
+    /// A click that did not open it (one made while Settings was still settling) is made once more. The row is looked
+    /// up as `type`, a button unless the caller says otherwise (`tap` says when to pass `nil`; every Settings row that
+    /// opens a screen is a SwiftUI `Button`, `SettingsView.screenButton`), and is a row of Settings, shown by then
+    /// (`showSettings`), so it is revealed without the wait for a screen still arriving (`reveal`'s `onShownScreen`).
+    func openScreen(
+        _ identifier: String, as type: XCUIElement.ElementType? = .button, file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
         showSettings(file: file, line: line)
         let done = buttons[AccessibilityID.screenDone].firstMatch
         for _ in 0..<2 {
             // `reveal` returns a row that can be hit, or has failed the test.
-            reveal(identifier, as: .button, at: .below, onShownScreen: true, file: file, line: line).click()
+            reveal(identifier, as: type, at: .below, onShownScreen: true, file: file, line: line).click()
             if done.appears(within: 5) { return }
         }
         attachTree("open \(identifier)", target: identifier)
@@ -488,9 +492,14 @@ extension XCUIApplication {
         XCTFail("the screen is still open", file: file, line: line)
     }
 
-    /// Clicks the button with `identifier`, scrolling to it first. Every target of `tap` is a button (a toolbar item,
-    /// a form's button, a row that opens a screen), on both platforms, and is looked up as one: a lookup of any type
-    /// costs three times as much and is made again, as a button, by the click itself (docs/04-test-plan.md §5).
+    /// Clicks the element with `identifier`, scrolling to it first, looked up as `type`: a button unless the caller
+    /// says otherwise. A SwiftUI `Button` (a toolbar item, a form's button, a Settings row that opens a screen) is
+    /// looked up as one, since a lookup of any type costs three times as much and is made again, as a button, by the
+    /// click itself (docs/04-test-plan.md §5). A `NavigationLink` (a vault's row, Invite Someone, Accept an Invitation,
+    /// the own full code's link, `VaultsView`) is passed `nil`, so the lookup is `element(_:as:)`'s default, the type
+    /// learnt in this test or else any, as before every target was typed: no run has shown what type a link in a form
+    /// reports (on macOS it may be a cell or a row rather than a button), and a wrong guess would fail every test that
+    /// opens a vault. Name its type at those calls once a run on each platform shows it.
     ///
     /// `position` is required, as every helper over
     /// `reveal` requires it: a form's row is named `.top`, `.below` or `.either`, so on iOS one whose middle is under
@@ -500,12 +509,16 @@ extension XCUIApplication {
     /// after `memberInvites`, `Invite.send` after `memberTypes`) would take the tap on the bar and fail 15 to 20 s later
     /// as a step that did not appear (review of PR #32, round 9; the same miss as `Accept.confirmScan`'s, mac-run
     /// 48243340462).
-    func tap(_ identifier: String, at position: FormPosition, file: StaticString = #filePath, line: UInt = #line) {
-        reveal(identifier, as: .button, at: position, file: file, line: line).click()
+    func tap(
+        _ identifier: String, as type: XCUIElement.ElementType? = .button, at position: FormPosition,
+        file: StaticString = #filePath, line: UInt = #line
+    ) {
+        reveal(identifier, as: type, at: position, file: file, line: line).click()
     }
 
-    /// Clicks the button with `identifier` once it is enabled: one that waits for something the app does first. It is
-    /// looked up as a button, as `tap`'s target is.
+    /// Clicks the element with `identifier` once it is enabled: one that waits for something the app does first. It is
+    /// looked up as `type`, a button unless the caller says otherwise, as `tap`'s target is (`nil` for a
+    /// `NavigationLink`).
     ///
     /// `position` is required, as `tap`'s and `runHook`'s are: every such control but the unlock screen's is a form's
     /// row, and a row (`.top`, `.below` or `.either`) is judged against the frontmost navigation bar as well as the
@@ -516,16 +529,17 @@ extension XCUIApplication {
     /// control in no form (the unlock screen's), which the window alone judges. The control is revealed again once it
     /// is enabled, so the tap acts on the layout after the wait.
     func tapWhenEnabled(
-        _ identifier: String, at position: FormPosition, file: StaticString = #filePath, line: UInt = #line
+        _ identifier: String, as type: XCUIElement.ElementType? = .button, at position: FormPosition,
+        file: StaticString = #filePath, line: UInt = #line
     ) {
         // A disabled control may not count as hittable, so it is only required to be there until it is enabled.
-        let target = reveal(identifier, as: .button, at: position, mayBeDisabled: true, file: file, line: line)
+        let target = reveal(identifier, as: type, at: position, mayBeDisabled: true, file: file, line: line)
         if !waitUntilEnabled(target, timeout: 15) {
             failShowingHookStatus(
                 "\(identifier) stayed disabled", tree: "tap \(identifier)", target: identifier, file: file, line: line)
         }
         // In view (below the top bar too, for a form row) and hittable, or the test has failed with the status line.
-        reveal(identifier, as: .button, at: position, file: file, line: line).click()
+        reveal(identifier, as: type, at: position, file: file, line: line).click()
     }
 
     /// Chooses the export format whose `ExportKind` raw value is `kind`, and waits until the form shows it chosen (the

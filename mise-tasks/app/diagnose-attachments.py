@@ -9,8 +9,17 @@ the whole to TOTAL lines, so a runaway tree cannot bury the rest of the log. Nev
 A spindump (XCUITest takes one when a UI query times out, docs/04-test-plan.md §5), of any size, is never printed
 whole: of it, only the processes of the app under test are printed (`Process:` blocks whose name starts with
 "Watchword", the UI-test runner aside), SPINDUMP_LINES lines each, since what the app's main thread was doing is what
-says why it did not answer the query. Any other attachment too large or not text is named with its size, so a reader
-knows it is there.
+says why it did not answer the query. A spindump with no such process (one taken after the app had gone), small or
+large, prints one line saying so, with its size, and none of its text. A spindump that ends early or is damaged
+(a truncated or corrupt gzip) prints the app's processes read before that, and a line saying it was cut short.
+
+A file is a spindump only by its header, the lines before its first `Process:` line, within its first HEADER_LINES
+lines: that header must hold a `Date/Time:` line and a `Steps:` line (spindump's sample count). The form is that of
+macOS's spindump; no XCUITest attachment has yet been read against it, so a spindump in another form is read as any
+other attachment (printed from its first line if small enough and text, else named with its size). A crash report
+names its process (its fourth line) before its `Date/Time:` line and has no `Steps:`, and a log that quotes a
+`Process:` line has neither, so both are read as text, from their first line, as before spindumps were read. Any
+other attachment too large or not text is named with its size, so a reader knows it is there.
 """
 
 import gzip
@@ -18,13 +27,16 @@ import json
 import os
 import re
 import sys
+import zlib
 
 PER_ATTACHMENT = 300
 TOTAL = 3000
 MAX_BYTES = 2 << 20
 SPINDUMP_LINES = 400
 SPINDUMP_MAX_BYTES = 256 << 20
+HEADER_LINES = 200
 PROCESS = re.compile(r"^Process:\s+(\S.*?)\s+\[\d+\]")
+HEADER_FIELD = re.compile(r"^(Date/Time|Steps):\s")
 
 
 def text_of(path):
@@ -44,20 +56,42 @@ def text_of(path):
         return None
 
 
-def app_processes(path):
-    """[(process line, [lines])] of a spindump's app processes, each cut to SPINDUMP_LINES; [] if it is not one."""
+def spindump_of(path):
+    """(processes, cut short) if the file is a spindump, else None.
+
+    processes is [(process line, [lines])] of the app's processes, each cut to SPINDUMP_LINES; cut short says the file
+    ended early or was damaged (a truncated or corrupt gzip) after its header, in which case processes holds what was
+    read before that. A file that cannot be opened, or fails before its header is recognised, is no spindump here.
+    """
     try:
         if os.path.islink(path) or not os.path.isfile(path) or os.path.getsize(path) > SPINDUMP_MAX_BYTES:
-            return []
+            return None
         with open(path, "rb") as probe:
             compressed = probe.read(2) == b"\x1f\x8b"
         opener = gzip.open if compressed else open
-        found = []
-        current = None
-        with opener(path, "rt", encoding="utf-8", errors="replace") as handle:
-            for line in handle:
+        handle = opener(path, "rt", encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    found = []
+    header = set()
+    recognised = False
+    current = None
+    try:
+        with handle:
+            for number, line in enumerate(handle):
                 line = line.rstrip("\n")
                 match = PROCESS.match(line)
+                if not recognised:
+                    if match is None:
+                        if number >= HEADER_LINES:
+                            return None
+                        field = HEADER_FIELD.match(line)
+                        if field:
+                            header.add(field.group(1))
+                        continue
+                    if header != {"Date/Time", "Steps"}:
+                        return None
+                    recognised = True
                 if match:
                     name = match.group(1)
                     keep = name.startswith("Watchword") and not name.endswith("-Runner")
@@ -66,9 +100,21 @@ def app_processes(path):
                         found.append(current)
                 elif current is not None and len(current[1]) < SPINDUMP_LINES:
                     current[1].append(line)
-        return found
-    except (OSError, EOFError, ValueError):
-        return []
+    except (OSError, EOFError, ValueError, zlib.error):
+        # gzip raises EOFError for a stream cut short, zlib.error for damaged deflate data and OSError (BadGzipFile)
+        # for a bad header or checksum: what was read before it stands, once the header was a spindump's.
+        return (found, True) if recognised else None
+    return (found, False) if recognised else None
+
+
+def size_of(path):
+    """The file's size in bytes, or None for a link or anything that is not a plain file."""
+    try:
+        if os.path.islink(path) or not os.path.isfile(path):
+            return None
+        return os.path.getsize(path)
+    except OSError:
+        return None
 
 
 def entries(export_dir):
@@ -109,21 +155,30 @@ def main(arguments):
             continue
         # A spindump first, whatever its size: a small one is text too, and its first lines are its header and other
         # processes, not the app's thread.
-        processes = app_processes(path)
-        text = None if processes else text_of(path)
-        if processes or text is None:
+        spindump = spindump_of(path)
+        if spindump is not None:
+            processes, cut_short = spindump
             for process, lines in processes:
                 budget = min(SPINDUMP_LINES, TOTAL - printed)
                 if budget <= 0:
                     break
-                print(f"::group::{bundle}: {test_name}: {name}: {process.strip()} (first {min(budget, len(lines))} lines)")
+                shown_lines = min(budget, len(lines))
+                print(f"::group::{bundle}: {test_name}: {name}: {process.strip()} (first {shown_lines} lines)")
                 for line in lines[:budget]:
                     print(line)
                 print("::endgroup::")
-                printed += min(budget, len(lines))
+                printed += shown_lines
                 shown += 1
-            if not processes and os.path.isfile(path) and not os.path.islink(path):
-                size = os.path.getsize(path)
+            about = f"{bundle}: {test_name}: attachment {name} ({size_of(path)} bytes)"
+            if not processes:
+                print(f"{about} is a spindump with no process of the app under test in it; not shown")
+            if cut_short:
+                print(f"{about}: the spindump ends early or is damaged; only what was read before that is shown")
+            continue
+        text = text_of(path)
+        if text is None:
+            size = size_of(path)
+            if size is not None:
                 print(f"{bundle}: {test_name}: attachment {name} ({size} bytes) not shown: not text, or too large")
             continue
         lines = text.splitlines()

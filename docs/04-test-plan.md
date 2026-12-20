@@ -157,10 +157,14 @@ with password re-entry, import of 1PUX/CSV fixtures.
     three times a typed one on CI simulators (median 1.5 s against 0.5 s over 24 passing iOS legs), drew most of the
     "Timed out while evaluating UI query" stalls, and a tap on an element found that way makes a second, typed lookup
     before the touch: together a third of the iOS UI tests' time. `tap`, `tapWhenEnabled`, `openScreen`,
-    `runPeerHook`, `syncNow` and `chooseExportKind` look for buttons (every target of theirs is one, on both
-    platforms), `enter` for a text field unless told `.secureTextField`, and a caller that knows a plain button,
-    single-line field or `Text` passes it (`element(_:as:)`, `reveal(_:as:)`, `waitForText(_:in:as:)`). Every other
-    lookup by identifier uses the type that identifier was first seen with in the test, learnt from the snapshot
+    `runPeerHook`, `syncNow` and `chooseExportKind` look for buttons, `enter` for a text field unless told
+    `.secureTextField`, and a caller that knows a plain button, single-line field or `Text` passes it
+    (`element(_:as:)`, `reveal(_:as:)`, `waitForText(_:in:as:)`). Not every target of `tap` is a SwiftUI `Button`:
+    a vault's row, Invite Someone, Accept an Invitation and the own full code's link are `NavigationLink`s
+    (`VaultsView`), and no run has shown what type a link in a form reports on either platform (on macOS it may be a
+    cell or a row). So those calls pass `as: nil`, and a link is looked up as an identifier with no type named is
+    (next), until a Mac run (and an iOS one) shows its type and the calls name it. Every lookup by identifier that
+    names no type uses the type that identifier was first seen with in the test, learnt from the snapshot
     `reveal` takes anyway (`ElementTypes`, `Apps/UITests/Shared/UIQuery.swift`; iOS), and asks for any element only
     for one not yet seen. The table is per test (below, "what a test learns lasts no longer than the test"). The cost,
     on iOS: the table learns only from the snapshot `details(of:)` takes, which only the helpers' iOS branches reach
@@ -380,10 +384,10 @@ with password re-entry, import of 1PUX/CSV fixtures.
 
 ### 5.1 The screenshot tour
 
-`ScreenshotTourTests` (`Apps/UITests/Shared`, iOS simulator and macOS) goes through every flow the app has and
-attaches a picture of each major screen, so the screens can be audited by eye and a pull request that changes the UI
-can carry fresh ones. Its parts are end-to-end tests in their own right: `app:test`, and so `ci.yml`'s `app-tests` job, runs
-them with the other UI tests, and a flow that breaks fails there.
+`ScreenshotTourTests` (`Apps/UITests/Shared`, iOS simulator and macOS) goes through every flow the app has and attaches
+a picture of each major screen, so the screens can be audited by eye and a pull request that changes the UI can carry
+fresh ones. Its parts are end-to-end tests in their own right: `app:test`, and so `ci.yml`'s `app-tests` job, runs them
+with the other UI tests, and a flow that breaks fails there.
 
 - **Its parts.** The tour is one test per flow, `testTour01ItemsLockAndConflict` to
   `testTour09PasswordChangedAndDevices` (XCTest runs them in the order of their names, which the two-digit numbers
@@ -393,11 +397,11 @@ them with the other UI tests, and a flow that breaks fails there.
   of its own with the setup its flow needs (an account, an item, a first sync, as the other UI tests make them), and
   each under the same 600 s allowance as every other test. It was one test through every flow in one launch, with an
   allowance of 1800 s, until it took 43 to 79 % of that on the iOS legs and the sharing test, the same flows in
-  miniature, ran past 600 s: no margin was left (§5.2). The parts are the item flows with the lock and the conflict;
-  the quarantine; vaults, sharing and the invitation; the full codes (the other person's looked up, and this
-  account's own); joining the other person's vault; the security report; import; export, backup and restore; and a password changed elsewhere
-  and that device removed. A part numbers its screens from one, and `Screens.begin(part:of:)`, where the part starts,
-  says which part of how many (`ScreenshotTourTests.parts`) its index is.
+  miniature, ran past 600 s: no margin was left (§5.2). The parts are the item flows with the lock and the conflict; the
+  quarantine; vaults, sharing and the invitation; the full codes (the other person's looked up, and this account's own);
+  joining the other person's vault; the security report; import; export, backup and restore; and a password changed
+  elsewhere and that device removed. A part numbers its screens from one, and `Screens.begin(part:of:)`, where the part
+  starts, says which part of how many (`ScreenshotTourTests.parts`) its index is.
 
 - **What is on screen.** The app is launched with `--uitest`: in-memory ports, an account the test creates, and
   `UITestPeer` as the other device and the other person. `Screens.capture` refuses any other launch. The Secret Key and the generated
@@ -425,11 +429,11 @@ them with the other UI tests, and a flow that breaks fails there.
   (`01-onboarding.png`). Not in the tour: a shared vault gone on in a later format (read-only, "update Watchword"),
   which needs a later version's membership record that no session API can make; its wording is tested in
   `WatchwordPresentationTests`.
-- **Adding a screen** is one line where the tour reaches it: `Screens.capture("vault-list", in: app, showing:
-  "…")`. Names are lower-case words joined by hyphens and unique across the tour; the number comes from the order of
-  capture, part by part, so a screen added in the middle renumbers the later ones (`test:scripts` refuses a name
-  captured in two places). A new flow is a new part (a `testTour<nn>…` test and `parts` raised), not more steps in one that is near a third of its allowance. Every milestone that adds a screen adds it to the tour
-  (AutoFill settings is still to come).
+- **Adding a screen** is one line where the tour reaches it: `Screens.capture("vault-list", in: app, showing: "…")`.
+  Names are lower-case words joined by hyphens and unique across the tour; the number comes from the order of capture,
+  part by part, so a screen added in the middle renumbers the later ones (`test:scripts` refuses a name captured in two
+  places). A new flow is a new part (a `testTour<nn>…` test and `parts` raised), not more steps in one that is near a
+  third of its allowance. Every milestone that adds a screen adds it to the tour (AutoFill settings is still to come).
 - **No sleeping.** A capture follows a tap or keystroke (XCUITest waits for the app to be idle around those, which
   covers a sheet or a push animating in) or a wait for the element that proves the screen is complete (the editor's
   title field gone after Save, the error text after a wrong password). Where only the keyboard is moving, the tour
@@ -450,12 +454,12 @@ them with the other UI tests, and a flow that breaks fails there.
 - **`mise run app:screenshots [ios|macos|all]`** runs the tour alone, exports the result bundle's attachments with
   the selected Xcode's `xcresulttool export attachments`, and writes `Screenshots/<set>/<NN-name>.png`, `index.md`,
   `index.html` (a contact sheet over the files beside it) and `Screenshots/watchword-screens-<set>.png` (every
-  screen in one picture, each under its name, drawn by the task's own helper from `sips` thumbnails). The parts'
-  lists are put in part order and their screens numbered again across the tour; a part listed twice (a retry, a
-  repeat) lists the same screens each time, and two different lists for one part number (two tests that say they are
-  the same part), parts that disagree on how many there are, or a name two parts use, are refused. It fails if the tour failed, if a part's index is absent (that part stopped part way), if a listed screen
-  has no picture, if a
-  picture is not a PNG or is one flat colour, or if the pictures are not in the appearance the set was asked for.
+  screen in one picture, each under its name, drawn by the task's own helper from `sips` thumbnails). The parts' lists
+  are put in part order and their screens numbered again across the tour; a part listed twice (a retry, a repeat) lists
+  the same screens each time, and two different lists for one part number (two tests that say they are the same part),
+  parts that disagree on how many there are, or a name two parts use, are refused. It fails if the tour failed, if a
+  part's index is absent (that part stopped part way), if a listed screen has no picture, if a picture is not a PNG or
+  is one flat colour, or if the pictures are not in the appearance the set was asked for.
 - **Only a complete set is a set.** A capture that fails in any of those ways writes nothing to
   `Screenshots/<set>/`, no contact sheet, and announces no screen names to the workflow. What there is goes to
   `Screenshots/<set>-incomplete/`: the pictures, an `index.md` and `index.html` that begin by saying the set is
@@ -501,8 +505,9 @@ What keeps it:
   output and in `TestResults/test-durations.txt`; a `::warning title=UI test near its allowance::` for a test whose
   slowest run used more than a third, that ran into its allowance, or one of whose runs ended with no result (the
   runner restarted with no `exceeded` line, so its duration is unknown and nothing shows a margin); and a "UI-test
-  durations" table in the job summary. It never fails the job: the warning is the prompt to split the test or make it do less, on its own branch,
-  as for a flaky test (CLAUDE.md, "Flaky tests are bugs"). `Tests/ScriptTests/test_test_durations.py` tests it.
+  durations" table in the job summary. It never fails the job: the warning is the prompt to split the test or make it do
+  less, on its own branch, as for a flaky test (CLAUDE.md, "Flaky tests are bugs").
+  `Tests/ScriptTests/test_test_durations.py` tests it.
 - The sharing test was split into `testCreateRenameAndShareAVault` and `testInviteWithAVaultSharingCode`, and the tour
   into its nine parts (§5.1); the third part, vaults and the invitation, measured 160 to 271 s on its first runs, so the
   full codes went to a part of their own. After that it took 160 to 215 s on the iOS simulator (runs 48203356492 and
