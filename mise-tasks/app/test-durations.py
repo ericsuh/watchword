@@ -19,14 +19,14 @@ beside its allowance here, where it can be seen while there is still a margin:
 - the same warning, once per test, for a test that printed an allowance above --maximum-allowance;
 - a "UI-test durations" section appended to $GITHUB_STEP_SUMMARY, when it is set.
 
-Where it reads: xcodebuild's output, which app:test keeps beside the bundle (<results>/<platform>.log). A run begins
-at `Test Case '-[Module.Class test]' started` and ends at its `passed`/`failed (N seconds)` line, N a decimal number
-(a `skipped` one is left out, and one whose N is not a number is no result line), at `exceeded execution time allowance` (counted as the whole allowance), or at the runner's restart (no
-duration: counted as unknown). Its allowance is the one the test printed (`ALLOWANCE <seconds> [-[Class test]]`, from
-`allowance(_:)` in Apps/UITests/Shared/UIQuery.swift), or --default-allowance (app:test's
-`-default-test-execution-time-allowance`) for a test that printed none, and never more than --maximum-allowance
-(app:test's `-maximum-test-execution-time-allowance`): xcodebuild holds every test to that ceiling whatever it asked
-for, so a printed 1800 is measured against 600, the limit the run really had.
+Where it reads: xcodebuild's output, which app:test keeps beside the bundle (<results>/<platform>.log). A run begins at
+`Test Case '-[Module.Class test]' started` and ends at its `passed`/`failed (N seconds)` line, N a decimal number (a
+`skipped` one is left out, and one whose N is not a number is no result line), at `exceeded execution time allowance`
+(counted as the whole allowance), or at the runner's restart (no duration: counted as unknown). Its allowance is the one
+the test printed (`ALLOWANCE <seconds> [-[Class test]]`, from `allowance(_:)` in Apps/UITests/Shared/UIQuery.swift), or
+--default-allowance (app:test's `-default-test-execution-time-allowance`) for a test that printed none, and never more
+than --maximum-allowance (app:test's `-maximum-test-execution-time-allowance`): xcodebuild holds every test to that
+ceiling whatever it asked for, so a printed 1800 is measured against 600, the limit the run really had.
 
 Everything read is a test run's output: the file is capped, links are not followed, names are cut to one line and
 escaped before they reach a workflow command or Markdown. Exits 0 unless its arguments are wrong (a file it cannot
