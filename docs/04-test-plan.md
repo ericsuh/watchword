@@ -160,8 +160,10 @@ with password re-entry, import of 1PUX/CSV fixtures.
     single-line field or `Text` passes it (`element(_:as:)`, `reveal(_:as:)`, `waitForText(_:in:as:)`). Every other
     lookup by identifier uses the type that identifier was first seen with in the test, learnt from the snapshot
     `reveal` takes anyway (`ElementTypes`, `Apps/UITests/Shared/UIQuery.swift`; iOS), and asks for any element only
-    for one not yet seen. The table is per test: what a test learns about element types lasts no longer than the test,
-    as all state a test writes does (PR #32's rule for test state). An observer XCTest calls as each test starts
+    for one not yet seen. The table is per test. The rule, for every UI test: state a test writes lasts no longer than
+    the test (what it learns in the runner included), so that no test's outcome depends on which tests ran before it.
+    The cost: each test pays the untyped first lookup again for every identifier it looks up without a type, about a
+    second more each than a typed one (the 1.5 s against 0.5 s above). An observer XCTest calls as each test starts
     empties it (registered once, on the table's first use, so no class's `setUp` has to remember to), and a type seen
     in one test, on a launch that has ended, never decides a lookup in another, whatever order the runner takes the
     tests in. Prefix predicates (`identifier BEGINSWITH`) stay untyped: the rows they find are typed

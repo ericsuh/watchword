@@ -17,9 +17,11 @@ import os
 ///
 /// What a test learns lasts no longer than the test (docs/04-test-plan.md §5): the table is emptied as each test
 /// starts (`ForgetTypesAtEachTest`), so a type seen in one test, on a launch of the app that has ended, decides no
-/// lookup of another, and no test's outcome depends on which tests ran before it in the same runner. The observer is
-/// registered on first use of the table, not in each class's `setUp`, so a class that forgets to call it cannot keep
-/// an earlier test's types: the test running then started with the table empty, and every later one is told.
+/// lookup of another, and no test's outcome depends on which tests ran before it in the same runner. The cost is one
+/// untyped lookup per identifier per test, about a second more than a typed one, where a test names no type. The
+/// observer is registered on first use of the table, not in each class's `setUp`, so a class that forgets to call it
+/// cannot keep an earlier test's types: the test running then started with the table empty, and every later one is
+/// told.
 @MainActor
 enum ElementTypes {
     /// The types worth remembering: an element a test looks for by identifier. Containers that hold a whole screen

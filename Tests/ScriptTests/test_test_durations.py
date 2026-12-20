@@ -75,8 +75,9 @@ TREE = {
 
 
 def known_flakes():
-    """The list that lets the retried testRevoke pass, dated the day the task reads it (UTC, as its check is), so a
-    run that crosses midnight between this module's import and the task cannot see a stale entry."""
+    """The list that lets the retried testRevoke pass, dated (UTC, as its check is) when the test writes the file, not
+    when this module is imported. A run that crosses midnight between the write and the task's check still reads an
+    entry one day old, well inside its 14 days."""
     today = datetime.datetime.now(datetime.timezone.utc).date()
     return f"WatchwordUITests/DeviceRevocationTests/testRevoke() claude/flake-revoke added={today}\n"
 
