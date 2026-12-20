@@ -18,11 +18,12 @@ import os
 /// What a test learns lasts no longer than the test (docs/04-test-plan.md §5): the table is emptied as each test starts
 /// (`ForgetTypesAtEachTest`), so a type seen in one test, on a launch of the app that has ended, decides no lookup of
 /// another, and no test's outcome depends on which tests ran before it in the same runner. The cost: the table learns
-/// only from snapshots, which the helpers take on iOS alone, so on iOS every lookup a test makes of an identifier
-/// without a type, before its first snapshot of it in that test or with none at all, is untyped, about a second more
-/// than a typed one; on macOS the table never learns, and nothing changes. The observer is registered on first use of
-/// the table, not in each class's `setUp`, so a class that forgets to call it cannot keep an earlier test's types: the
-/// test running then started with the table empty, and every later one is told.
+/// only from the snapshot `details(of:)` takes, which only the iOS branches of the helpers reach, so on iOS every
+/// lookup a test makes of an identifier without a type, before its first such snapshot of it in that test or with none
+/// at all, is untyped, about a second more than a typed one; on macOS the table never learns, and nothing changes. The
+/// observer is registered on first use of the table, not in each class's `setUp`, so a class that forgets to call it
+/// cannot keep an earlier test's types: the test running then started with the table empty, and every later one is
+/// told.
 @MainActor
 enum ElementTypes {
     /// The types worth remembering: an element a test looks for by identifier. Containers that hold a whole screen

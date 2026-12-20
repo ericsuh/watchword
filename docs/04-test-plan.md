@@ -151,7 +151,7 @@ with password re-entry, import of 1PUX/CSV fixtures.
   failure of the test (the tour failed that way looking for a Settings row, the app idle, nothing it checks wrong).
   Four rules keep a slow simulator from turning that into a hang (iOS legs killed at their 600 s allowance, 1800 s
   for the tour, and the runner restarted, losing the report; `ios-sim-ui-query-stall-hang`), and a fifth, last, keeps
-  each test independent of the ones before it:
+  each test independent of the ones before it, but for one exception it names:
   - **A lookup names the element type it expects.** A query for any element (`descendants(matching: .any)`) took
     three times a typed one on CI simulators (median 1.5 s against 0.5 s over 24 passing iOS legs), drew most of the
     "Timed out while evaluating UI query" stalls, and a tap on an element found that way makes a second, typed lookup
@@ -162,9 +162,10 @@ with password re-entry, import of 1PUX/CSV fixtures.
     lookup by identifier uses the type that identifier was first seen with in the test, learnt from the snapshot
     `reveal` takes anyway (`ElementTypes`, `Apps/UITests/Shared/UIQuery.swift`; iOS), and asks for any element only
     for one not yet seen. The table is per test (below, "what a test learns lasts no longer than the test"). The cost,
-    on iOS: the table learns only from snapshots, which the helpers take on iOS alone (on macOS it never learns, and
-    nothing changes), so every lookup a test makes of an identifier without a type, before its first snapshot of it in
-    that test or with none at all, is untyped, about a second more than a typed one (the 1.5 s against 0.5 s above).
+    on iOS: the table learns only from the snapshot `details(of:)` takes, which only the helpers' iOS branches reach
+    (on macOS it never learns, and nothing changes), so every lookup a test makes of an identifier without a type,
+    before its first such snapshot of it in that test or with none at all, is untyped, about a second more than a typed
+    one (the 1.5 s against 0.5 s above).
     Prefix predicates (`identifier BEGINSWITH`) stay untyped: the rows they find are typed differently by platform. On
     iOS this also ended a failed wait in every typed field: `hasKeyboardFocus` never became true of a field looked up as
     any element, so `enterText`'s focus check waited out its three two-second attempts and tapped three more times
@@ -197,13 +198,15 @@ with password re-entry, import of 1PUX/CSV fixtures.
     in the test runner, is gone when the next test starts, so that no test's outcome depends on which tests ran before
     it in the same runner. Each test launches the app itself over in-memory ports, and the tour's parts each launch on
     their own. The tour's captures (`Screens`) are kept per run of a part, from `begin` to `end`, and an iPad toured in
-    landscape is put back in portrait in its `tearDown` (`Screens.restoreDevice`). `ElementTypes`' table
+    landscape is put back in the orientation it found it in, in its `tearDown` (`Screens.restoreDevice`; a runner
+    killed during a part runs no `tearDown`, and leaves it turned). `ElementTypes`' table
     (`Apps/UITests/Shared/UIQuery.swift`) is emptied as each test starts, by an observer XCTest calls then (registered
     once, on the table's first use, so no class's `setUp` has to remember to); its cost is under the first rule above. A
     new cache in the runner goes behind the same observer. The one exception is the macOS scroll sign (`macScrollSign`,
     `AccountScreenSteps.swift`), which way the machine's scroll wheel moves a form: it is learnt only from a scroll that
     moved its target, so forgotten at each test it would expose every test to a form whose target does not move until
-    the sign is right; kept for the runner, only the runner's first scrolling test is, as it was before this rule.
+    the sign is right; kept for the runner, only the tests before a scroll in the runner has moved its target are (on
+    a Mac whose sign is the default, none).
 
   The long tests
   (the tour, import and export, sharing, devices, the quarantine) print `STEP <time> [<test>] <step>` before each step

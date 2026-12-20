@@ -94,18 +94,30 @@ enum Screens {
     static func prepareDevice() {
         #if os(iOS)
             if UIDevice.current.userInterfaceIdiom == .pad {
+                if orientationBefore == nil {
+                    orientationBefore = XCUIDevice.shared.orientation
+                }
                 XCUIDevice.shared.orientation = .landscapeLeft
             }
         #endif
     }
 
-    /// Puts an iPad back in portrait after a part of the tour (its `tearDown`), so that the tests the runner takes next
-    /// see the device as they would alone (docs/04-test-plan.md §5, "what a test learns lasts no longer than the
-    /// test").
+    #if os(iOS)
+        /// The iPad's orientation before `prepareDevice` turned it, for `restoreDevice` to put back; nil when nothing
+        /// was turned.
+        private static var orientationBefore: UIDeviceOrientation?
+    #endif
+
+    /// Puts an iPad back in the orientation `prepareDevice` found it in (portrait, if that was none an interface can
+    /// take: face up, unknown), after a part of the tour (its `tearDown`), so that the tests the runner takes next see
+    /// the device as they would alone (docs/04-test-plan.md §5, "what a test learns lasts no longer than the test").
+    /// A runner killed during a part runs no `tearDown`, and leaves the iPad turned for whatever runs on that simulator
+    /// next.
     static func restoreDevice() {
         #if os(iOS)
-            if UIDevice.current.userInterfaceIdiom == .pad {
-                XCUIDevice.shared.orientation = .portrait
+            if let before = orientationBefore {
+                XCUIDevice.shared.orientation = before.isValidInterfaceOrientation ? before : .portrait
+                orientationBefore = nil
             }
         #endif
     }

@@ -6,7 +6,8 @@ import XCTest
     /// Kept for the whole runner, the one exception to "what a test learns lasts no longer than the test"
     /// (docs/04-test-plan.md §5): it is a fact about the machine (which way its scroll wheel moves a form), learnt only
     /// from a scroll that moved its target. Forgotten at each test, every test would be exposed to a form whose target
-    /// does not move until the sign is right; kept, only the runner's first scrolling test is.
+    /// does not move until the sign is right; kept, only the tests before a scroll in the runner has moved its target
+    /// are (on a Mac whose sign is the default, none).
     @MainActor private var macScrollSign: CGFloat = 1
 #endif
 
