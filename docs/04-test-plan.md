@@ -158,9 +158,13 @@ with password re-entry, import of 1PUX/CSV fixtures.
     `runPeerHook`, `syncNow` and `chooseExportKind` look for buttons (every target of theirs is one, on both
     platforms), `enter` for a text field unless told `.secureTextField`, and a caller that knows a plain button,
     single-line field or `Text` passes it (`element(_:as:)`, `reveal(_:as:)`, `waitForText(_:in:as:)`). Every other
-    lookup by identifier uses the type that identifier was first seen with in the run, learnt from the snapshot
+    lookup by identifier uses the type that identifier was first seen with in the test, learnt from the snapshot
     `reveal` takes anyway (`ElementTypes`, `Apps/UITests/Shared/UIQuery.swift`; iOS), and asks for any element only
-    for one not yet seen. Prefix predicates (`identifier BEGINSWITH`) stay untyped: the rows they find are typed
+    for one not yet seen. The table is per test: what a test learns about element types lasts no longer than the test,
+    as all state a test writes does (PR #32's rule for test state). An observer XCTest calls as each test starts
+    empties it (registered once, on the table's first use, so no class's `setUp` has to remember to), and a type seen
+    in one test, on a launch that has ended, never decides a lookup in another, whatever order the runner takes the
+    tests in. Prefix predicates (`identifier BEGINSWITH`) stay untyped: the rows they find are typed
     differently by platform. On iOS this also ended a failed wait in every typed field: `hasKeyboardFocus` never
     became true of a field looked up as any element, so `enterText`'s focus check waited out its three two-second
     attempts and tapped three more times before every field the sharing and export screens type into (the vault's
@@ -172,11 +176,16 @@ with password re-entry, import of 1PUX/CSV fixtures.
     element is not there yet, `disappears(within:)` likewise, and `focusForTyping` reads the focus before each of its
     waits: one read of a fraction of a second where a second was spent. The checkpoint is the same: the step goes
     on only once the element is there (or gone, or focused).
-  - **No timed wait for what may simply be out of view.** `reveal` waits two seconds for an absent element only where
-    its screen may still be arriving (`.either` and `.outsideForm`, the two positions PR #30's `.anywhere` became in PR
-    #32); for a row the caller places above or below the fold (`.top`, `.below`: Settings' rows) absence means out of
-    view, and it scrolls at once. That wait had failed about two
-    hundred times over 24 passing iOS legs, each with XCUITest's triage of a failed wait on top.
+  - **No timed wait for what may simply be out of view.** `reveal` waits up to two seconds for a target that is not
+    there yet before it scrolls, except where the caller says the target is a row of a screen already shown
+    (`onShownScreen`, also taken by `runHook`). Where a target is (`.top`, `.below`, `.either`, `.outsideForm`) says
+    which way to scroll, never whether its screen has arrived: a sheet just presented has its first field at `.top`,
+    and on iOS a swipe down over a dismissable sheet still arriving closes it. Only the steps whose screen is shown
+    by construction say so: `openScreen`'s Settings row and `runPeerHook`'s (each after `showSettings`), `syncNow`'s
+    Sync Now, and the rows of a screen whose arrival the test has just waited for (the export report's Save and
+    standing warning after its count, the accept screen's own account check after the scanned account). There an
+    absent row is out of view and the scrolling starts at once: the wait had failed every time at those steps, about
+    two hundred times over 24 passing iOS legs, each with XCUITest's triage of a failed wait on top.
   - **A stalled query is reported once, where it happens.** XCUITest has already tried three times, 30 s each,
     before it records the timeout; the helpers no longer take that failure as expected and ask again (they did,
     through `UIQuery.tolerating`, up to nine 30-second attempts for one read, which ran tests into their allowance
@@ -301,7 +310,10 @@ with password re-entry, import of 1PUX/CSV fixtures.
   `.either`, never `.outsideForm`, which `runHook` refuses, so the check for a row under the top bar applies), waits for
   it to be enabled, reads the count, taps once, and waits for a report of a later run: none within 10 s is "the tap did
   not start it", a report of `failed` fails with the app's own words, and `started` that never ends fails as a hook that
-  had not finished. A run that succeeded must then be on a Done button too (the sheet's, or else Settings', as a failure
+  had not finished, after `finishWithin`: 20 s, and 30 s for a launch's first peer hook that edits, which also enrols
+  the other device and syncs it twice (`SyncConflictTests`, `QuarantineTests` and the tour's parts 1, 2 and 9;
+  `peerJoin`, whose whole work is the enrolment and one sync, keeps 20). A run that succeeded must then be on a Done
+  button too (the sheet's, or else Settings', as a failure
   reads them), the same words and report within 5 s, as the line read when the run ended or as it reads now (the
   household member's screen can stop looking just after), so that every hook run checks the read a failing step relies
   on, and a Done button whose value never reaches XCUITest fails there, by name, rather than as a later failure's "no

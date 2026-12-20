@@ -92,9 +92,10 @@ final class ImportExportTests: XCTestCase {
         app.tap(AccessibilityID.Export.run, at: .either)
         step("report")
         app.waitForText("item(s) in the file", in: AccessibilityID.Export.count, as: .staticText)
-        app.reveal(AccessibilityID.Export.save, as: .button, at: .below)
+        // The report is shown (its count was read): its rows are scrolled to at once, not waited for first.
+        app.reveal(AccessibilityID.Export.save, as: .button, at: .below, onShownScreen: true)
         // Scrolled back to: rows out of view leave the hierarchy, so the warning is checked where it stands.
-        app.reveal(AccessibilityID.Export.warning, at: .top)
+        app.reveal(AccessibilityID.Export.warning, at: .top, onShownScreen: true)
 
         step("lock: with the report open")
         app.tap(AccessibilityID.Debug.lockNow, at: .below)

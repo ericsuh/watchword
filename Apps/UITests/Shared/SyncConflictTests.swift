@@ -120,7 +120,7 @@ extension XCUIApplication {
     /// else.
     func syncNow(expecting: String = "sent", file: StaticString = #filePath, line: UInt = #line) {
         showSettings(file: file, line: line)
-        let button = reveal("settings.syncNow", as: .button, at: .top, file: file, line: line)
+        let button = reveal("settings.syncNow", as: .button, at: .top, onShownScreen: true, file: file, line: line)
         guard waitUntilEnabled(button, timeout: 15) else {
             attachTree("sync expecting \(expecting)", target: "settings.syncNow")
             XCTFail(

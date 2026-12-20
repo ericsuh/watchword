@@ -8,6 +8,7 @@ run, from xcodebuild's output, and never fails the task. These tests run the hel
 Xcode 16.4 and 27 print, and the task as it is with a stand-in xcodebuild; what a real run prints is checked on a Mac
 (mac-run.yml)."""
 
+import datetime
 import json
 import os
 import sys
@@ -15,7 +16,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import support  # noqa: E402
-from test_app_retries import FAKE_XCRUN, TODAY, case  # noqa: E402
+from test_app_retries import FAKE_XCRUN, case  # noqa: E402
 from test_app_tasks import AppTaskTestCase  # noqa: E402
 
 HELPER = os.path.join(support.ROOT, "mise-tasks", "app", "test-durations.py")
@@ -71,7 +72,14 @@ TREE = {
              "children": [dict(node, nodeIdentifier=f"{suite}/{node['name']}")]}
             for suite, node in SUITES]}]}],
 }
-KNOWN = f"WatchwordUITests/DeviceRevocationTests/testRevoke() claude/flake-revoke added={TODAY}\n"
+
+
+def known_flakes():
+    """The list that lets the retried testRevoke pass, dated the day the task reads it (UTC, as its check is), so a
+    run that crosses midnight between this module's import and the task cannot see a stale entry."""
+    today = datetime.datetime.now(datetime.timezone.utc).date()
+    return f"WatchwordUITests/DeviceRevocationTests/testRevoke() claude/flake-revoke added={today}\n"
+
 
 # Xcode 27's newer result lines, for a test that set a shorter allowance of its own.
 CURRENT_LOG = """Test Case '-[WatchwordUITests.OnboardingTests testUnlock]' started (Iteration 1 of 1).
@@ -233,7 +241,7 @@ class AppTestDurationTests(AppTaskTestCase):
         return self.task("test", usage_platform="ios", STUB_OUTPUT=self.path("output.txt"),
                          STUB_XCRUN_LOG=self.path("xcrun.log"), GITHUB_STEP_SUMMARY=self.path("summary.md"),
                          STUB_TESTS_JSON=self.write("tests.json", json.dumps(TREE)),
-                         usage_known_flakes=self.write("known-flakes.txt", KNOWN), **environment)  # fmt: skip
+                         usage_known_flakes=self.write("known-flakes.txt", known_flakes()), **environment)  # fmt: skip
 
     def test_the_task_writes_the_report_beside_the_bundles(self):
         self.write("TestResults/test-durations.txt", "an earlier run's line\n")

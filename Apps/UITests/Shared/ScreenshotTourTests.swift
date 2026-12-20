@@ -168,7 +168,9 @@ final class ScreenshotTourTests: XCTestCase {
 
         // The item is published, renamed on the other device, and renamed here before this device has seen that.
         app.syncNow()
-        app.runPeerHook(AccessibilityID.Debug.peerRename, expecting: "Renamed")
+        // The launch's first peer hook also enrols the other device and syncs it twice: 30 s, as SyncConflictTests'
+        // first (review of PR #32, round 8).
+        app.runPeerHook(AccessibilityID.Debug.peerRename, expecting: "Renamed", finishWithin: 30)
         app.closeSettings()
         app.itemRow("Library").firstMatch.click()
         let edit = app.buttons["detail.edit"].firstMatch
@@ -213,7 +215,8 @@ final class ScreenshotTourTests: XCTestCase {
         app.openSettings()
         app.syncNow()
         step("the quarantine")
-        app.runPeerHook(AccessibilityID.Debug.peerImplausible, expecting: "implausible edit")
+        // The launch's first peer hook, so it also enrols the other device: 30 s, as part 1's.
+        app.runPeerHook(AccessibilityID.Debug.peerImplausible, expecting: "implausible edit", finishWithin: 30)
         app.syncNow(expecting: "held for review")
         app.openScreen(AccessibilityID.Settings.quarantine)
         XCTAssertTrue(
@@ -488,7 +491,8 @@ final class ScreenshotTourTests: XCTestCase {
         app.openSettings()
         app.syncNow(expecting: ".")
         step("the password changed elsewhere")
-        app.runPeerHook(AccessibilityID.Debug.peerPassword, expecting: "password was changed")
+        // The launch's first peer hook, so it also enrols the other device: 30 s, as part 1's.
+        app.runPeerHook(AccessibilityID.Debug.peerPassword, expecting: "password was changed", finishWithin: 30)
         app.syncNow(expecting: "new account password")
         app.waitForText("changed on another device", in: AccessibilityID.Settings.syncNotice)
         Screens.capture("sync-password-changed", in: app, showing: "Settings after a password change on another device")

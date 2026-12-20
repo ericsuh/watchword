@@ -184,8 +184,12 @@ final class VaultSharingTests: XCTestCase {
             // This device's own account check is the form's last row, under the scan's question and the stand-in's
             // buttons: on an iPhone it is below the fold, and a grouped form on iOS builds rows only as they scroll
             // into view, so it is scrolled to before it is asked about (CI run 44387442462 asked with `exists`).
-            // `reveal` waits for it as it scrolls, and a failure there carries the status line too.
-            app.reveal(AccessibilityID.Accept.ownAccount, as: .staticText, at: .below, mayBeDisabled: true)
+            // The screen is shown (its scanned account was waited for), so `reveal` scrolls at once rather than first
+            // waiting for a screen to arrive (`onShownScreen`), looks again after each scroll, and a failure there
+            // carries the status line too.
+            app.reveal(
+                AccessibilityID.Accept.ownAccount, as: .staticText, at: .below, onShownScreen: true,
+                mayBeDisabled: true)
             app.runHook(AccessibilityID.Debug.memberTypes, at: .top, expecting: "typed the confirmation code")
             app.tapWhenEnabled(AccessibilityID.Accept.confirmScan, at: .top)
             app.waitForStep(AccessibilityID.Accept.awaitingInvitation, within: 15)

@@ -47,12 +47,14 @@ extension XCUIApplication {
     /// lookup names `type` (or the type learnt for the identifier, `element(_:as:)`), and an element first seen here
     /// is looked up by its type from then on.
     ///
-    /// An element not there at first is waited for, two seconds, only where `position` is `.either` or `.outsideForm`
-    /// (the two the old `.anywhere` became): a target that may be on a screen still arriving. Where the caller says
-    /// the target is above or below the fold of a screen already shown (`.top`, `.below`: Settings' rows), absence
-    /// means out of view, so the scrolling starts at once: the wait failed every time there, about two hundred times
-    /// over 24 passing iOS legs, each a two-second wait and XCUITest's triage of the failed wait on top
-    /// (docs/04-test-plan.md §5).
+    /// An element not there at first is waited for, two seconds, before anything is scrolled, wherever it is
+    /// (`position` says which way to scroll, not whether its screen has arrived: a sheet just presented has its first
+    /// field at `.top`, and a swipe down over a sheet still arriving can dismiss it). The one exception is a caller
+    /// that says the target is a row of a screen already shown (`onShownScreen`: Settings' rows, the export report's
+    /// last rows, the accept screen's own account check), where absence means out of view and the scrolling starts at
+    /// once: the wait failed every time there, about two hundred times over 24 passing iOS legs, each a two-second
+    /// wait and XCUITest's triage of the failed wait on top (docs/04-test-plan.md §5). Nothing infers it from
+    /// `position`.
     ///
     /// On iOS a form row (`position` `.top`, `.below` or `.either`: the caller says the target is a row of a form) is
     /// in view only with its middle below the frontmost navigation bar as well (`underTopBar`): a sheet's list runs
@@ -63,7 +65,7 @@ extension XCUIApplication {
     @discardableResult
     func reveal(
         _ identifier: String, as type: XCUIElement.ElementType? = nil, at position: FormPosition,
-        mayBeDisabled: Bool = false, file: StaticString = #filePath, line: UInt = #line
+        onShownScreen: Bool = false, mayBeDisabled: Bool = false, file: StaticString = #filePath, line: UInt = #line
     ) -> XCUIElement {
         var kind = type ?? ElementTypes.type(of: identifier)
         var target = element(identifier, as: kind)
@@ -84,10 +86,9 @@ extension XCUIApplication {
         }
         func inView(_ frame: CGRect) -> Bool { isVisible(frame, of: target, window: &bars.window) && !underBar(frame) }
         var frame = presentFrame(of: target)
-        // Not there yet (the screen it is on is still arriving) is waited for once, before anything is scrolled.
-        if frame == nil, position == .either || position == .outsideForm, target.appears(within: 2) {
-            frame = presentFrame(of: target)
-        }
+        // Not there yet (the screen it is on may still be arriving) is waited for once, before anything is scrolled,
+        // unless the caller says its screen is shown.
+        if frame == nil, !onShownScreen, target.appears(within: 2) { frame = presentFrame(of: target) }
         if frame != nil { typeOnceFound() }
         if let frame, inView(frame), target.canBeHit { return target }
         #if os(iOS)
@@ -448,13 +449,14 @@ extension XCUIApplication {
 
     /// Opens Settings and, from it, the account screen whose row has `identifier`, which opens in a sheet of its own.
     /// A click that did not open it (one made while Settings was still settling) is made once more. The row is a
-    /// button, and looked up as one.
+    /// button, and looked up as one, and a row of Settings, shown by then (`showSettings`), so it is revealed without
+    /// the wait for a screen still arriving (`reveal`'s `onShownScreen`).
     func openScreen(_ identifier: String, file: StaticString = #filePath, line: UInt = #line) {
         showSettings(file: file, line: line)
         let done = buttons[AccessibilityID.screenDone].firstMatch
         for _ in 0..<2 {
             // `reveal` returns a row that can be hit, or has failed the test.
-            reveal(identifier, as: .button, at: .below, file: file, line: line).click()
+            reveal(identifier, as: .button, at: .below, onShownScreen: true, file: file, line: line).click()
             if done.appears(within: 5) { return }
         }
         attachTree("open \(identifier)", target: identifier)
@@ -593,13 +595,17 @@ extension XCUIApplication {
     }
 
     /// Runs one of the Settings section's UI-test hooks (`UITestPeer`), from wherever the test is, and follows it to
-    /// its outcome (`runHook`).
+    /// its outcome (`runHook`). The hook's button is a row of Settings, shown by then (`showSettings`), so it is
+    /// revealed without the wait for a screen still arriving (`onShownScreen`). The first such hook of a launch that
+    /// edits also enrols the other device and syncs it twice, and its caller names a longer `finishWithin` for it.
     func runPeerHook(
         _ identifier: String, expecting text: String, finishWithin: TimeInterval = 20, file: StaticString = #filePath,
         line: UInt = #line
     ) {
         showSettings(file: file, line: line)
-        runHook(identifier, at: .top, expecting: text, finishWithin: finishWithin, file: file, line: line)
+        runHook(
+            identifier, at: .top, onShownScreen: true, expecting: text, finishWithin: finishWithin, file: file,
+            line: line)
     }
 
     /// Runs the UI-test hook whose button has `identifier`, on the screen shown now, and follows the run its tap began
@@ -607,7 +613,8 @@ extension XCUIApplication {
     /// way it can go wrong fails as itself:
     ///
     /// 1. the button, revealed as a form row (`position`, `.top`, `.below` or `.either`, which every caller names, so
-    ///    the check for a row under the top bar applies), must be enabled ("stayed disabled": another action still working);
+    ///    the check for a row under the top bar applies; waited for if absent unless `onShownScreen` says its screen
+    ///    is shown, as `reveal` does), must be enabled ("stayed disabled": another action still working);
     /// 2. its value, the number of hook runs started so far, is read; then one tap;
     /// 3. a report of a later run of this hook must appear: the hook reports `started` before it awaits anything, so
     ///    none means the tap did not reach the action ("did not start it", with the button's frame in the tree);
@@ -616,11 +623,12 @@ extension XCUIApplication {
     ///
     /// The waits (10 s to start; `finishWithin`, 20 s unless the caller names more, to end) are hang guards, not
     /// estimates: every slower answer is named by its phase. A caller whose hook does more than one step's work names
-    /// its own (`SyncConflictTests`' first rename also enrols the other device, and kept the 30 s it had). Nothing is
-    /// tapped twice.
+    /// its own: a launch's first peer hook that edits also enrols the other device and syncs it twice, and takes 30 s
+    /// (`SyncConflictTests`' first rename kept the 30 s it had; `QuarantineTests` and the tour's parts 1, 2 and 9 do
+    /// the same). Nothing is tapped twice.
     func runHook(
-        _ identifier: String, at position: FormPosition, expecting text: String, finishWithin: TimeInterval = 20,
-        file: StaticString = #filePath, line: UInt = #line
+        _ identifier: String, at position: FormPosition, onShownScreen: Bool = false, expecting text: String,
+        finishWithin: TimeInterval = 20, file: StaticString = #filePath, line: UInt = #line
     ) {
         guard position != .outsideForm else {
             XCTFail(
@@ -628,7 +636,8 @@ extension XCUIApplication {
                 line: line)
             return
         }
-        let button = reveal(identifier, as: .button, at: position, file: file, line: line)
+        let button = reveal(
+            identifier, as: .button, at: position, onShownScreen: onShownScreen, file: file, line: line)
         guard waitUntilEnabled(button, timeout: 15) else {
             failShowingHookStatus(
                 "\(identifier) stayed disabled: the app is still busy with something else", tree: "run \(identifier)",

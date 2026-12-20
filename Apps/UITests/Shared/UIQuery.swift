@@ -1,4 +1,5 @@
 import XCTest
+import os
 
 /// The element types the UI tests have seen their identifiers on, so that a lookup names a type rather than asking for
 /// any element (docs/04-test-plan.md §5, "a lookup names the element type it expects").
@@ -9,10 +10,16 @@ import XCTest
 /// queries were a third of all the time the iOS UI tests spent, and most of the "Timed out while evaluating UI query"
 /// stalls on a slow simulator. The helpers whose target is a button by contract (`tap`, `openScreen`, ...) and `enter`
 /// name their type outright. Any other lookup by identifier (`XCUIApplication.element(_:)`) uses the type the
-/// identifier was first seen with in this test process, learnt from a snapshot the helpers take anyway
+/// identifier was first seen with in this test, learnt from a snapshot the helpers take anyway
 /// (`XCUIApplication.details(of:)`), and asks for any element only for an identifier not seen yet. The first sighting
-/// wins: an identifier's type does not change while the app runs, and the type is the platform's own (a container is
-/// `other` on iOS and `group` on macOS), since the table lives in the test process of one platform.
+/// wins within a test, and the type is the platform's own (a container is `other` on iOS and `group` on macOS), since
+/// the table lives in the test process of one platform.
+///
+/// What a test learns lasts no longer than the test (docs/04-test-plan.md §5): the table is emptied as each test
+/// starts (`ForgetTypesAtEachTest`), so a type seen in one test, on a launch of the app that has ended, decides no
+/// lookup of another, and no test's outcome depends on which tests ran before it in the same runner. The observer is
+/// registered on first use of the table, not in each class's `setUp`, so a class that forgets to call it cannot keep
+/// an earlier test's types: the test running then started with the table empty, and every later one is told.
 @MainActor
 enum ElementTypes {
     /// The types worth remembering: an element a test looks for by identifier. Containers that hold a whole screen
@@ -22,18 +29,50 @@ enum ElementTypes {
         .cell, .other, .group, .popUpButton, .menuButton, .radioButton, .segmentedControl, .slider, .stepper,
     ]
 
-    private static var seen: [String: XCUIElement.ElementType] = [:]
+    /// The table. It is behind a lock of its own, not the main actor, so that `forget()` is safe from whatever thread
+    /// XCTest tells its observers on: the lookups run on the main actor, and XCTest does not promise the observer
+    /// callbacks are isolated to it. The lock holds only `Sendable` values (identifiers and element types, never an
+    /// element or a snapshot), so nothing that is not `Sendable` crosses it, and the strict-concurrency checker can
+    /// see that.
+    nonisolated private static let seen = OSAllocatedUnfairLock(initialState: [String: XCUIElement.ElementType]())
 
-    /// The type `identifier` was first seen with, or `nil` if it has not been seen in this test process.
+    /// The observer that empties the table as each test starts, registered with XCTest once, on first use (a static
+    /// constant's initialiser runs once, here on the main actor), and kept here so that it lives as long as the
+    /// process whatever the observation centre does with its own reference.
+    private static let forgetsAtEachTest: ForgetTypesAtEachTest = {
+        let observer = ForgetTypesAtEachTest()
+        XCTestObservationCenter.shared.addTestObserver(observer)
+        return observer
+    }()
+
+    /// The type `identifier` was first seen with, or `nil` if it has not been seen in this test.
     static func type(of identifier: String) -> XCUIElement.ElementType? {
-        seen[identifier]
+        _ = forgetsAtEachTest
+        return seen.withLock { $0[identifier] }
     }
 
     /// Remembers the type of the element `snapshot` describes, under its identifier, unless one is remembered already.
     static func learn(from snapshot: XCUIElementSnapshot) {
         let identifier = snapshot.identifier
-        guard !identifier.isEmpty, seen[identifier] == nil, learnable.contains(snapshot.elementType) else { return }
-        seen[identifier] = snapshot.elementType
+        let type = snapshot.elementType
+        guard !identifier.isEmpty, learnable.contains(type) else { return }
+        _ = forgetsAtEachTest
+        seen.withLock { seen in
+            if seen[identifier] == nil { seen[identifier] = type }
+        }
+    }
+
+    /// Forgets every type learnt: called as each test starts, from any isolation.
+    nonisolated static func forget() {
+        seen.withLock { $0.removeAll() }
+    }
+}
+
+/// Empties `ElementTypes`' table as each test case starts. Its one callback touches nothing but that table's lock
+/// (`ElementTypes.forget()`, `nonisolated`), so it is correct whichever thread or actor XCTest calls it on.
+private final class ForgetTypesAtEachTest: NSObject, XCTestObservation {
+    func testCaseWillStart(_ testCase: XCTestCase) {
+        ElementTypes.forget()
     }
 }
 
