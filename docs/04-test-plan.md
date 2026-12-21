@@ -264,8 +264,8 @@ with password re-entry, import of 1PUX/CSV fixtures.
   `Section`, which keeps the report rows' own identifiers) was never hittable on iOS, though in full view and enabled,
   so the export report's Save File… and Lock buttons sit in a section of their own, and the form scrolls to them when
   the report appears. Every test sets its `executionTimeAllowance` with `allowance(600)`, which `app:test` turns on
-  (`-test-timeouts-enabled YES`, a default and a ceiling of 600 s), so a hang fails that test with a report, and which
-  it measures each run against (§5.2). A text expected below the fold (an export's report) is scrolled to as well.
+  (`-test-timeouts-enabled YES`, a default and a ceiling of 600 s), so a hang fails that test with a report
+  (§5.2). A text expected below the fold (an export's report) is scrolled to as well.
 - **A tap that starts work is followed through the app's report of it.** The UI-test hooks change the app's state some
   time after the tap, so a test that waited for a text to change could not tell a tap that missed from a hook still
   running or one that failed, and failed the same way, late, for all three. Every Debug-only button that drives
@@ -2224,7 +2224,8 @@ leg, and the strict build's skip on compilers older than Swift 6.2, were dropped
   iOS UI tests split over four legs that run side by side, because one simulator running them all took longer than a
   job may: the tour; `ImportExportTests`; `VaultSharingTests` and `DeviceRevocationTests`; and the rest (the other
   three groups skipped, so a new class lands there), each passed to `app:test` as comma-separated `--only-testing` or
-  `--skip-testing` identifiers, each with a job limit of its tests' allowances, a build and headroom. The last leg
+  `--skip-testing` identifiers, each with a job limit of its typical total (a build, the simulator's boot and its tests
+  at their typical durations) plus headroom, not of the sum of its tests' allowances (§5.2). The last leg
   also makes the AutoFill Settings attempt, marked `continue-on-error`. An iOS leg boots its
   simulator and waits for the boot to finish (`simctl bootstatus -b`) before testing, because a UI-test runner
   started on a half-booted device dies before any test runs. When a leg fails, `app:diagnose` prints its
