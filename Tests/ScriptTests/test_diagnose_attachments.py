@@ -344,10 +344,33 @@ class DiagnoseAttachmentsTests(unittest.TestCase):
         self.assertNotIn("Traceback", output)
 
     def test_an_unexpected_error_ends_in_a_warning_and_success(self):
-        # JSON nested past Python's recursion limit raises RecursionError, which nothing else expects.
+        # The error is injected, not provoked by an input: which inputs raise something the helper does not expect
+        # changes with Python and the machine (3.14 and later bound recursion by the stack they have, so JSON nested
+        # 100,000 deep is a RecursionError under a small stack and an ordinary ValueError under a larger one). The
+        # helper runs as the script it is, with a json.load that raises.
+        self.manifest([])
+        wrapper = (
+            "import json, runpy, sys\n"
+            "def load(handle):\n"
+            "    raise LookupError('injected')\n"
+            "json.load = load\n"
+            "sys.argv = sys.argv[1:]\n"
+            "runpy.run_path(sys.argv[0], run_name='__main__')\n"
+        )
+        result = subprocess.run(
+            [sys.executable, "-I", "-B", "-c", wrapper, HELPER, self.export, "macOS"],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            result.stdout, "::warning::macOS: the attachment helper stopped on an unexpected LookupError\n"
+        )
+
+    def test_a_deeply_nested_manifest_ends_in_a_warning_and_success(self):
+        # Whichever error this Python raises for it, the step ends in one warning.
         self.write("manifest.json", b"[" * 100000)
         output = self.run_helper()
-        self.assertIn("::warning::macOS: the attachment helper stopped on an unexpected RecursionError", output)
+        self.assertRegex(output, r"\A::warning::macOS: [^\n]+\n\Z")
 
     def test_jpeg_and_heic_pictures_are_skipped_whatever_their_names(self):
         self.write("photo.bin", b"\xff\xd8\xff\xe0" + b"\0" * 64)
