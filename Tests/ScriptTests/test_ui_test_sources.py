@@ -1,4 +1,4 @@
-"""What the UI tests' sources and the app-tests job must hold for app:test's duration report and app:screenshots to be
+"""What the UI tests' sources and the app-tests job must hold for app:test's allowances and app:screenshots to be
 right, read from the files as they are (docs/04-test-plan.md §5.1, §5.2).
 
 These are not UI tests: nothing here can build or run Swift. They check the shape the scripts rely on, which a Swift
@@ -8,8 +8,8 @@ compiler would accept either way:
   beginning the part its name says, so XCTest (which runs a class's tests in the order of their names) runs them in
   numeric order and a tenth part runs after the ninth (review of PR #33, I5); and no screen name is captured twice
   across the tour, which `Screens.capture` checks only within a part and app:screenshots only after a capture (I2);
-- an allowance is set only through `allowance(_:)`, which prints it for test-durations.py, and none above app:test's
-  600 s ceiling (M1);
+- an allowance is set only through `allowance(_:)`, which refuses one above app:test's 600 s ceiling or not a whole
+  number of minutes, and every call names its number as an integer literal (M1);
 - the app-tests job prints its diagnosis when a leg is cancelled, as one that runs into its timeout is (L3)."""
 
 import json
@@ -97,8 +97,8 @@ class TourPartTests(unittest.TestCase):
 
 class AllowanceTests(unittest.TestCase):
     def test_only_allowance_sets_an_execution_time_allowance(self):
-        """test-durations.py measures a run against the allowance the test printed, and only `allowance(_:)` prints
-        one: a test that set `executionTimeAllowance = 300` itself would be measured against the 600 s default."""
+        """Only `allowance(_:)` sets one, so its checks (the ceiling, whole minutes) hold for every test: a test that
+        set `executionTimeAllowance = 3000` itself would be clamped to 600 s by xcodebuild, quietly."""
         writers = []
         for path in swift_files():
             for number, line in enumerate(read(path).splitlines(), start=1):

@@ -250,9 +250,8 @@ jobs:
       # is retried once, and each test that passed only on its retry is reported (a `Flaky test` annotation, a section
       # of the job summary, TestResults/flaky-tests.txt in the artifact below); the leg passes then only for a test the
       # known-flakes list names with its root-cause branch: a flaky test is a bug to fix at its root cause (CLAUDE.md,
-      # "Flaky tests are bugs"). Each test's duration is set against its allowance (a `UI test near its allowance`
-      # warning above a third of it, a table in the job summary, TestResults/test-durations.txt): a test drifting
-      # towards its allowance is split or made to do less (docs/04-test-plan.md §5.2).
+      # "Flaky tests are bugs"). A test drifting towards its allowance is split or made to do less (docs/04-test-plan.md
+      # §5.2).
       - name: mise run app:test ${{ matrix.platform }}
         env:
           PLATFORM: ${{ matrix.platform }}
@@ -277,8 +276,8 @@ jobs:
         continue-on-error: true
         run: mise run app:test ios --only-testing WatchwordUITests/AutoFillSettingsTests
 
-      # TestResults holds each scheme's bundle and xcodebuild log, flaky-tests.txt, test-durations.txt, and the raw test
-      # tree flaky-tests.txt was read from (<platform>.tests.json) with xcresulttool-version.txt.
+      # TestResults holds each scheme's bundle and xcodebuild log, flaky-tests.txt, and the raw test tree
+      # flaky-tests.txt was read from (<platform>.tests.json) with xcresulttool-version.txt.
       - name: Upload result bundles
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -1514,7 +1514,7 @@ skipped this step kept adding bugs to the mechanisms they introduced; rounds tha
   `screenshots.yml` and `ci.yml`'s `Required checks`, and the supply-chain gates themselves (`audit:actions`, the adversarial-suite check,
   `audit:mise-pins`, `assert-no-dependencies.sh` with its `Apps/project.yml` allowlist, `assert-unsafe-confined.sh`'s
   test-hook check, the app tasks' resolved-package
-  check, `app:release` and `app:test`'s retry, flaky-test report and duration report (with what it relies on in the
+  check, `app:release` and `app:test`'s retry and flaky-test report (with what it relies on in the
   UI tests' sources: allowances, the tour's part names), `ci:gate`'s `--repeat`, the package tests' re-run
   of failed tests (`rerun.sh`, `rerun.py`) and the suite check across it, `test:mutate`,
   `cloud-setup.sh`), each run
