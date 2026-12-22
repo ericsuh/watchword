@@ -318,6 +318,28 @@ milestone 6 what is still open (a Mac run of the `URLSession` adapter, configuri
 the report UI). §14.1 describes import and export through the session and the encrypted archive as built; milestone 7
 lists what is open (file protection and the screens, Credential Exchange, restoring an archive's vaults as vaults).
 
+### The core and platform services (ADR 0012)
+
+`docs/adr/0012-platform-ports-and-linux-ci.md` is the decision and its `-guide.md` the exact rules (D1 to D8). The
+modules it adds and renames, the checks that enforce it and the Linux CI jobs are **not built yet**; the pull request
+that builds each updates this file. These rules bind new code now, and a change may not move old code away from them:
+
+- **The core** is every module but `WatchwordPlatform`, `SecureMemory` and `WatchwordTestSupport`. It carries no
+  platform conditional: no `#if` but `#if DEBUG` around a test seam, and no `#available`.
+- **Effects only through ports**, passed as parameters or constructor arguments: no container, singleton or global. A
+  default argument may supply a system clock, random source or identifier, never a platform service.
+- **Decisions live in the core**: vault reads and writes, sync, sharing, auto-lock, hygiene. Services and `Apps/`
+  perform and translate. A bug that a core test on Linux could have caught belongs in the core.
+- **Ports are thin**: the fewest operations the platform must supply. Validation, ordering, conditional writes and
+  retries are written once, in the core.
+- **Write as if it will be verified** (D8.6): total functions and typed errors, deterministic output, types that rule
+  out invalid states, named invariants, explicit state machines, laws as property tests, bounded loops, no reflection.
+- **Primitives are used directly**, never injected: `SecureMemory`'s portable API, `Crypto`, Foundation's value types.
+  The list is closed (D8.2).
+- **A new port that a platform implements comes with a contract**: one shared suite that every implementation (test
+  doubles aside) runs, as `SyncTransportContract` does. What an implementation cannot meet is declared with its reason,
+  never skipped.
+
 ### `WatchwordHygiene` invariants
 
 - Only five hexadecimal characters of a password's SHA-1 ever leave the device, in
@@ -1348,9 +1370,14 @@ directions are tested; keep both when adjusting constants.
   classifies the call; keep that form.
 - `WatchwordMatching` deliberately does not import AuthenticationServices; it mirrors
   `ASCredentialServiceIdentifier` with its own `ServiceIdentifier` so the logic is testable under
-  plain `swift test`. Keep core modules platform-independent; adapters belong in `Apps/`.
+  plain `swift test`. Keep core modules platform-independent (ADR 0012); adapters belong in `WatchwordPlatform`, and
+  only UI and OS glue in `Apps/`.
 - Doc comments cite the requirement or architecture section that motivates the code. Follow that —
   the "why" is load-bearing here, and `docs/` is updated in the same PR as the behaviour it describes.
+- **ADRs come in two files** (`docs/adr/0012-*` is the model). `NNNN-name.md` is for people and short: the bottom line
+  first, then the problems and the proposed solutions, then further detail. `NNNN-name-guide.md` is for models: exact
+  rules, names, checks and rejected alternatives. A small ADR needs only the first. Neither records its own drafts and
+  reviews, and nor does a commit message or pull request description: they describe the change as it stands.
 - British spelling in prose and comments (normalisation, zeroisation); American in API names
   (`normalize`, `HostNormalizer`).
 - swift-format with `.swift-format` is a CI gate: 120-column lines, 4 spaces, ordered imports,

@@ -4770,7 +4770,7 @@ fuzz target. The adversarial areas are "encrypted Watchword archive" and "interc
 ## 15. Module and target layout
 
 ```
-Package.swift (SwiftPM, tools 6.0, Swift 6 language mode)
+Package.swift (SwiftPM, tools 6.2, Swift 6 language mode)
   Sources/WatchwordModel        pure data types, Codable/CBOR, scopes, fields
   Sources/WatchwordMatching     host normalisation, scope scoring, shadowing
   Sources/WatchwordGenerator    password / passphrase / PIN generation, entropy
@@ -4813,10 +4813,13 @@ Fuzz/ (a package of its own, depending on this one by path; nothing in it reache
   Corpus/<target>               committed seed inputs
 ```
 
-Ports (protocols) injected into the core: `KeychainStore`, `BiometricGate`, `RandomSource`,
-`Clock`, `HTTPClient`, `SyncTransport`, `CredentialIdentityPublisher`, `FileAccess`. Milestone 2
-has `RecordStore`, `KeychainStore`, `BiometricGate` and `WallClock`; randomness is an injected
-`RandomNumberGenerator`. The device registry adds `DeviceKeyStore` (this device's signing key:
+The layout above is the tree as built. ADR 0012 (`adr/0012-platform-ports-and-linux-ci.md`) will move the SQLite and
+file adapters out of the core modules into service modules of their own, and test every implementation of a port against
+one shared contract.
+
+Ports (protocols) injected into the core: milestone 2 has `RecordStore`, `KeychainStore`, `BiometricGate` and
+`WallClock`; randomness is an injected `RandomNumberGenerator`. The device registry adds
+`DeviceKeyStore` (this device's signing key:
 `KeychainDeviceKeyStore` in software, `FakeDeviceKeyStore` in tests, a Secure Enclave adapter to come). Milestone 3 adds `SyncTransport`, `SyncKeyring`, `RecordMerger` and `SyncStateStore`,
 with `InMemorySyncTransport`, `FileSyncTransport` and `InMemorySyncStateStore` in the module and the fakes
 (`FakeSyncKeyring`, `FakeItemMerger`, `SyncTestClient`, `SimulatedServer`) in `WatchwordTestSupport`; the

@@ -118,3 +118,9 @@ commits and `Package.resolved` updated together.
 - macOS 27, Xcode 27: `mise run test` (361 Swift Testing tests, after merging milestone 3's vault side), `build:strict`, `lint`, `audit` (with negative
   checks: linking `CryptoExtras` unconditionally, changing a pin, and a version range each fail it), and `app:build` for
   iOS and macOS, with the app binaries checked for BoringSSL symbols (none). The Xcode 16.4 leg runs in this PR's CI.
+
+## Amendment (2026-12-10, ADR 0012): Linux in CI, with SQLite
+
+Not built yet. CI will run the package tests on Linux too, and Linux test builds will also link SQLite, both from tools
+pinned through mise. Neither reaches an Apple build, and "still Mac-only: the SQLite stores" above stops holding then.
+What a Linux pass proves does not change: the logic, not the CryptoKit, CommonCrypto and SQLite that ship.
