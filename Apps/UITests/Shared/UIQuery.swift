@@ -155,7 +155,7 @@ extension XCTestCase {
             XCTFail(
                 "allowance(\(seconds)) is not a whole number of minutes from 60 to \(Int(Self.maximumAllowance)) s, "
                     + "app:test's ceiling: XCTest rounds up to a minute, and a test that needs more is split, never "
-                    + "given more (docs/04-test-plan.md §5.2)", file: file, line: line)
+                    + "given more (04-test-plan.md §5.2)", file: file, line: line)
             return
         }
         executionTimeAllowance = seconds

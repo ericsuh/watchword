@@ -15,8 +15,9 @@ Apple SDK boundary described in `09-cloud-sessions.md` §1.
   Xcode MCP server, and every Apple framework. The only environment in which the `app-tests`,
   XCUITest and AutoFill suites can run at all.
 - **Remote/Linux session** (cloud session, `claude --cloud`, routines): `swift build`, `swift test`,
-  both test frameworks, the adversarial suite, `-strict-memory-safety` and `swift format` — the four
-  `ci.yml` jobs that `.github/scripts/cloud-verify.sh` reproduces. No Apple SDKs, ever.
+  both test frameworks, the adversarial suite and `-strict-memory-safety` — what `ci.yml` runs on
+  Linux, and `.github/scripts/cloud-verify.sh` reproduces — and `swift format`, which `ci.yml` runs in
+  its Mac package job only. No Apple SDKs, ever.
 
 | Milestone | Remote/Linux with no loss of verification | Needs a Mac, and for what |
 | --- | --- | --- |
@@ -57,7 +58,8 @@ Four rules this split implies, all of which outlive the milestones they came fro
   (macOS 26), a dedicated adversarial-suite job, a strict-memory-safety job, formatting lint, and
   an Xcode app-test job that activates when the app project lands. (Amended 2026-12-10: the package tests run on
   Xcode 27.0 / macOS 27 only. The owner dropped Xcode 16 and Swift 6.0/6.1, and both manifests declare
-  `swift-tools-version: 6.2`, the lowest that excludes them and still builds under CodeQL's default setup.)
+  `swift-tools-version: 6.2`, the lowest that excludes them and still builds under CodeQL's default setup. The jobs
+  as they are, on Linux and macOS, are in `04-test-plan.md` §7.)
 - Exit: CI green on the pull request; docs in `docs/`.
 
 ## Milestone 1 — Cryptographic core (done)
@@ -82,7 +84,7 @@ Status: delivered as specified, with these scoping notes.
 - Secure Enclave wrapping of the Secret Key was planned for the Keychain adapter (milestone 2) and was **not built**:
   the adapter stores the Secret Key as a Keychain item of class `WhenPasscodeSetThisDeviceOnly` and nothing more
   (`02-architecture.md` §4; review finding Z107). Open, with the Enclave device key of milestone 3.
-- Crypto tests need CryptoKit and run on the macOS CI matrix; since ADR 0006 they also run on Linux against
+- Crypto tests need CryptoKit and run in CI's Mac package job; since ADR 0006 they also run on Linux against
   swift-crypto, which is evidence about the logic and not about the implementation that ships.
 
 ## Milestone 2 — Local vault and unlock (done)

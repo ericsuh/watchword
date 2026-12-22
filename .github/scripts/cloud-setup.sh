@@ -29,7 +29,7 @@
 # toolchain even though download.swift.org was reachable the whole time.
 set -uo pipefail
 
-readonly FALLBACK_VERSION="6.4.1"   # used only when .swift-version is missing or unreadable
+readonly FALLBACK_VERSION="6.4.0"   # used only when .swift-version is missing or unreadable
 # The second way to install a toolchain, and one this script cannot check: the URL names no version, and no checksum or
 # signer is pinned for it here, yet what it serves is run as root. It is fetched and run only when the verified
 # tarball could not be had *and* WATCHWORD_ALLOW_UNVERIFIED_SWIFTLY=1 says the person accepts that
@@ -58,8 +58,11 @@ readonly MISE_SHA256="02a19e4a5eda23cda916503ad09dbc608a249fe7a7d5686c5a74ff3a7c
 # because GitHub traffic from a session goes through the GitHub proxy, which refuses some requests for repositories
 # not attached to the session (docs/09-cloud-sessions.md §2).
 readonly MISE_URLS="https://mise.jdx.dev/v${MISE_VERSION}/${MISE_ARCHIVE} https://github.com/jdx/mise/releases/download/v${MISE_VERSION}/${MISE_ARCHIVE}"
-# XcodeGen publishes macOS builds only, and there is no Xcode here to use it with.
-readonly MISE_LINUX_DISABLED_TOOLS="xcodegen"
+# XcodeGen publishes macOS builds only, and there is no Xcode here to use it with. Swift: a session uses the toolchain
+# this script verifies against its pinned key (section 4), never a second one from mise. cloud-verify.sh and the
+# environment's variables (docs/09-cloud-sessions.md §2) name the same tools; CI's install-mise.sh does not name swift,
+# because there mise's is the one that builds.
+readonly MISE_LINUX_DISABLED_TOOLS="xcodegen,swift"
 
 mkdir -p "$WORK"
 # /tmp is not a safe place to leave evidence: it can be cleared when a VM boots from the snapshot.
@@ -254,11 +257,13 @@ install_via_tarball() {
     # The signature says who made the archive, not which release it is: the pinned key has signed every Swift release,
     # so whoever serves this URL could answer it with an older toolchain and its signature, known faults included, and
     # pass the check above. The toolchain itself says which it is, and it must be the one that was asked for. One that
-    # is not is treated as one that did not verify: removed, and nothing else tried.
-    local reported
+    # is not is treated as one that did not verify: removed, and nothing else tried. A release whose patch number is 0
+    # calls itself by two numbers (6.4.0 reports `swift-6.4-RELEASE`), which names no other release.
+    local reported short
+    short="swift-${version%.0}-RELEASE"
     reported="$("$ROOT/opt/swift/usr/bin/swift" --version 2>&1)" || reported="${reported:-nothing}"
     case "$reported" in
-        *"(${tag})"*) log "the toolchain reports ${tag}" ;;
+        *"(${tag})"* | *"(${short})"*) log "the toolchain reports ${tag}" ;;
         *)
             log "the verified tarball is not Swift ${version}; it reports: ${reported:-nothing}"
             log "discarding a toolchain that is signed but is not the release that was asked for"

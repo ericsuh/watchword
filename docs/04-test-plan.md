@@ -8,12 +8,12 @@ explicitly, not just its happy path.
 
 | Layer | Framework | Runs where | Target time |
 | --- | --- | --- | --- |
-| Unit and property tests for pure modules | Swift Testing (parameterised tests, tags) | `swift test` on macOS runners, every push | < 2 min |
+| Unit and property tests for pure modules | Swift Testing (parameterised tests, tags) | `swift test`, on Linux in every CI run and on macOS in every run whose Mac jobs run (§7) | < 2 min |
 | Legacy-style and `XCTestCase`-based tests (measure blocks, expectations, UI tests) | XCTest | `swift test` (package) and `xcodebuild test` (apps) | < 5 min |
-| Scenario / integration tests against `VaultSession` with in-memory ports | Swift Testing | `swift test`, every push | < 3 min |
-| Multi-client sync and sharing simulations | Swift Testing | `swift test`, every push (short) + nightly (long, randomised) | 2 min / 30 min |
-| Adversarial security suite | Swift Testing, suites named `Adversarial…`, tag `.adversarial` | dedicated CI job, every push | < 3 min |
-| App UI tests | XCUITest | `xcodebuild test` on macOS and the iOS simulator, every pull request once `Apps/` exists | < 15 min |
+| Scenario / integration tests against `VaultSession` with in-memory ports | Swift Testing | as above | < 3 min |
+| Multi-client sync and sharing simulations | Swift Testing | as above (short), and nightly (long, randomised) | 2 min / 30 min |
+| Adversarial security suite | Swift Testing, suites named `Adversarial…`, tag `.adversarial` | on Linux a step of its own in the `linux` job, in every CI run; on macOS part of the package job's `mise run test`, in every run whose Mac jobs run (§7) | < 3 min |
+| App UI tests | XCUITest | `xcodebuild test` on macOS and the iOS simulator, in every CI run whose Mac jobs run (§7) | < 15 min |
 | Real Keychain round trip | Swift Testing in an app-hosted unit-test bundle (`WatchwordKeychainTests`) | signed, locally on a Mac (`mise run app:test-keychain --team <ID>`); unentitled in CI, where it skips | < 1 min |
 | CloudKit integration | Swift Testing against a development container ("CloudKit transport": the transport contract against the real private database) | a signed host with `WATCHWORD_CLOUDKIT_CONTAINER` set; skipped everywhere else, CI included. The manual `workflow_dispatch` with secrets is not built | < 10 min |
 | Fuzzing of parsers and envelope decoder | libFuzzer via `swift build -sanitize=fuzzer` | nightly | 30 min |
@@ -520,10 +520,9 @@ What keeps it:
 
 ## 6. Adversarial security tests (explicit requirements)
 
-These are mandatory, live in `Tests/WatchwordAdversarialTests` (and later per-module
-`Adversarial*` suites), are tagged `.adversarial`, run in a dedicated CI job, and must fail the
-build. Each bullet is a test or test group that must exist before the corresponding milestone
-closes.
+These are mandatory, live in `Tests/WatchwordAdversarialTests` (and later per-module `Adversarial*` suites), are tagged
+`.adversarial`, run in CI on Linux as a step of their own and on macOS with the package's tests (§7), and must fail the
+build. Each bullet is a test or test group that must exist before the corresponding milestone closes.
 
 ### 6.1 Envelope and crypto
 
@@ -2125,17 +2124,39 @@ CI job reads them.
 
 ## 7. CI implementation
 
-Workflows live in `.github/workflows/` (see `ci.yml` and `security-nightly.yml`). Every step after
-checkout and Xcode selection is a `mise run` task (`mise.toml`, `mise-tasks/`), so each job below
-reproduces locally with the task named in brackets; `mise run check` runs all of them but the app
-tests (its `test` also checks every adversarial suite ran, so it skips the separate adversarial
-run). Every macOS job uses the one supported toolchain, Xcode 27.0 (Swift 6.4) on `xcode-27`: the Xcode 16.4 / macOS 15
-leg, and the strict build's skip on compilers older than Swift 6.2, were dropped on 2026-12-10.
+Workflows live in `.github/workflows/` (see `ci.yml` and `security-nightly.yml`). Every step after checkout and Xcode
+selection is a `mise run` task (`mise.toml`, `mise-tasks/`), so each job below reproduces locally with the task named in
+brackets; `mise run check` runs all of them but the app tests (its `test` also checks every adversarial suite ran, so it
+skips the separate adversarial run) and `ci:swift-version`, which is about CI's compiler and not the code. Every macOS
+job uses the one supported toolchain, Xcode 27.0 (Swift 6.4) on `xcode-27`, and the `linux` job the same release of
+Swift for Linux.
 
-- `package-tests` (`Package tests (Xcode 27 / macOS 27)`): `xcode-27` (macOS 27) with Xcode 27.0; runs the
-  dependency tripwire, `swift build -v` and `swift test --parallel --enable-code-coverage`, fails
-  unless both test frameworks and every adversarial area's suite executed tests, and uploads the log and coverage report as artifacts
-  [`audit:dependencies`, `build`, `test --coverage`]. A failed test is re-run once, alone, and each test that passed
+The Mac jobs (`package-tests` and `app-tests`) are left out of a run that shows they could report nothing new (a ready
+pull request that changes documents only, over a tested commit of `main`; a push to `main` of a tree that was tested,
+over one that was too) and of a draft pull request's run, which cannot let anything merge. The first two also need the
+last scheduled or dispatched run of `main` to have passed. Every Sunday a scheduled run on `main` has all of them.
+`08-repository-hardening.md` §5 has the rule, the evidence each case needs, and who sees that run fail.
+
+- `plan` (`Plan`, Linux): decides that, from the event and the API, and says why. Whatever it cannot show runs
+  everything. Its inline script is tested by `test:scripts` [`Tests/ScriptTests/test_plan_job.py`].
+- `linux` (`Package tests (Linux)`, `ubuntu-24.04`): the portable package on Linux, over swift-crypto's BoringSSL and
+  without the Apple adapters: that its Swift is the pinned release and mise's own, the dependency tripwire, the build,
+  the tests, the security suite as a step of its own (so that a regression in it is visible as its own red step; it
+  fails if any area's suite is missing, any of its tests skipped, or any failed: a failed test is re-run once, alone,
+  for diagnosis only, `adversarial-flaky-tests.txt` names one that then passed, and the job fails either way), the
+  strict build, which is the one place the Linux-only branches of `SecureMemory` are compiled with
+  `-strict-memory-safety`, and the one script test that compiles Swift [`ci:swift-version`, `audit:dependencies`,
+  `build`, `test`, `test:adversarial`, `build:strict`, `test:scripts --only-compiler`].
+- `package-tests` (`Package tests (Xcode 27 / macOS 27)`): `xcode-27` (macOS 27) with Xcode 27.0; every package gate
+  that needs the Apple toolchain, in one job. It checks that Xcode's Swift is the release Linux is pinned to, runs the
+  dependency tripwire, `swift format lint --strict` with the repository `.swift-format`, `swift build -v` and
+  `swift test --parallel --enable-code-coverage`, fails unless both test frameworks and every adversarial area's suite
+  executed tests and no adversarial test was skipped (this is the security suite's one run on macOS, with the suites
+  only an Apple platform builds; a test that cancelled itself with `Test.cancel` would be read as passed, and none
+  does), builds with `-strict-memory-safety` and `-warnings-as-errors`, runs the
+  unsafe-confinement tripwire, and uploads the log and coverage report as artifacts
+  [`ci:swift-version`, `audit:dependencies`, `lint`, `build`, `test --coverage`, `build:strict`, `audit:unsafe`].
+  A failed test is re-run once, alone, and each test that passed
   only then is reported as the app tests' retry reports one (a `Flaky test` annotation, a "Flaky tests (passed only on
   retry)" section in the job summary, `flaky-tests.txt` in the artifact, beside both runs' logs and xUnit files). The
   job passes on such a pass only for a test `mise-tasks/test/known-flakes.txt` names with the branch or issue fixing
@@ -2161,14 +2182,7 @@ leg, and the strict build's skip on compilers older than Swift 6.2, were dropped
   fails closed. The re-run itself has run for real only on Linux (Swift 6.4.1, a package with a failing-once test of
   each framework and an adversarial one, merge-gate review of PR #26, round 4): it is unverified on macOS until a
   macOS `package-tests` leg runs it at this branch's head.
-- `adversarial-tests`: the adversarial suite alone, so that a regression in the security suite is
-  visible as its own red check; fails if any area's suite is missing, any of its tests skipped, or any failed: a
-  failed test is re-run once, alone, for diagnosis only (`adversarial-flaky-tests.txt` names one that then passed),
-  and the job fails either way [`test:adversarial`].
-- `strict-memory-safety`: builds with `-Xswiftc -strict-memory-safety -Xswiftc -warnings-as-errors`
-  on Xcode 27, then runs the unsafe-confinement tripwire, proving no unsafe constructs
-  outside `SecureMemory` [`build:strict`, `audit:unsafe`].
-- `lint`: `swift format lint --strict` with the repository `.swift-format`, then the script tests
+- `scripts` (`Scripts and audits`, Linux): the script tests, all but the one that needs a compiler
   (`Tests/ScriptTests`, Python `unittest`): `screenshots-index.py` over made-up exports (a complete set; a missing,
   blank or non-PNG picture; a tour that stopped; the wrong appearance; names, captions and paths a test run should
   not be able to smuggle through; the BMP reader), the `app:screenshots` task with stand-ins for `mise`, `xcrun`
@@ -2178,7 +2192,16 @@ leg, and the strict build's skip on compilers older than Swift 6.2, were dropped
   2026-11-17 (`06-adversarial-review.md` §Z) the script tests also hold the supply-chain gates themselves, each run
   as it is in a scratch directory: `audit:actions` over every spelling of `uses:` a grep did not read; the
   adversarial-suite check over logs in which a suite is missing, skipped, or named only inside another's name;
-  `audit:mise-pins`; the dependency tripwire with a stand-in `swift` (the `Apps/project.yml` allowlist over each
+  `audit:mise-pins`; `install-mise.sh` with a tarball that is not the pinned one (refused before anything of it is
+  unpacked) and the settings it leaves for the rest of the job, as a whole; `audit:mise-lock` over a lock whose Swift
+  entry is only a URL, names macOS or disagrees with the pin, or that holds a kind of table the audit has no rule for;
+  `ci:swift-version` with each platform's banner, and with a Swift that is not the one mise installed; `ci.yml` as a
+  whole (`test_ci_workflow.py`: what each job runs, under which condition and with how much time; that no checkout in
+  any workflow leaves the job's token behind; that nothing but `install-mise.sh` changes how mise installs; that every
+  script-test module runs in one job, asked of `test:scripts` itself; and that no Swift file, manifest or
+  `Apps/project.yml` names in a string a document that a pull request may change alone); every gate of
+  `cloud-verify.sh`; the
+  dependency tripwire with a stand-in `swift` (the `Apps/project.yml` allowlist over each
   planted bypass, and a manifest that reads its environment or leaves Swift 6 mode); the app tasks with a stand-in
   `xcodebuild` that checks packages out with real git (no build unless the checkouts are the pinned commits,
   unchanged; every call given the source-packages directory; a Release product holding a Debug-only marker; the retry
@@ -2219,18 +2242,21 @@ leg, and the strict build's skip on compilers older than Swift 6.2, were dropped
   of its own (`mutant-<n>-<name>.*`, n its place in the file), and names equal ignoring case refused); and
   `cloud-setup.sh` with stand-ins for `curl` and `gpg` (a tarball that does not verify installs nothing and tries
   nothing else). The tests also compile the fuzz fallback's time rules with `swiftc` beside a stand-in target on a
-  fake clock (§6.8; the one script test that needs a compiler, skipped without one except under GitHub Actions), and
+  fake clock (§6.8; the one module that needs a compiler, so it runs in `linux`; without a flag and without a compiler
+  it is skipped, except under GitHub Actions), and
   run `ci:gate fuzz` against a stand-in `mise` (the failure summary carries the lines that name a slow or hung input,
-  and those that sort the targets into findings, refusals and crashes). The job then runs the three audits that need
-  no build, the last failing on a known-flakes entry more than 14 days old [`lint`, `test:scripts`, `audit:actions`,
-  `audit:mise-pins`, `audit:known-flakes`].
+  and those that sort the targets into findings, refusals and crashes). The job then runs the audits that need no
+  compiler, the last failing on a known-flakes entry more than 14 days old [`test:scripts --without-compiler`,
+  `audit:actions`, `audit:mise-pins`, `audit:mise-lock`, `audit:unsafe`, `audit:known-flakes`]. No CI job runs the
+  script tests on macOS, whose bash is 3.2 and `python3` Xcode's 3.9; `mac-run.yml`'s `lint` gate does.
 - `app-tests`: `xcodebuild test` for the macOS app and the iOS simulator on `xcode-27`: one leg for macOS, and the
   iOS UI tests split over four legs that run side by side, because one simulator running them all took longer than a
   job may: the tour; `ImportExportTests`; `VaultSharingTests` and `DeviceRevocationTests`; and the rest (the other
   three groups skipped, so a new class lands there), each passed to `app:test` as comma-separated `--only-testing` or
   `--skip-testing` identifiers, each with a job limit of its typical total (a build, the simulator's boot and its tests
   at their typical durations) plus headroom, not of the sum of its tests' allowances (§5.2). The last leg
-  also makes the AutoFill Settings attempt, marked `continue-on-error`. An iOS leg boots its
+  also makes the AutoFill Settings attempt, marked `continue-on-error`. The macOS leg and the `ImportExportTests` leg,
+  the two with room, also build their app's Release configuration (`app:release`, below). An iOS leg boots its
   simulator and waits for the boot to finish (`simctl bootstatus -b`) before testing, because a UI-test runner
   started on a half-booted device dies before any test runs. When a leg fails, `app:diagnose` prints its
   result bundle's summary, runner logs and crash reports into the job log, and last of all each failed test's
@@ -2269,16 +2295,16 @@ leg, and the strict build's skip on compilers older than Swift 6.2, were dropped
   list is unproven on iOS until the simulator legs pass with it. A flaky test
   is a bug, fixed at its root cause and checked by repetition with
   no retry (`app:test --repeat`, or `mac-run.yml`'s `repeat`). A retry can double a failing test's time within the
-  leg's limit. The package jobs re-run a failed test once too (`package-tests` above). The job no longer skips: a
+  leg's limit. The package tests re-run a failed test once too (`package-tests` above). The job no longer skips: a
   missing `Apps/project.yml` fails `app:generate` [`app:test macos`, `app:test ios`]. The macOS scheme includes the app-hosted
   `WatchwordKeychainTests` bundle, unentitled, so it compiles and its round trip skips; the signed
   run is local only (`app:test-keychain`, §6.2), because CI has no provisioning profile.
-- `release-build`: both apps in the Release configuration, which no other job compiles, one leg each for macOS and
-  the iOS simulator. The task fails on a build error and then if the app bundle or its embedded AutoFill extension
-  contains the text of a Debug-only UI-test facility (`--uitest`, `WATCHWORD_UITEST_PASSWORD`, the Settings section
-  and the "Lock now" button): the evidence that the `--uitest` switch of §5 does not ship. Each marker must still be
-  in the sources, and a script test holds that each is used only inside `#if DEBUG`. The same search must find one
-  literal the app always compiles in (the positive control), or it has shown nothing. Not yet run on a Mac
+- The Release configuration, a step of two `app-tests` legs: both apps, macOS and the iOS simulator, in the
+  configuration nothing else compiles. The task fails on a build error and then if the app bundle or its embedded
+  AutoFill extension contains the text of a Debug-only UI-test facility (`--uitest`, `WATCHWORD_UITEST_PASSWORD`, the
+  Settings section and the "Lock now" button): the evidence that the `--uitest` switch of §5 does not ship. Each marker
+  must still be in the sources, and a script test holds that each is used only inside `#if DEBUG`. The same search must
+  find one literal the app always compiles in (the positive control), or it has shown nothing
   [`app:release macos`, `app:release ios`].
 - `security-nightly.yml`: scheduled fuzzing, long randomised sync simulations and the action
   pinning audit again [`fuzz`, `test:long`, `audit:actions`].
@@ -2301,9 +2327,11 @@ leg, and the strict build's skip on compilers older than Swift 6.2, were dropped
   holds or is inside the checkout, its git directory or a worktree (`mise-tasks/test/mutate.py` has the rest, and the
   measurements behind the default of half the cores).
 
-- `required` (`Required checks`): needs every job above and fails unless each succeeded. Branch
+- `required` (`Required checks`; `Draft checks` for a draft and `Branch checks` for a pull request into a branch other
+  than `main`): needs every job above and fails unless each succeeded, or `plan` succeeded and left the Mac jobs out and
+  each is listed as skipped. Branch
   protection requires this one check (`08-repository-hardening.md` §5), so every job above blocks a
-  merge, including every package-test, app-test and release-build leg, and a runner bump or a regrouping
+  merge, including every app-test leg, and a runner bump or a regrouping
   that renames a matrix leg needs no protection change. Legs are judged one by one from the API listing of the run
   attempt's jobs, not from `needs.*.result`, which read `success` for a matrix job with a leg cancelled before it ran
   (`06-adversarial-review.md` Z119); a leg not finished, not listed or not expected fails it. Its inline script is
@@ -2314,5 +2342,5 @@ leg, and the strict build's skip on compilers older than Swift 6.2, were dropped
   screenshot tour (§5.1) on the iOS simulator and macOS, uploads each set and its one-PNG contact sheet as
   artifacts, writes the index to the job summary, and creates or updates one comment on the pull request linking
   to them [`app:screenshots ios`, `app:screenshots macos`]. Its controls are in `07-supply-chain.md` §3.2, and its
-  two inline scripts are tested by `test:scripts` in the `lint` job. It is not part of `required` and must not be
+  two inline scripts are tested by `test:scripts` in the `scripts` job. It is not part of `required` and must not be
   added to branch protection.

@@ -10,8 +10,8 @@
 # never be listed: a re-run never passes a security test.
 #
 # An entry counts for 14 days from its date (UTC). After that a retried pass of the test fails the run, and so does
-# `mise run audit:known-flakes` (the `lint` job), until the root cause is fixed and the line removed, or the line is
-# renewed with a reason: `<test identifier> <root cause> added=YYYY-MM-DD renewed=YYYY-MM-DD <why it is not fixed yet>`
-# (a later renewal replaces the date and the reason).
+# `mise run audit:known-flakes` (ci.yml's `scripts` job), until the root cause is fixed and the line removed, or the
+# line is renewed with a reason, which a later renewal replaces with its date:
+# `<test identifier> <root cause> added=YYYY-MM-DD renewed=YYYY-MM-DD <why it is not fixed yet>`.
 WatchwordSyncTests.LongRunningItemMergeLawTests/randomHistories(_:) claude/flake-item-merge-law-note added=2026-12-09
 WatchwordSyncTests.LongRunningSyncSimulationTests/convergence(_:) claude/flake-sync-simulation-copy-precondition added=2026-12-09

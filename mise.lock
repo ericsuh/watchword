@@ -43,6 +43,18 @@ url = "https://github.com/cli/cli/releases/download/v2.92.0/gh_2.92.0_macOS_amd6
 url_api = "https://api.github.com/repos/cli/cli/releases/assets/407353532"
 provenance = "github-attestations"
 
+[[tools.swift]]
+version = "6.4.0"
+backend = "core:swift"
+specifiers = ["6.4.0"]
+
+[tools.swift.options]
+swift_platform = "ubuntu24.04"
+
+[tools.swift."platforms.linux-x64"]
+checksum = "blake3:973a36bb65e06bcf8b0b9219c7b8ae2df3722572d9ccb9e458a9f6760cbe3bf1"
+url = "https://download.swift.org/swift-6.4.0-release/ubuntu2404/swift-6.4.0-RELEASE/swift-6.4.0-RELEASE-ubuntu24.04.tar.gz"
+
 [[tools.xcodegen]]
 version = "2.46.0"
 backend = "aqua:yonaskolb/XcodeGen"

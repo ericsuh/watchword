@@ -7,9 +7,10 @@
 #USAGE flag "--known-flakes <file>" help="The tests whose pass on the re-run may leave the task green (default mise-tasks/test/known-flakes.txt); any other, and every adversarial test, fails it"
 #USAGE flag "--no-retry" help="Do not re-run the tests that failed: one run, its result"
 #
-# The package-tests CI job. Both frameworks must keep executing tests, not merely compiling (CLAUDE.md, "Tests"), so
-# the captured output is checked for evidence of each, and for every adversarial area's suite (as `test:adversarial`
-# does), which lets `check` skip a second run of that suite.
+# A step of ci.yml's `package-tests` (macOS) and `linux` jobs. Both frameworks must keep executing tests, not merely
+# compiling (CLAUDE.md, "Tests"), so the captured output is checked for evidence of each, and for every adversarial
+# area's suite (as `test:adversarial` does), and no adversarial test may have been skipped. So the security suite is held
+# to the same here as when it runs alone: on macOS this is its only run in CI, and `check` needs no second one.
 #
 # A test that fails is run once more, alone (rerun.sh, rerun.py), and every test that passed only then is reported: a
 # `Flaky test` annotation, a job-summary section and the --flaky-file list. The task passes then only if each such
@@ -77,3 +78,8 @@ grep -Eq "\[[0-9]+/[1-9][0-9]*\] Testing [A-Za-z]+Tests\.|Test Case .* passed|Ex
 # shellcheck source=adversarial-suites.sh
 source "$here/adversarial-suites.sh"
 check_adversarial_suites "$log" ${retry_log:+"$retry_log"}
+
+# A suite of disabled tests still reports as passed, so a skipped test is looked for on its own. The console names a
+# skipped test by its title alone, and tests of other targets may be skipped (the Keychain round trip, which needs a
+# signed process), so this reads the xUnit file, which names each test's target.
+python3 -I -B "$here/rerun.py" skipped --xunit "${log%.log}.xunit.xml" --target WatchwordAdversarialTests

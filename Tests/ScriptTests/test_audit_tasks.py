@@ -1,11 +1,12 @@
-"""The two smaller audit helpers: mise-tasks/test/adversarial-suites.sh, which `test` and `test:adversarial` source to
-check that every adversarial area's suite ran, and mise-tasks/audit/mise-pins.
+"""The smaller audit helpers: mise-tasks/test/adversarial-suites.sh, which `test` and `test:adversarial` source to
+check that every adversarial area's suite ran, mise-tasks/audit/mise-pins and mise-lock, and mise-tasks/ci/swift-version.
 
 The suite check was `grep -F <name>` anywhere in the log, so one area's name inside another's ("sync log" in "sync
 log, item metadata"), in a test's display name, or on the line that says a suite was skipped all counted as that area
 having run (docs/06-adversarial-review.md Z104)."""
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -13,10 +14,13 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import support  # noqa: E402
+import test_required_checks  # noqa: E402
 
 SUITES = os.path.join(support.ROOT, "mise-tasks", "test", "adversarial-suites.sh")
 SUITE_LIST = os.path.join(support.ROOT, "mise-tasks", "test", "adversarial-suites.txt")
 MISE_PINS = os.path.join(support.ROOT, "mise-tasks", "audit", "mise-pins")
+MISE_LOCK = os.path.join(support.ROOT, "mise-tasks", "audit", "mise-lock")
+SWIFT_VERSION = os.path.join(support.ROOT, "mise-tasks", "ci", "swift-version")
 
 
 def areas():
@@ -306,17 +310,259 @@ class MisePinsTests(support.ScriptTestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("<missing>", result.stdout)
 
-    def test_both_audits_gate_pull_requests(self):
-        """Finding: audit:actions ran nightly only and audit:mise-pins in no workflow at all, so `Required checks`
-        was green on a pull request that broke either. Both are steps of ci.yml's lint job, which `required` needs."""
-        with open(os.path.join(support.ROOT, ".github", "workflows", "ci.yml"), encoding="utf-8") as handle:
-            workflow = handle.read()
-        lint = workflow[workflow.index("\n  lint:\n") : workflow.index("\n  app-tests:\n")]
-        for task in ("audit:actions", "audit:mise-pins", "audit:known-flakes", "test:scripts"):
+    def test_the_audits_gate_every_pull_request(self):
+        """An audit in no job that `required` needs, or only in the nightly, would leave `Required checks` green on a
+        pull request that breaks what it guards. These are steps of ci.yml's `scripts` job, on Linux, so a run that
+        leaves the Mac jobs out has them too."""
+        jobs = test_required_checks.workflow()["jobs"]
+        steps = [step.get("run") for step in jobs["scripts"]["steps"]]
+        for task in ("audit:actions", "audit:mise-pins", "audit:mise-lock", "audit:unsafe", "audit:known-flakes",
+                     "test:scripts --without-compiler"):
             with self.subTest(task=task):
-                self.assertIn(f"        run: mise run {task}\n", lint)
-        needs = next(line for line in workflow.splitlines() if line.strip().startswith("needs: [package-tests"))
-        self.assertIn(" lint,", needs)
+                self.assertEqual(steps.count(f"mise run {task}"), 1)
+        self.assertIn("mise run audit:dependencies", [step.get("run") for step in jobs["linux"]["steps"]])
+        for job in ("scripts", "linux"):
+            self.assertIn(job, jobs["required"]["needs"])
+            self.assertNotIn("if", jobs[job])
+
+
+PIN_LINE = 'swift = { version = "6.4.0", os = ["linux"] }'
+CHECKSUM = re.compile(r'(\[tools\.swift\."platforms\.linux-x64"\]\n)checksum = "blake3:[0-9a-f]{64}"\n')
+
+
+class SwiftPinTestCase(support.ScriptTestCase):
+    """The repository's own files, in a scratch directory, with one edited."""
+
+    FILES = ("mise.lock", "mise.toml", ".swift-version", os.path.join(".github", "scripts", "mise-lock.py"))
+
+    def lay_out(self, **edits):
+        """edits: lock, manifest or version, each a function of that file's text."""
+        names = {"mise.lock": "lock", "mise.toml": "manifest", ".swift-version": "version"}
+        for name in self.FILES:
+            with open(os.path.join(support.ROOT, name), encoding="utf-8") as handle:
+                text = handle.read()
+            edit = edits.get(names.get(name))
+            changed = edit(text) if edit else text
+            self.assertTrue(edit is None or changed != text, f"the edit of {name} changes nothing")
+            self.write(name, changed)
+
+    @staticmethod
+    def to(old, new):
+        def edit(text):
+            assert text.count(old) == 1, (old, text.count(old))
+            return text.replace(old, new)
+
+        return edit
+
+
+class MiseLockTests(SwiftPinTestCase):
+    """audit:mise-lock: MISE_LOCKED=1 installs an entry that has a URL and no checksum without checking it."""
+
+    def audit(self, **edits):
+        self.lay_out(**edits)
+        result = self.run_process(["bash", MISE_LOCK])
+        self.assertNoBytecode(self.scratch)
+        return result
+
+    def assert_found(self, text, **edits):
+        result = self.audit(**edits)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertRegex(result.stdout, "::error::.*" + re.escape(text))
+        self.assertIn("MISE_DISABLE_TOOLS=xcodegen mise lock --platform linux-x64 swift", result.stdout)
+
+    def test_the_repository_s_lock_passes(self):
+        result = self.audit()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("::error::", result.stdout)
+
+    def test_a_swift_entry_that_is_only_a_url_fails(self):
+        """What `mise lock` writes before anything has been installed."""
+        self.assert_found("swift on linux-x64 has no blake3 checksum", lock=lambda text: CHECKSUM.sub(r"\1", text))
+
+    def test_a_checksum_that_is_not_one_fails(self):
+        for value in ("", "blake3:", "sha256:" + "0" * 64, "blake3:" + "0" * 63, "blake3:" + "0" * 65,
+                      "blake3:" + "G" * 64):
+            with self.subTest(value=value):
+                self.assert_found("swift on linux-x64 has no blake3 checksum", lock=lambda text: CHECKSUM.sub(
+                    rf'\1checksum = "{value}"\n', text))
+
+    def test_every_other_entry_needs_its_checksum_too(self):
+        with open(os.path.join(support.ROOT, "mise.lock"), encoding="utf-8") as handle:
+            entries = re.findall(r'^\[tools\.(gh|xcodegen)\."platforms\.([a-z0-9-]+)"\]\n(checksum = .*\n)', handle.read(), re.M)
+        self.assertGreaterEqual(len(entries), 4)
+        for tool, platform, line in entries:
+            header = f'[tools.{tool}."platforms.{platform}"]\n'
+            with self.subTest(tool=tool, platform=platform):
+                self.assert_found(f"{tool} on {platform} has no sha256 checksum", lock=self.to(header + line, header))
+
+    def test_a_macos_entry_for_swift_fails(self):
+        """The plain `mise lock` writes one, and mise would install swift.org's macOS package unverified."""
+        entry = ('[tools.swift."platforms.{}"]\nchecksum = "blake3:' + "0" * 64 + '"\n'
+                 'url = "https://download.swift.org/swift-6.4.0-release/x/swift.pkg"\n\n')
+        for platform in ("macos-arm64", "macos-x64", "linux-arm64"):
+            with self.subTest(platform=platform):
+                self.assert_found(f"an entry for swift on {platform}", lock=lambda text: text.replace(
+                    '[tools.swift."platforms.linux-x64"]', entry.format(platform) + '[tools.swift."platforms.linux-x64"]'))
+
+    def test_a_lock_without_swift_fails(self):
+        self.assert_found("no linux-x64 entry for swift", lock=lambda text: re.sub(
+            r'\[tools\.swift\."platforms[^\[]*', "", text))
+
+    def test_versions_that_disagree_fail(self):
+        self.assert_found(".swift-version says '6.4.1'", version=lambda text: "6.4.1\n")
+        self.assert_found("mise.lock has swift at 6.4.1", lock=self.to('version = "6.4.0"\nbackend = "core:swift"',
+                                                                       'version = "6.4.1"\nbackend = "core:swift"'))
+        self.assert_found("mise.toml's swift is 6.4.1",
+                          manifest=self.to(PIN_LINE, PIN_LINE.replace("6.4.0", "6.4.1")))
+        self.assert_found("is not swift.org's 6.4.0 release", lock=self.to("swift.org/swift-6.4.0-release/",
+                                                                           "swift.org/swift-6.3.0-release/"))
+        self.assert_found("is not swift.org's 6.4.0 release", lock=self.to("https://download.swift.org/",
+                                                                           "https://downloads.example/"))
+
+    def test_the_fallback_comment_is_for_a_fallback(self):
+        result = self.audit(manifest=self.to(PIN_LINE, PIN_LINE + "  # fallback: Xcode reports 6.4.2"))
+        self.assertEqual(result.returncode, 1, "one space, exactly")
+        result = self.audit(manifest=self.to(PIN_LINE, PIN_LINE + " # fallback: Xcode reports 6.4.2"))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assert_found("so it is no fallback",
+                          manifest=self.to(PIN_LINE, PIN_LINE + " # fallback: Xcode reports 6.4.0"))
+        self.assert_found("not a fallback for the 6.5.0",
+                          manifest=self.to(PIN_LINE, PIN_LINE + " # fallback: Xcode reports 6.5.0"))
+
+    def test_a_pin_in_any_other_form_fails(self):
+        for line in ('swift = "6.4.0"', 'swift = { version = "6.4", os = ["linux"] }', 'swift = { version = "6.4.0" }',
+                     'swift = { version = "6.4.0", os = ["linux", "macos"] }', "", PIN_LINE + "\n" + PIN_LINE,
+                     PIN_LINE + '\n"core:swift" = "6.4.1"', PIN_LINE + "\n[tools.swift]"):
+            with self.subTest(line=line):
+                self.assert_found("must name swift on one line", manifest=self.to(PIN_LINE, line))
+
+    def test_a_line_it_cannot_read_fails(self):
+        for line in ("checksum = 'blake3:0'", "x = {}", 'url = """', "[[tools.swift]", "  indented = true"):
+            with self.subTest(line=line):
+                self.assert_found("not a line this audit can read", lock=lambda text: text + line + "\n")
+        self.assert_found("a table this audit does not know", lock=lambda text: text + "[plugins.swift]\n")
+        # conda's, whole and with every checksum: a tool from there needs a rule in the audit first (ADR 0012, D3).
+        digest = 'checksum = "sha256:' + "0" * 64 + '"\nurl = "https://conda.anaconda.org/x"\n'
+        for table in ("[conda-packages.linux-x64.libzlib]\n" + digest,
+                      "[conda-packages.macos-arm64.libzlib]\n" + digest,
+                      '[[tools."conda:libsqlite"]]\nversion = "3.55.0"\nbackend = "conda:libsqlite"\n'):
+            with self.subTest(table=table):
+                self.assert_found("a table this audit does not know", lock=lambda text: text + table)
+        self.assert_found("not a line this audit can read", lock=lambda text: CHECKSUM.sub(
+            r'\1checksum = "blake3:' + "0" * 64 + r'"\nchecksum = ""\n', text))
+
+    def test_every_printed_bump_of_swift_leaves_it_enabled(self):
+        """In a cloud session MISE_DISABLE_TOOLS names swift. With that value `mise lock` writes nothing and exits 0, and
+        `mise install swift` installs the newest release under MISE_LOCKED=1 too, so each command sets its own."""
+        found = 0
+        for name in (".github/scripts/mise-lock.py", "CLAUDE.md", "docs/07-supply-chain.md",
+                     "docs/adr/0012-platform-ports-and-linux-ci-guide.md"):
+            with open(os.path.join(support.ROOT, name), encoding="utf-8") as handle:
+                text = re.sub(r"\s+", " ", handle.read())
+            commands = re.findall(r"(\S* ?)(mise lock --platform linux-x64 swift)", text)
+            with self.subTest(name=name):
+                self.assertTrue(commands)
+                for before, _ in commands:
+                    self.assertTrue(before.endswith("MISE_DISABLE_TOOLS=xcodegen "), before)
+                self.assertNotRegex(text, r"mise lock --platform linux-x64 <tool>")
+            found += len(commands)
+        self.assertGreaterEqual(found, 4)
+
+
+class SwiftVersionTests(SwiftPinTestCase):
+    """ci:swift-version: Xcode's Swift on macOS, and mise's on Linux, is the release mise.toml pins."""
+
+    APPLE = "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2200.3.27.1)\nTarget: arm64-apple-macosx27.0"
+    OPEN = "Swift version 6.4 (swift-6.4-RELEASE)\nTarget: x86_64-unknown-linux-gnu"
+
+    def version(self, system, banner, listed="gh  2.92.0", disabled='["xcodegen"]', installed="bin/swift", actions="",
+                **edits):
+        """`installed` is where mise says its swift is, from the scratch directory; None: it has none."""
+        self.lay_out(**edits)
+        self.install("uname", f"#!/bin/sh\necho {system}\n")
+        self.write("banner", banner + "\n")
+        self.write("listed", listed + "\n")
+        self.install("swift", f"#!/bin/sh\ncat {self.path('banner')}\n")
+        self.write("disabled", disabled + "\n")
+        which = f"echo {self.path(installed)}" if installed else "exit 1"
+        self.install("mise", f"""#!/bin/sh
+case "$*" in
+  "ls --current") cat {self.path("listed")} ;;
+  "settings get disable_tools") cat {self.path("disabled")} ;;
+  "which swift") {which} ;;
+  *) echo "unexpected: mise $*" >&2; exit 64 ;;
+esac
+""")
+        result = self.run_process(["bash", SWIFT_VERSION], GITHUB_ACTIONS=actions)
+        return result.returncode, result.stdout + result.stderr
+
+    def test_the_pin_s_release_passes_on_each_platform(self):
+        for system, banner in (("Darwin", self.APPLE), ("Linux", self.OPEN),
+                               ("Linux", "Swift version 6.4.0 (swift-6.4.0-RELEASE)")):
+            with self.subTest(system=system, banner=banner):
+                status, output = self.version(system, banner)
+                self.assertEqual(status, 0, output)
+
+    def test_any_other_release_fails(self):
+        for system, banner in (
+            ("Darwin", self.APPLE.replace("6.4 (", "6.4.1 (").replace("6.4.0.34", "6.4.1.34")),
+            ("Darwin", self.APPLE.replace("6.4", "6.5")),
+            ("Linux", self.OPEN.replace("6.4", "6.4.1")),
+            ("Linux", self.OPEN.replace("6.4", "6.3")),
+            # The number that says less must agree with the one that says all.
+            ("Darwin", self.APPLE.replace("version 6.4 ", "version 6.5 ")),
+            ("Darwin", self.APPLE.replace("6.4.0.34", "6.4.1.34")),
+            ("Linux", self.OPEN.replace("version 6.4 ", "version 6.4.1 ")),
+            # A development snapshot, the other platform's compiler, nothing.
+            ("Linux", "Swift version 6.4-dev (LLVM 0, Swift 1)"),
+            ("Linux", self.APPLE), ("Darwin", self.OPEN), ("Linux", ""),
+        ):
+            with self.subTest(system=system, banner=banner):
+                status, output = self.version(system, banner)
+                self.assertEqual(status, 1, output)
+                self.assertIn("::error::", output)
+
+    def test_a_fallback_holds_xcode_to_what_its_comment_records(self):
+        edit = self.to(PIN_LINE, PIN_LINE + " # fallback: Xcode reports 6.4.2")
+        newer = self.APPLE.replace("6.4 (", "6.4.2 (").replace("6.4.0.34", "6.4.2.34")
+        self.assertEqual(self.version("Darwin", newer, manifest=edit)[0], 0)
+        self.assertEqual(self.version("Darwin", self.APPLE, manifest=edit)[0], 1)
+        self.assertEqual(self.version("Linux", self.OPEN, manifest=edit)[0], 0)
+
+    def test_on_linux_the_compiler_is_mise_s_own(self):
+        """A runner's image may carry a Swift of the pinned release, which nothing checked against mise.lock."""
+        self.write("installs/swift", "")
+        for actions in ("", "true"):
+            for installed in ("installs/swift", None):
+                with self.subTest(actions=actions, installed=installed):
+                    status, output = self.version("Linux", self.OPEN, installed=installed, actions=actions)
+                    self.assertEqual(status, 1, output)
+                    self.assertIn("mise's is" if installed else "mise has no swift installed", output)
+            with self.subTest(actions=actions):
+                status, output = self.version("Linux", self.OPEN, actions=actions)
+                self.assertEqual(status, 0, output)
+                self.assertIn("mise's own", output)
+
+    def test_mise_s_swift_is_disabled_in_a_session_and_never_in_ci(self):
+        """A session's Swift is the one cloud-setup.sh verified: not mise's, but still the pinned release."""
+        for disabled in ('["swift", "xcodegen"]', '["core:swift"]'):
+            with self.subTest(disabled=disabled):
+                status, output = self.version("Linux", self.OPEN, disabled=disabled, installed=None)
+                self.assertEqual(status, 0, output)
+                status, output = self.version("Linux", self.OPEN.replace("6.4", "6.3"), disabled=disabled)
+                self.assertEqual(status, 1, output)
+                status, output = self.version("Linux", self.OPEN, disabled=disabled, actions="true")
+                self.assertEqual(status, 1, output)
+                self.assertIn("mise's Swift is disabled", output)
+        self.assertEqual(self.version("Linux", self.OPEN, disabled='["swiftformat"]', installed=None)[0], 1)
+
+    def test_a_swift_of_mise_s_own_on_a_mac_fails(self):
+        for line in ("swift  6.4.0  ~/mise.toml  6.4.0", "core:swift  6.4.0", "swift"):
+            with self.subTest(line=line):
+                status, output = self.version("Darwin", self.APPLE, listed="gh  2.92.0\n" + line)
+                self.assertEqual(status, 1, output)
+                self.assertIn("mise lists a swift on macOS", output)
+        self.assertEqual(self.version("Darwin", self.APPLE, listed="swiftformat  1.0.0")[0], 0)
 
 
 if __name__ == "__main__":

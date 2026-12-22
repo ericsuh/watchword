@@ -17,10 +17,11 @@ CLAUDE.md and docs/04 §2: it lets the watchdog end a genuinely hung input on th
 least the tool's whole-second timeout allows), because what it checks, the tool's own clock wired to the watchdog, is
 what a fake replaces. It asserts no duration. Every driver run has `HANG_GUARD` seconds before it is killed and its test
 fails by name: not a measure of a pass, which takes milliseconds, but so that a broken rule fails its test instead of
-hanging the `lint` job until GitHub cancels it.
+hanging the job until GitHub cancels it.
 
 The compile needs `swiftc`, which nothing else in test:scripts does: these tests skip without it, except under GitHub
-Actions, where the `lint` job runs on Xcode and a skip would be a gate that tests nothing."""
+Actions, where a skip would be a gate that tests nothing. ci.yml's `linux` job runs this module alone, on the pinned
+Swift (`test:scripts --only-compiler`), and its `scripts` job every other (`--without-compiler`)."""
 
 import os
 import platform

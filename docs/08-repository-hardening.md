@@ -252,20 +252,165 @@ removes the human read of the diff that is the actual control.
 ## 5. Branch protection on `main`
 
 Require one check, `Required checks`: the last job in `ci.yml`, which needs every other job there
-and fails unless each succeeded — the package tests, the adversarial suite, strict memory
-safety, lint (with the script tests and the action-pinning and mise-pin audits), the macOS and
-iOS-simulator app tests and the two Release builds on the `xcode-27` (macOS 27) runner.
+and fails unless each succeeded — on Linux the plan, the package's tests with the security suite and
+the strict build, and the script tests and audits; on the `xcode-27` (macOS 27) runner the package's
+tests, strict build and swift-format, and the macOS and iOS-simulator app tests with the two Release
+builds. The Mac jobs may be left out of a run, by the rule below and no other way.
+
+### When a run leaves the Mac jobs out
+
+> A Mac job may be left out of a run only where the run can show that it could report nothing new, or where the run
+> cannot let anything merge. Whatever cannot be shown (an API error, a truncated list, an unknown event) runs
+> everything. `Required checks` never reports success for a tree whose Mac jobs have neither run green nor been shown
+> unnecessary.
+
+`ci.yml`'s `plan` job decides, on Linux, in a few seconds, and says why in its log and the run's summary. It has three
+answers, and one case in which it gives none and fails.
+
+**A failure of `main` lasts until something newer passes.** So a `none` never rests on one commit alone: it rests on a
+chain of tested commits, and on the last run that tested all of `main` whoever merged what. A commit C of `main` is
+**shown tested** if
+
+- a run of C itself passed: the newest run of this workflow on C, for a push, a dispatch or the weekly schedule, that
+  passed or failed is one that passed. Each of the three runs everything or rests on this rule, so each is as good; or
+- no run of C has passed or failed, the five facts below hold for C, and a run of C's parent, by the first point,
+  passed. That is one step back and no more: a parent whose runs failed, were stopped, are still going or do not exist
+  shows nothing.
+
+And **`main` stands** if, of the scheduled and dispatched runs on `main` created in the last 60 days, whatever commits
+they were on, the newest that passed or failed is one that passed. Those run every Mac job, and nothing else would
+remember a weekly run that fails after another commit has been merged over the one it tested. None that passed is not
+taken for none that failed: a failure 61 days old is no longer listed, and a schedule can have stopped (below).
+
+A run passed or failed by what its newest attempt says, a re-run that has said nothing yet leaving the one before it:
+
+- **passed**: its job `Required checks` succeeded;
+- **nothing yet**: that job is not listed; or it did not succeed, and all that was wrong is jobs that never started (no
+  runner came, or the run was cancelled while they queued, by a person or by a newer run);
+- **failed**: anything else. A job stopped *after* it started counts here, whoever or whatever stopped it, because the
+  API does not tell a job that somebody stopped from one that ran out of its time: both are `cancelled`, in a run that
+  is `cancelled` (the nightly's scheduled runs 49009956804, 50026340287 and 50269371516, each with one job stopped by
+  its limit of 120 minutes). A test that hangs must not pass for a run nobody finished.
+
+The jobs API lists `Required checks` only once every job it needs is done, so a newer run or re-run under way is not
+seen, and an older pass on the same commit stays the last word meanwhile. That is sound: the same tree did pass.
+
+**What it costs.** A merge made before its parent's push run has finished runs every Mac job, and so does each merge
+after it until one of those runs finishes: leave a push run of `main` its hour before merging the next pull request.
+Where `main` does not stand every run but a draft's is whole, and `plan` says which run failed or that none has passed.
+**Fix it, then dispatch `ci.yml` on `main`** (`gh workflow run ci.yml --ref main`), and merge nothing until that has
+finished: a push to `main` cancels it, and a dispatch stopped part-way counts as failed. A re-run of the failed run that
+passes, if nothing needed fixing, and the next Sunday's run do as well. The first run of all needs such a dispatch, or a
+Sunday, too.
+
+**`none`, for a push to `main`** of a commit M that is shown tested, where `main` stands. The usual case is the second
+point: M's own run is the one asking, and M's tree is one its pull request's own run tested. The five facts are each
+asked of the API about M:
+
+- (a) M has one parent P, as a squash or a rebase of one commit gives;
+- (b) of the pull requests listed for M (one page, fewer than 100), exactly one is merged with M as its merge commit,
+  and it is into `main` of this repository; H is its head;
+- (c) M's tree is H's tree;
+- (d) P is an ancestor of H: the comparison of P with H gives P as the merge base and H as behind by 0;
+- (e) the newest run of this workflow for a `pull_request` event on H that passed or failed, as above, is one that
+  passed.
+
+A pull request's run tests the merge of H into `main` as `main` stood then. By (d), H contained everything `main` had
+when the merge happened, so that merge was H's own tree, and by (c) the tree now on `main`. A direct push, a revert
+pushed by hand, a merge commit, and an administrator's merge past a red check, of a branch that was behind or before
+the pull request's first run has finished each fail one of the five and run everything.
+
+What (e) knows is the head commit and the job's name. It does not know which pull request that run was for, or which
+base it merged H into: the API does not say so reliably of a past run. The name is the evidence for the base, since only
+a run whose own copy of `ci.yml` calls its gate `Required checks` has it, and that copy gives the name only to a pull
+request into `main`. A copy that says otherwise is the case under "Whose word the check is", below.
+
+**`none`, for a ready pull request into `main` that changes documents only**, over a commit B that is shown tested,
+where `main` stands. The run's commit is a merge of B, a commit of `main`, and the pull request's head (below). Every
+file in the comparison of B with that commit (more than none, fewer than the 300 one comparison lists) must be
+`CLAUDE.md`, `README.md` or a `.md` file under `docs/`, both names of a rename included; a kind of change the script
+does not know counts as something else. Nothing a Mac job builds or runs reads those files: `test_ci_workflow.py` fails
+if a Swift file, a manifest or `Apps/project.yml` names one in a string. (Some script tests do read them, and run on
+every pull request, on Linux.)
+
+Without what is asked of B, documents over a `main` that had broken would merge as green and become the evidence for the
+next push.
+
+**`draft`, for a draft pull request**, which GitHub does not merge. The gate of a draft's run is named `Draft checks`,
+never `Required checks`: a check's name is all branch protection sees, and a check stays on its commit after the pull
+request is marked ready. `ready_for_review` is among the workflow's triggers, so marking it ready starts the run that
+decides; until that run's gate reports, the merge box waits. Re-running a draft's run later gives the same event, and so
+`Draft checks` again. It also joins the pull request's concurrency group, so doing that after marking it ready can
+cancel the run that counts, which is then red, never green: re-run that one.
+
+**`full`** is the answer to everything else: a dispatch, the weekly run (below) and any event the script does not know
+included. A pull request into a branch other than `main` runs everything too, and its gate is named `Branch checks`:
+nothing shows that other branch was tested, and a green `Required checks` there would stand on the head commit if the
+pull request were then pointed at `main`. "`main`" is exact. GitHub's expressions ignore case, so a base called `Main`
+gets the gate the name `Required checks`; the gate's own script compares again and fails there.
+
+**No answer, and a red run, where a ready pull request's run is not testing its merge into `main`.** The commit such a
+run tests is one GitHub made, when it saw fit. Where the API shows that it is not a merge of two parents, that its
+second parent is not the pull request's head, or that its first is not a commit of `main`, `plan` fails and the gate
+with it: running every job would test the wrong tree under the right name. Where the API cannot be asked, the Mac jobs
+run.
+
+After changing a pull request's base to `main`, **push a commit to it** to get the check. Do not close and reopen it:
+that starts a run too, but nothing makes GitHub merge again first, and the run could test the merge into the old base.
+`plan` refuses such a run where it can see it, with a line that says the same.
+
+`required` does not take the plan's word alone. It accepts `none` or `draft` only if the listing it reads shows the
+`Plan` job once, completed and successful, `draft` only under the name `Draft checks`, and then only if every Mac job is
+listed as skipped, with no runner: one that ran, was cancelled or is missing fails it. The Mac jobs' `if:` asks for
+`full` in so many words, so a plan that fails, is cancelled or never gets a runner leaves them skipped, and the gate
+fails. GitHub lists a skipped matrix as one job, under a name it does not document; the gate knows three forms of it and
+fails on any other, so a wrong guess turns the check red and not green.
+
+### Whose word the check is
+
+A check belongs to a head commit, not to a pull request. A pull request's run uses the `ci.yml` in the merge of its head
+and its base, `plan` and `required` included, so whoever can write either one decides what the run's check says. For a
+fork that is the pull request's own diff alone, since a fork cannot create a branch here (it can still name any that
+exists as the base), and the control is the read of that diff under `.github/` (§6). An account that can push here can
+do more: put a changed `ci.yml` on some other branch, open a pull request into it from the same head commit, and so put
+a green `Required checks` on that commit, with nothing under `.github/` in the diff that is read before the merge into
+`main`. No condition in the tree can prevent that. Against such an account the control is **who has write access**, and
+nothing in this section is more (`07-supply-chain.md` §3.2).
+
+### The weekly run on `main`
+
+`ci.yml` runs on a schedule too, on `main` as it stands, Sundays at 06:43 UTC, and always whole: six Mac jobs a week. It
+finds what a check on a head commit let through, whether by mistake or by the case above, and a runner image that has
+changed under a tree that has not.
+
+- It has a concurrency group of its own, so it neither cancels a push's run on `main` nor is cancelled by one, and the
+  gate's search for a newer run (below) counts scheduled runs only against each other. A push and a dispatch on `main`
+  share a group.
+- Its gate is named `Required checks`, on the commit at the tip of `main`. Branch protection reads a pull request's head
+  commit, and a squash or a rebase merge makes a new commit of it, so this check neither lets a pull request merge nor
+  blocks one.
+- It counts for the commit it was on, as a push's run or a dispatch does, and for `main` as a whole ("`main` stands",
+  above): until one that fails is answered, no run but a draft's leaves its Mac jobs out.
+- **Who sees a failure.** GitHub notifies one person, whoever last changed the `cron` line, and only if their
+  notification settings include failed workflows. Otherwise it is a red run in the Actions tab, a red check on the tip
+  of `main`, and the reason `plan` gives for every whole run after it; it stops no merge. So look at the last scheduled
+  run before a release (`gh api "repos/ericsuh/watchword/actions/workflows/ci.yml/runs?event=schedule&per_page=1" --jq
+  '.workflow_runs[] | {created_at, conclusion, html_url}'`), and check that there is a recent one: GitHub drops
+  scheduled runs under load, and disables the schedule of a public repository after 60 days without activity.
+
+### How the gate judges the jobs
 
 "Each succeeded" is judged leg by leg, from the API, not from `needs.*.result`. A matrix job's result is not its
 legs' together: in run 44175108735 the `Package tests (Xcode 16.4 / macOS 15)` leg (dropped with Xcode 16 on
-2026-12-10; `package-tests` is one job now, but `app-tests` and `release-build` are still matrices) waited 33 minutes for a runner
+2026-12-10; `package-tests` is one job now, but `app-tests` is still a matrix) waited 33 minutes for a runner
 and was cancelled by the platform without running a step, `needs.package-tests.result` was still `success`, and this
 check passed (`06-adversarial-review.md` Z119). So the job lists every job of its own run attempt
 (`gh api …/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT/jobs`, every page) and fails unless each one but itself is
-`completed` with conclusion `success`, and unless the names are exactly the list it expects (`EXPECTED` in the step,
-which a script test holds equal to the jobs and matrix legs in the file): a leg still queued fails it rather than
+`completed` with conclusion `success` (or left out by the rule above), and unless the names are exactly the lists it
+expects (`EXPECTED` and, for the Mac jobs, `MAC_JOBS` in the step, which a script test holds equal to the jobs and
+matrix legs in the file): a leg still queued fails it rather than
 being waited for, and so does a leg that was never created. A failed request or an empty listing fails it too. That
-is why this job, alone in `ci.yml`, has `actions: read` (`07-supply-chain.md` §3.2). A re-run is judged by the new
+is why this job has `actions: read` (`07-supply-chain.md` §3.2). A re-run is judged by the new
 attempt's listing, which in that run's attempt 2 listed every job, the ones carried over included; GitHub's REST
 description does not say so, and if a later attempt ever listed less, the gate would fail, not pass.
 
@@ -276,7 +421,7 @@ page says "The job was not acquired by Runner of type hosted even after multiple
 run while the job queued (`ci.yml`'s `concurrency` group with `cancel-in-progress`: "Canceling since a higher priority
 waiting request for CI-refs/pull/N/merge exists"; a re-run of an older run of the branch joins the group too, and
 cancels this run the same way), or a person cancelled it. The first wants the failed jobs re-run; the second, when the
-canceller is a newer run, must not be re-run, since that spends up to twelve macOS jobs on a commit nobody wants and,
+canceller is a newer run, must not be re-run, since that spends up to six macOS jobs on a commit nobody wants and,
 rejoining the same group, is likely to cancel the newer run. Only the annotations tell the three apart, and reading them
 needs `checks: read`, which the job does not have and was not given for words alone.
 
@@ -291,32 +436,36 @@ them. A job unfinished on a runner is a failure line like any other.
 So when a job of the run was cancelled or is not `completed`, the gate asks two more questions it can answer with
 `actions: read`: this attempt (`actions/runs/{id}/attempts/{n}`: its workflow and its head repository and branch), then
 the workflow's runs of that branch (`actions/workflows/{id}/runs?branch=...`), for another run of the same head
-repository, branch and kind (pull request, or push and dispatch) that is newer than this one. A superseded run always
-has one, and with one listed the gate says the run is superseded, there is nothing to re-run and which run counts (the
-greatest such ID listed), whatever cancelled the jobs. A superseded run always has a job cancelled or unfinished in the
-gate's listing (the newer run cancels whatever had not completed); a run whose every job completed, none cancelled, was
-cut short by nothing, so its failures are its own and the gate asks nothing more. "Newer" is by run ID, which a run
-keeps through every re-run, and never by a time: GitHub's REST description says of `run_started_at` "The start time of
-the latest run. Resets on re-run.", and the attempt endpoint's `created_at` is the attempt's (run 43819230576: 06:47:44
-for attempt 1, 07:56:57 for attempt 2, while the run's own is 06:47:44). Ordered by either, re-running an obsolete run
-reverses the answer: the current run, cancelled by the old one's re-run joining the concurrency group, would be told it
-was superseded by the old one, and a re-run of an obsolete run made after a newer run started would be told no newer run
-exists and to re-run. GitHub does not document that IDs grow with creation; in the window below, no run with a higher ID
-was created before one with a lower ID (452 runs, every workflow), and 129 pairs of runs adjacent by ID share a creation
-second, which a time order would leave tied. Matching kind, head repository and branch name is not the same as the
-concurrency group, which is keyed on the ref (`CI-refs/pull/N/merge` for a pull request): it is wider in one way, since
-a newer run of another pull request from the same head branch counts too, which can only make the gate say "superseded"
-where a re-run would have helped, and narrower in another (a renamed head branch, below). A run whose head repository or
-branch the API does not give (a deleted fork) matches nothing. GitHub does not document the order of that listing either
-(newest first today), so no verdict rests on it. A newer run on the page shows this run superseded in any order. The
-gate reads one page of 100 and says no newer run is listed, or names the one that counts, only when that page is the
-whole listing: it holds at least the answer's `total_count` different runs (a run listed twice counts once), this run
-among them. Otherwise a branch with more runs than a page could, listed oldest first, show this run and 99 older ones
-and keep every newer run on the next page. With a newer run on a page that is not the whole listing, the gate says the
-branch's newest run of the same head repository and kind counts, that one or one created after it. No branch has come
-near a page: on 2026-12-09 the busiest branches had 73, 45 and 25 `ci.yml` runs and `main` 20
-(`actions/workflows/{id}/runs?branch=...&per_page=1`, `total_count`), so reading every page would add requests and a
-bound of its own for a case that has not arisen, where saying it cannot tell advises nothing wrong.
+repository, branch and kind (pull request; push and dispatch; schedule) that is newer than this one. A superseded run
+always has one, and with one listed the gate names it (the greatest such ID listed). For a push, a dispatch or the
+weekly run it says that this run is superseded, there is nothing to re-run and that one counts, whatever cancelled the
+jobs. For a pull request's run it says so on a condition the listing cannot settle: that the newer run is of the same
+pull request, and not of a draft. A run of another pull request from the same head branch does not count for this one
+(into another branch its gate is not even named `Required checks`), and the gate then says to re-run this run; nor does
+a draft's, and marking the pull request ready starts the run that does. A superseded run always has a job cancelled or
+unfinished in the gate's listing (the newer run cancels whatever had not completed); a run whose every job completed,
+none cancelled, was cut short by nothing, so its failures are its own and the gate asks nothing more. "Newer" is by run
+ID, which a run keeps through every re-run, and never by a time: GitHub's REST description says of `run_started_at` "The
+start time of the latest run. Resets on re-run.", and the attempt endpoint's `created_at` is the attempt's (run
+43819230576: 06:47:44 for attempt 1, 07:56:57 for attempt 2, while the run's own is 06:47:44). Ordered by either,
+re-running an obsolete run reverses the answer: the current run, cancelled by the old one's re-run joining the
+concurrency group, would be told it was superseded by the old one, and a re-run of an obsolete run made after a newer
+run started would be told no newer run exists and to re-run. GitHub does not document that IDs grow with creation; in
+the window below, no run with a higher ID was created before one with a lower ID (452 runs, every workflow), and 129
+pairs of runs adjacent by ID share a creation second, which a time order would leave tied. Matching kind, head
+repository and branch name is not the same as the concurrency group, which is keyed on the ref (`CI-refs/pull/N/merge`
+for a pull request): it is wider in one way, since a newer run of another pull request from the same head branch matches
+too, which is why what the gate says of a pull request's newer run has that condition, and narrower in another (a
+renamed head branch, below). A run whose head repository or branch the API does not give (a deleted fork) matches
+nothing. GitHub does not document the order of that listing either (newest first today), so no verdict rests on it. A
+newer run on the page is newer in any order. The gate reads one page of 100 and says no newer run is listed, or names
+the one that counts, only when that page is the whole listing: it holds at least the answer's `total_count` different
+runs (a run listed twice counts once), this run among them. Otherwise a branch with more runs than a page could, listed
+oldest first, show this run and 99 older ones and keep every newer run on the next page. With a newer run on a page that
+is not the whole listing, the gate says the branch's newest run of the same head repository and kind counts, that one or
+one created after it. No branch has come near a page: on 2026-12-09 the busiest branches had 73, 45 and 25 `ci.yml` runs
+and `main` 20 (`actions/workflows/{id}/runs?branch=...&per_page=1`, `total_count`), so reading every page would add
+requests and a bound of its own for a case that has not arisen, where saying it cannot tell advises nothing wrong.
 
 Three more things stand between "no newer run is listed" and "there is no newer run", and GitHub promises none of them,
 so the gate says only the first. The `branch` filter must match pull request runs at all: GitHub's REST description
@@ -328,7 +477,7 @@ created. If that listing lags, the page is whole by its own `total_count`, this 
 And the newer run must carry this run's branch name: the concurrency group is keyed on the pull request's ref, the match
 on the stored `head_branch`, so if a pull request's head branch is renamed while this run queues, the next push's run
 has the new name and `branch=<old name>` never lists it. Either of those last two gives a superseded run the verdict
-below and its advice to re-run, which spends up to twelve macOS jobs and, rejoining the concurrency group, cancels the
+below and its advice to re-run, which spends up to six macOS jobs and, rejoining the concurrency group, cancels the
 newer run. So the verdict says a newer run is not listed, never that there is none, and its advice to re-run asks the
 reader to look at the pull request or branch for a newer run first. So far the listing has kept up: three of three
 superseded gates on this pull request's branch (check runs 148080969618, 148090769755 and 148102025480) named the run
@@ -371,6 +520,8 @@ because their superseding runs were re-run later (43818944783's, 43819230576, wa
 07:56:56, attempt 2): the reversal that ordering by ID avoids. Nothing in the repository can give a job a runner: the
 words are there so that a run is re-run at once when it should be, never when the gate has seen it superseded, and so
 that nobody looks for a flaky test in either.
+
+### What branch protection requires
 
 The
 individual jobs still show as their own checks on a pull request; they are not listed here because
@@ -421,7 +572,9 @@ Three choices worth understanding rather than copying:
   `gh api -X DELETE repos/ericsuh/watchword/branches/main/protection/enforce_admins`, then
   `-X POST` the same path to restore it. Prefer a PR.
 - **`strict: true`** requires a branch to be up to date with `main` before merging. It is the
-  setting that stops two independently-green PRs from combining into a red `main`.
+  setting that stops two independently-green PRs from combining into a red `main`, and what makes the
+  usual push to `main` one whose tree was already tested, so that it runs no Mac job (once its
+  parent's run has finished: "What it costs", above).
 
 `required_linear_history` is left `false` so that resolving a conflict by merging `main` into a
 feature branch stays possible. Set it to `true` if you would rather always rebase.

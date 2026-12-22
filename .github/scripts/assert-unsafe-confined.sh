@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Enforces that unsafe code exists only in Sources/SecureMemory (ADR 0001).
 #
-# The strict-memory-safety job proves every construct the compiler classifies as unsafe is *marked* with `unsafe`;
-# it cannot prove the marker appears only in SecureMemory, because a marked construct compiles anywhere. Nor does the
-# compiler classify everything memory-unsafe: an `@_silgen_name` declaration with integer parameters binds a C
+# The strict build (`mise run build:strict`) proves every construct the compiler classifies as unsafe is *marked* with
+# `unsafe`; it cannot prove the marker appears only in SecureMemory, because a marked construct compiles anywhere. Nor
+# does the compiler classify everything memory-unsafe: an `@_silgen_name` declaration with integer parameters binds a C
 # function such as `memset` without any pointer type in sight (review finding R1). This check covers both:
 #
 # 1. No symlinks under Sources/ or Tests/: grep does not follow them, but SwiftPM compiles them.
@@ -61,7 +61,7 @@ foreign=$(find Sources -type f ! -name '*.swift')
 apps_foreign=$(git ls-files Apps | grep -vE '(\.swift|^Apps/project\.yml)$' || true)
 [ -z "$apps_foreign" ] || report "Only .swift files and project.yml may be committed under Apps/:" "$apps_foreign"
 
-# Apps/ is scanned too: the app and extension targets are built by xcodebuild, not by the strict-memory-safety job, so
+# Apps/ is scanned too: the app and extension targets are built by xcodebuild, not by the package's strict build, so
 # this script is the only gate that keeps unsafe code out of them.
 code_lines() {
   grep -rnE "$1" Sources Apps --include='*.swift' | grep -vE '^[^:]+:[0-9]+:[[:space:]]*//' || true

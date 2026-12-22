@@ -2,7 +2,7 @@
 #MISE description="Fail if any workflow references an action by tag or branch instead of a 40-hex commit SHA"
 #
 # A tag can be moved; a SHA cannot (docs/07-supply-chain.md §3.1). This is the quiet way a supply-chain foothold gets
-# introduced, so it runs on every pull request (ci.yml's lint job), in the nightly workflow and in `check`.
+# introduced, so it runs on every pull request (ci.yml's `scripts` job), in the nightly workflow and in `check`.
 #
 # The workflows are read as YAML, not searched as text: `- {uses: a/b@v1}`, `"uses": a/b@v1`, `uses : a/b@v1` and a
 # value on the line after its key are all the same thing to GitHub and were all invisible to the `grep` this used to

@@ -75,20 +75,24 @@ if [ "$gate" = app:screenshots ] && [ "$device" = ipad ] && [ "$platform" = maco
   refuse "--device ipad needs --platform ios or all"
 fi
 
-# Each gate runs the steps of its ci.yml job, in order, stopping at the first failure as a job does:
+# Each gate runs steps ci.yml runs, in order, stopping at the first failure. ci.yml's Mac package job (`package-tests`)
+# is `test`, `build:strict` and the `lint` step of `lint` together:
 #   build             package-tests' build step: `build -v`
-#   test              package-tests: audit:dependencies, `build -v`, `test --coverage --log test-output.log`. With a
-#                     filter, only `test --filter=<pattern> --log test-output.log`: no coverage, audit or build step
-#   test:adversarial  adversarial-tests
-#   build:strict      strict-memory-safety: `build:strict --verbose`, then audit:unsafe
-#   lint              lint: `lint`, then `test:scripts`, `audit:actions`, `audit:mise-pins` and `audit:known-flakes`
+#   test              package-tests: ci:swift-version, audit:dependencies, `build -v`, `test --coverage --log
+#                     test-output.log`, the security suite included. With a filter, only `test --filter=<pattern> --log
+#                     test-output.log`: no coverage, audit or build step
+#   test:adversarial  the security suite alone, which ci.yml runs as a step of its own on Linux
+#   build:strict      package-tests: `build:strict --verbose`, then audit:unsafe
+#   lint              package-tests' `lint`, then what ci.yml's `scripts` job runs on Linux: `test:scripts` (every
+#                     module of it, a Mac runner having a `swiftc`), `audit:actions`, `audit:mise-pins`,
+#                     `audit:mise-lock`, `audit:unsafe` and `audit:known-flakes`
 #   app:test          app-tests: `app:test <platform> --results TestResults` (with `--repeat=<n>` if given: n runs and
 #                     no retry, where ci.yml retries a failed test once), then `app:diagnose` if it failed, without
 #                     the best-effort AutoFill step. `all` runs both schemes in one job, and ios every iOS UI test in
 #                     one, where ci.yml runs macOS as one leg and the iOS tests as four; a filter of comma-separated
 #                     identifiers runs one of those groups
-#   app:release       release-build: `app:release <platform>`, the Release configuration built and read for Debug-only
-#                     UI-test facilities. `all` builds both apps in one job, where ci.yml gives each its own
+#   app:release       app-tests' last step on two of its legs: `app:release <platform>`, the Release configuration built
+#                     and read for Debug-only UI-test facilities. `all` builds both apps in one job
 #   app:screenshots   screenshots.yml's capture job: `app:screenshots <platform>`, with text previews of each screen in
 #                     the log, and `app:diagnose` on each result bundle if the tour fails. `all` runs both in one job
 #   fuzz              security-nightly.yml's fuzz job: `fuzz --max-total-time 1800`, the parsers fuzzed for the
@@ -109,6 +113,7 @@ case "$gate" in
     if [ -n "$filter" ]; then
       step test "--filter=$filter" --log test-output.log
     else
+      step ci:swift-version
       step audit:dependencies
       step build -v
       step test --coverage --log test-output.log
@@ -124,6 +129,8 @@ case "$gate" in
     step test:scripts
     step audit:actions
     step audit:mise-pins
+    step audit:mise-lock
+    step audit:unsafe
     step audit:known-flakes
     ;;
   app:test)

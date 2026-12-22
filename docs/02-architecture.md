@@ -1721,8 +1721,8 @@ ADR 0011 proposes state sync in band files beside the log; phase 1 built `BandSy
 log's keyring (`VaultSyncAdapter`, §7.6), in `VaultSession+Bands.swift`. It is a type of its own because the band port's
 registry reads throw and the log's `SyncKeyring.retiredAuthors` does not, and one type cannot witness both (the merge of
 PR #24's round 20, review K10-1). Nothing in `VaultSession` runs a band engine yet; the engine switch is a later slice.
-Its suites run on both CI legs over CryptoKit, and on Linux over swift-crypto (ADR 0006), where a pass is evidence
-about the logic only.
+Its suites run in the Mac package job over CryptoKit, and on Linux over swift-crypto (ADR 0006), where a pass is
+evidence about the logic only.
 
 - **One adapter, the same rules.** It holds the session and never a key; every key operation reads the keys after its
   last suspension and throws `SyncKeyringError.locked` once `lock()` has run, whatever that suspension answered: a
@@ -3795,8 +3795,8 @@ the process may still hold one of these keys until the allocator reuses the bloc
   `Array(bytes)` and the non-constant-time `elementsEqual` compile; production code uses the named
   `unprotectedCopy()` for the rare non-secret copy-out and `constantTimeEquals` to compare.
 
-Every unsafe construct in the module is marked with an `unsafe` expression, and the
-`strict-memory-safety` CI job builds all modules with warnings as errors, so any construct the
+Every unsafe construct in the module is marked with an `unsafe` expression, and CI's strict build
+(`build:strict`, on macOS and Linux) builds all modules with warnings as errors, so any construct the
 compiler classifies as unsafe must be marked. The compiler does not classify everything: an
 `@_silgen_name` declaration with integer parameters binds `memset` with no pointer type in sight.
 So a separate CI tripwire (`assert-unsafe-confined.sh`) fails on `unsafe` in any form, `@unchecked`
@@ -4825,7 +4825,7 @@ with `InMemorySyncTransport`, `FileSyncTransport` and `InMemorySyncStateStore` i
 (`FakeSyncKeyring`, `FakeItemMerger`, `SyncTestClient`, `SimulatedServer`) in `WatchwordTestSupport`; the
 production keyring is `VaultSession` (an `ItemSealer` for the shared `ItemRecordMerger`) and the production state
 store `SQLiteSyncStateStore`. Production adapters live in the package (`WatchwordPlatform`,
-`SQLiteRecordStore`) rather than `Apps/`, so the strict-memory-safety job, the unsafe tripwire,
+`SQLiteRecordStore`) rather than `Apps/`, so the strict build, the unsafe tripwire,
 lint and `swift test` cover them; `Apps/` holds only UI and OS glue. The screens' logic lives in the package too:
 `WatchwordPresentation` holds a main-actor, `@Observable` model per account screen, over `VaultSession` and portable
 modules only, so `swift test` runs it on Linux against real sessions; the SwiftUI views in `Apps/Shared` lay a model

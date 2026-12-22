@@ -116,6 +116,7 @@ searched for BoringSSL symbols: there must be none.
 
 ## Linux in CI, with SQLite (amendment of 2026-12-10, ADR 0012)
 
-Not built yet. CI will run the package tests on Linux too, and Linux test builds will also link SQLite, both from tools
-pinned through mise. Neither reaches an Apple build, and "still Mac-only: the SQLite stores" above stops holding then.
+CI runs the package tests on Linux, with a Swift pinned through mise. Linking SQLite there is not built yet: Linux test
+builds will take it from a tool pinned the same way, and "still Mac-only: the SQLite stores" above stops holding then.
+Neither reaches an Apple build.
 What a Linux pass proves does not change: the logic, not the CryptoKit, CommonCrypto and SQLite that ship.

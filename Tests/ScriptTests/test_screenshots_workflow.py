@@ -453,8 +453,7 @@ class WorkflowFileTests(unittest.TestCase):
         for step in (DecideTests.step, CommentTests.step):
             self.assertNotIn("${{", support.workflow_script(step), step)
 
-    def test_checkout_keeps_no_credentials_and_actions_are_pinned(self):
-        self.assertEqual(self.text.count("uses: actions/checkout@"), self.text.count("persist-credentials: false"))
+    def test_actions_are_pinned(self):
         for line in self.text.split("\n"):
             if "uses:" in line:
                 self.assertRegex(line.strip(), r"^(- )?uses: actions/[a-z-]+@[0-9a-f]{40} # v[0-9.]+$")

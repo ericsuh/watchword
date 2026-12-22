@@ -5,11 +5,12 @@
 #USAGE flag "--known-flakes <file>" help="The tests whose pass on the re-run may leave the task green (default mise-tasks/test/known-flakes.txt); any other, and every adversarial test, fails it. Every test here is adversarial, so no re-run passes this task"
 #USAGE flag "--no-retry" help="Do not re-run the tests that failed: one run, its result"
 #
-# The adversarial-tests CI job (docs/04-test-plan.md §6): the security suite on its own, so a regression shows up as
-# its own red check. A test that fails is run once more, alone, as in `test` (rerun.sh), for diagnosis only: the log
-# and the `Flaky test` error then say whether it failed again or passed alone, and the task fails either way. A
-# nondeterministic failure of a security test may be the violation it checks for ("lock() always wins" is one such
-# test), so a re-run never turns it green (CLAUDE.md, "Flaky tests are bugs").
+# A step of ci.yml's `linux` job (docs/04-test-plan.md §6): the security suite on its own, so a regression shows up as
+# its own red step. On macOS the suite runs in `test`, which holds it to the same rules. A test that fails is run once
+# more, alone, as in `test` (rerun.sh), for diagnosis only: the log and the `Flaky test` error then say whether it
+# failed again or passed alone, and the task fails either way. A nondeterministic failure of a security test may be the
+# violation it checks for ("lock() always wins" is one such test), so a re-run never turns it green (CLAUDE.md, "Flaky
+# tests are bugs").
 set -euo pipefail
 
 log="$usage_log"

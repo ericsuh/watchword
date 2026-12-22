@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 #MISE description="Test the repository's own scripts: screenshots.yml's and ci.yml's inline steps, the app tasks, the audits and cloud-setup.sh, against stand-in tools"
 #USAGE flag "-v --verbose" help="Name each test as it runs"
+#USAGE flag "--without-compiler" help="Leave out test_fuzz_fallback.py, the one module that compiles Swift (ci.yml's `scripts` job, which has no pinned Swift)"
+#USAGE flag "--only-compiler" help="Run that module alone, and fail without a `swiftc` (ci.yml's `linux` job)"
 #
 # The Swift tests cannot reach the scripts CI itself is made of, and several of them decide things that matter: the
 # comment job of screenshots.yml holds the one write token that runs after a pull request's code, app:screenshots
@@ -11,6 +13,10 @@
 # python3 (3.9 or later, which is what Xcode's command line tools bring), bash and jq, on Linux or macOS. The one
 # exception is the fuzz fallback's time rules (test_fuzz_fallback.py), which compile one Swift file with `swiftc`: they
 # skip where it is missing, except under GitHub Actions.
+#
+# With neither flag every module runs. CI splits them over two jobs, and the flag decides which runs that module, not
+# whether a `swiftc` is found: a runner's image may carry one nobody pinned. Exactly one job of ci.yml passes each
+# flag, or a test fails (Tests/ScriptTests/test_ci_workflow.py), so no module ends up in no job.
 set -euo pipefail
 
 for tool in python3 jq; do
@@ -20,8 +26,36 @@ for tool in python3 jq; do
   fi
 done
 
+compiled=test_fuzz_fallback
+without="${usage_without_compiler:-false}" only="${usage_only_compiler:-false}"
+if [ "$without" = true ] && [ "$only" = true ]; then
+  echo "::error::--without-compiler and --only-compiler together leave nothing to run"
+  exit 2
+fi
+if [ ! -f "Tests/ScriptTests/$compiled.py" ]; then
+  echo "::error::Tests/ScriptTests/$compiled.py, the module that compiles Swift, is not there: name the one that does here"
+  exit 1
+fi
+if [ "$only" = true ] && ! command -v swiftc > /dev/null 2>&1; then
+  echo "::error::test:scripts --only-compiler needs swiftc on PATH"
+  exit 1
+fi
+
 arguments=()
 if [ "${usage_verbose:-false}" = true ]; then arguments+=(--verbose); fi
+modules=()
+for file in Tests/ScriptTests/test_*.py; do
+  module=$(basename "$file" .py)
+  if [ "$module" = "$compiled" ]; then
+    [ "$without" != true ] || continue
+  elif [ "$only" = true ]; then
+    continue
+  fi
+  modules+=("$module")
+done
+if [ "$without" = true ]; then
+  echo "Left out, because it compiles Swift: $compiled.py (test:scripts --only-compiler runs it)"
+fi
 # No bytecode beside the sources: nothing here is run often enough to want it, and it would be one more thing to ignore.
-PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover --start-directory Tests/ScriptTests --pattern 'test_*.py' \
-  ${arguments[@]+"${arguments[@]}"}
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=Tests/ScriptTests python3 -m unittest ${arguments[@]+"${arguments[@]}"} \
+  "${modules[@]}"

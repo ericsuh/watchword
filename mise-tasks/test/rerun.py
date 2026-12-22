@@ -5,6 +5,7 @@
     python3 -I rerun.py report --ids <file> --log <re-run's output> --xunit <its --xunit-output file>
                                --status <re-run's exit status> --label <name> --out <flaky-tests.txt>
                                --known-flakes <known-flakes.txt>
+    python3 -I rerun.py skipped --xunit <first run's --xunit-output file> --target <test target>
 
 The rule (CLAUDE.md, "Flaky tests are bugs"): package tests flake too (a month of runs found four), so a failed test
 is run once more, alone. A pass then leaves the task green only for a test the known-flakes list
@@ -30,6 +31,9 @@ something else failed would pass and hide the rest.
 re-run must have exited 0 and every Swift Testing run in it finished. Exit 0 then, after reporting, if every retried
 test is listed in --known-flakes and none is adversarial; 1 otherwise, naming what failed again or why a pass does not
 count. A list that cannot be read or parsed is an error, never an empty list.
+
+`skipped` is `test`'s check that no test of the security suite was skipped, which `test:adversarial` makes on its
+console output: exit 1 if one was, or if the file cannot show that none was.
 Standard library only; Python 3.9.
 """
 
@@ -181,6 +185,31 @@ def plan(arguments):
     return 0
 
 
+def skipped(arguments):
+    """No test of the target may have been skipped, read from the first run's Swift Testing xUnit file, which names each
+    test's target where the console does not. A file that is missing, unreadable or names no test of the target fails:
+    it is evidence of nothing.
+
+    What it cannot see: a test that cancels itself while it runs (Swift Testing's `Test.cancel`) is written to that file
+    as passed. No test here does."""
+    path = swift_testing_file(arguments.xunit)
+    try:
+        cases = [(f"{classname}/{name}", outcome) for classname, name, outcome in read_cases(path) or []
+                 if classname.split(".")[0] == arguments.target]
+    except Unaccounted as error:
+        print(f"::error::whether a test of {arguments.target} was skipped cannot be read: {error}")
+        return 1
+    if not cases:
+        print(f"::error::{path} names no test of {arguments.target}, so whether one was skipped cannot be read")
+        return 1
+    found = sorted({test for test, outcome in cases if outcome == "skipped"})
+    for test in found:
+        print(f"::error::{command_data(f'{test} was skipped; the security suite runs whole or the run fails')}")
+    if not found:
+        print(f"No test of {arguments.target} was skipped ({len(cases)} ran).")
+    return 1 if found else 0
+
+
 def command_data(text):
     """Text as the data of a workflow command, which ends at a newline (docs.github.com, workflow commands)."""
     return text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
@@ -277,8 +306,11 @@ def main(arguments):
     reporting.add_argument("--label", required=True)
     reporting.add_argument("--out", required=True)
     reporting.add_argument("--known-flakes", required=True)
+    skipping = commands.add_parser("skipped")
+    skipping.add_argument("--xunit", required=True)
+    skipping.add_argument("--target", required=True)
     options = parser.parse_args(arguments)
-    return plan(options) if options.command == "plan" else report(options)
+    return {"plan": plan, "report": report, "skipped": skipped}[options.command](options)
 
 
 if __name__ == "__main__":

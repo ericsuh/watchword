@@ -49,7 +49,7 @@ to it in full and each bump is reviewed accordingly. `CryptoExtras`, which compi
   (Z111), and the order of a `Set` is one that needs no word. **[open]** The check that does not
   depend on a list is to dump the manifest on Linux and on macOS, under more than one
   environment, and compare. Until that exists, §2.1's review of `Package.swift` is the control.
-- **[enforced; not yet run on a Mac]** The pin reaches the apps only through a second check. The
+- **[enforced]** The pin reaches the apps only through a second check. The
   committed `Package.resolved` governs `swift build` and `swift test`, where this package is the
   root. The apps are built by xcodebuild from a generated project that names the package by path,
   and Xcode resolves a local package's dependencies for itself: by the `4.5.2` tag, which can be
@@ -71,11 +71,12 @@ to it in full and each bump is reviewed accordingly. `CryptoExtras`, which compi
   is the artefact T1 is about. `Tests/ScriptTests/test_app_tasks.py` drives the tasks with a
   stand-in `xcodebuild` that checks packages out with real git, and fails if any call lacks the
   argument: a call without it would compile from Xcode's own DerivedData, which nothing reads.
-  That Xcode puts clean working copies in that directory is its documented behaviour and has not
-  been seen: this version is unproven until a Mac run passes, and fails closed until then.
+  That Xcode puts clean working copies in that directory is its documented behaviour, and what the
+  Mac jobs show: in run 50994663445 (Xcode 27.0) the app-test and Release jobs each found
+  swift-crypto and swift-asn1 there, clean, at the named commits.
   Resolving live and judging the result has a consequence worth knowing before it happens. On a
   fresh runner Xcode takes the newest swift-asn1 in swift-crypto's range, so the day upstream
-  releases one, `app-tests` and `release-build` turn red on every pull request, and stay red
+  releases one, `app-tests` turns red on every pull request whose run has it, and stays red
   until `ALLOWED_PINS` and the root `Package.resolved` are bumped to it. That is fail-closed, on a
   day upstream chooses; it is the expected trigger for the bump (read the diff between the two
   commits, as for an action pin), not a fault to route round. **[open]** Handing Xcode the
@@ -99,7 +100,7 @@ to it in full and each bump is reviewed accordingly. `CryptoExtras`, which compi
   not the project XcodeGen generates from it, and a new XcodeGen key is refused until it is added
   to the list in the same pull request. Adding a setting or target type is therefore an edit to
   that list, visible in review, like a dependency.
-- **[enforced]** `.github/scripts/assert-unsafe-confined.sh` (strict-memory-safety job) fails on
+- **[enforced]** `.github/scripts/assert-unsafe-confined.sh` (the `scripts` job, and the Mac package job) fails on
   unsafe constructs, `@unchecked`, or underscored attributes outside `Sources/SecureMemory`, on
   hand-bound foreign symbols (`@_silgen_name`, `@_cdecl`, `@_extern`) anywhere, and on symlinks or
   non-Swift files under `Sources/`. It is a tripwire for a malicious or careless contribution
@@ -200,7 +201,7 @@ at run time, so that download is trusted the way the runner image is (§3.3).
 
 - **[enforced]** `mise run audit:actions` fails if any `uses:` in any workflow (or in a composite
   action kept under `.github/`) is not a 40-hex SHA. It runs on every pull request, in `ci.yml`'s
-  `lint` job, which `Required checks` needs, and again in the `action-pinning-audit` job of
+  `scripts` job, which `Required checks` needs, and again in the `action-pinning-audit` job of
   `security-nightly.yml`. It ran nightly only until review finding Z104, so an unpinned action
   merged green and was reported up to a day later. It reads the workflows as YAML
   (`.github/scripts/yaml-audit.py`), because a `grep` for `uses:` reads one spelling and GitHub
@@ -231,18 +232,18 @@ at run time, so that download is trusted the way the runner image is (§3.3).
 - **[done]** `permissions: contents: read` at workflow level and repeated per job. No job needs
   write access, except the Claude job in `claude-pr.yml` and the comment job in `screenshots.yml`
   (both below), each `pull-requests: write` and nothing more.
-- **[done]** `ci.yml`'s `required` job (`Required checks`, the one check branch protection names) is the one job in
-  that workflow with more than `contents: read`: it adds `actions: read`, which is what lets its token list the jobs of
-  its own run attempt (`GET …/actions/runs/{run_id}/attempts/{attempt}/jobs`). It needs that because `needs.*.result`
-  cannot be trusted for a matrix job: in run 44175108735 a leg the platform cancelled before it started left
-  `needs.package-tests.result` at `success`, and the gate passed (`06-adversarial-review.md` Z119). So it judges each
-  job the API lists. Once that has failed with a job cancelled or not yet completed, and only then, it makes two more
-  reads, to look for a newer run of its branch (`08-repository-hardening.md` §5): this attempt
+- **[done]** `ci.yml`'s `required` job (`Required checks`, the one check branch protection names) is one of two jobs in
+  that workflow with more than `contents: read` (the other, `plan`, is next): it adds `actions: read`, which is what
+  lets its token list the jobs of its own run attempt (`GET …/actions/runs/{run_id}/attempts/{attempt}/jobs`). It needs
+  that because `needs.*.result` cannot be trusted for a matrix job: in run 44175108735 a leg the platform cancelled
+  before it started left `needs.package-tests.result` at `success`, and the gate passed (`06-adversarial-review.md`
+  Z119). So it judges each job the API lists. Once that has failed with a job cancelled or not yet completed, and only
+  then, it makes two more reads, to look for a newer run of its branch (`08-repository-hardening.md` §5): this attempt
   (`GET …/actions/runs/{run_id}/attempts/{attempt}`) and this workflow's runs of the attempt's branch
   (`GET …/actions/workflows/{workflow_id}/runs?branch=…&per_page=100`).
   `actions: read` reads run metadata and logs and writes nothing, and the job checks nothing out, by design, so no
-  mise task can run in it: it runs nothing but its own script, inline in the workflow file, about 240 lines of bash
-  (some 70 of them comments) around those requests. The repository, run ID and attempt reach it only through `env:`,
+  mise task can run in it: it runs nothing but its own script, inline in the workflow file, bash
+  around those requests. The repository, run ID and attempt reach it only through `env:`,
   and their shape is checked before use. The workflow ID and branch that the last request takes come from the API's
   answer about this attempt: the ID goes into the path only as digits, and the branch, which a fork names, only as a
   query field (one argument to `gh api -f`, which URL-encodes it), never into a path or a command and never printed;
@@ -250,6 +251,33 @@ at run time, so that download is trusted the way the runner image is (§3.3).
   printed to the job summary (`$GITHUB_STEP_SUMMARY`, a file the runner gives the step), because GitHub makes
   annotations of a step's first ten error lines only. `mise run test:scripts` runs that script as it is in the file
   against a stand-in `gh` (`Tests/ScriptTests/test_required_checks.py`).
+- **[done]** `ci.yml`'s `plan` job, which decides whether a run needs its Mac jobs (`08-repository-hardening.md` §5),
+  adds `actions: read` and `pull-requests: read`: it asks which pull request a commit of `main` was merged from, whether
+  that pull request's own run passed, and what the runs of `main` said, of that commit, of the one before it and last of
+  all by schedule or dispatch. It writes nothing, checks nothing out and runs nothing but its own script, inline in the
+  workflow file. The event's values reach it only through `env:`; commit IDs and run IDs, the event's and the API's
+  alike, are checked for shape before they go into a path; and no text a pull request chooses (a title, a branch, a file
+  name) is printed or put into a command: file names are matched inside `jq` and only counted. A fork's read-only token
+  can make these reads of a public repository; where one fails, the answer is that the Mac jobs run.
+  `Tests/ScriptTests/test_plan_job.py` runs the script as it is in the file.
+
+  **A run is judged by its own copy of `ci.yml`**, the one in the merge of the pull request's head and base, `plan` and
+  `required` included. So whoever can write the head or the base can leave the Mac jobs out, or make `Required checks`
+  pass, by saying so. GitHub runs those workflow files on `pull_request`, and the only alternative,
+  `pull_request_target`, is refused above. Such a run reaches the read-only token and no secret. What stands between it
+  and `main` depends on whose it is:
+
+  - **A fork** can write the head only, so what it changed is in the diff of the pull request that is merged, and the
+    control is the read of that diff under `.github/` (`08-repository-hardening.md` §6). It can still choose any branch
+    already here as a base, so a branch whose `ci.yml` checks less than `main`'s is not left lying about.
+  - **An account with write access** can write a base too. A check stands on a head commit, not on a pull request, so a
+    pull request from the same commit into a branch whose `ci.yml` was changed leaves its green `Required checks` where
+    the pull request into `main` is judged, and that one's diff shows nothing. The push after the merge takes the same
+    check as its evidence and leaves the Mac jobs out. The read of the diff does not cover this; the control is who has
+    write access. What finds it afterwards is the weekly run of every job on `main` (`08-repository-hardening.md` §5),
+    or a dispatch of `ci.yml` there.
+
+  A change to `plan` or `required` is reviewed as a change to what every later green check means.
 - **[done]** `persist-credentials: false` on every checkout, so the `GITHUB_TOKEN` is not left in
   `.git/config` for later steps (including any future step that runs third-party code) to read.
 - **[done]** the trigger is `pull_request`, never `pull_request_target`, so a fork's code never
@@ -402,7 +430,7 @@ at run time, so that download is trusted the way the runner image is (§3.3).
     with a fixed-string, whole-line `grep`, never interpolated.
   - **Inline shell, in two jobs only, and tested.** `decide` and `comment` check nothing out, so they cannot run a
     mise task; their `gh api` calls are in the workflow file, as in `claude-pr.yml`'s `authorize` job. Everything
-    that touches the code is `mise run app:screenshots`. `mise run test:scripts`, in `ci.yml`'s `lint` job, reads
+    that touches the code is `mise run app:screenshots`. `mise run test:scripts`, in `ci.yml`'s `scripts` job, reads
     those two `run:` blocks out of the file and runs them against a stand-in `gh` and `curl`
     (`Tests/ScriptTests`): the cases above are its tests.
   - **Pictures are linked, not embedded.** GitHub does not serve artifact files inside a comment. The ways round
@@ -445,13 +473,40 @@ at run time, so that download is trusted the way the runner image is (§3.3).
 
 ### 3.3 Remaining CI exposure, stated honestly
 
+- **Swift on Linux.** **[done]** `ci.yml`'s `linux` job builds with swift.org's Swift, installed by mise from
+  `mise.toml` and `mise.lock` (ADR 0012, D5). swift.org publishes no checksum: mise checks the archive's signature with
+  keys compiled into mise, and the lock holds the archive's BLAKE3 digest, which mise itself wrote at a first install.
+  The `linux` job checks that the `swift` it builds with is the one mise installed, not another of the same release that
+  the runner's image carries (`ci:swift-version`).
+  An entry with a URL and no digest installs with no hash check even under `MISE_LOCKED=1`, so
+  `mise run audit:mise-lock` (the `scripts` job) refuses one, for any tool, and refuses an entry for Swift on any
+  platform but Linux x86_64: on macOS the compiler is Xcode's, and mise installs swift.org's macOS package without
+  checking a signature. **To bump it**, with the Xcode it must equal:
+  1. Read the new Xcode's `swift --version` on the runner (`mise run ci:swift-version` prints it), and set that release
+     in `mise.toml` and `.swift-version`, and `FALLBACK_VERSION` in `cloud-setup.sh`. If swift.org has no such release,
+     pin the nearest of the same major and minor and say so on the pin's line: `# fallback: Xcode reports <x.y.z>`.
+  2. On Linux x86_64, `MISE_DISABLE_TOOLS=xcodegen mise lock --platform linux-x64 swift`, then
+     `MISE_DISABLE_TOOLS=xcodegen mise install swift`, which writes the digest. The variable is set because a cloud
+     session's own value names swift too. With that, the first command writes nothing and the second installs the newest
+     release, whatever the pin and the lock say, and both exit 0.
+  3. Download the same URL separately, verify it with GPG against the one key `cloud-setup.sh` pins, and compare its
+     `b3sum` with the digest mise wrote. Commit the lock only if they are equal, and put both digests and the commands
+     in the pull request.
+
+  `ci:swift-version` fails the Mac package job if Xcode's Swift is not the pinned release, and the `linux` job if mise's
+  is not, so neither can be bumped alone. For the other tools the command is
+  `mise lock --platform macos-arm64,linux-x64 <tool>`, for XcodeGen on a Mac. Name the tool: without one the command
+  writes Swift's macOS entry too, which the audit then refuses. For a tool mise does not list on the machine (XcodeGen
+  on Linux, Swift on a Mac, one that `MISE_DISABLE_TOOLS` names) `mise lock` writes nothing and exits 0, so look at the
+  lock's diff before committing it.
 - **XcodeGen in `app-tests`.** **[done]** closed. Milestone 2 shipped with `brew install
   xcodegen`, an unpinned formula and bottle fetched at build time (T3). XcodeGen now comes from
   the project's `mise.toml` (2.46.0), and `mise.lock` records its download URL and SHA-256. The
   job installs mise from one release tarball (2026.9.11, macOS arm64), fetched over HTTPS only and
   checked against a SHA-256 in `.github/scripts/install-mise.sh` before it runs. It then runs
-  `mise install xcodegen` with `MISE_LOCKED=1`, so mise refuses a tool with no lockfile entry and
-  checks the archive against the locked checksum. A mismatch at either layer fails the job. The
+  `mise install xcodegen` with `MISE_LOCKED=1`, so mise refuses a tool with no lockfile entry
+  (where `mise.toml` names the tool and `MISE_DISABLE_TOOLS` does not: it installs any other tool
+  unlocked) and checks the archive against the locked checksum. A mismatch at either layer fails the job. The
   `app:generate` task also asserts that `xcodegen --version` matches `mise.toml` before generating.
   `MISE_USE_VERSIONS_HOST=0` keeps mise from contacting `mise-versions.jdx.dev`, and the script
   never runs `mise --version` (which checks `mise.jdx.dev` for a newer release), so the job's only
@@ -464,21 +519,20 @@ at run time, so that download is trusted the way the runner image is (§3.3).
   plus mise's baked-in aqua registry, which maps `xcodegen` to `yonaskolb/XcodeGen`. That is the
   same residual as an action pinned to a SHA. A bump changes version and hash together and is
   reviewed like an action bump (§3.1), by reading the release diff rather than trusting the tag:
-  mise in `install-mise.sh`, tools through `mise lock`. The job still has `contents: read` and no
+  mise in `install-mise.sh`, tools through `mise lock` for that tool alone. The job still has `contents: read` and no
   secrets, and no token is passed to mise, so a bad artifact could at worst falsify that job's own
   result.
 - **mise in every job.** **[accepted]** Every CI step past checkout and Xcode selection is now
   `mise run <task>` (`mise.toml`, `mise-tasks/`), so a failure reproduces locally with the same
   command. That puts mise in the trust base of every job, not only `app-tests`: the same pinned
-  release, installed by `install-mise.sh` (macOS arm64, and linux x64 for the nightly pinning
-  audit, whose digest is the one `cloud-setup.sh` already pins; `mise run audit:mise-pins` fails if
-  the two scripts ever disagree, on every pull request since review finding Z104: it used to run in
-  no workflow, only in a local `mise run audit`). The same script writes mise's CI settings to `$GITHUB_ENV`, so
-  every job gets them from one place. Auto-install is off (`MISE_TASK_RUN_AUTO_INSTALL=0`), so a
-  job downloads no tool it does not name; only `app-tests` installs one, and the Linux job disables
-  the macOS-only XcodeGen outright. The residual is the one above: mise as its maintainers built it, with
-  `contents: read` and no secrets in reach. The task scripts are repository files, reviewed like
-  the workflow steps they replaced.
+  release, installed by `install-mise.sh` (macOS arm64, and linux x64 for the Linux jobs, whose digest is the one
+  `cloud-setup.sh` already pins; `mise run audit:mise-pins` fails if the two scripts ever disagree, on every pull
+  request since review finding Z104: it used to run in no workflow, only in a local `mise run audit`). The same script
+  writes mise's CI settings to `$GITHUB_ENV`, so every job gets them from one place. Auto-install is off
+  (`MISE_TASK_RUN_AUTO_INSTALL=0`), so a job downloads no tool it does not name; only `app-tests` (XcodeGen) and `linux`
+  (Swift) install one, and the Linux jobs disable the macOS-only XcodeGen outright. The residual is the one above: mise
+  as its maintainers built it, with `contents: read` and no secrets in reach. The task scripts are repository files,
+  reviewed like the workflow steps they replaced.
 - **The cloud session's toolchain.** **[done]** `cloud-setup.sh` installs Swift as root on the VM that holds a cloud
   session's checkout. The release tarball is verified against a pinned signing key, and a tarball that does not
   verify now ends the attempt. It used to be followed by a second installer, swiftly, downloaded from an
@@ -540,9 +594,9 @@ so that dismissing it in the web UI is never the only record:
 in an order that does not lock you out, are in `08-repository-hardening.md`:
 
 - Branch protection on `main`: require `Required checks`, the `ci.yml` job that fails unless
-  `package-tests`, `adversarial-tests`, `strict-memory-safety`, `lint` (which also
-  runs the script tests and the action-pinning and mise-pin audits), every `app-tests` leg and
-  both `release-build` legs succeeded. It holds every job the API lists for its run attempt, leg by leg, to
+  `plan`, `linux`, `scripts` (the script tests and the action-pinning, mise-pin and mise-lock audits),
+  `package-tests` and every `app-tests` leg succeeded, or `plan` showed the last two unnecessary
+  (`08-repository-hardening.md` §5). It holds every job the API lists for its run attempt, leg by leg, to
   `completed` and `success`, and to a list of the jobs it expects, rather than trusting `needs.*.result`, which
   read `success` for a matrix job one of whose legs was cancelled before it ran (Z119, §3.2). Require review; no
   force-push; no deletion.

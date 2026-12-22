@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Runs every CI gate that a Linux cloud-session VM can honestly run.
 #
-# Four of the five `ci.yml` test jobs survive the move to Linux: package-tests, adversarial-tests,
-# strict-memory-safety and lint. What does not survive is anything that needs Xcode — the `app-tests`
-# job, the XCUITest and AutoFill extension suites, and any future module built on CryptoKit,
+# That is both of `ci.yml`'s Linux jobs, `linux` and `scripts`, and the lint of its Mac package job. What it
+# cannot run is anything that needs Xcode: the package tests against CryptoKit and the system SQLite, the
+# `app-tests` job with its XCUITest and AutoFill extension suites and Release builds, and the adapters over
 # Security.framework or LocalAuthentication (docs/09-cloud-sessions.md §1). A green run here is
 # evidence the pure modules are sound, never evidence the app is.
 #
@@ -71,10 +71,25 @@ else
 fi
 
 if [ "$runner" = "mise" ]; then
-    # XcodeGen publishes macOS builds only (docs/09-cloud-sessions.md §2). None of these gates uses a
-    # pinned tool, so don't let `mise run` try to install one either.
-    [ "$(uname -s)" = "Linux" ] && export MISE_DISABLE_TOOLS="${MISE_DISABLE_TOOLS:-xcodegen}"
+    # XcodeGen publishes macOS builds only, and a session builds with the Swift cloud-setup.sh verified, not a second
+    # one from mise (docs/09-cloud-sessions.md §2; the same tools as cloud-setup.sh's MISE_LINUX_DISABLED_TOOLS). None
+    # of these gates uses a pinned tool, so don't let `mise run` try to install one either.
+    [ "$(uname -s)" = "Linux" ] && export MISE_DISABLE_TOOLS="${MISE_DISABLE_TOOLS:-xcodegen,swift}"
     export MISE_TASK_RUN_AUTO_INSTALL=false
+    # A variable already set replaces that default whole, and one that does not name swift would put mise's Swift, where
+    # it is installed, ahead of the session's in every task.
+    case ",${MISE_DISABLE_TOOLS:-}," in
+        *,swift,*) ;;
+        *)
+            if [ "$(uname -s)" = "Linux" ]; then
+                runner="swift"
+                echo "warning: MISE_DISABLE_TOOLS is '$MISE_DISABLE_TOOLS', which does not name swift, so no mise task is run;"
+                echo "         using plain swift instead. The audit gates will not run. For this session:"
+                echo "             export MISE_DISABLE_TOOLS=xcodegen,swift"
+                echo "         and set the same value in the environment's variables (docs/09-cloud-sessions.md §2)."
+            fi
+            ;;
+    esac
 fi
 
 swift --version
@@ -102,6 +117,13 @@ if [ "$runner" = "mise" ]; then
             skip "action pins" "python3 is not on PATH, and audit:actions reads the workflows with it."
         fi
         run "mise pins" mise run audit:mise-pins
+        if command -v python3 > /dev/null 2>&1; then
+            run "mise lock" mise run audit:mise-lock
+            run "known flakes" mise run audit:known-flakes
+        else
+            skip "mise lock" "python3 is not on PATH, and audit:mise-lock reads mise.lock with it."
+            skip "known flakes" "python3 is not on PATH, and audit:known-flakes reads the list with it."
+        fi
         # The workflow and task scripts, against stand-ins for the tools they call (Tests/ScriptTests).
         if command -v python3 > /dev/null 2>&1 && command -v jq > /dev/null 2>&1; then
             run "script tests" mise run test:scripts
@@ -111,7 +133,7 @@ if [ "$runner" = "mise" ]; then
         if [ "$has_swift_format" -eq 1 ]; then
             run "lint" mise run lint
         else
-            skip "lint" "swift format is unavailable in this toolchain; let the GitHub Actions lint job cover it."
+            skip "lint" "swift format is unavailable in this toolchain; let ci.yml's Mac package job cover it."
         fi
     fi
 else
@@ -125,7 +147,7 @@ else
             run "lint" swift format lint --strict --recursive --configuration .swift-format \
                 Package.swift Sources Tests Apps Fuzz/Package.swift Fuzz/Sources
         else
-            skip "lint" "swift format is unavailable in this toolchain; let the GitHub Actions lint job cover it."
+            skip "lint" "swift format is unavailable in this toolchain; let ci.yml's Mac package job cover it."
         fi
     fi
 fi

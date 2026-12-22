@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+#MISE description="Fail unless this machine's Swift is the release mise.toml pins: Xcode's on macOS, mise's on Linux"
+#
+# The rule (ADR 0012, D5): Linux's Swift is the release of the Swift that CI's Xcode reports, and the two are bumped in
+# one pull request. Each side checks its own half, so a bump of one alone turns CI red: ci.yml's Mac package job that
+# Xcode's `swift --version` is mise.toml's pin (or, where the pin's line has a fallback comment, exactly the release
+# the comment records), and its `linux` job that the Swift on its PATH is the pin. On macOS it also fails if mise lists
+# a swift of its own, which would build the package in place of Xcode's.
+#
+# On Linux the release alone does not say whose compiler it is: a runner's image may carry the pinned release too, and
+# nobody checked that one against mise.lock. So where mise's Swift is enabled the `swift` on PATH must be the one mise
+# installed, and in GitHub Actions it must be enabled. A cloud session disables it (MISE_DISABLE_TOOLS names swift,
+# docs/09-cloud-sessions.md §2): its Swift is the one cloud-setup.sh verified, and there only the release is checked.
+#
+# The two name a release differently. Apple's prints "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 ...)", whose
+# bracketed number has every part; swift.org's prints "Swift version 6.4 (swift-6.4-RELEASE)" for 6.4.0, and all three
+# numbers for any other patch. The number before the bracket must agree with it, so a build that says two things fails.
+set -euo pipefail
+
+fail() {
+  echo "::error::$*"
+  exit 1
+}
+
+read -r pin fallback < <(python3 -I -B .github/scripts/mise-lock.py pin) || true
+[[ "${pin:-}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "mise.toml's swift pin cannot be read (mise run audit:mise-lock says why)"
+
+whole() { # whole <x.y or x.y.z> -> x.y.z
+  if [[ "$1" =~ ^[0-9]+\.[0-9]+$ ]]; then echo "$1.0"; else echo "$1"; fi
+}
+
+system=$(uname -s)
+banner=$(swift --version 2>&1) || fail "\`swift --version\` failed: $banner"
+echo "$banner"
+if [ "$system" = Darwin ]; then
+  form='Apple Swift version ([0-9]+\.[0-9]+(\.[0-9]+)?) \(swiftlang-([0-9]+\.[0-9]+\.[0-9]+)\.'
+else
+  form='Swift version ([0-9]+\.[0-9]+(\.[0-9]+)?) \(swift-([0-9]+\.[0-9]+(\.[0-9]+)?)-RELEASE\)'
+fi
+[[ "$banner" =~ $form ]] || fail "\`swift --version\` names no release this task can read"
+said=$(whole "${BASH_REMATCH[1]}") release=$(whole "${BASH_REMATCH[3]}")
+[ "$said" = "$release" ] || fail "\`swift --version\` says both $said and $release"
+
+if [ "$system" = Darwin ]; then
+  want=$pin
+  [ "$fallback" = - ] || want=$fallback
+  [ "$release" = "$want" ] \
+    || fail "Xcode's Swift is $release and mise.toml expects $want: bump the Xcode and Linux's Swift in one pull request (docs/07-supply-chain.md §3.3)"
+  listed=$(mise ls --current) || fail "\`mise ls --current\` failed"
+  if grep -Eq '^(core:)?swift([[:space:]]|$)' <<<"$listed"; then
+    fail "mise lists a swift on macOS, where the compiler is Xcode's"
+  fi
+  echo "Xcode's Swift is $release, as mise.toml expects, and mise lists none of its own."
+else
+  [ "$release" = "$pin" ] || fail "this machine's Swift is $release and mise.toml pins $pin"
+  disabled=$(mise settings get disable_tools) || fail "\`mise settings get disable_tools\` failed"
+  if grep -Eq '"(core:)?swift"' <<<"$disabled"; then
+    [ "${GITHUB_ACTIONS:-}" != true ] \
+      || fail "mise's Swift is disabled (MISE_DISABLE_TOOLS), and CI builds with no other on Linux"
+    echo "Swift is $release, as mise.toml pins it (this machine's own: mise's is disabled)."
+  else
+    installed=$(mise which swift) || fail "mise has no swift installed: \`mise install swift\`, at mise.lock's digest"
+    found=$(readlink -f "$(command -v swift)") want=$(readlink -f "$installed")
+    [ -n "$found" ] && [ "$found" = "$want" ] || fail "the swift on PATH is $found, and mise's is $want"
+    echo "Swift is $release, as mise.toml pins it, and it is mise's own ($installed)."
+  fi
+fi

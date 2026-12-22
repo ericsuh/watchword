@@ -93,8 +93,10 @@ Apple Passwords.
 - P5. **Testability.** All business and security logic lives in platform-independent Swift packages
   with injected dependencies, so that the full unlock/sync/share/revoke/AutoFill-matching flows run
   in-process in CI without devices (see `04-test-plan.md`).
-- P6. **CI.** GitHub Actions on macOS runners runs Swift Testing and XCTest suites, including a
-  dedicated adversarial security suite, on every push and pull request.
+- P6. **CI.** GitHub Actions runs the Swift Testing and XCTest suites. Every change that can merge is tested on macOS:
+  the package's tests and the app tests run there unless the run shows that they could report nothing new about its tree
+  (`08-repository-hardening.md` §5 has the rule). Every run tests the portable package on Linux. The adversarial
+  security suite is part of both, and required: no pull request merges with a test of it failing, skipped or missing.
 
 ## 5. Functional requirements
 
@@ -371,8 +373,8 @@ exactly what the attacker wants.
 - SEC9. Validation bounds are two-sided. A parameter with a security floor (KDF iterations) also
   has a ceiling, because a hostile value at either end is an attack — one on confidentiality, the
   other on availability.
-- SEC10. Adversarial tests for SEC1–SEC9 run in CI (`04-test-plan.md`, section 6), as their own
-  required check.
+- SEC10. Adversarial tests for SEC1–SEC9 run in CI (`04-test-plan.md`, section 6) on Linux and, wherever P6 has the
+  package tested there, on macOS. No pull request merges with one failing, skipped or missing.
 
 ## 8. Success metrics (for a first release)
 

@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+#MISE description="Fail on a mise.lock entry without its checksum, a macOS entry for a Linux-only tool, or Swift versions that disagree"
+#
+# With MISE_LOCKED=1 mise installs an entry that has a URL and no checksum unchecked, and swift.org publishes no
+# checksum for mise to record, so the lock protects Swift only once the digest of a verified download is committed
+# (docs/07-supply-chain.md §3.3; ADR 0012, D5). It also holds .swift-version, the toolchain a cloud session installs, to
+# mise.toml's swift. Offline. Runs on every pull request (ci.yml's `scripts` job) and in `mise run audit`; its tests are
+# in Tests/ScriptTests/test_audit_tasks.py.
+set -euo pipefail
+
+exec python3 -I -B .github/scripts/mise-lock.py audit
