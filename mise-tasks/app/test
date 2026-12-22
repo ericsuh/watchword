@@ -33,6 +33,10 @@
 # `--no-retry` runs once; `--repeat <n>` runs n times until the first failure (`-test-iterations n
 # -run-tests-until-failure`), for showing a flake and its fix on a Mac runner (`mise run ci:gate app:test --repeat`).
 # The package tests re-run a failed test once too, under the same list (`mise run test`, mise-tasks/test/rerun.sh).
+#
+# Every UI test keeps a margin under its execution-time allowance (docs/04-test-plan.md §5.2): its typical duration on
+# the slowest CI leg at most a third of it. A test near its allowance is split or made to do less, and the allowance
+# (600 s, which is also the ceiling a test may set) is never raised to make room.
 set -euo pipefail
 # shellcheck source=signing.sh
 source "$(dirname "${BASH_SOURCE[0]}")/signing.sh"
@@ -82,9 +86,10 @@ run_tests() { # run_tests <action> <scheme> <destination> <result bundle name> <
     for identifier in "${identifiers[@]}"; do [ -n "$identifier" ] && args+=("-skip-testing:$identifier"); done
   fi
   # Per-test time limits, so a hang fails that test with a report instead of running into the job's limit: each test
-  # sets its own `executionTimeAllowance` (600 s, the tour 1800 s), and these are the default and the ceiling.
+  # sets its own `executionTimeAllowance` (`allowance(600)`), and these are the default and the ceiling. The ceiling
+  # is the default: a test too long for it is split, never given more (docs/04-test-plan.md §5.2).
   args+=(-test-timeouts-enabled YES -default-test-execution-time-allowance 600)
-  args+=(-maximum-test-execution-time-allowance 2400)
+  args+=(-maximum-test-execution-time-allowance 600)
   if [ -n "$repeat" ]; then
     args+=(-test-iterations "$repeat" -run-tests-until-failure)
   elif [ "$retrying" = true ]; then

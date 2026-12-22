@@ -2,15 +2,24 @@ import XCTest
 
 #if os(macOS)
     /// The sign of a scroll-wheel delta that moves a form towards its end, as `scroll` has found it.
+    ///
+    /// Kept for the whole runner, the one exception to "what a test learns lasts no longer than the test"
+    /// (docs/04-test-plan.md §5): it is a fact about the machine (which way its scroll wheel moves a form), learnt only
+    /// from a scroll that moved its target. Forgotten at each test, every test would be exposed to a form whose target
+    /// does not move until the sign is right; kept, the tests before a scroll in the runner has moved its target are
+    /// exposed, and so are the tests after a scroll that read a movement not its own (a row appearing above the target)
+    /// as the wrong way and turned a right sign wrong, until a scroll that moves the form turns it back.
     @MainActor private var macScrollSign: CGFloat = 1
 #endif
 
 /// Steps the account-screen UI tests and the screenshot tour share. Elements are found by the identifiers in
 /// `AccessibilityID` (Apps/Shared/AccessibilityID.swift, compiled into these bundles too).
 extension XCUIApplication {
-    /// The first element of any type with `identifier`.
-    func element(_ identifier: String) -> XCUIElement {
-        descendants(matching: .any)[identifier].firstMatch
+    /// The first element with `identifier`, of `type` when the caller names one, else of the type the identifier was
+    /// first seen with in this test (`ElementTypes`), and of any type only for one not seen yet. A lookup of any type
+    /// costs about three times a typed one on a CI simulator and stalls more often (docs/04-test-plan.md §5).
+    func element(_ identifier: String, as type: XCUIElement.ElementType? = nil) -> XCUIElement {
+        descendants(matching: type ?? ElementTypes.type(of: identifier) ?? .any)[identifier].firstMatch
     }
 
     /// Where a target is, which every caller of `reveal` and of the helpers over it names: a form's row (`.top`,
@@ -41,7 +50,18 @@ extension XCUIApplication {
     /// Queries are counted here. Each one walks the app's whole accessibility tree (the item list, Settings and the
     /// account screen over it): one to two seconds on a CI simulator, and now and then half a minute. The common
     /// case, an element already in view, is two: its frame, then whether it can be hit. It was five or six, and a
-    /// field under the keyboard a dozen more, which made the export test 331 queries and 439 s on a good run.
+    /// field under the keyboard a dozen more, which made the export test 331 queries and 439 s on a good run. The
+    /// lookup names `type` (or the type learnt for the identifier, `element(_:as:)`), and an element first seen here
+    /// is looked up by its type from then on.
+    ///
+    /// An element not there at first is waited for, two seconds, before anything is scrolled, wherever it is
+    /// (`position` says which way to scroll, not whether its screen has arrived: a sheet just presented has its first
+    /// field at `.top`, and a swipe down over a sheet still arriving can dismiss it). The one exception is a caller
+    /// that says the target is a row of a screen already shown (`onShownScreen`: Settings' rows, the export report's
+    /// last rows, the accept screen's own account check), where absence means out of view and the scrolling starts at
+    /// once: the wait failed every time there, about two hundred times over 24 passing iOS legs, each a two-second
+    /// wait and XCUITest's triage of the failed wait on top (docs/04-test-plan.md §5). Nothing infers it from
+    /// `position`.
     ///
     /// On iOS a form row (`position` `.top`, `.below` or `.either`: the caller says the target is a row of a form) is
     /// in view only with its middle below the frontmost navigation bar as well (`underTopBar`): a sheet's list runs
@@ -51,10 +71,18 @@ extension XCUIApplication {
     /// and one still under the bar after the scrolls fails as that, not as tapped.
     @discardableResult
     func reveal(
-        _ identifier: String, at position: FormPosition, mayBeDisabled: Bool = false,
-        file: StaticString = #filePath, line: UInt = #line
+        _ identifier: String, as type: XCUIElement.ElementType? = nil, at position: FormPosition,
+        onShownScreen: Bool = false, mayBeDisabled: Bool = false, file: StaticString = #filePath, line: UInt = #line
     ) -> XCUIElement {
-        let target = element(identifier)
+        var kind = type ?? ElementTypes.type(of: identifier)
+        var target = element(identifier, as: kind)
+        // A lookup of any type that has found its element has learnt the type from its snapshot (`details(of:)`,
+        // iOS): every query this step still makes asks for that type.
+        func typeOnceFound() {
+            guard kind == nil, let learnt = ElementTypes.type(of: identifier) else { return }
+            kind = learnt
+            target = element(identifier, as: learnt)
+        }
         // The window's frame, asked for at most once a call (iOS: it does not move while the form scrolls) and kept
         // for every check of the call; the frontmost bar's foot, asked for at most once a call and only for a form
         // row in the window's top quarter.
@@ -65,8 +93,10 @@ extension XCUIApplication {
         }
         func inView(_ frame: CGRect) -> Bool { isVisible(frame, of: target, window: &bars.window) && !underBar(frame) }
         var frame = presentFrame(of: target)
-        // Not there yet (the screen it is on is still arriving) is waited for once, before anything is scrolled.
-        if frame == nil, target.appears(within: 2) { frame = presentFrame(of: target) }
+        // Not there yet (the screen it is on may still be arriving) is waited for once, before anything is scrolled,
+        // unless the caller says its screen is shown.
+        if frame == nil, !onShownScreen, target.appears(within: 2) { frame = presentFrame(of: target) }
+        if frame != nil { typeOnceFound() }
         if let frame, inView(frame), target.canBeHit { return target }
         #if os(iOS)
             // A field typed into outside `enter` leaves the keyboard up over the foot of the form, which the window's
@@ -81,22 +111,23 @@ extension XCUIApplication {
         }
         for towardsEnd in defaults {
             guard let frame = presentFrame(of: target) else {
-                scroll(towardsEnd: towardsEnd, to: identifier)
+                scroll(towardsEnd: towardsEnd, to: identifier, as: kind)
                 continue
             }
+            typeOnceFound()
             if inView(frame) {
                 if target.canBeHit { return target }
                 #if os(iOS)
                     dismissKeyboard(ifCovering: frame)
                 #endif
                 if waitUntilHittable(target, timeout: 2) || mayBeDisabled { return target }
-                scroll(towardsEnd: towardsEnd, to: identifier)
+                scroll(towardsEnd: towardsEnd, to: identifier, as: kind)
             } else if underBar(frame) {
                 // Under the bar (or above the sheet): back, whichever way the caller expected it.
-                scroll(towardsEnd: false, to: identifier)
+                scroll(towardsEnd: false, to: identifier, as: kind)
             } else {
                 let way = direction(toward: target, at: frame, window: &bars.window)
-                scroll(towardsEnd: way ?? towardsEnd, to: identifier)
+                scroll(towardsEnd: way ?? towardsEnd, to: identifier, as: kind)
             }
         }
         let last = presentFrame(of: target)
@@ -120,9 +151,8 @@ extension XCUIApplication {
 
     /// `element`'s frame if it is in the hierarchy, `nil` if it is not. Whether it is there is asked first: that is
     /// the cheapest query there is, and a snapshot of an element that is not there is looked for three times over
-    /// before it gives up. On iOS the frame then comes from a snapshot, which throws where reading `frame` would
-    /// record a failure; one that cannot be had of an element that is there (a stalled query) is asked for again,
-    /// at most `UIQuery.retries` times.
+    /// before it gives up. On iOS the frame then comes from a snapshot (`details(of:)`), which also teaches
+    /// `ElementTypes` the element's type.
     func presentFrame(of element: XCUIElement) -> CGRect? {
         guard element.isPresent else { return nil }
         #if os(iOS)
@@ -132,22 +162,23 @@ extension XCUIApplication {
         #endif
     }
 
-    /// The frame and state of `element`, from one snapshot; `nil` if it has gone. For an element just seen to be
-    /// there, a snapshot that cannot be had is a stalled query or a screen on its way out, so it is asked for again
-    /// while the element is still there, with a note in the log each time, and fails the test if it never comes.
+    /// The frame and state of `element`, from one snapshot; `nil` if it has gone. The snapshot's type is remembered
+    /// for its identifier (`ElementTypes`), so that later lookups of it name the type. A snapshot that cannot be had
+    /// of an element still there is a query that stalled after XCUITest's own three attempts: it fails the test here,
+    /// once, rather than being asked for again (docs/04-test-plan.md §5).
     func details(of element: XCUIElement) -> (frame: CGRect, isEnabled: Bool)? {
-        for attempt in 0...UIQuery.retries {
-            if let snapshot = try? element.snapshot() { return (snapshot.frame, snapshot.isEnabled) }
+        do {
+            let snapshot = try element.snapshot()
+            ElementTypes.learn(from: snapshot)
+            return (snapshot.frame, snapshot.isEnabled)
+        } catch {
+            // Gone between the check and the snapshot: a screen on its way out.
             guard element.isPresent else { return nil }
-            if attempt < UIQuery.retries {
-                print(
-                    "UI-test note: no snapshot of an element that is there; retry \(attempt + 1) of \(UIQuery.retries)")
-            }
+            XCTFail(
+                "an element that is there gave no snapshot (\(error.localizedDescription)); the app or the "
+                    + "simulator's accessibility service is not answering")
+            return nil
         }
-        XCTFail(
-            "an element that is there gave no snapshot \(UIQuery.retries + 1) times running; the app or the "
-                + "simulator's accessibility service is not answering")
-        return nil
     }
 
     /// The scrolling container holding `element`, innermost last: a form's rows are in one, toolbar items and header
@@ -253,7 +284,7 @@ extension XCUIApplication {
             bars.window = window
             guard frame.midY < window.minY + window.height / 4 else { return false }
             if bars.foot == nil {
-                let bar = UIQuery.tolerating("navigation bars") { navigationBars.allElementsBoundByIndex.last }
+                let bar = navigationBars.allElementsBoundByIndex.last
                 bars.foot = .some(bar.flatMap { try? $0.snapshot() }.map { $0.frame.maxY })
             }
             guard let foot = bars.foot ?? nil else { return false }
@@ -312,13 +343,15 @@ extension XCUIApplication {
     /// On macOS a scroll-wheel event, which needs a scroll view the pointer can reach: the one holding the target if it
     /// is in the hierarchy, else the frontmost sheet's (sheets nest, so the last one listed is on top), never one a
     /// sheet covers. Nothing is scrolled when there is no such view, so the caller's own check reports what is missing.
-    private func scroll(towardsEnd: Bool, to identifier: String) {
+    /// The target is looked up as `type` when the caller knows it, else as `element(_:as:)` does.
+    private func scroll(towardsEnd: Bool, to identifier: String, as type: XCUIElement.ElementType? = nil) {
         #if os(iOS)
             if towardsEnd { swipeUp() } else { swipeDown() }
         #else
-            let holding = scrollViews.containing(.any, identifier: identifier).allElementsBoundByIndex.last
+            let kind = type ?? ElementTypes.type(of: identifier) ?? .any
+            let holding = scrollViews.containing(kind, identifier: identifier).allElementsBoundByIndex.last
             let frontmost = sheets.allElementsBoundByIndex.last?.scrollViews.firstMatch
-            let target = element(identifier)
+            let target = element(identifier, as: kind)
             let before = target.exists ? target.frame.midY : nil
             // The window's own list only when no sheet covers it.
             let window = frontmost == nil ? windows.firstMatch.scrollViews.firstMatch : nil
@@ -396,15 +429,15 @@ extension XCUIApplication {
         return false
     }
 
-    /// Waits until `element` is enabled. Polls as `waitUntilHittable` does, reading the state from a snapshot on iOS:
-    /// a predicate on `isEnabled` reads the property, which records a failure of its own when a query stalls.
+    /// Waits until `element` is enabled. Polls as `waitUntilHittable` does, reading the state from a snapshot on iOS
+    /// (`details(of:)`, which reports a stalled query once and ends the test).
     func waitUntilEnabled(_ element: XCUIElement, timeout: TimeInterval) -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         repeat {
             #if os(iOS)
                 if details(of: element)?.isEnabled == true { return true }
             #else
-                if element.isPresent, UIQuery.tolerating("isEnabled", { element.isEnabled }) { return true }
+                if element.isPresent, element.isEnabled { return true }
             #endif
             _ = XCTWaiter().wait(for: [XCTestExpectation(description: "a quarter of a second")], timeout: 0.25)
         } while Date() < deadline
@@ -422,13 +455,19 @@ extension XCUIApplication {
     }
 
     /// Opens Settings and, from it, the account screen whose row has `identifier`, which opens in a sheet of its own.
-    /// A click that did not open it (one made while Settings was still settling) is made once more.
-    func openScreen(_ identifier: String, file: StaticString = #filePath, line: UInt = #line) {
+    /// A click that did not open it (one made while Settings was still settling) is made once more. The row is looked
+    /// up as `type`, a button unless the caller says otherwise (`tap` says when to pass `nil`; every Settings row that
+    /// opens a screen is a SwiftUI `Button`, `SettingsView.screenButton`), and is a row of Settings, shown by then
+    /// (`showSettings`), so it is revealed without the wait for a screen still arriving (`reveal`'s `onShownScreen`).
+    func openScreen(
+        _ identifier: String, as type: XCUIElement.ElementType? = .button, file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
         showSettings(file: file, line: line)
         let done = buttons[AccessibilityID.screenDone].firstMatch
         for _ in 0..<2 {
             // `reveal` returns a row that can be hit, or has failed the test.
-            reveal(identifier, at: .below, file: file, line: line).click()
+            reveal(identifier, as: type, at: .below, onShownScreen: true, file: file, line: line).click()
             if done.appears(within: 5) { return }
         }
         attachTree("open \(identifier)", target: identifier)
@@ -453,7 +492,16 @@ extension XCUIApplication {
         XCTFail("the screen is still open", file: file, line: line)
     }
 
-    /// Clicks the element with `identifier`, scrolling to it first. `position` is required, as every helper over
+    /// Clicks the element with `identifier`, scrolling to it first, looked up as `type`: a button unless the caller
+    /// says otherwise. A SwiftUI `Button` (a toolbar item, a form's button, a Settings row that opens a screen) is
+    /// looked up as one, since a lookup of any type costs three times as much and is made again, as a button, by the
+    /// click itself (docs/04-test-plan.md §5). A `NavigationLink` (a vault's row, Invite Someone, Accept an Invitation,
+    /// the own full code's link, `VaultsView`) is passed `nil`, so the lookup is `element(_:as:)`'s default, the type
+    /// learnt in this test or else any, as before every target was typed: no run has shown what type a link in a form
+    /// reports (on macOS it may be a cell or a row rather than a button), and a wrong guess would fail every test that
+    /// opens a vault. Name its type at those calls once a run on each platform shows it.
+    ///
+    /// `position` is required, as every helper over
     /// `reveal` requires it: a form's row is named `.top`, `.below` or `.either`, so on iOS one whose middle is under
     /// the frontmost navigation bar is scrolled back, or fails as "under the screen's top bar", and is never tapped
     /// there; only a toolbar item or a control outside any form is `.outsideForm`. Before, `tap` revealed every target
@@ -461,11 +509,16 @@ extension XCUIApplication {
     /// after `memberInvites`, `Invite.send` after `memberTypes`) would take the tap on the bar and fail 15 to 20 s later
     /// as a step that did not appear (review of PR #32, round 9; the same miss as `Accept.confirmScan`'s, mac-run
     /// 48243340462).
-    func tap(_ identifier: String, at position: FormPosition, file: StaticString = #filePath, line: UInt = #line) {
-        reveal(identifier, at: position, file: file, line: line).click()
+    func tap(
+        _ identifier: String, as type: XCUIElement.ElementType? = .button, at position: FormPosition,
+        file: StaticString = #filePath, line: UInt = #line
+    ) {
+        reveal(identifier, as: type, at: position, file: file, line: line).click()
     }
 
-    /// Clicks the control with `identifier` once it is enabled: one that waits for something the app does first.
+    /// Clicks the element with `identifier` once it is enabled: one that waits for something the app does first. It is
+    /// looked up as `type`, a button unless the caller says otherwise, as `tap`'s target is (`nil` for a
+    /// `NavigationLink`).
     ///
     /// `position` is required, as `tap`'s and `runHook`'s are: every such control but the unlock screen's is a form's
     /// row, and a row (`.top`, `.below` or `.either`) is judged against the frontmost navigation bar as well as the
@@ -476,16 +529,17 @@ extension XCUIApplication {
     /// control in no form (the unlock screen's), which the window alone judges. The control is revealed again once it
     /// is enabled, so the tap acts on the layout after the wait.
     func tapWhenEnabled(
-        _ identifier: String, at position: FormPosition, file: StaticString = #filePath, line: UInt = #line
+        _ identifier: String, as type: XCUIElement.ElementType? = .button, at position: FormPosition,
+        file: StaticString = #filePath, line: UInt = #line
     ) {
         // A disabled control may not count as hittable, so it is only required to be there until it is enabled.
-        let target = reveal(identifier, at: position, mayBeDisabled: true, file: file, line: line)
+        let target = reveal(identifier, as: type, at: position, mayBeDisabled: true, file: file, line: line)
         if !waitUntilEnabled(target, timeout: 15) {
             failShowingHookStatus(
                 "\(identifier) stayed disabled", tree: "tap \(identifier)", target: identifier, file: file, line: line)
         }
         // In view (below the top bar too, for a form row) and hittable, or the test has failed with the status line.
-        reveal(identifier, at: position, file: file, line: line).click()
+        reveal(identifier, as: type, at: position, file: file, line: line).click()
     }
 
     /// Chooses the export format whose `ExportKind` raw value is `kind`, and waits until the form shows it chosen (the
@@ -499,10 +553,10 @@ extension XCUIApplication {
         _ kind: String, at position: FormPosition, file: StaticString = #filePath, line: UInt = #line
     ) {
         let identifier = AccessibilityID.Export.kind + "." + kind
-        let chosen = descendants(matching: .any).matching(identifier: identifier)
+        let chosen = buttons.matching(identifier: identifier)
             .matching(NSPredicate(format: "value == %@", "Chosen")).firstMatch
         for attempt in 1...2 {
-            reveal(identifier, at: position, file: file, line: line).click()
+            reveal(identifier, as: .button, at: position, file: file, line: line).click()
             if chosen.appears(within: 5) { return }
             print("UI-test note: \(identifier) was tapped and is not chosen; attempt \(attempt) of 2")
         }
@@ -513,13 +567,14 @@ extension XCUIApplication {
     /// editing in a field with no submit action and puts the keyboard away with the keystrokes already being sent:
     /// left up, it covered the next field or button, and finding that out and dismissing it cost a dozen queries each
     /// time. Not for a field that grows (Return is a line there) or one whose Return submits; on macOS, where Return
-    /// would press a sheet's default button, the text is typed alone. `position` as for `tap`: a field is a form's
-    /// row, so `.top`, `.below` or `.either`.
+    /// would press a sheet's default button, the text is typed alone. The field is looked up as `type`: a text field
+    /// unless the caller says secure (`.secureTextField`). `position` as for `tap`: a field is a form's row, so `.top`,
+    /// `.below` or `.either`.
     func enter(
-        _ text: String, into identifier: String, at position: FormPosition, file: StaticString = #filePath,
-        line: UInt = #line
+        _ text: String, into identifier: String, as type: XCUIElement.ElementType = .textField,
+        at position: FormPosition, file: StaticString = #filePath, line: UInt = #line
     ) {
-        let field = reveal(identifier, at: position, file: file, line: line)
+        let field = reveal(identifier, as: type, at: position, file: file, line: line)
         field.click()
         #if os(iOS)
             field.enterText(text + "\n")
@@ -536,19 +591,21 @@ extension XCUIApplication {
         button.click()
     }
 
-    /// Waits for the text with `identifier` to contain `text`.
+    /// Waits for the element with `identifier`, of `type` (by default the type learnt for it, or any), to contain
+    /// `text`. A plain text is `.staticText` on both platforms; say so where the caller knows it.
     func waitForText(
-        _ text: String, in identifier: String, timeout: TimeInterval = 15, file: StaticString = #filePath,
-        line: UInt = #line
+        _ text: String, in identifier: String, as type: XCUIElement.ElementType? = nil, timeout: TimeInterval = 15,
+        file: StaticString = #filePath, line: UInt = #line
     ) {
-        let match = descendants(matching: .any).matching(identifier: identifier).matching(
+        let kind = type ?? ElementTypes.type(of: identifier) ?? .any
+        let match = descendants(matching: kind).matching(identifier: identifier).matching(
             NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", text, text)
         ).firstMatch
         // A text that appears below the fold of a form (an export's report) is not in the hierarchy until shown: if
         // nothing with the identifier is there after a moment, the form is scrolled on, at most four times.
         if !match.appears(within: min(3, timeout)) {
-            for _ in 0..<4 where !element(identifier).isPresent {
-                scroll(towardsEnd: true, to: identifier)
+            for _ in 0..<4 where !element(identifier, as: kind).isPresent {
+                scroll(towardsEnd: true, to: identifier, as: kind)
             }
             if !match.appears(within: max(1, timeout - 3)) {
                 failShowingHookStatus(
@@ -559,13 +616,17 @@ extension XCUIApplication {
     }
 
     /// Runs one of the Settings section's UI-test hooks (`UITestPeer`), from wherever the test is, and follows it to
-    /// its outcome (`runHook`).
+    /// its outcome (`runHook`). The hook's button is a row of Settings, shown by then (`showSettings`), so it is
+    /// revealed without the wait for a screen still arriving (`onShownScreen`). The first such hook of a launch that
+    /// edits also enrols the other device and syncs it twice, and its caller names a longer `finishWithin` for it.
     func runPeerHook(
         _ identifier: String, expecting text: String, finishWithin: TimeInterval = 20, file: StaticString = #filePath,
         line: UInt = #line
     ) {
         showSettings(file: file, line: line)
-        runHook(identifier, at: .top, expecting: text, finishWithin: finishWithin, file: file, line: line)
+        runHook(
+            identifier, at: .top, onShownScreen: true, expecting: text, finishWithin: finishWithin, file: file,
+            line: line)
     }
 
     /// Runs the UI-test hook whose button has `identifier`, on the screen shown now, and follows the run its tap began
@@ -573,7 +634,8 @@ extension XCUIApplication {
     /// way it can go wrong fails as itself:
     ///
     /// 1. the button, revealed as a form row (`position`, `.top`, `.below` or `.either`, which every caller names, so
-    ///    the check for a row under the top bar applies), must be enabled ("stayed disabled": another action still working);
+    ///    the check for a row under the top bar applies; waited for if absent unless `onShownScreen` says its screen
+    ///    is shown, as `reveal` does), must be enabled ("stayed disabled": another action still working);
     /// 2. its value, the number of hook runs started so far, is read; then one tap;
     /// 3. a report of a later run of this hook must appear: the hook reports `started` before it awaits anything, so
     ///    none means the tap did not reach the action ("did not start it", with the button's frame in the tree);
@@ -582,11 +644,12 @@ extension XCUIApplication {
     ///
     /// The waits (10 s to start; `finishWithin`, 20 s unless the caller names more, to end) are hang guards, not
     /// estimates: every slower answer is named by its phase. A caller whose hook does more than one step's work names
-    /// its own (`SyncConflictTests`' first rename also enrols the other device, and kept the 30 s it had). Nothing is
-    /// tapped twice.
+    /// its own: a launch's first peer hook that edits also enrols the other device and syncs it twice, and takes 30 s
+    /// (`SyncConflictTests`' first rename kept the 30 s it had; `QuarantineTests` and the tour's parts 1, 2 and 9 do
+    /// the same). Nothing is tapped twice.
     func runHook(
-        _ identifier: String, at position: FormPosition, expecting text: String, finishWithin: TimeInterval = 20,
-        file: StaticString = #filePath, line: UInt = #line
+        _ identifier: String, at position: FormPosition, onShownScreen: Bool = false, expecting text: String,
+        finishWithin: TimeInterval = 20, file: StaticString = #filePath, line: UInt = #line
     ) {
         guard position != .outsideForm else {
             XCTFail(
@@ -594,14 +657,15 @@ extension XCUIApplication {
                 line: line)
             return
         }
-        let button = reveal(identifier, at: position, file: file, line: line)
+        let button = reveal(
+            identifier, as: .button, at: position, onShownScreen: onShownScreen, file: file, line: line)
         guard waitUntilEnabled(button, timeout: 15) else {
             failShowingHookStatus(
                 "\(identifier) stayed disabled: the app is still busy with something else", tree: "run \(identifier)",
                 target: identifier, file: file, line: line)
             return
         }
-        guard let runs = UIQuery.tolerating("value", { button.value as? String }).flatMap({ Int($0) }) else {
+        guard let runs = (button.value as? String).flatMap({ Int($0) }) else {
             attachTree("run \(identifier)", target: identifier)
             XCTFail("\(identifier) does not say how many hook runs have started (its value)", file: file, line: line)
             return
@@ -692,11 +756,15 @@ extension XCUIApplication {
     /// household member's device has done its part (their reveal, their answer, their invitation) and the screen has
     /// looked. On a timeout the test fails with the UI-test status line (`AppModel.uiTestStatusLine`), which says how
     /// the last hook ended and, once the household member's screen has stopped looking for this device's answer, why:
-    /// that polling runs in no hook, so a wait like this one is where its end is read (docs/04-test-plan.md §5).
+    /// that polling runs in no hook, so a wait like this one is where its end is read (docs/04-test-plan.md §5). The
+    /// step is looked up as `type` where the caller knows it, else as `element(_:as:)` does.
     func waitForStep(
-        _ identifier: String, within timeout: TimeInterval, file: StaticString = #filePath, line: UInt = #line
+        _ identifier: String, as type: XCUIElement.ElementType? = nil, within timeout: TimeInterval,
+        file: StaticString = #filePath, line: UInt = #line
     ) {
-        waitForStep(element(identifier), named: identifier, target: identifier, within: timeout, file: file, line: line)
+        waitForStep(
+            element(identifier, as: type), named: identifier, target: identifier, within: timeout, file: file,
+            line: line)
     }
 
     /// `waitForStep` for a step found by a predicate (`named` is what the failure calls it; `target`, its identifier

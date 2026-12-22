@@ -46,6 +46,7 @@ struct SettingsView: View {
                         Button("Sync Now") { Task { await model.syncNow() } }
                             .disabled(model.isWorking)
                             .accessibilityIdentifier("settings.syncNow")
+                            .accessibilityValue(model.uiTestSyncValue)
                         if let status = model.syncStatus {
                             Text(status).font(.footnote).foregroundStyle(.secondary)
                                 .accessibilityIdentifier("settings.syncStatus")

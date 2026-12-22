@@ -15,7 +15,7 @@ final class ImportExportTests: XCTestCase {
     override func setUp() {
         continueAfterFailure = false
         // A hang fails with a report rather than eating the job (`app:test` turns the allowances on).
-        executionTimeAllowance = 600
+        allowance(600)
     }
 
     @MainActor
@@ -32,14 +32,15 @@ final class ImportExportTests: XCTestCase {
         XCTAssertTrue(app.element(AccessibilityID.Import.duplicate("Library")).appears(within: 15))
         step("review: the duplicate needs a choice")
         XCTAssertFalse(
-            app.reveal(AccessibilityID.Import.commit, at: .below, mayBeDisabled: true).isEnabled, "imported undecided")
+            app.reveal(AccessibilityID.Import.commit, as: .button, at: .below, mayBeDisabled: true).isEnabled,
+            "imported undecided")
         step("merge: choose")
         app.tap(AccessibilityID.Import.choice("Library") + ".merge", at: .either)
         app.reveal(AccessibilityID.Import.host("www.citylibrary.org"), at: .either)
         let host = app.switches[AccessibilityID.Import.host("www.citylibrary.org")].firstMatch
         XCTAssertEqual(host.value.map { "\($0)" }, "0", "a website accepted for the person")
         XCTAssertTrue(
-            app.reveal(AccessibilityID.Import.reveal("Password"), at: .either).isPresent,
+            app.reveal(AccessibilityID.Import.reveal("Password"), as: .button, at: .either).isPresent,
             "the password shown, not hidden")
 
         step("lock: with the review open")
@@ -54,7 +55,7 @@ final class ImportExportTests: XCTestCase {
         XCTAssertTrue(app.buttons["items.add"].appears(within: 15), app.debugDescription)
         step("import: open again")
         app.openScreen(AccessibilityID.Settings.importItems)
-        XCTAssertTrue(app.element(AccessibilityID.Import.uiTestSample).appears(within: 5))
+        XCTAssertTrue(app.element(AccessibilityID.Import.uiTestSample, as: .button).appears(within: 5))
         XCTAssertFalse(
             app.element(AccessibilityID.Import.duplicate("Library")).isPresent, "the review outlived the lock")
 
@@ -87,13 +88,14 @@ final class ImportExportTests: XCTestCase {
         XCTAssertTrue(app.element(AccessibilityID.Export.warning).appears(within: 5))
         step("export: CSV")
         app.chooseExportKind("applePasswordsCSV", at: .top)
-        app.enter(password, into: AccessibilityID.Export.password, at: .either)
+        app.enter(password, into: AccessibilityID.Export.password, as: .secureTextField, at: .either)
         app.tap(AccessibilityID.Export.run, at: .either)
         step("report")
-        app.waitForText("item(s) in the file", in: AccessibilityID.Export.count)
-        app.reveal(AccessibilityID.Export.save, at: .below)
+        app.waitForText("item(s) in the file", in: AccessibilityID.Export.count, as: .staticText)
+        // The report is shown (its count was read): its rows are scrolled to at once, not waited for first.
+        app.reveal(AccessibilityID.Export.save, as: .button, at: .below, onShownScreen: true)
         // Scrolled back to: rows out of view leave the hierarchy, so the warning is checked where it stands.
-        app.reveal(AccessibilityID.Export.warning, at: .top)
+        app.reveal(AccessibilityID.Export.warning, at: .top, onShownScreen: true)
 
         step("lock: with the report open")
         app.tap(AccessibilityID.Debug.lockNow, at: .below)
@@ -106,7 +108,8 @@ final class ImportExportTests: XCTestCase {
         step("export: open again")
         app.openScreen(AccessibilityID.Settings.export)
         XCTAssertTrue(app.element(AccessibilityID.Export.warning).appears(within: 5))
-        XCTAssertFalse(app.element(AccessibilityID.Export.count).isPresent, "the report outlived the lock")
+        XCTAssertFalse(
+            app.element(AccessibilityID.Export.count, as: .staticText).isPresent, "the report outlived the lock")
         step("done")
     }
 
@@ -125,14 +128,16 @@ final class ImportExportTests: XCTestCase {
         XCTAssertTrue(app.element(AccessibilityID.Export.warning).appears(within: 5))
         step("export: archive")
         app.chooseExportKind("archive", at: .top)
-        app.enter(password, into: AccessibilityID.Export.password, at: .either)
-        app.enter("garden shed padlock", into: AccessibilityID.Export.passphrase, at: .either)
-        app.enter("garden shed padlock", into: AccessibilityID.Export.passphraseConfirmation, at: .either)
+        app.enter(password, into: AccessibilityID.Export.password, as: .secureTextField, at: .either)
+        app.enter("garden shed padlock", into: AccessibilityID.Export.passphrase, as: .secureTextField, at: .either)
+        app.enter(
+            "garden shed padlock", into: AccessibilityID.Export.passphraseConfirmation, as: .secureTextField,
+            at: .either)
         app.tap(AccessibilityID.Export.run, at: .either)
-        app.waitForText("item(s) in the file", in: AccessibilityID.Export.count, timeout: 20)
+        app.waitForText("item(s) in the file", in: AccessibilityID.Export.count, as: .staticText, timeout: 20)
         step("restore: open")
         app.openScreen(AccessibilityID.Settings.restore)
-        app.enter("garden shed padlock", into: AccessibilityID.Import.passphrase, at: .either)
+        app.enter("garden shed padlock", into: AccessibilityID.Import.passphrase, as: .secureTextField, at: .either)
         step("restore: read the archive")
         app.tap(AccessibilityID.Import.uiTestArchive, at: .either)
         XCTAssertTrue(

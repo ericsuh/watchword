@@ -16,8 +16,9 @@
 #USAGE flag "--source <text>" help="What the screens are of, for the index; defaults to the checked-out commit"
 #USAGE flag "--previews" help="Also print a coarse text rendering of each screen, for reading a run from its log when the pictures cannot be fetched"
 #
-# The tour is `ScreenshotTourTests` (Apps/UITests/Shared), an XCUITest that drives the app, launched with `--uitest`
-# so nothing real is on screen, through every flow and attaches a picture of each major screen. This task runs it
+# The tour is `ScreenshotTourTests` (Apps/UITests/Shared), XCUITests, one per flow (its parts), that drive the app,
+# launched with `--uitest` so nothing real is on screen, through every flow and attach a picture of each major screen;
+# screenshots-index.py puts the parts' screens together in part order (docs/04-test-plan.md §5.1). This task runs it
 # through `app:test` (same project generation, signing and simulator boot), exports the attachments from the result
 # bundle with the selected Xcode's `xcresulttool`, and hands them to screenshots-index.py, which names them, checks
 # them and writes the index. It fails if the tour failed, if a screen the tour listed has no picture, if a picture is

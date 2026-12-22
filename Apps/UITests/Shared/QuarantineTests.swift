@@ -8,7 +8,7 @@ final class QuarantineTests: XCTestCase {
     override func setUp() {
         continueAfterFailure = false
         // A hang fails with a report rather than eating the job (`app:test` turns the allowances on).
-        executionTimeAllowance = 600
+        allowance(600)
     }
 
     @MainActor
@@ -19,7 +19,9 @@ final class QuarantineTests: XCTestCase {
         app.openSettings()
         app.syncNow()
         step("the implausible edit")
-        app.runPeerHook(AccessibilityID.Debug.peerImplausible, expecting: "implausible edit")
+        // The launch's first peer hook also enrols the other device and syncs it twice: 30 s, as SyncConflictTests'
+        // first (review of PR #32, round 8).
+        app.runPeerHook(AccessibilityID.Debug.peerImplausible, expecting: "implausible edit", finishWithin: 30)
         app.syncNow(expecting: "held for review")
 
         step("quarantine: discard")

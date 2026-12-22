@@ -41,6 +41,10 @@ that a test target may contain both as long as a single test does not mix their 
   the fuzz fallback's watchdog end a genuinely hung input on the real clock, about one second, because it checks the
   one thing an injected clock replaces: the tool's own clock (monotonic time, a real thread sleep) driving the
   watchdog. It asserts no duration. Every other rule of the fallback is tested on a fake clock (§6.8).
+- **A test makes the state it needs.** It never relies on what the machine happens to do with an input: an error the
+  code should survive is injected, not provoked by an input that raises it under one Python, stack size or compiler and
+  not another (`test_an_unexpected_error_ends_in_a_warning_and_success`,
+  `Tests/ScriptTests/test_diagnose_attachments.py`).
 - **Extension logic without the extension.** `AutoFillRequestHandler` takes a decoded request
   value and returns a response value; the real `ASCredentialProviderViewController` is a thin shell.
 
@@ -149,12 +153,72 @@ with password re-entry, import of 1PUX/CSV fixtures.
   found and dismissed (a dozen queries each time). A stalled query is also an error of its own: after three
   30-second attempts XCUITest records "Failed to get matching snapshots: Timed out while evaluating UI query." as a
   failure of the test (the tour failed that way looking for a Settings row, the app idle, nothing it checks wrong).
-  So every read the helpers make, and the lookup that begins a tap or typing, goes through `UIQuery.tolerating`
-  (`Apps/UITests/Shared/UIQuery.swift`: `isPresent`, `canBeHit`, `appears(within:)`, `disappears(within:)`,
-  `enterText`, and `click` on iOS): that one message is taken as expected and the read made again, at most twice,
-  with a `UI-test note:` line each time; any other failure is recorded as ever, and a query still unanswered after
-  the retries fails the test saying so. `app:diagnose` prints the 150 lines of the session log before a query's
-  timeout, which is where XCUITest says what it saw while it waited. The long tests
+  Four rules keep a slow simulator from turning that into a hang (iOS legs killed at their 600 s allowance, the
+  single tour test that once ran under 1800 s included, and the runner restarted, losing the report;
+  `ios-sim-ui-query-stall-hang`), and a fifth, last, keeps
+  each test independent of the ones before it, but for one exception it names:
+  - **A lookup names the element type it expects.** A query for any element (`descendants(matching: .any)`) took
+    three times a typed one on CI simulators (median 1.5 s against 0.5 s over 24 passing iOS legs), drew most of the
+    "Timed out while evaluating UI query" stalls, and a tap on an element found that way makes a second, typed lookup
+    before the touch: together a third of the iOS UI tests' time. `tap`, `tapWhenEnabled`, `openScreen`,
+    `runPeerHook`, `syncNow` and `chooseExportKind` look for buttons, `enter` for a text field unless told
+    `.secureTextField`, and a caller that knows a plain button, single-line field or `Text` passes it
+    (`element(_:as:)`, `reveal(_:as:)`, `waitForText(_:in:as:)`). Not every target of `tap` is a SwiftUI `Button`:
+    a vault's row, Invite Someone, Accept an Invitation and the own full code's link are `NavigationLink`s
+    (`VaultsView`), and no run has shown what type a link in a form reports on either platform (on macOS it may be a
+    cell or a row). So those calls pass `as: nil`, and a link is looked up as an identifier with no type named is
+    (next), until a Mac run (and an iOS one) shows its type and the calls name it. Every lookup by identifier that
+    names no type uses the type that identifier was first seen with in the test, learnt from the snapshot
+    `reveal` takes anyway (`ElementTypes`, `Apps/UITests/Shared/UIQuery.swift`; iOS), and asks for any element only
+    for one not yet seen. The table is per test (below, "what a test learns lasts no longer than the test"). The cost,
+    on iOS: the table learns only from the snapshot `details(of:)` takes, which only the helpers' iOS branches reach
+    (on macOS it never learns, and nothing changes), so every lookup a test makes of an identifier without a type,
+    before its first such snapshot of it in that test or with none at all, is untyped, about a second more than a typed
+    one (the 1.5 s against 0.5 s above).
+    Prefix predicates (`identifier BEGINSWITH`) stay untyped: the rows they find are typed differently by platform. On
+    iOS this also ended a failed wait in every typed field: `hasKeyboardFocus` never became true of a field looked up as
+    any element, so `enterText`'s focus check waited out its three two-second attempts and tapped three more times
+    before every field the sharing and export screens type into (the vault's
+    name: 43 retried taps against 7 checks that succeeded; the export password: 46 against 1), up to 155 s of one
+    test's run (§5.2).
+  - **Look before waiting.** `waitForExistence` and a predicate expectation look first about a second after they
+    start, and on the iOS legs about 97 % of the waits for an element succeeded at that first look (285 of 291, 104
+    of 108 and 113 of 125 in three runs' logs). So `appears(within:)` reads `exists` first and waits only if the
+    element is not there yet, `disappears(within:)` likewise, and `focusForTyping` reads the focus before each of its
+    waits: one read of a fraction of a second where a second was spent. The checkpoint is the same: the step goes
+    on only once the element is there (or gone, or focused).
+  - **No timed wait for what may simply be out of view.** `reveal` waits up to two seconds for a target that is not
+    there yet before it scrolls, except where the caller says the target is a row of a screen already shown
+    (`onShownScreen`, also taken by `runHook`). Where a target is (`.top`, `.below`, `.either`, `.outsideForm`) says
+    which way to scroll, never whether its screen has arrived: a sheet just presented has its first field at `.top`,
+    and on iOS a swipe down over a dismissable sheet still arriving closes it. Only the steps whose screen is shown
+    by construction say so: `openScreen`'s Settings row and `runPeerHook`'s (each after `showSettings`), `syncNow`'s
+    Sync Now, and the rows of a screen whose arrival the test has just waited for (the export report's Save and
+    standing warning after its count, the accept screen's own account check after the scanned account). There an
+    absent row is out of view and the scrolling starts at once: the wait had failed every time at those steps, about
+    two hundred times over 24 passing iOS legs, each with XCUITest's triage of a failed wait on top.
+  - **A stalled query is reported once, where it happens.** XCUITest has already tried three times, 30 s each,
+    before it records the timeout; the helpers no longer take that failure as expected and ask again (they did,
+    through `UIQuery.tolerating`, up to nine 30-second attempts for one read, which ran tests into their allowance
+    instead of failing at the step that stalled). Every UI-test class sets `continueAfterFailure = false`, so the
+    test ends there with its `STEP` line and the tree. `app:diagnose` prints the 150 lines of the session log before
+    a query's timeout, which is where XCUITest says what it saw while it waited.
+  - **What a test learns lasts no longer than the test.** State a test writes, in the app it launched, on the device or
+    in the test runner, is gone when the next test starts, so that no test's outcome depends on which tests ran before
+    it in the same runner. Each test launches the app itself over in-memory ports, and the tour's parts each launch on
+    their own. The tour's captures (`Screens`) are kept per run of a part, from `begin` to `end`, and an iPad toured in
+    landscape is put back in the orientation it found it in, in its `tearDown` (`Screens.restoreDevice`; a runner
+    killed during a part runs no `tearDown`, and leaves it turned). `ElementTypes`' table
+    (`Apps/UITests/Shared/UIQuery.swift`) is emptied as each test starts, by an observer XCTest calls then (registered
+    once, on the table's first use, so no class's `setUp` has to remember to); its cost is under the first rule above. A
+    new cache in the runner goes behind the same observer. The one exception is the macOS scroll sign (`macScrollSign`,
+    `AccountScreenSteps.swift`), which way the machine's scroll wheel moves a form: it is learnt only from a scroll that
+    moved its target, so forgotten at each test it would expose every test to a form whose target does not move until
+    the sign is right; kept for the runner, the tests before a scroll in the runner has moved its target are exposed,
+    and so are the tests after a scroll that read a movement not its own (a row appearing above the target) as the
+    wrong way and turned a right sign wrong, until a scroll that moves the form turns it back.
+
+  The long tests
   (the tour, import and export, sharing, devices, the quarantine) print `STEP <time> [<test>] <step>` before each step
   (`XCTestCase.step`), which `app:diagnose` gathers at the end of a failed job's log (below). Sheets the account screens open close by clearing
   their presenting state, not through `dismiss`, which did not close a sheet over a sheet on macOS. The macOS window
@@ -170,40 +234,42 @@ with password re-entry, import of 1PUX/CSV fixtures.
   helper failure also prints a compact account to the log (the target's frame and state, the window's and sheets'
   frames, the area judged by, the buttons on screen, the start of the tree), and `mise run app:diagnose` prints the
   failed tests' text attachments (`xcresulttool export attachments --only-failures`, capped), so a failure can be
-  read from the job log alone. On iOS a row is judged against the window, with no query for its container: those
-  queries, made on every check, made each step of an iOS run several seconds long, and the window is the app's own frame
-  there (one query, not two). The window alone is not enough at the top, though: a form in a sheet runs under the
-  sheet's navigation bar, and XCUITest calls a row there hittable while a tap on it lands on the bar. So a form row
-  (`reveal(_:at:)` with `.top`, `.below` or `.either`) whose middle is in the top quarter of the window is in view only
-  if its middle is below the frontmost navigation bar (two more queries, the bars and then one snapshot, made only for a
-  row that high and at most once a `reveal`; the window's frame, which the check needs too, is the one the visibility
-  check already asked for, kept for the whole call, since it does not move while a form scrolls); one above it is
-  scrolled back, and one still under the bar after the scrolls fails as that, never as tapped. The tour's tap on "Change
-  the password on the other device" missed this way (run 48025582954: the row's middle at y 39, the sheet's top at 62,
-  the app idle at once after the tap, the status line unchanged), after a swipe at the hygiene row had left Settings
-  scrolled up by a distance that depends on the swipe's momentum, which is to say on host load. Every helper that
-  reveals takes the position from its caller, with no default (`reveal`, `tap`, `enter`, `chooseExportKind`,
-  `tapWhenEnabled`, `runHook`): a form's row is `.top` or `.below` where the form shows its place, and `.either` (down a
-  little, then up) where it depends on what came before; only a control in no form (a toolbar item such as a sheet's
-  Create, Save or Remove, the unlock screen's button) is `.outsideForm`, judged by the window alone, and `runHook`
-  refuses it. `tapWhenEnabled` reveals the row again once it is enabled, so the tap acts on the layout after the wait.
-  In mac-run 48243340462, `tapWhenEnabled` found the scan's "It Is Theirs" by the window alone. Its middle was at y 53,
-  above the accept sheet's bar, after the form had scrolled to its foot to show this device's account check. The hook
-  status section had made that form a section longer. The screen never moved on. Plain `tap` judged by the window alone
-  too, until the round-9 review of PR #32 found the same shape on the sharing sheets' Join, Send Invitation and Check,
-  each tapped just after a hook's reveal had scrolled the form: a miss there would have failed 15 to 20 s later as a
-  step that did not appear. The window-only position was called `.anywhere`, which read as "a row, anywhere in the
-  form"; it is `.outsideForm` now, and no caller gets it without writing it. The keyboard is not part of the window's
-  frame either, so a row under it passed as on screen and was not hittable (the export report's Save File… after the
-  password was typed): once the quick check fails, `reveal` puts away a keyboard that covers the target or that a row
-  below the fold would scroll under (Return, else a downward swipe), and the password screens (export, restore, a
-  device's removal) end editing when they run and dismiss the keyboard on scrolling, as people need too. A button inside
-  a section made an accessibility container (`.accessibilityElement(children: .contain)` on a `Section`, which keeps the
-  report rows' own identifiers) was never hittable on iOS, though in full view and enabled, so the export report's Save
-  File… and Lock buttons sit in a section of their own, and the form scrolls to them when the report appears. Every test
-  sets an `executionTimeAllowance` (600 s, the tour 1800 s), which `app:test` turns on (`-test-timeouts-enabled YES`, a
-  default of 600 s and a ceiling of 2400 s), so a hang fails that test with a report. A text expected below the fold (an
-  export's report) is scrolled to as well.
+  read from the job log alone. Of a spindump (XCUITest attaches one when a UI query times out; known by its header,
+  `Date/Time:` and `Steps:` before its first `Process:`), only the app's processes are printed, since its main thread is
+  what says why the query went unanswered (`mise-tasks/app/diagnose-attachments.py`). On iOS a row is judged against the
+  window, with no query for its container: those queries, made on every check, made each step of an iOS run several
+  seconds long, and the window is the app's own frame there (one query, not two). The window alone is not enough at the
+  top, though: a form in a sheet runs under the sheet's navigation bar, and XCUITest calls a row there hittable while a
+  tap on it lands on the bar. So a form row (`reveal(_:at:)` with `.top`, `.below` or `.either`) whose middle is in the
+  top quarter of the window is in view only if its middle is below the frontmost navigation bar (two more queries, the
+  bars and then one snapshot, made only for a row that high and at most once a `reveal`; the window's frame, which the
+  check needs too, is the one the visibility check already asked for, kept for the whole call, since it does not move
+  while a form scrolls); one above it is scrolled back, and one still under the bar after the scrolls fails as that,
+  never as tapped. The tour's tap on "Change the password on the other device" missed this way (run 48025582954: the
+  row's middle at y 39, the sheet's top at 62, the app idle at once after the tap, the status line unchanged), after a
+  swipe at the hygiene row had left Settings scrolled up by a distance that depends on the swipe's momentum, which is to
+  say on host load. Every helper that reveals takes the position from its caller, with no default (`reveal`, `tap`,
+  `enter`, `chooseExportKind`, `tapWhenEnabled`, `runHook`): a form's row is `.top` or `.below` where the form shows its
+  place, and `.either` (down a little, then up) where it depends on what came before; only a control in no form (a
+  toolbar item such as a sheet's Create, Save or Remove, the unlock screen's button) is `.outsideForm`, judged by the
+  window alone, and `runHook` refuses it. `tapWhenEnabled` reveals the row again once it is enabled, so the tap acts on
+  the layout after the wait. In mac-run 48243340462, `tapWhenEnabled` found the scan's "It Is Theirs" by the window
+  alone. Its middle was at y 53, above the accept sheet's bar, after the form had scrolled to its foot to show this
+  device's account check. The hook status section had made that form a section longer. The screen never moved on. Plain
+  `tap` judged by the window alone too, until the round-9 review of PR #32 found the same shape on the sharing sheets'
+  Join, Send Invitation and Check, each tapped just after a hook's reveal had scrolled the form: a miss there would have
+  failed 15 to 20 s later as a step that did not appear. The window-only position was called `.anywhere`, which read as
+  "a row, anywhere in the form"; it is `.outsideForm` now, and no caller gets it without writing it. The keyboard is not
+  part of the window's frame either, so a row under it passed as on screen and was not hittable (the export report's
+  Save File… after the password was typed): once the quick check fails, `reveal` puts away a keyboard that covers the
+  target or that a row below the fold would scroll under (Return, else a downward swipe), and the password screens
+  (export, restore, a device's removal) end editing when they run and dismiss the keyboard on scrolling, as people need
+  too. A button inside a section made an accessibility container (`.accessibilityElement(children: .contain)` on a
+  `Section`, which keeps the report rows' own identifiers) was never hittable on iOS, though in full view and enabled,
+  so the export report's Save File… and Lock buttons sit in a section of their own, and the form scrolls to them when
+  the report appears. Every test sets its `executionTimeAllowance` with `allowance(600)`, which `app:test` turns on
+  (`-test-timeouts-enabled YES`, a default and a ceiling of 600 s), so a hang fails that test with a report
+  (§5.2). A text expected below the fold (an export's report) is scrolled to as well.
 - **A tap that starts work is followed through the app's report of it.** The UI-test hooks change the app's state some
   time after the tap, so a test that waited for a text to change could not tell a tap that missed from a hook still
   running or one that failed, and failed the same way, late, for all three. Every Debug-only button that drives
@@ -270,14 +336,22 @@ with password re-entry, import of 1PUX/CSV fixtures.
   `.either`, never `.outsideForm`, which `runHook` refuses, so the check for a row under the top bar applies), waits for
   it to be enabled, reads the count, taps once, and waits for a report of a later run: none within 10 s is "the tap did
   not start it", a report of `failed` fails with the app's own words, and `started` that never ends fails as a hook that
-  had not finished. A run that succeeded must then be on a Done button too (the sheet's, or else Settings', as a failure
+  had not finished, after `finishWithin`: 20 s, and 30 s for a launch's first peer hook that edits, which also enrols
+  the other device and syncs it twice (`SyncConflictTests`, `QuarantineTests` and the tour's parts 1, 2 and 9;
+  `peerJoin`, whose whole work is the enrolment and one sync, keeps 20). A run that succeeded must then be on a Done
+  button too (the sheet's, or else Settings', as a failure
   reads them), the same words and report within 5 s, as the line read when the run ended or as it reads now (the
   household member's screen can stop looking just after), so that every hook run checks the read a failing step relies
   on, and a Done button whose value never reaches XCUITest fails there, by name, rather than as a later failure's "no
   hook has run". While a run is followed, it scrolls for the line only when the line is absent from the hierarchy after
   a run has begun (the button's count has risen), never for one that gave no snapshot or that no run has drawn yet. Each
-  timeout is only a bound on a hang; the test proceeds the moment the app reports. `debug.lockNow` (export and import)
-  is not a hook: it locks this device at once, and the test waits for the lock screen itself. The report's parser has a
+  timeout is only a bound on a hang; the test proceeds the moment the app reports. Sync Now is followed the same way
+  (`syncNow(expecting:)`): in a `--uitest` launch its accessibility value is the number of syncs the app has finished
+  (`AppModel.uiTestSyncsFinished`, counted after the sync's status line is stored), read before the one tap; the step
+  goes on only once it has risen, and only then is the status line judged. Matching the line alone could match the
+  previous sync's, still on screen right after the tap ("." after a "." sync), and go on before this sync had run, with
+  the next tap landing while the app was busy (review of PR #33, M2). `debug.lockNow` (export and import) is not a
+  hook: it locks this device at once, and the test waits for the lock screen itself. The report's parser has a
   test of its own, `HookReportTests`, which launches nothing and runs with the other UI tests: each field reads back
   against values written out by hand (runs of one to three digits, three hooks, every phase), anything but one report as
   the writer writes it is refused ("+4" and "04" included), and a report of another hook, or of this hook's run before
@@ -315,53 +389,69 @@ with password re-entry, import of 1PUX/CSV fixtures.
 
 ### 5.1 The screenshot tour
 
-`ScreenshotTourTests` (`Apps/UITests/Shared`, iOS simulator and macOS) is one pass through every flow the app has
-that attaches a picture of each major screen, so the screens can be audited by eye and a pull request that changes
-the UI can carry fresh ones. It is an end-to-end test in its own right: `app:test`, and so `ci.yml`'s `app-tests`
-job, runs it with the other UI tests, and a flow that breaks fails it there.
+`ScreenshotTourTests` (`Apps/UITests/Shared`, iOS simulator and macOS) goes through every flow the app has and attaches
+a picture of each major screen, so the screens can be audited by eye and a pull request that changes the UI can carry
+fresh ones. Its parts are end-to-end tests in their own right: `app:test`, and so `ci.yml`'s `app-tests` job, runs them
+with the other UI tests, and a flow that breaks fails there.
+
+- **Its parts.** The tour is one test per flow, `testTour01ItemsLockAndConflict` to
+  `testTour09PasswordChangedAndDevices` (XCTest runs them in the order of their names, which the two-digit numbers
+  make numeric, so a tenth part runs after the ninth; `test:scripts` checks the names run from 1 to `parts` with no
+  gap, each beginning the part its name says; the set's order comes from the number in each part's index, not from
+  the order the parts ran in), each from a launch
+  of its own with the setup its flow needs (an account, an item, a first sync, as the other UI tests make them), and
+  each under the same 600 s allowance as every other test. It was one test through every flow in one launch, with an
+  allowance of 1800 s, until it took 43 to 79 % of that on the iOS legs and the sharing test, the same flows in
+  miniature, ran past 600 s: no margin was left (§5.2). The parts are the item flows with the lock and the conflict; the
+  quarantine; vaults, sharing and the invitation; the full codes (the other person's looked up, and this account's own);
+  joining the other person's vault; the security report; import; export, backup and restore; and a password changed
+  elsewhere and that device removed. A part numbers its screens from one, and `Screens.begin(part:of:)`, where the part
+  starts, says which part of how many (`ScreenshotTourTests.parts`) its index is.
 
 - **What is on screen.** The app is launched with `--uitest`: in-memory ports, an account the test creates, and
   `UITestPeer` as the other device and the other person. `Screens.capture` refuses any other launch. The Secret Key and the generated
   password in the pictures belong to that throwaway account and differ on every run; no real vault, Keychain item
   or secret can appear. The Settings picture includes the Debug-only "UI test: another device" section, which no
   release build has, and the sharing screens' pictures their "(UI test)" buttons and, once any hook has run in the
-  tour, the hooks' status line ("UI test: …", §5), which says what the last hook did: on `invite-sharing-code`, before
-  any sharing hook, the implausible edit `tourQuarantine` had the other device make just before ("UI test: The other
-  device made an implausible edit.").
+  part's launch, the hooks' status line ("UI test: …", §5), which says what the last hook did. Each part launches on
+  its own, so `invite-sharing-code`, captured in part 3 before its first hook, shows no line, and a later sharing
+  screen shows the last hook of its own part (in part 3, what the other person just did).
 - **The screens today**, in flow order: `onboarding`, `emergency-kit`, `item-list-empty`, `item-edit` (a new item,
   its password filled in by the generator), `item-list`, `item-detail` (password hidden), `item-detail-revealed`,
   `trash-confirmation`, `locked`, `unlock-failed`, `settings`, `item-list-conflict` (the badge after a concurrent
-  rename), `conflict-resolution`; then the account screens: `vault-list`, `vault-new`, `vault-detail` (not shared
+  rename), `conflict-resolution`; then the account screens: `quarantine` (a held-aside version with its item, vault
+  and device), `vault-list`, `vault-new`, `vault-detail` (not shared
   yet), `invite-start` (what a vault sharing code session asks of both), `invite-sharing-code` (the eight digits and
   their QR code), `invite-their-code` (typing the six digits on their screen), `invite-own-code` (this device's six
   and the role), `invite-sent`, `vault-members` (owner and member after the acceptance), `own-full-code` (the full
   vault sharing code and its QR code), `accept-number`, `accept-codes`, `accept-confirm` (their invitation arrived,
-  asked before joining), `accept-invitation` (the fallback: pasting), `quarantine` (a held-aside version with its item, vault and device), `security-report` (a
+  asked before joining), `accept-invitation` (the fallback: pasting), `security-report` (a
   breached password reused by two items, after Check Now), `import`, `import-review` (a duplicate waiting for a
   choice), `import-merge` (the `www` host and the sign-in details a merge would add, none accepted, the password
   hidden), `import-done`, `export` (the standing plaintext warning), `export-report`, `restore-review` (the date the
   backup was made, first), `sync-password-changed`, `unlock-password-changed` (the old password refused and the way
-  out), `devices`, `device-revoke` and `devices-after-revoke`. Files are numbered in that order
+  out), `devices`, `device-revoke` and `devices-after-revoke`. Files are numbered in that order across the parts
   (`01-onboarding.png`). Not in the tour: a shared vault gone on in a later format (read-only, "update Watchword"),
   which needs a later version's membership record that no session API can make; its wording is tested in
   `WatchwordPresentationTests`.
-- **Adding a screen** is one line where the tour reaches it: `Screens.capture("vault-list", in: app, showing:
-  "…")`. Names are lower-case words joined by hyphens and unique; the number comes from the order of capture, so a
-  screen added in the middle renumbers the later ones. Every milestone that adds a screen adds it to the tour
-  (AutoFill settings is still to come).
+- **Adding a screen** is one line where the tour reaches it: `Screens.capture("vault-list", in: app, showing: "…")`.
+  Names are lower-case words joined by hyphens and unique across the tour; the number comes from the order of capture,
+  part by part, so a screen added in the middle renumbers the later ones (`test:scripts` refuses a name captured in two
+  places). A new flow is a new part (a `testTour<nn>…` test and `parts` raised), not more steps in one that is near a
+  third of its allowance. Every milestone that adds a screen adds it to the tour (AutoFill settings is still to come).
 - **No sleeping.** A capture follows a tap or keystroke (XCUITest waits for the app to be idle around those, which
   covers a sheet or a push animating in) or a wait for the element that proves the screen is complete (the editor's
   title field gone after Save, the error text after a wrong password). Where only the keyboard is moving, the tour
   taps something inert first.
 - **The picture.** On macOS it is the app's window, not the screen, so nothing else on the machine is in it; on
   iOS it is the whole screen, so the keyboard and system dialogs are. Attachments are kept whether or not the test
-  passes (`XCTAttachment.lifetime = .keepAlways`), and the tour ends by attaching `screens-index`, the list of what
-  it captured. That list is the run's, not the test process's: `Screens.begin()` in the tour's `setUp` empties it and
-  `Screens.end()` in `tearDown` closes it, and a capture outside the two fails. Every iteration of a test runs in one
-  process (`app:test`'s retry, `--repeat`), and a list kept for the process failed the retried tour on its first screen,
-  "already captured" by the run before (run 48025582954). A capture of a rotated device (the iPad set) is redrawn before
-  it is attached, because the screen's pixels arrive in portrait with the rotation as metadata a PNG does not keep. Two
-  things a reader of the pictures
+  passes (`XCTAttachment.lifetime = .keepAlways`), and each part ends by attaching `screens-index`, the list of what
+  it captured after a `part<TAB>n<TAB>count` line. That list is the run's, not the test process's:
+  `Screens.begin(part:of:)` where the part starts empties it and `Screens.end()` in `tearDown` closes it, and a capture
+  outside the two fails. Every iteration of a test runs in one process (`app:test`'s retry, `--repeat`), and a list kept
+  for the process failed the retried tour on its first screen, "already captured" by the run before (run 48025582954).
+  A capture of a rotated device (the iPad set) is redrawn before it is attached, because the screen's pixels arrive in
+  portrait with the rotation as metadata a PNG does not keep. Two things a reader of the pictures
   should expect: iOS leaves the keyboard out of a capture while a
   password field has the focus, so `onboarding` and `locked` show an empty band where it is on a device; and where
   the list and the item share the window (macOS, an iPad in landscape) `item-list-conflict` and
@@ -369,14 +459,19 @@ job, runs it with the other UI tests, and a flow that breaks fails it there.
 - **`mise run app:screenshots [ios|macos|all]`** runs the tour alone, exports the result bundle's attachments with
   the selected Xcode's `xcresulttool export attachments`, and writes `Screenshots/<set>/<NN-name>.png`, `index.md`,
   `index.html` (a contact sheet over the files beside it) and `Screenshots/watchword-screens-<set>.png` (every
-  screen in one picture, each under its name, drawn by the task's own helper from `sips` thumbnails). It fails if
-  the tour failed, if the index is absent (the tour stopped part way), if a listed screen has no picture, if a
-  picture is not a PNG or is one flat colour, or if the pictures are not in the appearance the set was asked for.
+  screen in one picture, each under its name, drawn by the task's own helper from `sips` thumbnails). The parts' lists
+  are put in part order and their screens numbered again across the tour; a part listed twice (a retry, a repeat) lists
+  the same screens each time, and two different lists for one part number (two tests that say they are the same part),
+  parts that disagree on how many there are, or a name two parts use, are refused. It fails if the tour failed, if a
+  part's index is absent (that part stopped part way), if a listed screen has no picture, if a picture is not a PNG or
+  is one flat colour, or if the pictures are not in the appearance the set was asked for.
 - **Only a complete set is a set.** A capture that fails in any of those ways writes nothing to
   `Screenshots/<set>/`, no contact sheet, and announces no screen names to the workflow. What there is goes to
   `Screenshots/<set>-incomplete/`: the pictures, an `index.md` and `index.html` that begin by saying the set is
   incomplete and why and that keep the tour's own numbering (a missing screen is a row that says so, not a gap
-  closed up), and, when the tour stopped part way, XCUITest's own screenshots of the failure as `failure-<n>.png`.
+  closed up), what a part that did not finish captured before it stopped (under its part's own name, unnumbered,
+  after the listed screens), and, when the tour stopped part way, XCUITest's own screenshots of the failure as
+  `failure-<n>.png`.
   The job summary gets the same statement instead of an index.
 - **Appearance and device.** The task tells the tour which appearance its set is in, and the tour launches the app
   with `--uitest-appearance=light` or `=dark` (Debug only, beside `--uitest`), which fixes the appearance whatever
@@ -387,6 +482,41 @@ job, runs it with the other UI tests, and a flow that breaks fails it there.
 - **In CI.** `screenshots.yml` (§7) captures both platforms for a pull request and comments with links;
   `mac-run.yml`'s `app:screenshots` gate does the same capture on a branch for a session without a Mac
   (`09-cloud-sessions.md` §5).
+
+### 5.2 A margin under every allowance
+
+**The rule.** Every UI test keeps a real margin under its execution-time allowance on the slowest CI leg: its
+typical duration there is at most a third of the allowance. A test that cannot keep it is split into tests that each
+prove one flow, with setup of their own, before anything else is tried; the allowance is never raised to make room,
+and the work of a step (the queries it makes) counts as its cost: one check that usually succeeds before a wait, no
+wait that fails by design.
+
+Why a third: the iOS legs' durations for one test varied by two to three times between runs of the same commit
+(host load, a simulator's stalls), so a test that typically used half its allowance ran past it on a bad day. PR
+#32's `VaultSharingTests/testCreateRenameShareAndInviteWithAVaultSharingCode` took 294 to 412 s against 600 on
+five runs and 643 s on the sixth (CI run 48104472769), every step succeeding: 211 to 233 queries, of which up to 155 s
+went on focus checks that could not succeed (§5) and about a second each on waits that looked late. The tour took
+772 to 1418 s against its 1800.
+
+What keeps it:
+
+- `allowance(_:)` (`Apps/UITests/Shared/UIQuery.swift`) sets a test's allowance; `app:test` sets the default and the
+  ceiling to 600 s, so no test can run longer. Because xcodebuild clamps quietly and XCTest rounds an allowance up to a
+  whole minute (at least one), a larger number or one that is not a whole number of minutes is refused where it is
+  written (`allowance(_:)` fails the test), so the number a test's source names is the limit it runs under. Nothing else
+  may set `executionTimeAllowance`, and every `allowance(…)` call passes an integer literal (`test:scripts` checks the
+  sources).
+- A test's durations are read from the result bundles and xcodebuild logs `app:test` keeps (`TestResults`, uploaded by
+  the app-tests job). A test that drifts towards a third of its allowance is split or made to do less, on its own
+  branch, as for a flaky test (CLAUDE.md, "Flaky tests are bugs"). A report that sets every run against its allowance
+  and warns in the job was drafted and is held back for a later pull request (branch `claude/ui-test-duration-report`).
+- The sharing test was split into `testCreateRenameAndShareAVault` and `testInviteWithAVaultSharingCode`, and the tour
+  into its nine parts (§5.1); the third part, vaults and the invitation, measured 160 to 271 s on its first runs, so the
+  full codes went to a part of their own. After that it took 160 to 215 s on the iOS simulator (runs 48203356492 and
+  48203381479): typically under the line, its slowest run over it, so it is the part to split next if its typical run
+  reaches 200 s. That a vault renamed before it was shared keeps its name once a member has
+  joined, which only the one long test showed, is checked by the session's tests instead, on the member's device too
+  (`SharedVaultScenarioTests.renamedBeforeSharing`).
 
 ## 6. Adversarial security tests (explicit requirements)
 
@@ -2098,7 +2228,8 @@ leg, and the strict build's skip on compilers older than Swift 6.2, were dropped
   iOS UI tests split over four legs that run side by side, because one simulator running them all took longer than a
   job may: the tour; `ImportExportTests`; `VaultSharingTests` and `DeviceRevocationTests`; and the rest (the other
   three groups skipped, so a new class lands there), each passed to `app:test` as comma-separated `--only-testing` or
-  `--skip-testing` identifiers, each with a job limit of its tests' allowances, a build and headroom. The last leg
+  `--skip-testing` identifiers, each with a job limit of its typical total (a build, the simulator's boot and its tests
+  at their typical durations) plus headroom, not of the sum of its tests' allowances (§5.2). The last leg
   also makes the AutoFill Settings attempt, marked `continue-on-error`. An iOS leg boots its
   simulator and waits for the boot to finish (`simctl bootstatus -b`) before testing, because a UI-test runner
   started on a half-booted device dies before any test runs. When a leg fails, `app:diagnose` prints its
