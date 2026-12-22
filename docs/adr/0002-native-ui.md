@@ -1,19 +1,20 @@
 # ADR 0002: Native user interface only
 
-Status: accepted. Date: 2026-10-13.
+Status: accepted, 2026-10-13.
 
-## Context
-PRD P2 forbids Electron, Tauri and similar web-view shells. Mac Catalyst is also under
-consideration because it would let one UIKit codebase serve iPad and Mac.
+## Bottom line
 
-## Decision
-- SwiftUI for all screens, with AppKit (macOS) and UIKit (iOS/iPadOS) where SwiftUI lacks an API
-  (menu bar extra, `NSSharingService`, secure text field behaviours).
-- Separate native macOS app target; no Mac Catalyst. Apple's documentation states that
-  `ASCredentialProviderViewController` "ignores calls from Mac apps built with Mac Catalyst", so a
-  Catalyst app could not provide AutoFill on the Mac.
-- No web content in the UI at all (no `WKWebView` for help pages; help is rendered natively).
+**SwiftUI for every screen, with separate native apps for macOS and iOS. No web views and no Mac Catalyst.**
 
-## Consequences
-- Two app targets and two AutoFill extension targets share one Swift package; UI code is kept thin
-  so that duplication is limited to platform-specific presentation.
+## Problems and solutions
+
+| Problem | Solution |
+| --- | --- |
+| Web-view shells such as Electron and Tauri are ruled out (PRD P2). | SwiftUI, with AppKit or UIKit where SwiftUI lacks an API (menu bar extra, `NSSharingService`, secure text fields). |
+| Mac Catalyst would let one codebase serve iPad and Mac, but it cannot provide AutoFill on the Mac: Apple's documentation says `ASCredentialProviderViewController` "ignores calls from Mac apps built with Mac Catalyst". | A native macOS app target of its own. |
+| Web content in the interface would add attack surface. | None at all: help pages are native too, with no `WKWebView`. |
+
+## Costs
+
+There are two app targets and two AutoFill extension targets. They share one Swift package, and views stay thin so that
+only presentation is written twice.
