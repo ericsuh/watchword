@@ -700,7 +700,8 @@ An import file is hostile (adversary A7); `docs/02-architecture.md` §14 is the 
   The transcript hashes `accountID ‖ X25519 ‖ Ed25519`, never a bundle's self-signature (randomised on CryptoKit). A
   session lives in the actor's memory only, runs one step at a time (`busy`), checks the lock before anything reaches
   the board (`beforeReveal`, `beforeReply`), and `lock()` drops it. A session never replaces a pin on its own; the
-  person's choice replaces one only to keys a chain lists (`replacePinFromSharingCode`). An invitation through a
+  person's choice replaces one only to keys the named vault's chain lists or, with no vault named, if no shared vault
+  here lists the account with other keys (`replacePinFromSharingCode`). An invitation through a
   session is accepted only once its owner is pinned by the invitee's own check: nobody vouches for an owner. A scanned
   code reaches the session only through the screens' `cameraScanned`, from the live camera. People compare accounts by
   the **account check** (`SharingCodeWording.accountCheck`, four groups of the fingerprint) that every step of every
@@ -1376,8 +1377,10 @@ directions are tested; keep both when adjusting constants.
   the "why" is load-bearing here, and `docs/` is updated in the same PR as the behaviour it describes.
 - **ADRs come in two files** (`docs/adr/0012-*` is the model). `NNNN-name.md` is for people and short: the bottom line
   first, then the problems and the proposed solutions, then further detail. `NNNN-name-guide.md` is for models: exact
-  rules, names, checks and rejected alternatives. A small ADR needs only the first. Neither records its own drafts and
-  reviews, and nor does a commit message or pull request description: they describe the change as it stands.
+  rules, names, checks and rejected alternatives. A small ADR needs only the first. A citation of part of an ADR
+  ("ADR 0011, decision 3") means its guide, where there is one, so keep the headings that code cites. Neither file
+  records its own drafts and reviews (findings go in `docs/06-adversarial-review.md`), and nor does a commit message or
+  pull request description: they describe the change as it stands.
 - British spelling in prose and comments (normalisation, zeroisation); American in API names
   (`normalize`, `HostNormalizer`).
 - swift-format with `.swift-format` is a CI gate: 120-column lines, 4 spaces, ordered imports,
