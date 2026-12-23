@@ -1,0 +1,92 @@
+# ADR 0012: A portable core, with platform services behind shared tests
+
+Status: accepted, 2026-12-10. Not built yet. Amends ADR 0001 and ADR 0006. Building or reviewing a slice? The exact
+rules are in the [detailed guide](0012-platform-ports-and-linux-ci-guide.md) (sections D1 to D8).
+
+## Bottom line
+
+**Split the package into a core with no platform code and small service modules for each platform. Run the same tests
+against every version of a service. Add Linux jobs to CI.**
+
+Nothing changes for people using the apps, and the macOS jobs stay the gate, because only they test what ships. The
+work lands in four further steps, seven pull requests.
+
+## Problems and solutions
+
+| Problem today | Solution |
+| --- | --- |
+| Core modules contain platform code: the SQLite stores, `#if` blocks, direct clock and file calls. | The core has no platform conditionals. Every effect reaches it through a small interface (a *port*), passed in as a parameter. |
+| On Linux, Apple-only code drops out of the build unnoticed: 96 of about 2,590 tests never compile, and 17 labelled "sqlite" test the in-memory store instead. | Real SQLite on Linux. A required suite that goes missing fails the run. |
+| Nearly every test of the vault session trusts a fake Keychain that is never compared with the real one. | One shared test suite (a *contract*) for each port a platform implements, run against every implementation of it. |
+| No test builds the services the way the shipped app does. | One factory assembles them for the app, and a test runs it. |
+| CI runs no package tests on Linux, and jobs that need no Mac still wait for one. | Two Linux jobs: package tests, and script tests with the audits. |
+
+## The design
+
+**Modules.** Dependencies point only towards the core, and CI checks it.
+
+| Layer | Holds | Used by |
+| --- | --- | --- |
+| Core (the 13 existing portable modules) | Every decision: vault reads and writes, sync, sharing, auto-lock, password health | everything |
+| `WatchwordCommonServices` (new) | Real services that run everywhere: SQLite stores, file sync, local files | apps, tests |
+| `WatchwordAppleServices` (`WatchwordPlatform`, renamed) | Keychain, Face ID and Touch ID, CloudKit, iCloud Drive, networking, the Emergency Kit PDF | apps |
+| `WatchwordLinuxServices` (new) | Stand-ins for Linux tests: an emulated Keychain, a test network transport | tests only |
+
+**Rules for the core.**
+
+1. No platform conditionals.
+2. Effects only through ports, injected by parameter or constructor. No injection framework.
+3. Business logic lives in the core; services perform and translate, and decide nothing.
+4. Ports are as thin as possible.
+5. Code is written as if it will be formally verified: total functions, types that rule out invalid states, named
+   invariants, and laws tested as properties.
+
+**Tools.** On Linux, SQLite (`conda:libsqlite`) and CI's Swift both come from mise, pinned by checksum. Linux uses the
+same Swift version as the Xcode in CI, and the two are bumped together.
+
+## Judgement calls
+
+- **"Apple", not "macOS", services.** The module also ships in the iOS app and the AutoFill extensions.
+- **The Linux module is for tests only.** Real services that run on Linux live in the common module.
+- **mise's SQLite is for Linux only.** Apple builds keep the system SQLite, which is what ships.
+- **The nightly randomised run stays on macOS**, though it needs no Mac: its value is hours spent on the cryptography
+  and SQLite that ship.
+- **The common services are not core.** They read and write files and databases; the core stays pure logic that could
+  be ported to Lean or verified Rust.
+- **Secure memory, cryptography and Foundation's value types are used directly, not injected.** Putting key buffers or
+  constant-time comparison behind an interface would weaken what they guarantee. They are a closed list, tested to one
+  specification on every platform. The system's clock, random source and new identifiers may be default arguments, where
+  a caller can replace them.
+
+## Costs and risks
+
+- **The real Keychain is still not tested in CI**, which cannot sign apps. Its contract runs only on a developer's Mac
+  (`mise run app:test-keychain`), and biometric prompts stay manual, so a Keychain regression can reach `main` green.
+- **conda-forge is a new supplier**, for a library used only in tests. In a cloud session it loads in a process that
+  can push to the repository.
+- **Linux tests a different network transport, SQLite build and crypto library from those that ship.** A green Linux
+  run is evidence about logic only.
+- **iOS file protection becomes something the app passes in**, not something compiled in. Leaving it out would ship
+  unprotected files, so it has no default and the factory's test checks it. The effect on a device is a manual check.
+- **Most of rule 5 is enforced by review**, not by a script.
+
+## Rollout
+
+Each step is its own pull request, built on the one before, except step 4, which is four.
+
+1. This ADR and the guide.
+2. Linux CI jobs, with the code as it is.
+3. SQLite on Linux.
+4. The restructure, in four parts: move the modules; add the ports; move store decisions into the core; add the check
+   that enforces the core's rules.
+5. The remaining contracts, the emulated Keychain, and the test of the app's assembly.
+
+## Alternatives rejected
+
+- **Move the package tests off macOS:** only macOS tests the cryptography and SQLite that ship.
+- **Keep small platform conditionals in shared code:** each is a line tested on one platform only.
+- **A file-backed or system secret store on Linux:** a weaker store beside the vault, for no Linux product.
+- **SQLite from the system package manager, or its source copied in:** the first is unpinned; the second is a quarter
+  of a million lines of C that no check reads.
+
+The guide gives the reasoning for these and the smaller alternatives.
