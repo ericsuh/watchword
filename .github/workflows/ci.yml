@@ -3,17 +3,29 @@ name: CI
 on:
   push:
     branches: [main]
+  # `ready_for_review` because a draft's run leaves the Mac jobs out (the `plan` job): marking the pull request ready
+  # starts the run that can let it merge. The other three are the types GitHub takes by default.
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  # Every job, the Mac jobs included, on `main` as it stands each week, whatever let its commits in: what a push to
+  # `main` leaves out rests on a check of the pull request's head commit, and this finds what such a check missed, or a
+  # runner image that changed since (docs/08-repository-hardening.md §5). Sundays, 06:43 UTC: away from the nightly's
+  # runs, and off the hour.
+  schedule:
+    - cron: "43 6 * * 0"
   workflow_dispatch:
 
+# One run a branch or pull request, the newest. A scheduled run has a group of its own, so that it neither cancels a
+# push's run on `main` nor is cancelled by one; no ref begins with `schedule-`, since every one begins with `refs/`.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'schedule' && 'schedule-' || '' }}${{ github.ref }}
   cancel-in-progress: true
 
-# Least privilege by default. One job has more: `required` adds `actions: read`, to list this run's own jobs and, once
-# it has failed with a job cancelled or unfinished, to read this attempt and this workflow's runs of the branch; it
-# checks nothing out. Note the trigger is `pull_request`, not `pull_request_target`, so a fork's code never runs with
-# repository secrets.
+# Least privilege by default. Two jobs have more, all of it read-only, and both check nothing out: `plan` adds
+# `actions: read` and `pull-requests: read`, to see what a run may leave out, and `required` adds `actions: read`, to
+# list this run's own jobs and, once it has failed with a job cancelled or unfinished, to read this attempt and this
+# workflow's runs of the branch. Note the trigger is `pull_request`, not `pull_request_target`, so a fork's code never
+# runs with repository secrets.
 permissions:
   contents: read
 
@@ -23,7 +35,17 @@ defaults:
   run:
     shell: bash
 
-# Every step past checkout and Xcode selection is `mise run <task>`, the same command a developer runs locally
+# Which jobs run where. Linux: `plan`, `linux` (the package's tests, the security suite and the strict build, on the
+# Swift mise.toml pins), `scripts` (the script tests and the audits that need no compiler) and `required`. macOS, the
+# scarce and slow runners: `package-tests` and the five legs of `app-tests`, which alone build against the Apple SDKs,
+# CryptoKit and the system SQLite. The rule for leaving a Mac job out of a run (docs/08-repository-hardening.md §5):
+# only where the run can show that it could report nothing new, or where the run cannot let anything merge. Whatever
+# cannot be shown runs everything.
+#
+# GitHub ignores case where an expression compares two strings: a base branch called `Main` equals 'main' in one. No
+# expression here decides alone on a value somebody else chose; the scripts compare again, in bash, exactly.
+
+# Every step past checkout and tool selection is `mise run <task>`, the same command a developer runs locally
 # (mise.toml, `mise-tasks/`), so a red step reproduces with the command in its log. `.github/scripts/install-mise.sh`
 # installs mise (pinned by version and SHA-256) and sets its CI behaviour for the rest of the job: locked tool
 # downloads, no auto-install, no version host. The settings and their reasons are listed in that script.
@@ -34,14 +56,405 @@ defaults:
 #   actions/upload-artifact v7.0.2 -> cf430e030ddbb5b0abf93d22962f4752f3646cd9
 
 jobs:
+  plan:
+    # Decides whether this run needs its Mac jobs, and says why, in its log and the run's summary. Its answer, `mac`, is
+    #   full   they run. The answer to everything the script below cannot show.
+    #   none   they are left out: they could report nothing new about this tree. Two cases: a push to `main` of a commit
+    #          that is shown tested, and a ready pull request that changes documents alone over such a commit. In both,
+    #          the last scheduled or dispatched run of `main` must have passed.
+    #   draft  they are left out: the pull request is a draft, which GitHub does not merge. `required` then reports as
+    #          `Draft checks`, never as the check branch protection names.
+    # It gives none, and fails, where the API shows that a ready pull request's run is not testing its merge into
+    # `main`: `required` then fails too.
+    # It checks nothing out and runs nothing of the pull request but this file. A pull request's run uses the copy of
+    # this file in the merge of its head and its base, `required` included, so whoever can write either can decide what
+    # the check means: docs/07-supply-chain.md §3.2 says who that is.
+    name: Plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      # Which pull request a commit was merged from, and that run's jobs.
+      pull-requests: read
+      actions: read
+    outputs:
+      mac: ${{ steps.decide.outputs.mac }}
+    steps:
+      # Inline because nothing is checked out (as `required` is). Values reach it only through `env:`, are checked for
+      # shape before use, and what the API answers is used only as commit ids and run ids checked the same way.
+      # `mise run test:scripts` runs it as it is here against a stand-in `gh` (Tests/ScriptTests/test_plan_job.py).
+      #
+      # Each rule is a chain of facts, and `no` ends it with the first one that could not be shown. A request that
+      # fails is such a fact, so an API error costs Mac minutes, never a merge. `wrong` is for the one thing that
+      # running every job would not make good: a run of the wrong commit.
+      - name: Decide whether the Mac jobs run
+        id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
+          DRAFT: ${{ github.event.pull_request.draft }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          why="" workflow="" since="" runs="" base="" id='^[1-9][0-9]{0,19}$' commit='^[0-9a-f]{40}$'
+          no() {
+            why=$1
+            return 1
+          }
+          wrong() {
+            echo "::error::$1, so this run would not test what merging does. Push a commit to the pull request: GitHub then merges it into main again"
+            exit 1
+          }
+          # facts <commit>: sets tree and parents (space-separated). Neither is written empty: `read` with a tab IFS
+          # would take the second for the first.
+          facts() {
+            local line
+            line=$(gh api "repos/$REPO/git/commits/$1" --jq '[(.tree.sha // "-"),
+              (.parents | map(.sha) | join(" ") | if . == "" then "-" else . end)] | @tsv') \
+              || no "commit $1 could not be read" || return 1
+            IFS=$'\t' read -r tree parents <<<"$line" || true
+            [[ "$tree" =~ $commit ]] || no "commit $1 has no tree that can be read"
+          }
+          # this_run: sets `workflow`, and `since`, the day 60 days before this run was created.
+          this_run() {
+            local line is='^([1-9][0-9]{0,19}) ([0-9]{4}-[0-9]{2}-[0-9]{2})$'
+            line=$(gh api "repos/$REPO/actions/runs/$RUN_ID" \
+              --jq '"\(.workflow_id) \(.created_at | fromdateiso8601 - 60 * 86400 | todate | .[:10])"') || line=""
+            [[ "$line" =~ $is ]] || no "this run's workflow and date could not be read" || return 1
+            workflow=${BASH_REMATCH[1]} since=${BASH_REMATCH[2]}
+          }
+          # list <condition> <-f field=value>...: adds this workflow's runs that meet the condition (jq) to `runs`. The
+          # fields ask GitHub for the same runs; the condition does not take its word for it.
+          list() {
+            local found condition=$1
+            shift
+            found=$(gh api --method GET "repos/$REPO/actions/workflows/$workflow/runs" "$@" -f per_page=100 --jq "
+              if .total_count == (.workflow_runs | length)
+              then .workflow_runs[] | select($condition) | .id else \"incomplete\" end") \
+              || no "the runs of main or of the pull request could not be listed" || return 1
+            [ "$found" != incomplete ] || no "a listing of runs is not whole" || return 1
+            runs+=$found$'\n'
+          }
+          # What a run says: what its newest attempt says that is not `open`. An attempt speaks through its job
+          # `Required checks`, and one that does not list it says nothing (a draft's run, or one still going, since
+          # GitHub lists that job only once every job before it is done).
+          #   passed  that job succeeded.
+          #   failed  it did not, and it is not `open`. A job stopped after it started makes an attempt `failed`: one
+          #           that ran out of time is listed as `cancelled`, in a run that is `cancelled`, exactly as one that
+          #           somebody stopped is, and a test that hangs is a failure.
+          #   open    it did not, and all that was wrong is jobs that never started, with no runner and no step.
+          verdicts='
+            def never: (.runner_name // "") == "" and (.steps // []) == []
+              and (.status != "completed" or .conclusion == "cancelled");
+            def fine: .status == "completed" and (.conclusion | IN("success", "skipped", "neutral"));
+            if .total_count != (.jobs | length) or any(.jobs[]; .run_attempt | type != "number") then "incomplete" else
+              .jobs | group_by(.run_attempt) | reverse
+              | map({gate: map(select(.name == "Required checks")), beside: map(select(.name != "Required checks"))}
+                | select(.gate != [])
+                | if (.gate | length) > 1 then "failed"
+                  elif .gate[0].status == "completed" and .gate[0].conclusion == "success" then "passed"
+                  elif any(.beside[]; (fine or never) | not) then "failed"
+                  elif .gate[0].status != "completed" or .gate[0].conclusion == "cancelled" then "open"
+                  elif any(.beside[]; never) then "open"
+                  else "failed" end)
+              | if . == [] then "absent" else map(select(. != "open"))[0] // "open" end
+            end'
+          # last_word: sets `verdict` to the first of `runs`, newest first (by run id, which a re-run keeps), that
+          # passed or failed, else `open` or `absent`, and `counted` to the run it is about.
+          last_word() {
+            local run said
+            verdict=absent counted=""
+            while IFS= read -r run; do
+              [ -n "$run" ] || continue
+              [[ "$run" =~ $id ]] || no "a run's id could not be read" || return 1
+              said=$(gh api "repos/$REPO/actions/runs/$run/jobs?filter=all&per_page=100" --jq "$verdicts") \
+                || no "the jobs of run $run could not be listed" || return 1
+              case "$said" in
+                absent) ;;
+                open) verdict=open counted=${counted:-$run} ;;
+                passed | failed)
+                  verdict=$said counted=$run
+                  return 0
+                  ;;
+                *)
+                  no "the listing of run $run's jobs is not whole"
+                  return 1
+                  ;;
+              esac
+            done <<<"$(sort -rn <<<"$runs")"
+          }
+          # said_of <events> <commit>: the last word of the runs of a commit for those events.
+          said_of() {
+            runs=""
+            list ".head_sha == \"$2\" and (.event | IN($1))" -f head_sha="$2" && last_word
+          }
+          # tested_as_merged <commit of main>: the commit's tree is one its pull request's own run tested. Sets `parent`,
+          # the commit before it. The five facts are lettered as in docs/08-repository-hardening.md §5. A run of a pull
+          # request into main tests the merge of its head H into main as it stood then; with (d) that merge is H's own
+          # tree, and with (c) the commit's.
+          tested_as_merged() {
+            local merged head listed based
+            facts "$1" || return 1
+            merged=$tree parent=$parents
+            # (a) one parent
+            [[ "$parent" =~ $commit ]] || no "commit $1 does not have one parent" || return 1
+            # (b) one merged pull request of this repository into main names it as its merge commit
+            listed=$(gh api "repos/$REPO/commits/$1/pulls?per_page=100" --jq "if length >= 100 then \"too many\" else
+              .[] | select(.merged_at != null and .merge_commit_sha == \"$1\")
+              | if .base.ref == \"main\" and .base.repo.full_name == \"$REPO\" then .head.sha else \"elsewhere\" end end") \
+              || no "the pull requests of commit $1 could not be listed" || return 1
+            [[ "$listed" =~ $commit ]] || no "commit $1 is not the merge of exactly one pull request into main" || return 1
+            head=$listed
+            # (c) the same tree
+            facts "$head" || return 1
+            [ "$tree" = "$merged" ] || no "commit $1's tree is not its pull request's head's" || return 1
+            # (d) the parent is an ancestor of the head
+            based=$(gh api "repos/$REPO/compare/$parent...$head?per_page=1" \
+              --jq '[.merge_base_commit.sha, .behind_by] | @tsv') \
+              || no "commits $parent and $head could not be compared" || return 1
+            [ "$based" = "$parent"$'\t'0 ] || no "the pull request's head was not up to date with main when it merged" \
+              || return 1
+            # (e) its run passed
+            said_of '"pull_request"' "$head" || return 1
+            [ "$verdict" != absent ] || no "no pull request's run of $head lists \`Required checks\`" || return 1
+            [ "$verdict" = passed ] || no "\`Required checks\` did not succeed in run $counted of $head"
+          }
+          # shown_tested <commit of main>: a run of the commit itself passed; or none has said, its pull request's run
+          # tested its tree, and a run of its parent passed. One step back and no more: a parent that no run has judged,
+          # or that failed, shows nothing, so a failure lasts until something newer passes.
+          shown_tested() {
+            local parent on_main='"push", "workflow_dispatch", "schedule"'
+            said_of "$on_main" "$1" || return 1
+            [ "$verdict" != passed ] || return 0
+            [ "$verdict" != failed ] || no "run $counted of main at $1 failed, or a job of it was stopped" || return 1
+            tested_as_merged "$1" || return 1
+            said_of "$on_main" "$parent" || return 1
+            [ "$verdict" = passed ] || no "no run of main has passed at $parent, the commit before $1"
+          }
+          # main_stands: the last word of the scheduled and dispatched runs of `main`, whatever commits they were on, is
+          # a pass. They run every job, so this is what remembers a failure that was found after another merge.
+          main_stands() {
+            local event
+            runs=""
+            for event in schedule workflow_dispatch; do
+              list ".head_branch == \"main\" and .event == \"$event\"" -f branch=main -f event="$event" \
+                -f created=">=$since" || return 1
+            done
+            last_word || return 1
+            [ "$verdict" != failed ] \
+              || no "run $counted, the last scheduled or dispatched run of main, failed, or a job of it was stopped: fix it, then dispatch ci.yml on main" \
+              || return 1
+            [ "$verdict" = passed ] \
+              || no "no scheduled or dispatched run of main has passed since $since: dispatch ci.yml on main"
+          }
+          # tested <commit of main>: what every `none` rests on.
+          tested() {
+            this_run && shown_tested "$1" && main_stands
+          }
+          # merges_into_main: this run's commit is GitHub's merge of the pull request's head into `main`; `base` is then
+          # the commit of `main` it was merged into. GitHub makes that merge when it sees fit, and one made for another
+          # base or head would be tested under the name of the check a merge into `main` waits for.
+          merges_into_main() {
+            local on
+            [[ "$HEAD_SHA" =~ $commit ]] || no "the pull request's head is not a commit id" || return 1
+            facts "$SHA" || return 1
+            [[ "$parents" =~ ^([0-9a-f]{40})\ ([0-9a-f]{40})$ ]] || wrong "This run's commit $SHA is not a merge of two"
+            base=${BASH_REMATCH[1]}
+            [ "${BASH_REMATCH[2]}" = "$HEAD_SHA" ] \
+              || wrong "This run's commit $SHA merges ${BASH_REMATCH[2]}, which is not the pull request's head"
+            on=$(gh api "repos/$REPO/compare/$base...refs/heads/main?per_page=1" --jq .merge_base_commit.sha) \
+              || no "commit $base and main could not be compared" || return 1
+            [[ "$on" =~ $commit ]] || no "commit $base and main could not be compared" || return 1
+            [ "$on" = "$base" ] || wrong "This run's commit $SHA merges the pull request into $base, which is not on main"
+          }
+          # documents_only, once merges_into_main has set `base`: the tree this run tests differs by documents alone
+          # from `main` at `base`, and that is tested.
+          documents_only() {
+            local listed total others
+            # Both names of a rename count, and so does a status this does not know. The comparison lists 300 files at
+            # most and does not say when it stopped there, so 300 is too many to judge.
+            listed=$(gh api "repos/$REPO/compare/$base...$SHA" --jq '
+              def document: type == "string"
+                and test("\\A(CLAUDE\\.md|README\\.md|docs/([A-Za-z0-9._-]+/)*[A-Za-z0-9._-]+\\.md)\\z");
+              .files | [length, (map(select(((.filename | document) and (
+                if .status == "renamed" or .status == "copied" then (.previous_filename | document)
+                else (.status == "added" or .status == "modified" or .status == "removed" or .status == "changed") end
+              )) | not)) | length)] | @tsv') \
+              || no "the files the pull request changes could not be listed" || return 1
+            IFS=$'\t' read -r total others <<<"$listed" || true
+            [[ "$total" =~ ^[0-9]{1,3}$ && "$others" =~ ^[0-9]{1,3}$ ]] || no "the list of files could not be read" \
+              || return 1
+            [ "$total" -gt 0 ] || no "the list of files the pull request changes is empty" || return 1
+            [ "$total" -lt 300 ] || no "the pull request changes more files than one comparison lists" || return 1
+            [ "$others" -eq 0 ] || no "the pull request changes $others file(s) that are not documents" || return 1
+            tested "$base" || no "it changes documents only, but main at $base is not shown to be tested ($why)"
+          }
+
+          mac=full
+          if ! [[ "$REPO" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ && "$RUN_ID" =~ $id && "$SHA" =~ $commit ]]; then
+            why="the repository, run id or commit is not what it should be"
+          elif [ "$EVENT" = pull_request ] && [ "$DRAFT" = true ]; then
+            mac=draft why="the pull request is a draft, which cannot merge; they run once it is marked ready for review"
+          elif [ "$EVENT" = pull_request ] && [ "$DRAFT" = false ]; then
+            if [ "$BASE_REF" != main ]; then
+              why="the pull request is not into main"
+            elif merges_into_main && documents_only; then
+              mac=none why="the pull request changes documents only, and the main it merges into is tested"
+            fi
+          elif [ "$EVENT" = push ] && [ "$REF" = refs/heads/main ]; then
+            if tested "$SHA"; then
+              mac=none why="this very tree passed already, in a run of this commit or of the pull request merged as it"
+            fi
+          else
+            why="a $EVENT run always has them"
+          fi
+          case "$mac" in
+            full) line="The Mac jobs run: ${why:-nothing shows that they could be left out}." ;;
+            *) line="The Mac jobs are left out: $why." ;;
+          esac
+          echo "$line"
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            printf '### Plan\n\n%s\n' "$line" >>"$GITHUB_STEP_SUMMARY"
+          fi
+          echo "mac=$mac" >>"$GITHUB_OUTPUT"
+
+  linux:
+    # The portable package on the release of Swift that Xcode has, from mise.toml and mise.lock (ADR 0012, D5 and D6).
+    # The security suite runs here on its own too, so a regression in it shows up as its own red step
+    # (docs/04-test-plan.md §6); on macOS it runs in `mise run test`, held to the same rules. A green run here is
+    # evidence about the logic, over BoringSSL and without the Apple adapters; the Mac jobs are what tests the app that
+    # ships.
+    name: Package tests (Linux)
+    runs-on: ubuntu-24.04
+    # The steps took 43 minutes on a busy four-core machine, the size of the runner's; installing Swift is besides.
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install mise
+        run: .github/scripts/install-mise.sh
+
+      # At the version, URL and BLAKE3 digest in mise.lock (docs/07-supply-chain.md §3.3), ahead of any Swift the
+      # runner's image has. The next step fails if the one on PATH is not that release.
+      - name: Install Swift (mise, locked)
+        run: mise install swift
+
+      - name: mise run ci:swift-version
+        id: swift
+        run: mise run ci:swift-version
+
+      # Nothing is built unless this passed: a package nobody reviewed is not resolved, let alone run. Each later step
+      # runs whatever became of the one before, so one run reports everything that is wrong.
+      - name: mise run audit:dependencies
+        id: dependencies
+        run: mise run audit:dependencies
+
+      - name: mise run build
+        if: ${{ !cancelled() && steps.swift.outcome == 'success' && steps.dependencies.outcome == 'success' }}
+        run: mise run build -v
+
+      - name: mise run test
+        if: ${{ !cancelled() && steps.swift.outcome == 'success' && steps.dependencies.outcome == 'success' }}
+        run: mise run test --log test-output.log
+
+      # Fails if the suite ran zero tests or any area's suite is missing from the output: a renamed or deleted suite
+      # would otherwise pass silently as "fewer tests ran". The areas are in mise-tasks/test/adversarial-suites.txt.
+      # A failed test is re-run once, alone, for diagnosis only: a re-run never passes a security test.
+      - name: mise run test:adversarial
+        if: ${{ !cancelled() && steps.swift.outcome == 'success' && steps.dependencies.outcome == 'success' }}
+        run: mise run test:adversarial
+
+      - name: mise run build:strict
+        if: ${{ !cancelled() && steps.swift.outcome == 'success' && steps.dependencies.outcome == 'success' }}
+        run: mise run build:strict --verbose
+
+      # The one script-test module that compiles Swift, here because this job has the pinned `swiftc`; `scripts` runs
+      # the others.
+      - name: mise run test:scripts --only-compiler
+        if: ${{ !cancelled() && steps.swift.outcome == 'success' }}
+        run: mise run test:scripts --only-compiler
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-test-logs
+          path: |
+            test-output.log
+            test-output.retry.log
+            test-output*.xml
+            flaky-tests.txt
+            adversarial.log
+            adversarial.retry.log
+            adversarial*.xml
+            adversarial-flaky-tests.txt
+          if-no-files-found: ignore
+
+  scripts:
+    # The scripts CI is made of and the audits that need no compiler. Quick, and on Linux because nothing here needs a
+    # Mac: the script tests call stand-ins for `xcodebuild` and the rest.
+    name: Scripts and audits
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install mise
+        id: setup
+        run: .github/scripts/install-mise.sh
+
+      # The workflows' inline steps, this file's `plan` and `required` among them, the app tasks, the audits and
+      # cloud-setup.sh, run against stand-ins for the tools they call.
+      - name: mise run test:scripts --without-compiler
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: mise run test:scripts --without-compiler
+
+      # On every pull request, not only in the nightly: an unpinned action, a mise bump that reached CI but not cloud
+      # sessions, a lock entry without its checksum or an unsafe construct outside SecureMemory turns `Required checks`
+      # red here instead of being found later, or by nobody (docs/07-supply-chain.md §3.1, §3.3; ADR 0001).
+      - name: mise run audit:actions
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: mise run audit:actions
+      - name: mise run audit:mise-pins
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: mise run audit:mise-pins
+      - name: mise run audit:mise-lock
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: mise run audit:mise-lock
+      - name: mise run audit:unsafe
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: mise run audit:unsafe
+      # A known flake is listed for at most 14 days: past that, the entry fails here until the flake is fixed or the
+      # entry renewed with a reason (CLAUDE.md, "Flaky tests are bugs"). The date is the runner's; nothing is fetched.
+      - name: mise run audit:known-flakes
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: mise run audit:known-flakes
+
   package-tests:
+    # Every package gate that needs the Apple toolchain, in one job: each check that ran in a job of its own spent more
+    # of a Mac runner on starting than on checking.
     # The one supported toolchain, Xcode 27.0 (Swift 6.4), on macOS 27. GitHub keys macOS images by Xcode major from 27
     # on, so the macOS 27 runner is `xcode-27`; there is no `macos-27` label. 27.0 is the image's one non-beta, non-RC
-    # Xcode. Until 2026-12-10 this was a matrix with an Xcode 16.4 / macOS 15 leg; the owner dropped Xcode 16 and
-    # Swift 6.0/6.1 (CLAUDE.md), and the name is the one the Xcode 27 leg reported.
+    # Xcode.
     name: Package tests (Xcode 27 / macOS 27)
+    needs: plan
+    if: needs.plan.outputs.mac == 'full'
     runs-on: xcode-27
-    timeout-minutes: 30
+    # Typically 23 minutes: the build and tests 20, the strict build 2, the rest under one.
+    timeout-minutes: 35
     permissions:
       contents: read
     steps:
@@ -53,21 +466,54 @@ jobs:
         run: .github/scripts/select-xcode.sh 27.0
 
       - name: Install mise
+        id: setup
         run: .github/scripts/install-mise.sh
 
+      # Linux builds with the release of Swift this Xcode has, so the two are bumped together (ADR 0012, D5): this
+      # fails if Xcode's is not the one mise.toml expects, or if mise has a Swift of its own here.
+      - name: mise run ci:swift-version
+        run: mise run ci:swift-version
+
+      # Nothing is built unless this passed, as in `linux`. Each other step runs whatever became of the one before, so
+      # one run reports everything that is wrong.
       - name: mise run audit:dependencies
+        id: dependencies
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: mise run audit:dependencies
 
+      # swift-format is Xcode's own, which is what a developer's Mac formats with.
+      - name: mise run lint
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: mise run lint
+
       - name: mise run build
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
         run: mise run build -v
 
       # Both the Swift Testing and XCTest suites; the task fails unless the log shows each framework executed tests,
-      # and writes coverage.txt whether or not they passed. A failed test is re-run once, alone, and each test that
-      # passed only then is reported (a `Flaky test` annotation, a section of the job summary, flaky-tests.txt in the
-      # artifact below); the job passes then only for a test mise-tasks/test/known-flakes.txt lists with its
-      # root-cause branch, never an adversarial one: a flaky test is a bug to fix at its root cause (CLAUDE.md).
+      # and writes coverage.txt whether or not they passed. The security suite runs here and in no other Mac job, so the
+      # task also fails if any area's suite is missing or any test of it was skipped, as `test:adversarial` does. A
+      # failed test is re-run once, alone, and each test that passed only then is reported (a `Flaky test` annotation, a
+      # section of the job summary, flaky-tests.txt in the artifact below); the job passes then only for a test
+      # mise-tasks/test/known-flakes.txt lists with its root-cause branch, never an adversarial one: a flaky test is a
+      # bug to fix at its root cause (CLAUDE.md).
       - name: mise run test --coverage
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
         run: mise run test --coverage --log test-output.log
+
+      # Fails on any construct the compiler classifies as unsafe and that is not marked `unsafe` (ADR 0001, SE-0458).
+      # SecureMemory is not exempted: it marks each one. On this platform it covers the Apple adapters too. Every
+      # supported toolchain has `-strict-memory-safety`, so the task has no skip to turn off: a compiler without the
+      # flag fails the build.
+      - name: mise run build:strict
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
+        run: mise run build:strict --verbose
+      # A marked construct compiles in any module, and the compiler does not classify everything (e.g. `@_silgen_name`
+      # bindings), so confinement to SecureMemory is checked separately. The `scripts` job runs it too, for the runs
+      # that leave this job out.
+      - name: mise run audit:unsafe
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: mise run audit:unsafe
 
       # The first run's log and xUnit files (what the re-run was planned from), the re-run's, and flaky-tests.txt.
       - name: Upload logs
@@ -83,101 +529,6 @@ jobs:
             coverage.txt
           if-no-files-found: ignore
 
-  adversarial-tests:
-    # The security suite runs on its own so a regression shows up as its own red check
-    # (docs/04-test-plan.md §6).
-    name: Adversarial security tests
-    runs-on: xcode-27
-    timeout-minutes: 20
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Select Xcode
-        run: .github/scripts/select-xcode.sh 27.0
-      - name: Install mise
-        run: .github/scripts/install-mise.sh
-      # Fails if the suite ran zero tests or any area's suite is missing from the output: a renamed or deleted suite
-      # would otherwise pass silently as "fewer tests ran". The areas are in mise-tasks/test/adversarial-suites.txt.
-      # A failed test is re-run once, alone, for diagnosis only: a re-run never passes a security test.
-      - name: mise run test:adversarial
-        run: mise run test:adversarial
-
-      - name: Upload logs
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: adversarial-logs
-          path: |
-            adversarial.log
-            adversarial.retry.log
-            adversarial*.xml
-            adversarial-flaky-tests.txt
-          if-no-files-found: ignore
-
-  strict-memory-safety:
-    # Fails on any construct the compiler classifies as unsafe and that is not marked `unsafe` (ADR 0001, SE-0458).
-    # SecureMemory is not exempted: it marks each one. Marked constructs compile anywhere, and the compiler does not
-    # classify everything (e.g. `@_silgen_name` bindings), so the confinement script below backs this up.
-    name: Strict memory safety
-    runs-on: xcode-27
-    timeout-minutes: 20
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Select Xcode
-        run: .github/scripts/select-xcode.sh 27.0
-      - name: Install mise
-        run: .github/scripts/install-mise.sh
-      # Every supported toolchain has `-strict-memory-safety`, so the task has no skip to turn off: a compiler without
-      # the flag fails the build.
-      - name: mise run build:strict
-        run: mise run build:strict --verbose
-      # A marked `unsafe` expression compiles in any module, so confinement to SecureMemory is checked separately.
-      - name: mise run audit:unsafe
-        run: mise run audit:unsafe
-
-  lint:
-    # swift-format, the script tests and the two audits that need no build. The name is what the check has always been
-    # called; nothing but `required` below depends on it.
-    name: swift-format lint
-    runs-on: xcode-27
-    timeout-minutes: 15
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Select Xcode
-        run: .github/scripts/select-xcode.sh 27.0
-      - name: Install mise
-        run: .github/scripts/install-mise.sh
-      - name: mise run lint
-        run: mise run lint
-
-      # The scripts CI is made of (screenshots.yml's inline steps, the app tasks, the audits and cloud-setup.sh), run
-      # against stand-ins for the tools they call. Here because it is as quick as the lint and needs no build.
-      - name: mise run test:scripts
-        run: mise run test:scripts
-
-      # The two audits that need no build, on every pull request: an unpinned action, or a mise bump that reached CI
-      # but not cloud sessions, turns `Required checks` red here instead of being found by the nightly, or by nobody
-      # (docs/07-supply-chain.md §3.1, §3.3).
-      - name: mise run audit:actions
-        run: mise run audit:actions
-      - name: mise run audit:mise-pins
-        run: mise run audit:mise-pins
-      # A known flake is listed for at most 14 days: past that, the entry fails here until the flake is fixed or the
-      # entry renewed with a reason (CLAUDE.md, "Flaky tests are bugs"). The date is the runner's; nothing is fetched.
-      - name: mise run audit:known-flakes
-        run: mise run audit:known-flakes
-
   app-tests:
     # The Xcode app, unit and UI test suites (milestone 2 in docs/03-implementation-plan.md): AppKit and UIKit, the
     # AutoFill extension shells, and XCUITest, which needs the logged-in GUI session, automation mode and simulators
@@ -187,15 +538,19 @@ jobs:
     # (everything the other three name, skipped). A new UI-test class lands in the rest; one as long as the tour gets
     # a leg of its own. Each leg reports as its own check, and every leg blocks merges through `required` below, which
     # needs this whole job: the legs can be renamed, added or removed without touching branch protection.
+    # Two legs also build the Release configuration (`release`), after their tests: a job of its own would build the
+    # packages again on another Mac.
     name: App tests (${{ matrix.name }})
+    needs: plan
+    if: needs.plan.outputs.mac == 'full'
     runs-on: xcode-27
     # Two bounds, neither raised to make room (docs/04-test-plan.md §5.2). Each test's execution-time allowance
     # (`app:test`: 600 s, which is also the ceiling) is the per-test bound: a test that hangs fails alone, with a
-    # report. A leg's timeout is the backstop: the leg's typical total (a build, the simulator's boot, and its tests at
-    # their typical durations, each at most a third of its allowance) plus headroom. It is not the sum of the
-    # allowances, which no leg could wait for: a leg whose every test stalled runs into this instead. The diagnose
-    # step below runs on that cancellation too, and prints whatever the leg's results hold by then. A leg that nears
-    # its limit has its tests split or moved to a leg of their own, never a longer limit.
+    # report. A leg's timeout is the backstop: the leg's typical total (a build, the simulator's boot, its tests at
+    # their typical durations, each at most a third of its allowance, and the Release build where the leg has one) plus
+    # headroom. It is not the sum of the allowances, which no leg could wait for: a leg whose every test stalled runs
+    # into this instead. The diagnose step below runs on that cancellation too, and prints whatever the leg's results
+    # hold by then. A leg that nears its limit has its tests split or moved to a leg of their own, never a longer limit.
     timeout-minutes: ${{ matrix.timeout }}
     permissions:
       contents: read
@@ -206,7 +561,8 @@ jobs:
           - name: macOS
             platform: macos
             leg: macos
-            timeout: 60
+            release: true
+            timeout: 70
           - name: iOS simulator, tour
             platform: ios
             leg: ios-tour
@@ -216,7 +572,8 @@ jobs:
             platform: ios
             leg: ios-interchange
             only: WatchwordUITests/ImportExportTests
-            timeout: 55
+            release: true
+            timeout: 65
           - name: iOS simulator, sharing and devices
             platform: ios
             leg: ios-sharing
@@ -243,6 +600,7 @@ jobs:
       # §3.3). `app:generate`, which the test task depends on, fails if the xcodegen on PATH is not that version, and
       # fails outright without Apps/project.yml, so a deleted project turns this check red rather than skipping it.
       - name: Install XcodeGen (mise, locked)
+        id: setup
         run: mise install xcodegen
 
       # The task regenerates the project from Apps/project.yml first. See mise-tasks/app/test for the signing settings.
@@ -276,6 +634,17 @@ jobs:
         continue-on-error: true
         run: mise run app:test ios --only-testing WatchwordUITests/AutoFillSettingsTests
 
+      # The Release configuration, which nothing else compiles: every scheme and every test builds Debug. It finds a
+      # Release-only build error before a release does, and the task then reads the built app and its AutoFill extension
+      # for the text of the Debug-only UI-test facilities (the `--uitest` switch with its in-memory ports, KDF floor and
+      # no auto-lock; `UITestPeer`), failing if any is there. Unsigned on the simulator and ad hoc on macOS, as the
+      # tests are; nothing is uploaded or shipped from here. Whatever became of the tests: it reports something else.
+      - name: mise run app:release ${{ matrix.platform }}
+        if: ${{ !cancelled() && matrix.release && steps.setup.outcome == 'success' }}
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: mise run app:release "$PLATFORM"
+
       # TestResults holds each scheme's bundle and xcodebuild log, flaky-tests.txt, and the raw test tree
       # flaky-tests.txt was read from (<platform>.tests.json) with xcresulttool-version.txt.
       - name: Upload result bundles
@@ -286,101 +655,87 @@ jobs:
           path: TestResults
           if-no-files-found: ignore
 
-  release-build:
-    # The Release configuration of both apps, which no other job compiles: every scheme and every test leg builds
-    # Debug. It finds a Release-only build error before a release does, and the task then reads the built app and its
-    # AutoFill extension for the text of the Debug-only UI-test facilities (the `--uitest` switch with its in-memory
-    # ports, KDF floor and no auto-lock; `UITestPeer`), failing if any is there. Unsigned on the simulator and ad hoc on
-    # macOS, as the test legs are; nothing is uploaded or shipped from here.
-    name: Release build (${{ matrix.name }})
-    runs-on: xcode-27
-    timeout-minutes: 45
-    permissions:
-      contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: macOS
-            platform: macos
-          - name: iOS simulator
-            platform: ios
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Select Xcode
-        run: .github/scripts/select-xcode.sh 27.0
-
-      - name: Install mise
-        run: .github/scripts/install-mise.sh
-
-      # As in app-tests: XcodeGen at the version and SHA-256 in mise.lock; the task regenerates the project first.
-      - name: Install XcodeGen (mise, locked)
-        run: mise install xcodegen
-
-      - name: mise run app:release ${{ matrix.platform }}
-        env:
-          PLATFORM: ${{ matrix.platform }}
-        run: mise run app:release "$PLATFORM"
-
   required:
     # The one check branch protection on `main` requires (docs/08-repository-hardening.md §5). Matrix legs are named
-    # after their runner and Xcode, or (app-tests) their group of tests, so a runner bump or a regrouping renames them,
-    # and a required check that never reports again blocks every pull request; this job's name does not change.
-    # `always()` makes it run (and fail) when a job failed or was cancelled, where a plain `needs` would skip it, and a
-    # skipped required check counts as passing.
+    # after their group of tests, and other jobs after their runner, so a runner bump or a regrouping renames them, and
+    # a required check that never reports again blocks every pull request; this job's name does not change, for a run
+    # that can let something into `main`. `always()` makes it run (and fail) when a job failed or was cancelled, where a
+    # plain `needs` would skip it, and a skipped required check counts as passing.
     #
-    # It judges the run's jobs, not `needs.*.result`. This comment used to say that a matrix job's result is its legs'
-    # together, so that needing the job needs every leg. Run 44175108735 showed otherwise: the Xcode 16.4 leg of
-    # package-tests (a matrix then; that leg was dropped with Xcode 16, but app-tests and release-build are matrices
-    # still) waited 33 minutes for a runner and was cancelled by the platform without running a step, every
-    # other job succeeded, `needs.package-tests.result` was `success`, and this check went green on a pull request
-    # whose oldest-toolchain tests had never run. So the second step below asks the API for every job of this attempt
-    # and fails unless each one it expects is there, once, completed and successful. `needs:` stays: it is what makes
-    # this job wait for the others.
-    name: Required checks
+    # The rule: it reports success under the name `Required checks` only for a tree whose Mac jobs ran green or were
+    # shown to be unnecessary. A run that shows neither has another name, so that no result of it, however late, on
+    # whichever attempt, is the check a merge waits for:
+    #   Draft checks    a draft pull request's run, which leaves the Mac jobs out. A re-run of it keeps the event it
+    #                   was started with, and so this name, after the pull request is marked ready.
+    #   Branch checks   a run of a pull request into another branch than main. It tests the merge into that branch, and
+    #                   its result would stand if the pull request were pointed at main later. It takes a push to
+    #                   test the merge into main.
+    # The `name:` below cannot tell `Main` from `main`, so the second step fails a run that has the first name and the
+    # wrong base.
+    #
+    # It judges the run's jobs, not `needs.*.result`, because a matrix job's result is not its legs' together. In run
+    # 44175108735 one leg of a matrix waited 33 minutes for a runner and was cancelled by the platform without running
+    # a step, every other job succeeded, `needs` gave the matrix job `success`, and a check that read only that went
+    # green on a pull request whose tests had not all run. So the second step below asks the API for every job of this
+    # attempt and holds each to what the `plan` job allows. `needs:` stays: it is what makes this job wait for the
+    # others.
+    name: >-
+      ${{ github.event_name != 'pull_request' && 'Required checks'
+      || github.event.pull_request.draft && 'Draft checks'
+      || github.event.pull_request.base.ref != 'main' && 'Branch checks' || 'Required checks' }}
     if: always()
-    needs: [package-tests, adversarial-tests, strict-memory-safety, lint, app-tests, release-build]
+    needs: [plan, linux, scripts, package-tests, app-tests]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
       # To list this run's own jobs, and once failed with a job cancelled or unfinished, this attempt and this
-      # workflow's runs of its branch (the second step says why). Nothing else in this workflow has it, and it reads
-      # nothing but run metadata.
+      # workflow's runs of its branch (the second step says why). It reads nothing but run metadata.
       actions: read
     steps:
       # GitHub-side plumbing with nothing to reproduce locally, so an expression rather than a mise task; each job it
       # gates names its own. A job result is one of success, failure, cancelled or skipped ("Possible values are",
-      # https://docs.github.com/en/actions/reference/workflows-and-actions/contexts#needs-context). It is not enough
-      # alone: a matrix job's result can be `success` with a leg the platform cancelled before it started (run
-      # 44175108735), which is what the next step is for. Its line says no more than `needs` shows, the three results
-      # it tests for, and promises no cause: a cancelled or skipped job has no failure to point at, and the next step
-      # names each job that did not succeed.
+      # https://docs.github.com/en/actions/reference/workflows-and-actions/contexts#needs-context). Only the Mac jobs
+      # may be skipped, and only where the plan said so. It is not enough alone: a matrix job's result can be `success`
+      # with a leg the platform cancelled before it started (run 44175108735), which is what the next step is for. Its
+      # line says no more than `needs` shows, and promises no cause: a cancelled or skipped job has no failure to point
+      # at, and the next step names each job that did not succeed.
       - name: Fail unless every gate job succeeded
         if: >-
           contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
-          || contains(needs.*.result, 'skipped')
+          || needs.plan.result != 'success' || needs.linux.result != 'success' || needs.scripts.result != 'success'
+          || contains(needs.*.result, 'skipped') && needs.plan.outputs.mac != 'none' && needs.plan.outputs.mac != 'draft'
         run: |
           echo "::error::A required job failed, was cancelled or was skipped: the next step names each job that did not succeed"
           exit 1
 
       # Every job of this run attempt, as the API lists them: one entry for each matrix leg, whatever became of it.
       # This job checks nothing out, by design, so no mise task can run in it and its script is inline, however long,
-      # as are screenshots.yml's two such jobs'. The repository, run id and attempt reach the script only through
-      # `env:`, checked for shape before use, and the only other values any request takes are a workflow id and
-      # branch from the API's answer about this attempt (below, where they are checked). `mise run test:scripts` runs
-      # the script as it is here against a stand-in `gh` (Tests/ScriptTests/test_required_checks.py).
+      # as are `plan`'s above and screenshots.yml's two such jobs'. The repository, run id and attempt reach the script
+      # only through `env:`, checked for shape before use, and the only other values any request takes are a workflow id
+      # and branch from the API's answer about this attempt (below, where they are checked). `mise run test:scripts`
+      # runs the script as it is here against a stand-in `gh` (Tests/ScriptTests/test_required_checks.py).
       #
-      # EXPECTED is every other job's name as GitHub reports it, one a line: a job's `name:` with each matrix leg's
-      # values filled in. It is what catches a leg GitHub never created (a mistyped `include`) and a listing that
-      # is short, and the same script test fails if it and the jobs above ever differ, or if `needs:` misses one.
-      # SELF is this job's own name, which the listing includes (still running, so it is set aside by name, and must
-      # be there exactly once: a listing without it is not this run's, and of two jobs so named one would go unjudged,
-      # so either fails). No context gives a job its own `name:` (`github.job` is the key, `required`), so SELF is written out;
-      # renaming the job already means changing branch protection's setting, and the script test fails until SELF
-      # is renamed with it.
+      # EXPECTED is the name, as GitHub reports it, of every other job that runs in every run, one a line; MAC_JOBS that
+      # of every job on a Mac, with each matrix leg's values filled in. They are what catches a leg GitHub never created
+      # (a mistyped `include`) and a listing that is short, and the same script test fails if they and the jobs above
+      # ever differ, or if `needs:` misses one. SELF is this job's own name, which the listing includes (still running,
+      # so it is set aside by name, and must be there exactly once: a listing without it is not this run's, and of two
+      # jobs so named one would go unjudged, so either fails). No context gives a job its own `name:` (`github.job` is
+      # the key, `required`), so SELF is the same expression written again; renaming the job already means changing
+      # branch protection's setting, and the script test fails until SELF is renamed with it.
+      #
+      # MAC is the plan job's answer. It is believed only where this attempt's listing shows that job completed and
+      # successful, and `draft` only where this run is not the one a merge waits for. Then:
+      #   full          every Mac job must have completed and succeeded. A skipped one is a failure.
+      #   none, draft   every Mac job must be listed as skipped, on no runner. A Mac job that ran is a failure too: the
+      #                 run did not do what its plan said.
+      # With no answer to believe, nothing may be skipped, and the gate fails.
+      #
+      # GitHub lists a matrix job that its `if:` skipped as one entry, not one a leg. Its name is then not any leg's,
+      # and three forms of it are accepted, each only for an entry that is skipped and had no runner: the `name:` as the
+      # file has it, the same as the `format()` call GitHub makes of it, and with nothing filled in. Any other name is a
+      # job this gate does not know, and fails it.
       #
       # A re-run is a new attempt, and its listing is what is judged. GitHub's REST description does not say whether
       # a later attempt lists the jobs it carried over without running them again; run 44175108735's attempt 2 (a
@@ -394,23 +749,33 @@ jobs:
           REPO: ${{ github.repository }}
           RUN_ID: ${{ github.run_id }}
           RUN_ATTEMPT: ${{ github.run_attempt }}
-          SELF: Required checks
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          SELF: >-
+            ${{ github.event_name != 'pull_request' && 'Required checks'
+            || github.event.pull_request.draft && 'Draft checks'
+            || github.event.pull_request.base.ref != 'main' && 'Branch checks' || 'Required checks' }}
+          MAC: ${{ needs.plan.outputs.mac }}
           EXPECTED: |
+            Plan
+            Package tests (Linux)
+            Scripts and audits
+          MAC_JOBS: |
             Package tests (Xcode 27 / macOS 27)
-            Adversarial security tests
-            Strict memory safety
-            swift-format lint
             App tests (macOS)
             App tests (iOS simulator, tour)
             App tests (iOS simulator, import and export)
             App tests (iOS simulator, sharing and devices)
             App tests (iOS simulator, the rest)
-            Release build (macOS)
-            Release build (iOS simulator)
         run: |
           set -euo pipefail
           if ! [[ "$REPO" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ && "$RUN_ID" =~ ^[1-9][0-9]{0,19}$ && "$RUN_ATTEMPT" =~ ^[0-9]{1,6}$ ]]; then
             echo "::error::The repository, run id or attempt is not what it should be; nothing was checked."
+            exit 1
+          fi
+          # SELF is what GitHub's comparison, which ignores case, made of the base branch's name; this one does not.
+          if [ "$EVENT" = pull_request ] && [ "$SELF" = "Required checks" ] && [ "$BASE_REF" != main ]; then
+            echo "::error::This run is of a pull request into another branch than main, and so is not the check a merge into main waits for; nothing was checked."
             exit 1
           fi
           # A failed request fails the step here (`set -e`): no listing is not a pass. Up to 100 jobs a page, and
@@ -421,7 +786,7 @@ jobs:
             --jq '(.jobs // [])[] | [.name, .status, (.conclusion // "none"),
               (if (.runner_name // "") == "" and ((.steps // []) | length) == 0 then "no-runner" else "runner" end)]
               | @tsv')
-          failed=0 selves=0 seen="" succeeded=0 cancelled=0 unfinished=0 unrun=0 waiting=0 broken=0 other=0
+          failed=0 selves=0 seen="" succeeded=0 cancelled=0 unfinished=0 unrun=0 waiting=0 held=0 broken=0 other=0
           # What is wrong, a line each, kept until the verdict below is known: `problems` (a job that ran and did not
           # succeed, or a job missing, doubled or unknown) ahead of `unran` (a job that never ran, or had not started),
           # so that a failure is never the line cut for one that tested nothing. Newline-separated, as `seen` is, not
@@ -431,6 +796,26 @@ jobs:
             problems+="$1"$'\n'
             listed=$((listed + 1))
           }
+          # What the plan job allows, by this attempt's own listing of it: `full`, `none`, `draft`, or `unknown`.
+          mode=unknown
+          plans=$(grep -c $'^Plan\t' <<<"$jobs" || true)
+          if [ "$plans" -eq 1 ] && grep -q $'^Plan\tcompleted\tsuccess\t' <<<"$jobs"; then
+            case "$MAC" in
+              full | none) mode=$MAC ;;
+              draft)
+                if [ "$SELF" = "Draft checks" ]; then
+                  mode=draft
+                fi
+                ;;
+            esac
+            if [ "$mode" = unknown ]; then
+              problem "The Plan job succeeded, and its answer is not one this run may act on"
+              failed=1 other=1
+            fi
+          fi
+          # The names that stand for the whole of a skipped matrix job (above), and how many entries have one. The first
+          # is written in two parts because GitHub would fill it in here otherwise.
+          unexpanded='App tests ($''{{ matrix.name }})'$'\nformat(\'App tests ({0})\', matrix.name)\nApp tests ()' folded=0
           while IFS=$'\t' read -r name status conclusion ran; do
             [ -n "$name" ] || continue
             if [ "$name" = "$SELF" ]; then
@@ -438,9 +823,33 @@ jobs:
               continue
             fi
             seen+="$name"$'\n'
-            if ! grep -Fxq -- "$name" <<<"$EXPECTED"; then
-              problem "Job \"$name\" is not one this gate expects: add it to EXPECTED and to needs in ci.yml"
+            skipped=0 mac=0
+            if [ "$status" = completed ] && [ "$conclusion" = skipped ] && [ "$ran" = no-runner ]; then
+              skipped=1
+            fi
+            if grep -Fxq -- "$name" <<<"$MAC_JOBS"; then
+              mac=1
+            elif [ "$skipped" -eq 1 ] && grep -Fxq -- "$name" <<<"$unexpanded"; then
+              mac=1 folded=$((folded + 1))
+            elif ! grep -Fxq -- "$name" <<<"$EXPECTED"; then
+              problem "Job \"$name\" is not one this gate expects: add it to EXPECTED or MAC_JOBS and to needs in ci.yml"
               failed=1 other=1
+            fi
+            if [ "$mac" -eq 1 ] && { [ "$mode" = none ] || [ "$mode" = draft ]; }; then
+              if [ "$skipped" -eq 0 ]; then
+                problem "Job \"$name\" was not left out, and the Plan job said the Mac jobs are: status $status, conclusion $conclusion"
+                failed=1 broken=$((broken + 1))
+              fi
+              if [ "$status" != completed ]; then
+                unfinished=$((unfinished + 1))
+              fi
+              continue
+            fi
+            # Nothing went wrong in it: there was no answer to run it on. The Plan job's own line says why.
+            if [ "$mac" -eq 1 ] && [ "$mode" = unknown ] && [ "$skipped" -eq 1 ]; then
+              unran+="Job \"$name\" was skipped with no answer from the Plan job, so it tested nothing and nothing shows that it could be left out"$'\n'
+              listed=$((listed + 1)) held=$((held + 1)) failed=1
+              continue
             fi
             # Not waited for: every job above is in `needs:`, so one still queued or running here is one that `needs:`
             # missed or a listing out of date (a run being cancelled, below), and a gate that passed without it would be
@@ -492,33 +901,45 @@ jobs:
               failed=1 other=1
             fi
           done <<<"$EXPECTED"
+          # Each Mac job once, by its own name, or its matrix's one entry in place of every leg.
+          while IFS= read -r name; do
+            [ -n "$name" ] || continue
+            count=$(grep -Fxc -- "$name" <<<"$seen" || true)
+            if [ "$folded" -gt 0 ] && [[ "$name" == "App tests ("* ]]; then
+              count=$((count + folded))
+            fi
+            if [ "$count" -ne 1 ]; then
+              problem "Expected job \"$name\" once among the run's jobs and found it $count times: a leg that was never created has not passed"
+              failed=1 other=1
+            fi
+          done <<<"$MAC_JOBS"
           if [ "$failed" -ne 0 ]; then
             # Only words from here to `exit 1`: the verdict is already red, and nothing below can change it. A job's
             # annotations say which cause cancelled it, but reading them needs `checks: read`, which this job does not
             # have. What `actions: read` shows is whether this workflow's runs of the same branch list a newer run. A
             # superseded run always has one (the newer run joining the concurrency group is what cancels this one); and
-            # with one listed, re-running this run is pointless whatever cancelled its jobs. It is asked whenever a job
-            # was cancelled or is unfinished, since a superseded run always has one so listed when this job starts
-            # (cancelled, or still queued while the listing catches up), and not when every job completed and none was
-            # cancelled: nothing cut that run short, so its failures are its own. "Newer" is by run id, which a re-run
-            # keeps, never by a time: `run_started_at` resets on every re-run (GitHub's REST description says so), and
-            # this attempt's own `created_at` is the attempt's, so either would let a re-run of an obsolete run pass for
-            # the newest. No run of 2026-11-06 to 12-07 with a higher id was created before one with a lower id
-            # (docs/08-repository-hardening.md §5, which also has the check of this rule against every attempt of those
-            # days with such a job). The converse is weaker: no newer run listed means no newer push the gate can see,
-            # not which of the other causes it was, so then they are named. The step can only say what the listing
-            # shows, and two things GitHub does not promise stand between that and "there is no newer run": that the
-            # branch-filtered listing is current when this job reads it (about 3 s after a superseding run is created),
-            # and that the newer run carries this run's branch name, which a pull request's head branch renamed between
-            # the two runs breaks, the concurrency group (`CI-<ref>`) being keyed on the pull request's ref and the
-            # match on kind, head repository and branch name. Either missed, the gate says no newer run is listed and
-            # advises a re-run, so it says so in those words and tells its reader to look at the pull request or branch
-            # first (docs/08-repository-hardening.md §5). The two requests take the workflow id and branch from the
-            # first answer: the id only as digits, in the path; the branch only as a query field (one argv word, which
-            # gh URL-encodes), never printed. Only a run id of the second answer is printed, once it is digits. GitHub
-            # does not document the order of that listing (newest first today), so no verdict rests on it. A newer run
-            # anywhere on the page shows this one superseded, in any order. "No newer run is listed" and "run N is the
-            # one that counts" are claims about runs the page might not show, so they are made only when the page is the
+            # with one listed of the same pull request, re-running this run is pointless whatever cancelled its jobs. It
+            # is asked whenever a job was cancelled or is unfinished, since a superseded run always has one so listed
+            # when this job starts (cancelled, or still queued while the listing catches up), and not when every job
+            # completed and none was cancelled: nothing cut that run short, so its failures are its own. "Newer" is by
+            # run id, which a re-run keeps, never by a time: `run_started_at` resets on every re-run (GitHub's REST
+            # description says so), and this attempt's own `created_at` is the attempt's, so either would let a re-run
+            # of an obsolete run pass for the newest. No run of 2026-11-06 to 12-07 with a higher id was created before
+            # one with a lower id (docs/08-repository-hardening.md §5, which also has the check of this rule against
+            # every attempt of those days with such a job). The converse is weaker: no newer run listed means no newer
+            # push the gate can see, not which of the other causes it was, so then they are named. The step can only say
+            # what the listing shows, and two things GitHub does not promise stand between that and "there is no newer
+            # run": that the branch-filtered listing is current when this job reads it (about 3 s after a superseding
+            # run is created), and that the newer run carries this run's branch name, which a pull request's head branch
+            # renamed between the two runs breaks, the concurrency group (`CI-<ref>`) being keyed on the pull request's
+            # ref and the match on kind, head repository and branch name. Either missed, the gate says no newer run is
+            # listed and advises a re-run, so it says so in those words and tells its reader to look at the pull request
+            # or branch first (docs/08-repository-hardening.md §5). The two requests take the workflow id and branch
+            # from the first answer: the id only as digits, in the path; the branch only as a query field (one argv
+            # word, which gh URL-encodes), never printed. Only a run id of the second answer is printed, once it is
+            # digits. GitHub does not document the order of that listing (newest first today), so no verdict rests on
+            # it. A newer run anywhere on the page is newer in any order. "No newer run is listed" and "run N is the one
+            # that counts" are claims about runs the page might not show, so they are made only when the page is the
             # whole listing and holds this run: its `total_count` is a number, and the page lists at least that many
             # different ids (no branch here has come near 100 runs: docs/08-repository-hardening.md §5). The run named
             # is the greatest matching id listed. If a request fails, this run's head repository or branch is missing,
@@ -533,7 +954,7 @@ jobs:
             if [ $((cancelled + unfinished)) -gt 0 ]; then
               # Kind, head repository and branch, each "-" when missing (never empty: `read` with a tab IFS merges
               # empty fields).
-              key='(if .event == "pull_request" then "pr" else "ref" end),
+              key='(if .event == "pull_request" then "pr" elif .event == "schedule" then "schedule" else "ref" end),
                 ((.head_repository.full_name // "") | if . == "" then "-" else . end),
                 ((.head_branch // "") | if . == "" then "-" else . end)'
               unknown="this run's branch could not be read"
@@ -582,11 +1003,21 @@ jobs:
             idle=$((unrun + waiting))
             # What "newer" is matched on, so that neither verdict calls a run the branch's newest when the page lists a
             # greater id of another kind or head repository (merge-gate review of PR #29, round 8).
-            same="from the same head repository and of the same kind (pull request, or push and dispatch)"
-            if [ -n "$newer" ] && [ -z "$unknown" ]; then
-              verdict="Run $newer of this workflow, for the same branch, was created after this one: this run is superseded, so there is nothing to re-run here, whatever cancelled its jobs, and run $newer is the one that counts: it is the newest run listed for this branch $same"
-            elif [ -n "$newer" ]; then
-              verdict="Run $newer of this workflow, for the same branch, was created after this one: this run is superseded, so there is nothing to re-run here, whatever cancelled its jobs, and the one that counts is the branch's newest run $same, run $newer or one created after it ($unknown)"
+            same="from the same head repository and of the same kind (pull request, push and dispatch, or schedule)"
+            if [ -n "$newer" ]; then
+              verdict="Run $newer of this workflow, for the same branch, was created after this one: " limit=""
+              # The listing does not say which pull request a run was for, nor whether that was a draft then, and only a
+              # ready pull request's run into `main` has the check that a merge waits for.
+              if [ "$kind" = pr ]; then
+                verdict+="if it is of this pull request too, and not of a draft, "
+                limit=". If it is of another pull request from this branch, it does not count for this one: re-run this run. If it is a draft's, marking the pull request ready for review starts the run that counts"
+              fi
+              verdict+="this run is superseded, so there is nothing to re-run here, whatever cancelled its jobs, and "
+              if [ -z "$unknown" ]; then
+                verdict+="run $newer is the one that counts: it is the newest run listed for this branch $same$limit"
+              else
+                verdict+="the one that counts is the branch's newest run $same, run $newer or one created after it ($unknown)$limit"
+              fi
             elif [ "$idle" -gt 0 ] && [ "$broken" -eq 0 ] && [ "$other" -eq 0 ]; then
               if [ "$succeeded" -gt 0 ]; then
                 lead="Every other job succeeded, but $idle never got a runner"
@@ -594,6 +1025,9 @@ jobs:
                 lead="No job of this run ran: all $unrun were cancelled before they got a runner"
               else
                 lead="No job of this run ran: none of the $idle got a runner"
+              fi
+              if [ "$held" -gt 0 ]; then
+                lead+=", and the Mac jobs were skipped for want of the Plan job's answer"
               fi
               if [ "$waiting" -gt 0 ]; then
                 lead+=" ($waiting still listed as not started when this check ran, as a run's jobs are for a few seconds after it is cancelled)"
@@ -634,7 +1068,7 @@ jobs:
             done <<<"$problems$unran"
             if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
               {
-                echo "### Required checks: run $RUN_ID, attempt $RUN_ATTEMPT"
+                echo "### $SELF: run $RUN_ID, attempt $RUN_ATTEMPT"
                 echo
                 echo "$verdict"
                 if [ "$verdict" != "$generic" ]; then
@@ -651,5 +1085,19 @@ jobs:
             fi
             exit 1
           fi
-          echo "Every job of run $RUN_ID, attempt $RUN_ATTEMPT, completed and succeeded:"
-          printf '%s' "$seen"
+          case "$mode" in
+            full)
+              echo "Every job of run $RUN_ID, attempt $RUN_ATTEMPT, completed and succeeded:"
+              printf '%s' "$seen"
+              ;;
+            *)
+              echo "Every job run $RUN_ID, attempt $RUN_ATTEMPT, was to have completed and succeeded:"
+              printf '%s' "$EXPECTED"
+              if [ "$mode" = draft ]; then
+                echo "Left out, because this pull request is a draft and cannot merge; they run once it is marked ready:"
+              else
+                echo "Left out, because the Plan job showed that they could report nothing new (its summary says how):"
+              fi
+              printf '%s' "$MAC_JOBS"
+              ;;
+          esac

@@ -38,7 +38,7 @@ public final class SecureBytes: @unchecked Sendable {
 
     // The base address is stored as an integer rather than as an `UnsafeMutableRawPointer` so the class has no stored
     // property of unsafe type. Each conversion back to a pointer is an `unsafe` expression, which keeps every pointer
-    // use visible in review and to the `strict-memory-safety` CI job. The allocation lives exactly as long as `self`.
+    // use visible in review and to the strict build (`build:strict`). The allocation lives exactly as long as `self`.
     private let address: UInt
     private let capacity: Int
     private let lock = NSRecursiveLock()

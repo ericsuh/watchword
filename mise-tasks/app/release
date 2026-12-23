@@ -6,8 +6,9 @@
 #USAGE }
 #USAGE flag "--derived-data <dir>" default=".build/app-release" help="Where the builds go, as <dir>/<platform>; each run replaces them"
 #
-# The release-build CI job. Everything a UI test relies on is compiled only `#if DEBUG`: the `--uitest` switch with its
-# in-memory store and Keychain, the KDF floor and no auto-lock, `UITestPeer` and the password it reads from the
+# A step of ci.yml's macOS app-test leg (macos) and of its iOS import and export leg (ios), after their tests.
+# Everything a UI test relies on is compiled only `#if DEBUG`: the `--uitest` switch with its in-memory store and
+# Keychain, the KDF floor and no auto-lock, `UITestPeer` and the password it reads from the
 # environment, the stand-in file sources and the Settings section that drives them. That they are absent from a build
 # that ships was asserted by comments alone: every scheme and every CI leg built Debug, so Release was never compiled,
 # and a spec edit or an XcodeGen default that defined DEBUG there would have shipped the switch with every check green

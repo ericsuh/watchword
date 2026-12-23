@@ -33,7 +33,7 @@ Sources/WatchwordMatching  host normalisation, scope scoring, shadowing (Amazon 
 Sources/WatchwordGenerator password, passphrase and PIN generation with entropy estimates
 Sources/WatchwordEnvelope  envelope header and KDF parameter validation (two-sided bounds)
 Tests/                     Swift Testing suites, XCTest suites, adversarial + phishing suites
-.github/workflows          macOS CI: package tests, adversarial job, strict memory safety, lint
+.github/workflows          CI on Linux and macOS: package tests, security suite, strict memory safety, app tests
 .github/scripts            Xcode selection and the dependency guard (no third-party actions)
 mise-tasks/                Build, test, audit and app tasks behind `mise run` (CI calls them too)
 ```

@@ -4,7 +4,8 @@ For whoever builds or reviews a slice of ADR 0012, usually a model. **Read the
 [ADR](0012-platform-ports-and-linux-ci.md) first**: it holds the decision and why; this holds the exact rules, names,
 signatures, checks and rejected alternatives. Where the two disagree, the ADR wins and this is a bug to fix.
 
-**Nothing here is built yet.** "Will" and "slice N" mean the code does not exist until that slice lands.
+**Slices 1 and 2 are built** (D5 but for `conda:libsqlite`, and D6 but for what it gives slice 3 or 4). "Will" and
+"slice N" mean the code does not exist until that slice lands.
 
 | To do this | Read |
 | --- | --- |
@@ -18,7 +19,8 @@ signatures, checks and rejected alternatives. Where the two disagree, the ADR wi
 
 ## Gaps in the tree today
 
-What the slices close. Line numbers are the tree's when this was written; check them before relying on one.
+What the slices close. Line numbers are the tree's when this was written; check them before relying on one. Slice 2 has
+closed one that stood here, that CI ran nothing on Linux.
 
 **Ports exist; their implementations sit in the wrong places.** Every effectful service the core uses is already a
 protocol (the 31 top-level protocols in `Sources/`, and `CloudKitDatabase` inside its `#if`, include all of them).
@@ -69,14 +71,6 @@ raw `Int32` status, Security's codes (`unexpectedStatus(Int32)`, `Sources/Watchw
 **No production composition is under test.** The `--uitest` launch builds in-memory ports throughout
 (`Apps/Shared/AppEnvironment.swift:82-109`); the production branch (`:121-127`: `SQLiteRecordStore`,
 `SystemKeychainStore`, `LocalAuthenticationGate`) runs under no automated test, package or app.
-
-**CI runs nothing on Linux.** Every gate job runs on macOS (`.github/workflows/ci.yml`: `package-tests` `:37-96`,
-`adversarial-tests` `:98`, `strict-memory-safety` `:132`, `lint` `:156-190`, `app-tests`, `release-build`); only
-`Required checks` (`:338-355`) and the nightly pinning audit run on Ubuntu. Linux runs happen in cloud sessions only
-(`.github/scripts/cloud-verify.sh`). The `lint` job's script tests and three audits need no Apple tool (they pass on
-Linux). The strict-memory-safety job compiles out every Linux-only branch in `SecureMemory`
-(`Sources/SecureMemory/SecureBytes.swift:66-68`, `:250-254`), so no CI job compiles them under `-strict-memory-safety`.
-The toolchain floor is Xcode 27's Swift, with both manifests at tools 6.2.
 
 **The repository's rules block SQLite on Linux.** On Linux no `SQLite3` module exists: neither the toolchain nor
 Glibc's module map provides one, so `canImport(SQLite3)` is false even with `libsqlite3-dev` installed. The routes to
@@ -1025,20 +1019,20 @@ as the Linux analogue**: it has no biometric or lock model, so the session's qui
 
 ### D5. Swift on Linux comes from mise
 
-- `mise.toml` will name `swift` once, Linux only: `swift = { version = "<6.4.x>", os = ["linux"] }` (mise 2026.9.11
-  parses the inline-table form and honours `os`, probed on Linux; slice 2 checks a macOS runner). **The rule: Linux's
-  Swift is the release of the Swift that CI's Xcode reports, and the two are bumped in the same pull request.** Xcode
-  27.0's is a 6.4.x; slice 2 determines the exact number by reading `swift --version` on the `xcode-27` runner after
-  `select-xcode.sh` (a `mac-run.yml` dispatch, or the package leg's log), and pins the swift.org release of that number;
-  if Xcode reports a build with no swift.org release of the same number, the nearest release of the same major and
-  minor, with a comment on the pin's own line in `mise.toml` of exactly the form `# fallback: Xcode reports
-  <major.minor.patch>`. No number is fixed until then. Two checks keep the rule. The macOS package leg reads
-  `mise.toml`'s `swift` line: with no fallback comment it asserts that Xcode's `swift --version` reports the pin exactly
-  (major, minor and patch); with one, it asserts that Xcode reports exactly the version the comment records and that the
-  pin has the same major and minor, so an Xcode bump without a Linux bump fails either way, and a stale comment does
-  too. The Linux leg asserts that its own `swift --version` reports the pin exactly. `audit:mise-lock` refuses a
-  fallback comment whose major and minor differ from the pin's. `.swift-version`, the toolchain cloud sessions install
-  (6.4.1 today), follows the same rule, checked by `audit:mise-lock` below.
+- `mise.toml` names `swift` once, Linux only: `swift = { version = "6.4.0", os = ["linux"] }`. **The rule: Linux's Swift
+  is the release of the Swift that CI's Xcode reports, and the two are bumped in the same pull request.** Xcode 27.0's
+  `swift --version` on the `xcode-27` runner is "Apple Swift version 6.4 (swiftlang-6.4.0.…)", so the pin is 6.4.0. If
+  an Xcode reports a release swift.org does not have, pin the nearest release of the same major and minor, with a
+  comment on the pin's own line in `mise.toml` of exactly the form `# fallback: Xcode reports <major.minor.patch>`. Two
+  checks keep the rule, both `mise run ci:swift-version`. The macOS package leg reads `mise.toml`'s `swift` line: with
+  no fallback comment it asserts that Xcode's `swift --version` reports the pin exactly (major, minor and patch, from
+  the bracketed number); with one, that Xcode reports exactly the version the comment records, so an Xcode bump without
+  a Linux bump fails either way, and a stale comment does too. The Linux leg asserts that its own `swift --version`
+  reports the pin exactly (swift.org names a `.0` release by two numbers, `swift-6.4-RELEASE`), and that the `swift` on
+  `PATH` is the one `mise which swift` names: a runner's image may carry the same release, checked by nobody. A cloud
+  session disables mise's Swift, and there only the release is compared. `audit:mise-lock` refuses a fallback comment
+  whose major and minor differ from the pin's, or that names the pin itself. `.swift-version`, the toolchain cloud
+  sessions install, follows the same rule, checked by `audit:mise-lock` below.
 - mise's core `swift` backend verifies swift.org's detached signature with a key bundle compiled into mise
   (`src/plugins/core/swift.rs:127-137` at v2026.9.11). swift.org publishes no checksum, so `mise lock` records the URL
   only (`swift.rs:361-367`), and the first install adds a **BLAKE3** checksum (`checksum = "blake3:…"`, probed; not
@@ -1050,42 +1044,44 @@ as the Linux analogue**: it has no biometric or lock model, so the session's qui
     computes its BLAKE3 digest (`b3sum`, the BLAKE3 authors' tool; on the bumping machine only, never in CI), and
     compares it with the `blake3:` value the first `mise install` wrote. Both digests and the commands go in the pull
     request; the lock is committed only if they agree. From then on `MISE_LOCKED=1` installs are hash-checked.
-  - **A tripwire for the checksum** (slice 2): a new `mise run audit:mise-lock` refuses a `mise.lock` in which an
-    entry CI installs lacks a checksum (a `swift` entry without `blake3:`, a conda entry without `sha256:`), or in
+  - **A tripwire for the checksum**: `mise run audit:mise-lock` refuses a `mise.lock` in which an
+    entry lacks a checksum (a `swift` entry without `blake3:`, a conda entry without `sha256:`), or in
     which `swift` or `conda:libsqlite` (or its conda dependencies, which `mise lock` writes under
-    `[conda-packages.linux-x64.*]`) has an entry for a platform other than `linux-x64`. It also checks the two
-    version pairs that must move together: `.swift-version` against `mise.toml`'s `swift`, and the SQLite version
-    test's constant against `mise.toml`'s `conda:libsqlite` (D3). `test:scripts` cases cover a URL-only `swift` entry,
-    a `macos-arm64` one and each mismatch. It runs in the `scripts` job and in `mise run audit`.
+    `[conda-packages.linux-x64.*]`; both from slice 3, until which the audit refuses a table it does not know) has an
+    entry for a platform other than `linux-x64`. It also checks the two version pairs that must move together:
+    `.swift-version` against `mise.toml`'s `swift`, and the SQLite version test's constant against `mise.toml`'s
+    `conda:libsqlite` (D3, slice 3). `test:scripts` cases cover a URL-only `swift` entry, a `macos-arm64` one and each
+    mismatch. It runs in the `scripts` job and in `mise run audit`.
 - **Locked for Linux alone.** `mise lock --platform macos-arm64,linux-x64`, the documented bump command, also writes
   macOS entries for both tools, despite `os = ["linux"]` (probed: conda's `osx-arm64` package, and swift.org's `.pkg`,
-  which mise installs with no signature check, `swift.rs:74-93`). So the bump command becomes per tool:
-  - `mise lock --platform macos-arm64,linux-x64 <tool>` for today's tools (`gh`, `xcodegen`), as now;
-  - `mise lock --platform linux-x64 <tool>` for `swift` and `conda:libsqlite` (this form wrote only Linux entries for
-    `conda:libsqlite`, probed).
+  which mise installs with no signature check, `swift.rs:74-93`). So the bump command is per tool:
+  - `mise lock --platform macos-arm64,linux-x64 <tool>` for `gh` and, on a Mac, `xcodegen`;
+  - on Linux, `MISE_DISABLE_TOOLS=xcodegen mise lock --platform linux-x64 swift`, and the same for `conda:libsqlite`
+    (this form wrote only Linux entries for both, probed). The variable replaces a cloud session's own value, which
+    names `swift`: with that, `mise lock` writes nothing and exits 0, and `mise install swift` installs the newest
+    release although `MISE_LOCKED=1` is set (both probed). `mise lock` is silent in the same way for any tool mise does
+    not list on the machine, `xcodegen` on Linux among them (probed).
 
-  Slice 2 confirms both forms and writes them into `CLAUDE.md` and `07-supply-chain.md` §3.3 in place of the single
-  command. The audit above refuses any other platform's entry for the two Linux tools, and its message prints the
-  per-tool commands, so a bump of `gh` the old way fails with the fix in the error. The macOS package leg asserts that
-  `mise ls --current` lists no `swift`.
+  `CLAUDE.md` and `07-supply-chain.md` §3.3 give both forms. The audit above refuses any other platform's entry for the
+  two Linux tools, and its message prints the per-tool commands, so a bump made without naming a tool fails with the fix
+  in the error. The macOS package leg asserts that `mise ls --current` lists no `swift`.
 - On macOS the tool is filtered out: there the compiler that builds the package is Xcode's.
 - **Cloud sessions keep their own Swift, and take SQLite from mise.** `cloud-setup.sh` installs mise's tools with
-  `MISE_DISABLE_TOOLS="$MISE_LINUX_DISABLED_TOOLS"` (`cloud-setup.sh:62`, `:146-147`), today `xcodegen`, so a
+  `MISE_DISABLE_TOOLS="$MISE_LINUX_DISABLED_TOOLS"` (`xcodegen,swift`), so a
   session keeps the toolchain `cloud-setup.sh` verified against its pinned key and never downloads another (about
   2.8 GB extracted, inside a 120-second budget). That covers only the setup script's own install: a later `mise run`
   in the session installs a tool it finds missing unless told not to. **The mechanism is the environment variable**,
   because a set variable replaces mise's `disable_tools` setting rather than merging with it (probed: with
   `MISE_DISABLE_TOOLS=xcodegen` in the environment and `disable_tools = ["xcodegen", "swift"]` in mise's
-  configuration, mise reported `["xcodegen"]` and listed `swift`). Four places set it today. Slice 2 sets
-  `xcodegen,swift` in the three that serve cloud sessions: `cloud-setup.sh`'s `MISE_LINUX_DISABLED_TOOLS`,
-  `cloud-verify.sh`'s default (`:76`), and the session environment's `MISE_DISABLE_TOOLS` in `09-cloud-sessions.md`
-  §2's table (`:107`), with a `test:scripts` case that the first two are equal and that the table names the same
-  value. **The fourth keeps `xcodegen` alone**: `.github/scripts/install-mise.sh:50` writes
-  `MISE_DISABLE_TOOLS=xcodegen` to `$GITHUB_ENV` on CI's Linux runners, and the `linux` job needs mise's Swift, so
-  adding `swift` there would break it; a `test:scripts` case asserts that the value it writes does not name `swift`,
-  and a comment beside it says why it differs from the cloud scripts. A setup script is not given the
-  environment's variables (`09-cloud-sessions.md` §2), so an environment created before slice 2 keeps `xcodegen`
-  alone; `cloud-verify.sh` warns, and refuses to run a mise task, when the session's `MISE_DISABLE_TOOLS` lacks
+  configuration, mise reported `["xcodegen"]` and listed `swift`). Four places set it. Three serve cloud sessions and
+  say `xcodegen,swift`: `cloud-setup.sh`'s `MISE_LINUX_DISABLED_TOOLS`,
+  `cloud-verify.sh`'s default, and the session environment's `MISE_DISABLE_TOOLS` in `09-cloud-sessions.md`
+  §2's table; a `test:scripts` case holds the three equal. **The fourth keeps `xcodegen` alone**:
+  `.github/scripts/install-mise.sh` writes `MISE_DISABLE_TOOLS=xcodegen` to `$GITHUB_ENV` on CI's Linux runners, and the
+  `linux` job needs mise's Swift, so adding `swift` there would break it; a `test:scripts` case asserts that the value
+  it writes does not name `swift`, and a comment beside it says why it differs from the cloud scripts. A setup script is
+  not given the environment's variables (`09-cloud-sessions.md` §2), so an environment whose table still says `xcodegen`
+  alone keeps it; `cloud-verify.sh` warns, and refuses to run a mise task, when the session's `MISE_DISABLE_TOOLS` lacks
   `swift`. Slice 3 installs `conda:libsqlite` there too, since every Linux build path needs its directory (D3), and
   states the exposure that brings (Residual risks). Both slices update `cloud-setup.sh`'s `test:scripts` cases and
   `docs/09-cloud-sessions.md`.
@@ -1102,33 +1098,52 @@ ships.
 
 ### D6. CI
 
-- A new job, **`linux`** (`ubuntu-24.04`, x86_64), one leg on the Swift of D5 (Xcode 27's): asserting its `swift
+- **The rule for a Mac job.** It may be left out of a run only where the run can show that it could report nothing new,
+  or where the run cannot let anything merge; whatever cannot be shown runs everything; and `Required checks` never
+  reports success for a tree whose Mac jobs have neither run green nor been shown unnecessary. The job **`plan`**
+  decides (`ubuntu-24.04`, no checkout, `actions: read` and `pull-requests: read`): `none` for a push to `main` of a
+  commit that is shown tested, and for a ready pull request into `main` that changes documents only over such a commit;
+  `draft` for a draft; `full` for everything else. A failure of `main` lasts until something newer passes: a commit is
+  shown tested by a run of its own that passed, or, where none has said anything, by its pull request's run and a run of
+  its parent that passed; and both cases need the last scheduled or dispatched run of `main` to have passed. It fails
+  where the API shows a ready pull request's run not to test a merge of its head into `main`.
+  `08-repository-hardening.md` §5 has the evidence each answer needs, the gate's three names (`Required checks`, `Draft
+  checks`, `Branch checks`), and whose word the check is.
+- **A weekly scheduled run on `main`** runs every job, in a concurrency group of its own. It is what finds a commit that
+  reached `main` on a check that meant less than it said, and a changed runner image; until one that fails is answered
+  by a newer pass, the Mac jobs are left out of no run but a draft's.
+- The job **`linux`** (`ubuntu-24.04`, x86_64), one leg on the Swift of D5 (Xcode 27's): asserting its `swift
   --version`, then `audit:dependencies` (the manifest dumped on Linux too), `build`, `test` (with today's evidence
   that both frameworks ran), `test:adversarial`, `build:strict`, because the Linux-only branches (`SecureBytes`'
   Glibc path, and `CSQLite` after slice 3) are compiled by no Apple strict job, and `test:scripts --only-compiler`,
   the one script test that compiles Swift (below).
-- A new job, **`scripts`** (`ubuntu-24.04`): `test:scripts --without-compiler`, `audit:actions`, `audit:mise-pins` and
-  `audit:known-flakes` move there from the macOS `lint` job, which keeps `swift format lint` alone (swift-format comes
-  with Xcode, and Linux 6.4.x and Xcode 27's copy can disagree on a rule). `scripts` also runs `audit:unsafe`, which
-  **stays** in `strict-memory-safety` (`ci.yml:142-143`) as well: there it guards the build it sits beside, and in
-  `scripts` it runs on Linux's tools too and reports without waiting for a macOS runner. From slice 2 it also runs
-  `audit:mise-lock` (D5). None of these needs a compiler. One script test does: `test_fuzz_fallback.py` compiles the
-  fuzz fallback's time rules (`Fuzz/Sources/WatchwordFuzz/Mutate.swift`) with `swiftc`. It runs in the `linux` job, on
-  the pinned Swift. `test:scripts` gains two flags: `--without-compiler`, which the `scripts` job passes and which
-  leaves that module out by name and says so, and `--only-compiler`, which the `linux` job passes and which runs that
-  module alone and fails without a `swiftc`. The flag decides, not whether a `swiftc` is found, because the runner image
-  may carry an unpinned one. A `test:scripts` case reads `ci.yml` and fails unless exactly one job passes each flag, so
-  the test cannot end up in no job. Run with neither flag, as today, the task runs everything. `assert-portable-core.sh`
-  (D8, slice 4d) needs one too: it finds the target directories from `swift package dump-package`, which needs a Swift
-  that reads tools version 6.2, and the `scripts` job installs none (the runner image's Swift is unpinned, which D5
-  rejects). So it runs in the `linux` job, after the Swift assertion, with mise's pinned Swift, and in `mise run audit`
-  everywhere.
-- `required` (`Required checks`) adds both jobs to `needs:` and `EXPECTED`, with `test_required_checks.py` updated in
-  the same change; `ci:gate` and `mac-run.yml` learn of the move.
+- The job **`scripts`** (`ubuntu-24.04`): `test:scripts --without-compiler`, `audit:actions`, `audit:mise-pins`,
+  `audit:mise-lock` (D5) and `audit:known-flakes`. `swift format lint` stays on macOS (swift-format comes with Xcode,
+  and Linux 6.4.x and Xcode 27's copy can disagree on a rule). `scripts` also runs `audit:unsafe`, which the Mac package
+  job runs as well: there it guards the build it sits beside, and in `scripts` it runs on Linux's tools too, reports
+  without waiting for a macOS runner, and covers a run that leaves the Mac jobs out. None of these needs a compiler. One
+  script test does: `test_fuzz_fallback.py` compiles the fuzz fallback's time rules
+  (`Fuzz/Sources/WatchwordFuzz/Mutate.swift`) with `swiftc`. It runs in the `linux` job, on the pinned Swift.
+  `test:scripts` has two flags: `--without-compiler`, which the `scripts` job passes and which leaves that module out by
+  name and says so, and `--only-compiler`, which the `linux` job passes and which runs that module alone and fails
+  without a `swiftc`. The flag decides, not whether a `swiftc` is found, because the runner image may carry an unpinned
+  one. `test:scripts` cases fail unless exactly one job of `ci.yml` passes each flag, and unless the task, run under
+  each, has every module run in one half and none in both. Run with neither flag, as today, the task runs everything.
+  `assert-portable-core.sh` (D8, slice 4d) needs one too: it finds the target directories from `swift package
+  dump-package`, which needs a Swift that reads tools version 6.2, and the `scripts` job installs none (the runner
+  image's Swift is unpinned, which D5 rejects). So it runs in the `linux` job, after the Swift assertion, with mise's
+  pinned Swift, and in `mise run audit` everywhere.
+- `required` (`Required checks`) lists the Linux jobs in `needs:` and `EXPECTED` and the Mac jobs in `needs:` and
+  `MAC_JOBS`; `test_required_checks.py` holds the lists equal to the file. `ci:gate`'s `test`, `lint` and `build:strict`
+  gates are between them the Mac package job.
 - The Linux jobs keep every supply-chain rule: actions pinned by SHA, `permissions: contents: read`,
   `persist-credentials: false`, tools only through mise with `MISE_LOCKED=1`.
-- The macOS package leg (one, on `xcode-27`), the adversarial, strict-memory-safety, app-test and release-build jobs
-  stay as they are, except that the package leg asserts Xcode's Swift matches the Linux pin (D5).
+- **Two Mac jobs.** The package leg (one, on `xcode-27`) asserts that Xcode's Swift matches the Linux pin (D5) and runs
+  swift-format, the build, the tests, the strict build and the confinement tripwire. Its `mise run test` covers the
+  security suite, the areas only an Apple platform builds included, and is held to `test:adversarial`'s rules (every
+  area's suite present, no test skipped), so the suite's own run is the `linux` job's. The app-test job has its five
+  legs, two of which also build the Release configuration. A small check in a Mac job of its own spends more of a runner
+  on starting than on checking.
 - **The nightly jobs.** The long randomised run (`security-nightly.yml`, `long-adversarial`) needs no Apple tool, but it
   stays on `xcode-27`: its value is hours of randomised merges and envelopes over the primitives that ship (CryptoKit,
   CommonCrypto, the SDK's SQLite), and a Linux run would exercise BoringSSL and conda's SQLite instead. The fuzz job is
@@ -1142,7 +1157,11 @@ ships.
 `-strict-memory-safety` for the first time. Jobs that need no Apple tool should not wait for a macOS runner. One Linux
 leg, not two: a leg on any Swift other than Xcode's would test a language version that ships nowhere.
 
-*Rejected.* **Moving the package tests off macOS**: the macOS package leg tests what ships (CryptoKit, CommonCrypto, the
+*Rejected.* **`paths-ignore`, or a job left out by a label or a file filter**: a required check that never reports
+blocks the merge, and one that reports success for a skipped job says nothing about the tree. **Believing
+`needs.*.result` or a job's own output**: `06-adversarial-review.md` Z119; the gate reads the listing. **A draft's run
+under the required check's name**: the green check would stay on the commit once the pull request is ready. **Moving the
+package tests off macOS**: the macOS package leg tests what ships (CryptoKit, CommonCrypto, the
 SDK's SQLite). **Narrowing it to the platform subset now**: possible once the Linux job has a record, not before.
 
 ### D7. The smaller seams, in scope because each is the core reaching a platform service directly
@@ -1520,16 +1539,11 @@ contract land together. CodeQL's default setup builds the package with an Xcode 
 no reason for a compiler conditional (D8.1); check `Analyze (swift)` on each slice's pull request.
 
 1. **The ADR and this guide** (documents only).
-2. **CI on Linux.** mise Swift at Xcode 27's version (D5), locked for `linux-x64` only, with the BLAKE3 cross-check
-   recorded; `audit:mise-lock` (checksums, Linux-only entries, `.swift-version` against the pin); the `linux` job (one
-   leg, asserting its `swift --version`) and the `scripts` job, with `test:scripts`' two compiler flags (D6), `Required
-   checks`, `ci:gate`, `mac-run.yml`; the macOS package leg asserting Xcode's Swift matches the pin and that mise lists
-   no `swift`; `MISE_DISABLE_TOOLS` set to `xcodegen,swift` in `cloud-setup.sh`, `cloud-verify.sh` and
-   `09-cloud-sessions.md`'s table, with the script tests and `cloud-verify.sh`'s warning, and `install-mise.sh:50` kept
-   at `xcodegen` with a test that it names no `swift`; the per-tool `mise lock` commands in `CLAUDE.md` and
-   `07-supply-chain.md` §3.3, and the audit printing them; `mise.toml`'s header, which says Swift is "deliberately not
-   here" (`mise.toml:4-5`). The package tests on Linux as the code is then (SQLite suites still compiled out), so CI
-   lands before the restructure and guards it.
+2. **CI on Linux** (built). mise Swift at Xcode 27's version (D5), locked for `linux-x64` only, with the BLAKE3
+   cross-check recorded in its pull request; `audit:mise-lock`; the `plan`, `linux` and `scripts` jobs and the rule for
+   leaving a Mac job out (D6); the Mac jobs folded into two; `test:scripts`' two compiler flags; `ci:swift-version` on
+   both platforms; `MISE_DISABLE_TOOLS` as D5 has it. The package tests on Linux are the code as it is then (the SQLite
+   suites still compiled out), so CI lands before the restructure and guards it.
 3. **SQLite on Linux.** mise `libsqlite` (also in cloud sessions), `CSQLite`, the isolated library directory and the
    helper every Linux build path sources (with its `test:scripts` check), the isolated `sqlite3.h`, the unconditional
    version test (`Tests/SecureMemoryTests/SQLiteVersionTests.swift`, its allowlisted guard) and its constant in

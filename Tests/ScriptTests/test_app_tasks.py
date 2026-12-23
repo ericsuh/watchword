@@ -11,13 +11,14 @@ Two things these tasks decide that no Swift test can reach (docs/06-adversarial-
 - That a Release build holds none of the Debug-only UI-test switch. Every scheme and CI leg built Debug, so nothing
   ever compiled Release, let alone looked inside it.
 
-None of this has passed on a Mac. What is tested here is what the tasks do with what xcodebuild leaves; that Xcode
-leaves clean working copies in that directory is from its documented behaviour.
+What is tested here is what the tasks do with what xcodebuild leaves. That Xcode leaves clean working copies in that
+directory is its documented behaviour, and what the Mac jobs show (docs/07-supply-chain.md §2).
 
 The tasks run from a scratch copy of `mise-tasks/app` and `.github/scripts`, identical but for the one line of
 assert-no-dependencies.sh that names the allowed commits: a made-up repository cannot be given swift-crypto's real
 commit ID, so that line names the stand-in repositories' (support.pinned_tripwire)."""
 
+import glob
 import json
 import os
 import re
@@ -27,6 +28,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import support  # noqa: E402
+import test_required_checks  # noqa: E402
 
 TASKS = os.path.join(support.ROOT, "mise-tasks", "app")
 PICK_SIMULATOR = os.path.join(support.ROOT, ".github", "scripts", "pick-simulator.sh")
@@ -512,18 +514,45 @@ class ReleaseBuildTests(AppTaskTestCase):
                                 compiled.add(marker)
         self.assertEqual(compiled, set(MARKERS))
 
-    def test_the_gate_is_a_required_job(self):
-        with open(os.path.join(support.ROOT, ".github", "workflows", "ci.yml"), encoding="utf-8") as handle:
-            workflow = handle.read()
-        job = workflow[workflow.index("\n  release-build:\n") : workflow.index("\n  required:\n")]
-        self.assertIn('run: mise run app:release "$PLATFORM"', job)
-        self.assertIn("      contents: read\n", job)
-        self.assertIn("          persist-credentials: false\n", job)
+    def test_each_app_s_release_build_is_a_step_of_a_required_job(self):
+        """One leg of `app-tests` for each platform builds it, whatever became of the leg's tests, and a failure of it
+        fails the leg."""
+        job = test_required_checks.workflow()["jobs"]["app-tests"]
+        step = next(step for step in job["steps"] if "app:release" in step.get("run", ""))
+        self.assertEqual(step["run"], 'mise run app:release "$PLATFORM"')
+        self.assertEqual(step["env"], {"PLATFORM": "${{ matrix.platform }}"})
+        self.assertEqual(step["if"], "${{ !cancelled() && matrix.release && steps.setup.outcome == 'success' }}")
+        self.assertNotIn("continue-on-error", step)
         self.assertNotIn("continue-on-error", job)
-        for platform in ("macos", "ios"):
-            self.assertIn(f"            platform: {platform}\n", job)
-        needs = next(line for line in workflow.splitlines() if line.strip().startswith("needs: [package-tests"))
-        self.assertIn("release-build", needs)
+        # The reader gives a scalar as it is written: `release: false` is the string "false", which is true to Python.
+        legs = job["strategy"]["matrix"]["include"]
+        self.assertLessEqual({leg.get("release") for leg in legs}, {None, "true"})
+        self.assertEqual(sorted(leg["platform"] for leg in legs if leg.get("release") == "true"), ["ios", "macos"])
+        self.assertIn("app-tests", test_required_checks.workflow()["jobs"]["required"]["needs"])
+
+    def test_every_ui_test_class_runs_in_exactly_one_leg_of_its_platform(self):
+        """The iOS legs share one bundle out among them. A class that one leg leaves out and no other names would run
+        nowhere, with every leg green."""
+        legs = test_required_checks.workflow()["jobs"]["app-tests"]["strategy"]["matrix"]["include"]
+        macos = [leg for leg in legs if leg["platform"] == "macos"]
+        self.assertEqual([(leg.get("only"), leg.get("skip")) for leg in macos], [(None, None)])
+        ios = [leg for leg in legs if leg["platform"] == "ios"]
+        self.assertEqual(len(macos) + len(ios), len(legs))
+        named = [name for leg in ios if "only" in leg for name in leg["only"].split(",")]
+        rest = [leg["skip"].split(",") for leg in ios if "only" not in leg]
+        self.assertEqual(len(rest), 1, "one leg runs whatever no other names")
+        self.assertEqual(sorted(rest[0]), sorted(named))
+        self.assertEqual(len(set(named)), len(named))
+        # And the step that runs the AutoFill settings test alone is a step of one of them.
+        self.assertEqual([leg["platform"] for leg in legs if leg.get("autofill") == "true"], ["ios"])
+        self.assertLessEqual({leg.get("autofill") for leg in legs}, {None, "true"})
+        # Each name is a class the bundle has: xcodebuild runs nothing for one it does not know.
+        classes = set()
+        for folder in ("Shared", "iOS"):
+            for path in glob.glob(os.path.join(support.ROOT, "Apps/UITests", folder, "*.swift")):
+                with open(path, encoding="utf-8") as handle:
+                    classes |= set(re.findall(r"^final class (\w+): XCTestCase", handle.read(), re.MULTILINE))
+        self.assertLessEqual(set(named), {f"WatchwordUITests/{name}" for name in classes})
 
 
 if __name__ == "__main__":

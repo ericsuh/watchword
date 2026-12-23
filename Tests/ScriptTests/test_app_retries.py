@@ -816,17 +816,34 @@ class GateRepeatTests(support.ScriptTestCase):
                 self.assertIn(f"::error::--repeat applies only to app:test, not {gate}", result.stdout)
                 self.assertEqual(self.mise_calls(), [])
 
-    def test_the_lint_gate_runs_what_the_lint_job_runs(self):
-        """docs/09 §5: each gate runs its ci.yml job's steps. Merge-gate review of PR #26, round 3: ci.yml's lint job
-        gained `audit:known-flakes` and the gate did not, so a mac-run `lint` passed with an entry CI fails on."""
+    @staticmethod
+    def steps_of(job, following):
+        """The `mise run` lines of one job of ci.yml, `following` being the key of the next."""
         with open(os.path.join(support.ROOT, ".github", "workflows", "ci.yml"), encoding="utf-8") as handle:
             workflow = handle.read()
-        job = workflow[workflow.index("\n  lint:\n"):workflow.index("\n  app-tests:\n")]
-        steps = re.findall(r"^\s+run: mise run (.+)$", job, flags=re.MULTILINE)
-        self.assertIn("audit:known-flakes", steps)
-        result = self.gate(gate="lint")
+        text = workflow[workflow.index(f"\n  {job}:\n"):workflow.index(f"\n  {following}:\n")]
+        return re.findall(r"^\s+run: mise run (.+)$", text, flags=re.MULTILINE)
+
+    def gate_steps(self, gate):
+        self.write("mise.log", "")
+        result = self.gate(gate=gate)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(self.mise_calls(), [f"run {step}" for step in steps])
+        return [call[len("run "):] for call in self.mise_calls()]
+
+    def test_the_lint_gate_runs_swift_format_and_what_the_scripts_job_runs(self):
+        """docs/09 §5: each gate runs what ci.yml runs. An audit the `scripts` job has and the gate does not would let
+        a mac-run `lint` pass with something CI fails on. On a Mac runner test:scripts leaves no module out."""
+        steps = self.steps_of("scripts", "package-tests")
+        self.assertIn("audit:known-flakes", steps)
+        self.assertEqual(steps[0], "test:scripts --without-compiler")
+        self.assertEqual(self.gate_steps("lint"), ["lint", "test:scripts", *steps[1:]])
+
+    def test_three_gates_are_the_mac_package_job(self):
+        """Nothing that job runs is out of a cloud session's reach, or differs in how it is run."""
+        steps = self.steps_of("package-tests", "app-tests")
+        self.assertIn("lint", steps)
+        gates = self.gate_steps("test") + self.gate_steps("build:strict") + ["lint"]
+        self.assertEqual(sorted(gates), sorted(steps))
 
     def test_mac_run_passes_the_input_through_env_as_one_word(self):
         with open(MAC_RUN, encoding="utf-8") as handle:

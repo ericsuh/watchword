@@ -893,7 +893,7 @@ extension XCUIApplication {
         let why = describe(reads, noLine: "its value is not reaching XCUITest")
         XCTFail(
             "\(hook) succeeded and the status line read \(end.description) (now \(now)), but \(why): a failing step "
-                + "reads the line there (docs/04-test-plan.md §5)", file: file, line: line)
+                + "reads the line there (04-test-plan.md §5)", file: file, line: line)
     }
 
     /// Whether a hook run has begun since `button` said `runs`: its value, the launch's count of runs, has risen. A

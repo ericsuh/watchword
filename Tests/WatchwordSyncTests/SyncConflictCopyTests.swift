@@ -369,7 +369,7 @@ struct ConflictCopyEngineTests {
         let item = try #require(items[shared])
         #expect(
             Self.values(item).isSuperset(of: ["written-before-the-backup", "written-after-the-restore"]),
-            "one revision, two writes: both kept (docs/10-sync-correctness.md §8)")
+            "one revision, two writes: both kept (10-sync-correctness.md §8)")
         #expect(await fork.reader.state()?.merged[SyncFixtures.deviceA] == 1)
         #expect(try await fork.reader.sync().copiesExamined == 0)
     }

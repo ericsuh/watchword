@@ -1,15 +1,16 @@
 # ADR 0012: A portable core, with platform services behind shared tests
 
-Status: accepted, 2026-12-10. Not built yet. Amends ADR 0001 and ADR 0006. Building or reviewing a slice? The exact
-rules are in the [detailed guide](0012-platform-ports-and-linux-ci-guide.md) (sections D1 to D8).
+Status: accepted, 2026-12-10. Steps 1 and 2 of the rollout are built. Amends ADR 0001 and ADR 0006. Building or
+reviewing a slice? The exact rules are in the [detailed guide](0012-platform-ports-and-linux-ci-guide.md) (sections D1
+to D8).
 
 ## Bottom line
 
 **Split the package into a core with no platform code and small service modules for each platform. Run the same tests
-against every version of a service. Add Linux jobs to CI.**
+against every version of a service. Add Linux jobs to CI, and run its Mac jobs only where they can say something new.**
 
 Nothing changes for people using the apps, and the macOS jobs stay the gate, because only they test what ships. The
-work lands in four further steps, seven pull requests.
+work lands in five steps.
 
 ## Problems and solutions
 
@@ -19,7 +20,8 @@ work lands in four further steps, seven pull requests.
 | On Linux, Apple-only code drops out of the build unnoticed: 96 of about 2,590 tests never compile, and 17 labelled "sqlite" test the in-memory store instead. | Real SQLite on Linux. A required suite that goes missing fails the run. |
 | Nearly every test of the vault session trusts a fake Keychain that is never compared with the real one. | One shared test suite (a *contract*) for each port a platform implements, run against every implementation of it. |
 | No test builds the services the way the shipped app does. | One factory assembles them for the app, and a test runs it. |
-| CI runs no package tests on Linux, and jobs that need no Mac still wait for one. | Two Linux jobs: package tests, and script tests with the audits. |
+| CI runs no package tests on Linux, and jobs that need no Mac still wait for one. | Two Linux jobs: package tests, and script tests with the audits. The Mac jobs are two: the package, and the apps. |
+| Mac runners are scarce, and are spent on changes they cannot say anything new about. | A first job leaves the Mac jobs out for a draft, a change to documents only, and a merge whose exact tree was already tested. When it cannot prove one of these, they run. |
 
 ## The design
 
@@ -43,6 +45,10 @@ work lands in four further steps, seven pull requests.
 
 **Tools.** On Linux, SQLite (`conda:libsqlite`) and CI's Swift both come from mise, pinned by checksum. Linux uses the
 same Swift version as the Xcode in CI, and the two are bumped together.
+
+**The rule for leaving a Mac job out.** Only where the run can show that it could report nothing new, or where the run
+cannot let anything merge. The one check that `main` requires never passes for a tree whose Mac jobs have neither passed
+nor been shown unnecessary.
 
 ## Judgement calls
 
@@ -68,14 +74,17 @@ same Swift version as the Xcode in CI, and the two are bumped together.
   run is evidence about logic only.
 - **iOS file protection becomes something the app passes in**, not something compiled in. Leaving it out would ship
   unprotected files, so it has no default and the factory's test checks it. The effect on a device is a manual check.
+- **The check that `main` requires now rests on a decision, not only on results.** The decision is a script in the
+  workflow file, tested line by line, and every doubt in it runs the Mac jobs. A pull request that edits that file is
+  judged by its own copy, as before, so such a change needs a careful read.
 - **Most of rule 5 is enforced by review**, not by a script.
 
 ## Rollout
 
 Each step is its own pull request, built on the one before, except step 4, which is four.
 
-1. This ADR and the guide.
-2. Linux CI jobs, with the code as it is.
+1. This ADR and the guide (done).
+2. Linux CI jobs, and fewer Mac ones, with the code as it is (done).
 3. SQLite on Linux.
 4. The restructure, in four parts: move the modules; add the ports; move store decisions into the core; add the check
    that enforces the core's rules.

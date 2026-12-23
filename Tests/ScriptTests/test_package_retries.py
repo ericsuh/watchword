@@ -117,7 +117,7 @@ def first_run_failing_unlock(adversarial_failure=False):
     cases = [UNLOCK + ("failed",), ("WatchwordSyncTests.AutoSyncPolicyTests", "backoff()", "passed")]
     if adversarial_failure:
         note += "  - WatchwordAdversarialTests (Swift Testing)\n"
-        cases.append(TRUNCATED + ("failed",))
+    cases.append(TRUNCATED + ("failed" if adversarial_failure else "passed",))
     return {"output": XCTEST_RAN + sync + adversarial + note, "status": 1, "xctest": EMPTY_XCTEST,
             "swift_testing": xunit(*cases)}
 
@@ -304,7 +304,8 @@ class PackageTestRetryTests(PackageRetryTestCase):
 
     def test_an_xctest_failure_is_re_run_by_its_class_and_method(self):
         first = first_run_failing_unlock()
-        first["swift_testing"] = xunit(("WatchwordSyncTests.AutoSyncPolicyTests", "unlock()", "passed"))
+        first["swift_testing"] = xunit(("WatchwordSyncTests.AutoSyncPolicyTests", "unlock()", "passed"),
+                                       TRUNCATED + ("passed",))
         first["output"] = first["output"].replace(failed_test(UNLOCK_TITLE, "Automatic sync policy"), "").replace(
             "WatchwordSyncTests (Swift Testing)", "WatchwordMatchingTests (XCTest)")
         first["xctest"] = xunit(("WatchwordMatchingTests.ItemRankerTests", "testRetailSiteOffersOnlyRetailAccount",
@@ -480,6 +481,59 @@ class AdversarialSuitesAcrossTheRetryTests(PackageRetryTestCase):
         self.assertIn("an adversarial (security) test", result.stdout)
 
 
+class SkippedAdversarialTestTests(PackageRetryTestCase):
+    """`mise run test` fails when a test of the security suite was skipped, as `test:adversarial` does: on macOS, where
+    ci.yml runs the suite in no job of its own, this is what a disabled security test has to get past. A suite whose
+    every test is disabled still prints that it passed."""
+
+    def passing_run(self, *cases):
+        return {"output": XCTEST_RAN + run_started(suites_passed(), tests=900), "status": 0, "xctest": EMPTY_XCTEST,
+                "swift_testing": xunit(UNLOCK + ("passed",), *cases)}
+
+    def test_a_run_with_no_adversarial_test_skipped_passes(self):
+        result = self.task(TEST_TASK, [self.passing_run(TRUNCATED + ("passed",))])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("No test of WatchwordAdversarialTests was skipped (1 ran).", result.stdout)
+
+    def test_a_skipped_adversarial_test_fails_the_run_and_is_named(self):
+        result = self.task(TEST_TASK, [self.passing_run(TRUNCATED + ("skipped",), (TRUNCATED[0], "tampered()", "passed"))])
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(f"::error::{'/'.join(TRUNCATED)} was skipped", result.stdout)
+        self.assertNotIn("tampered()", result.stdout)
+
+    def test_a_skipped_test_of_another_target_is_no_failure(self):
+        """The Keychain round trip is skipped wherever the test process is not signed, CI's runners included; a target
+        whose name merely starts as the security suite's does is another target."""
+        others = (("WatchwordPlatformTests.SystemKeychainStoreTests", "roundTrip()", "skipped"),
+                  ("WatchwordAdversarialTestsSupport.Helpers", "roundTrip()", "skipped"))
+        result = self.task(TEST_TASK, [self.passing_run(TRUNCATED + ("passed",), *others)])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_a_file_that_cannot_show_it_fails_the_run(self):
+        for name, text in (("no adversarial test named", xunit(UNLOCK + ("passed",))), ("cut off", "<testsuites>"),
+                           ("no file", None)):
+            with self.subTest(file=name):
+                for file in ("counter", "calls.jsonl"):
+                    if os.path.exists(self.path(file)):
+                        os.remove(self.path(file))
+                result = self.task(TEST_TASK, [{**self.passing_run(), "swift_testing": text}])
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("::error::", result.stdout)
+                self.assertIn("cannot be read", result.stdout)
+
+    def test_a_retried_run_is_read_by_its_first_run(self):
+        """The re-run holds only what failed, so it says nothing about what the first run skipped."""
+        first = first_run_failing_unlock()
+        first["swift_testing"] = xunit(UNLOCK + ("failed",), TRUNCATED + ("skipped",))
+        result = self.task(TEST_TASK, [first, retry_run((UNLOCK, UNLOCK_TITLE, "Automatic sync policy", True))])
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(f"::error::{'/'.join(TRUNCATED)} was skipped", result.stdout)
+
+    def test_a_filtered_run_does_not_ask(self):
+        result = self.task(TEST_TASK, [self.passing_run()], usage_filter="WatchwordSyncTests")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+
 class LongTaskTests(support.ScriptTestCase):
     """`test:long` runs the adversarial target once: a failure there is the task's, with no re-run (CLAUDE.md, "Flaky
     tests are bugs": a re-run never passes a security test)."""
@@ -509,8 +563,8 @@ class KnownFlakesListTests(support.ScriptTestCase):
         for identifier in entries:
             self.assertFalse(self.module.is_adversarial(identifier), identifier)
         # In date as of the day it was last written, whatever today is: whether it is in date today is
-        # `audit:known-flakes`'s to say, in the lint job, never a script test's, which would turn red on a fixed day
-        # whatever the change under test (merge-gate review of PR #26, round 3). An empty list is a valid one.
+        # `audit:known-flakes`'s to say, in ci.yml's `scripts` job, never a script test's, which would turn red on a
+        # fixed day whatever the change under test. An empty list is a valid one.
         if entries:
             written = max(entry.renewed or entry.added for entry in entries.values())
             with contextlib.redirect_stdout(io.StringIO()) as output:
@@ -542,7 +596,7 @@ class KnownFlakesListTests(support.ScriptTestCase):
         self.assertIn("Fix the root cause (claude/a)", message)
 
     def test_the_audit_fails_on_an_expired_entry_and_says_what_to_do(self):
-        """`mise run audit:known-flakes`, in ci.yml's lint job: offline, by date, so an entry nobody renews turns
+        """`mise run audit:known-flakes`, in ci.yml's `scripts` job: offline, by date, so an entry nobody renews turns
         `Required checks` red on every pull request until the flake is fixed or the entry renewed with a reason."""
         fresh = self.write("fresh.txt", f"WatchwordSyncTests.A/b() claude/a added={TODAY}\n")
         stale = self.write("stale.txt", f"WatchwordSyncTests.A/b() claude/a added={days_ago(15)}\n")

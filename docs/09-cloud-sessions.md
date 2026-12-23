@@ -5,9 +5,9 @@ Runbook for running Claude Code *cloud sessions* (claude.ai/code, the mobile and
 the Claude Code docs on 2026-10-13; the scripts referenced here were exercised against this package
 on macOS with Swift 6.4.
 
-The short version: a cloud session gives you `swift build`, `swift test`, the adversarial suite, the
-strict-memory-safety gate and `swift format` — four of the five `ci.yml` test jobs. It will never give
-you Xcode. §1 is what that costs; §2–§4 is the setup.
+The short version: a cloud session gives you `swift build`, `swift test`, the adversarial suite and the
+strict-memory-safety gate — what `ci.yml` runs on Linux — and `swift format`, which `ci.yml` runs in its
+Mac package job only. It will never give you Xcode. §1 is what that costs; §2–§4 is the setup.
 
 ## 1. What a cloud VM is, and what it can never be
 
@@ -104,7 +104,10 @@ checkout**, and it gets reviewed like `select-xcode.sh` rather than living only 
 | `BASH_DEFAULT_TIMEOUT_MS` | `600000` | A cold `swift build` or a full `swift test` run exceeds the 2-minute default, and Claude then has to shepherd a backgrounded command. |
 | `BASH_MAX_TIMEOUT_MS` | `1800000` | Headroom for `WATCHWORD_LONG_TESTS=1` runs. |
 | `WATCHWORD_TEST_SEED` | *(optional)* | Pin the SplitMix64 `SeededGenerator` when reproducing a nightly failure. |
-| `MISE_DISABLE_TOOLS` | `xcodegen` | XcodeGen publishes macOS builds only, so a `mise install` run inside a session would otherwise fail on it. The setup script sets this for its own run; this makes sessions match. |
+| `MISE_DISABLE_TOOLS` | `xcodegen,swift` | XcodeGen publishes macOS builds only, so a `mise install` run inside a session would otherwise fail on it. `mise.toml`'s Swift is for CI's Linux runners: a session has the one the setup script verified, and a second (2.8 GB) would come first in every task. The setup script sets this for its own run; this makes sessions match. |
+
+A variable set here replaces the scripts' own default whole, so an environment that still says `xcodegen` alone lets
+mise's Swift in; `cloud-verify.sh` then warns and runs no mise task.
 
 These variables are for the session. A setup script is not given them, so the one switch the setup script has,
 `WATCHWORD_ALLOW_UNVERIFIED_SWIFTLY` (§3), cannot be set in this table: it is a line above the pasted script.
@@ -117,8 +120,10 @@ authenticate to, and the GitHub proxy handles git.
 
 [`.github/scripts/cloud-setup.sh`](../.github/scripts/cloud-setup.sh), in order:
 
-1. Locates the checkout by looking for a `Package.swift` naming `Watchword`, and reads the version
-   pin from [`.swift-version`](../.swift-version) (`6.4.1`).
+1. Locates the checkout by looking for a `Package.swift` naming `Watchword`, and reads the version pin from
+   [`.swift-version`](../.swift-version) (`6.4.0`, the release of Swift in the Xcode CI uses). The toolchain must name
+   itself as that release, and a `.0` release says two numbers (`swift-6.4-RELEASE`), which an older pasted copy of this
+   script refuses: paste the current one.
 2. Installs the apt dependencies swift.org publishes for Ubuntu 24.04, concurrently with the mise
    install of step 5 — the five-minute budget below is the reason for the `&`/`wait`.
 3. Installs the toolchain, judging the result by whether a `swift` binary actually appears:
@@ -158,9 +163,9 @@ authenticate to, and the GitHub proxy handles git.
 5. In parallel with steps 2–4, installs **mise** `2026.9.11` to `/usr/local/bin/mise` — downloaded from
    `mise.jdx.dev` (GitHub as fallback) and checked against GitHub's published SHA-256 before it is
    unpacked — then runs `mise trust && mise install` in the checkout, with `xcodegen` disabled
-   (macOS-only). The tool versions themselves are pinned in [`mise.toml`](../mise.toml). The Bash tool
-   does not run a login shell, so mise's shims are not on `PATH`: run pinned tools as
-   `mise exec -- <tool>`. A failure here is logged as a warning and never blocks the Swift setup.
+   (macOS-only) and `swift` too (step 3 installs the session's). The tool versions themselves are pinned in
+   [`mise.toml`](../mise.toml). The Bash tool does not run a login shell, so mise's shims are not on `PATH`: run pinned
+   tools as `mise exec -- <tool>`. A failure here is logged as a warning and never blocks the Swift setup.
 6. Warms `.build` with `swift build --build-tests`, bounded by `timeout 150`.
 7. Verifies, and **announces its own failure**: everything is logged to
    `/var/log/watchword-cloud-setup.log`, and if no toolchain is present at the end the script appends
@@ -201,22 +206,25 @@ Ask Claude to run:
 .github/scripts/cloud-verify.sh --quick  # build and test only
 ```
 
-That script is the honest subset of `ci.yml`: the four jobs that need no Xcode. Each gate is the same
+That script is the honest subset of `ci.yml`: what needs no Xcode. Each gate is the same
 `mise run <task>` the matching `ci.yml` step calls — `build`, `test`, `test:adversarial`, then (without
-`--quick`) `build:strict`, `audit:unsafe`, `audit:dependencies`, `audit:actions`, `audit:mise-pins`, `test:scripts` and `lint` — so it
-cannot drift from CI, and it inherits the tasks' own checks that both test frameworks and every
-adversarial suite actually ran. It prints a pass/FAIL line per gate and a summary naming which runner
-it used and the Xcode-only gates it did not run, so a green result is never mistaken for a green CI.
+`--quick`) `build:strict`, `audit:unsafe`, `audit:dependencies`, `audit:actions`, `audit:mise-pins`,
+`audit:mise-lock`, `audit:known-flakes`, `test:scripts` and `lint` — so it cannot drift from CI, and it inherits the
+tasks' own checks that both test frameworks and every adversarial suite actually ran. It prints a pass/FAIL line per
+gate and a summary naming which runner it used and the Xcode-only gates it did not run, so a green result is never
+mistaken for a green CI.
 
 Three gates are skipped, with a warning and a `skipped:` line in the summary, rather than failed:
 `lint` when the toolchain has no `swift format`, `audit:dependencies` when `python3` is not on
-`PATH` (it parses `swift package dump-package` output with it; Ubuntu 24.04 ships it), and `test:scripts`
+`PATH` (it parses `swift package dump-package` output with it; Ubuntu 24.04 ships it; the other audits that read
+files with it are skipped too), and `test:scripts`
 (the tests of the workflow and task scripts, `Tests/ScriptTests`) when `python3` or `jq` is missing. `build:strict`
 runs: the session's Swift 6.4 supports `-strict-memory-safety`.
 
 mise is installed best-effort (§3, step 5), so when `mise` is not on `PATH`, or `mise tasks info build`
 fails (a mise older than `mise.toml`'s `min_version`, or a config it cannot parse), the script warns and
-falls back to the plain `swift build` / `swift test` / `swift format lint` commands. That fallback
+falls back to the plain `swift build` / `swift test` / `swift format lint` commands. It does the same when
+`MISE_DISABLE_TOOLS` does not name `swift` (§2), and prints the `export` that puts it right. That fallback
 covers build, both test suites, the strict build and lint, but not the audits or the tasks'
 did-it-actually-run checks; the summary header says `(swift)` instead of `(mise)` when it was used.
 Fix mise (below) rather than settling for it.
@@ -250,11 +258,9 @@ the signer by fingerprint, because a keyserver lookup is not something the sessi
 carries. A verification failure is therefore never a keyserver problem; §3 says what the script does
 about one.
 
-Mind the platform gap: a cloud session builds with Swift 6.4.1 on Linux, and `ci.yml` builds with Xcode 27.0's Swift
-6.4.0 on macOS 27, the only toolchain the project supports since Xcode 16 was dropped (2026-12-10). The language
-version is the same, so the old worry (code that compiles on 6.4 and fails an older compiler's type checker) is
-gone, but the compiler builds, the SDKs and CryptoKit still differ. Cloud-session green is a signal, not the gate —
-`ci.yml` is the gate.
+Mind the platform gap: a cloud session builds with swift.org's Swift 6.4.0, as `ci.yml`'s `linux` job does, and
+`ci.yml`'s Mac jobs with Xcode 27.0's Swift 6.4.0 on macOS 27. The release is the same, but the compiler builds, the
+SDKs and CryptoKit differ. Cloud-session green is a signal, not the gate — `ci.yml` is the gate.
 
 ## 5. Mac-only gates from a cloud session (`mac-run.yml`)
 
@@ -265,7 +271,7 @@ gates a merge; `ci.yml` does.
 
 | Input | Values | Meaning |
 | --- | --- | --- |
-| `gate` | `test`, `test:adversarial`, `build`, `build:strict`, `lint`, `app:test`, `app:release`, `app:screenshots`, `fuzz`, `check` | The steps of the matching `ci.yml` job (below); `app:screenshots` is `screenshots.yml`'s capture, `fuzz` `security-nightly.yml`'s fuzz job |
+| `gate` | `test`, `test:adversarial`, `build`, `build:strict`, `lint`, `app:test`, `app:release`, `app:screenshots`, `fuzz`, `check` | The matching steps of `ci.yml` (below); `app:screenshots` is `screenshots.yml`'s capture, `fuzz` `security-nightly.yml`'s fuzz job |
 | `filter` | empty, or one line not starting with `-` | `test`: a `swift test --filter` regex. `app:test` with `ios` or `macos`: an `-only-testing` identifier such as `WatchwordMacUITests/OnboardingAndUnlockTests`. Must match at least one test |
 | `platform` | `macos`, `ios`, `all` | `app:test`, `app:release` and `app:screenshots` only; `all` runs both schemes in one job (120-minute limit) and takes no filter |
 | `appearance` | `light`, `dark` | `app:screenshots` only: `dark` captures the dark set |
@@ -273,11 +279,12 @@ gates a merge; `ci.yml` does.
 | `repeat` | empty, or 2 to 100 | `app:test` only: run the selected tests that many times, stopping at and failing on the first failure, with no retry (`app:test --repeat`). Empty runs them once, with the one retry `ci.yml` makes |
 | `xcode` | `27.0` | `xcode-27` (macOS 27), every gate: the one Xcode `ci.yml` runs. The input stays so that a dispatch names its toolchain, and a later Xcode is one more choice |
 
-Each gate runs what its `ci.yml` job runs: `test` is the package-tests job (`audit:dependencies`, `build -v`,
-`test --coverage`), `build:strict` is the strict-memory-safety job (`build:strict`, then `audit:unsafe`),
-`lint` is the lint job (`lint`, then `test:scripts`, `audit:actions`, `audit:mise-pins` and
-`audit:known-flakes`), `app:release` is the release-build job (the Release configuration built and read for
-Debug-only facilities), and `build`, `test:adversarial` and `app:test` are their own job's step. The exceptions: a filtered `test`
+Each gate runs what `ci.yml` runs. Three of them together are its Mac package job: `test` (`ci:swift-version`,
+`audit:dependencies`, `build -v`, `test --coverage`), `build:strict` (`build:strict`, then `audit:unsafe`) and the first
+step of `lint`. The rest of `lint` is what `ci.yml` runs on Linux, here on a Mac's bash and Python (`test:scripts`,
+`audit:actions`, `audit:mise-pins`, `audit:mise-lock`, `audit:unsafe` and `audit:known-flakes`). `app:release` is the
+step of two `app-tests` legs (the Release configuration built and read for Debug-only facilities), and `build`,
+`test:adversarial` and `app:test` are single steps. The exceptions: a filtered `test`
 runs only the matching tests, without coverage or the audit and build steps; `app:test` omits the iOS leg's
 best-effort AutoFill step; `fuzz` is the nightly's `fuzz --max-total-time 1800` (findings in the artifact's
 `artifacts/`, and in the fallback a slow or hung input named, with its replay command, in the failure summary, as is a

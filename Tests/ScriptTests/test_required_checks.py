@@ -1,14 +1,14 @@
-"""The inline script of ci.yml's `Required checks` job, run as it is in the file against a stand-in `gh`.
+"""The inline script of ci.yml's `required` job (`Required checks`), run as it is in the file against a stand-in `gh`.
 
 `Required checks` is the one check branch protection names, so what it lets through is what can merge. It judged
 `needs.*.result`, and a matrix job's result turned out not to be its legs' together: in run 44175108735 the Xcode 16.4
 leg of the package tests was cancelled by the platform after 33 minutes without a runner, having run no step, the
 matrix job's result was still `success`, and the gate went green (docs/06-adversarial-review.md Z119). The step tested
-here asks the API for every job of the run attempt instead, and holds them to a list of the jobs it expects.
+here asks the API for every job of the run attempt instead, and holds them to the lists of the jobs it expects and to
+what the run's `plan` job (test_plan_job.py) says of the Mac jobs.
 
-The Xcode 16.4 leg was dropped with Xcode 16 (2026-12-10), and `package-tests` is one job now; the runs below are
-replayed as they would list today's jobs, that leg left out, and the cancelled leg the tests play is the package
-tests' remaining job."""
+The runs below are replayed with today's jobs: each job that has gone is played by one that took over its work, and the
+cancelled leg the tests play is the Mac package job."""
 
 import itertools
 import json
@@ -32,14 +32,15 @@ CANCELLED_LEG = "Package tests (Xcode 27 / macOS 27)"
 # What the step asks when a job was cancelled: this attempt, then the runs of its branch of this workflow.
 ATTEMPT = f"repos/{REPO}/actions/runs/44175108735/attempts/1"
 WORKFLOW_ID = 383674041
+ALL_MAC_JOBS_SKIPPED = ("completed", "skipped", False)
 RUNS = f"repos/{REPO}/actions/workflows/{WORKFLOW_ID}/runs"
 BRANCH = "claude/a-branch"
 STARTED = "2026-11-17T20:59:47Z"
 
 
-def workflow():
-    """ci.yml as the repository's own YAML reader reads it."""
-    done = subprocess.run([sys.executable, "-I", AUDIT, "dump", CI], capture_output=True, text=True, check=True)
+def workflow(path=CI):
+    """A workflow, ci.yml unless another is given, as the repository's own YAML reader reads it."""
+    done = subprocess.run([sys.executable, "-I", AUDIT, "dump", path], capture_output=True, text=True, check=True)
     return json.loads(done.stdout)
 
 
@@ -57,6 +58,56 @@ def job_names(job):
     return names
 
 
+class Text(str):
+    """A string as GitHub's expressions compare it: "GitHub ignores case when comparing strings"
+    (https://docs.github.com/en/actions/reference/workflows-and-actions/expressions#operators)."""
+
+    def __eq__(self, other):
+        return isinstance(other, str) and self.lower() == other.lower()
+
+    def __ne__(self, other):
+        return not self == other
+
+    __hash__ = None
+
+
+def text(value):
+    return Text(value) if isinstance(value, str) else value
+
+
+def evaluate(expression, context):
+    """What GitHub makes of a workflow expression of `&&`, `||`, `!`, `==`, `!=`, parentheses, strings, `always()`,
+    `cancelled()`, `contains(needs.*.result, ...)` and lookups, on `context` ({"github.event_name": ...}; a lookup that
+    is not there is null). Python's `and` and `or` give back an operand as GitHub's do, and "" and None are false in
+    both. Strings are compared as GitHub compares them, ignoring case."""
+    source = expression.strip()
+    if source.startswith("${{") and source.endswith("}}"):
+        source = source[3:-2].strip()
+    assert "${{" not in source, source
+    results = [text(value) for key, value in context.items() if re.fullmatch(r"needs\.[a-z-]+\.result", key)]
+
+    def python(match):
+        string, call, lookup, operator = match.groups()
+        if string is not None:
+            return f"text({string!r})"
+        if call is not None:
+            return "contains"
+        if lookup is not None:
+            return f"look({lookup!r})"
+        return {"&&": " and ", "||": " or ", "!=": "!=", "!": " not "}[operator]
+
+    translated = re.sub(r"'([^']*)'|(contains\(needs\.\*\.result)|([a-z]+(?:\.[a-z_-]+)+)|(&&|\|\||!=|!)", python, source)
+    names = {"text": text, "look": lambda name: text(context.get(name)), "always": lambda: True, "contains": lambda value: value in results,
+             "cancelled": lambda: context.get("cancelled", False)}
+    value = eval(translated.replace("contains,", "contains("), {"__builtins__": {}}, names)  # noqa: S307
+    return str(value) if isinstance(value, Text) else value
+
+
+def filled_in(value, context):
+    """A value with an expression or more in it, as GitHub fills it in."""
+    return re.sub(r"\$\{\{.*?\}\}", lambda match: str(evaluate(match.group(0), context)), value)
+
+
 class RequiredChecksTests(support.ScriptTestCase):
     def setUp(self):
         super().setUp()
@@ -64,12 +115,28 @@ class RequiredChecksTests(support.ScriptTestCase):
         self.script = self.write("step.sh", support.workflow_script(STEP, CI))
         self.job = workflow()["jobs"]["required"]
         self.step = next(step for step in self.job["steps"] if step.get("name") == STEP)
-        self.expected = self.step["env"]["EXPECTED"].splitlines()
-        self.own = self.step["env"]["SELF"]
+        self.always = self.step["env"]["EXPECTED"].splitlines()
+        self.mac = self.step["env"]["MAC_JOBS"].splitlines()
+        self.expected = self.always + self.mac
+        self.own = "Required checks"
+
+    def add_legs(self, count):
+        """More Mac jobs than ci.yml has, for the rules that begin past nine."""
+        legs = [f"App tests (a later leg {number})" for number in range(1, count + 1)]
+        self.mac += legs
+        self.expected += legs
+
+    def values(self, **environment):
+        """The step's environment in a run whose plan said the Mac jobs run."""
+        return {"REPO": REPO, "RUN_ID": "44175108735", "RUN_ATTEMPT": "1", "SELF": self.own, "MAC": "full",
+                "EVENT": "pull_request", "BASE_REF": "main",
+                "EXPECTED": "".join(name + "\n" for name in self.always),
+                "MAC_JOBS": "".join(name + "\n" for name in self.mac),
+                "GITHUB_STEP_SUMMARY": self.path("summary.md"), **environment}
 
     def jobs(self, **changes):
-        """The run's jobs as the API lists them when all is well: every expected job completed and successful, and
-        this one still running, each on a runner with steps. changes: {name: (status, conclusion)}, or
+        """The run's jobs as the API lists them when all is well and the Mac jobs run: every expected job completed and
+        successful, and this one still running, each on a runner with steps. changes: {name: (status, conclusion)}, or
         (status, conclusion, ran) where ran=False lists the job as run 44175108735 listed its leg that never got a
         runner (`runner_name` "", `runner_id` 0, no steps), or None to leave a job out."""
         listed = {name: ("completed", "success", True) for name in self.expected}
@@ -99,11 +166,8 @@ class RequiredChecksTests(support.ScriptTestCase):
         self.write("gh/responses.json", json.dumps(responses))
         self.write("gh/calls.jsonl", "")
         self.write("summary.md", "")
-        values = {"REPO": REPO, "RUN_ID": "44175108735", "RUN_ATTEMPT": "1", "SELF": self.own}
-        values["EXPECTED"] = self.step["env"]["EXPECTED"]
-        values["GITHUB_STEP_SUMMARY"] = self.path("summary.md")
-        values.update(environment)
-        return self.run_process(["bash", self.script], GH_STUB=self.path("gh"), GH_TOKEN="not-a-token", **values)
+        return self.run_process(["bash", self.script], GH_STUB=self.path("gh"), GH_TOKEN="not-a-token",
+                                **self.values(**environment))
 
     def summary(self):
         return self.read("summary.md")
@@ -174,8 +238,15 @@ class RequiredChecksTests(support.ScriptTestCase):
     CERTAIN = ("this workflow has no newer run", "This is the branch's newest run", "so no newer push cancelled them")
     # "Newer" is matched on head repository and kind as well as branch, so the newest run named is the newest of those,
     # not of the branch: a greater id of another kind may be listed (merge-gate review of PR #29, round 8).
-    SAME = "from the same head repository and of the same kind (pull request, or push and dispatch)"
+    SAME = "from the same head repository and of the same kind (pull request, push and dispatch, or schedule)"
     NEWEST_LISTED = f"it is the newest run listed for this branch {SAME}"
+    # The listing does not say which pull request a run was for, nor whether it was a draft's: a run of either kind is
+    # newer and still not the check this pull request's merge waits for.
+    ONLY_IF = "if it is of this pull request too, and not of a draft, this run is superseded"
+    LIMIT = (
+        ". If it is of another pull request from this branch, it does not count for this one: re-run this run. If it is a"
+        " draft's, marking the pull request ready for review starts the run that counts"
+    )
     # When the gate cannot tell, it says why, in words true of that case (merge-gate review of PR #29, round 5: one
     # sentence said "could not be read or its runs listed" when the runs were listed and this run was not among them),
     # and names a person's cancel as the no-newer-run verdict does.
@@ -226,7 +297,7 @@ class RequiredChecksTests(support.ScriptTestCase):
                 "event": event, "head_branch": branch,
                 "head_repository": None if repository is None else {"full_name": repository}}
 
-    def check_with_runs(self, jobs, runs=(), own=None, omit=(), attempt=1, listed=None, total=None):
+    def check_with_runs(self, jobs, runs=(), own=None, omit=(), attempt=1, listed=None, total=None, environment=None):
         """The listing, then this attempt as `actions/runs/{id}/attempts/{n}` describes it (a pull request run on
         BRANCH unless `own` says otherwise), then the branch's runs of the workflow: `runs` and then this one, or
         `listed` exactly, in its order, when given. Its `total_count` is `total`, or, unless given, the number of
@@ -249,7 +320,7 @@ class RequiredChecksTests(support.ScriptTestCase):
         responses = {listing: self.page(jobs), endpoint: described, branch_runs: answer}
         for name in omit:
             del responses[{"attempt": endpoint, "runs": branch_runs}[name]]
-        return self.run_step(responses, RUN_ATTEMPT=str(attempt))
+        return self.run_step(responses, RUN_ATTEMPT=str(attempt), **(environment or {}))
 
     def assert_no_rerun_advice(self, result):
         self.assertNotIn(self.RERUN, result.stdout)
@@ -283,7 +354,7 @@ class RequiredChecksTests(support.ScriptTestCase):
     def test_several_jobs_that_never_got_a_runner_are_counted(self):
         changes = {
             CANCELLED_LEG: ("completed", "cancelled", False),
-            "Strict memory safety": ("completed", "cancelled", False),
+            "Scripts and audits": ("completed", "cancelled", False),
         }
         result = self.check_with_runs(self.jobs(**changes))
         self.assert_fails(result, f"{self.OTHERS_PASSED} 2 {self.NEVER_GOT_A_RUNNER}", self.UNLESS)
@@ -298,43 +369,37 @@ class RequiredChecksTests(support.ScriptTestCase):
         self.assert_fails(self.check_with_runs(jobs), self.unran_line(CANCELLED_LEG), self.OTHERS_PASSED)
 
     # Run 48088235848's gate, as its log lists the jobs (job 147608759775): a newer push cancelled every job while it
-    # queued, and `Required checks` (`always()`) started before the jobs API had caught up, so four jobs were listed
-    # cancelled and eight still queued, none with a runner. The API lists all twelve cancelled since. One of the four
-    # was the Xcode 16.4 leg, since dropped, so it is left out here: three cancelled and eight queued.
+    # queued, and `Required checks` (`always()`) started before the jobs API had caught up, so some jobs were listed
+    # cancelled and more still queued, none with a runner. The API lists every one cancelled since.
     RUN_48088235848 = (
         ("App tests (iOS simulator, the rest)", "completed", "cancelled"),
         ("App tests (iOS simulator, tour)", "queued", None),
         ("App tests (macOS)", "queued", None),
         ("Package tests (Xcode 27 / macOS 27)", "completed", "cancelled"),
-        ("swift-format lint", "queued", None),
-        ("Release build (iOS simulator)", "queued", None),
+        ("Scripts and audits", "queued", None),
         ("App tests (iOS simulator, sharing and devices)", "completed", "cancelled"),
-        ("Adversarial security tests", "queued", None),
-        ("Release build (macOS)", "queued", None),
+        ("Package tests (Linux)", "queued", None),
         ("App tests (iOS simulator, import and export)", "queued", None),
-        ("Strict memory safety", "queued", None),
+        ("Plan", "queued", None),
     )
     # Run 48232841801's gate, from its log and annotations (job 148071589333, started 2026-12-09T05:27:25Z, head
-    # bb8411c): eight queued and four cancelled, none with a runner; run 48236137266 of the branch had superseded it.
-    # The Xcode 16.4 leg, one of the four and since dropped, is left out.
+    # bb8411c): the same, and run 48236137266 of the branch had superseded it.
     RUN_48232841801 = (
-        ("Release build (iOS simulator)", "queued", None),
         ("App tests (iOS simulator, sharing and devices)", "queued", None),
         ("App tests (iOS simulator, import and export)", "queued", None),
         ("Package tests (Xcode 27 / macOS 27)", "queued", None),
         ("App tests (iOS simulator, tour)", "completed", "cancelled"),
         ("App tests (macOS)", "completed", "cancelled"),
-        ("Adversarial security tests", "queued", None),
-        ("Strict memory safety", "queued", None),
-        ("Release build (macOS)", "completed", "cancelled"),
-        ("swift-format lint", "queued", None),
+        ("Package tests (Linux)", "queued", None),
+        ("Plan", "queued", None),
+        ("Scripts and audits", "queued", None),
         ("App tests (iOS simulator, the rest)", "queued", None),
     )
 
     def test_a_superseded_run_is_never_sent_to_be_run_again(self):
         """Run 48088235848: a newer push cancelled every job while it queued, and `Required checks` still ran
-        (`always()`), seconds later, while the jobs API still listed eight of them queued and four cancelled, none
-        with a runner (three cancelled here: the fourth was the Xcode 16.4 leg, since dropped). None ran, so nothing
+        (`always()`), seconds later, while the jobs API still listed most of them queued and the rest cancelled, none
+        with a runner. None ran, so nothing
         "that ran succeeded", and a re-run would spend every macOS job on a commit nobody wants and cancel the newer
         run in the same group. (Once the API caught up, every job lists as one that never got a runner:
         `test_a_superseded_run_says_so_first`.)"""
@@ -343,12 +408,13 @@ class RequiredChecksTests(support.ScriptTestCase):
         self.assert_fails(
             result,
             "::error::Run 48088235999 of this workflow, for the same branch, was created after this one",
+            self.ONLY_IF,
             self.SUPERSEDED,
-            "run 48088235999 is the one that counts",
+            f"run 48088235999 is the one that counts: {self.NEWEST_LISTED}{self.LIMIT}\n",
             "is not a job that passed",
         )
         self.assertEqual(result.stdout.count(self.NEVER_RAN), 3)
-        self.assertEqual(result.stdout.count(self.NOT_STARTED), 8)
+        self.assertEqual(result.stdout.count(self.NOT_STARTED), 6)
         self.assert_no_rerun_advice(result)
         self.assertNotIn(self.OTHERS_PASSED, result.stdout)
         self.assertNotIn(self.NONE_RAN, result.stdout)
@@ -477,6 +543,7 @@ class RequiredChecksTests(support.ScriptTestCase):
             self.run_entry(44200000001, later, repository="someone/watchword"),
             self.run_entry(44200000002, later, event="push"),
             self.run_entry(44200000003, later, event="workflow_dispatch"),
+            self.run_entry(44200000006, later, event="schedule"),
             self.run_entry(44175108735, later),
             self.run_entry("44200000004; echo", later),
             self.run_entry("044200000005", later),
@@ -646,10 +713,10 @@ class RequiredChecksTests(support.ScriptTestCase):
                 result = self.check_with_runs(unrun, listed=listed, total=total)
                 errors = self.errors(result)
                 self.assertTrue(errors[0].startswith("Run 44175108799 of this workflow, for the same"), errors[0])
-                self.assertIn(self.SUPERSEDED, errors[0])
+                self.assertIn(self.ONLY_IF, errors[0])
                 self.assertIn(
                     f"the one that counts is the branch's newest run {self.SAME}, run 44175108799 or one created after"
-                    f" it ({why})",
+                    f" it ({why}){self.LIMIT}",
                     errors[0],
                 )
                 self.assertNotIn("run 44175108799 is the one that counts", result.stdout)
@@ -689,6 +756,26 @@ class RequiredChecksTests(support.ScriptTestCase):
                 result = self.check_with_runs(unrun, [newer], own=own)
                 self.assert_fails(result, "Run 44200000001 of this workflow", self.SUPERSEDED)
                 self.assert_no_rerun_advice(result)
+                # A push's run is not a pull request's, so nothing is said of one.
+                self.assertEqual(self.LIMIT in result.stdout, own["event"] == "pull_request")
+                self.assertEqual(self.ONLY_IF in result.stdout, own["event"] == "pull_request")
+
+    def test_a_scheduled_run_and_a_push_run_of_main_do_not_supersede_each_other(self):
+        """They are in two concurrency groups, so neither cancelled the other, and each is the only one to say what it
+        says: a scheduled run cut short is to be run again although `main` has had a push since."""
+        later = "2026-11-17T21:30:00Z"
+        unrun = self.jobs(**{CANCELLED_LEG: ("completed", "cancelled", False)})
+        for event, newer in (("schedule", "push"), ("schedule", "workflow_dispatch"), ("push", "schedule"),
+                             ("workflow_dispatch", "schedule")):
+            with self.subTest(event=event, newer=newer):
+                own = self.run_entry(44175108735, STARTED, event=event, branch="main")
+                runs = [self.run_entry(44200000001, later, event=newer, branch="main")]
+                result = self.check_with_runs(unrun, runs, own=own)
+                self.assert_fails(result, self.CAPACITY, self.UNLESS)
+                self.assertNotIn(self.SUPERSEDED, result.stdout)
+        own = self.run_entry(44175108735, STARTED, event="schedule", branch="main")
+        result = self.check_with_runs(unrun, [self.run_entry(44200000001, later, event="schedule", branch="main")], own=own)
+        self.assert_fails(result, "Run 44200000001 of this workflow", self.SUPERSEDED)
 
     def test_a_failure_with_nothing_cancelled_or_unfinished_asks_nothing_more(self):
         """Every job completed and none was cancelled: nothing cut the run short, so its failures are its own, newer
@@ -753,7 +840,7 @@ class RequiredChecksTests(support.ScriptTestCase):
                 self.assertIn(self.NOT_STARTED, line)
 
     def test_a_superseded_run_whose_jobs_are_still_listed_queued_says_so_first(self):
-        """Run 48232841801's gate-time listing, eight queued and four cancelled, with run 48236137266 newer."""
+        """Run 48232841801's gate-time listing, most jobs queued and the rest cancelled, with run 48236137266 newer."""
         newer = self.run_entry(48236137266, "2026-12-09T05:27:20Z")
         result = self.check_with_runs(self.gate_listing(self.RUN_48232841801), [newer])
         self.assert_fails(result)
@@ -771,6 +858,7 @@ class RequiredChecksTests(support.ScriptTestCase):
         """Every job queued with no runner when the gate starts: with a newer run, superseded; with none, the causes
         and the remedy, without saying they were cancelled or that any job failed; unable to look, every cause and
         what the gate could not do."""
+        self.add_legs(3)
         queued = tuple((name, "queued", None) for name in self.expected)
         newer = self.run_entry(48236137266, "2026-12-09T05:27:20Z")
         result = self.check_with_runs(self.gate_listing(queued), [newer])
@@ -827,7 +915,7 @@ class RequiredChecksTests(support.ScriptTestCase):
         """Still running when the gate starts: a listing behind a cancel (or a `needs:` miss). It asks, and the job
         is a line of its own ahead of any that never ran, never one that had not started."""
         changes = {name: ("queued", None, False) for name in self.expected[:4]}
-        changes["Release build (macOS)"] = ("in_progress", None, True)
+        changes["App tests (iOS simulator, tour)"] = ("in_progress", None, True)
         for runs, first in (([self.run_entry(48236137266, "2026-12-09T05:27:20Z")], self.SUPERSEDED),
                             ([], self.GENERIC)):
             with self.subTest(newer=bool(runs)):
@@ -836,7 +924,7 @@ class RequiredChecksTests(support.ScriptTestCase):
                 errors = self.errors(result)
                 self.assertIn(first, errors[0])
                 self.assertEqual(
-                    errors[1], 'Job "Release build (macOS)" did not succeed: status in_progress, conclusion none'
+                    errors[1], 'Job "App tests (iOS simulator, tour)" did not succeed: status in_progress, conclusion none'
                 )
                 self.assertEqual(sum(self.NOT_STARTED in line for line in errors[2:]), 4)
                 self.assert_no_rerun_advice(result)
@@ -844,7 +932,8 @@ class RequiredChecksTests(support.ScriptTestCase):
     def test_a_failure_comes_before_jobs_that_had_not_started(self):
         """One job failed on its runner and the run was then cancelled, the rest still queued at gate time: the
         failure is the first job line, with or without a newer run."""
-        failed = "Strict memory safety"
+        self.add_legs(3)
+        failed = "Scripts and audits"
         listed = tuple((name, "queued", None) for name in self.expected if name != failed)
         jobs = self.gate_listing(listed) + [self.listed_job(failed, "completed", "failure", True)]
         for runs, first in (([self.run_entry(48236137266, "2026-12-09T05:27:20Z")], self.SUPERSEDED),
@@ -866,8 +955,6 @@ class RequiredChecksTests(support.ScriptTestCase):
             ' succeed"',
             step["run"],
         )
-        tested = re.findall(r"contains\(needs\.\*\.result, '([a-z]+)'\)", step["if"])
-        self.assertEqual(tested, ["failure", "cancelled", "skipped"])
         line = re.search(r'"::error::([^"]*)"', step["run"]).group(1)
         for word in ("failed", "was cancelled", "was skipped"):
             self.assertIn(word, line)
@@ -880,7 +967,7 @@ class RequiredChecksTests(support.ScriptTestCase):
         unrun = (CANCELLED_LEG, ("completed", "cancelled", False))
         cases = {
             "another job failed": self.jobs(**dict([unrun, ("App tests (macOS)", ("completed", "failure"))])),
-            "a leg is missing": self.jobs(**dict([unrun, ("Release build (macOS)", None)])),
+            "a leg is missing": self.jobs(**dict([unrun, ("App tests (iOS simulator, tour)", None)])),
             "an unknown job": self.jobs(**dict([unrun, ("A new job", ("completed", "success"))])),
             "this job is missing": self.jobs(**dict([unrun, (self.own, None)])),
         }
@@ -926,6 +1013,7 @@ class RequiredChecksTests(support.ScriptTestCase):
 
     def test_a_superseded_run_says_so_first(self):
         """Every job never ran and a newer run exists: "superseded" is the first annotation, not the twenty-fifth."""
+        self.add_legs(3)
         result = self.check_with_runs(self.all_unrun(), [self.run_entry(48232841801, "2026-11-17T21:30:00Z")])
         self.assert_fails(result)
         errors = self.assert_bounded(result, "Run 48232841801 of this workflow", self.expected)
@@ -939,6 +1027,7 @@ class RequiredChecksTests(support.ScriptTestCase):
     def test_many_jobs_that_never_got_a_runner_say_so_first(self):
         """No newer run: the advice to re-run is the first annotation, with five legs not acquired (two lines each put
         it eleventh before) and with every leg."""
+        self.add_legs(3)
         for count in (5, 9, 10, len(self.expected)):
             with self.subTest(count=count):
                 names = self.expected[:count]
@@ -960,7 +1049,8 @@ class RequiredChecksTests(support.ScriptTestCase):
 
     def test_a_failure_is_never_cut_for_a_job_that_never_ran(self):
         """One leg failed on its runner and eleven never ran: the failure is an annotation, ahead of them."""
-        failed = "Release build (iOS simulator)"
+        self.add_legs(3)
+        failed = "App tests (iOS simulator, the rest)"
         changes = {name: ("completed", "cancelled", False) for name in self.expected if name != failed}
         changes[failed] = ("completed", "failure")
         result = self.check_with_runs(self.jobs(**changes))
@@ -990,8 +1080,9 @@ class RequiredChecksTests(support.ScriptTestCase):
                 environment = {} if value is None else {"GITHUB_STEP_SUMMARY": value}
                 self.write("gh/responses.json", json.dumps(responses))
                 self.write("gh/calls.jsonl", "")
-                values = {"REPO": REPO, "RUN_ID": "44175108735", "RUN_ATTEMPT": "1", "SELF": self.own,
-                          "EXPECTED": self.step["env"]["EXPECTED"], **environment}
+                values = self.values()
+                del values["GITHUB_STEP_SUMMARY"]
+                values.update(environment)
                 result = self.run_process(["bash", self.script], GH_STUB=self.path("gh"), GH_TOKEN="not-a-token",
                                           **values)
                 self.assert_fails(result, self.SUPERSEDED)
@@ -1014,15 +1105,15 @@ class RequiredChecksTests(support.ScriptTestCase):
         # Every status the REST description lists but `completed`.
         for status in ("queued", "in_progress", "waiting", "requested", "pending"):
             with self.subTest(status=status):
-                result = self.check(self.jobs(**{"Release build (macOS)": (status, None)}))
-                expected = f'Job "Release build (macOS)" did not succeed: status {status}, conclusion none'
+                result = self.check(self.jobs(**{"App tests (iOS simulator, tour)": (status, None)}))
+                expected = f'Job "App tests (iOS simulator, tour)" did not succeed: status {status}, conclusion none'
                 self.assert_fails(result, expected)
 
     def test_every_job_that_did_not_succeed_is_named(self):
-        changes = {CANCELLED_LEG: ("completed", "cancelled"), "Strict memory safety": ("completed", "failure")}
+        changes = {CANCELLED_LEG: ("completed", "cancelled"), "Scripts and audits": ("completed", "failure")}
         result = self.check(self.jobs(**changes))
         self.assert_fails(
-            result, f'Job "{CANCELLED_LEG}" did not succeed', 'Job "Strict memory safety" did not succeed'
+            result, f'Job "{CANCELLED_LEG}" did not succeed', 'Job "Scripts and audits" did not succeed'
         )
 
     def test_the_job_itself_is_set_aside_and_must_be_there(self):
@@ -1090,6 +1181,23 @@ class RequiredChecksTests(support.ScriptTestCase):
                 self.assert_fails(result, "nothing was checked")
                 self.assertEqual(self.calls(), [])
 
+    def test_required_checks_is_never_green_for_a_base_that_is_only_nearly_main(self):
+        """The job's `name:` takes `Main` for `main`, as GitHub's comparison does, so a pull request into `Main` runs
+        under the name a merge into `main` waits for, and its result would stand on the head commit. The step, which
+        compares exactly, fails it with every job green."""
+        for base in ("Main", "MAIN", "mAin", "main ", "", "claude/other"):
+            with self.subTest(base=base):
+                result = self.check(self.jobs(), BASE_REF=base)
+                self.assert_fails(result, "into another branch than main", "nothing was checked")
+                self.assertEqual(self.calls(), [])
+        # The other names promise nothing, and a run that is not a pull request's has no base.
+        self.own = "Branch checks"
+        self.assertEqual(self.check(self.jobs(), BASE_REF="Main").returncode, 0)
+        self.own = "Required checks"
+        for event in ("push", "workflow_dispatch", "schedule"):
+            with self.subTest(event=event):
+                self.assertEqual(self.check(self.jobs(), EVENT=event, BASE_REF="").returncode, 0)
+
     def test_a_later_attempt_asks_for_its_own_jobs(self):
         """A re-run of failed jobs, as attempt 2 of run 44175108735 went: every job listed under the new attempt,
         those carried over as well as the one run again, so it passes."""
@@ -1104,21 +1212,257 @@ class RequiredChecksTests(support.ScriptTestCase):
         listing = LISTING.replace("/attempts/1/", "/attempts/2/")
         rerun = [job for job in self.jobs() if job["name"] in (CANCELLED_LEG, self.own)]
         result = self.run_step({listing: self.page(rerun)}, RUN_ATTEMPT="2")
-        self.assert_fails(result, 'Expected job "Adversarial security tests" once among the run\'s jobs and found it 0')
+        self.assert_fails(result, 'Expected job "Package tests (Linux)" once among the run\'s jobs and found it 0')
         self.assertNotIn(f'Expected job "{CANCELLED_LEG}"', result.stdout)
 
-    def test_the_list_of_expected_jobs_is_the_workflow_s_jobs(self):
-        """EXPECTED is written by hand beside the jobs it names. If a job or a matrix leg is added, renamed or removed
-        and the list is not, the gate would fail every run, or worse, not expect a job that should block."""
+    def test_the_first_step_lets_only_the_mac_jobs_be_skipped_and_only_by_the_plan(self):
+        step = next(step for step in self.job["steps"] if step.get("name") == "Fail unless every gate job succeeded")
+        keys = self.job["needs"]
+        mac = ("package-tests", "app-tests")
+
+        def fails(answer, changes):
+            results = {**{key: "success" for key in keys}, **changes}
+            context = {f"needs.{key}.result": value for key, value in results.items()}
+            return bool(evaluate(step["if"], {**context, "needs.plan.outputs.mac": answer}))
+
+        self.assertFalse(fails("full", {}))
+        for key in keys:
+            for result in ("failure", "cancelled", "skipped"):
+                for answer in ("full", "", None, "none", "draft"):
+                    with self.subTest(job=key, result=result, answer=answer):
+                        allowed = key in mac and result == "skipped" and answer in ("none", "draft")
+                        self.assertEqual(fails(answer, {key: result}), not allowed)
+
+    # What a run whose Mac jobs the plan left out lists for them: each job once, the matrix as one entry of a name that
+    # is no leg's.
+    SKIPPED_MATRIX = ("App tests (${{ matrix.name }})", "format('App tests ({0})', matrix.name)", "App tests ()")
+
+    def left_out(self, matrix=SKIPPED_MATRIX[0], **changes):
+        """The run's jobs with every Mac job skipped; matrix=None lists each leg by its name instead."""
+        listed = {name: ("completed", "success", True) for name in self.always}
+        listed["Package tests (Xcode 27 / macOS 27)"] = ALL_MAC_JOBS_SKIPPED
+        for name in self.mac[1:] if matrix is None else [matrix]:
+            listed[name] = ALL_MAC_JOBS_SKIPPED
+        listed.update(changes)
+        jobs = [self.listed_job(name, *state) for name, state in listed.items() if state is not None]
+        return [*jobs, self.listed_job(self.own, "in_progress", None, True)]
+
+    def test_mac_jobs_the_plan_left_out_may_be_skipped(self):
+        for matrix in (*self.SKIPPED_MATRIX, None):
+            with self.subTest(matrix=matrix):
+                result = self.check(self.left_out(matrix), MAC="none")
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertNotIn("::error", result.stdout)
+                self.assertIn("Left out, because the Plan job showed that they could report nothing new", result.stdout)
+                for name in self.expected:
+                    self.assertIn(name + "\n", result.stdout)
+                self.assertNotIn("Every job of run", result.stdout)
+                self.assertEqual(self.summary(), "")
+
+    def test_a_draft_s_run_leaves_them_out_and_never_as_required_checks(self):
+        self.own = "Draft checks"
+        result = self.check(self.left_out(), MAC="draft")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("because this pull request is a draft and cannot merge", result.stdout)
+        for own in ("Required checks", "Branch checks"):
+            with self.subTest(own=own):
+                self.own = own
+                result = self.check(self.left_out(), MAC="draft")
+                self.assert_fails(result, "::error::The Plan job succeeded, and its answer is not one this run may act on",
+                                  "was skipped with no answer from the Plan job")
+
+    def test_a_skipped_mac_job_fails_a_run_that_was_to_have_it(self):
+        for matrix in (*self.SKIPPED_MATRIX, None):
+            with self.subTest(matrix=matrix):
+                name = "App tests (macOS)" if matrix is None else matrix
+                self.assert_fails(self.check(self.left_out(matrix), MAC="full"),
+                                  f'Job "{CANCELLED_LEG}" did not succeed: status completed, conclusion skipped',
+                                  f'Job "{name}" did not succeed: status completed, conclusion skipped')
+        # One of them alone, beside legs that passed.
+        for name in self.mac:
+            with self.subTest(name=name):
+                result = self.check(self.jobs(**{name: ALL_MAC_JOBS_SKIPPED}), MAC="full")
+                self.assert_fails(result, f'Job "{name}" did not succeed: status completed, conclusion skipped')
+
+    def test_only_the_plan_s_answers_leave_anything_out(self):
+        for value in ("", "None", "none ", "false", "full none", "skip"):
+            with self.subTest(value=value):
+                result = self.check(self.left_out(), MAC=value)
+                self.assert_fails(result, "::error::The Plan job succeeded, and its answer is not one this run may act on")
+                if value.strip():
+                    self.assertNotIn(f"answer is not one this run may act on: {value}", result.stdout)
+        # Nor is a run whose every job passed vouched for by a plan with no answer.
+        self.assert_fails(self.check(self.jobs(), MAC=""), "is not one this run may act on")
+
+    def test_the_plan_s_answer_is_believed_only_if_its_job_succeeded(self):
+        """`needs.plan.outputs` alone is not enough: the listing must show the job itself, once."""
+        for state in (("completed", "failure", True), ("completed", "cancelled", True), ("completed", "cancelled", False),
+                      ("completed", "skipped", False), ("in_progress", None, True), ("queued", None, False), None):
+            for mac in ("none", "full"):
+                with self.subTest(state=state, mac=mac):
+                    result = self.check(self.left_out(Plan=state), MAC=mac)
+                    self.assert_fails(result, f'Job "{CANCELLED_LEG}" was skipped with no answer from the Plan job')
+                    self.assertIn('"Plan"', result.stdout)
+        twice = self.left_out() + [self.listed_job("Plan", "completed", "success", True)]
+        self.assert_fails(self.check(twice, MAC="none"), 'Expected job "Plan" once among the run\'s jobs and found it 2',
+                          f'Job "{CANCELLED_LEG}" was skipped with no answer from the Plan job')
+        # Every other job passing does not make up for it.
+        self.assert_fails(self.check(self.jobs(Plan=("completed", "failure"))), 'Job "Plan" did not succeed')
+
+    def test_a_run_that_leaves_them_out_still_needs_every_linux_job(self):
+        for name in self.always:
+            for state in (("completed", "failure", True), ("completed", "cancelled", False), ALL_MAC_JOBS_SKIPPED,
+                          ("queued", None, False)):
+                with self.subTest(name=name, state=state):
+                    result = self.check(self.left_out(**{name: state}), MAC="none")
+                    self.assert_fails(result, f'Job "{name}" did not succeed')
+            with self.subTest(name=name, state="missing"):
+                self.assert_fails(self.check(self.left_out(**{name: None}), MAC="none"),
+                                  f'Expected job "{name}" once among the run\'s jobs and found it 0')
+
+    def test_a_mac_job_that_was_left_out_must_be_listed_as_skipped(self):
+        """Not missing, not cancelled, not run: a listing that shows anything else is not the run the plan made."""
+        for state in (("completed", "success", True), ("completed", "failure", True), ("completed", "cancelled", False),
+                      ("completed", "skipped", True), ("queued", None, False), ("in_progress", None, True),
+                      ("queued", "skipped", False)):
+            for name in (CANCELLED_LEG, "App tests (macOS)"):
+                with self.subTest(name=name, state=state):
+                    result = self.check(self.left_out(None, **{name: state}), MAC="none")
+                    self.assert_fails(result, f'Job "{name}" was not left out, and the Plan job said the Mac jobs are')
+        for changes, missing in (({CANCELLED_LEG: None}, CANCELLED_LEG), ({"App tests (macOS)": None}, "App tests (macOS)")):
+            with self.subTest(missing=missing):
+                result = self.check(self.left_out(None, **changes), MAC="none")
+                self.assert_fails(result, f'Expected job "{missing}" once among the run\'s jobs and found it 0')
+
+    def test_a_skipped_matrix_s_entry_stands_for_its_legs_once_and_for_nothing_else(self):
+        first, second = self.SKIPPED_MATRIX[:2]
+        cases = {
+            "twice": (self.left_out(first, **{second: ALL_MAC_JOBS_SKIPPED}), "found it 2 times"),
+            "beside a leg": (self.left_out(first, **{"App tests (macOS)": ALL_MAC_JOBS_SKIPPED}),
+                             'Expected job "App tests (macOS)" once among the run\'s jobs and found it 2 times'),
+            "for the package job": (self.left_out(first, **{CANCELLED_LEG: None}),
+                                    f'Expected job "{CANCELLED_LEG}" once among the run\'s jobs and found it 0'),
+            "another matrix": (self.left_out("Release build (${{ matrix.name }})"), "is not one this gate expects"),
+            "a longer name": (self.left_out(first + " again"), "is not one this gate expects"),
+        }
+        for label, (jobs, expected) in cases.items():
+            with self.subTest(case=label):
+                self.assert_fails(self.check(jobs, MAC="none"), expected)
+        # The name alone is not enough: it must be a skipped entry with no runner.
+        for state in (("completed", "success", True), ("completed", "cancelled", False), ("completed", "skipped", True)):
+            with self.subTest(state=state):
+                result = self.check(self.left_out(first, **{first: state}), MAC="none")
+                self.assert_fails(result, f'Job "{first}" is not one this gate expects')
+
+    def test_a_plan_that_never_got_a_runner_is_runner_supply_like_any_other_job(self):
+        """The Mac jobs were then skipped, not failed: the causes and the advice are those of the one job that never
+        ran, and a newer run supersedes this one."""
+        jobs = self.left_out(Plan=("completed", "cancelled", False))
+        result = self.check_with_runs(jobs, environment={"MAC": ""})
+        lead = (f"{self.OTHERS_PASSED} 1 {self.NEVER_GOT_A_RUNNER}, and the Mac jobs were skipped for want of the Plan"
+                f" job's answer, and {self.NONE_LISTED}")
+        self.assertTrue(self.errors(result)[0].startswith(lead), result.stdout)
+        self.assertIn(self.UNLESS, self.errors(result)[0])
+        self.assertEqual(len(self.errors(result)), 4)
+        newer = self.run_entry(48236137266, "2026-12-09T05:27:20Z")
+        result = self.check_with_runs(jobs, [newer], environment={"MAC": ""})
+        self.assert_fails(result, self.SUPERSEDED)
+        self.assert_no_rerun_advice(result)
+        # A plan that failed on its runner is a failure, and no runner's fault.
+        result = self.check_with_runs(self.left_out(Plan=("completed", "failure", True)), environment={"MAC": ""})
+        self.assertEqual(self.errors(result)[:2],
+                         [self.GENERIC, 'Job "Plan" did not succeed: status completed, conclusion failure'])
+
+    def test_a_run_that_leaves_them_out_and_was_cancelled_is_explained_the_same_way(self):
+        jobs = self.left_out(**{"Package tests (Linux)": ("completed", "cancelled", False)})
+        result = self.check_with_runs(jobs, environment={"MAC": "none"})
+        self.assertTrue(self.errors(result)[0].startswith(
+            f"{self.OTHERS_PASSED} 1 {self.NEVER_GOT_A_RUNNER}, and {self.NONE_LISTED}"), result.stdout)
+        self.own = "Draft checks"
+        result = self.check_with_runs(self.left_out(**{"Package tests (Linux)": ("completed", "cancelled", False)}),
+                                      environment={"MAC": "draft"})
+        self.assertTrue(self.summary().startswith("### Draft checks: run 44175108735"), self.summary())
+
+    def test_the_lists_of_expected_jobs_are_the_workflow_s_jobs(self):
+        """EXPECTED and MAC_JOBS are written by hand beside the jobs they name. If a job or a matrix leg is added,
+        renamed, moved between Linux and macOS or removed and the lists are not, the gate would fail every run, or
+        worse, not expect a job that should block."""
         jobs = workflow()["jobs"]
         others = {key: job for key, job in jobs.items() if key != "required"}
-        names = [name for job in others.values() for name in job_names(job)]
-        self.assertEqual(len(names), len(set(names)), "two jobs have the same name")
-        self.assertEqual(sorted(self.expected), sorted(names))
-        self.assertEqual(len(self.expected), len(set(self.expected)))
-        self.assertTrue(all(name == name.strip() and name for name in self.expected))
-        self.assertEqual(self.own, self.job["name"])
-        self.assertNotIn(self.own, names)
+        names = {True: [], False: []}
+        for key, job in others.items():
+            mac = not job["runs-on"].startswith("ubuntu-")
+            names[mac] += job_names(job)
+            # The Mac jobs, and they alone, wait for the plan and do what it says.
+            with self.subTest(job=key):
+                self.assertEqual(job.get("needs"), "plan" if mac else None)
+                self.assertEqual(job.get("if"), "needs.plan.outputs.mac == 'full'" if mac else None)
+                self.assertNotIn("continue-on-error", job)
+        together = names[True] + names[False]
+        self.assertEqual(len(together), len(set(together)), "two jobs have the same name")
+        self.assertEqual(self.always, names[False])
+        self.assertEqual(self.mac, names[True])
+        self.assertTrue(all(name == name.strip() and name for name in together))
+        self.assertFalse({"Required checks", "Draft checks", "Branch checks"} & set(together))
+        # The one entry of a skipped matrix is known by the name the file has, and there is one matrix.
+        self.assertEqual([job["name"] for job in others.values() if "strategy" in job], [self.SKIPPED_MATRIX[0]])
+        self.assertEqual(self.step["env"]["MAC"], "${{ needs.plan.outputs.mac }}")
+
+    def test_the_gate_s_name_says_which_runs_a_merge_waits_for(self):
+        """Branch protection names `Required checks`. A draft's run and that of a pull request into another branch are
+        never called that, so neither's result can stand for the merge into main."""
+        self.assertEqual(self.step["env"]["SELF"], self.job["name"])
+        pull_request = {"github.event_name": "pull_request", "github.event.pull_request.draft": False,
+                        "github.event.pull_request.base.ref": "main"}
+        cases = (
+            ({"github.event_name": "push"}, "Required checks"),
+            ({"github.event_name": "workflow_dispatch"}, "Required checks"),
+            ({"github.event_name": "schedule"}, "Required checks"),
+            (pull_request, "Required checks"),
+            ({**pull_request, "github.event.pull_request.draft": True}, "Draft checks"),
+            ({**pull_request, "github.event.pull_request.base.ref": "claude/other"}, "Branch checks"),
+            ({**pull_request, "github.event.pull_request.base.ref": "claude/other",
+              "github.event.pull_request.draft": True}, "Draft checks"),
+            # GitHub's comparison ignores case, so these have the name and the step refuses them (above).
+            ({**pull_request, "github.event.pull_request.base.ref": "Main"}, "Required checks"),
+            ({**pull_request, "github.event.pull_request.base.ref": "MAIN"}, "Required checks"),
+            ({**pull_request, "github.event.pull_request.base.ref": "main2"}, "Branch checks"),
+        )
+        for context, name in cases:
+            with self.subTest(context=context):
+                self.assertEqual(evaluate(self.job["name"], context), name)
+
+    def test_a_scheduled_run_is_in_a_concurrency_group_of_its_own(self):
+        """So it neither cancels the run of a push to `main` nor is cancelled by one. Every other run is still in its
+        ref's group, where a newer one takes its place."""
+        concurrency = workflow()["concurrency"]
+        self.assertEqual(concurrency["cancel-in-progress"], "true")
+
+        def group(event, ref="refs/heads/main"):
+            return filled_in(concurrency["group"], {
+                "github.workflow": "CI", "github.ref": ref, "github.event_name": event}).lower()
+
+        self.assertEqual(group("push"), "ci-refs/heads/main")
+        self.assertEqual(group("workflow_dispatch"), group("push"))
+        self.assertEqual(group("pull_request", "refs/pull/72/merge"), "ci-refs/pull/72/merge")
+        # No ref can be spelt so as to join it: a group of any other run goes on with `refs/`.
+        self.assertEqual(group("schedule"), "ci-schedule-refs/heads/main")
+
+    def test_every_job_runs_on_main_each_week(self):
+        """What a push to `main` leaves out rests on a check of the pull request's head; this run rests on nothing
+        (test_plan_job.py: `plan` answers `full` for it). GitHub runs a schedule on the default branch alone. Off the
+        hour, when GitHub's queue is longest."""
+        (schedule,) = workflow()["on"]["schedule"]
+        minute, hour, *days, weekday = schedule["cron"].split()
+        self.assertRegex(f"{minute} {hour} {weekday}", r"\A[1-9][0-9]? [0-9]+ [0-6]\Z")
+        self.assertEqual(days, ["*", "*"])
+        self.assertEqual(workflow()["on"]["push"], {"branches": ["main"]})
+
+    def test_marking_a_pull_request_ready_starts_a_run(self):
+        """Without `ready_for_review` a draft marked ready would wait for `Required checks` until its next push. And
+        `edited` is not there: it would start a run for every change of a title."""
+        self.assertEqual(workflow()["on"]["pull_request"],
+                         {"types": ["opened", "synchronize", "reopened", "ready_for_review"]})
 
     def test_the_gate_waits_for_every_job(self):
         jobs = workflow()["jobs"]
@@ -1135,9 +1479,11 @@ class RequiredChecksTests(support.ScriptTestCase):
         self.assertEqual(env["REPO"], "${{ github.repository }}")
         self.assertEqual(env["RUN_ID"], "${{ github.run_id }}")
         self.assertEqual(env["RUN_ATTEMPT"], "${{ github.run_attempt }}")
-        # No other job of the workflow reads run metadata.
+        self.assertEqual(env["EVENT"], "${{ github.event_name }}")
+        self.assertEqual(env["BASE_REF"], "${{ github.event.pull_request.base.ref }}")
+        # No other job of the workflow but the plan reads run metadata, and none writes anything.
         for key, job in workflow()["jobs"].items():
-            if key != "required":
+            if key not in ("required", "plan"):
                 self.assertEqual(job["permissions"], {"contents": "read"}, key)
 
 

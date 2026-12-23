@@ -98,7 +98,8 @@ let package = Package(
         // Apple-framework adapters for the ports: Keychain, LocalAuthentication, the App Group container and the
         // Emergency Kit PDF (WatchwordKit); the device-local file store (§13.8); the URLSession client of hygiene's
         // HTTPClient port; the coordinated iCloud Drive and CloudKit sync transports (§7.2, §7.3). In the package
-        // rather than Apps/ so the strict-memory-safety job, the unsafe tripwire, lint and `swift test` all cover them.
+        // rather than Apps/ so the strict build (`build:strict`), the unsafe tripwire, lint and `swift test` cover
+        // them.
         .target(
             name: "WatchwordPlatform",
             dependencies: ["WatchwordKit", "WatchwordStore", "WatchwordSync", "WatchwordHygiene", "SecureMemory"]
@@ -217,7 +218,8 @@ let package = Package(
             ]
         ),
 
-        // Adversarial security suite (Swift Testing, tag .adversarial, run as its own CI job).
+        // Adversarial security suite (Swift Testing, tag .adversarial; a CI step of its own on Linux, part of `test` on
+        // macOS).
         .testTarget(
             name: "WatchwordAdversarialTests",
             dependencies: [

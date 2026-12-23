@@ -228,8 +228,8 @@ struct AdversarialPhishingTests {
         "amazon.com", "amazon.com", "amazon.com", "paypal.com", "whatsapp.com",
     ]
 
-    /// Uses the documented two-collection `zip` form rather than an array of tuples, which keeps
-    /// the test compiling across the Swift Testing versions in the CI matrix.
+    /// Uses the documented two-collection `zip` form rather than an array of tuples, which every Swift Testing version
+    /// compiles.
     @Test("visual skeletons collapse confusables", arguments: zip(lookAlikeSpellings, genuineSpellings))
     func skeletons(_ lookAlike: String, _ genuine: String) {
         #expect(PhishingDetector.skeleton(lookAlike) == PhishingDetector.skeleton(genuine))

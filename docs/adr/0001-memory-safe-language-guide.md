@@ -27,7 +27,7 @@ core), or a mix.
 ## Marking rather than exempting (amendment of 2026-10-14, milestone 1)
 
 `SecureMemory` is not exempted from the strict-memory-safety build. Each unsafe construct in it is marked with an
-`unsafe` expression, so the CI job fails on any construct the compiler classifies as unsafe and has not been marked, and
+`unsafe` expression, so that build fails on any construct the compiler classifies as unsafe and has not been marked, and
 a separate tripwire (`.github/scripts/assert-unsafe-confined.sh`) fails if markers, `@unchecked`, underscored attributes
 or hand-bound foreign symbols appear outside the module. The compiler's classification is not complete (an
 `@_silgen_name` binding of `memset` with integer parameters is unflagged), so these checks back up review of
@@ -55,7 +55,7 @@ Alternatives rejected:
   from "one module" to "a list", which is how such lists grow.
 - *Avoiding the calls.* SwiftData/Core Data would replace SQLite with an ORM (§6 says no ORM), and the PDF and biometric
   alternatives are platform-specific and no safer.
-- *Putting the adapters in `Apps/`.* That would be a second place to audit. The strict-memory-safety job builds only the
+- *Putting the adapters in `Apps/`.* That would be a second place to audit. The strict build covers only the
   package; the app targets have the same setting (`Apps/project.yml`, required by `yaml-audit.py`), and
   `assert-unsafe-confined.sh` scans `Apps/` as well. The adapters live in the package (`WatchwordPlatform`).
 
@@ -94,8 +94,8 @@ state in memory after a lock.
 The project supports Xcode 27 and its Swift (6.4) only. The package's tools version is 6.2, not 6.4, because CodeQL's
 default setup builds it with Xcode 26.x. SwiftPM's `strictMemorySafety()` setting is not adopted: it would turn the same
 diagnostics into warnings in every ordinary `swift build`, and the dependency tripwire's allowlist of target settings
-would have to admit it. The `strict-memory-safety` CI job (`-strict-memory-safety` and `-warnings-as-errors`, then the
-confinement tripwire) is the gate.
+would have to admit it. CI's strict build (`build:strict`: `-strict-memory-safety` and `-warnings-as-errors`), beside
+the confinement tripwire, is the gate.
 
 ## Consequences
 - Developers must justify any new `unsafe` use in review and place it in `SecureMemory`.
