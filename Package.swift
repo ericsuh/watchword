@@ -8,6 +8,8 @@ let crypto = Target.Dependency.product(name: "Crypto", package: "swift-crypto")
 // builds keep CommonCrypto's.
 let linuxCryptoExtras = Target.Dependency.product(
     name: "CryptoExtras", package: "swift-crypto", condition: .when(platforms: [.linux]))
+// SQLite's C API on Linux, which has no SDK to supply it (ADR 0012, D3). Apple builds use the SDK's `SQLite3`.
+let linuxSQLite = Target.Dependency.target(name: "CSQLite", condition: .when(platforms: [.linux]))
 
 let package = Package(
     name: "Watchword",
@@ -51,7 +53,11 @@ let package = Package(
 
         // Zeroising, page-locked buffers for key material, their CryptoKit bridging, and PBKDF2.
         // The only module allowed unsafe constructs; each one is marked `unsafe` (§11, ADR 0001).
-        .target(name: "SecureMemory", dependencies: [crypto, linuxCryptoExtras]),
+        .target(name: "SecureMemory", dependencies: [crypto, linuxCryptoExtras, linuxSQLite]),
+
+        // The header and link name of the SQLite mise.lock pins for Linux; no code of its own, and only
+        // `SQLiteConnection.swift` imports it. `mise-tasks/swift.sh` says where `sqlite3.pc` is.
+        .systemLibrary(name: "CSQLite", pkgConfig: "sqlite3"),
 
         // Secret Key, 2SKD, keyset, vault keys, HPKE grants, signatures, record sealing (§4, §5; milestone 1).
         .target(name: "WatchwordCrypto", dependencies: ["SecureMemory", "WatchwordEnvelope", crypto]),
@@ -62,7 +68,7 @@ let package = Package(
         // Change-log segments, snapshots, field-level merge and the SyncTransport port (§7; milestone 3). Pure: segment
         // sealing, signing and item decryption reach it through ports, so nothing here imports CryptoKit and the whole
         // engine runs under `swift test` on Linux (docs/03-implementation-plan.md, "Where each milestone is built").
-        // SecureMemory only for `SQLiteConnection`, behind the SQLite sync-state store's `#if canImport(SQLite3)`.
+        // SecureMemory only for `SQLiteConnection`, behind the SQLite sync-state store.
         .target(
             name: "WatchwordSync",
             dependencies: ["WatchwordModel", "WatchwordEnvelope", "WatchwordStore", "SecureMemory"]

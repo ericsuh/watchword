@@ -17,11 +17,7 @@ enum StoreKind: String, CaseIterable, CustomTestStringConvertible, Sendable {
         case .inMemory:
             return InMemoryRecordStore()
         case .sqlite:
-            #if canImport(SQLite3)
-                return try SQLiteRecordStore(url: StoreFixtures.temporaryDatabaseURL())
-            #else
-                return InMemoryRecordStore()
-            #endif
+            return try SQLiteRecordStore(url: StoreFixtures.temporaryDatabaseURL())
         }
     }
 }
@@ -37,15 +33,13 @@ enum StoreFixtures {
             .appendingPathComponent("Watchword.sqlite")
     }
 
-    #if canImport(SQLite3)
-        /// A fresh path with no symlink in it, for opening a raw `SQLiteConnection` (which uses `SQLITE_OPEN_NOFOLLOW`).
-        static func physicalTemporaryPath() throws -> String {
-            let url = temporaryDatabaseURL()
-            try FileManager.default.createDirectory(
-                at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            return try SQLiteRecordStore.resolvingSymlinks(url.path)
-        }
-    #endif
+    /// A fresh path with no symlink in it, for opening a raw `SQLiteConnection` (which uses `SQLITE_OPEN_NOFOLLOW`).
+    static func physicalTemporaryPath() throws -> String {
+        let url = temporaryDatabaseURL()
+        try FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        return try SQLiteRecordStore.resolvingSymlinks(url.path)
+    }
 
     static func account(keysetVersion: UInt64 = 0, confirmed: Date? = nil) -> AccountRecord {
         AccountRecord(

@@ -31,11 +31,15 @@ to it in full and each bump is reviewed accordingly. `CryptoExtras`, which compi
 - **[enforced]** `.github/scripts/assert-no-dependencies.sh` fails the build if `Package.swift`
   gains a `.binaryTarget`, a `.plugin(`, or `unsafeFlags`; if it depends on any package but swift-crypto at its exact
   version, or on any of its products but `Crypto` and `CryptoExtras`, or links `CryptoExtras` on a platform other
-  than Linux; or if `Package.resolved` pins anything but the two commits the script names. Adding or bumping a
+  than Linux; if it has a system-library target but `CSQLite` (`sqlite3`, no providers), or anything but
+  `SecureMemory` depends on that, or for a platform other than Linux;
+  or if `Package.resolved` pins anything but the two commits the script names. Adding or bumping a
   dependency therefore requires editing the guard in the same pull request, which is visible in review. It also checks
   the resolved manifest (`swift package dump-package`):
   only plain Swift source and test targets, each at its conventional path (a custom `path:` could
-  compile files no other check scans), no experimental features or C++ interop, the Swift 6
+  compile files no other check scans), no build setting of any tool (experimental features, C++ interop, a linked
+  library or framework, a header search path), nothing else in a target or the package that the script does not name
+  (resources, exclusions, a package-wide `pkgConfig`, traits), in `Fuzz/`'s manifest as in the root's, the Swift 6
   language mode for the package and no target put back into Swift 5, and the test-only
   `WatchwordTestSupport` (seeded and deliberately broken RNGs) linked only into test targets.
   That dump is what the manifest evaluates to on the machine running the check, and a manifest is
@@ -103,8 +107,14 @@ to it in full and each bump is reviewed accordingly. `CryptoExtras`, which compi
 - **[enforced]** `.github/scripts/assert-unsafe-confined.sh` (the `scripts` job, and the Mac package job) fails on
   unsafe constructs, `@unchecked`, or underscored attributes outside `Sources/SecureMemory`, on
   hand-bound foreign symbols (`@_silgen_name`, `@_cdecl`, `@_extern`) anywhere, and on symlinks or
-  non-Swift files under `Sources/`. It is a tripwire for a malicious or careless contribution
-  (milestone-1 review finding R1), with review as the backstop.
+  non-Swift files under `Sources/`, but for `Sources/CSQLite`'s module map and one-line header, which it holds to
+  their exact bytes. `Tests/` holds Swift, and Python in `Tests/ScriptTests`; `Fuzz/` its manifest, Swift and corpus
+  data; and no file git tracks or would add, wherever it is, has the name of C, assembly, a module map or a binary
+  library (one that git ignores is seen only under `Sources/`, `Tests/` and `Fuzz/Sources`). `CSQLite` and `SQLite3` may
+  be named in no Swift code, tests included, but on the three lines of `SQLiteConnection.swift` that import them, which
+  shuts out `@_exported`. No test cancels itself (`Test.cancel`), which the run's xUnit files would call passed. The
+  match is on text, not on parsed Swift. It is a tripwire for a
+  malicious or careless contribution (milestone-1 review finding R1), with review as the backstop.
 - **[enforced]** The libFuzzer harness is a package of its own, `Fuzz/`, which depends on this repository by
   path; the root `Package.swift` does not mention it, so nothing in it can be linked into an app. libFuzzer
   calls a C function with a pointer and a length, which is the one thing outside `SecureMemory` that must name
@@ -473,12 +483,21 @@ at run time, so that download is trusted the way the runner image is (§3.3).
 
 ### 3.3 Remaining CI exposure, stated honestly
 
+- **What installs, and what writes the lock.** **[done]** `mise.toml`'s `[settings]` say it for every machine: `locked`,
+  so an install of a tool `mise.toml` names takes what `mise.lock` names, checks it against the digest there and never
+  writes the file, and `task.run_auto_install = false`, so `mise run <task>` installs nothing. Without the first, mise 2026.9.11 rewrites the
+  lock with every platform's SQLite at an install; without the second, any task downloads whatever `mise.toml` names and
+  the machine lacks. Only `mise lock` writes the lock. A script test allows those two settings and no other
+  (`test_nothing_else_changes_how_mise_installs`); `MISE_LOCKED=0` in a person's own shell still outranks the file, and
+  `audit:mise-lock` refuses what that writes. The lock says nothing of a tool typed on the command line that `mise.toml`
+  does not name: mise refuses one from the aqua, core and conda backends and installs others unlocked (`mise install
+  pipx:black` did), so install none that way.
 - **Swift on Linux.** **[done]** Linux has one Swift: the archive `mise.lock` names by digest, installed by mise with
   `MISE_LOCKED=1`, in `ci.yml`'s `linux` job and in cloud sessions alike (ADR 0012, D5). A cloud session installs it as
   root on the VM that holds its checkout (`cloud-setup.sh`), and one that cannot have that archive gets no Swift and is
   told so: never add a second way to install one (the finding behind the rule is Z106). swift.org publishes no checksum:
   mise checks the archive's signature with keys compiled into mise, and the lock holds the archive's BLAKE3 digest,
-  which mise itself wrote at a first install. The `linux` job checks that the `swift` its tasks
+  committed once it equalled a verified download's. The `linux` job checks that the `swift` its tasks
   build with is the one mise installed, not another of the same release that the runner's image carries
   (`ci:swift-version`), and `cloud-verify.sh` that the session's own is, not one an old snapshot left on `PATH`. An entry with a URL and no digest installs with no hash check even under `MISE_LOCKED=1`, so
   `mise run audit:mise-lock` (the `scripts` job) refuses one, for any tool, and refuses an entry for Swift on any
@@ -487,19 +506,39 @@ at run time, so that download is trusted the way the runner image is (§3.3).
   1. Read the new Xcode's `swift --version` on the runner (`mise run ci:swift-version` prints it), and set that release
      in `mise.toml` and `.swift-version`. If swift.org has no such release, pin the nearest of the same major and minor
      and say so on the pin's line: `# fallback: Xcode reports <x.y.z>`.
-  2. On Linux x86_64, `mise lock --platform linux-x64 swift`, then `mise install swift`, which writes the digest.
-  3. Download the same URL and its `.sig` separately, and import `https://www.swift.org/keys/all-keys.asc`.
+  2. On Linux x86_64, `mise lock --platform linux-x64 swift`, which writes the URL and no digest. It first warns that
+     the new release "is not in the lockfile" and hints at `mise install` without `--locked`: the warning is expected,
+     and never do what the hint says.
+  3. Download that URL and its `.sig` yourself, and import `https://www.swift.org/keys/all-keys.asc`.
      `gpg --status-fd 1 --verify` must print a `VALIDSIG` line whose last field, the signer's primary key, is Swift 6's
      release key, `52BB7E3DE28A71BE22EC05FFEF80A866B47A981F`: the bundle holds other keys, so a good signature alone is
      not enough. The key has signed every release, so the toolchain must also name the release asked for
-     (`ci:swift-version`). Compare the download's `b3sum` with the digest mise wrote. Commit the lock only if they are
-     equal, and put both digests and the commands in the pull request.
+     (step 4).
+  4. Put `checksum = "blake3:<the b3sum of the verified download>"` in the entry, above its `url`, and run
+     `mise install --force swift`: it checks mise's own download against that digest and refuses another. (Without
+     `--force` mise downloads and checks nothing if it has that release already.) Then `mise run ci:swift-version`. The
+     digest and the commands go in the pull request.
 
   `ci:swift-version` fails the Mac package job if Xcode's Swift is not the pinned release, and the `linux` job if mise's
   is not, so neither can be bumped alone. For the other tools the command is
   `mise lock --platform macos-arm64,linux-x64 <tool>`, for XcodeGen on a Mac. Name the tool: without one the command
   writes Swift's macOS entry too, which the audit then refuses. For a tool mise does not list on the machine (XcodeGen
   on Linux, Swift on a Mac) `mise lock` writes nothing and exits 0, so look at the lock's diff before committing it.
+- **SQLite on Linux.** **[done]** Linux builds and tests the package with one SQLite, conda-forge's `libsqlite` at the
+  version `mise.toml` names, for `linux-x64` alone (ADR 0012, D3). It ships in nothing: Apple builds use the system's.
+  `mise.lock` holds the URL and SHA-256 of that package and of the four conda packages it brings, and
+  `audit:mise-lock` refuses any of them without its digest, from another channel or for another platform, a conda
+  package `libsqlite` does not name, and any other conda tool. What is new in the trust base is **conda-forge as a
+  builder**: the digest fixes which build is used, and says nothing about how it was made. In CI the library runs with
+  `contents: read` and no secrets. In a cloud session it is installed as root and loaded by every test run, in a process
+  that can push to the repository. The isolated directory (`mise-tasks/swift.sh`) keeps the other four packages, GCC's
+  runtime among them, out of the build and the loader's path. **To bump it:** set the version in `mise.toml` and the
+  constant in `Tests/SecureMemoryTests/SQLiteVersionTests.swift`; on Linux x86_64, `mise lock --platform linux-x64
+  conda:libsqlite`; read the lock's diff (one `libsqlite` entry and the packages its `conda_deps` names, all
+  `linux-64`); compare each digest with the `sha256` of the same file name in the channel's index
+  (`https://conda.anaconda.org/conda-forge/linux-64/repodata.json`; `current_repodata.json` holds the newest builds
+  only); and run `audit:mise-lock` and the tests. The index is served by the same host as the packages, so this shows
+  that mise recorded what the channel publishes, and no more.
 - **XcodeGen in `app-tests`.** **[done]** closed. Milestone 2 shipped with `brew install
   xcodegen`, an unpinned formula and bottle fetched at build time (T3). XcodeGen now comes from
   the project's `mise.toml` (2.46.0), and `mise.lock` records its download URL and SHA-256. The
@@ -528,10 +567,10 @@ at run time, so that download is trusted the way the runner image is (§3.3).
   `cloud-setup.sh` already pins; `mise run audit:mise-pins` fails if the two scripts ever disagree, on every pull
   request since review finding Z104: it used to run in no workflow, only in a local `mise run audit`). The same script
   writes mise's CI settings to `$GITHUB_ENV`, so every job gets them from one place. Auto-install is off
-  (`MISE_TASK_RUN_AUTO_INSTALL=0`), so a job downloads no tool it does not name; only `app-tests` (XcodeGen) and `linux`
-  (Swift) install one. The residual is the one above: mise
-  as its maintainers built it, with `contents: read` and no secrets in reach. The task scripts are repository files,
-  reviewed like the workflow steps they replaced.
+  (`MISE_TASK_RUN_AUTO_INSTALL=0`), so a job downloads no tool it does not name; only `app-tests` (XcodeGen), and
+  `linux` and the nightly's `fuzz-linux` (Swift and SQLite) install one. The residual is the one above: mise as its
+  maintainers built it, with `contents: read` and no secrets in reach. The task scripts are repository files, reviewed
+  like the workflow steps they replaced.
 - **The runner image itself** is a large trust base (Xcode, Homebrew, preinstalled tooling) that we
   do not control. Accepted: the alternative is self-hosted runners, which trade this for a
   machine we would have to secure ourselves. Revisit if the project ever signs releases in CI.

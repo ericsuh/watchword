@@ -77,6 +77,36 @@ jobs:
           path: artifacts
           if-no-files-found: ignore
 
+  fuzz-linux:
+    # The same targets with coverage guidance whatever Xcode's toolchain ships: swift.org's has the libFuzzer runtime,
+    # and `--require` fails the job if it does not. The parsers are the portable code, over BoringSSL here (ADR 0012, D6).
+    name: Fuzz parsers (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install mise
+        run: .github/scripts/install-mise.sh
+      - name: Install Swift (mise, locked)
+        run: mise install swift
+      - name: Install SQLite (mise, locked)
+        run: mise install conda:libsqlite
+      - name: mise run ci:swift-version
+        run: mise run ci:swift-version
+      - name: mise run fuzz
+        run: mise run fuzz --require --max-total-time 1800
+      - name: Upload crash artifacts
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-artifacts-linux
+          path: artifacts
+          if-no-files-found: ignore
+
   action-pinning-audit:
     # A tag can be moved; a SHA cannot. This fails if any workflow starts referencing an action
     # by tag or branch, which is the quiet way a supply-chain foothold gets introduced.

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Provisions a Claude Code cloud-session VM with the repository's tools, Swift among them, all installed by mise.
+# Provisions a Claude Code cloud-session VM with the repository's tools, Swift and SQLite among them, all installed by
+# mise.
 #
 # The "Setup script" field of the cloud environment runs this file from the checkout with one line
 # (docs/09-cloud-sessions.md §2), so what runs as root on a VM holding this checkout is reviewed like any other
@@ -11,7 +12,8 @@
 #
 # The rule (docs/07-supply-chain.md §3.3): Linux has one Swift, the archive mise.lock names by digest, here as in CI. A
 # toolchain is code execution in every later build, so when that archive cannot be had, or is not the one the lock
-# names, the session gets no Swift and is told so. Never add a second way to install one.
+# names, the session gets no Swift and is told so. Never add a second way to install one. The same goes for the SQLite the
+# package is built with (ADR 0012, D3): the system's is never used in its place.
 #
 # Two constraints the hosting imposes shape the script:
 #   - It must exit 0. A non-zero exit means the session never starts, so every step is guarded, the script ends with an
@@ -113,12 +115,16 @@ install_tools() { # install_tools <seconds> [tool]
     return 1
 }
 toolchain_bin=""
+have_sqlite=0
 if [ "$have_mise" -eq 1 ]; then
     "$mise" trust || log "mise trust FAILED"
-    # The rest only after Swift: a plain `mise install` would download a Swift that was just refused once more.
+    # The rest only after Swift and SQLite: a plain `mise install` would download one that was just refused once more.
     if install_tools 600 swift && swift_path="$("$mise" which swift)"; then
         toolchain_bin="$(dirname "$swift_path")"
-        install_tools 120 || log "WARNING: some of the tools in mise.toml are missing"
+        if install_tools 120 conda:libsqlite; then
+            have_sqlite=1
+            install_tools 120 || log "WARNING: some of the tools in mise.toml are missing"
+        fi
     fi
 fi
 
@@ -153,10 +159,11 @@ fi
 
 # ----------------------------------------------------------------------------- 5. warm the caches
 # The environment snapshot keeps files, so a build done here is a build no later session repeats.
-# Bounded and optional: busting the five-minute cache window would cost more than it saves.
-if [ "$ok" -eq 1 ]; then
+# Bounded and optional: busting the five-minute cache window would cost more than it saves. Through swift.sh, like every
+# task's build: with other flags or another directory for SQLite, the tasks would build it all again.
+if [ "$ok" -eq 1 ] && [ "$have_sqlite" -eq 1 ]; then
     log "warming the build cache"
-    timeout 150 "$BIN/swift" build --build-tests > "$WORK/build.log" 2>&1 \
+    PATH="$BIN:$PATH" timeout 150 bash mise-tasks/swift.sh build --build-tests > "$WORK/build.log" 2>&1 \
         || { log "warm-up build did not complete; see $WORK/build.log"; tail -20 "$WORK/build.log"; }
 fi
 
@@ -169,8 +176,23 @@ note="$ROOT/root/.claude/CLAUDE.md"
 mkdir -p "$(dirname "$note")"
 sed -i -e '/<!-- watchword-cloud-setup:begin -->/,/<!-- watchword-cloud-setup:end -->/d' "$note" 2>/dev/null || true
 
-if [ "$ok" -eq 1 ]; then
-    log "SUCCESS: swift is on PATH at $BIN/swift"
+if [ "$ok" -eq 1 ] && [ "$have_sqlite" -eq 1 ]; then
+    log "SUCCESS: swift is on PATH at $BIN/swift, and mise's SQLite is installed"
+elif [ "$ok" -eq 1 ]; then
+    log "FAILURE: no SQLite to build the package with. Session will be told via $note"
+    cat >> "$note" <<EOF
+<!-- watchword-cloud-setup:begin -->
+The cloud environment's setup script installed Swift but not the SQLite that mise.toml and mise.lock pin, so
+\`mise run build\` and \`mise run test\` stop in this session. Read $LOG before trying to build
+anything, and tell the user what it says.
+- If it reports a checksum mismatch, treat that as possible tampering with the download, not as a flaky network, and
+  tell the user exactly that.
+- If a download was refused, the environment's network access may not allow \`conda.anaconda.org\`
+  (docs/09-cloud-sessions.md §2).
+Do not build against the system's SQLite or install one any other way. To retry, run
+\`mise install conda:libsqlite\` in the checkout.
+<!-- watchword-cloud-setup:end -->
+EOF
 else
     log "FAILURE: no working Swift toolchain. Session will be told via $note"
     cat >> "$note" <<EOF

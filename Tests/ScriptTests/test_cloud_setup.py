@@ -3,7 +3,7 @@ the toolchain, with every path outside the checkout moved below a scratch direct
 
 The script runs as root on the VM that holds a cloud session's checkout, so which toolchain it installs is a security
 decision. The rule (docs/07-supply-chain.md §3.3): the archive mise.lock names, installed by mise with MISE_LOCKED=1, or
-none, and a session that has none is told so. An earlier version answered a download that did not verify by running an
+none, and a session that has none is told so; and the same for the SQLite it builds with (ADR 0012, D3). An earlier version answered a download that did not verify by running an
 installer nothing checked (docs/06-adversarial-review.md Z106)."""
 
 import hashlib
@@ -18,6 +18,7 @@ import support  # noqa: E402
 import test_required_checks  # noqa: E402
 
 SCRIPT = os.path.join(support.ROOT, ".github", "scripts", "cloud-setup.sh")
+WRAPPER = os.path.join(support.ROOT, "mise-tasks", "swift.sh")
 VERIFY = os.path.join(support.ROOT, ".github", "scripts", "cloud-verify.sh")
 RUNBOOK = os.path.join(support.ROOT, "docs", "09-cloud-sessions.md")
 # The system tools the script calls, linked into the scratch `bin` so that PATH can be that directory alone: whether
@@ -26,7 +27,8 @@ RUNBOOK = os.path.join(support.ROOT, "docs", "09-cloud-sessions.md")
 # wrapper that needs the caller's PATH to find the real tool (a hosted session's `rm` guard runs "the next rm on PATH",
 # and under this PATH that is itself, so every `rm` failed with "command not found"; mise shims and Homebrew's gnubin
 # are others), which tests the machine running the test, not the script. The VM runs the script with these.
-TOOLS = "bash sh mkdir tee date awk tar gzip tail ln chmod rm sed dirname cat cp install".split()
+TOOLS = ("bash sh mkdir tee date awk tar gzip tail ln chmod rm sed dirname cat cp install cmp git mktemp mv diff find "
+         "sort").split()
 SYSTEM_PATH = os.pathsep.join(("/usr/bin", "/bin", "/usr/sbin", "/sbin"))
 
 # curl … -o <file> <url>: serves $STUB_ARCHIVE, or fails for an address that contains $STUB_REFUSED.
@@ -39,20 +41,32 @@ cp "$STUB_ARCHIVE" "$2"
 '''
 
 # mise, as far as the script uses it: each call is logged with the settings it ran under. $STUB_FAILS names the tool
-# whose install fails; `install swift` leaves a toolchain, and `which swift` names it if it is there.
+# whose install fails (sqlite for conda:libsqlite); `install swift` leaves a toolchain, and `which swift` and `where
+# swift` name it if it is there.
 FAKE_MISE = r'''#!/bin/sh
 echo "mise [locked=$MISE_LOCKED disabled=${MISE_DISABLE_TOOLS-unset} in=$PWD] $*" >> "$STUB_LOG"
 swift="$HOME/.local/share/mise/installs/swift/6.4.0/bin"
+sqlite="$HOME/.local/share/mise/installs/conda-libsqlite/3.55.0"
 case "$*" in
   --version) echo "${STUB_MISE_VERSION:-0.0.0} linux-x64 (a stand-in)" ;;
   "install swift")
     if [ "$STUB_FAILS" = swift ]; then echo "Checksum mismatch for file swift.tar.gz"; exit 1; fi
-    mkdir -p "$swift"
+    mkdir -p "$swift" "${swift%/bin}/usr"
+    ln -sfn ../bin "${swift%/bin}/usr/bin"
     for tool in swift swiftc swift-format sourcekit-lsp clang; do
       printf '#!/bin/sh\necho "%s $*" >> "$STUB_LOG"\necho "Swift version 6.4 (swift-6.4-RELEASE)"\n' "$tool" > "$swift/$tool"
       chmod +x "$swift/$tool"
     done ;;
-  install) [ "$STUB_FAILS" != swift ] || { echo "a refused Swift is asked for again" >> "$STUB_LOG"; exit 1; }
+  "install conda:libsqlite")
+    if [ "$STUB_FAILS" = sqlite ]; then echo "Checksum mismatch for file libsqlite.conda"; exit 1; fi
+    mkdir -p "$sqlite/include" "$sqlite/lib"
+    echo header > "$sqlite/include/sqlite3.h"
+    echo library > "$sqlite/lib/libsqlite3.so" ;;
+  "where conda:libsqlite") [ -d "$sqlite" ] || exit 1; echo "$sqlite" ;;
+  "where swift") [ -d "$swift" ] || exit 1; echo "${swift%/bin}" ;;
+  install) case "$STUB_FAILS" in
+      swift | sqlite) echo "a refused tool is asked for again" >> "$STUB_LOG"; exit 1 ;;
+    esac
     [ "$STUB_FAILS" != gh ] || { echo "gh: 403 Forbidden"; exit 1; } ;;
   "which swift") [ -x "$swift/swift" ] || exit 1; echo "$swift/swift" ;;
 esac
@@ -81,7 +95,9 @@ class CloudSetupTests(support.ScriptTestCase):
         self.install("sha256sum", f"#!/bin/sh\nexec {sys.executable} -I -B {self.write('sum.py', SUM)}\n")
         self.install("curl", FAKE_CURL)
         self.install("apt-get", "#!/bin/sh\nexit 0\n")
+        self.install("uname", "#!/bin/sh\necho Linux\n")
         self.install("mise", FAKE_MISE)
+        self.write("somewhere/watchword/mise-tasks/swift.sh", text_of(WRAPPER))
         self.root = self.path("machine")
         for directory in ("tmp", "var/log", "usr/local/bin", "etc/profile.d", "root", "home"):
             os.makedirs(os.path.join(self.root, directory))
@@ -122,9 +138,11 @@ class CloudSetupTests(support.ScriptTestCase):
         self.assertEqual(self.note(), "")
         log = self.read("stub.log")
         self.assertNotIn("curl", log, "the pinned mise was there")
-        self.assertIn("swift build --build-tests", log)
+        self.assertRegex(log, r"swift build --build-tests -Xlinker -rpath=\S*/watchword/\.build/sqlite-\w+/lib\n",
+                         "with other flags than the tasks', nothing it built would be used again")
         self.assertLess(log.index("] trust"), log.index("] install swift"))
-        self.assertLess(log.index("] install swift"), log.index("] install\n"), "no other tool's failure can cost it")
+        self.assertLess(log.index("] install swift"), log.index("] install conda:libsqlite"), "SQLite cannot cost Swift")
+        self.assertLess(log.index("] install conda:libsqlite"), log.index("] install\n"), "nor another tool either")
 
     def test_every_mise_command_is_locked_and_runs_in_the_checkout(self):
         """Unlocked, mise installs what mise.toml names at whatever checksum the server's file has. A MISE_DISABLE_TOOLS
@@ -132,8 +150,11 @@ class CloudSetupTests(support.ScriptTestCase):
         self.setup(MISE_DISABLE_TOOLS="xcodegen,swift", MISE_LOCKED="0")
         calls = [line for line in self.read("stub.log").splitlines() if line.startswith("mise") and "--version" not in line]
         self.assertGreaterEqual(len(calls), 4)
+        places = {self.checkout, os.path.realpath(self.checkout)}
         for call in calls:
-            self.assertTrue(call.startswith(f"mise [locked=1 disabled=unset in={self.checkout}] "), call)
+            settings, place = re.match(r"mise \[(.*) in=(.*?)\] ", call).groups()
+            self.assertEqual(settings, "locked=1 disabled=unset", call)
+            self.assertIn(place, places, call)
 
     def test_a_swift_that_does_not_install_leaves_none_and_tries_nothing_else(self):
         self.setup()
@@ -152,6 +173,23 @@ class CloudSetupTests(support.ScriptTestCase):
         self.assertTrue(text_of(note).startswith("Something of the person's.\n"))
         self.assertIn("SUCCESS", self.setup())
         self.assertEqual(self.note(), "Something of the person's.\n")
+
+    def test_a_sqlite_that_does_not_install_leaves_swift_and_says_so(self):
+        """No build is tried with the system's SQLite in its place, and the session is told why its builds stop."""
+        output = self.setup(STUB_FAILS="sqlite")
+        self.assertIn("Checksum mismatch", output, "the log says why")
+        self.assertIn("FAILURE: no SQLite to build the package with", output)
+        self.assertNotIn("SUCCESS", output)
+        self.assertEqual(self.linked(), DRIVERS)
+        log = self.read("stub.log")
+        self.assertNotIn("swift build", log)
+        self.assertNotIn("asked for again", log)
+        for said in ("possible tampering", "conda.anaconda.org", "run\n`mise install conda:libsqlite`",
+                     "Do not build against the system's SQLite"):
+            self.assertIn(said, self.note())
+        self.assertNotIn("could not install the Swift toolchain", self.note())
+        self.assertIn("SUCCESS", self.setup())
+        self.assertEqual(self.note(), "")
 
     def test_a_toolchain_that_does_not_run_is_none(self):
         self.install("mise", FAKE_MISE.replace('echo "Swift version 6.4 (swift-6.4-RELEASE)"', "exit 1"))
@@ -258,6 +296,28 @@ class CloudVerifyTests(support.ScriptTestCase):
             self.assertEqual(status, 1, output)
             self.assertIn("failed: session's Swift", output)
             self.assertIn(said, output)
+
+    def test_without_a_working_mise_nothing_is_built(self):
+        """A plain `swift build` in its place would take the system's SQLite, or none."""
+        self.verify("--quick")
+        script = self.path(".github", "scripts", "cloud-verify.sh")
+        self.install("mise", "#!/bin/sh\necho 'mise is too old'\nexit 1\n")
+        for said in ("mise is too old", "mise is not on PATH"):
+            with self.subTest(said=said):
+                self.write("calls.log", "")
+                system = self.path("system")
+                if said == "mise is not on PATH":
+                    os.remove(os.path.join(self.bin, "mise"))
+                    os.makedirs(system)
+                    os.symlink(shutil.which("dirname", path=SYSTEM_PATH), os.path.join(system, "dirname"))
+                    path = self.bin + os.pathsep + system
+                else:
+                    path = self.bin + os.pathsep + SYSTEM_PATH
+                result = self.run_process([shutil.which("bash"), script], CALLS=self.path("calls.log"), PATH=path)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn(said, result.stdout)
+                self.assertIn("mise install conda:libsqlite", result.stdout)
+                self.assertEqual(self.read("calls.log"), "")
 
     def test_a_mac_is_not_asked(self):
         self.assertNotIn("ci:swift-version", self.verify("--quick", system="Darwin")[2])

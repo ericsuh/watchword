@@ -35,6 +35,7 @@ STEPS = {
         (CHECKOUT, None),
         (".github/scripts/install-mise.sh", None),
         ("mise install swift", None),
+        ("mise install conda:libsqlite", None),
         ("mise run ci:swift-version", None),
         ("mise run audit:dependencies", None),
         ("mise run build -v", BUILT),
@@ -144,7 +145,7 @@ class CIWorkflowTests(unittest.TestCase):
 
     def test_nothing_else_changes_how_mise_installs(self):
         """No workflow names a variable of mise's, no task sets one, and mise.toml, the only configuration of mise's in
-        the tree, holds tools and tasks: no `[settings]` and no `[env]`."""
+        the tree, holds tools, tasks and the two settings below: no other, and no `[env]`."""
         files = subprocess.run(["git", "ls-files", "--cached", "--others", "--exclude-standard"], cwd=support.ROOT,
                                capture_output=True, text=True, check=True).stdout.splitlines()
         workflows = [name for name in files if name.startswith(".github/workflows/")]
@@ -159,8 +160,12 @@ class CIWorkflowTests(unittest.TestCase):
                           or re.search(r"(^|/)(\.?mise|\.config)/|(^|/)\.tool-versions$|(^|/)\.miserc", name)]
         self.assertEqual(configurations, ["mise.toml"])
         with open(os.path.join(support.ROOT, "mise.toml"), encoding="utf-8") as handle:
-            tables = re.findall(r"^\s*\[+([A-Za-z_-]+)", handle.read(), re.M)
-        self.assertEqual(set(tables), {"tools", "tasks"})
+            text = handle.read()
+        self.assertEqual(set(re.findall(r"^\s*\[+([A-Za-z_-]+)", text, re.M)), {"settings", "tools", "tasks"})
+        # Every install checks mise.lock and none writes it; `mise run` installs nothing. For everyone, not CI alone.
+        settings = [line for line in re.search(r"^\[settings\]\n(.*?)(?=^\[)", text, re.M | re.S).group(1).splitlines()
+                    if line and not line.startswith("#")]
+        self.assertEqual(settings, ["locked = true", "task.run_auto_install = false"])
 
     def test_no_checkout_leaves_the_token_behind(self):
         """In every workflow: `actions/checkout` otherwise writes the job's token to .git/config, where whatever the job
@@ -176,7 +181,7 @@ class CIWorkflowTests(unittest.TestCase):
                     self.assertEqual(step.get("with", {}).get("persist-credentials"), "false")
             checkouts[name] = len(found)
         self.assertEqual(checkouts, {"ci.yml": 4, "claude-pr.yml": 1, "mac-run.yml": 1, "screenshots.yml": 1,
-                                     "security-nightly.yml": 3})
+                                     "security-nightly.yml": 4})
 
     def test_every_script_test_module_runs_in_one_job(self):
         """test:scripts takes a flag for each half. With a flag in no job a module would run nowhere, and with one in two
@@ -206,10 +211,22 @@ class CIWorkflowTests(unittest.TestCase):
 
     def test_the_linux_job_builds_with_the_pinned_swift(self):
         runs = self.runs("linux")
-        self.assertEqual(runs[:3], [".github/scripts/install-mise.sh", "mise install swift", "mise run ci:swift-version"])
+        self.assertEqual(runs[:4], [".github/scripts/install-mise.sh", "mise install swift", "mise install conda:libsqlite",
+                                    "mise run ci:swift-version"])
         self.assertIn("mise run ci:swift-version", self.runs("package-tests"))
         # No other job installs it, or the script tests would find a compiler that `--without-compiler` says is not there.
         self.assertEqual([key for key in self.jobs if "mise install swift" in self.runs(key)], ["linux"])
+
+    def test_the_nightly_fuzzes_with_coverage_on_linux(self):
+        """Xcode's toolchain may have no libFuzzer runtime, and the task then falls back; swift.org's has one, so there
+        `--require` makes its absence a failure. Everything the build needs is mise's."""
+        jobs = gate.workflow(os.path.join(support.ROOT, ".github", "workflows", "security-nightly.yml"))["jobs"]
+        self.assertEqual({key: job["runs-on"] for key, job in jobs.items() if "fuzz" in key},
+                         {"fuzz": "xcode-27", "fuzz-linux": "ubuntu-24.04"})
+        self.assertEqual([step["run"] for step in jobs["fuzz-linux"]["steps"] if "run" in step],
+                         [".github/scripts/install-mise.sh", "mise install swift", "mise install conda:libsqlite",
+                          "mise run ci:swift-version", "mise run fuzz --require --max-total-time 1800"])
+        self.assertNotIn("--require", " ".join(step.get("run", "") for step in jobs["fuzz"]["steps"]))
 
     def test_nothing_is_built_before_the_dependencies_are_audited(self):
         for job in ("linux", "package-tests"):

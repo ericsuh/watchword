@@ -12,4 +12,4 @@ if [ -n "${usage_seed:-}" ]; then
   export WATCHWORD_TEST_SEED="$usage_seed"
   echo "WATCHWORD_TEST_SEED=$WATCHWORD_TEST_SEED"
 fi
-swift test --parallel --filter 'WatchwordAdversarialTests|LongRunning'
+bash "$(dirname "${BASH_SOURCE[0]}")/../swift.sh" test --parallel --filter 'WatchwordAdversarialTests|LongRunning'

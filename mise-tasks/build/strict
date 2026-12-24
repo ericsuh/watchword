@@ -9,5 +9,5 @@ set -euo pipefail
 
 verbose=()
 if [ "${usage_verbose:-false}" = true ]; then verbose=(-v); fi
-swift build ${verbose[@]+"${verbose[@]}"} --scratch-path .build/strict \
+bash "$(dirname "${BASH_SOURCE[0]}")/../swift.sh" build ${verbose[@]+"${verbose[@]}"} --scratch-path .build/strict \
   -Xswiftc -strict-memory-safety -Xswiftc -warnings-as-errors

@@ -20,6 +20,8 @@ WORKFLOW = os.path.join(ROOT, ".github", "workflows", "screenshots.yml")
 INDEX_HELPER = os.path.join(ROOT, "mise-tasks", "app", "screenshots-index.py")
 TASK = os.path.join(ROOT, "mise-tasks", "app", "screenshots")
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+# In place of mise-tasks/swift.sh (task_with_plain_swift).
+PLAIN_SWIFT = 'exec swift "$@"\n'
 
 
 def png(width, height, pixel):
@@ -236,6 +238,19 @@ class ScriptTestCase(unittest.TestCase):
                             ignore=shutil.ignore_patterns("__pycache__"))
         return self.path("mise-tasks")
 
+    def task_with_plain_swift(self, name):
+        """The path of a scratch copy of the task mise-tasks/<name>, with the files beside it, whose swift.sh hands its
+        arguments to the `swift` on PATH: for what a task does with swift's answers. test_swift_sqlite.py has the real
+        one, and checks that every task calls it."""
+        directory = os.path.dirname(name)
+        if not directory:
+            os.makedirs(self.path("mise-tasks"), exist_ok=True)
+            shutil.copy(os.path.join(ROOT, "mise-tasks", name), self.path("mise-tasks"))
+        elif not os.path.exists(self.path("mise-tasks", directory)):
+            self.copy_of_tasks(directory)
+        self.write(os.path.join("mise-tasks", "swift.sh"), PLAIN_SWIFT)
+        return self.path("mise-tasks", name)
+
     def assertNoBytecode(self, root):
         """Under `python3 -I`, PYTHONDONTWRITEBYTECODE is ignored (-I implies -E): a task that loads a module by path
         must pass -B, or the import writes __pycache__ beside the scripts (merge-gate review of PR #26, round 3)."""
@@ -370,6 +385,19 @@ if "-derivedDataPath" in arguments and os.environ.get("STUB_PRODUCTS"):
 if arguments[0] in ("test", "test-without-building") and os.environ.get("STUB_TEST_EXIT"):
     sys.exit(int(os.environ["STUB_TEST_EXIT"]))  # the tests fail, the build (build-for-testing) does not
 sys.exit(int(os.environ.get("STUB_EXIT", "0")))
+'''
+
+
+# `otool -L`, which prints the file's path and then, indented, each library it loads. A file holding SQLITE_MARK loads
+# the SQLite named by $STUB_SQLITE (the system's by default; "none" for no such library); every other loads none.
+SQLITE_MARK = "sqlite3_open_v2"
+SYSTEM_SQLITE = "/usr/lib/libsqlite3.dylib"
+FAKE_OTOOL = f'''#!/bin/sh
+[ "$1" = -L ] || exit 1
+printf '%s:\\n\\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1356.0.0)\\n' "$2"
+if [ "$STUB_SQLITE" != none ] && LC_ALL=C grep -q {SQLITE_MARK} "$2"; then
+  printf '\\t%s (compatibility version 9.0.0, current version 382.0.0)\\n' "${{STUB_SQLITE:-{SYSTEM_SQLITE}}}"
+fi
 '''
 
 

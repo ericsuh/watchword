@@ -103,11 +103,12 @@ the confinement tripwire, is the gate.
 
 ## SQLite's module map, and `LockedValue` (amendment of 2026-12-10, ADR 0012)
 
-Two additions, neither built yet:
+Two additions, the first built and the second not yet:
 
 - **`CSQLite`**, a system-library target that `SecureMemory` links on Linux only. Its module map and shim header are the
   only non-Swift files allowed under `Sources/`. C functions still come only from the library's own header, and
-  `SQLiteConnection.swift` stays the one file that calls SQLite.
+  `SQLiteConnection.swift` stays the one file that calls SQLite, and `assert-unsafe-confined.sh` checks all three:
+  the two files byte for byte, and that no other code names `CSQLite` or `SQLite3`.
 - **`LockedValue`** in `SecureMemory`: a value behind a lock, `@unchecked Sendable`, as `NonceLedger` already is. The
   amendment of 2026-11-16 rejected such a class outside `SecureMemory`; inside it, the claim is made once, for a type
   whose signature lets only `Sendable` values in or out.

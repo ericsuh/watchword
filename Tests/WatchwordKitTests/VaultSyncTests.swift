@@ -212,42 +212,40 @@ struct VaultSyncTests {
         #expect(try await state.loadState(vaultID: pair.vaultID) == nil)
     }
 
-    #if canImport(SQLite3)
-        @Test("the app's own stores: SQLite records and sync state carry a conversation across a relaunch")
-        func sqliteAcrossRelaunch() async throws {
-            let directory = FileManager.default.temporaryDirectory
-                .appendingPathComponent("watchword-vault-sync-\(UUID().uuidString)", isDirectory: true)
-            let transport = InMemorySyncTransport()
-            func launch(keychain: FakeKeychain) throws -> TestVault {
-                TestVault(
-                    store: try SQLiteRecordStore(url: directory.appendingPathComponent("Watchword.sqlite")),
-                    keychain: keychain,
-                    sync: SyncSettings(
-                        state: try SQLiteSyncStateStore(url: directory.appendingPathComponent("sync.sqlite")),
-                        transport: transport))
-            }
-            let a = try launch(keychain: FakeKeychain())
-            try await a.createAccount()
-            let vaultID = try #require(await a.session.personalVaultID)
-            let b = try await a.enrolledDevice(deviceID: SyncPair.deviceB, over: transport)
-            try await b.session.unlock(password: TestVault.password)
-            let item = try await a.session.save(login(vaultID, title: "Library"))
-            try await a.session.trash(id: item.id)
-            try await a.session.deletePermanently(id: item.id)
-            let other = try await a.session.save(login(vaultID, title: "Other"))
-            try await b.session.sync()
-
-            // Relaunch A before it publishes: the pending deletion and the saves are on disk.
-            let relaunched = try launch(keychain: a.keychain)
-            try await relaunched.session.unlock(password: TestVault.password)
-            let first = try await relaunched.session.sync()
-            #expect(first.pushedEntries >= 2)
-            try await b.session.sync()
-            #expect(try await b.session.items().items.map(\.id) == [other.id])
-            let second = try await launch(keychain: a.keychain).session.sync()
-            #expect(second.pushedEntries == 0, "nothing is published twice after a relaunch")
+    @Test("the app's own stores: SQLite records and sync state carry a conversation across a relaunch")
+    func sqliteAcrossRelaunch() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("watchword-vault-sync-\(UUID().uuidString)", isDirectory: true)
+        let transport = InMemorySyncTransport()
+        func launch(keychain: FakeKeychain) throws -> TestVault {
+            TestVault(
+                store: try SQLiteRecordStore(url: directory.appendingPathComponent("Watchword.sqlite")),
+                keychain: keychain,
+                sync: SyncSettings(
+                    state: try SQLiteSyncStateStore(url: directory.appendingPathComponent("sync.sqlite")),
+                    transport: transport))
         }
-    #endif
+        let a = try launch(keychain: FakeKeychain())
+        try await a.createAccount()
+        let vaultID = try #require(await a.session.personalVaultID)
+        let b = try await a.enrolledDevice(deviceID: SyncPair.deviceB, over: transport)
+        try await b.session.unlock(password: TestVault.password)
+        let item = try await a.session.save(login(vaultID, title: "Library"))
+        try await a.session.trash(id: item.id)
+        try await a.session.deletePermanently(id: item.id)
+        let other = try await a.session.save(login(vaultID, title: "Other"))
+        try await b.session.sync()
+
+        // Relaunch A before it publishes: the pending deletion and the saves are on disk.
+        let relaunched = try launch(keychain: a.keychain)
+        try await relaunched.session.unlock(password: TestVault.password)
+        let first = try await relaunched.session.sync()
+        #expect(first.pushedEntries >= 2)
+        try await b.session.sync()
+        #expect(try await b.session.items().items.map(\.id) == [other.id])
+        let second = try await launch(keychain: a.keychain).session.sync()
+        #expect(second.pushedEntries == 0, "nothing is published twice after a relaunch")
+    }
 
     @Test("a session without sync settings refuses to sync")
     func notConfigured() async throws {

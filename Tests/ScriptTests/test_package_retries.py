@@ -15,18 +15,20 @@ import io
 import json
 import os
 import re
+import shutil
 import sys
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import support  # noqa: E402
 
-TEST_TASK = os.path.join(support.ROOT, "mise-tasks", "test", "_default")
-ADVERSARIAL_TASK = os.path.join(support.ROOT, "mise-tasks", "test", "adversarial")
-LONG_TASK = os.path.join(support.ROOT, "mise-tasks", "test", "long")
+TEST_TASK = os.path.join("test", "_default")
+ADVERSARIAL_TASK = os.path.join("test", "adversarial")
+LONG_TASK = os.path.join("test", "long")
 RERUN = os.path.join(support.ROOT, "mise-tasks", "test", "rerun.py")
 KNOWN_FLAKES = os.path.join(support.ROOT, "mise-tasks", "test", "known-flakes.txt")
 KNOWN_FLAKES_MODULE = os.path.join(support.ROOT, "mise-tasks", "test", "known_flakes.py")
+REQUIRED_LIST = os.path.join(support.ROOT, "mise-tasks", "test", "required-suites.txt")
 SUITE_LIST = os.path.join(support.ROOT, "mise-tasks", "test", "adversarial-suites.txt")
 TODAY = datetime.datetime.now(datetime.timezone.utc).date()
 
@@ -64,12 +66,23 @@ def areas():
         return [line for line in handle.read().splitlines() if line and not line.startswith(("#", "darwin: "))]
 
 
+def required(location):
+    """{`<target>.<type>`: the tests of it that may be skipped} for each suite required-suites.txt names for "linux" or
+    "darwin"."""
+    with open(REQUIRED_LIST, encoding="utf-8") as handle:
+        lines = [line.split(": ", 1) for line in handle.read().splitlines() if line and not line.startswith("#")]
+    return {suite: place.partition(", may skip ")[2].split() for place, suite in lines if place.split(",")[0] == location}
+
+
 def suites_passed(but=()):
-    return "".join(f'✔ Suite "Adversarial: {area}" passed after 0.100 seconds.\n' for area in areas() if area not in but)
+    """Every suite a whole run on Linux must show."""
+    names = [f"Adversarial: {area}" for area in areas() if area not in but]
+    return "".join(f'✔ Suite "{name}" passed after 0.100 seconds.\n' for name in names)
 
 
 def xunit(*cases):
-    """An xUnit file of (classname, name, outcome) cases, outcome "passed", "failed" or "skipped"."""
+    """An xUnit file of (classname, name, outcome) cases, outcome "passed", "failed" or "skipped". `whole` below is a
+    whole run's, with the suites this platform requires."""
     body = ""
     for classname, name, outcome in cases:
         body += f'    <testcase classname="{classname}" name="{name}" time="0.001"'
@@ -81,6 +94,10 @@ def xunit(*cases):
             body += "/>\n"
     return ('<?xml version="1.0" encoding="utf-8"?>\n<testsuites>\n  <testsuite name="TestResults" errors="0" '
             f'tests="{len(cases)}" failures="0" skipped="0" time="0.1">\n{body}  </testsuite>\n</testsuites>\n')
+
+
+def whole(*cases, location="linux", but=()):
+    return xunit(*cases, *[(suite, "runs()", "passed") for suite in required(location) if suite not in but])
 
 
 EMPTY_XCTEST = xunit()
@@ -119,7 +136,7 @@ def first_run_failing_unlock(adversarial_failure=False):
         note += "  - WatchwordAdversarialTests (Swift Testing)\n"
     cases.append(TRUNCATED + ("failed" if adversarial_failure else "passed",))
     return {"output": XCTEST_RAN + sync + adversarial + note, "status": 1, "xctest": EMPTY_XCTEST,
-            "swift_testing": xunit(*cases)}
+            "swift_testing": whole(*cases)}
 
 
 def retry_run(*results):
@@ -153,7 +170,7 @@ class PackageRetryTestCase(support.ScriptTestCase):
         else:
             environment.update(usage_log="adversarial.log", usage_flaky_file="adversarial-flaky-tests.txt")
         environment.update(usage)
-        return self.run_process(["bash", script], **environment)
+        return self.run_process(["bash", self.task_with_plain_swift(script)], **environment)
 
     def calls(self):
         if not os.path.exists(self.path("calls.jsonl")):
@@ -183,12 +200,11 @@ class PackageTestRetryTests(PackageRetryTestCase):
     def test_the_re_run_writes_no_bytecode_beside_the_scripts(self):
         """rerun.py loads known_flakes.py by path; under `python3 -I` only -B keeps that import from writing
         mise-tasks/test/__pycache__ (merge-gate review of PR #26, round 3)."""
-        tasks = self.copy_of_tasks("test")
         runs = [first_run_failing_unlock(), retry_run((UNLOCK, UNLOCK_TITLE, "Automatic sync policy", True))]
-        result = self.task(os.path.join(tasks, "test", "_default"), runs)
+        result = self.task(TEST_TASK, runs)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("passed only on retry (a known flake", result.stdout)
-        self.assertNoBytecode(tasks)
+        self.assertNoBytecode(self.path("mise-tasks"))
 
     def test_a_retried_pass_of_a_test_not_on_the_list_fails_and_says_what_to_do(self):
         """A new flake blocks the pull request that met it (merge-gate review of PR #26: otherwise a flake the pull
@@ -304,7 +320,7 @@ class PackageTestRetryTests(PackageRetryTestCase):
 
     def test_an_xctest_failure_is_re_run_by_its_class_and_method(self):
         first = first_run_failing_unlock()
-        first["swift_testing"] = xunit(("WatchwordSyncTests.AutoSyncPolicyTests", "unlock()", "passed"),
+        first["swift_testing"] = whole(("WatchwordSyncTests.AutoSyncPolicyTests", "unlock()", "passed"),
                                        TRUNCATED + ("passed",))
         first["output"] = first["output"].replace(failed_test(UNLOCK_TITLE, "Automatic sync policy"), "").replace(
             "WatchwordSyncTests (Swift Testing)", "WatchwordMatchingTests (XCTest)")
@@ -334,6 +350,215 @@ class PackageTestRetryTests(PackageRetryTestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(len(self.calls()), 1)
         self.assertFalse(os.path.exists(self.path("flaky-tests.txt")))
+
+
+class PlatformOnlySuiteTests(PackageRetryTestCase):
+    """What an unfiltered `test` asks of the suites only one platform compiles (required-suites.txt), and, on a Mac, of
+    the SQLite its tests ran over (ADR 0012, D2 and D3)."""
+
+    VERSION = "SecureMemoryTests.SQLiteVersionTests"
+    KEYCHAIN = "WatchwordPlatformTests.SystemKeychainStoreTests"
+
+    def passing(self, cases, suites=None):
+        return {"output": XCTEST_RAN + run_started("", tests=11)
+                + run_started(suites_passed() if suites is None else suites, tests=900),
+                "status": 0, "xctest": EMPTY_XCTEST, "swift_testing": cases}
+
+    def again(self):
+        for name in ("counter", "calls.jsonl"):
+            if os.path.exists(self.path(name)):
+                os.remove(self.path(name))
+
+    def on_linux(self, *cases, but=(), xctest=EMPTY_XCTEST):
+        self.again()
+        return self.task(TEST_TASK, [{**self.passing(whole(TRUNCATED + ("passed",), *cases, but=but)), "xctest": xctest}])
+
+    def on_a_mac(self, *cases, but=(), sqlite="", bundle=support.SQLITE_MARK):
+        self.install("uname", "#!/bin/sh\necho Darwin\n")
+        self.install("otool", support.FAKE_OTOOL)
+        self.task_with_plain_swift(TEST_TASK)
+        shutil.copy(os.path.join(support.ROOT, "mise-tasks", "system-sqlite.sh"), self.path("mise-tasks"))
+        with open(SUITE_LIST, encoding="utf-8") as handle:
+            apple = [line.split(": ", 1)[1] for line in handle.read().splitlines() if line.startswith("darwin: ")]
+        self.again()
+        # A path that says sqlite, as this work's own checkout does: only what a binary loads may count.
+        products = self.path("sqlite-products")
+        shutil.rmtree(products, ignore_errors=True)
+        os.makedirs(products)
+        if bundle is not None:
+            self.write("sqlite-products/WatchwordStoreTests.xctest/Contents/MacOS/WatchwordStoreTests", bundle)
+        suites = "".join(f'✔ Suite "Adversarial: {area}" passed after 0.100 seconds.\n' for area in areas() + apple)
+        run = self.passing(whole(TRUNCATED + ("passed",), *cases, location="darwin", but=but), suites)
+        return self.task(TEST_TASK, [run, {"output": products + "\n", "status": 0}], STUB_SQLITE=sqlite)
+
+    def assert_not_run(self, result, suite, why):
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(f"::error::{suite}, which this platform requires (required-suites.txt), {why}", result.stdout)
+
+    def test_a_suite_missing_on_its_own_platform_fails(self):
+        self.assert_not_run(self.on_linux(but=(self.VERSION,)), self.VERSION, "ran no test")
+        for name in ("SecureMemoryTests.SQLiteVersionTests2", "SecureMemoryTests.Outer.SQLiteVersionTests",
+                     "OtherTests.SQLiteVersionTests"):
+            with self.subTest(another=name):
+                self.assert_not_run(self.on_linux((name, "runs()", "passed"), but=(self.VERSION,)), self.VERSION, "ran no test")
+
+    def test_a_suite_whose_tests_are_disabled_has_not_run(self):
+        """Swift Testing prints `Suite "SQLite version" passed` for it."""
+        for others in ((), ((self.VERSION, "another()", "passed"),)):
+            with self.subTest(others=others):
+                result = self.on_linux((self.VERSION, "loadedLibrary()", "skipped"), *others, but=(self.VERSION,))
+                self.assert_not_run(result, self.VERSION, "skipped loadedLibrary()")
+
+    def test_an_xctest_class_can_be_one(self):
+        result = self.on_linux(but=(self.VERSION,), xctest=xunit((self.VERSION, "testRuns", "passed")))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_a_failure_that_passed_on_its_re_run_did_run(self):
+        """Only a listed flake's pass leaves the task going this far."""
+        self.write("known-flakes.txt", f"{self.VERSION}/loadedLibrary() #1 added={TODAY}\n")
+        first = {**first_run_failing_unlock(), "swift_testing": whole((self.VERSION, "loadedLibrary()", "failed"),
+                                                                      TRUNCATED + ("passed",), but=(self.VERSION,))}
+        first["output"] = first["output"].replace("  - WatchwordSyncTests (", "  - SecureMemoryTests (")
+        again = retry_run(((self.VERSION, "loadedLibrary()"), "the library", "SQLite version", True))
+        result = self.task(TEST_TASK, [first, again])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_the_suite_that_may_skip_must_still_run_a_test(self):
+        """The real Keychain and the real CloudKit need a signed process, which `swift test` is not."""
+        skips = (self.KEYCHAIN, "roundTrip()", "skipped")
+        result = self.on_a_mac(skips)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assert_not_run(self.on_a_mac(skips, but=(self.KEYCHAIN,)), self.KEYCHAIN, "ran no test")
+
+    def test_only_a_named_test_may_skip(self):
+        cloud = "WatchwordPlatformTests.CloudKitTransportTests"
+        other = "WatchwordPlatformTests.CoordinatedFileSyncTransportTests"
+        for suite, name in ((self.KEYCHAIN, "query()"), (cloud, "roundTrip()"), (other, "realCloudKit()")):
+            with self.subTest(suite=suite, name=name):
+                result = self.on_a_mac((suite, name, "skipped"), (self.KEYCHAIN, "entitled()", "skipped"))
+                self.assert_not_run(result, suite, f"skipped {name}")
+                self.assertNotIn("entitled()", result.stdout)
+
+    def test_each_platform_answers_for_its_own(self):
+        result = self.on_linux()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(f"Not required on linux: {self.KEYCHAIN} (darwin)", result.stdout)
+        self.assertIn("Every suite linux requires ran (1).", result.stdout)
+        result = self.on_a_mac()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(f"Not required on darwin: {self.VERSION} (linux)", result.stdout)
+        self.assert_not_run(self.on_a_mac(but=(self.KEYCHAIN,)), self.KEYCHAIN, "ran no test")
+
+    def test_a_list_that_cannot_be_read_fails(self):
+        self.copy_of_tasks("test")
+        path = self.path("mise-tasks", "test", "required-suites.txt")
+        with open(path, encoding="utf-8") as handle:
+            kept = handle.read()
+        for text in ("Linux: A.B\n", "linux: Some suite\n", "linux: SQLiteVersionTests\n", "linux,may skip: A.B\n",
+                     f"linux: {self.VERSION}\n", "darwin, may skip a(): A.B extra\n", "darwin, may skip: A.B\n",
+                     "darwin, may skip a: A.B\n", "darwin, may skip a(),b(): A.B\n"):
+            with self.subTest(line=text):
+                self.write(path, kept + text)
+                result = self.on_linux()
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("::error::required-suites.txt", result.stdout)
+        for text in ("# nothing\n", None):
+            with self.subTest(text=text):
+                self.write(path, text) if text else os.remove(path)
+                result = self.on_linux()
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("::error::required-suites.txt", result.stdout)
+
+    def test_a_filtered_or_adversarial_run_does_not_ask(self):
+        nothing = xunit(TRUNCATED + ("passed",))
+        result = self.task(TEST_TASK, [self.passing(nothing, "")], usage_filter="WatchwordSyncTests")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.again()
+        result = self.task(ADVERSARIAL_TASK, [self.passing(nothing)])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_on_a_mac_the_tests_ran_over_the_system_s_sqlite(self):
+        result = self.on_a_mac()
+        self.assertIn("Package tests: SQLite is the system's (/usr/lib/libsqlite3.dylib)", result.stdout)
+        for expected, setting in (
+            ("loads /opt/homebrew/lib/libsqlite3.0.dylib, not the system's SQLite",
+             {"sqlite": "/opt/homebrew/lib/libsqlite3.0.dylib"}),
+            ("Package tests: no binary was found to load SQLite", {"bundle": "nothing of it"}),
+            ("No test bundle under", {"bundle": None}),
+        ):
+            with self.subTest(expected=expected):
+                result = self.on_a_mac(**setting)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("::error::", result.stdout)
+                self.assertIn(expected, result.stdout)
+
+
+class RequiredSuiteListTests(unittest.TestCase):
+    """The two lists of suites against the tests: a name that is no suite would fail every run, and a suite that leaves the
+    list, or a file a platform compiles out, would be fewer tests and no failure. The names here come from Tests/."""
+
+    SUITE = re.compile(r'@Suite\(\s*"([^"]+)"[^\n]*\)\s*(?:@\w+\s+)*(?:final )?(?:struct|class|actor|enum) (\w+)')
+
+    def sources(self):
+        """(target, file name, text) for each Swift file in Tests/."""
+        root = os.path.join(support.ROOT, "Tests")
+        for where, _, names in os.walk(root):
+            for name in names:
+                if name.endswith(".swift"):
+                    with open(os.path.join(where, name), encoding="utf-8") as handle:
+                        yield os.path.relpath(where, root).split(os.sep)[0], name, handle.read()
+
+    def guarded(self):
+        """{file: (its whole-file condition, [(display name, `<target>.<type>`)], the names of the tests that may be
+        skipped)} for each file one condition covers."""
+        found = {}
+        for target, name, text in self.sources():
+            code = [line for line in text.splitlines() if line.strip() and not line.strip().startswith("//")]
+            tests = re.search(r"@Test\b|@Suite\b|XCTestCase", text)
+            # From a test's attribute to its function, so that a condition is that test's. One on a suite is no test's: the
+            # count finds it.
+            asks = r"\.enabled\(\s*if:|\.disabled\("
+            conditional = [name for between, name in re.findall(r"(?s)@Test\b(.*?)\bfunc (\w+)\(\)", "\n".join(code))
+                           if re.search(asks, between)]
+            self.assertEqual(len(conditional), len(re.findall(asks, "\n".join(code))), name)
+            if tests and code[0].startswith("#if ") and code[-1].startswith("#endif"):
+                suites = [(title, f"{target}.{kind}") for title, kind in self.SUITE.findall(text)]
+                found[name] = (code[0][4:], suites, conditional)
+        return found
+
+    def listed(self):
+        with open(SUITE_LIST, encoding="utf-8") as handle:
+            return [line for line in handle.read().splitlines() if line and not line.startswith("#")]
+
+    def test_every_suite_only_one_platform_compiles_is_listed(self):
+        expected = {place: set(required(place)) for place in ("linux", "darwin")}
+        expected["darwin"] |= {"Adversarial: " + line[len("darwin: "):] for line in self.listed() if line.startswith("darwin: ")}
+        found = {"linux": set(), "darwin": set()}
+        for name, (condition, suites, _) in self.guarded().items():
+            with self.subTest(file=name):
+                self.assertTrue(suites, "a guarded file with no suite named: XCTest, or an unnamed @Suite")
+                if condition != "os(Linux)":
+                    self.assertRegex(condition, r"^canImport\((Darwin|Security|CloudKit|PDFKit)\)",
+                                     "neither Linux's nor an Apple framework's")
+                found["linux" if condition == "os(Linux)" else "darwin"].update(
+                    title if title.startswith("Adversarial: ") else kind for title, kind in suites)
+        self.assertEqual(found, expected)
+
+    def test_a_suite_may_skip_only_where_a_test_of_it_asks(self):
+        """`, may skip` is for a test whose condition is a fact of the process it runs in, not a way to turn one off."""
+        asks = {kind: {f"{name}()" for name in conditional}
+                for _, suites, conditional in self.guarded().values() if conditional for _, kind in suites}
+        listed = {suite: set(names) for place in ("linux", "darwin") for suite, names in required(place).items() if names}
+        self.assertEqual(listed, asks)
+
+    def test_every_adversarial_suite_is_listed_once(self):
+        """Without this a line deleted from adversarial-suites.txt is a suite nobody requires."""
+        suites = [title for _, _, text in self.sources() for title, _ in self.SUITE.findall(text)
+                  if title.startswith("Adversarial: ")]
+        self.assertEqual(len(suites), len(set(suites)))
+        self.assertEqual(sorted(suites), sorted("Adversarial: " + line.replace("darwin: ", "", 1) for line in self.listed()))
+        written = sum(len(re.findall(r'(?m)^(?!\s*//).*"Adversarial: ', text)) for _, _, text in self.sources())
+        self.assertEqual(written, len(suites), "an adversarial suite is declared in a form SUITE does not read")
 
 
 class UnaccountedFailureTests(PackageRetryTestCase):
@@ -488,7 +713,7 @@ class SkippedAdversarialTestTests(PackageRetryTestCase):
 
     def passing_run(self, *cases):
         return {"output": XCTEST_RAN + run_started(suites_passed(), tests=900), "status": 0, "xctest": EMPTY_XCTEST,
-                "swift_testing": xunit(UNLOCK + ("passed",), *cases)}
+                "swift_testing": whole(UNLOCK + ("passed",), *cases)}
 
     def test_a_run_with_no_adversarial_test_skipped_passes(self):
         result = self.task(TEST_TASK, [self.passing_run(TRUNCATED + ("passed",))])
@@ -541,7 +766,7 @@ class LongTaskTests(support.ScriptTestCase):
     def test_a_failure_fails_the_task_and_nothing_is_re_run(self):
         self.install("swift", '#!/bin/sh\necho "$*" >> "$STUB_LOG"\necho "Test run with 900 tests failed"\nexit 1\n')
         self.write("swift.log", "")
-        result = self.run_process(["bash", LONG_TASK], STUB_LOG=self.path("swift.log"))
+        result = self.run_process(["bash", self.task_with_plain_swift(LONG_TASK)], STUB_LOG=self.path("swift.log"))
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertEqual(self.read("swift.log"), "test --parallel --filter WatchwordAdversarialTests|LongRunning\n")
 

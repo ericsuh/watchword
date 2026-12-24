@@ -20,7 +20,7 @@ first_run() {
   rm -f "$stem.xunit.xml" "$stem.xunit-swift-testing.xml" "$stem.retry.log" "$stem.retry.xunit.xml" \
     "$stem.retry.xunit-swift-testing.xml" "$stem.retry-ids.txt" "$flaky"
   local status=0 file
-  swift test "$@" --xunit-output "$stem.xunit.xml" 2>&1 | tee "$log" || status=$?
+  bash "$(dirname "${BASH_SOURCE[0]}")/../swift.sh" test "$@" --xunit-output "$stem.xunit.xml" 2>&1 | tee "$log" || status=$?
   # Say which xUnit files this toolchain wrote: the re-run depends on them, and a toolchain that writes no Swift
   # Testing file would otherwise only show up the day a Swift Testing test fails.
   for file in "$stem.xunit.xml" "$stem.xunit-swift-testing.xml"; do
@@ -40,7 +40,7 @@ retry_failed_tests() {
   fi
   echo "$label: re-running once, alone, the tests that failed:"
   sed 's/^/  /' "$stem.retry-ids.txt"
-  swift test "$@" --skip-build --filter "$filter" --xunit-output "$stem.retry.xunit.xml" 2>&1 \
+  bash "$here/../swift.sh" test "$@" --skip-build --filter "$filter" --xunit-output "$stem.retry.xunit.xml" 2>&1 \
     | tee "$stem.retry.log" || status=$?
   python3 -I -B "$here/rerun.py" report --ids "$stem.retry-ids.txt" --log "$stem.retry.log" \
     --xunit "$stem.retry.xunit.xml" --status "$status" --label "$label" --out "$flaky" \

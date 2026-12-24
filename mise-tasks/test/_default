@@ -35,7 +35,7 @@ status=0
 first_run "$log" "$usage_flaky_file" "${args[@]}" ${filter[@]+"${filter[@]}"} || status=$?
 
 if [ "$coverage" = true ]; then
-  bin=$(swift build --show-bin-path)
+  bin=$(bash "$here/../swift.sh" build --show-bin-path)
   profdata=$(find "$bin" -name default.profdata | head -n 1 || true)
   xctest=$(find "$bin" -maxdepth 1 -name '*.xctest' | head -n 1 || true)
   if [ -n "$profdata" ] && [ -n "$xctest" ]; then
@@ -83,3 +83,18 @@ check_adversarial_suites "$log" ${retry_log:+"$retry_log"}
 # skipped test by its title alone, and tests of other targets may be skipped (the Keychain round trip, which needs a
 # signed process), so this reads the xUnit file, which names each test's target.
 python3 -I -B "$here/rerun.py" skipped --xunit "${log%.log}.xunit.xml" --target WatchwordAdversarialTests
+
+# The other suites that only one platform compiles (required-suites.txt), each required there.
+python3 -I -B "$here/rerun.py" required --xunit "${log%.log}.xunit.xml" --list "$here/required-suites.txt" \
+  --platform "$(uname -s)"
+
+# On a Mac the tests must have run over the SDK's SQLite; on Linux SQLiteVersionTests says which one was loaded.
+if [ "$(uname -s)" = Darwin ]; then
+  # shellcheck source=../system-sqlite.sh
+  source "$here/../system-sqlite.sh"
+  bin=$(bash "$here/../swift.sh" build --show-bin-path)
+  bundles=()
+  while IFS= read -r bundle; do bundles+=("$bundle"); done < <(find "$bin" -maxdepth 1 -name '*.xctest')
+  [ "${#bundles[@]}" -gt 0 ] || { echo "::error::No test bundle under $bin, so which SQLite the tests used was not shown"; exit 1; }
+  check_system_sqlite "Package tests" "${bundles[@]}"
+fi

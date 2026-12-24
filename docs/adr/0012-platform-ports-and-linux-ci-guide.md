@@ -4,8 +4,8 @@ For whoever builds or reviews a slice of ADR 0012, usually a model. **Read the
 [ADR](0012-platform-ports-and-linux-ci.md) first**: it holds the decision and why; this holds the exact rules, names,
 signatures, checks and rejected alternatives. Where the two disagree, the ADR wins and this is a bug to fix.
 
-**Slices 1 and 2 are built** (D5 but for `conda:libsqlite`, and D6 but for what it gives slice 3 or 4). "Will" and
-"slice N" mean the code does not exist until that slice lands.
+**Slices 1 to 3 are built** (D3, D5, and D6 but for what it gives slice 4). "Will" and "slice N" for a later slice
+mean the code does not exist until that slice lands.
 
 | To do this | Read |
 | --- | --- |
@@ -19,37 +19,31 @@ signatures, checks and rejected alternatives. Where the two disagree, the ADR wi
 
 ## Gaps in the tree today
 
-What the slices close. Line numbers are the tree's when this was written; check them before relying on one. Slice 2 has
-closed one that stood here, that CI ran nothing on Linux.
+What the slices close. Line numbers are the tree's when this was written; check them before relying on one. Slice 2
+closed one that stood here, that CI ran nothing on Linux, and slice 3 another, that the SQLite stores were compiled out
+there and the record-store contract's "sqlite" cases tested the in-memory store in their place.
 
 **Ports exist; their implementations sit in the wrong places.** Every effectful service the core uses is already a
 protocol (the 31 top-level protocols in `Sources/`, and `CloudKitDatabase` inside its `#if`, include all of them).
 But:
 
-- Three SQLite adapters live inside core modules, each compiled out off Apple platforms by `#if canImport(SQLite3)`
-  (`Sources/WatchwordStore/SQLiteRecordStore.swift:1`, `Sources/WatchwordSync/SQLiteSyncStateStore.swift:1`,
-  `Sources/WatchwordKit/SQLiteSharingStore.swift:1`). They are the only reason `WatchwordStore` and `WatchwordSync`
-  depend on `SecureMemory` (`Package.swift:60`, `:65-69`, whose comment says so).
+- Three SQLite adapters live inside core modules (`Sources/WatchwordStore/SQLiteRecordStore.swift`,
+  `Sources/WatchwordSync/SQLiteSyncStateStore.swift`, `Sources/WatchwordKit/SQLiteSharingStore.swift`). They are the
+  only reason `WatchwordStore` and `WatchwordSync` depend on `SecureMemory` (their targets in
+  `Package.swift`, whose comment says so).
 - `FileSyncTransport`, a portable adapter, lives in `WatchwordSync`; `FileDeviceLocalStore`, `FileSyncStoreMarker`,
   `AutoSyncDriver` and `PendingDownloads`, all portable and tested on Linux, live in the Apple-adapter module
   `WatchwordPlatform`, and one port, `SyncStoreMarker`, is declared there
   (`Sources/WatchwordPlatform/SyncStoreMarker.swift:16`). `WatchwordTestSupport` cannot name `WatchwordPlatform`
-  (`Package.swift:133-142`), so that port's contract cannot live where the others do.
+  (its target in `Package.swift`), so that port's contract cannot live where the others do.
 - The core reaches a platform service directly in two places: `KDFCalibration.calibrate(clock: ContinuousClock())`
   (`Sources/WatchwordKit/VaultSession.swift:1740`) and `AutoLockSettings.platformDefault`'s `#if os(macOS)`
   (`Sources/WatchwordKit/AutoLockPolicy.swift:21-27`, untested on every platform). `StagingFolder` in
   `WatchwordPresentation` uses `FileManager` directly (`Sources/WatchwordPresentation/StagingFolder.swift:26`, `:43`),
   portably, with a Darwin-only backup flag (`:128-133`).
 
-**Linux implementations are missing, or silently replaced.** On Linux, `swift test` lists 2,490 test functions of the
-2,586 declared: 96 are compiled out, 95 of which run under `swift test` on macOS (the SQLite suites, every Apple
-adapter's suites, and five adversarial areas marked `darwin:` in `mise-tasks/test/adversarial-suites.txt:14-15`,
-`:31-33`, which `adversarial-suites.sh:84-93` reports as "not required" off Darwin). Worse, the record-store contract's
-`.sqlite` case builds an `InMemoryRecordStore` on Linux
-(`Tests/WatchwordStoreTests/RecordStoreContractTests.swift:19-23`), so 17 cases labelled "sqlite" test the in-memory
-store again and pass; the sync-state contract drops the case instead
-(`Tests/WatchwordSyncTests/SyncStateStoreTests.swift:18-24`), which is honest. `SQLiteSharingStore` is run by no
-test anywhere.
+**One Linux implementation is untested.** `SQLiteSharingStore` builds on Linux since slice 3, and is run by no test
+anywhere.
 
 **Shared contracts exist for two ports only.** `SyncTransportContract`
 (`Sources/WatchwordTestSupport/SyncTransportContract.swift:9`) runs against the in-memory and directory transports on
@@ -72,24 +66,15 @@ raw `Int32` status, Security's codes (`unexpectedStatus(Int32)`, `Sources/Watchw
 (`Apps/Shared/AppEnvironment.swift:82-109`); the production branch (`:121-127`: `SQLiteRecordStore`,
 `SystemKeychainStore`, `LocalAuthenticationGate`) runs under no automated test, package or app.
 
-**The repository's rules block SQLite on Linux.** On Linux no `SQLite3` module exists: neither the toolchain nor
-Glibc's module map provides one, so `canImport(SQLite3)` is false even with `libsqlite3-dev` installed. The routes to
-one collide with written rules: only `.swift` files under `Sources/`
-(`.github/scripts/assert-unsafe-confined.sh:56-57`), only `regular` and `test` targets at their conventional paths
-(`.github/scripts/assert-no-dependencies.sh:244-247`), C functions only from imported system modules, never bound
-by hand (`assert-unsafe-confined.sh:15-16`), and no third-party code without an ADR.
-
 **Against the rules for the core (D8).**
 
-- *Platform conditionals.* In core modules: the three SQLite stores (each guarded at `:1`, with an iOS file-protection
-  block at `SQLiteRecordStore.swift:36`, `SQLiteSyncStateStore.swift:40`, `SQLiteSharingStore.swift:31`),
+- *Platform conditionals.* In core modules: the three SQLite stores (each with an iOS file-protection block),
   `AutoLockPolicy.swift:22` and `StagingFolder.swift:128`. In what will become the common services:
-  `FileDeviceLocalStore.swift:194`, `:201` (iOS protection) and `:209` (the Darwin backup flag). In core test targets:
-  `RecordStoreContractTests.swift`, `SQLiteRecordStoreTests.swift`, `SyncStateStoreTests.swift` and
-  `VaultSyncTests.swift:215`, all over SQLite. The one other conditional in the core is `#if DEBUG` around a test meter
-  (`Sources/WatchwordSync/BandSyncState.swift:150`). In `SecureMemory`: `SecureBytes.swift:3-9`, `:66`, `:250`,
-  `PBKDF2.swift:4`, `:38`, and one whole-file guard on each binding (`SQLiteConnection.swift:1`,
-  `KeychainBridge.swift:1`, `LocalAuthenticationBridge.swift:1`, `CoreGraphicsBridge.swift:1`).
+  `FileDeviceLocalStore.swift:194`, `:201` (iOS protection) and `:209` (the Darwin backup flag). The one other
+  conditional in the core is `#if DEBUG` around a test meter (`Sources/WatchwordSync/BandSyncState.swift:150`). In
+  `SecureMemory`: `SecureBytes.swift:3-9`, `:66`, `:250`, `PBKDF2.swift:4`, `:38`, the choice of SQLite's module
+  (`SQLiteConnection.swift`), and one whole-file guard on each other binding (`KeychainBridge.swift:1`,
+  `LocalAuthenticationBridge.swift:1`, `CoreGraphicsBridge.swift:1`).
 - *Effects not injected.* Every random draw and clock read in the core has an injectable form, with a convenience
   overload or default argument that uses the system's (`RecordCipher.swift:48-52`, `VaultSession.swift:225-237`, 14
   `SystemRandomNumberGenerator()` sites in all), except `ContinuousClock()` at `VaultSession.swift:1740`, which no
@@ -107,13 +92,13 @@ by hand (`assert-unsafe-confined.sh:15-16`), and no third-party code without an 
   under `#if os(iOS)`: `.completeFileProtectionUnlessOpen` for a plaintext export
   (`Apps/Shared/ExportView.swift:186-187`), `.completeFileProtection` for the Emergency Kit, which holds the Secret Key
   (`Apps/Shared/EmergencyKitView.swift:110-111`); the stores and `FileDeviceLocalStore` pick
-  `completeUntilFirstUserAuthentication` for the vault's own files (`SQLiteRecordStore.swift:38`,
+  `completeUntilFirstUserAuthentication` for the vault's own files (`SQLiteRecordStore`'s initialiser,
   `FileDeviceLocalStore.swift:195`, `:202`).
 - *A capability found by a dynamic cast*: `merger as? any BandRecordMerger`
   (`Sources/WatchwordSync/SyncPorts.swift:136`).
 - *Decisions in the services and the app.* The record store's semantics are already written once in the core
   (`StoreChange.validate`, `accountToStore` and `allDeletions`, `Sources/WatchwordStore/RecordStore.swift:124`, `:166`,
-  `:102`), and each implementation calls them inside its own atomic section (`SQLiteRecordStore.swift:201-207`,
+  `:102`), and each implementation calls them inside its own atomic section (`SQLiteRecordStore.commit`,
   `InMemoryRecordStore.swift:25-35`). The sync state store's are not: which pending deletion wins, which removal
   applies, and when a quarantined entry is already held are decided twice, by `InMemorySyncStateStore`
   (`Sources/WatchwordSync/SyncState.swift:387`, `:398`, `:405`) and by `SQLiteSyncStateStore` (`:267`, `:312`, `:365`).
@@ -200,8 +185,8 @@ by hand (`assert-unsafe-confined.sh:15-16`), and no third-party code without an 
        cannot be announced one by one before they exist, nor created with options: each SQLite store announces its
        directory for `vault` before the connection opens (`creationOptions` if it creates the directory, `apply` if it
        exists), so SQLite's files inherit the class, and applies `vault` to whichever of the database files already
-       exist, as today (`SQLiteRecordStore.swift:36-44`), for a file an earlier build created. Today the class is set
-       only after the connection has opened and migrated (`:34-36`), so the database and its first `-wal` are created
+       exist, as today (`SQLiteRecordStore`'s initialiser), for a file an earlier build created. Today the class is set
+       only after the connection has opened and migrated, so the database and its first `-wal` are created
        with whatever class the directory had; from slice 4b they are created in a directory that already has it.
      - *Creation-time.* It supplies the options a file is **created** with (`FileDeviceLocalStore`'s
        `.completeFileProtectionUntilFirstUserAuthentication` at creation, `FileDeviceLocalStore.swift:200-205`, and
@@ -233,11 +218,11 @@ by hand (`assert-unsafe-confined.sh:15-16`), and no third-party code without an 
        consuming service's own suite**, in the slice that removes the stores' `#if os(iOS)` blocks and moves their
        class behind the policy, so the protection of the vault's files is checked at every commit in between: an "asks
        before creating" test over `RecordingFileAttributePolicy` in "SQLite record store"
-       (`Tests/WatchwordStoreTests/SQLiteRecordStoreTests.swift:8`), "SQLite sync state store"
-       (`Tests/WatchwordSyncTests/SyncStateStoreTests.swift:574`), "Device-local file store"
+       (`Tests/WatchwordStoreTests/SQLiteRecordStoreTests.swift`), "SQLite sync state store"
+       (`Tests/WatchwordSyncTests/SyncStateStoreTests.swift`), "Device-local file store"
        (`Tests/WatchwordPlatformTests/FileDeviceLocalStoreTests.swift:8`) and "Sync store marker"
        (`Tests/WatchwordPlatformTests/SyncStoreMarkerTests.swift:7`), each where slice 4a moved it, and in a new "SQLite
-       sharing store" suite, since `SQLiteSharingStore` (`Sources/WatchwordKit/SQLiteSharingStore.swift:16`, both the
+       sharing store" suite, since `SQLiteSharingStore` (`Sources/WatchwordKit/SQLiteSharingStore.swift`, both the
        `SharingStateStore` and the `VerifiedContactStore`) has no suite of its own today. Slice 5's contracts subsume
        the five tests, which go when the contract runs replace them.
    - *Staging: `StagingFiles`.* The core's staging port, declared in `WatchwordPresentation` and implemented in the
@@ -288,7 +273,7 @@ by hand (`assert-unsafe-confined.sh:15-16`), and no third-party code without an 
      asks of a `package` member tests call (Z168, Z172), so no other line in `Sources/` or `Apps/` can call it. Its call
      in `stage` is **required**, not merely allowed: the tests call `writeExclusively` directly, so nothing else would
      fail if `stage` wrote some other way (a plain `Data.write` inlined by a refactor). Today a listed line is a ceiling
-     only (`assert-unsafe-confined.sh:105-113` counts each line against `allowed` and nothing else, so deleting the
+     only (`assert-unsafe-confined.sh`'s hook check counts each line against `allowed` and nothing else, so deleting the
      listed call passes); slice 4b gives these call entries a floor too, each to appear exactly as many times as it is
      listed, with a `test:scripts` case in which deleting the call fails. A test cannot reach the write through `stage`:
      the sub-folder is created with `withIntermediateDirectories: false` (`StagingFolder.swift:43`), so planting at the
@@ -298,8 +283,8 @@ by hand (`assert-unsafe-confined.sh:15-16`), and no third-party code without an 
      service module, D1). Each run builds its own: "Adversarial: staging files" in `Tests/WatchwordAdversarialTests`,
      which the hook tripwire does not scan, and the common services' test target, which runs the remaining obligations;
      never one factory shared through `WatchwordCommonServicesTestSupport`, a `Sources/` target where the tripwire
-     refuses the call (only `Sources/WatchwordTestSupport` is exempt, `assert-unsafe-confined.sh:107`). It holds every
-     implementation to:
+     refuses the call (only `Sources/WatchwordTestSupport` is exempt, in `assert-unsafe-confined.sh`'s hook check). It
+     holds every implementation to:
      - `refusesExistingFile`: with a regular file already at a URL in a directory the test made, the write function
        throws and the file is unchanged;
      - `refusesLinkAtName`: with a symbolic link there, the write function throws, the link is still a link and its
@@ -366,7 +351,7 @@ by hand (`assert-unsafe-confined.sh:15-16`), and no third-party code without an 
      retained object still has that same, non-zero length and that every byte is zero (an object emptied to length zero,
      its old bytes freed unwiped, would pass an "every byte is zero" check with no bytes to check). `pdf(for:)` calls
      the overload with a closure that does nothing. It is a parameter, never stored state: a stored hook would need
-     `nonisolated(unsafe)` or `@unchecked`, which `assert-unsafe-confined.sh:70` refuses outside `SecureMemory`. Slice
+     `nonisolated(unsafe)` or `@unchecked`, which `assert-unsafe-confined.sh` refuses outside `SecureMemory`. Slice
      4b lists it in `test_hooks` and its definition and its one call in `hook_lines`, the call in `pdf(for:)`
      **required** as `stage`'s call of `writeExclusively` is (above): the test calls the overload directly, so only that
      floor pins that `pdf(for:)` renders through it and wipes. Today no test checks the wipe at all: "Emergency Kit
@@ -478,7 +463,7 @@ a reason neither transport uses it.
 
 *`LockedValue`.* `URLSessionDelegate` is `Sendable` on both Foundations, so the Linux transport's per-request state (the
 byte count, the body, the continuation) cannot be a plain `var` in Swift 6; `@unchecked Sendable` is refused outside
-`SecureMemory` (`assert-unsafe-confined.sh:70`), `OSAllocatedUnfairLock` is Apple-only, and `Mutex` needs macOS 15 and
+`SecureMemory` (`assert-unsafe-confined.sh`), `OSAllocatedUnfairLock` is Apple-only, and `Mutex` needs macOS 15 and
 iOS 18. The two test fakes that move under `Sources/` need the same (D7). So that state goes in **`LockedValue<T>`**, a
 new primitive in `SecureMemory` (D8.2): a final class over `NSLock`, as `NonceLedger` already is
 (`NonceLedger.swift:26`), with one API (`withLock`), `@unchecked Sendable` where that is allowed, no conditional, and
@@ -522,8 +507,8 @@ for the service modules only.
   dependency on `WatchwordLinuxServices`, so the manifest check cannot hold this: `assert-portable-core.sh` (slice
   4d) refuses an `import` of any service module but `WatchwordLinuxServices` under `Sources/WatchwordTestSupport`.
 - **Test-only targets stay test-only, in the manifest and in the Xcode project.** Today
-  `assert-no-dependencies.sh:260-261` refuses a non-test target depending on `WatchwordTestSupport`, and nothing
-  checks the main package's products (the products check at `:297-299` is the `Fuzz` package's); `yaml-audit.py`
+  `assert-no-dependencies.sh` refuses a non-test target depending on `WatchwordTestSupport`, and of the main package's
+  products checks only that none offers `CSQLite` (its check of every product is the `Fuzz` package's); `yaml-audit.py`
   admits any `Watchword*` product (`PRODUCT`, `:395`) and refuses `WatchwordTestSupport` by name for every Xcode
   target (`:498`). Slice 4a adds: no product of the main package contains `WatchwordTestSupport`,
   `WatchwordLinuxServices`, `WatchwordCommonServicesTestSupport` or `WatchwordAppleServicesTestSupport`; no regular
@@ -646,8 +631,8 @@ Foundation's values (`Date`, `Data`, `URL`) stay usable in the core.
   is run in a given process is a fact of the build, not a decision at run time: an implementation that cannot be
   instantiated in some runner (`SystemKeychainStore` in an unsigned process) is not "skipped" there; its contract run is
   compiled only into the bundle that can run it (D4), and `04-test-plan.md` records where each implementation runs, from
-  the slice that adds the run. No implementation stands in for another: the record-store contract's in-memory `.sqlite`
-  case goes (slice 3 makes the real one build on Linux).
+  the slice that adds the run. No implementation stands in for another: every `.sqlite` case of a contract is the
+  SQLite store, on both platforms.
 - **Tripwire** (slice 4b, with the first contracts it adds; slice 5 adds the rest's entries):
   `mise-tasks/test/contract-runs.txt`, read by the `test` task as `adversarial-suites.txt` is. Every contract run
   prints one evidence line when it starts, `contract-ran: <Port> <Implementation>` (the same identifier rules as a
@@ -688,7 +673,7 @@ Foundation's values (`Date`, `Data`, `URL`) stay usable in the core.
   ```
 
   A filtered run (`test --filter`, `test:adversarial`, `test:long`, the failed-test re-run) checks nothing, as the
-  adversarial-suite check already does under a filter (`mise-tasks/test/_default:60-64`). A conformer is *found* by a
+  adversarial-suite check already does under a filter (`mise-tasks/test/_default`). A conformer is *found* by a
   scan of `Sources/` and `Apps/` for a `class`, `struct`, `actor`, `enum` or `extension` declaration whose inheritance
   clause (joined across lines) names a contracted port; an extension that adds the conformance counts. The task fails
   when a conformer lacks an entry for one of its locations, when a `run` entry has no `contract-ran:` line at its
@@ -696,19 +681,24 @@ Foundation's values (`Date`, `Data`, `URL`) stay usable in the core.
   or a new declaration is a reviewed diff. `test:scripts` cases cover each refusal.
 - **Required where it compiles.** A run that one platform compiles out must still be missed loudly on that platform,
   so **every suite in a whole-file-guarded file, in any target**, declares a `@Suite` of its own with its own display
-  name, and each name is on a list read by the unfiltered `test` task, with a location:
+  name, and each is on a list read by the unfiltered `test` task, with a location:
   - adversarial suites in `adversarial-suites.txt`, whose checker (`adversarial-suites.sh`) learns a `linux:` prefix
     beside `darwin:` in slice 4b, with `test:scripts` cases (today it knows `darwin:` alone);
-  - every other such suite in a new `mise-tasks/test/required-suites.txt` (slice 3), full display names with a location,
-    read only by the unfiltered `test` task (never `test:adversarial`, which filters to its own target). Slice 3 creates
-    it with `linux: SQLite version` (D3) and a `darwin:` entry for each non-adversarial suite in today's
-    whole-file-guarded test files ("CloudKit transport", "Coordinated iCloud Drive transport", "Emergency Kit PDF",
-    "System Keychain store" and "URLSession HTTP client", all in `WatchwordPlatformTests`), and each later slice adds
-    its own: in 4b, `darwin: Apple file attribute policy` (the purpose mapping) and `darwin: URLSession transport` (its
-    configuration test), and 4b removes `darwin: URLSession HTTP client` in the commit that divides that suite (*The
-    network*): the client's half runs everywhere, unguarded, and the transport's is `URLSession transport`, so the macOS
-    `test` never looks for a name no suite carries (as `adversarial-suites.txt:31` is renamed, below); in 5, `darwin:
-    Production composition` (the composition test and its smoke path);
+  - every other such suite in `mise-tasks/test/required-suites.txt` (built), as `<location>: <target>.<type>`, the name
+    the run's xUnit files give it, read only by the unfiltered `test` task (never `test:adversarial`, which filters to
+    its own target). A suite counts as run when a test of it ran and none was skipped: the console says `Suite "…"
+    passed` for one whose tests are all disabled, so the files are read instead (`rerun.py required`). They call a test
+    that cancels itself passed, so `assert-unsafe-confined.sh` refuses `Test.cancel`. `, may skip <test> ...` after the
+    location names the tests that may be skipped, never all of a suite, and `test:scripts` holds the names to the tests
+    that state a condition (the real Keychain and the real CloudKit need a signed process). The list holds
+    `linux: SecureMemoryTests.SQLiteVersionTests` (D3) and a `darwin:` entry for each non-adversarial suite in a
+    whole-file-guarded test file (five, all in `WatchwordPlatformTests`); `test:scripts` fails if the two lists and the
+    suites `Tests/` declares differ, either way. Each later slice adds its own: in 4b, `darwin:` entries for the suites
+    "Apple file attribute policy" (the purpose mapping) and "URLSession transport" (its configuration test), and 4b
+    removes the entry of "URLSession HTTP client" in the commit that divides that suite (*The network*): the client's
+    half runs everywhere, unguarded, and the transport's is "URLSession transport", so the macOS `test` never looks for
+    a name no suite carries (as `darwin: Apple adapters: HTTP client` is renamed in `adversarial-suites.txt`, below); in
+    5, "Production composition" (the composition test and its smoke path);
   - contract runs by their `contract-ran:` lines, above.
 
   So a guard that compiled a file out where it should run (a `#if canImport(UIKit)` where `canImport(Darwin)` was
@@ -865,107 +855,110 @@ package that depends on this one.
 
 ### D3. SQLite on Linux comes from mise, through one system-library module
 
-- `mise.toml` will name `conda:libsqlite` at **3.55.0**, Linux only (`os = ["linux"]`; mise 2026.9.11 honours the
-  filter: on this VM a tool marked `os = ["macos"]` was neither listed nor due to install, and one marked `["linux"]`
-  was; `mise ls-remote conda:libsqlite` lists 3.55.0). On macOS the SDK's SQLite is used, as today: it is what ships.
-  `mise.lock` pins the conda package and its conda dependencies by URL and SHA-256 (the probe resolved `libsqlite`,
-  `libzlib`, `libgcc`, `libgomp` and `_openmp_mutex`; slice 3 records what `mise lock` actually writes), for `linux-x64`
-  only (D5 says how the lock is kept free of macOS entries).
+Built. What the code does, and the rule it keeps: **on Linux the package has one SQLite, the build `mise.lock` names by
+SHA-256; every repository path that builds or tests the package compiles, links and loads that one; a machine without it
+stops with the command that installs it; and a build made outside those paths fails a test.**
+
+- `mise.toml` names `conda:libsqlite` at **3.55.0**, Linux only (`os = ["linux"]`). On macOS the SDK's SQLite is used:
+  it is what ships. `mise.lock` pins the package and its conda dependencies by URL and SHA-256 for `linux-x64` only:
+  `libsqlite` under `[[tools."conda:libsqlite"]]`, and `libzlib`, `libgcc`, `libgomp` and `_openmp_mutex` under
+  `[conda-packages.linux-x64.*]`. An install costs 0.6 seconds and 11 MB in a cloud session.
+- **`mise install` installs it, and no task does.** `mise.toml`'s `[settings]` are `locked = true` and
+  `task.run_auto_install = false`, for every machine. Without the first, mise 2026.9.11 rewrites `mise.lock` with every
+  platform's build once it installs the library, which `audit:mise-lock` then refuses; without the second, a task
+  installs whatever the machine lacks. `mise lock` still writes the lock, one tool at a time.
 - One system-library target, **`CSQLite`**: `Sources/CSQLite/module.modulemap` and `Sources/CSQLite/shim.h`, with fixed
   contents (a `[system]` module over `#include <sqlite3.h>`, linking `sqlite3`), `pkgConfig: "sqlite3"`, no `providers`.
-  `SecureMemory` depends on it with `condition: .when(platforms: [.linux])`, the form the manifest already uses for
-  `CryptoExtras` (`Package.swift:9-10`), so the manifest stays free of `#if`. `SQLiteConnection.swift` stays the only
-  file that imports a C module for SQLite: `#if canImport(SQLite3)` gains `#elseif canImport(CSQLite)`. The stores never
-  import SQLite themselves (they use `SQLiteConnection`'s safe API, `SQLiteRecordStore.swift:2-4`), so the stores' three
-  `canImport(SQLite3)` guards and the tests' nine (in five files) go; `SQLiteConnection.swift:1` is the fourth in
-  `Sources/`, the one that stays. Named `CSQLite`, not `SQLite3`, so it can never shadow the SDK's module on Apple
-  platforms.
+  `SecureMemory` depends on it with `condition: .when(platforms: [.linux])`, so the manifest stays free of `#if`.
+  `SQLiteConnection.swift` is the only file that imports a C module for SQLite: `SQLite3` where it can be imported, and
+  otherwise `CSQLite`, by a plain `#else`, so a platform that has neither fails to compile instead of losing the file.
+  The stores never import SQLite themselves and carry no guard. Named `CSQLite`, not `SQLite3`, so it can never shadow
+  the SDK's module on Apple platforms.
 - **Tripwires, narrowed rather than relaxed.** `assert-unsafe-confined.sh` allows exactly those two files with exactly
-  that content; `assert-no-dependencies.sh` allows target type `system` for exactly `CSQLite`, with `pkgConfig:
-  "sqlite3"`, no `providers`, depended on only by `SecureMemory` under a Linux condition; and
-  `assert-unsafe-confined.sh` refuses, in every file but `Sources/SecureMemory/SQLiteConnection.swift`, any import
-  declaration whose module path begins with `CSQLite` or `SQLite3`, scoped imports included: attributes and access
-  modifiers allowed before it, then
-  `import\s+((typealias|struct|class|enum|protocol|let|var|func)\s+)?(CSQLite|SQLite3)\b`. That check matters: SwiftPM
-  makes a system-library module visible to every target above its dependent on Linux (probed: a target with no
-  dependency on it compiled both `import CSQLite` and `import func CSQLite.sqlite3_threadsafe`), so without it any
-  module could call SQLite's functions that take no pointer (`sqlite3_config`, `sqlite3_threadsafe`) past the `unsafe`
-  grep and the strict build. `SQLiteValue` (`SQLiteConnection.swift:6`) joins the binding names the core may not use
-  (D1). Everything else stays refused, with `test:scripts` cases for each refusal, the scoped form included.
+  those bytes, and no C, assembly, module map or binary library anywhere else in the tree that git tracks or would add.
+  `assert-no-dependencies.sh` refuses every build setting and whatever else it does not name in a target or package,
+  since a linked library or a header search path needs no target of its own; and it allows target type `system` for
+  exactly `CSQLite`, with `pkgConfig: "sqlite3"`, no `providers`, depended on only by `SecureMemory` under a Linux
+  condition. And `assert-unsafe-confined.sh` refuses the words `CSQLite` and `SQLite3` in any code, `Tests/` and `Fuzz/`
+  included, but the three lines of `Sources/SecureMemory/SQLiteConnection.swift` that import them, so nothing there can
+  re-export the C API. The match is on text. That is wider than a pattern for import declarations and has no spelling to
+  miss (an attribute, an access level, a scoped import, a qualified name). It matters: SwiftPM makes a system-library
+  module visible to every target above its dependent on Linux (a target with no dependency on it compiles both `import
+  CSQLite` and `import func CSQLite.sqlite3_threadsafe`), so without it any module could call SQLite's functions that
+  take no pointer (`sqlite3_config`, `sqlite3_threadsafe`) past the `unsafe` grep and the strict build. `SQLiteValue`
+  and `SQLiteConnection` join the names the core may not use (D1) in slice 4d: until 4a moves the stores, core modules
+  hold them. Everything else stays refused, with a `test:scripts` case for each refusal.
 - **Build and link.** conda's `lib/` also holds `libgcc_s.so` (a linker script over its own GCC's runtime), `libgomp`,
   `libatomic`, `libquadmath`, `libitm` and `libz`, and its `sqlite3.pc` says `-L<conda>/lib`, so both the link and the
-  run would search all of them (its `sqlite3.pc` also names `-lz` under `Libs.private`); its `include/` holds only
-  `sqlite3.h` and `sqlite3ext.h` (probed), so the isolation is for `lib/`. The mise tasks therefore build one isolated
-  directory holding only `libsqlite3.so*`, a copy of `sqlite3.h` in an `include/` of its own, and a generated
-  `sqlite3.pc` whose `Libs` and `Cflags` point at those two and nothing of conda's, and use that one directory for
-  `PKG_CONFIG_PATH` (what the compiler and linker search) and for the test binaries' run path (what the loader
-  searches). Slice 3 checks the result with `readelf -d` (the binaries need nothing from conda but `libsqlite3`) and
-  `ldd` (every other library resolves to the system's). No `unsafeFlags` in the manifest: a linker flag is the task's,
-  on Linux only. STRICT tables need 3.37 or later; there is no library-version check in the stores today, so an older
-  library fails at `CREATE TABLE … STRICT`, closed.
-- **Every Linux build path uses that directory, and a test fails on any other SQLite.** The cloud image already
-  carries Ubuntu's `libsqlite3-dev` 3.45.1 and its `sqlite3.pc` (probed), so on it a build that misses the directory
-  does not fail: it silently links 3.45.1. A binary the tasks built carries the isolated directory as its
-  `DT_RUNPATH` and loads conda's library wherever it runs; one linked against conda's `libsqlite3.so.0` without that
-  run path (a build outside the tasks that found the `.pc` some other way) loads the system's library of the same
-  soname. Two measures, both slice 3:
-  - *One environment, sourced everywhere.* A helper under `mise-tasks/` builds the directory and prints the
-    environment (`PKG_CONFIG_PATH`, the run-path flag); every task and script that builds the root package on Linux
-    sources it: `build`, `test`, `test:adversarial`, `build:strict`, `test:long`, `test:mutate`, `rerun.sh`, `fuzz`
-    (the `Fuzz/` package depends on the root by path) and `cloud-setup.sh`'s warm-up build. A
-    `test:scripts` case lists the scripts that run `swift build` or `swift test` and fails on one that does not
-    source it. `cloud-verify.sh`'s plain-`swift` fallback exists for a session where mise does not work,
-    which from slice 3 is a session without conda's SQLite, where no build could pass: from slice 3 it stops instead,
-    with the instruction to run `mise install conda:libsqlite` (and its `test:scripts` case says so); it never links
-    the system SQLite.
-  - *An unconditional version test.* A Linux test (not gated by any environment variable or runtime probe, per D2's
-    rule) asserts that the loaded library's `sqlite_version()` equals a constant in its source, and
-    `audit:mise-lock` checks that constant against `mise.toml`'s `conda:libsqlite` version. So a plain `swift test`,
-    an IDE build or any path the list above misses, on a machine with a system SQLite, fails loudly instead of
-    passing on 3.45.1. It lives in `Tests/SecureMemoryTests/SQLiteVersionTests.swift`, beside `SQLiteConnection`'s
-    own module, under one whole-file `#if os(Linux)` that D8.1's allowlist names with this reason; on macOS it is
-    not compiled (the SDK's SQLite is what ships, and its version is the SDK's). Its suite, "SQLite version", is the
-    first `linux:` entry of `required-suites.txt` (D2), so the guard cannot quietly compile it out on Linux.
-- **`CSQLite`'s `pkgConfig` is evaluated on Apple builds too.** Probed: a system-library target depended on only under
-  a condition that excludes the host still has its pkg-config file looked up (a warning when none is found; with one
-  present, its flags are checked), though its flags reached no compile or link line under either build system. So a
-  macOS `swift build`, and Xcode's resolution of the package for `Apps/`, will ask pkg-config for `sqlite3`
-  (Homebrew's may answer). Slice 3 checks, on the `xcode-27` package leg and in `app:build`, that no `CSQLite` flag
-  reaches an Apple compile or link line and that `otool -L` shows the SDK's `libsqlite3`, and records the expected
-  warning, so "never reaches an Apple build" is a checked claim.
-- **Two failure modes outside the tasks, both loud.** `SecureMemory` depends on `CSQLite` on every Linux build. On
-  a machine with no `sqlite3.h` the package no longer compiles (today it compiles the SQLite suites out): the compiler
-  reports the missing header from `Sources/CSQLite/shim.h`, and the fix is `mise install` and the tasks. On a machine
-  with a system SQLite, such as the cloud image, it compiles against that library and the version test above fails.
-  Slice 3 says so in `docs/09-cloud-sessions.md`.
-- With SQLite on Linux, `AdversarialVaultStoreTests.swift`'s Keychain suite ("Adversarial: Keychain item
-  protection", `:350`, which names `SystemKeychainStore`) moves out of the file's `#if canImport(SQLite3)` (`:1`) into
-  a file of its own, `Tests/WatchwordAdversarialTests/AdversarialKeychainItemProtectionTests.swift`, under one
-  whole-file `#if canImport(Security)` on D8.1's allowlist; `AdversarialVaultStoreTests.swift` loses its guard; and
-  `adversarial-suites.txt:14` (`darwin: local vault store`) loses its prefix: the suite becomes required on Linux.
-  `:15` (`darwin: Keychain item protection`) keeps it.
+  run would search all of them. So the build sees one directory of its own, `.build/sqlite-<digest>`, holding only
+  `libsqlite3.so*`, a copy of `sqlite3.h` and a generated `sqlite3.pc` whose `Libs` and `Cflags` name those two. That
+  directory is `PKG_CONFIG_PATH` (what the compiler and linker search) and the test binaries' run path (what the loader
+  searches). Its name is a digest of what it holds, because the path is part of every compile command: a changed path
+  rebuilds everything. Each run compares it, file for file, with the installed library and the `sqlite3.pc` it would
+  write, and stops for one that is changed, missing or extra. A checkout whose path pkg-config would split, expand or
+  cut short is refused. By `readelf -d` and `ldd`, a test bundle needs `libsqlite3.so.0`, finds it there, and takes
+  every other library from the system or the toolchain. No `unsafeFlags` in the manifest: the linker flag is the
+  script's, on Linux only. STRICT tables need 3.37 or later; the stores check no library version, so an older library
+  fails at `CREATE TABLE … STRICT`, closed.
+- **One script builds the package: `mise-tasks/swift.sh build|test <arguments>`.** It is a wrapper, not a helper to
+  source, so a caller cannot take the environment and leave out the linker flag. Its callers are `build`, `test`
+  (`test:adversarial` runs that), `build:strict`, `test:long`, `test:mutate`, `rerun.sh`, `fuzz` (the `Fuzz/` package
+  depends on the root by path) and `cloud-setup.sh`'s warm-up build; a `test:scripts` case reads every script and fails
+  on a `swift build`, `swift test` or `swift run` anywhere else. Without the library it stops before `swift` runs. On
+  Linux it runs the Swift that `mise.lock` names (D5), not the first on `PATH`, and stops without that too.
+  `cloud-verify.sh` has no fallback to plain `swift` for a session without mise: it stops with the instruction.
+- **A test fails on any other SQLite.** The cloud image carries Ubuntu's `libsqlite3-dev` 3.45.1 and its `sqlite3.pc`,
+  so there a build that misses the directory does not fail by itself. "SQLite version"
+  (`Tests/SecureMemoryTests/SQLiteVersionTests.swift`) asserts that the loaded library's `sqlite_version()` equals a
+  constant in its source, gated by no environment variable or runtime probe, and `audit:mise-lock` checks the constant
+  against `mise.toml` and the file's code, line by line, with the test it knows, so the test cannot be emptied unseen.
+  It sits under one whole-file `#if os(Linux)` that D8.1's allowlist will name; on macOS the version is the SDK's. It is
+  the `linux:` entry of `required-suites.txt` (D2), so the guard cannot quietly compile it out on Linux.
+- **`CSQLite`'s `pkgConfig` is evaluated on Apple builds too.** A system-library target depended on only under a
+  condition that excludes the host still has its pkg-config file looked up, though its flags reached no compile or link
+  line (seen on Linux, with a condition that excludes Linux; not on a Mac). On a Mac, Homebrew's file may answer. Two
+  checks hold that none of it is used:
+  - on macOS `swift.sh` shows SwiftPM a trap, a `sqlite3.pc` whose `Libs` name a library that does not exist, so a
+    package build in which that target's flags reached the linker fails;
+  - `mise-tasks/system-sqlite.sh` reads `otool -L` of what was built and fails unless some binary loads SQLite and every
+    one that does loads `/usr/lib/libsqlite3.dylib`: the test bundles at the end of an unfiltered `test`, and the
+    Release products in `app:release`, the extension included. The app check is in `app:release` and not `app:build`,
+    because that is the task CI runs, and it already knows where its products are. Xcode is not shown the trap.
+
+  Both have run on macOS 27 with Xcode 27.0 (Mac runs 51609834573 and 51609838582): the package linked beside the trap,
+  and the test bundles and both Release apps load `/usr/lib/libsqlite3.dylib`. Those runs do not say whether Homebrew's
+  file was there to answer.
+- **Two failure modes outside the tasks, both loud** (`09-cloud-sessions.md` §4). On a machine with no `sqlite3.h` the
+  package does not compile, and the compiler reports the missing header from `Sources/CSQLite/shim.h`. On a machine with
+  a system SQLite it compiles against that library, and the version test fails. The fix for both is the install command
+  above, and the tasks.
+- "Adversarial: Keychain item protection" has a file of its own,
+  `Tests/WatchwordAdversarialTests/AdversarialKeychainItemProtectionTests.swift`, under one whole-file
+  `#if canImport(Security)`, and stays `darwin:` in `adversarial-suites.txt`. "Adversarial: local vault store" has no
+  guard and no prefix: it is required on both platforms.
 
 *Why.* The SQLite stores are the code that ships; testing them on Linux means building them there. A module map is
 the only route that keeps C declarations coming from SQLite's own header (no hand bindings), and mise pins the library
-by version and hash where `apt` gives whatever the image carries (Ubuntu 20.04's 3.31 fails `STRICT`). An experiment
-on this VM (option A below, with the system's 3.45.1) built the whole package and passed the record-store and
-sync-state contracts against real SQLite, the SQLite suites, `sqliteAcrossRelaunch` and "Adversarial: local vault
-store"; the two tripwires failed on exactly the two files and the `system` target, nothing else.
+by version and hash where `apt` gives whatever the image carries (Ubuntu 20.04's 3.31 fails `STRICT`). No store test
+needed a change to pass on the pinned 3.55.0: the record-store and sync-state contracts, the SQLite suites,
+`sqliteAcrossRelaunch` and "Adversarial: local vault store" all run against it.
 
 *Rejected* (the options considered):
 
+- **A helper that prints the environment for each script to source.** Two things to pass on at every call, and a caller
+  that forgets the linker flag still builds.
 - **A. A `.systemLibrary` named `SQLite3`, from apt's `libsqlite3-dev`.** The shape chosen, but the name could shadow
   the SDK's module (not checked on macOS), and the library is unpinned.
 - **B. `dlopen` and `dlsym` in `SecureMemory`.** Passes the grep tripwires but breaks the rule they state: about 22
   function signatures written by hand, checked by no header, so a mismatch is silent undefined behaviour; two code
   paths for one binding.
-- **C. `@_silgen_name`/`@extern(c)` declarations.** Refused outright by `assert-unsafe-confined.sh:73-74`;
-  `@_silgen_name` uses the Swift calling convention, wrong for C; `@extern(c)` needs an experimental feature.
+- **C. `@_silgen_name`/`@extern(c)` declarations.** Refused outright by `assert-unsafe-confined.sh`, as hand-written
+  symbol bindings; `@_silgen_name` uses the Swift calling convention, wrong for C; `@extern(c)` needs an experimental
+  feature.
 - **D. Vendoring the amalgamation.** A quarter of a million lines of C under `Sources/` that no gate scans.
 - **E. A pure-Swift Linux store.** No rule conflict, but the Linux tests would then exercise code that never ships,
   and `StoreChange`'s atomicity would be rebuilt on files.
-- **F. The status quo, made honest.** Drop the substituted case; SQLite stays Mac-only and `SQLiteSharingStore` stays
-  unrun on Linux. Better than today, and the store that ships still goes untested on Linux.
+- **F. SQLite on macOS only, made honest.** Drop the substituted case. The store that ships would go untested on Linux.
 
 ### D4. The Linux Keychain analogue is an emulation, test-only
 
@@ -979,7 +972,7 @@ store"; the two tripwires failed on exactly the two files and the `system` targe
   for it; both are test-only, and `WatchwordLinuxServices` depends on no test module.
 - **`KeychainStoreContract`** encodes those claims. It runs on Linux and macOS against `EmulatedKeychain` and
   `InMemoryKeychainStore`, and against `SystemKeychainStore` in the entitled host, reached this way (slice 5):
-  - `WatchwordTestSupport` is not a product (`Package.swift:133-134`) and the Xcode bundles link only products
+  - `WatchwordTestSupport` is not a product (`Package.swift`) and the Xcode bundles link only products
     (`Apps/project.yml:260-272`), so the contract's source is **compiled a second time into the bundle**, as
     `SystemKeychainStoreTests.swift` is today (`project.yml:263-264`, the one path `yaml-audit.py`'s
     `OUTSIDE_SOURCES` allows, `:363-365`). The Keychain contract and the declaration type it uses
@@ -997,7 +990,7 @@ store"; the two tripwires failed on exactly the two files and the `system` targe
     their conditions, and `WATCHWORD_REQUIRE_KEYCHAIN` is no longer needed to turn a skip into a failure.
     `InMemoryKeychainStore` (Debug app builds only, `Sources/WatchwordKit/InMemoryPorts.swift:4-8`) cannot be swapped
     for the emulation, since no production target may link `WatchwordLinuxServices` (checked as `WatchwordTestSupport`
-    is, `assert-no-dependencies.sh:260-261`): it runs the contract and declares what it lacks (no biometric binding, no
+    is, `assert-no-dependencies.sh`): it runs the contract and declares what it lacks (no biometric binding, no
     lock state).
 - **What the signed host can check.** Unattended: the round trip, replacement, a missing item reading as `nil`,
   deleting a missing item, independence per account and per item kind, the prompt ignored for every item but the
@@ -1036,29 +1029,28 @@ as the Linux analogue**: it has no biometric or lock model, so the session's qui
   follows the same rule, checked by `audit:mise-lock` below.
 - mise's core `swift` backend verifies swift.org's detached signature with a key bundle compiled into mise
   (`src/plugins/core/swift.rs:127-137` at v2026.9.11). swift.org publishes no checksum, so `mise lock` records the URL
-  only (`swift.rs:361-367`), and the first install adds a **BLAKE3** checksum (`checksum = "blake3:…"`, probed; not
-  SHA-256). A URL-only entry installs under `MISE_LOCKED=1` with no hash check at all (probed: "generate checksum",
-  lock unchanged), so the checksum protects only once committed; a wrong one, or an entry for another
-  `swift_platform`, is refused (probed). Hence:
+  only (`swift.rs:361-367`), and an entry's checksum is **BLAKE3** (`checksum = "blake3:…"`), not SHA-256. A URL-only
+  entry installs, locked, with no hash check at all and leaves the lock as it was, so the checksum protects only once
+  committed; a wrong one, or an entry for another `swift_platform`, is refused. Hence:
   - **The cross-check.** Whoever bumps the version downloads the tarball once, verifies it against Swift's one release key
     and the release the toolchain reports (`07-supply-chain.md` §3.3 names the key and the steps), computes its BLAKE3 digest (`b3sum`, the BLAKE3 authors' tool; on the bumping machine only, never in CI), and
-    compares it with the `blake3:` value the first `mise install` wrote. Both digests and the commands go in the pull
-    request; the lock is committed only if they agree. From then on `MISE_LOCKED=1` installs are hash-checked.
+    puts it in the entry by hand; `mise install --force swift` then checks mise's own download against it. The digest
+    and the commands go in the pull request. No install that is not locked is part of a bump.
   - **A tripwire for the checksum**: `mise run audit:mise-lock` refuses a `mise.lock` in which an
     entry lacks a checksum (a `swift` entry without `blake3:`, a conda entry without `sha256:`), or in
-    which `swift` or `conda:libsqlite` (or its conda dependencies, which `mise lock` writes under
-    `[conda-packages.linux-x64.*]`; both from slice 3, until which the audit refuses a table it does not know) has an
-    entry for a platform other than `linux-x64`. It also checks the two version pairs that must move together:
+    which `swift`, `conda:libsqlite` or a conda package (`[conda-packages.linux-x64.*]`) has an entry for a platform
+    other than `linux-x64`. It refuses a table it has no rule for, a conda URL outside conda-forge's channel, and a
+    conda package that `conda:libsqlite` does not name. It also checks the two version pairs that must move together:
     `.swift-version` against `mise.toml`'s `swift`, and the SQLite version test's constant against `mise.toml`'s
-    `conda:libsqlite` (D3, slice 3). `test:scripts` cases cover a URL-only `swift` entry, a `macos-arm64` one and each
-    mismatch. It runs in the `scripts` job and in `mise run audit`.
+    `conda:libsqlite` (D3). `test:scripts` cases cover a URL-only `swift` entry, a `macos-arm64` one and each mismatch.
+    It runs in the `scripts` job and in `mise run audit`.
 - **Locked for Linux alone.** `mise lock --platform macos-arm64,linux-x64`, the documented bump command, also writes
-  macOS entries for both tools, despite `os = ["linux"]` (probed: conda's `osx-arm64` package, and swift.org's `.pkg`,
+  macOS entries for both tools, despite `os = ["linux"]` (conda's `osx-arm64` package, and swift.org's `.pkg`,
   which mise installs with no signature check, `swift.rs:74-93`). So the bump command is per tool:
   - `mise lock --platform macos-arm64,linux-x64 <tool>` for `gh` and, on a Mac, `xcodegen`;
   - on Linux, `mise lock --platform linux-x64 swift`, and the same for `conda:libsqlite` (this form wrote only Linux
-    entries for both, probed). `mise lock` writes nothing and exits 0 for any tool mise does not list on the machine,
-    `xcodegen` on Linux among them (probed).
+    entries for both). `mise lock` writes nothing and exits 0 for any tool mise does not list on the machine,
+    `xcodegen` on Linux among them.
 
   `CLAUDE.md` and `07-supply-chain.md` §3.3 give both forms. The audit above refuses any other platform's entry for the
   two Linux tools, and its message prints the per-tool commands, so a bump made without naming a tool fails with the fix
@@ -1071,8 +1063,8 @@ as the Linux analogue**: it has no biometric or lock model, so the session's qui
   **A tool for one platform says so in `mise.toml`** (`swift` for Linux, `xcodegen` for macOS), so no place sets
   `MISE_DISABLE_TOOLS`: a variable replaces mise's setting whole, a setup script is not given the environment's
   variables, and with a value naming `swift`, `mise install swift` installs the newest release although `MISE_LOCKED=1`
-  is set (probed). Slice 3 installs `conda:libsqlite` there too, since every Linux build path needs its directory (D3),
-  and states the exposure that brings (Residual risks).
+  is set. It installs `conda:libsqlite` right after Swift, since every Linux build path needs it (D3), and a
+  session without it gets a note of its own; the exposure that brings is under *Residual risks*.
 
 *Why.* Tools reach CI only through mise with a lock entry (`07-supply-chain.md` §3.3), and the same pin then serves a
 developer's Linux machine and CI.
@@ -1103,7 +1095,7 @@ ships.
 - The job **`linux`** (`ubuntu-24.04`, x86_64), one leg on the Swift of D5 (Xcode 27's): asserting its `swift
   --version`, then `audit:dependencies` (the manifest dumped on Linux too), `build`, `test` (with today's evidence
   that both frameworks ran), `test:adversarial`, `build:strict`, because the Linux-only branches (`SecureBytes`'
-  Glibc path, and `CSQLite` after slice 3) are compiled by no Apple strict job, and `test:scripts --only-compiler`,
+  Glibc path, and `CSQLite`) are compiled by no Apple strict job, and `test:scripts --only-compiler`,
   the one script test that compiles Swift (below).
 - The job **`scripts`** (`ubuntu-24.04`): `test:scripts --without-compiler`, `audit:actions`, `audit:mise-pins`,
   `audit:mise-lock` (D5) and `audit:known-flakes`. `swift format lint` stays on macOS (swift-format comes with Xcode,
@@ -1137,9 +1129,8 @@ ships.
   CommonCrypto, the SDK's SQLite), and a Linux run would exercise BoringSSL and conda's SQLite instead. The fuzz job is
   the other way round: on `xcode-27` the toolchain may have no libFuzzer runtime, and `mise-tasks/fuzz` (its probe at
   `:75-80`, its fallback from `:165`) then falls back to replaying seeds with blind mutation, while swift.org's Linux
-  toolchains carry libFuzzer. So slice 3 (once the root package, which `Fuzz/` depends on by path, links SQLite on
-  Linux) adds a Linux leg to the nightly fuzz job running `mise run fuzz --require`, coverage-guided; the macOS leg
-  stays, replaying the corpus against what ships.
+  toolchains carry libFuzzer. So the nightly has a Linux fuzz job too (`fuzz-linux`, `mise run fuzz --require`),
+  coverage-guided; the macOS one stays, replaying the corpus against what ships.
 
 *Why.* A Linux leg makes the cloud session's evidence a gate's evidence, and compiles the Linux-only branches under
 `-strict-memory-safety` for the first time. Jobs that need no Apple tool should not wait for a macOS runner. One Linux
@@ -1241,10 +1232,11 @@ otherwise when it is next changed; a change may not move code away from them.
     redirects to another host and to plain HTTP not followed, a stall ended by cancellation, an answer from another
     URL refused) as plain functions over a transport factory and `StubURLProtocol`'s script, in an unguarded file,
     run by two whole-file-guarded files that each declare a suite of their own: `#if canImport(Darwin)`, "Adversarial:
-    HTTP transport" over `URLSessionTransport`, the transport that ships (`adversarial-suites.txt:31` becomes
-    `darwin: HTTP transport`); and `#if os(Linux)`, "Adversarial: HTTP transport, Linux" over
-    `CorelibsURLSessionTransport`, its reported-redirect cases (`AdversarialURLSessionHTTPClientTests.swift:84-90`)
-    as exit tests that match corelibs' message on standard error (D1), listed `linux: HTTP transport, Linux`.
+    HTTP transport" over `URLSessionTransport`, the transport that ships (`darwin: Apple adapters: HTTP client` in
+    `adversarial-suites.txt` becomes `darwin: HTTP transport`); and `#if os(Linux)`, "Adversarial: HTTP transport,
+    Linux" over `CorelibsURLSessionTransport`, its reported-redirect cases
+    (`AdversarialURLSessionHTTPClientTests.swift:84-90`) as exit tests that match corelibs' message on standard error
+    (D1), listed `linux: HTTP transport, Linux`.
 
   A further case that slice 4b finds differs on Linux is handled in the Linux suite the same way, never dropped.
 - A difference the core needs is a fact the app passes (a parameter: the auto-lock default, D7) or an effect behind a
@@ -1252,8 +1244,8 @@ otherwise when it is next changed; a change may not move code away from them.
 - **Where platform code lives**: `WatchwordAppleServices`, its test support and test target, `Apps/`, and
   `SecureMemory`, whose production conditionals are a closed list: `SecureBytes`' C library import, Linux's exclusion
   from core dumps and the wipe call (`SecureBytes.swift:3-9`, `:66`, `:250`), PBKDF2's CommonCrypto or
-  `CryptoExtras` (`PBKDF2.swift:4`, `:38`), one whole-file guard on each system binding, and, from slice 3, `CSQLite`
-  beside `SQLite3` in `SQLiteConnection.swift`. A new one there amends this list.
+  `CryptoExtras` (`PBKDF2.swift:4`, `:38`), one whole-file guard on each Apple binding, and the choice between
+  `SQLite3` and `CSQLite` in `SQLiteConnection.swift`. A new one there amends this list.
 - **Tripwire** (slice 4d): `.github/scripts/assert-portable-core.sh` reads every `*.swift` file, recursively, under
   exactly these directories, and refuses, in code (comments and string literals excluded), every `#if` and `#elseif`
   line, every `#available(` and `#unavailable(`, and every `@available(` whose first argument is not `*`, unless the
@@ -1478,15 +1470,30 @@ every test must cover twice. **Primitives as ports**: above (D8.2).
   image's archive-signed `libsqlite3-dev` 3.45.1 in sessions, would give sessions and CI different libraries and make
   the version test environment-dependent, which D2 forbids; the pin and its hash are the control. It never reaches an
   Apple build (the tool is Linux-only in `mise.toml`, the target is Linux-only in the manifest, the tripwire checks
-  both, and slice 3 checks Apple link lines, D3). Its build options are not the SDK's: a Linux pass is evidence about
-  the store's logic and the SQLite API, not about the SQLite that ships. A build that finds another SQLite (the cloud
-  image carries 3.45.1) compiles, and its unconditional version test fails (D3).
+  both, and `otool -L` is read on Apple builds, D3). A Linux pass is evidence about the store's logic and the SQLite
+  API, not about the SQLite that ships. What could make one misleading:
+  - *The version.* Linux has 3.55.0; a device has the one its operating system carries, back to iOS 17's and macOS 14's.
+    SQL or a pragma newer than those passes here and fails there.
+  - *The build options.* conda-forge's report `ENABLE_UPDATE_DELETE_LIMIT`, `ENABLE_MATH_FUNCTIONS`, FTS3 to FTS5 and
+    R-tree, so a statement that needs one passes here; `MAX_VARIABLE_NUMBER=250000`, where SQLite's own default is
+    32,766, so one with more parameters than that passes here and could fail on a device; and `USE_URI`, so a path that
+    begins `file:` is read as a URI (the stores open absolute paths). They report no `SECURE_DELETE`: `SQLiteConnection`
+    sets the pragma, and a test asks for it. Apple's options are unverified: nobody has run `PRAGMA compile_options` on
+    the systems this supports.
+  - *What a commit waits for.* `sqlite3.h` says of `SQLITE_SYNC_NORMAL` and `SQLITE_SYNC_FULL` that among the systems
+    SQLite supports only Mac OS X cares about the difference ("Mac OS X style fullsync instead of fsync()"). So
+    durability across a power cut there is not what a Linux run shows, and no test here cuts the power.
+  - *The files.* The data-protection class, the App Group container and the extension's own process exist on Apple
+    platforms alone.
+
+  A build that finds another SQLite (the cloud image carries 3.45.1) compiles, and its unconditional version test fails
+  (D3).
 - **mise's swift backend trusts its bundled key set**, any key in it rather than one pinned fingerprint, and records
-  its BLAKE3 checksum only after a first install. The committed checksum, cross-checked against a tarball that passed
-  the single-key verification, is what makes later installs strict, and `audit:mise-lock` keeps a URL-only entry from
-  being committed; the trust event is that first install, and a bump repeats it.
-- **After slice 3, a Linux build outside the tasks either fails to compile (no `sqlite3.h`) or compiles against a
-  system SQLite and fails its version test** (D3): a developer needs `mise install` and the tasks.
+  no checksum of its own accord. The committed one, the digest of a tarball that passed the single-key verification, is
+  what makes installs strict, and `audit:mise-lock` keeps a URL-only entry from being committed; the trust event is that
+  verification, and a bump repeats it.
+- **A Linux build outside the tasks either fails to compile (no `sqlite3.h`) or compiles against a
+  system SQLite and fails its version test** (D3): a developer needs mise's library and the tasks.
 - **Linux exercises a different transport from the one that ships** (the cost of a transport port, D1). The client's
   logic is the same code everywhere, but its I/O is `URLSessionTransport` on Apple platforms and
   `CorelibsURLSessionTransport`, a test transport, on Linux. What catches a divergence between them is the shared
@@ -1532,15 +1539,11 @@ no reason for a compiler conditional (D8.1); check `Analyze (swift)` on each sli
    leaving a Mac job out (D6); the Mac jobs folded into two; `test:scripts`' two compiler flags; `ci:swift-version` on
    both platforms. The package tests on Linux are the code as it is then (the SQLite
    suites still compiled out), so CI lands before the restructure and guards it.
-3. **SQLite on Linux.** mise `libsqlite` (also in cloud sessions), `CSQLite`, the isolated library directory and the
-   helper every Linux build path sources (with its `test:scripts` check), the isolated `sqlite3.h`, the unconditional
-   version test (`Tests/SecureMemoryTests/SQLiteVersionTests.swift`, its allowlisted guard) and its constant in
-   `audit:mise-lock`, `required-suites.txt` with its first `linux:` entry and a `darwin:` entry for each suite in
-   today's whole-file-guarded test files (D2), and the unfiltered `test` task reading it, `cloud-verify.sh`'s fallback
-   stopping with `mise install conda:libsqlite`, the tripwire amendments (the scoped-import pattern, `SQLiteValue`) and
-   their script tests, the check that no `CSQLite` flag reaches an Apple build, the Keychain suite split out, the SQLite
-   guards removed, the SQLite suites and "local vault store" required on Linux, the nightly Linux fuzz leg, and
-   `09-cloud-sessions.md` on both failure modes.
+3. **SQLite on Linux** (built). `conda:libsqlite`, locked for `linux-x64`, also in cloud sessions; `CSQLite`;
+   `mise-tasks/swift.sh` and the check that every script builds through it; the version test and its constant in
+   `audit:mise-lock`; `required-suites.txt`; the two checks that Apple builds use the SDK's library; the tripwires'
+   one exception; the Keychain suite split out, the SQLite guards removed, and the SQLite suites and "local vault store"
+   required on Linux; the nightly Linux fuzz job; `cloud-verify.sh` without its fallback (D3, D5, D6).
 4. **The restructure and the core rules**, in four stacked pull requests:
    - **4a. Modules.** `WatchwordCommonServices` (not `WatchwordLinuxServices`: an empty target cannot be committed, so
      it arrives in 4b with its first members), the rename to `WatchwordAppleServices`, the SQLite and file services

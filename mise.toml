@@ -11,6 +11,14 @@
 
 min_version = "2026.9.11"
 
+# For every machine what install-mise.sh sets for CI. `locked`: an install of a tool below takes what mise.lock names,
+# checks it against the digest there, and never writes the lock; only `mise lock` does (docs/07-supply-chain.md §3.3 has
+# each tool's command). `run_auto_install`: a task installs nothing; on Linux a build without mise's Swift or SQLite
+# stops with the command that installs it (mise-tasks/swift.sh).
+[settings]
+locked = true
+task.run_auto_install = false
+
 [tools]
 # Generates Apps/Watchword.xcodeproj from Apps/project.yml. macOS only: it publishes no other build.
 xcodegen = { version = "2.46.0", os = ["macos"] }
@@ -21,6 +29,10 @@ gh = "2.92.0"
 # swift.org has no such release, pin the nearest of the same major and minor, with a comment on the pin's own line in
 # exactly this form: `# fallback: Xcode reports <major.minor.patch>`. How to bump it: docs/07-supply-chain.md §3.3.
 swift = { version = "6.4.0", os = ["linux"] }
+# Linux only: the SQLite the package is built and tested with there. Apple builds use the SDK's, which is what ships.
+# `mise-tasks/swift.sh` shows it to the compiler; Tests/SecureMemoryTests/SQLiteVersionTests.swift names this version
+# too, and `mise run audit:mise-lock` compares them (ADR 0012, D3).
+"conda:libsqlite" = { version = "3.55.0", os = ["linux"] }
 
 # Gates. `check` is the ci.yml gate minus the app tests, which need Xcode and a simulator; `check:all` adds them.
 
@@ -39,7 +51,7 @@ depends = ["check", { task = "app:test", args = ["all"] }]
 
 [tasks.build]
 description = "Build the Swift package (extra arguments go to `swift build`)"
-run = "swift build"
+run = "bash mise-tasks/swift.sh build"
 
 # Static analysis. swift-format's `lint --strict` checks formatting as well as its rules, so it is also `fmt:check`.
 

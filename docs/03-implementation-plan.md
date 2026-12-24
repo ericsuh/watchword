@@ -38,8 +38,10 @@ Four rules this split implies, all of which outlive the milestones they came fro
    the working agreements below is discharged on the Mac, not in the session that wrote the test.
 2. **`#if canImport(…)` fails silently.** On Linux a guarded suite is *absent*, not red: `swift test` goes green
    with whole files never compiled. Since ADR 0006 the crypto core, `VaultSession` and their suites have no guard and
-   build there against swift-crypto; the SQLite store, the Keychain and the PDF still compile out. Count tests rather than
-   reading the exit code, and treat Linux green as a signal, never as the gate (`09-cloud-sessions.md` §4).
+   build there against swift-crypto, and since ADR 0012 the SQLite stores against a pinned library; the Keychain, the
+   PDF and the other Apple adapters still compile out. A suite in a file one platform compiles is named in
+   `mise-tasks/test/required-suites.txt` or `adversarial-suites.txt`, so that it is required where it compiles. Treat
+   Linux green as a signal, never as the gate (`09-cloud-sessions.md` §4).
 3. **Remote-capability is a design lever, not a fact about a milestone.** Milestone 3's merge logic is
    portable exactly as long as segment signing stays behind a port with a fake in
    `WatchwordTestSupport`; the moment `WatchwordSync` imports CryptoKit, the whole milestone becomes
@@ -430,8 +432,8 @@ the two are known to differ, randomised Ed25519 signing, is why bundles are comp
 
 **Delivered: the integration into `VaultSession` and `SyncEngine`** (`02-architecture.md` §8.10), on Linux: per shared
 vault a ledger, keys from grants, at most one rotation plan, the pending proposals and a signed stream index, behind
-the `SharingStateStore` and `VerifiedContactStore` ports (in memory, and `SQLiteSharingStore`, Mac-only and not yet
-compiled); the sync pass of §8.8 inside `syncAll`; `SyncKeyring.verify` from the ledger's keys, `writeStanding` and the
+the `SharingStateStore` and `VerifiedContactStore` ports (in memory, and `SQLiteSharingStore`, which no test
+runs yet); the sync pass of §8.8 inside `syncAll`; `SyncKeyring.verify` from the ledger's keys, `writeStanding` and the
 members' device registries; the write cut over sync's own segments, applied value by value through each value's
 revision and taken out of what was merged (S28 closed in the product); re-sealing through `ItemMerge.written`; the
 session API a UI calls (verify, share, invite, accept, leave, change role, remove, rotate, status); `SyncEngine`
@@ -470,7 +472,7 @@ VaultSession", the screen models in "Screen models: sharing", and the adversaria
 
 **Still open:**
 
-- A macOS run of all of it against CryptoKit, and of `SQLiteSharingStore` at all.
+- A macOS run of all of it against CryptoKit, and a test of `SQLiteSharingStore` on any platform.
 - The sharing board's production adapter, beside the key directory's (neither exists): until then a vault sharing
   code session runs only in tests and a `--uitest` launch, and a release build offers none.
 - Sharing state on a member's other devices (review finding S35): today each device accepts the invitation itself,

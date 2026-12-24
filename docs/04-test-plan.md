@@ -626,6 +626,10 @@ specification, plus vectors from independent Python implementations for HPKE wit
   timeout locks; a committed password change reports success even if the vault locks; a planted
   vault-key row does not block unlock; a planted trigger, view, table or index makes the store refuse
   to open; erasing leaves no ciphertext in the write-ahead log; SQLite refuses oversized values.
+- What `SQLiteConnection` sets on every connection is asked of the connection itself, in "SQLite record store":
+  `trusted_schema`, `cell_size_check` and `secure_delete` (`pragmas`), WAL (`writeAheadLog`), foreign keys, by an orphan
+  row in a schema of the test's own, since no store's has one (`foreignKeys`), and `SQLITE_LIMIT_LENGTH` at its exact
+  bound (`valueLimit`). `eraseEmptiesTheLog` holds the sync state store's `eraseAll` to its truncating checkpoint.
 - Added by the audit of 2026-11-17 (§Z): an app killed while the biometric prompt is up has still
   used an attempt (`killedDuringThePrompt`, Z7: three prompts that never return, each from a new
   launch, then no prompt and the password; a prompt that ends in the key takes its attempt back).
@@ -792,7 +796,7 @@ ID another vault holds costs one entry, in a segment and in a snapshot (`collisi
 jump every earlier device accepted (`lateJoinerAcrossAJump`), and a version met before the ones below it is merged
 once they have been (`jumpThatIsOnlyAnOrderOfReading`). The quarantine: capped per vault and per writing device, each
 entry kept once, at a replay too (`quarantineIsCapped`, `heldAsideSegmentsAreCapped`, and `quarantineLookupAndUsage`
-for both stores, the SQLite one on a Mac); a device that kept a version aside writes no snapshot covering it
+for both stores); a device that kept a version aside writes no snapshot covering it
 (`quarantineWithholdsSnapshot`). Version columns at their last value (A8; "account enrolment and device registry" and
 "sync with real keys"): typed errors, never a trap (`headerRowAtTheLastVersion`, `directoryRowAtTheLastVersion`,
 `fetchedDeletionOverTheLastVersion`, `metadataRowAtTheLastVersion`). Not an adversary's: a lock as a deletion commits
@@ -927,7 +931,7 @@ deletion goes out once the vault opens (`restoreWithASharedVaultHeldClosed`, "sh
 `deviceMigrationIncomplete`, wording); an account write that does not name the migration keeps it, and a password
 change across a completed move does not bring it back (`migrationKeptByOtherWrites`, `migrationWriteWithoutAccount`,
 store contract; `passwordChangeKeepsACompletedMove`, Z186); a version 1 database opens as version 2 with its rows
-(`upgradeFromVersion1`, "SQLite record store", Mac only, Z187); a summary made across a lock nobody has announced yet
+(`upgradeFromVersion1`, "SQLite record store", Z187); a summary made across a lock nobody has announced yet
 is dropped (`unheardLockLeavesNoSummary`, `lockSignalMark`, Z188); a registration that fails before its commit leaves
 no device key (`failedRegistrationLeavesNoKey`, Z189); the unlock's retry of the move carries a private vault's
 deletion (`unlockRetryReadsMarkersFirst`, Z190). The review of the twelfth round (Z191 to Z196): a restore's
@@ -2145,23 +2149,31 @@ last scheduled or dispatched run of `main` to have passed. Every Sunday a schedu
 - `plan` (`Plan`, Linux): decides that, from the event and the API, and says why. Whatever it cannot show runs
   everything. Its inline script is tested by `test:scripts` [`Tests/ScriptTests/test_plan_job.py`].
 - `linux` (`Package tests (Linux)`, `ubuntu-24.04`): the portable package on Linux, over swift-crypto's BoringSSL and
-  without the Apple adapters: that its Swift is the pinned release and mise's own, the dependency tripwire, the build,
-  the tests, the security suite as a step of its own (so that a regression in it is visible as its own red step; it
-  fails if any area's suite is missing, any of its tests skipped, or any failed: a failed test is re-run once, alone,
-  for diagnosis only, `adversarial-flaky-tests.txt` names one that then passed, and the job fails either way), the
-  strict build, which is the one place the Linux-only branches of `SecureMemory` are compiled with
-  `-strict-memory-safety`, and the one script test that compiles Swift [`ci:swift-version`, `audit:dependencies`,
-  `build`, `test`, `test:adversarial`, `build:strict`, `test:scripts --only-compiler`].
+  with the SQLite `mise.lock` names, without the Apple adapters: that its Swift is the pinned release and mise's own,
+  the dependency tripwire, the build, the tests (the SQLite stores' and contracts' among them, and "SQLite version",
+  which fails on any other library), the security suite as a step of its own (so that a regression in it is visible as
+  its own red step; it fails if any area's suite is missing, any of its tests skipped, or any failed: a failed test is
+  re-run once, alone, for diagnosis only, `adversarial-flaky-tests.txt` names one that then passed, and the job fails
+  either way), the strict build, which is the one place the Linux-only branches of `SecureMemory`, `CSQLite`'s included,
+  are compiled with `-strict-memory-safety`, and the one script test that compiles Swift [`ci:swift-version`,
+  `audit:dependencies`, `build`, `test`, `test:adversarial`, `build:strict`, `test:scripts --only-compiler`].
 - `package-tests` (`Package tests (Xcode 27 / macOS 27)`): `xcode-27` (macOS 27) with Xcode 27.0; every package gate
   that needs the Apple toolchain, in one job. It checks that Xcode's Swift is the release Linux is pinned to, runs the
   dependency tripwire, `swift format lint --strict` with the repository `.swift-format`, `swift build -v` and
   `swift test --parallel --enable-code-coverage`, fails unless both test frameworks and every adversarial area's suite
   executed tests and no adversarial test was skipped (this is the security suite's one run on macOS, with the suites
-  only an Apple platform builds; a test that cancelled itself with `Test.cancel` would be read as passed, and none
-  does), builds with `-strict-memory-safety` and `-warnings-as-errors`, runs the
+  only an Apple platform builds; a test that cancelled itself with `Test.cancel` would be read as passed, so
+  `audit:unsafe` refuses one), builds with `-strict-memory-safety` and `-warnings-as-errors`, runs the
   unsafe-confinement tripwire, and uploads the log and coverage report as artifacts
   [`ci:swift-version`, `audit:dependencies`, `lint`, `build`, `test --coverage`, `build:strict`, `audit:unsafe`].
-  A failed test is re-run once, alone, and each test that passed
+  On either platform an unfiltered `test` also fails unless every suite that only this platform compiles ran a test and
+  skipped none, by the run's xUnit files (`mise-tasks/test/required-suites.txt`; the adversarial ones are in
+  `adversarial-suites.txt`), so a guard that compiles a file out where it should run, or a disabled test, is a failure
+  and not fewer tests. The list names the three tests that need a signed process and may be skipped, one in "CloudKit
+  transport" and two in "System Keychain store", and no other may be. `test:scripts` compares both lists with the suites
+  `Tests/` declares, so a line deleted from either fails there, and `audit:mise-lock` holds "SQLite version" to its
+  exact code. On a Mac it then reads, with `otool -L`, that the test bundles load the system's SQLite and no other
+  (`mise-tasks/system-sqlite.sh`). A failed test is re-run once, alone, and each test that passed
   only then is reported as the app tests' retry reports one (a `Flaky test` annotation, a "Flaky tests (passed only on
   retry)" section in the job summary, `flaky-tests.txt` in the artifact, beside both runs' logs and xUnit files). The
   job passes on such a pass only for a test `mise-tasks/test/known-flakes.txt` names with the branch or issue fixing
@@ -2246,7 +2258,13 @@ last scheduled or dispatched run of `main` to have passed. Every Sunday a schedu
   behind; round 4's: mutants `a` and `a-swift-testing` on real output, two at a time, each judged and kept from files
   of its own (`mutant-<n>-<name>.*`, n its place in the file), and names equal ignoring case refused); and
   `cloud-setup.sh` with stand-ins for `curl`, `mise` and the toolchain (every install is locked; a Swift that is refused
-  leaves none on `PATH`, tries nothing else and is reported to the session). The tests also compile the fuzz fallback's time rules with `swiftc` beside a stand-in target on a
+  leaves none on `PATH`, tries nothing else and is reported to the session, and so is a SQLite that is refused). Which
+  SQLite a build uses is held in `test_swift_sqlite.py`: `mise-tasks/swift.sh` with a stand-in `swift`, on Linux (the
+  isolated directory, its flags, a missing or changed library) and on a Mac (the trap `sqlite3.pc`), and every script of
+  the repository, none of which may run `swift build`, `swift test` or `swift run` itself; and in the audits' own tests,
+  which fail if their one exception for `CSQLite` widens (another system library, another dependent, no Linux condition,
+  other contents, another file that names the module, a conda package without its checksum or for another platform). The
+  tests also compile the fuzz fallback's time rules with `swiftc` beside a stand-in target on a
   fake clock (§6.8; the one module that needs a compiler, so it runs in `linux`; without a flag and without a compiler
   it is skipped, except under GitHub Actions), and
   run `ci:gate fuzz` against a stand-in `mise` (the failure summary carries the lines that name a slow or hung input,
@@ -2309,10 +2327,13 @@ last scheduled or dispatched run of `main` to have passed. Every Sunday a schedu
   AutoFill extension contains the text of a Debug-only UI-test facility (`--uitest`, `WATCHWORD_UITEST_PASSWORD`, the
   Settings section and the "Lock now" button): the evidence that the `--uitest` switch of §5 does not ship. Each marker
   must still be in the sources, and a script test holds that each is used only inside `#if DEBUG`. The same search must
-  find one literal the app always compiles in (the positive control), or it has shown nothing
+  find one literal the app always compiles in (the positive control), or it has shown nothing. It fails too unless the
+  app loads SQLite and only the system's (`otool -L`, ADR 0012)
   [`app:release macos`, `app:release ios`].
-- `security-nightly.yml`: scheduled fuzzing, long randomised sync simulations and the action
-  pinning audit again [`fuzz`, `test:long`, `audit:actions`].
+- `security-nightly.yml`: scheduled fuzzing, long randomised sync simulations and the action pinning audit again
+  [`fuzz`, `test:long`, `audit:actions`]. The fuzzing runs twice: on macOS against what ships, where Xcode's toolchain
+  may have no libFuzzer and the task then mutates blindly, and on Linux (`fuzz-linux`), coverage-guided, with
+  `--require` so that it fails rather than fall back.
 - Mutation checks are not a CI job: a fix names the mutants its tests must kill (`CLAUDE.md`, "Fixes"), and they are run
   with `mise run test:mutate <mutants.json>` [`test:mutate`], each in a copy of HEAD in a private directory of the
   user's cache, never by editing a checkout (a run interrupted mid-mutant once left a mutant in a real worktree). Every

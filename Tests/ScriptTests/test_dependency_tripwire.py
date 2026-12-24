@@ -28,11 +28,12 @@ CRYPTO = {
     ]
 }
 
-# `swift package dump-package`: prints $STUB_MANIFEST.
+# `swift package dump-package`: prints $STUB_MANIFEST, or $STUB_FUZZ_MANIFEST for the package in Fuzz/.
 FAKE_SWIFT = r"""#!/usr/bin/env python3
 import os, sys
-assert sys.argv[1:] == ["package", "dump-package"], sys.argv
-sys.stdout.write(open(os.environ["STUB_MANIFEST"], encoding="utf-8").read())
+fuzz = sys.argv[1:] == ["package", "--package-path", "Fuzz", "dump-package"]
+assert fuzz or sys.argv[1:] == ["package", "dump-package"], sys.argv
+sys.stdout.write(open(os.environ["STUB_FUZZ_MANIFEST" if fuzz else "STUB_MANIFEST"], encoding="utf-8").read())
 """
 
 
@@ -378,6 +379,43 @@ class ManifestTests(TripwireTestCase):
         target["settings"] = [{"tool": "swift", "kind": {"swiftLanguageMode": {"_0": "5"}}}]
         self.dump(manifest(targets=[target]))
         self.assert_refused("WatchwordKit: setting swiftLanguageMode is not permitted")
+        self.assert_refused("listed in `unknown` in .github/scripts/assert-no-dependencies.sh, and docs/07-supply-chain.md §2 says why")
+
+    # Each as `swift package dump-package` prints it (Swift 6.4).
+    SETTINGS = (
+        {"tool": "linker", "kind": {"linkedLibrary": {"_0": "z"}}},
+        {"tool": "linker", "kind": {"linkedFramework": {"_0": "CoreData"}}},
+        {"tool": "c", "kind": {"headerSearchPath": {"_0": ".."}}},
+        {"tool": "c", "kind": {"define": {"_0": "SQLITE_OMIT_WAL"}}},
+        {"tool": "swift", "kind": {"define": {"_0": "DEBUG"}}},
+        {"tool": "swift", "kind": {"enableUpcomingFeature": {"_0": "ExistentialAny"}}},
+        {"tool": "swift", "kind": {"unsafeFlags": {"_0": ["-lz"]}}},
+        {"tool": "swift", "kind": {"aLaterSwiftPMs": {}}, "condition": {"platformNames": ["linux"]}},
+        {"tool": "linker"},
+    )
+
+    def test_a_target_has_no_setting_of_any_tool(self):
+        """`linkedLibrary` is another system library, `headerSearchPath` another header, and neither needs a target."""
+        for setting in self.SETTINGS:
+            with self.subTest(setting=setting):
+                self.dump(manifest(targets=[{"name": "WatchwordKit", "type": "regular", "dependencies": [], "settings": [setting]}]))
+                self.assert_refused("WatchwordKit: setting " + (next(iter(setting["kind"])) if "kind" in setting else "of an unknown kind"))
+
+    def test_a_target_or_a_package_holds_nothing_this_does_not_know(self):
+        for key, value in (("resources", [{"path": "db.sqlite", "rule": {"copy": {}}}]), ("exclude", ["Hidden.swift"]),
+                           ("publicHeadersPath", "include"), ("pkgConfig", "sqlite3"), ("providers", [{"apt": [["x"]]}]),
+                           ("aLaterSwiftPMs", True)):
+            with self.subTest(key=key):
+                target = {"name": "WatchwordKit", "type": "regular", "dependencies": [], "settings": [], key: value}
+                self.dump(manifest(targets=[target]))
+                self.assert_refused(f"WatchwordKit: {key} is not permitted")
+        for key, value in (("pkgConfig", "sqlite3"), ("providers", [{"apt": [["x"]]}]), ("cLanguageStandard", "c11"),
+                           ("traits", [{"name": "default"}])):
+            with self.subTest(package_key=key):
+                self.dump(manifest(**{key: value}))
+                self.assert_refused(f"the package: {key} is not permitted")
+        self.dump(manifest(pkgConfig=None, providers=None, traits=[], name="Watchword", platforms=[{"platformName": "ios"}]))
+        self.assert_passes()
 
     def test_the_checks_that_were_there_still_hold(self):
         other = json.loads(json.dumps(CRYPTO))
@@ -387,6 +425,105 @@ class ManifestTests(TripwireTestCase):
         target = {"name": "Native", "type": "binary", "dependencies": [], "settings": []}
         self.dump(manifest(targets=[target]))
         self.assert_refused("Native: target type binary is not permitted")
+
+
+class FuzzManifestTests(TripwireTestCase):
+    """Fuzz/, the harness's package, held to the same list of what a target may hold."""
+
+    def setUp(self):
+        super().setUp()
+        os.makedirs(self.path("Fuzz"))
+        for name in ("Package.swift", "Package.resolved"):
+            shutil.copy(os.path.join(support.ROOT, "Fuzz", name), self.path("Fuzz", name))
+        self.fuzz()
+
+    def fuzz(self, target=None, **changes):
+        harness = {"name": "WatchwordFuzz", "type": "executable", "dependencies": [], "settings": [], **(target or {})}
+        document = {"dependencies": [{"fileSystem": [{"identity": "watchword", "path": self.scratch}]}],
+                    "products": [{"name": "WatchwordFuzz", "targets": ["WatchwordFuzz"], "type": {"executable": None}}],
+                    "swiftLanguageVersions": ["6"], "targets": [harness], **changes}
+        self.write("fuzz.json", json.dumps(document))
+
+    def run_script(self, *arguments):
+        return self.run_process(["bash", SCRIPT, *arguments], STUB_MANIFEST=self.path("manifest.json"),
+                                STUB_FUZZ_MANIFEST=self.path("fuzz.json"))
+
+    def test_the_harness_as_the_repository_has_it_passes(self):
+        self.assert_passes()
+
+    def test_its_target_holds_no_setting_and_nothing_unknown(self):
+        for setting in ManifestTests.SETTINGS[:3]:
+            with self.subTest(setting=setting):
+                self.fuzz({"settings": [setting]})
+                self.assert_refused("WatchwordFuzz: setting " + next(iter(setting["kind"])))
+        self.fuzz({"resources": [{"path": "x"}]})
+        self.assert_refused("WatchwordFuzz: resources is not permitted")
+        self.fuzz(pkgConfig="sqlite3")
+        self.assert_refused("the package: pkgConfig is not permitted")
+        self.fuzz({"type": "system"})
+        self.assert_refused("WatchwordFuzz: target type system is not permitted")
+
+
+class SystemLibraryTests(TripwireTestCase):
+    """One system library, `CSQLite`, for SecureMemory on Linux (ADR 0012, D3): any widening of that is refused."""
+
+    LINUX = {"platformNames": ["linux"]}
+
+    def package(self, library=None, dependency=None, others=(), **changes):
+        """The manifest with CSQLite as Package.swift has it, `library` laid over it, `dependency` in place of
+        SecureMemory's on it, and other targets beside them."""
+        sqlite = {"name": "CSQLite", "type": "system", "pkgConfig": "sqlite3", "dependencies": [], "settings": [],
+                  **(library or {})}
+        used = dependency or {"target": ["CSQLite", self.LINUX]}
+        memory = {"name": "SecureMemory", "type": "regular", "dependencies": [used], "settings": []}
+        products = [{"name": "SecureMemory", "targets": ["SecureMemory"], "type": {"library": ["automatic"]}}]
+        self.dump(manifest(targets=[sqlite, memory, *others], **{"products": products, **changes}))
+
+    def test_the_one_allowed_passes(self):
+        self.package()
+        self.assert_passes()
+        self.package(dependency={"byName": ["CSQLite", self.LINUX]})
+        self.assert_passes()
+
+    def test_another_system_library_or_another_kind_of_csqlite_is_refused(self):
+        other = {"name": "CZlib", "type": "system", "pkgConfig": "sqlite3", "dependencies": [], "settings": []}
+        self.package(others=[other])
+        self.assert_refused("CZlib: target type system is not permitted")
+        for kind in ("regular", "binary", "test", "macro"):
+            with self.subTest(kind=kind):
+                self.package(library={"type": kind})
+                self.assert_refused(f"CSQLite: target type {kind} is not permitted")
+
+    def test_what_it_names_is_fixed(self):
+        for change, expected in (
+            ({"pkgConfig": "sqlcipher"}, "a system library takes pkgConfig sqlite3 and no providers"),
+            ({"pkgConfig": None}, "a system library takes pkgConfig sqlite3 and no providers"),
+            ({"providers": [{"apt": [["libsqlite3-dev"]]}]}, "a system library takes pkgConfig sqlite3 and no providers"),
+            ({"path": "Elsewhere"}, "custom path/sources are not permitted"),
+            ({"dependencies": [{"byName": ["WatchwordModel", None]}]}, "a system library depends on nothing"),
+        ):
+            with self.subTest(change=change):
+                self.package(library=change)
+                self.assert_refused("CSQLite: " + expected)
+
+    def test_only_secure_memory_on_linux_may_use_it(self):
+        expected = "only SecureMemory may depend on CSQLite, and on Linux only"
+        for form in ("target", "byName"):
+            for condition in (None, {"platformNames": ["macos"]}, {"platformNames": ["linux", "macos"]},
+                              {"platformNames": ["linux"], "config": "debug"}, {"platformNames": []}):
+                with self.subTest(form=form, condition=condition):
+                    self.package(dependency={form: ["CSQLite", condition]})
+                    self.assert_refused("SecureMemory: " + expected)
+            for kind in ("regular", "test"):
+                with self.subTest(form=form, kind=kind):
+                    user = {"name": "Other", "type": kind, "dependencies": [{form: ["CSQLite", self.LINUX]}], "settings": []}
+                    self.package(others=[user])
+                    self.assert_refused("Other: " + expected)
+
+    def test_no_product_offers_it(self):
+        products = [{"name": "Database", "targets": ["SecureMemory", "CSQLite"], "type": {"library": ["automatic"]}}]
+        self.package(products=products)
+        self.assert_refused("product Database offers CSQLite")
 
 
 class CheckoutsOptionTests(TripwireTestCase):
