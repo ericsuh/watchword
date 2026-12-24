@@ -912,9 +912,9 @@ package that depends on this one.
   - *One environment, sourced everywhere.* A helper under `mise-tasks/` builds the directory and prints the
     environment (`PKG_CONFIG_PATH`, the run-path flag); every task and script that builds the root package on Linux
     sources it: `build`, `test`, `test:adversarial`, `build:strict`, `test:long`, `test:mutate`, `rerun.sh`, `fuzz`
-    (the `Fuzz/` package depends on the root by path) and `cloud-setup.sh`'s warm-up build (`:376`). A
+    (the `Fuzz/` package depends on the root by path) and `cloud-setup.sh`'s warm-up build. A
     `test:scripts` case lists the scripts that run `swift build` or `swift test` and fails on one that does not
-    source it. `cloud-verify.sh`'s plain-`swift` fallback (`:118-123`) exists for a session where mise does not work,
+    source it. `cloud-verify.sh`'s plain-`swift` fallback exists for a session where mise does not work,
     which from slice 3 is a session without conda's SQLite, where no build could pass: from slice 3 it stops instead,
     with the instruction to run `mise install conda:libsqlite` (and its `test:scripts` case says so); it never links
     the system SQLite.
@@ -1029,19 +1029,19 @@ as the Linux analogue**: it has no biometric or lock model, so the session's qui
   the bracketed number); with one, that Xcode reports exactly the version the comment records, so an Xcode bump without
   a Linux bump fails either way, and a stale comment does too. The Linux leg asserts that its own `swift --version`
   reports the pin exactly (swift.org names a `.0` release by two numbers, `swift-6.4-RELEASE`), and that the `swift` on
-  `PATH` is the one `mise which swift` names: a runner's image may carry the same release, checked by nobody. A cloud
-  session disables mise's Swift, and there only the release is compared. `audit:mise-lock` refuses a fallback comment
-  whose major and minor differ from the pin's, or that names the pin itself. `.swift-version`, the toolchain cloud
-  sessions install, follows the same rule, checked by `audit:mise-lock` below.
+  `PATH` is the one `mise which swift` names: a runner's image may carry the same release, checked by nobody.
+  `cloud-verify.sh` asks a cloud session the same of its own `PATH`, which a task cannot see: `mise run` puts mise's
+  tools first. `audit:mise-lock` refuses a fallback comment
+  whose major and minor differ from the pin's, or that names the pin itself. `.swift-version`, for tools that read it,
+  follows the same rule, checked by `audit:mise-lock` below.
 - mise's core `swift` backend verifies swift.org's detached signature with a key bundle compiled into mise
   (`src/plugins/core/swift.rs:127-137` at v2026.9.11). swift.org publishes no checksum, so `mise lock` records the URL
   only (`swift.rs:361-367`), and the first install adds a **BLAKE3** checksum (`checksum = "blake3:…"`, probed; not
   SHA-256). A URL-only entry installs under `MISE_LOCKED=1` with no hash check at all (probed: "generate checksum",
   lock unchanged), so the checksum protects only once committed; a wrong one, or an entry for another
   `swift_platform`, is refused (probed). Hence:
-  - **The cross-check.** Whoever bumps the version downloads the tarball once, verifies it as `cloud-setup.sh` does
-    (its single pinned key, `.github/scripts/cloud-setup.sh:191`, and the release the toolchain reports, `:254-268`),
-    computes its BLAKE3 digest (`b3sum`, the BLAKE3 authors' tool; on the bumping machine only, never in CI), and
+  - **The cross-check.** Whoever bumps the version downloads the tarball once, verifies it against Swift's one release key
+    and the release the toolchain reports (`07-supply-chain.md` §3.3 names the key and the steps), computes its BLAKE3 digest (`b3sum`, the BLAKE3 authors' tool; on the bumping machine only, never in CI), and
     compares it with the `blake3:` value the first `mise install` wrote. Both digests and the commands go in the pull
     request; the lock is committed only if they agree. From then on `MISE_LOCKED=1` installs are hash-checked.
   - **A tripwire for the checksum**: `mise run audit:mise-lock` refuses a `mise.lock` in which an
@@ -1056,42 +1056,30 @@ as the Linux analogue**: it has no biometric or lock model, so the session's qui
   macOS entries for both tools, despite `os = ["linux"]` (probed: conda's `osx-arm64` package, and swift.org's `.pkg`,
   which mise installs with no signature check, `swift.rs:74-93`). So the bump command is per tool:
   - `mise lock --platform macos-arm64,linux-x64 <tool>` for `gh` and, on a Mac, `xcodegen`;
-  - on Linux, `MISE_DISABLE_TOOLS=xcodegen mise lock --platform linux-x64 swift`, and the same for `conda:libsqlite`
-    (this form wrote only Linux entries for both, probed). The variable replaces a cloud session's own value, which
-    names `swift`: with that, `mise lock` writes nothing and exits 0, and `mise install swift` installs the newest
-    release although `MISE_LOCKED=1` is set (both probed). `mise lock` is silent in the same way for any tool mise does
-    not list on the machine, `xcodegen` on Linux among them (probed).
+  - on Linux, `mise lock --platform linux-x64 swift`, and the same for `conda:libsqlite` (this form wrote only Linux
+    entries for both, probed). `mise lock` writes nothing and exits 0 for any tool mise does not list on the machine,
+    `xcodegen` on Linux among them (probed).
 
   `CLAUDE.md` and `07-supply-chain.md` §3.3 give both forms. The audit above refuses any other platform's entry for the
   two Linux tools, and its message prints the per-tool commands, so a bump made without naming a tool fails with the fix
   in the error. The macOS package leg asserts that `mise ls --current` lists no `swift`.
 - On macOS the tool is filtered out: there the compiler that builds the package is Xcode's.
-- **Cloud sessions keep their own Swift, and take SQLite from mise.** `cloud-setup.sh` installs mise's tools with
-  `MISE_DISABLE_TOOLS="$MISE_LINUX_DISABLED_TOOLS"` (`xcodegen,swift`), so a
-  session keeps the toolchain `cloud-setup.sh` verified against its pinned key and never downloads another (about
-  2.8 GB extracted, inside a 120-second budget). That covers only the setup script's own install: a later `mise run`
-  in the session installs a tool it finds missing unless told not to. **The mechanism is the environment variable**,
-  because a set variable replaces mise's `disable_tools` setting rather than merging with it (probed: with
-  `MISE_DISABLE_TOOLS=xcodegen` in the environment and `disable_tools = ["xcodegen", "swift"]` in mise's
-  configuration, mise reported `["xcodegen"]` and listed `swift`). Four places set it. Three serve cloud sessions and
-  say `xcodegen,swift`: `cloud-setup.sh`'s `MISE_LINUX_DISABLED_TOOLS`,
-  `cloud-verify.sh`'s default, and the session environment's `MISE_DISABLE_TOOLS` in `09-cloud-sessions.md`
-  §2's table; a `test:scripts` case holds the three equal. **The fourth keeps `xcodegen` alone**:
-  `.github/scripts/install-mise.sh` writes `MISE_DISABLE_TOOLS=xcodegen` to `$GITHUB_ENV` on CI's Linux runners, and the
-  `linux` job needs mise's Swift, so adding `swift` there would break it; a `test:scripts` case asserts that the value
-  it writes does not name `swift`, and a comment beside it says why it differs from the cloud scripts. A setup script is
-  not given the environment's variables (`09-cloud-sessions.md` §2), so an environment whose table still says `xcodegen`
-  alone keeps it; `cloud-verify.sh` warns, and refuses to run a mise task, when the session's `MISE_DISABLE_TOOLS` lacks
-  `swift`. Slice 3 installs `conda:libsqlite` there too, since every Linux build path needs its directory (D3), and
-  states the exposure that brings (Residual risks). Both slices update `cloud-setup.sh`'s `test:scripts` cases and
-  `docs/09-cloud-sessions.md`.
+- **Cloud sessions take Swift and SQLite from mise too.** `cloud-setup.sh` runs `mise install` in the checkout with
+  `MISE_LOCKED=1`, so a session builds with the archive CI's `linux` job builds with, and a session that cannot have
+  it gets no Swift and a note saying so; there is no other installer. It links the four drivers into `/usr/local/bin`,
+  since the session's shell activates nothing. The install takes about 20 seconds (1.1 GB down, 3.5 GB extracted).
+  **A tool for one platform says so in `mise.toml`** (`swift` for Linux, `xcodegen` for macOS), so no place sets
+  `MISE_DISABLE_TOOLS`: a variable replaces mise's setting whole, a setup script is not given the environment's
+  variables, and with a value naming `swift`, `mise install swift` installs the newest release although `MISE_LOCKED=1`
+  is set (probed). Slice 3 installs `conda:libsqlite` there too, since every Linux build path needs its directory (D3),
+  and states the exposure that brings (Residual risks).
 
 *Why.* Tools reach CI only through mise with a lock entry (`07-supply-chain.md` §3.3), and the same pin then serves a
 developer's Linux machine and CI.
 
-*Rejected.* **A repository script over the tarball** (cloud-setup.sh's verification, factored out): the strongest
-provenance (one pinned fingerprint, the release check), but a second installer beside mise; it remains the check the
-first install is held to. **A `swift:<version>-noble` container pinned by digest**: `yaml-audit.py actions` audits
+*Rejected.* **A repository script over the tarball**, checking one pinned fingerprint and the release at every
+install: a second installer beside mise, for a check that the digest makes stricter; it remains what a bump is held to
+before its digest is committed. **A `swift:<version>-noble` container pinned by digest**: `yaml-audit.py actions` audits
 `uses:` only, so a `container:` digest would be checked by nothing, and the image's whole contents join the trust
 base. **The runner's preinstalled Swift**: unpinned, drifts with image updates, and need not be the Swift Xcode
 ships.
@@ -1542,7 +1530,7 @@ no reason for a compiler conditional (D8.1); check `Analyze (swift)` on each sli
 2. **CI on Linux** (built). mise Swift at Xcode 27's version (D5), locked for `linux-x64` only, with the BLAKE3
    cross-check recorded in its pull request; `audit:mise-lock`; the `plan`, `linux` and `scripts` jobs and the rule for
    leaving a Mac job out (D6); the Mac jobs folded into two; `test:scripts`' two compiler flags; `ci:swift-version` on
-   both platforms; `MISE_DISABLE_TOOLS` as D5 has it. The package tests on Linux are the code as it is then (the SQLite
+   both platforms. The package tests on Linux are the code as it is then (the SQLite
    suites still compiled out), so CI lands before the restructure and guards it.
 3. **SQLite on Linux.** mise `libsqlite` (also in cloud sessions), `CSQLite`, the isolated library directory and the
    helper every Linux build path sources (with its `test:scripts` check), the isolated `sqlite3.h`, the unconditional

@@ -1,20 +1,16 @@
-""".github/scripts/cloud-setup.sh, run as it is against stand-ins for `curl`, `gpg`, `apt-get` and `mise`, with every path
-it writes moved below a scratch directory (WATCHWORD_SETUP_TEST_ROOT).
+""".github/scripts/cloud-setup.sh, run as it is from a scratch checkout against stand-ins for `curl`, `apt-get`, `mise` and
+the toolchain, with every path outside the checkout moved below a scratch directory (WATCHWORD_SETUP_TEST_ROOT).
 
-The script runs as root on the VM that holds a cloud session's checkout, so which toolchain it will install is a
-security decision. It verified the release tarball against a pinned key, and then answered a failed verification by
-running a second installer, swiftly, that it downloads from an unversioned URL and checks in no way: the check could
-be failed on purpose to reach the path that has none (docs/06-adversarial-review.md Z106). The tests hold what it does
-now: a download that does not verify ends the attempt, and swiftly is fetched and run only when the tarball could not
-be had at all and the person opted in."""
+The script runs as root on the VM that holds a cloud session's checkout, so which toolchain it installs is a security
+decision. The rule (docs/07-supply-chain.md §3.3): the archive mise.lock names, installed by mise with MISE_LOCKED=1, or
+none, and a session that has none is told so. An earlier version answered a download that did not verify by running an
+installer nothing checked (docs/06-adversarial-review.md Z106)."""
 
-import io
-import json
+import hashlib
 import os
 import re
 import shutil
 import sys
-import tarfile
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -22,351 +18,258 @@ import support  # noqa: E402
 import test_required_checks  # noqa: E402
 
 SCRIPT = os.path.join(support.ROOT, ".github", "scripts", "cloud-setup.sh")
+VERIFY = os.path.join(support.ROOT, ".github", "scripts", "cloud-verify.sh")
+RUNBOOK = os.path.join(support.ROOT, "docs", "09-cloud-sessions.md")
 # The system tools the script calls, linked into the scratch `bin` so that PATH can be that directory alone: whether
 # `swift` is found afterwards then depends on what the script installed, not on the machine running the test.
 # Each is taken from the system's own directories, never from the caller's PATH: what comes first there can be a
 # wrapper that needs the caller's PATH to find the real tool (a hosted session's `rm` guard runs "the next rm on PATH",
 # and under this PATH that is itself, so every `rm` failed with "command not found"; mise shims and Homebrew's gnubin
 # are others), which tests the machine running the test, not the script. The VM runs the script with these.
-TOOLS = "bash sh mkdir tee date grep tr awk tar gzip tail find sort uname ln chmod rm sed dirname cat cp mv head".split()
+TOOLS = "bash sh mkdir tee date awk tar gzip tail ln chmod rm sed dirname cat cp install".split()
 SYSTEM_PATH = os.pathsep.join(("/usr/bin", "/bin", "/usr/sbin", "/sbin"))
 
-# curl [options] [-o <file>] <url>: answers by what the address is for, as $STUB_CURL says ({kind: "fail" | file to
-# serve}), and writes "curl <kind>" to $STUB_LOG. A kind that is not mentioned is served a few bytes.
-FAKE_CURL = r'''#!/usr/bin/env python3
-import json, os, shutil, sys
-arguments = sys.argv[1:]
-address = arguments[-1]
-if "swiftly" in address:
-    kind = "swiftly"
-elif address.endswith(".sig"):
-    kind = "signature"
-elif "all-keys" in address:
-    kind = "keys"
-elif address.endswith(".tar.gz"):
-    kind = "tarball"
-else:
-    kind = "other"
-probe = "-o" not in arguments
-with open(os.environ["STUB_LOG"], "a", encoding="utf-8") as log:
-    log.write(f"curl {kind}{' (probe)' if probe else ''} {address}\n")
-answer = json.loads(os.environ.get("STUB_CURL", "{}")).get(kind, "")
-if answer == "fail":
-    sys.exit(22)
-if not probe:
-    target = arguments[arguments.index("-o") + 1]
-    if answer:
-        shutil.copy(answer, target)
-    else:
-        with open(target, "w", encoding="utf-8") as handle:
-            handle.write("stand-in\n")
+# curl … -o <file> <url>: serves $STUB_ARCHIVE, or fails for an address that contains $STUB_REFUSED.
+FAKE_CURL = r'''#!/bin/sh
+for last; do :; done
+echo "curl $last" >> "$STUB_LOG"
+case "$last" in *"${STUB_REFUSED:-no such address}"*) exit 22 ;; esac
+while [ "$1" != "-o" ]; do shift; done
+cp "$STUB_ARCHIVE" "$2"
 '''
 
-# gpg --import … / gpg --status-fd 1 --verify <signature> <file>: reports a good signature by the key whose
-# fingerprint is $STUB_SIGNER, or a bad signature when that is "bad".
-FAKE_GPG = r'''#!/usr/bin/env python3
-import os, sys
-if "--verify" not in sys.argv:
-    sys.exit(0)
-signer = os.environ["STUB_SIGNER"]
-if signer == "bad":
-    print("[GNUPG:] BADSIG EF80A866B47A981F Swift 6.x Release Signing Key <swift-infrastructure@forums.swift.org>")
-    sys.exit(1)
-print("[GNUPG:] NEWSIG")
-print("[GNUPG:] GOODSIG 0123456789ABCDEF A signing key")
-print(f"[GNUPG:] VALIDSIG {'A' * 40} 2026-09-01 1788220800 0 4 0 1 10 00 {signer}")
-'''
-
-FAKE_SWIFT = "#!/bin/sh\necho 'Swift version 6.4 (swift-6.4-RELEASE)'\necho 'Target: a stand-in'\n"
-
-# What swiftly does that the script relies on: `init` moves the binary into its own bin directory, and `install`
-# leaves a toolchain under ~/.local/share/swiftly/toolchains.
-FAKE_SWIFTLY = r"""#!/bin/sh
-echo "swiftly $*" >> "$STUB_LOG"
-home="$HOME/.local/share/swiftly"
-case "$1" in
-  init)
-    mkdir -p "$home/bin" && cp "$0" "$home/bin/swiftly" && rm -f "$0"
-    ;;
-  install)
-    mkdir -p "$home/toolchains/$2/usr/bin"
-    printf '#!/bin/sh\necho "Swift version %s (a stand-in, from swiftly)"\n' "$2" > "$home/toolchains/$2/usr/bin/swift"
-    chmod +x "$home/toolchains/$2/usr/bin/swift"
-    ;;
+# mise, as far as the script uses it: each call is logged with the settings it ran under. $STUB_FAILS names the tool
+# whose install fails; `install swift` leaves a toolchain, and `which swift` names it if it is there.
+FAKE_MISE = r'''#!/bin/sh
+echo "mise [locked=$MISE_LOCKED disabled=${MISE_DISABLE_TOOLS-unset} in=$PWD] $*" >> "$STUB_LOG"
+swift="$HOME/.local/share/mise/installs/swift/6.4.0/bin"
+case "$*" in
+  --version) echo "${STUB_MISE_VERSION:-0.0.0} linux-x64 (a stand-in)" ;;
+  "install swift")
+    if [ "$STUB_FAILS" = swift ]; then echo "Checksum mismatch for file swift.tar.gz"; exit 1; fi
+    mkdir -p "$swift"
+    for tool in swift swiftc swift-format sourcekit-lsp clang; do
+      printf '#!/bin/sh\necho "%s $*" >> "$STUB_LOG"\necho "Swift version 6.4 (swift-6.4-RELEASE)"\n' "$tool" > "$swift/$tool"
+      chmod +x "$swift/$tool"
+    done ;;
+  install) [ "$STUB_FAILS" != swift ] || { echo "a refused Swift is asked for again" >> "$STUB_LOG"; exit 1; }
+    [ "$STUB_FAILS" != gh ] || { echo "gh: 403 Forbidden"; exit 1; } ;;
+  "which swift") [ -x "$swift/swift" ] || exit 1; echo "$swift/swift" ;;
 esac
-"""
+'''
+
+DRIVERS = ["sourcekit-lsp", "swift", "swift-format", "swiftc"]
 
 
-def archive(path, member, text):
-    """A .tar.gz at path holding one executable file."""
-    data = text.encode()
-    with tarfile.open(path, "w:gz") as tar:
-        info = tarfile.TarInfo(member)
-        info.size, info.mode = len(data), 0o755
-        tar.addfile(info, io.BytesIO(data))
-    return path
+def text_of(path):
+    with open(path, encoding="utf-8") as handle:
+        return handle.read()
 
 
 class CloudSetupTests(support.ScriptTestCase):
     def setUp(self):
         super().setUp()
-        with open(SCRIPT, encoding="utf-8") as handle:
-            self.pinned_key = re.search(r'^readonly SWIFT_SIGNING_KEY="([0-9A-F]{40})"$', handle.read(), re.M).group(1)
+        self.script = text_of(SCRIPT)
+        self.version = re.search(r'^readonly MISE_VERSION="([0-9.]+)"$', self.script, re.M).group(1)
         for tool in TOOLS:
             found = shutil.which(tool, path=SYSTEM_PATH)
             if not found:
                 self.fail(f"{tool} is not in {SYSTEM_PATH}; the script needs it")
             os.symlink(found, os.path.join(self.bin, tool))
+        # macOS has neither under these names; what the script needs of them is this much.
+        self.install("timeout", '#!/bin/sh\nshift\nexec "$@"\n')
+        self.install("sha256sum", f"#!/bin/sh\nexec {sys.executable} -I -B {self.write('sum.py', SUM)}\n")
         self.install("curl", FAKE_CURL)
-        self.install("gpg", FAKE_GPG)
         self.install("apt-get", "#!/bin/sh\nexit 0\n")
-        self.install("mise", "#!/bin/sh\necho '2026.9.11 linux-x64 (a stand-in)'\n")
+        self.install("mise", FAKE_MISE)
         self.root = self.path("machine")
-        for directory in ("tmp", "var/log", "usr/local/bin", "etc/profile.d", "opt", "root", "home"):
+        for directory in ("tmp", "var/log", "usr/local/bin", "etc/profile.d", "root", "home"):
             os.makedirs(os.path.join(self.root, directory))
-        self.tarball = archive(self.path("swift.tar.gz"), "swift-6.4.0-RELEASE-ubuntu24.04/usr/bin/swift", FAKE_SWIFT)
-        self.swiftly = archive(self.path("swiftly.tar.gz"), "swiftly", FAKE_SWIFTLY)
         self.write("stub.log", "")
 
-    def setup(self, signer=None, opt_in=None, **curl):
-        """Runs the script. curl: what each kind of address answers, beyond the tarball and swiftly archives."""
-        answers = {"tarball": self.tarball, "swiftly": self.swiftly, **curl}
-        environment = {
+    def setup(self, script=None, **environment):
+        path = self.write("somewhere/watchword/.github/scripts/cloud-setup.sh", script or self.script)
+        result = self.run_process([shutil.which("bash"), path], **{
             "PATH": self.bin + os.pathsep + os.path.join(self.root, "usr", "local", "bin"),
             "HOME": os.path.join(self.root, "home"),
             "WATCHWORD_SETUP_TEST_ROOT": self.root,
             "STUB_LOG": self.path("stub.log"),
-            "STUB_CURL": json.dumps(answers),
-            "STUB_SIGNER": signer or self.pinned_key,
-        }
-        if opt_in is not None:
-            environment["WATCHWORD_ALLOW_UNVERIFIED_SWIFTLY"] = opt_in
-        os.makedirs(self.path("empty"), exist_ok=True)
-        result = self.run_process([shutil.which("bash"), SCRIPT], **environment)
+            "STUB_MISE_VERSION": self.version, **environment})
         # The hosting starts no session after a setup script that fails, so the script reports and exits 0.
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.checkout = self.path("somewhere", "watchword")
         return result.stdout
 
-    def requests(self):
-        return self.read("stub.log")
-
-    def installed(self, *parts):
-        return os.path.exists(os.path.join(self.root, *parts))
+    def linked(self):
+        return sorted(os.listdir(os.path.join(self.root, "usr", "local", "bin")))
 
     def note(self):
         path = os.path.join(self.root, "root", ".claude", "CLAUDE.md")
-        if not os.path.exists(path):
-            return ""
-        with open(path, encoding="utf-8") as handle:
-            return handle.read()
+        return text_of(path) if os.path.exists(path) else ""
 
-    def assert_nothing_installed(self, output):
-        self.assertFalse(self.installed("opt", "swift", "usr", "bin", "swift"))
-        self.assertFalse(self.installed("home", ".local", "share", "swiftly"))
-        self.assertFalse(self.installed("usr", "local", "bin", "swift"))
+    def assert_no_swift(self, output):
+        self.assertEqual([name for name in self.linked() if name != "mise"], [])
         self.assertIn("FAILURE: no working Swift toolchain", output)
-        self.assertIn("could not install a Swift toolchain", self.note())
+        self.assertNotIn("SUCCESS", output)
+        self.assertEqual(self.note().count("could not install the Swift toolchain"), 1)
+        self.assertIn("possible tampering", self.note())
+        self.assertIn("Do not install a toolchain from any other source", self.note())
 
-    def assert_swiftly_untouched(self):
-        self.assertNotIn("curl swiftly", self.requests())
-        self.assertNotIn("swiftly init", self.requests())
-        self.assertNotIn("swiftly install", self.requests())
-
-    def test_a_tarball_signed_by_the_pinned_key_is_installed(self):
+    def test_mise_s_locked_swift_is_installed_and_its_drivers_linked(self):
         output = self.setup()
-        self.assertIn(f"signature verified against {self.pinned_key}", output)
-        self.assertIn("tarball produced a toolchain", output)
         self.assertIn("SUCCESS: swift is on PATH", output)
-        self.assertTrue(self.installed("opt", "swift", "usr", "bin", "swift"))
-        self.assertTrue(os.path.islink(os.path.join(self.root, "usr", "local", "bin", "swift")))
-        self.assertNotIn("watchword-cloud-setup:begin", self.note())
+        self.assertEqual(self.linked(), DRIVERS, "the toolchain's clang must not shadow the system's")
+        self.assertEqual(self.note(), "")
+        log = self.read("stub.log")
+        self.assertNotIn("curl", log, "the pinned mise was there")
+        self.assertIn("swift build --build-tests", log)
+        self.assertLess(log.index("] trust"), log.index("] install swift"))
+        self.assertLess(log.index("] install swift"), log.index("] install\n"), "no other tool's failure can cost it")
 
-    def test_another_release_signed_by_the_same_key_is_not_the_one_asked_for(self):
-        """The signature says who made the tarball, not which release it is, so
-        whoever serves the download could answer the request for 6.4.0 with any older toolchain the key ever signed,
-        known faults included."""
-        for reported in ("Swift version 6.0.3 (swift-6.0.3-RELEASE)", "Swift version 6.4.10 (swift-6.4.10-RELEASE)",
-                         "Swift version 6.4.1 (swift-6.4.1-RELEASE)", "Swift version 6.3 (swift-6.3-RELEASE)", ""):
-            with self.subTest(reported=reported):
-                self.setUp()
-                older = f"#!/bin/sh\necho '{reported}'\n"
-                tarball = archive(self.path("older.tar.gz"), "swift-6.4.0-RELEASE-ubuntu24.04/usr/bin/swift", older)
-                output = self.setup(opt_in="1", tarball=tarball)
-                self.assertIn(f"signature verified against {self.pinned_key}", output)
-                self.assertIn("is not Swift 6.4.0", output)
-                self.assertIn("REFUSING to try another install method", output)
-                self.assert_swiftly_untouched()
-                self.assert_nothing_installed(output)
-                self.assertIn("possible tampering", self.note())
+    def test_every_mise_command_is_locked_and_runs_in_the_checkout(self):
+        """Unlocked, mise installs what mise.toml names at whatever checksum the server's file has. A MISE_DISABLE_TOOLS
+        that names swift, which sessions once had to set, makes `mise install swift` ignore pin and lock."""
+        self.setup(MISE_DISABLE_TOOLS="xcodegen,swift", MISE_LOCKED="0")
+        calls = [line for line in self.read("stub.log").splitlines() if line.startswith("mise") and "--version" not in line]
+        self.assertGreaterEqual(len(calls), 4)
+        for call in calls:
+            self.assertTrue(call.startswith(f"mise [locked=1 disabled=unset in={self.checkout}] "), call)
 
-    def test_the_first_release_of_a_minor_version_names_itself_by_two_numbers(self):
-        """6.4.0's toolchain says `swift-6.4-RELEASE`; one that says all three is as good."""
-        for reported in ("Swift version 6.4 (swift-6.4-RELEASE)", "Swift version 6.4.0 (swift-6.4.0-RELEASE)"):
-            with self.subTest(reported=reported):
-                self.setUp()
-                tarball = archive(self.path("same.tar.gz"), "swift-6.4.0-RELEASE-ubuntu24.04/usr/bin/swift",
-                                  f"#!/bin/sh\necho '{reported}'\n")
-                self.assertIn("SUCCESS: swift is on PATH", self.setup(tarball=tarball))
-
-    def test_swiftly_is_not_even_fetched_when_the_tarball_works(self):
-        """Finding: the unverified installer was downloaded on every run, used or not."""
-        self.setup()
-        self.assert_swiftly_untouched()
-        self.setup(opt_in="1")
-        self.assert_swiftly_untouched()
-
-    def test_a_failed_verification_stops_and_tries_nothing_else(self):
-        """Finding: "SIGNATURE VERIFICATION FAILED" was followed by "installing via swiftly"."""
-        cases = {
-            "signed by another key of the bundle": {"signer": "B" * 40},
-            "a bad signature": {"signer": "bad"},
-            "no signature to fetch": {"signature": "fail"},
-            "no key bundle to fetch": {"keys": "fail"},
-        }
-        for name, options in cases.items():
-            for opt_in in (None, "1"):
-                with self.subTest(case=name, opt_in=opt_in):
-                    self.setUp()
-                    output = self.setup(opt_in=opt_in, **options)
-                    self.assertIn("SIGNATURE VERIFICATION FAILED; discarding the download", output)
-                    self.assertIn("REFUSING to try another install method", output)
-                    self.assert_swiftly_untouched()
-                    self.assert_nothing_installed(output)
-                    self.assertIn("possible tampering", self.note())
-                    self.assertFalse(self.installed("tmp", "watchword-cloud-setup", "swift.tar.gz"))
-
-    def test_an_unavailable_tarball_does_not_reach_swiftly_unasked(self):
-        for value in (None, "", "0", "yes", "true", " 1"):
-            with self.subTest(opt_in=value):
-                self.setUp()
-                output = self.setup(opt_in=value, tarball="fail")
-                self.assertIn("tarball URL not available", output)
-                self.assertIn("NOT falling back to swiftly", output)
-                self.assert_swiftly_untouched()
-                self.assert_nothing_installed(output)
-                # A setup script is not given the variables saved on a cloud environment, so the note must not
-                # send the person there (found by the review of this change).
-                self.assertIn("export WATCHWORD_ALLOW_UNVERIFIED_SWIFTLY=1", self.note())
-                self.assertIn("above the setup script", self.note())
-                self.assertNotIn("the environment sets", self.note())
-                self.assertNotIn("possible tampering", self.note())
-
-    def test_an_unavailable_tarball_reaches_swiftly_when_the_person_opted_in(self):
-        output = self.setup(opt_in="1", tarball="fail")
-        self.assertIn("installing via swiftly, which this script cannot verify", output)
-        requests = self.requests()
-        self.assertIn("curl swiftly", requests)
-        self.assertIn("swiftly init --assume-yes", requests)
-        self.assertIn("swiftly install 6.4.0 --assume-yes --use", requests)
-        self.assertIn("swiftly produced a toolchain", output)
-        self.assertIn("SUCCESS: swift is on PATH", output)
-        self.assertTrue(self.installed("home", ".local", "share", "swiftly", "toolchains", "6.4.0", "usr", "bin", "swift"))
-        self.assertFalse(self.installed("opt", "swift", "usr", "bin", "swift"))
-
-    def test_the_opt_in_is_a_line_above_the_pasted_script(self):
-        """The setup field holds the script's text; the opt-in is one `export` line in front of it."""
-        with open(SCRIPT, encoding="utf-8") as handle:
-            pasted = self.write("setup-field.sh", "export WATCHWORD_ALLOW_UNVERIFIED_SWIFTLY=1\n" + handle.read())
-        answers = {"tarball": "fail", "swiftly": self.swiftly}
-        environment = {
-            "PATH": self.bin + os.pathsep + os.path.join(self.root, "usr", "local", "bin"),
-            "HOME": os.path.join(self.root, "home"),
-            "WATCHWORD_SETUP_TEST_ROOT": self.root,
-            "STUB_LOG": self.path("stub.log"),
-            "STUB_CURL": json.dumps(answers),
-            "STUB_SIGNER": self.pinned_key,
-        }
-        result = self.run_process([shutil.which("bash"), pasted], **environment)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("swiftly produced a toolchain", result.stdout)
-        self.assertIn("swiftly install 6.4.0 --assume-yes --use", self.requests())
-
-    def test_a_swiftly_that_cannot_be_fetched_installs_nothing(self):
-        output = self.setup(opt_in="1", tarball="fail", swiftly="fail")
-        self.assertIn("swiftly download FAILED", output)
-        self.assertIn("FAILURE: no working Swift toolchain", output)
-        self.assertNotIn("swiftly init", self.requests())
-
-    def test_a_toolchain_already_there_downloads_nothing(self):
+    def test_a_swift_that_does_not_install_leaves_none_and_tries_nothing_else(self):
         self.setup()
         self.write("stub.log", "")
-        output = self.setup(tarball="fail", signer="bad")
-        self.assertIn("a toolchain is already present", output)
-        self.assertNotIn("curl tarball", self.requests())
-        self.assert_swiftly_untouched()
+        self.write("machine/etc/profile.d/swift.sh", 'export PATH="/opt/swift/usr/bin:$PATH"\n')
+        note = self.write("machine/root/.claude/CLAUDE.md", "Something of the person's.\n")
+        # As after a bump: the new release's download is refused, and the links are to the old one.
+        output = self.setup(STUB_FAILS="swift")
+        self.assertIn("Checksum mismatch", output, "the log says why")
+        self.assert_no_swift(output)
+        self.assertNotIn("curl", self.read("stub.log"))
+        self.assertNotIn("swift build", self.read("stub.log"))
+        self.assertNotIn("asked for again", self.read("stub.log"))
+        self.assertEqual(os.listdir(os.path.join(self.root, "etc", "profile.d")), [], "an old script's PATH")
+        # The next run that works takes the note away, and neither run anything of the person's own.
+        self.assertTrue(text_of(note).startswith("Something of the person's.\n"))
+        self.assertIn("SUCCESS", self.setup())
+        self.assertEqual(self.note(), "Something of the person's.\n")
+
+    def test_a_toolchain_that_does_not_run_is_none(self):
+        self.install("mise", FAKE_MISE.replace('echo "Swift version 6.4 (swift-6.4-RELEASE)"', "exit 1"))
+        self.assert_no_swift(self.setup())
+
+    def test_another_tool_s_failure_costs_only_that_tool(self):
+        output = self.setup(STUB_FAILS="gh")
+        self.assertIn("SUCCESS: swift is on PATH", output)
+        self.assertIn("WARNING: some of the tools in mise.toml are missing", output)
+        self.assertEqual(self.note(), "")
+
+    def test_apt_s_failure_is_reported_and_costs_nothing_else(self):
+        self.install("apt-get", "#!/bin/sh\necho 'no such package'\nexit 1\n")
+        output = self.setup()
+        self.assertIn("apt dependencies FAILED", output)
+        self.assertIn("no such package", output)
+        self.assertIn("SUCCESS: swift is on PATH", output)
+
+    def test_mise_is_fetched_where_it_is_missing_or_another_release(self):
+        archive = self.archive()
+        with open(archive, "rb") as handle:
+            digest = hashlib.sha256(handle.read()).hexdigest()
+        script = re.sub(r'(?m)^(readonly MISE_SHA256=)"[0-9a-f]{64}"$', rf'\1"{digest}"', self.script)
+        self.install("mise", '#!/bin/sh\n[ "$1" = --version ] || echo "the old mise $*" >> "$STUB_LOG"\necho 0.0.0\n')
+        for refused, fetched in (("", ["mise.jdx.dev"]), ("mise.jdx.dev", ["mise.jdx.dev", "github.com"])):
+            with self.subTest(refused=refused):
+                self.write("stub.log", "")
+                output = self.setup(script, STUB_ARCHIVE=archive,
+                                    STUB_REFUSED=refused or "no such address")
+                self.assertIn("SUCCESS: swift is on PATH", output)
+                self.assertIn("mise", self.linked())
+                self.assertNotIn("the old mise", self.read("stub.log"), "it is first on PATH, and must not run")
+                self.assertEqual(re.findall(r"^curl https://([^/]+)/", self.read("stub.log"), re.M), fetched)
+
+    def test_a_mise_that_is_not_the_pinned_one_installs_nothing(self):
+        """The script's own pin, and an archive that is another file."""
+        for another in (True, False):
+            with self.subTest(another_mise_on_path=another):
+                self.write("stub.log", "")
+                if not another:
+                    os.remove(os.path.join(self.bin, "mise"))
+                output = self.setup(STUB_ARCHIVE=self.archive(), STUB_MISE_VERSION="0.0.0")
+                self.assertEqual(output.count("mise CHECKSUM MISMATCH"), 2)
+                self.assertEqual(self.linked(), [])
+                self.assertNotRegex(self.read("stub.log"), r"mise \[.*\] (trust|install|which)")
+                self.assert_no_swift(output)
+
+    def archive(self):
+        self.write("release/mise/bin/mise", FAKE_MISE)
+        os.chmod(self.path("release", "mise", "bin", "mise"), 0o755)
+        return shutil.make_archive(self.path("mise-release"), "gztar", self.path("release"), "mise")
+
+    def test_the_runbook_s_line_runs_the_script_from_beside_the_checkout(self):
+        """The setup field holds this line alone. A field that fails keeps the session from starting, so it ends well
+        where there is no such checkout too."""
+        line = re.search(r"```sh\n(bash watchword/.*)\n```", text_of(RUNBOOK)).group(1)
+        directory = self.path("field", "watchword", ".github", "scripts")
+        os.makedirs(directory)
+        with open(os.path.join(directory, "cloud-setup.sh"), "w", encoding="utf-8") as handle:
+            handle.write("echo ran; exit 3\n")
+        for folder, printed in (("field", "ran\n"), ("empty", "")):
+            os.makedirs(self.path(folder), exist_ok=True)
+            result = self.run_process(["bash", "-c", f"cd {self.path(folder)} && {{ {line}\n}}"])
+            self.assertEqual((result.returncode, result.stdout), (0, printed), result.stderr)
 
 
-VERIFY = os.path.join(support.ROOT, ".github", "scripts", "cloud-verify.sh")
+# sha256sum --check --quiet -: "<digest>  <file>" on standard input.
+SUM = """import hashlib, sys
+digest, name = sys.stdin.read().split()
+with open(name, "rb") as handle:
+    sys.exit(hashlib.sha256(handle.read()).hexdigest() != digest)
+"""
 
 
-def text_of(*parts):
-    with open(os.path.join(support.ROOT, *parts), encoding="utf-8") as handle:
-        return handle.read()
+class CloudVerifyTests(support.ScriptTestCase):
+    """cloud-verify.sh runs the tasks ci.yml's Linux jobs do, the check of whose Swift it is among them."""
 
-
-class SessionSwiftTests(support.ScriptTestCase):
-    """A session builds with the toolchain cloud-setup.sh verified, never with a second one from mise, and CI's Linux
-    jobs with mise's (ADR 0012, D5). Which it is hangs on one variable, set in four places."""
-
-    def test_the_three_places_for_sessions_name_the_same_tools(self):
-        setup = re.search(r'^readonly MISE_LINUX_DISABLED_TOOLS="([^"]*)"$', text_of(".github", "scripts", "cloud-setup.sh"),
-                          re.M).group(1)
-        verify = re.search(r'MISE_DISABLE_TOOLS="\$\{MISE_DISABLE_TOOLS:-([^}]*)\}"', text_of(
-            ".github", "scripts", "cloud-verify.sh")).group(1)
-        table = re.search(r"^\| `MISE_DISABLE_TOOLS` \| `([^`]*)` \|", text_of("docs", "09-cloud-sessions.md"), re.M).group(1)
-        self.assertEqual(setup, "xcodegen,swift")
-        self.assertEqual([verify, table], [setup, setup])
-
-    def test_the_fallback_version_is_the_pin(self):
-        """cloud-setup.sh uses it only where .swift-version cannot be read."""
-        fallback = re.search(r'^readonly FALLBACK_VERSION="([^"]*)"', text_of(".github", "scripts", "cloud-setup.sh"), re.M)
-        self.assertEqual(fallback.group(1) + "\n", text_of(".swift-version"))
-
-    def verify(self, *arguments, system="Linux", **environment):
+    def verify(self, *arguments, system="Linux", fails="none", mises="bin/swift"):
         self.write("calls.log", "")
         self.write("Package.swift", "")
         self.install("uname", f"#!/bin/sh\necho {system}\n")
-        for tool in ("mise", "swift"):
-            self.install(tool, f'#!/bin/sh\necho "{tool} [$MISE_DISABLE_TOOLS] $*" >> "$CALLS"\n')
+        self.install("swift", '#!/bin/sh\necho "swift $*" >> "$CALLS"\n')
+        self.install("mise", '#!/bin/sh\necho "mise [$MISE_TASK_RUN_AUTO_INSTALL] $*" >> "$CALLS"\n'
+                             f'if [ "$*" = "which swift" ]; then echo "{self.path(mises)}"; [ -e "{self.path(mises)}" ]; exit; fi\n'
+                             f'[ "$2" != "{fails}" ]\n')
         os.makedirs(self.path(".github", "scripts"), exist_ok=True)
         shutil.copy(VERIFY, self.path(".github", "scripts", "cloud-verify.sh"))
         result = self.run_process(["bash", self.path(".github", "scripts", "cloud-verify.sh"), *arguments],
-                                  CALLS=self.path("calls.log"), **environment)
-        return result.stdout + result.stderr, self.read("calls.log")
+                                  CALLS=self.path("calls.log"))
+        return result.returncode, result.stdout + result.stderr, re.findall(
+            r"^mise \[false\] run (.*)$", self.read("calls.log"), re.M)
 
-    def test_a_session_whose_variable_leaves_swift_out_runs_no_mise_task(self):
-        """An environment set up when only `xcodegen` was in the table: mise's Swift would come first in every task."""
-        for value in ("xcodegen", "xcodegen,swiftformat", "gh"):
-            with self.subTest(value=value):
-                output, calls = self.verify("--quick", MISE_DISABLE_TOOLS=value)
-                self.assertNotIn("mise [" + value + "] run", calls)
-                self.assertIn("swift [", calls)
-                self.assertIn(f"warning: MISE_DISABLE_TOOLS is '{value}', which does not name swift", output)
-                self.assertIn("export MISE_DISABLE_TOOLS=xcodegen,swift", output)
-
-    def test_a_session_that_names_swift_or_sets_nothing_runs_the_mise_tasks(self):
-        for environment, value in (({}, "xcodegen,swift"), ({"MISE_DISABLE_TOOLS": ""}, "xcodegen,swift"),
-                                   ({"MISE_DISABLE_TOOLS": "swift,gh"}, "swift,gh")):
-            with self.subTest(environment=environment):
-                output, calls = self.verify("--quick", **environment)
-                self.assertIn(f"mise [{value}] run build", calls)
-                self.assertNotIn("does not name swift", output)
+    def test_a_session_s_swift_must_be_the_locked_one(self):
+        """A snapshot from before a bump, or from before sessions used mise's Swift, still has the old one."""
+        status, output, ran = self.verify("--quick")
+        self.assertEqual((status, ran), (0, ["ci:swift-version", "build", "test", "test:adversarial"]), output)
+        status, output, _ = self.verify("--quick", fails="ci:swift-version")
+        self.assertEqual(status, 1, output)
+        self.assertIn("failed: Swift release", output)
+        # `mise run` puts mise's Swift first on a task's PATH, so ci:swift-version passes whatever the session's is.
+        self.write("installs/swift", "")
+        for mises, said in (("installs/swift", "not the one mise.lock names"), ("no-such/swift", "mise has no swift")):
+            status, output, _ = self.verify("--quick", mises=mises)
+            self.assertEqual(status, 1, output)
+            self.assertIn("failed: session's Swift", output)
+            self.assertIn(said, output)
 
     def test_a_mac_is_not_asked(self):
-        output, calls = self.verify("--quick", system="Darwin")
-        self.assertIn("mise [] run build", calls)
-        self.assertNotIn("does not name swift", output)
+        self.assertNotIn("ci:swift-version", self.verify("--quick", system="Darwin")[2])
 
     def test_a_whole_run_runs_every_gate_a_session_can(self):
-        """Every check of ci.yml's two Linux jobs, and lint: what it leaves out, a session would call verified. Not
-        ci:swift-version, which is about CI's compiler (a session's is checked by cloud-setup.sh)."""
+        """Every check of ci.yml's two Linux jobs, and lint: what it leaves out, a session would call verified."""
         jobs = test_required_checks.workflow()["jobs"]
         tasks = {step["run"].split()[2] for job in ("linux", "scripts") for step in jobs[job]["steps"]
-                 if step.get("run", "").startswith("mise run ")} - {"ci:swift-version"}
-        self.assertIn("audit:mise-lock", tasks)
-        output, calls = self.verify()
-        ran = re.findall(r"^mise \[xcodegen,swift\] run (.*)$", calls, re.M)
-        self.assertEqual(sorted(ran), sorted(tasks | {"lint"}), output)
+                 if step.get("run", "").startswith("mise run ")}
+        self.assertLessEqual({"audit:mise-lock", "ci:swift-version"}, tasks)
+        status, output, ran = self.verify()
+        self.assertEqual((status, sorted(ran)), (0, sorted(tasks | {"lint"})), output)
         self.assertNotIn(": skipped", output)
 
 

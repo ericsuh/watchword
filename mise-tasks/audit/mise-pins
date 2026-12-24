@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 #MISE description="Fail if CI and cloud sessions pin different mise releases or linux-x64 checksums"
 #
-# mise is pinned twice: install-mise.sh for CI runners, and cloud-setup.sh, which is pasted into the cloud environment's
-# setup field and so cannot read a shared file from the checkout. This keeps a bump from updating only one of them; it
+# mise is pinned twice: install-mise.sh for CI runners, and cloud-setup.sh for cloud sessions, which fetches it from
+# another host first. This keeps a bump from updating only one of them; it
 # runs on every pull request (ci.yml's `scripts` job) and in `check`.
 set -euo pipefail
 

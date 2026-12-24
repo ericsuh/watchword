@@ -368,7 +368,7 @@ class MiseLockTests(SwiftPinTestCase):
         result = self.audit(**edits)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertRegex(result.stdout, "::error::.*" + re.escape(text))
-        self.assertIn("MISE_DISABLE_TOOLS=xcodegen mise lock --platform linux-x64 swift", result.stdout)
+        self.assertIn("mise lock --platform linux-x64 swift", result.stdout)
 
     def test_the_repository_s_lock_passes(self):
         result = self.audit()
@@ -451,22 +451,20 @@ class MiseLockTests(SwiftPinTestCase):
         self.assert_found("not a line this audit can read", lock=lambda text: CHECKSUM.sub(
             r'\1checksum = "blake3:' + "0" * 64 + r'"\nchecksum = ""\n', text))
 
-    def test_every_printed_bump_of_swift_leaves_it_enabled(self):
-        """In a cloud session MISE_DISABLE_TOOLS names swift. With that value `mise lock` writes nothing and exits 0, and
-        `mise install swift` installs the newest release under MISE_LOCKED=1 too, so each command sets its own."""
-        found = 0
+    def test_every_printed_bump_names_swift_and_linux_alone(self):
+        """`mise lock` without a tool's name, or for both platforms, writes a macOS entry for swift."""
         for name in (".github/scripts/mise-lock.py", "CLAUDE.md", "docs/07-supply-chain.md",
                      "docs/adr/0012-platform-ports-and-linux-ci-guide.md"):
             with open(os.path.join(support.ROOT, name), encoding="utf-8") as handle:
                 text = re.sub(r"\s+", " ", handle.read())
-            commands = re.findall(r"(\S* ?)(mise lock --platform linux-x64 swift)", text)
             with self.subTest(name=name):
-                self.assertTrue(commands)
-                for before, _ in commands:
-                    self.assertTrue(before.endswith("MISE_DISABLE_TOOLS=xcodegen "), before)
+                self.assertIn("mise lock --platform linux-x64 swift", text)
                 self.assertNotRegex(text, r"mise lock --platform linux-x64 <tool>")
-            found += len(commands)
-        self.assertGreaterEqual(found, 4)
+
+    def test_a_tool_for_one_platform_says_so_in_the_manifest(self):
+        """So that `mise install` works everywhere with no MISE_DISABLE_TOOLS, a variable each place had to get right."""
+        with open(os.path.join(support.ROOT, "mise.toml"), encoding="utf-8") as handle:
+            self.assertRegex(handle.read(), r'(?m)^xcodegen = \{ version = "[0-9.]+", os = \["macos"\] \}$')
 
 
 class SwiftVersionTests(SwiftPinTestCase):
@@ -475,25 +473,22 @@ class SwiftVersionTests(SwiftPinTestCase):
     APPLE = "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2200.3.27.1)\nTarget: arm64-apple-macosx27.0"
     OPEN = "Swift version 6.4 (swift-6.4-RELEASE)\nTarget: x86_64-unknown-linux-gnu"
 
-    def version(self, system, banner, listed="gh  2.92.0", disabled='["xcodegen"]', installed="bin/swift", actions="",
-                **edits):
+    def version(self, system, banner, listed="gh  2.92.0", installed="bin/swift", **edits):
         """`installed` is where mise says its swift is, from the scratch directory; None: it has none."""
         self.lay_out(**edits)
         self.install("uname", f"#!/bin/sh\necho {system}\n")
         self.write("banner", banner + "\n")
         self.write("listed", listed + "\n")
         self.install("swift", f"#!/bin/sh\ncat {self.path('banner')}\n")
-        self.write("disabled", disabled + "\n")
         which = f"echo {self.path(installed)}" if installed else "exit 1"
         self.install("mise", f"""#!/bin/sh
 case "$*" in
   "ls --current") cat {self.path("listed")} ;;
-  "settings get disable_tools") cat {self.path("disabled")} ;;
   "which swift") {which} ;;
   *) echo "unexpected: mise $*" >&2; exit 64 ;;
 esac
 """)
-        result = self.run_process(["bash", SWIFT_VERSION], GITHUB_ACTIONS=actions)
+        result = self.run_process(["bash", SWIFT_VERSION])
         return result.returncode, result.stdout + result.stderr
 
     def test_the_pin_s_release_passes_on_each_platform(self):
@@ -530,31 +525,17 @@ esac
         self.assertEqual(self.version("Linux", self.OPEN, manifest=edit)[0], 0)
 
     def test_on_linux_the_compiler_is_mise_s_own(self):
-        """A runner's image may carry a Swift of the pinned release, which nothing checked against mise.lock."""
+        """A runner's image, or a session's old snapshot, may carry a Swift of the pinned release that nothing checked
+        against mise.lock."""
         self.write("installs/swift", "")
-        for actions in ("", "true"):
-            for installed in ("installs/swift", None):
-                with self.subTest(actions=actions, installed=installed):
-                    status, output = self.version("Linux", self.OPEN, installed=installed, actions=actions)
-                    self.assertEqual(status, 1, output)
-                    self.assertIn("mise's is" if installed else "mise has no swift installed", output)
-            with self.subTest(actions=actions):
-                status, output = self.version("Linux", self.OPEN, actions=actions)
-                self.assertEqual(status, 0, output)
-                self.assertIn("mise's own", output)
-
-    def test_mise_s_swift_is_disabled_in_a_session_and_never_in_ci(self):
-        """A session's Swift is the one cloud-setup.sh verified: not mise's, but still the pinned release."""
-        for disabled in ('["swift", "xcodegen"]', '["core:swift"]'):
-            with self.subTest(disabled=disabled):
-                status, output = self.version("Linux", self.OPEN, disabled=disabled, installed=None)
-                self.assertEqual(status, 0, output)
-                status, output = self.version("Linux", self.OPEN.replace("6.4", "6.3"), disabled=disabled)
+        for installed in ("installs/swift", None):
+            with self.subTest(installed=installed):
+                status, output = self.version("Linux", self.OPEN, installed=installed)
                 self.assertEqual(status, 1, output)
-                status, output = self.version("Linux", self.OPEN, disabled=disabled, actions="true")
-                self.assertEqual(status, 1, output)
-                self.assertIn("mise's Swift is disabled", output)
-        self.assertEqual(self.version("Linux", self.OPEN, disabled='["swiftformat"]', installed=None)[0], 1)
+                self.assertIn("mise's is" if installed else "mise has no swift installed", output)
+        status, output = self.version("Linux", self.OPEN)
+        self.assertEqual(status, 0, output)
+        self.assertIn("mise's own", output)
 
     def test_a_swift_of_mise_s_own_on_a_mac_fails(self):
         for line in ("swift  6.4.0  ~/mise.toml  6.4.0", "core:swift  6.4.0", "swift"):

@@ -9,12 +9,10 @@
 # pin. cloud-setup.sh pins the same release for cloud sessions; `mise run audit:mise-pins` fails if the two disagree.
 #
 # The settings written to $GITHUB_ENV apply to every later step in the job:
-#   MISE_LOCKED=1                  refuse a tool with no mise.lock entry (one that mise.toml names and that is not
-#                                  disabled below); check each download against its checksum
+#   MISE_LOCKED=1                  refuse a tool that mise.toml names and mise.lock does not; check each download against
+#                                  its checksum
 #   MISE_TASK_RUN_AUTO_INSTALL=0   `mise run` installs nothing, so a job downloads only tools it names (`mise install`)
 #   MISE_USE_VERSIONS_HOST=0       no version listing via mise-versions.jdx.dev; mise.lock already names each URL
-#   MISE_DISABLE_TOOLS=xcodegen    Linux only: XcodeGen publishes macOS builds only. Not swift, which the cloud scripts
-#                                  add: ci.yml's `linux` job builds with mise's, where a cloud session has its own
 #   MISE_TRUSTED_CONFIG_PATHS      trust this checkout's mise.toml without a prompt
 # Nothing here runs `mise --version`: it checks mise.jdx.dev for a newer release, a fetch the job does not need.
 #
@@ -49,5 +47,4 @@ echo "$dest/mise/bin" >> "$GITHUB_PATH"
   echo "MISE_USE_VERSIONS_HOST=0"
   echo "MISE_TASK_RUN_AUTO_INSTALL=0"
   echo "MISE_TRUSTED_CONFIG_PATHS=${GITHUB_WORKSPACE:?}"
-  if [ "$platform" = linux-x64 ]; then echo "MISE_DISABLE_TOOLS=xcodegen"; fi
 } >> "$GITHUB_ENV"

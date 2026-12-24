@@ -80,9 +80,7 @@ class InstallMiseTests(support.ScriptTestCase):
                 self.assertEqual(self.read(platform, "mise", "bin", "mise"), "stand-in for mise/bin/mise\n")
                 self.assertEqual(os.listdir(os.path.join(temporary, "mise")), ["bin"])
                 self.assertEqual(self.read("path.txt"), f"{temporary}/mise/bin\n")
-                # Not `swift`: ci.yml's `linux` job builds with mise's, where a cloud session has its own.
-                disabled = ["MISE_DISABLE_TOOLS=xcodegen"] if platform == "linux-x64" else []
-                self.assertEqual(self.read("env.txt").splitlines(), settings + disabled)
+                self.assertEqual(self.read("env.txt").splitlines(), settings)
 
     def test_a_tarball_that_is_not_the_pinned_one_is_refused_before_it_is_unpacked(self):
         """Another file than the script's own pins name, and one that the other platform's pin names."""

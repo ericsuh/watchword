@@ -473,47 +473,46 @@ at run time, so that download is trusted the way the runner image is (§3.3).
 
 ### 3.3 Remaining CI exposure, stated honestly
 
-- **Swift on Linux.** **[done]** `ci.yml`'s `linux` job builds with swift.org's Swift, installed by mise from
-  `mise.toml` and `mise.lock` (ADR 0012, D5). swift.org publishes no checksum: mise checks the archive's signature with
-  keys compiled into mise, and the lock holds the archive's BLAKE3 digest, which mise itself wrote at a first install.
-  The `linux` job checks that the `swift` it builds with is the one mise installed, not another of the same release that
-  the runner's image carries (`ci:swift-version`).
-  An entry with a URL and no digest installs with no hash check even under `MISE_LOCKED=1`, so
+- **Swift on Linux.** **[done]** Linux has one Swift: the archive `mise.lock` names by digest, installed by mise with
+  `MISE_LOCKED=1`, in `ci.yml`'s `linux` job and in cloud sessions alike (ADR 0012, D5). A cloud session installs it as
+  root on the VM that holds its checkout (`cloud-setup.sh`), and one that cannot have that archive gets no Swift and is
+  told so: never add a second way to install one (the finding behind the rule is Z106). swift.org publishes no checksum:
+  mise checks the archive's signature with keys compiled into mise, and the lock holds the archive's BLAKE3 digest,
+  which mise itself wrote at a first install. The `linux` job checks that the `swift` its tasks
+  build with is the one mise installed, not another of the same release that the runner's image carries
+  (`ci:swift-version`), and `cloud-verify.sh` that the session's own is, not one an old snapshot left on `PATH`. An entry with a URL and no digest installs with no hash check even under `MISE_LOCKED=1`, so
   `mise run audit:mise-lock` (the `scripts` job) refuses one, for any tool, and refuses an entry for Swift on any
   platform but Linux x86_64: on macOS the compiler is Xcode's, and mise installs swift.org's macOS package without
   checking a signature. **To bump it**, with the Xcode it must equal:
   1. Read the new Xcode's `swift --version` on the runner (`mise run ci:swift-version` prints it), and set that release
-     in `mise.toml` and `.swift-version`, and `FALLBACK_VERSION` in `cloud-setup.sh`. If swift.org has no such release,
-     pin the nearest of the same major and minor and say so on the pin's line: `# fallback: Xcode reports <x.y.z>`.
-  2. On Linux x86_64, `MISE_DISABLE_TOOLS=xcodegen mise lock --platform linux-x64 swift`, then
-     `MISE_DISABLE_TOOLS=xcodegen mise install swift`, which writes the digest. The variable is set because a cloud
-     session's own value names swift too. With that, the first command writes nothing and the second installs the newest
-     release, whatever the pin and the lock say, and both exit 0.
-  3. Download the same URL separately, verify it with GPG against the one key `cloud-setup.sh` pins, and compare its
-     `b3sum` with the digest mise wrote. Commit the lock only if they are equal, and put both digests and the commands
-     in the pull request.
+     in `mise.toml` and `.swift-version`. If swift.org has no such release, pin the nearest of the same major and minor
+     and say so on the pin's line: `# fallback: Xcode reports <x.y.z>`.
+  2. On Linux x86_64, `mise lock --platform linux-x64 swift`, then `mise install swift`, which writes the digest.
+  3. Download the same URL and its `.sig` separately, and import `https://www.swift.org/keys/all-keys.asc`.
+     `gpg --status-fd 1 --verify` must print a `VALIDSIG` line whose last field, the signer's primary key, is Swift 6's
+     release key, `52BB7E3DE28A71BE22EC05FFEF80A866B47A981F`: the bundle holds other keys, so a good signature alone is
+     not enough. The key has signed every release, so the toolchain must also name the release asked for
+     (`ci:swift-version`). Compare the download's `b3sum` with the digest mise wrote. Commit the lock only if they are
+     equal, and put both digests and the commands in the pull request.
 
   `ci:swift-version` fails the Mac package job if Xcode's Swift is not the pinned release, and the `linux` job if mise's
   is not, so neither can be bumped alone. For the other tools the command is
   `mise lock --platform macos-arm64,linux-x64 <tool>`, for XcodeGen on a Mac. Name the tool: without one the command
   writes Swift's macOS entry too, which the audit then refuses. For a tool mise does not list on the machine (XcodeGen
-  on Linux, Swift on a Mac, one that `MISE_DISABLE_TOOLS` names) `mise lock` writes nothing and exits 0, so look at the
-  lock's diff before committing it.
+  on Linux, Swift on a Mac) `mise lock` writes nothing and exits 0, so look at the lock's diff before committing it.
 - **XcodeGen in `app-tests`.** **[done]** closed. Milestone 2 shipped with `brew install
   xcodegen`, an unpinned formula and bottle fetched at build time (T3). XcodeGen now comes from
   the project's `mise.toml` (2.46.0), and `mise.lock` records its download URL and SHA-256. The
   job installs mise from one release tarball (2026.9.11, macOS arm64), fetched over HTTPS only and
   checked against a SHA-256 in `.github/scripts/install-mise.sh` before it runs. It then runs
   `mise install xcodegen` with `MISE_LOCKED=1`, so mise refuses a tool with no lockfile entry
-  (where `mise.toml` names the tool and `MISE_DISABLE_TOOLS` does not: it installs any other tool
-  unlocked) and checks the archive against the locked checksum. A mismatch at either layer fails the job. The
-  `app:generate` task also asserts that `xcodegen --version` matches `mise.toml` before generating.
-  `MISE_USE_VERSIONS_HOST=0` keeps mise from contacting `mise-versions.jdx.dev`, and the script
-  never runs `mise --version` (which checks `mise.jdx.dev` for a newer release), so the job's only
-  fetches are from GitHub releases. Nothing comes from
-  Homebrew. Both hashes were checked against an independent download and the digest GitHub
-  publishes for the release asset. Each failure path (a bad mise hash, a tampered lock checksum, a
-  tool missing from the lock) was exercised and fails the step.
+  (where `mise.toml` names the tool for that platform: it installs any other tool unlocked) and checks the archive
+  against the locked checksum. A mismatch at either layer fails the job. The `app:generate` task also asserts that
+  `xcodegen --version` matches `mise.toml` before generating. `MISE_USE_VERSIONS_HOST=0` keeps mise from contacting
+  `mise-versions.jdx.dev`, and the script never runs `mise --version` (which checks `mise.jdx.dev` for a newer release),
+  so the job's only fetches are from GitHub releases. Nothing comes from Homebrew. Both hashes were checked against an
+  independent download and the digest GitHub publishes for the release asset. Each failure path (a bad mise hash, a
+  tampered lock checksum, a tool missing from the lock) was exercised and fails the step.
 
   What remains is trust in two artifacts as their maintainers built them (mise and XcodeGen),
   plus mise's baked-in aqua registry, which maps `xcodegen` to `yonaskolb/XcodeGen`. That is the
@@ -530,19 +529,9 @@ at run time, so that download is trusted the way the runner image is (§3.3).
   request since review finding Z104: it used to run in no workflow, only in a local `mise run audit`). The same script
   writes mise's CI settings to `$GITHUB_ENV`, so every job gets them from one place. Auto-install is off
   (`MISE_TASK_RUN_AUTO_INSTALL=0`), so a job downloads no tool it does not name; only `app-tests` (XcodeGen) and `linux`
-  (Swift) install one, and the Linux jobs disable the macOS-only XcodeGen outright. The residual is the one above: mise
+  (Swift) install one. The residual is the one above: mise
   as its maintainers built it, with `contents: read` and no secrets in reach. The task scripts are repository files,
   reviewed like the workflow steps they replaced.
-- **The cloud session's toolchain.** **[done]** `cloud-setup.sh` installs Swift as root on the VM that holds a cloud
-  session's checkout. The release tarball is verified against a pinned signing key, and a tarball that does not
-  verify now ends the attempt. It used to be followed by a second installer, swiftly, downloaded from an
-  unversioned URL with no checksum and run as root, so the one check could be failed on purpose to reach the path
-  without one (review finding Z106). swiftly is now fetched and run only when the tarball could not be downloaded at
-  all *and* `WATCHWORD_ALLOW_UNVERIFIED_SWIFTLY=1` is exported above the pasted script (`09-cloud-sessions.md` §3;
-  a setup script is not given the environment's saved variables, Z114). A verified tarball must also report the
-  release that was asked for, since the key has signed every release (Z115). **[open]** swiftly itself is
-  still unpinned: no published checksum for it is recorded in this repository, and pinning one that was not checked
-  against the publisher's would be worse than the opt-in.
 - **The runner image itself** is a large trust base (Xcode, Homebrew, preinstalled tooling) that we
   do not control. Accepted: the alternative is self-hosted runners, which trade this for a
   machine we would have to secure ourselves. Revisit if the project ever signs releases in CI.

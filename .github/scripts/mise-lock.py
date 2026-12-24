@@ -3,9 +3,9 @@
     mise-lock.py audit    `mise run audit:mise-lock`: run in the repository's root; every finding, a line each
     mise-lock.py pin      `mise run ci:swift-version`: "<version> <the version a fallback comment records, or ->"
 
-Why the audit exists: under MISE_LOCKED=1 mise refuses a tool the lock has no entry for (where mise.toml names the tool
-and MISE_DISABLE_TOOLS does not), but installs one whose entry has a URL and no checksum without checking the download
-against anything. swift.org publishes no checksum, so `mise lock` writes such an entry for Swift, and only the first
+Why the audit exists: under MISE_LOCKED=1 mise refuses a tool that mise.toml names and the lock does not, but installs
+one whose entry has a URL and no checksum, or none for this platform, without checking the download against anything
+here. swift.org publishes no checksum, so `mise lock` writes such an entry for Swift, and only the first
 install adds the BLAKE3 digest. So an entry without its checksum fails here. So does an entry for macOS of a tool that
 is for Linux alone, which the plain `mise lock` command writes: mise would install swift.org's macOS package with no
 signature check.
@@ -21,12 +21,10 @@ LINUX_ONLY = ("swift",)
 COMMANDS = """To write an entry again, one tool at a time (docs/07-supply-chain.md §3.3):
   gh         mise lock --platform macos-arm64,linux-x64 gh
   xcodegen   mise lock --platform macos-arm64,linux-x64 xcodegen                (on a Mac)
-  swift      MISE_DISABLE_TOOLS=xcodegen mise lock --platform linux-x64 swift   (on Linux x86_64)
-             MISE_DISABLE_TOOLS=xcodegen mise install swift
+  swift      mise lock --platform linux-x64 swift, then mise install swift      (on Linux x86_64)
 The last adds swift's checksum, which is committed only once it equals the BLAKE3 digest of a download checked against
-Swift's signing key. For a tool mise does not list on the machine (a Mac's on Linux, Linux's on a Mac, one that
-MISE_DISABLE_TOOLS names) `mise lock` writes nothing and still exits 0. A cloud session's own MISE_DISABLE_TOOLS names
-swift, and with that `mise install swift` installs the newest release, whatever the pin and the lock say."""
+Swift's signing key. For a tool mise does not list on the machine (a Mac's on Linux, Linux's on a Mac) `mise lock` writes
+nothing and still exits 0."""
 
 VERSION = r"[0-9]+\.[0-9]+\.[0-9]+"
 PIN = re.compile(
@@ -93,8 +91,8 @@ def locked(text):
 def findings(lock, manifest, swift_version):
     pin, fallback = swift_pin(manifest)
     if swift_version != pin + "\n":
-        yield (f".swift-version says {swift_version.strip()!r} and mise.toml's swift is {pin}: cloud sessions and CI's "
-               "Linux job build with the same release")
+        yield (f".swift-version says {swift_version.strip()!r} and mise.toml's swift is {pin}: a tool that "
+               "reads the file would build with another release")
     if fallback is not None and fallback.split(".")[:2] != pin.split(".")[:2]:
         yield f"mise.toml's swift is {pin}, which is not a fallback for the {fallback} its comment says Xcode reports"
     if fallback == pin:

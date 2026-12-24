@@ -71,8 +71,8 @@ Why each host is there, and which ones the default list already covers:
 
 | Host | Used for | On the default list? |
 | --- | --- | --- |
-| `download.swift.org` | Every Swift toolchain tarball and signature (and the swiftly installer, only on the opt-in of §3) | **No** — must be added |
-| `*.swift.org` (`www.swift.org`) | The Swift signing-key bundle | `swift.org` and `www.swift.org` are; the wildcard keeps future subdomains working |
+| `download.swift.org` | The Swift toolchain archive and its signature | **No** — must be added |
+| `*.swift.org` | Nothing today; keeps the setup working if swift.org moves its downloads to another subdomain | `swift.org` and `www.swift.org` are |
 | `mise.jdx.dev` | The pinned mise binary (first source tried) | **No** — must be added |
 | `mise-versions.jdx.dev` | mise's version index; with exact pins it is rarely consulted, but without it mise falls back to the GitHub API, which the GitHub proxy can refuse (below) | **No** — must be added |
 | `github.com`, `api.github.com`, `objects.githubusercontent.com`, `release-assets.githubusercontent.com` | The mise fallback download and the release assets of the tools pinned in `mise.toml` | Yes |
@@ -86,16 +86,23 @@ GitHub traffic is different: it goes through a separate GitHub proxy whatever th
 that proxy serves API requests and source archives only for the repositories attached to the session
 (it answers others with a 403 saying access "is not enabled for this session"). The Claude Code docs
 do not say whether release downloads from *other* repositories (jdx/mise, cli/cli) are refused the same
-way, so the setup script fetches mise from `mise.jdx.dev` first and treats GitHub as the fallback. If
-`mise install` fails to fetch a tool, `/var/log/watchword-cloud-setup.log` says so; nothing in the
-Swift build depends on it, and `gh` is pre-installed on the VM regardless.
+way, so the setup script fetches mise from `mise.jdx.dev` first and treats GitHub as the fallback. Swift comes
+from `download.swift.org`; if another tool cannot be fetched, `/var/log/watchword-cloud-setup.log` says
+so and nothing in the Swift build depends on it.
 
-**Setup script:** paste the contents of [`.github/scripts/cloud-setup.sh`](../.github/scripts/cloud-setup.sh).
+**Setup script:** this line, and nothing else:
 
-The field is a free-text box in the web dialog, so the pasted copy is the one that runs. Keeping the
-canonical copy in the repository is the point: this is shell that runs as **root on a VM holding this
-checkout**, and it gets reviewed like `select-xcode.sh` rather than living only in a textarea
-(`07-supply-chain.md` §3). Re-paste it whenever the script changes — nothing syncs it for you.
+```sh
+bash watchword/.github/scripts/cloud-setup.sh || true
+```
+
+The field runs in the folder that holds the checkout, once the repository is cloned, so the line runs the
+checkout's own [`cloud-setup.sh`](../.github/scripts/cloud-setup.sh). That is shell that runs as **root on a VM
+holding this checkout**, so it is reviewed like `select-xcode.sh` (`07-supply-chain.md` §3), and nobody has to paste
+it again when it changes. `|| true` is for a session whose checkout has no such script: a setup field that fails
+keeps the session from starting. Where the checkout has another name (a fork's), change it in the line: nothing else
+says that no script ran. The result is cached (§3), so a change to the script, or a bump of Swift, reaches a
+session with an older snapshot when it runs the script by hand (§4).
 
 **Environment variables:**
 
@@ -104,13 +111,9 @@ checkout**, and it gets reviewed like `select-xcode.sh` rather than living only 
 | `BASH_DEFAULT_TIMEOUT_MS` | `600000` | A cold `swift build` or a full `swift test` run exceeds the 2-minute default, and Claude then has to shepherd a backgrounded command. |
 | `BASH_MAX_TIMEOUT_MS` | `1800000` | Headroom for `WATCHWORD_LONG_TESTS=1` runs. |
 | `WATCHWORD_TEST_SEED` | *(optional)* | Pin the SplitMix64 `SeededGenerator` when reproducing a nightly failure. |
-| `MISE_DISABLE_TOOLS` | `xcodegen,swift` | XcodeGen publishes macOS builds only, so a `mise install` run inside a session would otherwise fail on it. `mise.toml`'s Swift is for CI's Linux runners: a session has the one the setup script verified, and a second (2.8 GB) would come first in every task. The setup script sets this for its own run; this makes sessions match. |
 
-A variable set here replaces the scripts' own default whole, so an environment that still says `xcodegen` alone lets
-mise's Swift in; `cloud-verify.sh` then warns and runs no mise task.
-
-These variables are for the session. A setup script is not given them, so the one switch the setup script has,
-`WATCHWORD_ALLOW_UNVERIFIED_SWIFTLY` (§3), cannot be set in this table: it is a line above the pasted script.
+Set no `MISE_DISABLE_TOOLS`, and remove one from an earlier setup: `mise.toml` says which platform each tool is for,
+and one that names `swift` makes `ci:swift-version` fail and `mise install swift` ignore the lock. The setup script ignores it.
 
 Do not put secrets here: anyone who can use the environment can read the variables and the setup
 script. Nothing in this repository needs a secret in a session — there are no dependencies to
@@ -120,63 +123,25 @@ authenticate to, and the GitHub proxy handles git.
 
 [`.github/scripts/cloud-setup.sh`](../.github/scripts/cloud-setup.sh), in order:
 
-1. Locates the checkout by looking for a `Package.swift` naming `Watchword`, and reads the version pin from
-   [`.swift-version`](../.swift-version) (`6.4.0`, the release of Swift in the Xcode CI uses). The toolchain must name
-   itself as that release, and a `.0` release says two numbers (`swift-6.4-RELEASE`), which an older pasted copy of this
-   script refuses: paste the current one.
-2. Installs the apt dependencies swift.org publishes for Ubuntu 24.04, concurrently with the mise
-   install of step 5 — the five-minute budget below is the reason for the `&`/`wait`.
-3. Installs the toolchain, judging the result by whether a `swift` binary actually appears:
-   - **The release tarball**, verified with GPG against the pinned Swift signing key
-     `52BB7E3D…B47A981F` before anything is extracted. A toolchain is compile-time code execution on
-     every later build, so it is verified rather than trusted (`07-supply-chain.md`, T3). The
-     signature says who made the archive, not which release it is, and that key has signed every
-     release; so once extracted the toolchain must also report the version that was asked for
-     (`swift --version`), or it is removed and treated as one that did not verify.
-   - **A tarball that does not verify ends the attempt.** A signature by any other key, a signature
-     or key bundle that cannot be fetched: the download is discarded, nothing else is tried, and the
-     session starts without a toolchain and is told that the download did not verify. The script
-     used to answer this by running the second method below, which meant the one check it makes
-     could be failed on purpose to reach the path that makes none (review finding Z106).
-   - **[swiftly](https://www.swift.org/install/linux/), only when asked for.** It resolves release
-     URLs itself, so it is the second opinion if the URL layout has moved. But the script downloads
-     it from an unversioned URL and has no checksum or signer pinned for it, and then runs it as
-     root; no published checksum was available to pin when this was written. So it is fetched and
-     run only when the tarball could not be downloaded at all **and** the script finds
-     `WATCHWORD_ALLOW_UNVERIFIED_SWIFTLY=1` in its own environment. A setup script is not given the
-     variables saved on the cloud environment (§2), so the way to say so is a line of its own above
-     the pasted script, in the same field:
+1. Installs the apt dependencies swift.org publishes for Ubuntu 24.04, while it fetches **mise** `2026.9.11` to
+   `/usr/local/bin/mise`: from `mise.jdx.dev` (GitHub as fallback), checked against GitHub's published SHA-256 before
+   it is unpacked. It pins the release `install-mise.sh` pins for CI (`mise run audit:mise-pins`).
+2. Runs `mise trust` and `mise install swift` in the checkout with `MISE_LOCKED=1`, then `mise install` for the rest.
+   So a session builds with **the same Swift archive as CI's `linux` job**: the one `mise.lock` names by digest
+   (`07-supply-chain.md` §3.3). A toolchain is code execution in every later build, so an archive that is not that one
+   is refused, nothing else is tried, and the session starts without a toolchain and is told so.
+3. Symlinks `swift`, `swiftc`, `swift-format` and `sourcekit-lsp` into `/usr/local/bin`. The Bash tool does not run a
+   login shell, so the symlinks are what make the toolchain reachable; only the drivers are linked, because the whole
+   toolchain would shadow the system `clang` for everything else on the VM. What an earlier run put on `PATH` goes
+   first (an older version of the script had a profile script too), so a failed run leaves no old Swift there. For any other pinned tool, use `mise exec -- <tool>`.
+4. Warms `.build` with `swift build --build-tests`, bounded by `timeout 150`.
+5. **Announces its own failure**: everything is logged to `/var/log/watchword-cloud-setup.log`, and if no toolchain
+   is present at the end the script appends a note to root's `CLAUDE.md`, which the session loads as user instructions.
+   A setup script cannot fail a session start, so the alternative is an agent discovering `swift: command not found`
+   much later with no idea why. The note says to treat a checksum mismatch as possible tampering, and to install a
+   toolchain from no other source unless the person asks.
 
-     ```sh
-     export WATCHWORD_ALLOW_UNVERIFIED_SWIFTLY=1
-     ```
-
-     or, to use it once without changing the environment,
-     `WATCHWORD_ALLOW_UNVERIFIED_SWIFTLY=1 .github/scripts/cloud-setup.sh` inside a session. Without
-     that, a missing tarball also means a session without a toolchain, and a note that says what
-     would change it. Both subcommands pass `--assume-yes`: a setup script has no TTY, and
-     `swiftly install` prompts.
-4. Symlinks `swift`, `swiftc`, `swift-format` and `sourcekit-lsp` into `/usr/local/bin` and writes
-   `/etc/profile.d/swift.sh`. The Bash tool does not run a login shell, so the symlinks are what
-   actually make the toolchain reachable; only the drivers are linked, because symlinking the whole
-   toolchain would shadow the system `clang` for everything else on the VM.
-5. In parallel with steps 2–4, installs **mise** `2026.9.11` to `/usr/local/bin/mise` — downloaded from
-   `mise.jdx.dev` (GitHub as fallback) and checked against GitHub's published SHA-256 before it is
-   unpacked — then runs `mise trust && mise install` in the checkout, with `xcodegen` disabled
-   (macOS-only) and `swift` too (step 3 installs the session's). The tool versions themselves are pinned in
-   [`mise.toml`](../mise.toml). The Bash tool does not run a login shell, so mise's shims are not on `PATH`: run pinned
-   tools as `mise exec -- <tool>`. A failure here is logged as a warning and never blocks the Swift setup.
-6. Warms `.build` with `swift build --build-tests`, bounded by `timeout 150`.
-7. Verifies, and **announces its own failure**: everything is logged to
-   `/var/log/watchword-cloud-setup.log`, and if no toolchain is present at the end the script appends
-   a note to root's `CLAUDE.md`, which the session loads as user instructions. A setup script cannot
-   fail a session start, so the alternative is an agent discovering `swift: command not found` much
-   later with no idea why — which is precisely what the first version of this script produced. The
-   note says which of the three it was: a download that did not verify (possible tampering, and no
-   other source to be tried unasked), a tarball that could not be had with the swiftly fallback not
-   opted into, or anything else.
-
-`mise run test:scripts` runs the script itself against stand-ins for `curl`, `gpg`, `apt-get` and
+`mise run test:scripts` runs the script itself against stand-ins for `curl`, `apt-get` and
 `mise`, with every path it writes moved under a scratch directory (`WATCHWORD_SETUP_TEST_ROOT`, which
 nothing else sets): each of the cases above is a test in `Tests/ScriptTests/test_cloud_setup.py`.
 
@@ -188,13 +153,14 @@ Two hosting constraints it is written around, and which any edit must preserve:
 - **Finish in roughly five minutes or lose the cache.** On success Anthropic snapshots the filesystem
   and later sessions skip setup entirely, starting with the toolchain and `.build` already on disk.
   Overrun that window and every session re-runs the whole thing. The snapshot keeps *files*, not
-  processes, and is rebuilt when you edit the script, change the allowlist, or after about seven days.
+  processes, and is rebuilt when you edit the setup field, change the allowlist, or after about seven days:
+  a bump of Swift reaches every session at once only if you edit the field too (a comment will do).
 
 A setup script is the right home for all of this rather than a `SessionStart` hook: a hook would have
 to live in a committed `.claude/settings.json`, and `07-supply-chain.md` §5 keeps agent configuration
 out of the repository on purpose — a committed agent config is an instruction channel into every
-contributor's tooling. The setup script sits in the environment, not the clone, and costs the
-repository nothing. It is also cached, where a hook would re-run on every session. This package has no
+contributor's tooling. The line that runs the script sits in the environment, not the clone, so nobody else's session
+runs it unasked. Its result is also cached, where a hook would re-run on every session. This package has no
 dependencies to install per-session, so there is nothing a hook would buy.
 
 ## 4. Verify a session
@@ -207,7 +173,7 @@ Ask Claude to run:
 ```
 
 That script is the honest subset of `ci.yml`: what needs no Xcode. Each gate is the same
-`mise run <task>` the matching `ci.yml` step calls — `build`, `test`, `test:adversarial`, then (without
+`mise run <task>` the matching `ci.yml` step calls, after a check that the session's `swift` is the one `mise.lock` names — `ci:swift-version`, `build`, `test`, `test:adversarial`, then (without
 `--quick`) `build:strict`, `audit:unsafe`, `audit:dependencies`, `audit:actions`, `audit:mise-pins`,
 `audit:mise-lock`, `audit:known-flakes`, `test:scripts` and `lint` — so it cannot drift from CI, and it inherits the
 tasks' own checks that both test frameworks and every adversarial suite actually ran. It prints a pass/FAIL line per
@@ -221,10 +187,9 @@ files with it are skipped too), and `test:scripts`
 (the tests of the workflow and task scripts, `Tests/ScriptTests`) when `python3` or `jq` is missing. `build:strict`
 runs: the session's Swift 6.4 supports `-strict-memory-safety`.
 
-mise is installed best-effort (§3, step 5), so when `mise` is not on `PATH`, or `mise tasks info build`
+When `mise` is not on `PATH`, or `mise tasks info build`
 fails (a mise older than `mise.toml`'s `min_version`, or a config it cannot parse), the script warns and
-falls back to the plain `swift build` / `swift test` / `swift format lint` commands. It does the same when
-`MISE_DISABLE_TOOLS` does not name `swift` (§2), and prints the `export` that puts it right. That fallback
+falls back to the plain `swift build` / `swift test` / `swift format lint` commands. That fallback
 covers build, both test suites, the strict build and lint, but not the audits or the tasks'
 did-it-actually-run checks; the summary header says `(swift)` instead of `(mise)` when it was used.
 Fix mise (below) rather than settling for it.
@@ -239,24 +204,17 @@ A successful run ends with `SUCCESS: swift is on PATH at …`. Note that a setup
 still reports success to the session-start UI, because it is required to exit 0; "initialised without
 error" is therefore not evidence that anything installed. Causes, in likelihood order:
 
-1. **Network access is `Trusted`, not `Custom`.** The most common cause; `download.swift.org` is
-   unreachable and both install methods fail. The log shows the probe failing.
-2. **The setup script field is empty**, or holds a stale copy from before an edit. Nothing syncs the
-   pasted copy to this file.
-3. **A cached snapshot predates your change.** The setup script does not re-run when an idle VM is
-   restored, so edits reach only new sessions. Recover in place by running the script from the
-   checkout: `.github/scripts/cloud-setup.sh` (it is idempotent and safe to re-run as root).
+1. **Network access is `Trusted`, not `Custom`.** The most common cause; `mise.jdx.dev` and `download.swift.org` are
+   unreachable, and the log shows the refused download.
+2. **The setup script field is empty**, or holds a copy of an old version of the script instead of the line in §2.
+3. **A cached snapshot predates your change.** The setup script does not re-run when an idle VM is restored, so edits
+   and a Swift bump reach only new snapshots; `cloud-verify.sh` then fails at "session's Swift". Recover in place by
+   running the script from the checkout: `.github/scripts/cloud-setup.sh` (it is idempotent and safe to re-run as root).
 4. **Setup overran five minutes**, so nothing was cached and every session repeats the whole install.
 
-`mise` problems show up in the same log as `mise could not be installed` (both sources failed or the
-checksum did not match), or `mise trust/install FAILED` followed by the tail of
-`/tmp/watchword-cloud-setup/mise.log`. The usual cause is `mise.jdx.dev` or `mise-versions.jdx.dev`
-missing from the allowlist (§2).
-
-GPG contacts no keyserver: the script fetches Swift's key bundle over HTTPS from `www.swift.org` and pins
-the signer by fingerprint, because a keyserver lookup is not something the session's egress proxy
-carries. A verification failure is therefore never a keyserver problem; §3 says what the script does
-about one.
+`mise` problems show up in the same log as `mise could not be installed` (both sources failed or the checksum did not
+match), or `mise install swift` FAILED followed by the tail of `/tmp/watchword-cloud-setup/mise.log`. The usual cause is
+a host missing from the allowlist (§2); a checksum mismatch is not a network problem (§3).
 
 Mind the platform gap: a cloud session builds with swift.org's Swift 6.4.0, as `ci.yml`'s `linux` job does, and
 `ci.yml`'s Mac jobs with Xcode 27.0's Swift 6.4.0 on macOS 27. The release is the same, but the compiler builds, the

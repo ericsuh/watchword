@@ -2245,8 +2245,8 @@ last scheduled or dispatched run of `main` to have passed. Every Sunday a schedu
   empty marker in a directory of the person's own) left alone, and the results' temporary file its own and never left
   behind; round 4's: mutants `a` and `a-swift-testing` on real output, two at a time, each judged and kept from files
   of its own (`mutant-<n>-<name>.*`, n its place in the file), and names equal ignoring case refused); and
-  `cloud-setup.sh` with stand-ins for `curl` and `gpg` (a tarball that does not verify installs nothing and tries
-  nothing else). The tests also compile the fuzz fallback's time rules with `swiftc` beside a stand-in target on a
+  `cloud-setup.sh` with stand-ins for `curl`, `mise` and the toolchain (every install is locked; a Swift that is refused
+  leaves none on `PATH`, tries nothing else and is reported to the session). The tests also compile the fuzz fallback's time rules with `swiftc` beside a stand-in target on a
   fake clock (§6.8; the one module that needs a compiler, so it runs in `linux`; without a flag and without a compiler
   it is skipped, except under GitHub Actions), and
   run `ci:gate fuzz` against a stand-in `mise` (the failure summary carries the lines that name a slow or hung input,
