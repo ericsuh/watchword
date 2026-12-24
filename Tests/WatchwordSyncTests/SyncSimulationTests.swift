@@ -52,8 +52,24 @@ struct LongRunningSyncSimulationTests {
         var plantedCopies = 0
         var forkedNames: Set<String> = []
         var forksMerged: Set<String> = []
+        // Someone with the store (A1) plants a junk copy beside an object: a conflict version, or a renamed file
+        // (§7.5). It must cost a check and change nothing. The names are never empty: the stray is one of them.
+        func plantJunkCopy(at step: Int, using generator: inout SeededGenerator) async {
+            let names = await server.allObjects.keys.sorted()
+            guard !names.isEmpty else { return }
+            let name = names[Int.random(in: 0..<names.count, using: &generator)]
+            await server.plantCopy(name, contents: [UInt8(truncatingIfNeeded: step), 0x4A, 0x55, 0x4E, 0x4B])
+            plantedCopies += 1
+        }
+        // The coverage the run asserts is made, not hoped for: one junk copy at a seeded step in every run, whatever
+        // the rolls (a roll of 59 adds more). Drawn from a generator of its own, so it draws nothing from `generator`;
+        // the copy can still shift the server's own listing draws, and so which branch a later roll takes: a seed
+        // replays on this tree, not the schedule it drew before.
+        var coverage = SeededGenerator(seed: seed ^ 0xC0FE_C0FE_C0FE_C0FE)
+        let copyStep = Int.random(in: (steps / 4)..<(steps * 3 / 4), using: &coverage)
         for step in 0..<steps {
             await server.advance()
+            if step == copyStep { await plantJunkCopy(at: step, using: &coverage) }
             let index = Int.random(in: 0..<deviceCount, using: &generator)
             let device = devices[index]
             let roll = Int.random(in: 0..<100, using: &generator)
@@ -92,14 +108,7 @@ struct LongRunningSyncSimulationTests {
                     savedStates[index] = current
                 }
             case 59:
-                // Someone with the store (A1) plants a junk copy beside an object: a conflict version, or a renamed
-                // file (§7.5). It must cost a check and change nothing.
-                let names = await server.allObjects.keys.sorted()
-                if !names.isEmpty {
-                    let name = names[Int.random(in: 0..<names.count, using: &generator)]
-                    await server.plantCopy(name, contents: [UInt8(truncatingIfNeeded: step), 0x4A, 0x55, 0x4E, 0x4B])
-                    plantedCopies += 1
-                }
+                await plantJunkCopy(at: step, using: &generator)
             case 60 where !locked.contains(index):
                 // The device's stream forks: a second, validly signed copy of its newest segment, carrying what it
                 // holds of its own writing now, as an installation restored from a backup would publish it.
@@ -144,7 +153,8 @@ struct LongRunningSyncSimulationTests {
             }
         }
         #expect(settled, "seed \(seed): devices kept changing after the partition healed")
-        // The schedule did exercise conflict copies, and only names that were forked were merged as forks.
+        // The schedule did exercise conflict copies (by construction, `copyStep`), and only names that were forked
+        // were merged as forks.
         #expect(plantedCopies > 0 && forksMerged.isSubset(of: forkedNames), "seed \(seed)")
         for device in devices {
             #expect(await device.state()?.handOnOwed == false, "seed \(seed): a fork was never handed on")
@@ -211,11 +221,15 @@ struct LongRunningSyncSimulationTests {
     /// question at some later, random moment, or only at the end. Until a device is answered it uploads no snapshot;
     /// afterwards every device holds the same items, nothing anyone typed is lost, and a device that joins from
     /// what the store then holds sees the same vault.
+    ///
+    /// Run 3 also resets the store before the random schedule starts, at a moment it makes: one device has merged the
+    /// others' streams and published nothing (see below).
     @Test("devices converge after the store is reset mid-run and their people answer at random", arguments: [1, 2, 3])
     func resetConvergence(_ run: UInt64) async throws {
         let seed = TestEnvironment.seed(fallback: 0x5E5E_0000) &+ run
         var generator = SeededGenerator(seed: seed)
         let deviceCount = TestEnvironment.iterations(standard: 3, long: 5)
+        let publishFirst = run == 3 ? deviceCount - 1 : deviceCount
         let steps = TestEnvironment.iterations(standard: 240, long: 2_000)
         let resets = Set((1...2).map { _ in Int.random(in: (steps / 5)..<(steps * 4 / 5), using: &generator) })
 
@@ -240,6 +254,42 @@ struct LongRunningSyncSimulationTests {
         var asked: Set<Int> = []
         var answers = 0
         var rejections: [SyncRejection] = []
+        // The coverage runs 1 and 2 assert (somebody is asked, and answers) is made, not hoped for: every device
+        // publishes before the loop, whatever the rolls. After a reset, each device's first sync with a listing then
+        // finds its own newest segment gone and its own stream lacking (SR19), and is suspicious in that same sync,
+        // before it could write a snapshot (none is written while suspicious and unanswered). So after a reset nobody
+        // writes a snapshot until someone hands on, a suspicion ends only when a listed snapshot stands for what was
+        // lacking, and the first one to end is ended by an answer: a roll below that reached the transport, or the
+        // heal, which syncs every device and answers each one still asked. Both are counted. The coverage draws
+        // nothing from `generator`, but the items it adds change which branch later rolls take: a seed replays on this
+        // tree, not the schedule it drew before.
+        var coverage = SeededGenerator(seed: seed ^ 0xC0FE_C0FE_C0FE_C0FE)
+        for (index, device) in devices.prefix(publishFirst).enumerated() {
+            let first = try await device.save(
+                Household.login(UUID.random(using: &coverage), title: "Title-first-\(index)", password: "p-first"))
+            savedValues[first.id, default: []].formUnion(first.fields.map(\.value))
+            let published = try await device.sync()
+            try #require(
+                published.segmentsWritten > 0, "seed \(seed): device \(index) published nothing before the first reset")
+        }
+        // Run 3 breaks that premise on purpose, for the interleaving it excludes: its last device merges the others'
+        // streams, publishing nothing (one segment each is below any snapshot, so it owes no acknowledgement), and
+        // then the store is reset. That device is not asked: nothing of its own is missing. It goes on publishing
+        // into the emptied store and may write an ordinary snapshot that covers the others' streams and ends their
+        // suspicions unanswered, so run 3 asserts no answer; convergence and nothing lost are checked as in the
+        // others. At random this was rare: a device acknowledges the first snapshot it merges, and so has published.
+        if publishFirst < deviceCount {
+            let reader = devices[publishFirst]
+            await server.heal()
+            let read = try await reader.sync()
+            let state = try #require(await reader.state(), "seed \(seed)")
+            let readerID = await reader.deviceID
+            try #require(
+                read.segmentsWritten == 0 && state.lastPublishedSequence == 0
+                    && state.merged.filter { $0.key != readerID && $0.value > 0 }.count == publishFirst,
+                "seed \(seed): the reader published, or did not merge every other stream, before the reset")
+            await server.removeEverything()
+        }
         for step in 0..<steps {
             await server.advance()
             if resets.contains(step) { await server.removeEverything() }
@@ -305,7 +355,7 @@ struct LongRunningSyncSimulationTests {
         }
         #expect(settled, "seed \(seed): devices kept changing after the partition healed")
         #expect(rejections.isEmpty, "seed \(seed): an honest run rejected \(rejections)")
-        #expect(answers > 0, "seed \(seed): the schedule never asked anyone")
+        if publishFirst == deviceCount { #expect(answers > 0, "seed \(seed): the schedule never asked anyone") }
 
         let reference = try await devices[0].items().mapValues(MergeFixtures.current)
         for device in devices.dropFirst() {
