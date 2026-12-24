@@ -13,5 +13,3 @@
 # `mise run audit:known-flakes` (ci.yml's `scripts` job), until the root cause is fixed and the line removed, or the
 # line is renewed with a reason, which a later renewal replaces with its date:
 # `<test identifier> <root cause> added=YYYY-MM-DD renewed=YYYY-MM-DD <why it is not fixed yet>`.
-WatchwordSyncTests.LongRunningItemMergeLawTests/randomHistories(_:) claude/flake-item-merge-law-note added=2026-12-09
-WatchwordSyncTests.LongRunningSyncSimulationTests/convergence(_:) claude/flake-sync-simulation-copy-precondition added=2026-12-09

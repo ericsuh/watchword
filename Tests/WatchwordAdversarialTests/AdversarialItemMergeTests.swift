@@ -77,6 +77,14 @@ struct AdversarialItemMergeTests {
         ItemMerge.merge(a, origin: origin(a), b, origin: origin(b))
     }
 
+    /// Whether `item.notes`, the text a person reads and edits, is its visible lines in document order, byte for
+    /// byte (docs/10-sync-correctness.md §2). The lines are joined, not `item.notes` split: a hostile line's text may
+    /// be empty or hold a U+000A, and `NoteText.join` keeps two texts of one ID as one line holding one.
+    static func notesShowLines(_ item: Item) -> Bool {
+        let lines = NoteText.ordered(item.noteLines).filter { !$0.removed }.map { Array($0.text.utf8) }
+        return Array(item.notes.utf8) == Array(lines.joined(separator: [0x0A]))
+    }
+
     static func stamp(_ version: UInt64, _ device: UUID, seen: [UUID: UInt64] = [:]) -> GroupStamp {
         GroupStamp(revision: Revision(version: version, device: device), seen: VersionVector(seen))
     }
@@ -1147,7 +1155,9 @@ struct AdversarialItemMergeTests {
     /// Threat: the insider writes metadata chosen so that the merge is no longer a join — the result depends on the
     /// order two honest devices happen to receive versions in, and they never agree (each writes its result, the other
     /// merges it into something else, for ever) — or so that merging its record makes an honest value disappear with
-    /// no value claiming to have replaced it.
+    /// no value claiming to have replaced it. Or its record claims `notes` that are not its lines, so that a device
+    /// shows the person that text while the honest lines survive only in `noteLines`, which nobody reads: a line kept
+    /// where the person cannot see it is lost to them (PRD F7.7).
     ///
     /// Random records are built from honest ones by replacing stamps, clocks, conflicts, retained values, discards,
     /// note lines, field lists and orders with arbitrary ones drawn from a small pool (so identifiers collide), at
@@ -1169,6 +1179,7 @@ struct AdversarialItemMergeTests {
                 #expect(
                     ItemMerge.canonical(read, origin: Self.origin(read)) == read, "\(context): reading is not stable")
                 #expect(Self.merge(item, item) == read, "\(context): not idempotent")
+                #expect(Self.notesShowLines(read), "\(context): a record as read: the notes are not the lines shown")
             }
             let ab = Self.merge(a, b)
             #expect(ab == Self.merge(b, a), "\(context): not commutative")
@@ -1177,6 +1188,9 @@ struct AdversarialItemMergeTests {
             let left = Self.merge(ab, c)
             #expect(left == Self.merge(a, Self.merge(b, c)), "\(context): not associative")
             #expect(left == Self.merge(Self.merge(a, c), b), "\(context): not associative")
+            for (what, result) in [("a merge", ab), ("a merge of three", left)] {
+                #expect(Self.notesShowLines(result), "\(context): \(what): the notes are not the lines shown")
+            }
 
             // An honest version merged with a hostile one: every honest value is still there, unless a value of the
             // same group in the hostile record claims to have seen more than its writer had.
@@ -1204,6 +1218,7 @@ struct AdversarialItemMergeTests {
             let edited = ItemMerge.stamped(
                 draft, previous: a, previousOrigin: Self.origin(a), revision: next, using: &nonces)
             #expect(Self.merge(edited, a) == edited, "\(context): an edit does not contain its predecessor")
+            #expect(Self.notesShowLines(edited), "\(context): an edit: the notes are not the lines shown")
             #expect(edited.title == "renamed after" && edited.conflicts[.title] == nil, "\(context): edit not shown")
             #expect(
                 Array(edited.notes.utf8) == Array(draft.notes.utf8),
@@ -1234,6 +1249,9 @@ struct AdversarialItemMergeTests {
                 }
             }
             if let keptA = settled(a), let keptB = settled(b), let keptBoth = settled(ab) {
+                #expect(
+                    [keptA, keptB, keptBoth].allSatisfy(Self.notesShowLines),
+                    "\(context): a copy kept after a deletion: the notes are not the lines shown")
                 #expect(Self.merge(keptA, a) == keptA, "\(context): a deletion kept less than it was applied to")
                 #expect(settled(keptA) == keptA, "\(context): settling twice is not settling once")
                 #expect(
@@ -1250,11 +1268,23 @@ struct AdversarialItemMergeTests {
                     writers[ItemState.content(of: entry)]?.isSuperset(of: entry.writtenBy) == true,
                     "\(context): history shortened")
             }
+            // Each honest line as an instance, by its ID, as the law tests' oracle checks lines (`MergeModel`): with
+            // two lines of one text, a set of texts cannot see one of them dropped. Where the hostile copy reused the
+            // ID with another text, the join keeps both texts, one per line (`NoteText.join`), so the honest bytes
+            // are one of that instance's lines. Bytes, not `String` ==, which would take two spellings for one (Y31).
             let removed = Set(hostile.noteLines.filter { $0.removed || !$0.removedBy.isEmpty }.map(\.id))
-            let visible = Set(NoteText.lines(of: merged.notes))
-            for line in mine.noteLines where !line.removed && !removed.contains(line.id) {
-                #expect(visible.contains(line.text), "\(context): a note line was dropped that nothing removed")
+            var shown: [NoteLine.ID: [[UInt8]]] = [:]
+            for line in NoteText.ordered(merged.noteLines) where !line.removed {
+                shown[line.id] = line.text.utf8.split(separator: 0x0A, omittingEmptySubsequences: false).map(Array.init)
             }
+            for line in mine.noteLines where !line.removed && !removed.contains(line.id) {
+                #expect(
+                    shown[line.id]?.contains(Array(line.text.utf8)) == true,
+                    "\(context): a note line was dropped that nothing removed")
+            }
+            // And the person is shown those lines: whatever `notes` the hostile record claims, the merge's text is its
+            // lines (as `MergeModel.checkNotesShowLines` checks every stored copy in the law tests).
+            #expect(Self.notesShowLines(merged), "\(context): the notes are not the lines shown")
         }
     }
 
