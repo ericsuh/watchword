@@ -180,8 +180,8 @@ class CIWorkflowTests(unittest.TestCase):
                 with self.subTest(workflow=name, step=step.get("name", step["uses"])):
                     self.assertEqual(step.get("with", {}).get("persist-credentials"), "false")
             checkouts[name] = len(found)
-        self.assertEqual(checkouts, {"ci.yml": 4, "claude-pr.yml": 1, "mac-run.yml": 1, "screenshots.yml": 1,
-                                     "security-nightly.yml": 4})
+        self.assertEqual(checkouts, {"ci.yml": 4, "claude-pr.yml": 1, "mac-run.yml": 1, "release.yml": 4,
+                                     "screenshots.yml": 1, "security-nightly.yml": 4})
 
     def test_every_script_test_module_runs_in_one_job(self):
         """test:scripts takes a flag for each half. With a flag in no job a module would run nowhere, and with one in two

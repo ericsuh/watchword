@@ -130,6 +130,14 @@ class TestHookTripwireTests(TripwireTestCase):
         self.assertIn("A test hook (", result.stdout)
         self.assertIn(expected, result.stdout)
 
+    def assert_foreign(self, line):
+        result = self.run_script()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        lines = result.stdout.splitlines()  # a C file is refused by its name too, before this
+        refusal = "::error::Only .swift files, project.yml and the app icon's pictures may be committed under Apps/:"
+        self.assertIn(refusal, lines)
+        self.assertEqual(lines[lines.index(refusal) + 1], line)
+
     def caller(self, call):
         return "func caller() async throws {\n" + call + "}\n"
 
@@ -217,6 +225,94 @@ class TestHookTripwireTests(TripwireTestCase):
     def test_a_hook_in_the_apps_is_refused(self):
         self.write("Apps/Shared/Settings.swift", self.caller(CALLS["assigningDeviceID"]))
         self.assert_refused("Apps/Shared/Settings.swift:2:")
+
+    def test_only_swift_the_spec_and_the_app_icon_are_committed_under_apps(self):
+        """XcodeGen compiles what it finds under Apps/, so a file nothing scans is refused. The icon's pictures are
+        data, and nothing else comes in beside them, under another name or in another place."""
+        catalogue = "Apps/Shared/Assets.xcassets"
+        icon = f"{catalogue}/AppIcon.appiconset"
+        for allowed in ("Apps/project.yml", "Apps/Shared/View.swift", f"{catalogue}/Contents.json",
+                        f"{icon}/Contents.json"):
+            self.write(allowed, "")
+        for pixels in (16, 32, 64, 128, 256, 512, 1024):
+            self.write(f"{icon}/icon-{pixels}.png", support.PNG_SIGNATURE + b"and the rest")
+        support.git(self.scratch, "add", "Apps")
+        self.assert_passes()
+        for foreign in ("Apps/Shared/code.c", "Apps/Shared/Contents.json", "Apps/Shared/picture.png",
+                        f"{catalogue}/code.m", f"{catalogue}/picture.png", f"{catalogue}/Other.dataset/Contents.json",
+                        f"{icon}/code.c", f"{icon}/icon-16.png.c", f"{icon}/icon-48.png", f"{icon}/icon-.png",
+                        f"{icon}/icon-116.png",
+                        f"{icon}/deeper/icon-16.png", f"{icon}/icon-16xpng", f"{icon}/ContentsXjson",
+                        f"{icon}/icon-16.PNG", f"{catalogue}/ContentsXjson", f"{icon}/Contents.json.c",
+                        f"{catalogue}/AppIconXappiconset/icon-16.png", f"{catalogue}/AppIconXappiconset/Contents.json",
+                        "Apps/Shared/AssetsXxcassets/Contents.json", f"Apps/iOS/{icon}/icon-16.png",
+                        "Apps/Shared/AssetsXxcassets/AppIcon.appiconset/icon-16.png", f"Apps/iOS/{icon}/Contents.json",
+                        "Apps/Shared/Assets.xcassets.c", "Apps/Shared/project.yml", "Apps/project.yml.c",
+                        "Apps/Shared/codexswift", "Apps/Shared/View.swift.c"):
+            with self.subTest(foreign=foreign):
+                support.track(self.scratch, foreign, "")
+                self.assert_foreign(foreign)
+                support.git(self.scratch, "rm", "-q", "-f", foreign)
+
+    def test_a_file_under_apps_is_a_plain_one_and_a_picture_is_a_picture(self):
+        """A link or a submodule can be called View.swift, and nothing here reads what it stands for."""
+        picture = "Apps/Shared/Assets.xcassets/AppIcon.appiconset/icon-16.png"
+        self.write("Apps/Shared/View.swift", "")
+        self.write(picture, support.PNG_SIGNATURE)
+        support.git(self.scratch, "add", "Apps")
+        self.assert_passes()
+        for path in ("Apps/Shared/View.swift", picture):
+            blob = support.git(self.scratch, "rev-parse", f":{path}")
+            for mode, thing in (("100755", blob), ("120000", blob), ("160000", "1" * 40)):
+                with self.subTest(mode=mode, path=path):
+                    support.git(self.scratch, "update-index", "--cacheinfo", f"{mode},{thing},{path}")
+                    self.assert_foreign(f"{path} (mode {mode}, not a plain file)")
+                    support.git(self.scratch, "update-index", "--cacheinfo", f"100644,{blob},{path}")
+        for data in (b"", b"MZ", support.PNG_SIGNATURE[:7], b"\x00" + support.PNG_SIGNATURE):
+            with self.subTest(data=data):
+                support.track(self.scratch, picture, data)
+                self.assert_foreign(f"{picture} (not a PNG)")
+        support.track(self.scratch, picture, support.PNG_SIGNATURE)
+        self.write(picture, "not what is committed")
+        self.assert_passes()
+
+    def test_no_link_or_submodule_is_committed_anywhere(self):
+        """The approver of a release reads what changed outside docs/ line by line (docs/07-supply-chain.md §4.1). With
+        mise.toml a link to a file in docs/, a change of the build would be there."""
+        self.write("mise.toml", "")
+        support.git(self.scratch, "add", "mise.toml")
+        self.assert_passes()
+        blob = support.git(self.scratch, "rev-parse", ":mise.toml")
+        for mode, thing in (("120000", blob), ("160000", "1" * 40)):
+            for path in ("mise.toml", "docs/deep/link", ".github/link"):
+                with self.subTest(mode=mode, path=path):
+                    support.git(self.scratch, "update-index", "--add", "--cacheinfo", f"{mode},{thing},{path}")
+                    result = self.run_script()
+                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                    self.assertEqual(result.stdout.splitlines()[:2], [
+                        "::error::Symbolic links and submodules may not be committed:", f"{mode} {thing} 0\t{path}"])
+                    support.git(self.scratch, "rm", "-q", "-f", "--cached", path)
+        shutil.rmtree(self.path(".git"))
+        self.environment["GIT_CEILING_DIRECTORIES"] = os.path.dirname(os.path.realpath(self.scratch))
+        self.assertNotEqual(self.run_script().returncode, 0)  # a listing that fails is no pass
+
+    def test_no_two_paths_differ_in_capitals_alone(self):
+        """A Mac's disk takes both for one: Swift in `apps/Shared/`, which is not scanned for unsafe code, would be
+        built with `Apps/Shared/`, and `package.swift` could stand in for Package.swift."""
+        for path in ("Package.swift", "Apps/Shared/View.swift", "Sources/A/File.swift", "Sources/B/file.swift"):
+            support.track(self.scratch, path, "")
+        self.assert_passes()
+        for path, beside in (("apps/Shared/x.swift", "Apps"), ("package.swift", "Package.swift"),
+                             ("Sources/A/file.swift", "Sources/A/File.swift"),
+                             ("Apps/shared/New.swift", "Apps/Shared")):
+            with self.subTest(path=path):
+                support.track(self.scratch, path, "")
+                result = self.run_script()
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertEqual(result.stdout.splitlines(), [
+                    "::error::These paths are one with another on a Mac's disk, which ignores capitals:",
+                    f"{path} (beside {beside})"])
+                support.git(self.scratch, "rm", "-q", "-f", path)
 
     def test_a_hook_named_in_a_comment_or_inside_a_longer_name_passes(self):
         self.write(

@@ -29,7 +29,7 @@ Apple SDK boundary described in `09-cloud-sessions.md` §1.
 | 5 — AutoFill (portable core done) | The request model, TOTP, the passkey authenticator and identity planning — done, behind a vault port with fakes | AuthenticationServices, app-extension targets, `VaultSession`'s conformance, simulator and device QA |
 | 6 — hygiene (portable core done) | HIBP clients, scheduling, strength estimator, reuse/age/2FA checks, the report and `HygieneEngine` — done; the device-local file store, tested here too | drafted, not yet compiled on a Mac: the `URLSession` adapter and the report UI; open: a macOS run of them, configuring hygiene in the app, background-task glue, the report's snapshot tests |
 | 7 — interchange (parsers, exporters, fuzz targets, session wiring and the encrypted archive done) | Parsers, adversarial parser tests, and the fuzz targets — a better host for them; the session wiring and the encrypted archive, portable through swift-crypto; done | open: Credential Exchange on iOS 26/macOS 26, a macOS build of the screens (written) and a device check of their file protection, and a macOS run of the archive against CryptoKit and CommonCrypto |
-| 8 — hardening and release | Reading the source for external review | performance and accessibility passes, privacy manifest, TestFlight |
+| 8 — hardening and release | Reading the source for external review | performance and accessibility passes, TestFlight |
 
 Four rules this split implies, all of which outlive the milestones they came from:
 
@@ -728,10 +728,13 @@ VaultSession", the screen models in "Screen models: sharing", and the adversaria
 ## Milestone 8 — Hardening and release
 
 - External review of `WatchwordCrypto`, `WatchwordEnvelope`, `WatchwordSharing`.
-- Performance (N1, N2) and accessibility (N4) passes; App Store privacy manifest; TestFlight.
+- Performance (N1, N2) and accessibility (N4) passes; TestFlight. The sources need no privacy manifest so far
+  (`08-repository-hardening.md` §10.5): look again when they first use an interface Apple requires a reason for.
+- **Written, run as far as the unsigned apps:** `release.yml` signs, notarises and publishes the Mac app and uploads the iOS app to
+  TestFlight when a version tag is pushed (ADR 0013). Open: the owner's setup
+  (`08-repository-hardening.md` §10), a first release, and the real icon.
 - Environment: **Mac.** The external crypto review reads source anywhere, but the performance (N1,
-  N2) and accessibility (N4) passes measure a running app, and the privacy manifest and TestFlight
-  submission go through Xcode and App Store Connect.
+  N2) and accessibility (N4) passes measure a running app, and TestFlight goes through App Store Connect.
 
 ## Later (after the first release)
 

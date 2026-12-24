@@ -3802,7 +3802,8 @@ compiler classifies as unsafe must be marked. The compiler does not classify eve
 `@_silgen_name` declaration with integer parameters binds `memset` with no pointer type in sight.
 So a separate CI tripwire (`assert-unsafe-confined.sh`) fails on `unsafe` in any form, `@unchecked`
 and underscored attributes outside `SecureMemory`, on hand-bound foreign symbols anywhere, and on
-symlinks or non-Swift files under `Sources/`; and `assert-no-dependencies.sh` rejects custom target
+symlinks or non-Swift files under `Sources/`, but for the module map and header of `Sources/CSQLite`
+(`adr/0012-platform-ports-and-linux-ci.md`, D3); and `assert-no-dependencies.sh` rejects custom target
 paths, non-Swift target types and compiler-relaxing settings in the manifest. These are tripwires,
 not proofs; review of `Sources/SecureMemory` is the backstop (`adr/0001-memory-safe-language.md`).
 

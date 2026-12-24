@@ -251,9 +251,9 @@ gates a merge; `ci.yml` does.
 
 | Input | Values | Meaning |
 | --- | --- | --- |
-| `gate` | `test`, `test:adversarial`, `build`, `build:strict`, `lint`, `app:test`, `app:release`, `app:screenshots`, `fuzz`, `check` | The matching steps of `ci.yml` (below); `app:screenshots` is `screenshots.yml`'s capture, `fuzz` `security-nightly.yml`'s fuzz job |
+| `gate` | `test`, `test:adversarial`, `build`, `build:strict`, `lint`, `app:test`, `app:release`, `app:archive`, `app:screenshots`, `fuzz`, `check` | The matching steps of `ci.yml` (below); `app:archive` is what `release.yml`'s build jobs run, `app:screenshots` is `screenshots.yml`'s capture, `fuzz` `security-nightly.yml`'s fuzz job |
 | `filter` | empty, or one line not starting with `-` | `test`: a `swift test --filter` regex. `app:test` with `ios` or `macos`: an `-only-testing` identifier such as `WatchwordMacUITests/OnboardingAndUnlockTests`. Must match at least one test |
-| `platform` | `macos`, `ios`, `all` | `app:test`, `app:release` and `app:screenshots` only; `all` runs both schemes in one job (120-minute limit) and takes no filter |
+| `platform` | `macos`, `ios`, `all` | `app:test`, `app:release`, `app:archive` and `app:screenshots` only; `all` runs both schemes in one job (120-minute limit) and takes no filter; `app:archive` takes no `all` |
 | `appearance` | `light`, `dark` | `app:screenshots` only: `dark` captures the dark set |
 | `device` | `iphone`, `ipad` | `app:screenshots` with `ios` or `all` only: `ipad` captures on an iPad simulator |
 | `repeat` | empty, or 2 to 100 | `app:test` only: run the selected tests that many times, stopping at and failing on the first failure, with no retry (`app:test --repeat`). Empty runs them once, with the one retry `ci.yml` makes |
@@ -264,17 +264,19 @@ Each gate runs what `ci.yml` runs. Three of them together are its Mac package jo
 step of `lint`. The rest of `lint` is what `ci.yml` runs on Linux, here on a Mac's bash and Python (`test:scripts`,
 `audit:actions`, `audit:mise-pins`, `audit:mise-lock`, `audit:unsafe` and `audit:known-flakes`). `app:release` is the
 step of two `app-tests` legs (the Release configuration built and read for Debug-only facilities), and `build`,
-`test:adversarial` and `app:test` are single steps. The exceptions: a filtered `test`
-runs only the matching tests, without coverage or the audit and build steps; `app:test` omits the iOS leg's
-best-effort AutoFill step; `fuzz` is the nightly's `fuzz --max-total-time 1800` (findings in the artifact's
-`artifacts/`, and in the fallback a slow or hung input named, with its replay command, in the failure summary, as is a
-corpus path that names no input; the summary's `::error::` lines sort the targets into findings, with the files each
-wrote, refusals and crashes), in the nightly job's 90 minutes rather than 60, since its worst case under libFuzzer is
-about 83 (`docs/04-test-plan.md` §6.8); and `check` has no `ci.yml` job, being `mise.toml`'s local aggregate. A request
-that cannot mean what it says is refused before anything builds: a filter that starts with `-` or is given to a gate
-other than `test` and `app:test`, `app:test all` with a filter, `appearance` or `device` on any gate but
-`app:screenshots` (and `ipad` with `macos`), and `repeat` on any gate but `app:test` or outside 2 to 100. A filtered run that
-executed no test fails too, where `swift test` and `xcodebuild` would report it as passing.
+`test:adversarial` and `app:test` are single steps. The exceptions: a filtered `test` runs only the matching tests,
+without coverage or the audit and build steps; `app:test` omits the iOS leg's best-effort AutoFill step; `fuzz` is the
+nightly's `fuzz --max-total-time 1800` (findings in the artifact's `artifacts/`, and in the fallback a slow or hung
+input named, with its replay command, in the failure summary, as is a corpus path that names no input; the summary's
+`::error::` lines sort the targets into findings, with the files each wrote, refusals and crashes), in the nightly job's
+90 minutes rather than 60, since its worst case under libFuzzer is about 83 (`docs/04-test-plan.md` §6.8); `app:archive`
+is a dry run of a release up to where the keys begin (ADR 0013), with a version and team ID of no release, and for iOS
+it prints `altool`'s help and fails if that does not define, for an upload, an option the upload is given; and `check`
+has no `ci.yml` job, being `mise.toml`'s local aggregate. A request that cannot mean what it says is refused before
+anything builds: a filter that starts with `-` or is given to a gate other than `test` and `app:test`, `app:test all`
+with a filter, `app:archive all`, `appearance` or `device` on any gate but `app:screenshots` (and `ipad` with `macos`),
+and `repeat` on any gate but `app:test` or outside 2 to 100. A filtered run that executed no test fails too, where
+`swift test` and `xcodebuild` would report it as passing.
 
 The step is `mise run ci:gate <gate> --platform=<platform> --appearance=<appearance> --device=<device>
 --xcode=<xcode> --filter=<filter> --repeat=<repeat>`, which reproduces locally on a Mac. Each value is written `--flag=value`, because mise reads a separate argument that starts with `-` as
