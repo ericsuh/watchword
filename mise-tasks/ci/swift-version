@@ -8,9 +8,8 @@
 # a swift of its own, which would build the package in place of Xcode's.
 #
 # On Linux the release alone does not say whose compiler it is: a runner's image may carry the pinned release too, and
-# nobody checked that one against mise.lock. So where mise's Swift is enabled the `swift` on PATH must be the one mise
-# installed, and in GitHub Actions it must be enabled. A cloud session disables it (MISE_DISABLE_TOOLS names swift,
-# docs/09-cloud-sessions.md §2): its Swift is the one cloud-setup.sh verified, and there only the release is checked.
+# nobody checked that one against mise.lock. So the `swift` on PATH must be the one mise installed. That is the task's
+# PATH, on which `mise run` puts mise's tools first; cloud-verify.sh asks the same of the cloud session's own.
 #
 # The two name a release differently. Apple's prints "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 ...)", whose
 # bracketed number has every part; swift.org's prints "Swift version 6.4 (swift-6.4-RELEASE)" for 6.4.0, and all three
@@ -53,15 +52,9 @@ if [ "$system" = Darwin ]; then
   echo "Xcode's Swift is $release, as mise.toml expects, and mise lists none of its own."
 else
   [ "$release" = "$pin" ] || fail "this machine's Swift is $release and mise.toml pins $pin"
-  disabled=$(mise settings get disable_tools) || fail "\`mise settings get disable_tools\` failed"
-  if grep -Eq '"(core:)?swift"' <<<"$disabled"; then
-    [ "${GITHUB_ACTIONS:-}" != true ] \
-      || fail "mise's Swift is disabled (MISE_DISABLE_TOOLS), and CI builds with no other on Linux"
-    echo "Swift is $release, as mise.toml pins it (this machine's own: mise's is disabled)."
-  else
-    installed=$(mise which swift) || fail "mise has no swift installed: \`mise install swift\`, at mise.lock's digest"
-    found=$(readlink -f "$(command -v swift)") want=$(readlink -f "$installed")
-    [ -n "$found" ] && [ "$found" = "$want" ] || fail "the swift on PATH is $found, and mise's is $want"
-    echo "Swift is $release, as mise.toml pins it, and it is mise's own ($installed)."
-  fi
+  installed=$(mise which swift) \
+    || fail "mise has no swift installed: \`mise install swift\`, at mise.lock's digest, with no MISE_DISABLE_TOOLS naming it"
+  found=$(readlink -f "$(command -v swift)") want=$(readlink -f "$installed")
+  [ -n "$found" ] && [ "$found" = "$want" ] || fail "the swift on PATH is $found, and mise's is $want"
+  echo "Swift is $release, as mise.toml pins it, and it is mise's own ($installed)."
 fi

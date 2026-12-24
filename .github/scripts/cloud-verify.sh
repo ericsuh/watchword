@@ -70,34 +70,42 @@ else
     echo "         cloud-setup.sh installs it; see docs/09-cloud-sessions.md §4 if it failed."
 fi
 
-if [ "$runner" = "mise" ]; then
-    # XcodeGen publishes macOS builds only, and a session builds with the Swift cloud-setup.sh verified, not a second
-    # one from mise (docs/09-cloud-sessions.md §2; the same tools as cloud-setup.sh's MISE_LINUX_DISABLED_TOOLS). None
-    # of these gates uses a pinned tool, so don't let `mise run` try to install one either.
-    [ "$(uname -s)" = "Linux" ] && export MISE_DISABLE_TOOLS="${MISE_DISABLE_TOOLS:-xcodegen,swift}"
-    export MISE_TASK_RUN_AUTO_INSTALL=false
-    # A variable already set replaces that default whole, and one that does not name swift would put mise's Swift, where
-    # it is installed, ahead of the session's in every task.
-    case ",${MISE_DISABLE_TOOLS:-}," in
-        *,swift,*) ;;
-        *)
-            if [ "$(uname -s)" = "Linux" ]; then
-                runner="swift"
-                echo "warning: MISE_DISABLE_TOOLS is '$MISE_DISABLE_TOOLS', which does not name swift, so no mise task is run;"
-                echo "         using plain swift instead. The audit gates will not run. For this session:"
-                echo "             export MISE_DISABLE_TOOLS=xcodegen,swift"
-                echo "         and set the same value in the environment's variables (docs/09-cloud-sessions.md §2)."
-            fi
-            ;;
-    esac
-fi
+# `mise run` installs nothing here: a tool that is missing is a finding, not a download.
+export MISE_TASK_RUN_AUTO_INSTALL=false
 
 swift --version
+
+# Linux has one Swift, the one mise.lock names (docs/07-supply-chain.md §3.3), and a session's own commands use the first
+# on PATH. Asked here because `mise run` puts mise's tools first on its tasks' PATH: no task can see a `swift` that an
+# older snapshot left behind.
+sessions_swift() {
+    local mises found
+    if ! mises="$(mise which swift)"; then
+        echo "mise has no swift here. If MISE_DISABLE_TOOLS names it (now: '${MISE_DISABLE_TOOLS:-}'), unset that;"
+        echo "otherwise run .github/scripts/cloud-setup.sh."
+        return 1
+    fi
+    found="$(readlink -f "$(command -v swift)")"
+    if [ "$found" != "$(readlink -f "$mises")" ]; then
+        echo "The swift on PATH is $found, not the one mise.lock names:"
+        echo "run .github/scripts/cloud-setup.sh."
+        return 1
+    fi
+    echo "The swift on PATH is mise's own, $mises."
+}
 
 has_swift_format=0
 swift format --version > /dev/null 2>&1 && has_swift_format=1
 
 if [ "$runner" = "mise" ]; then
+    if [ "$(uname -s)" = "Linux" ]; then
+        run "session's Swift" sessions_swift
+        if command -v python3 > /dev/null 2>&1; then
+            run "Swift release" mise run ci:swift-version
+        else
+            skip "Swift release" "python3 is not on PATH, and ci:swift-version reads the pin with it."
+        fi
+    fi
     run "build" mise run build
     # Both frameworks must keep executing tests; the task greps its own log for evidence of each, so
     # its output stays visible rather than being piped away.

@@ -55,7 +55,7 @@ mise run audit:known-flakes                            # fails on a known-flakes
 mise run audit:actions                                 # every `uses:` a 40-hex SHA; reads the workflows as YAML and refuses what it cannot read
 mise run audit:mise-lock                               # every mise.lock entry has its checksum; the Swift versions agree
 mise run build:strict                                  # -strict-memory-safety, warnings as errors
-mise run ci:swift-version                              # this machine's Swift is the release mise.toml pins (Xcode's; on Linux mise's own, unless disabled)
+mise run ci:swift-version                              # this machine's Swift is the release mise.toml pins (Xcode's; on Linux mise's own)
 
 # Apps (macOS only; mirrors the app-tests CI job). Each regenerates the project from Apps/project.yml first.
 mise run app:generate                                  # xcodegen; refuses an XcodeGen other than mise.toml's
@@ -153,12 +153,11 @@ server, and the base image cannot be replaced. So in a cloud session:
 - `mise run build`, `test`, `test:adversarial`, `build:strict`, the `audit:*` tasks and `lint` all
   work — everything `ci.yml`'s two Linux jobs run. Run `.github/scripts/cloud-verify.sh` for the lot: it runs
   those same tasks with a pass/FAIL line each (`--quick` for build and tests only).
-- The setup script installs mise and runs `mise trust && mise install` (XcodeGen skipped: macOS
-  only; mise's Swift skipped: the session has the one the script verified), but best-effort: without a working `mise`,
-  `cloud-verify.sh` warns and falls back to plain `swift` commands, which skip the audits. It does the same where
-  `MISE_DISABLE_TOOLS` does not name `swift` (`xcodegen,swift`, `docs/09-cloud-sessions.md` §2): a second Swift from
-  mise would come first in every task. The shims are not on `PATH` in the Bash tool, so run pinned
-  tools as `mise exec -- <tool>`.
+- The setup script installs mise and, with it, the Swift that `mise.lock` names, the same archive as CI's `linux` job,
+  and links its drivers into `/usr/local/bin`. `cloud-verify.sh` starts by checking that this is the Swift in use: if it
+  is not (a snapshot from before a bump), run `.github/scripts/cloud-setup.sh`, and never install one another way.
+  Without a working `mise` it warns and falls back to plain `swift` commands, which skip the audits. mise's shims are
+  not on `PATH` in the Bash tool, so run other pinned tools as `mise exec -- <tool>`.
 - Anything importing Security.framework, LocalAuthentication, SQLite3 or CoreGraphics does not compile, and
   `xcodebuild` is absent. The Keychain adapters, the SQLite store and the PDF (`docs/02-architecture.md` §15) can be
   drafted there but **not** built or tested there. `WatchwordCrypto`, PBKDF2 and `VaultSession` do build and test:
@@ -1574,7 +1573,7 @@ skipped this step kept adding bugs to the mechanisms they introduced; rounds tha
   what the UI tests' sources must hold (allowances set only through `allowance(_:)`, the tour's part names), `ci:gate`'s
   `--repeat`, the package tests' re-run of failed tests (`rerun.sh`, `rerun.py`) and the suite check across it,
   `test:mutate`, `cloud-setup.sh`), each run
-  as it is against stand-ins for `gh`, `curl`, `mise`, `xcrun`, `sips`, `swift`, `xcodebuild` and `gpg`. Standard library
+  as it is against stand-ins for `gh`, `curl`, `mise`, `xcrun`, `sips`, `swift` and `xcodebuild`. Standard library
   only, Python 3.9 syntax (Xcode's `python3`), and bash that macOS's 3.2 runs. CI runs them on Linux, so neither of
   those two is checked by a pull request's run: `mac-run.yml`'s `lint` gate runs them all on a Mac. A change to one of
   those scripts needs its test here; a gate nobody tests is how a `grep` came to stand for a parser.
@@ -1722,9 +1721,9 @@ Supply-chain rules that apply to edits in `.github/`:
   (URL and SHA-256, or BLAKE3 for Swift). An entry with a URL and no checksum is installed unchecked, so
   `mise run audit:mise-lock` (in the `scripts` job) refuses one. Bump a tool by editing `mise.toml` and locking **that
   tool alone**: `mise lock --platform macos-arm64,linux-x64 <tool>` for gh and (on a Mac) xcodegen, and on Linux
-  `MISE_DISABLE_TOOLS=xcodegen mise lock --platform linux-x64 swift` for Swift; commit both files. For a tool mise does
-  not list on the machine (XcodeGen on Linux, Swift on a Mac, one `MISE_DISABLE_TOOLS` names, as a cloud session's value
-  names swift) the command writes nothing and exits 0, and `mise install` of a disabled tool ignores pin and lock.
+  `mise lock --platform linux-x64 swift` for Swift; commit both files. For a tool mise does not list on the machine
+  (XcodeGen on Linux, Swift on a Mac) the command writes nothing and exits 0. A tool for one platform says so in
+  `mise.toml` (`os`); never set `MISE_DISABLE_TOOLS`, since `mise install` of a disabled tool ignores pin and lock.
   Without a tool's name the command also writes a macOS entry for Swift. Swift's digest comes only from a download
   checked against its signing key (`docs/07-supply-chain.md` §3.3). mise itself is
   pinned by version and SHA-256 in `.github/scripts/install-mise.sh` (and again in `cloud-setup.sh`; `mise run
@@ -1732,11 +1731,9 @@ Supply-chain rules that apply to edits in `.github/`:
   also writes mise's CI settings to `$GITHUB_ENV`, including `MISE_TASK_RUN_AUTO_INSTALL=0`, so a job that needs a tool
   installs it by name (`mise install xcodegen`, `mise install swift`).
 
-- `cloud-setup.sh` installs a toolchain as root on a cloud session's VM. A download that does not verify against the
-  pinned key, or is not the release asked for, ends the attempt: never add a fallback that runs after a failed
-  verification, and keep the unverified swiftly installer behind `WATCHWORD_ALLOW_UNVERIFIED_SWIFTLY=1` (an `export`
-  line above the pasted script: a setup script is not given the environment's variables) until it is pinned by a
-  checksum checked against the publisher's.
+- `cloud-setup.sh` installs a toolchain as root on a cloud session's VM: mise's, with `MISE_LOCKED=1`, or none. A
+  download that is not the one `mise.lock` names ends the attempt and is reported to the session. Never add a second
+  installer or a fallback after a failed check (`docs/07-supply-chain.md` §3.3).
 
 `.claude/` and other agent/editor configuration is intentionally uncommitted
 (`docs/07-supply-chain.md` §5). `docs/08-repository-hardening.md` is the `gh` runbook for branch
