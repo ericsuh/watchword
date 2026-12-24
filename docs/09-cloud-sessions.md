@@ -23,6 +23,7 @@ So the boundary is not a configuration choice, it is the platform:
 | `swift build`, `swift test`, both test frameworks | Yes, after §2 | — |
 | `swift format lint`, `-strict-memory-safety` | Yes, after §2 | — |
 | CryptoKit, Security.framework, CommonCrypto | **No** — Apple SDKs only | macOS: local session, CI, or a Mac run (§5) |
+| The SQLite stores and their suites | Yes, after §2, over the SQLite `mise.lock` names, which is not the build that ships | — |
 | LocalAuthentication, Keychain adapters | **No** | macOS: local session, CI, or a Mac run (§5) |
 | `xcodebuild`, simulators, XCUITest, AutoFill extension tests | **No** | macOS: local session, CI, or a Mac run (§5) |
 | The Xcode MCP server (`BuildProject`, `RunSomeTests`, …) | **No** — needs an Xcode GUI | Local macOS session |
@@ -31,15 +32,16 @@ Two consequences for how this repository is organised, both of which already poi
 
 - The four milestone-0 modules import nothing but `Foundation`, `Testing` and `XCTest`, which is exactly
   why they build on Linux. Milestone 2 keeps the ports and policies portable too (`RecordStore`,
-  `InMemoryRecordStore`, `UnlockPolicy`, `AutoLockPolicy`, `ItemCodec`); `SQLiteRecordStore` and `WatchwordPlatform`
-  compile out, so their suites are absent rather than red on Linux. `WatchwordCrypto` and `VaultSession` build there
-  against swift-crypto (ADR 0006). Milestone 3's
-  `WatchwordSync` is portable in full — keys reach it through ports with fakes — so the sync engine, its N-device
-  simulation and the adversarial suite "sync log" run in a cloud session. Its production keyring (`VaultSession`) and the
-  suites "Vault session: sync between devices" and "sync with real keys" run there too, against swift-crypto (ADR
-  0006); `SQLiteSyncStateStore` compiles out, and its transports and `SyncConflictTests` need a Mac. That portability is a property worth keeping, not an accident — it is the
-  same discipline that keeps `WatchwordMatching` from importing AuthenticationServices.
-- Code that *does* touch Apple frameworks — the Keychain and LocalAuthentication adapters, the SQLite store, the PDF
+  `InMemoryRecordStore`, `UnlockPolicy`, `AutoLockPolicy`, `ItemCodec`), and the SQLite stores build there against a
+  pinned library (ADR 0012). `WatchwordPlatform`'s Apple adapters compile out, so their suites are absent rather than
+  red on Linux: the lists in `mise-tasks/test/` name them and require them on macOS. `WatchwordCrypto` and
+  `VaultSession` build there against swift-crypto (ADR 0006). Milestone 3's `WatchwordSync` is portable in full — keys
+  reach it through ports with fakes — so the sync engine, its N-device simulation and the adversarial suite "sync log"
+  run in a cloud session. Its production keyring (`VaultSession`) and the suites "Vault session: sync between devices"
+  and "sync with real keys" run there too, against swift-crypto (ADR 0006); its CloudKit and iCloud Drive transports and
+  `SyncConflictTests` need a Mac. That portability is a property worth keeping, not an accident — it is the same
+  discipline that keeps `WatchwordMatching` from importing AuthenticationServices.
+- Code that *does* touch Apple frameworks — the Keychain and LocalAuthentication adapters, the PDF
   (`02-architecture.md` §15) — is not reviewable in a cloud session. A cloud session can draft it; it cannot compile
   or test it. `WatchwordCrypto` and `SecureMemory`'s crypto build and test there against swift-crypto (ADR 0006), but
   that is BoringSSL, not CryptoKit, so a Mac run still decides. Any PR touching
@@ -76,6 +78,7 @@ Why each host is there, and which ones the default list already covers:
 | `mise.jdx.dev` | The pinned mise binary (first source tried) | **No** — must be added |
 | `mise-versions.jdx.dev` | mise's version index; with exact pins it is rarely consulted, but without it mise falls back to the GitHub API, which the GitHub proxy can refuse (below) | **No** — must be added |
 | `github.com`, `api.github.com`, `objects.githubusercontent.com`, `release-assets.githubusercontent.com` | The mise fallback download and the release assets of the tools pinned in `mise.toml` | Yes |
+| `conda.anaconda.org` | The SQLite the package is built with on Linux | Yes |
 | `archive.ubuntu.com`, `security.ubuntu.com`, `*.ubuntu.com` | apt dependencies | Yes |
 
 The default **Trusted** allowlist contains `swift.org` and `www.swift.org` but *not*
@@ -87,8 +90,8 @@ that proxy serves API requests and source archives only for the repositories att
 (it answers others with a 403 saying access "is not enabled for this session"). The Claude Code docs
 do not say whether release downloads from *other* repositories (jdx/mise, cli/cli) are refused the same
 way, so the setup script fetches mise from `mise.jdx.dev` first and treats GitHub as the fallback. Swift comes
-from `download.swift.org`; if another tool cannot be fetched, `/var/log/watchword-cloud-setup.log` says
-so and nothing in the Swift build depends on it.
+from `download.swift.org` and SQLite from `conda.anaconda.org`, and the package does not build without them; if another
+tool cannot be fetched, `/var/log/watchword-cloud-setup.log` says so and nothing in the Swift build depends on it.
 
 **Setup script:** this line, and nothing else:
 
@@ -126,20 +129,23 @@ authenticate to, and the GitHub proxy handles git.
 1. Installs the apt dependencies swift.org publishes for Ubuntu 24.04, while it fetches **mise** `2026.9.11` to
    `/usr/local/bin/mise`: from `mise.jdx.dev` (GitHub as fallback), checked against GitHub's published SHA-256 before
    it is unpacked. It pins the release `install-mise.sh` pins for CI (`mise run audit:mise-pins`).
-2. Runs `mise trust` and `mise install swift` in the checkout with `MISE_LOCKED=1`, then `mise install` for the rest.
-   So a session builds with **the same Swift archive as CI's `linux` job**: the one `mise.lock` names by digest
-   (`07-supply-chain.md` §3.3). A toolchain is code execution in every later build, so an archive that is not that one
-   is refused, nothing else is tried, and the session starts without a toolchain and is told so.
+2. Runs `mise trust` and `mise install swift` in the checkout with `MISE_LOCKED=1`, then `mise install
+   conda:libsqlite`, then `mise install` for the rest. So a session builds with **the same Swift archive as CI's `linux`
+   job**: the one `mise.lock` names by digest (`07-supply-chain.md` §3.3). A toolchain is code execution in every later
+   build, so an archive that is not that one is refused, nothing else is tried, and the session starts without a
+   toolchain and is told so. The same goes for the SQLite (0.6 seconds, 11 MB): without it the script warms nothing and
+   tells the session that builds will stop.
 3. Symlinks `swift`, `swiftc`, `swift-format` and `sourcekit-lsp` into `/usr/local/bin`. The Bash tool does not run a
    login shell, so the symlinks are what make the toolchain reachable; only the drivers are linked, because the whole
    toolchain would shadow the system `clang` for everything else on the VM. What an earlier run put on `PATH` goes
    first (an older version of the script had a profile script too), so a failed run leaves no old Swift there. For any other pinned tool, use `mise exec -- <tool>`.
-4. Warms `.build` with `swift build --build-tests`, bounded by `timeout 150`.
-5. **Announces its own failure**: everything is logged to `/var/log/watchword-cloud-setup.log`, and if no toolchain
-   is present at the end the script appends a note to root's `CLAUDE.md`, which the session loads as user instructions.
-   A setup script cannot fail a session start, so the alternative is an agent discovering `swift: command not found`
-   much later with no idea why. The note says to treat a checksum mismatch as possible tampering, and to install a
-   toolchain from no other source unless the person asks.
+4. Warms `.build` with `mise-tasks/swift.sh build --build-tests`, bounded by `timeout 150`: the script every task builds
+   through, since a build with other flags would be thrown away by the first task.
+5. **Announces its own failure**: everything is logged to `/var/log/watchword-cloud-setup.log`, and if the
+   toolchain or the SQLite is missing at the end the script appends a note to root's `CLAUDE.md`, which the session
+   loads as user instructions. A setup script cannot fail a session start, so the alternative is an agent discovering
+   `swift: command not found` much later with no idea why. The note says to treat a checksum mismatch as possible
+   tampering, and to install a toolchain from no other source unless the person asks.
 
 `mise run test:scripts` runs the script itself against stand-ins for `curl`, `apt-get` and
 `mise`, with every path it writes moved under a scratch directory (`WATCHWORD_SETUP_TEST_ROOT`, which
@@ -177,7 +183,7 @@ That script is the honest subset of `ci.yml`: what needs no Xcode. Each gate is 
 `--quick`) `build:strict`, `audit:unsafe`, `audit:dependencies`, `audit:actions`, `audit:mise-pins`,
 `audit:mise-lock`, `audit:known-flakes`, `test:scripts` and `lint` — so it cannot drift from CI, and it inherits the
 tasks' own checks that both test frameworks and every adversarial suite actually ran. It prints a pass/FAIL line per
-gate and a summary naming which runner it used and the Xcode-only gates it did not run, so a green result is never
+gate and a summary naming the Xcode-only gates it did not run, so a green result is never
 mistaken for a green CI.
 
 Three gates are skipped, with a warning and a `skipped:` line in the summary, rather than failed:
@@ -187,12 +193,25 @@ files with it are skipped too), and `test:scripts`
 (the tests of the workflow and task scripts, `Tests/ScriptTests`) when `python3` or `jq` is missing. `build:strict`
 runs: the session's Swift 6.4 supports `-strict-memory-safety`.
 
-When `mise` is not on `PATH`, or `mise tasks info build`
-fails (a mise older than `mise.toml`'s `min_version`, or a config it cannot parse), the script warns and
-falls back to the plain `swift build` / `swift test` / `swift format lint` commands. That fallback
-covers build, both test suites, the strict build and lint, but not the audits or the tasks'
-did-it-actually-run checks; the summary header says `(swift)` instead of `(mise)` when it was used.
-Fix mise (below) rather than settling for it.
+When `mise` is not on `PATH`, or `mise tasks info build` fails (a mise older than `mise.toml`'s `min_version`, an
+untrusted checkout, or a config it cannot parse), the script stops and says what to run. There is no fallback to plain
+`swift`: the package is built with the SQLite mise installs.
+
+**Build through the tasks** (`mise run build`, `mise run test`), or `bash mise-tasks/swift.sh build|test <arguments>`,
+which is what they call: it runs the Swift `mise.lock` names, whatever is on `PATH` (only mise's own overrides, such as
+`MISE_SWIFT_VERSION`, change that: set none), and shows the compiler, the linker and the loader the one SQLite named
+there (ADR 0012, D3). A plain `swift build` or an editor's build does not, and then
+one of two things happens, both on purpose:
+
+- **No `sqlite3.h` on the machine:** the build fails at `Sources/CSQLite/shim.h` with a missing header.
+- **A system SQLite on the machine**, as the cloud image has (Ubuntu's 3.45.1): the build passes against that library,
+  and the suite "SQLite version" fails. Do not change the version it names to make it pass.
+
+For both, and when a task stops with "The SQLite that mise.lock names is not installed here", run
+`mise install conda:libsqlite` and use the tasks (`mise install swift` where it says that of Swift). No task installs it
+for you, and no install changes `mise.lock`: `mise.toml` sets both for every machine (`07-supply-chain.md` §3.3). The
+tasks also refuse a checkout whose path holds white space, a quote, a backslash, `$`, `#` or `:`, which pkg-config would
+split, expand or cut short.
 
 If `swift` is missing, read the log first — it names the failure:
 
@@ -211,6 +230,9 @@ error" is therefore not evidence that anything installed. Causes, in likelihood 
    and a Swift bump reach only new snapshots; `cloud-verify.sh` then fails at "session's Swift". Recover in place by
    running the script from the checkout: `.github/scripts/cloud-setup.sh` (it is idempotent and safe to re-run as root).
 4. **Setup overran five minutes**, so nothing was cached and every session repeats the whole install.
+
+A SQLite that could not be installed shows as `FAILURE: no SQLite to build the package with`; its host,
+`conda.anaconda.org`, is on the default list (§2).
 
 `mise` problems show up in the same log as `mise could not be installed` (both sources failed or the checksum did not
 match), or `mise install swift` FAILED followed by the tail of `/tmp/watchword-cloud-setup/mise.log`. The usual cause is

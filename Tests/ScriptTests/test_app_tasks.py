@@ -55,6 +55,8 @@ class AppTaskTestCase(support.ScriptTestCase):
         self.write("stub.log", "")
         os.makedirs(self.path("Apps", "Watchword.xcodeproj"))
         shutil.copytree(TASKS, self.path("mise-tasks", "app"))
+        shutil.copy(os.path.join(os.path.dirname(TASKS), "system-sqlite.sh"), self.path("mise-tasks"))
+        self.install("otool", support.FAKE_OTOOL)
         # app:test's flaky-test report reads the known-flakes list and its parser from mise-tasks/test.
         os.makedirs(self.path("mise-tasks", "test"))
         for name in ("known_flakes.py", "known-flakes.txt"):
@@ -333,7 +335,7 @@ CONTROL = "Watchword cannot reach its shared storage"
 # What a binary looks like to a search for text: strings between runs of other bytes. BARE is one in which the search
 # finds nothing it knows, the control included; CLEAN is the app as it should be.
 BARE = "\xcf\xfa\xed\xfe\x00\x00Account password\x00Unlock\x00\x01\x02"
-CLEAN = BARE + CONTROL + ". This build is missing its App Group entitlement.\x00"
+CLEAN = BARE + CONTROL + ". This build is missing its App Group entitlement.\x00" + support.SQLITE_MARK + "\x00"
 
 
 class ReleaseBuildTests(AppTaskTestCase):
@@ -430,6 +432,28 @@ class ReleaseBuildTests(AppTaskTestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn(f'"{CONTROL}" is no longer in Apps/Shared', result.stdout)
         self.assertEqual(self.actions(), [])
+
+    def test_an_sqlite_other_than_the_system_s_fails(self):
+        """The package's Linux target has SwiftPM read whatever sqlite3.pc a Mac has (ADR 0012, D3): Homebrew's names
+        a library of its own, and an app that loaded it would ship without the SQLite it was tested on."""
+        for library in ("/opt/homebrew/opt/sqlite/lib/libsqlite3.0.dylib", "@rpath/libsqlite3.dylib",
+                        "/usr/lib/libsqlite3.dylib.other"):
+            with self.subTest(library=library):
+                result = self.release(STUB_SQLITE=library)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn(MACOS_APP + " loads " + library + ", not the system's SQLite", result.stdout)
+                self.assertIn("::error::Release builds failed inspection: macOS", result.stdout)
+        # In the extension alone, as well.
+        only_there = self.products(macos={MACOS_APP: CLEAN.replace(support.SQLITE_MARK, ""),
+                                          MACOS_EXTENSION: BARE + support.SQLITE_MARK})
+        result = self.release(products=only_there, STUB_SQLITE="/opt/homebrew/opt/sqlite/lib/libsqlite3.0.dylib")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(MACOS_EXTENSION + " loads ", result.stdout)
+
+    def test_an_app_whose_sqlite_is_not_found_proves_nothing(self):
+        result = self.release(STUB_SQLITE="none")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("Release build of macOS: no binary was found to load SQLite", result.stdout)
 
     def test_the_embedded_extension_is_read_too(self):
         binary = CLEAN + "WATCHWORD_UITEST_PASSWORD\x00"

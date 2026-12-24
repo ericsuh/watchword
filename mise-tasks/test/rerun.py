@@ -6,6 +6,8 @@
                                --status <re-run's exit status> --label <name> --out <flaky-tests.txt>
                                --known-flakes <known-flakes.txt>
     python3 -I rerun.py skipped --xunit <first run's --xunit-output file> --target <test target>
+    python3 -I rerun.py required --xunit <first run's --xunit-output file> --list <required-suites.txt>
+                                 --platform <uname -s>
 
 The rule (CLAUDE.md, "Flaky tests are bugs"): package tests flake too (a month of runs found four), so a failed test
 is run once more, alone. A pass then leaves the task green only for a test the known-flakes list
@@ -34,6 +36,9 @@ count. A list that cannot be read or parsed is an error, never an empty list.
 
 `skipped` is `test`'s check that no test of the security suite was skipped, which `test:adversarial` makes on its
 console output: exit 1 if one was, or if the file cannot show that none was.
+
+`required` is `test`'s check that each suite required-suites.txt names for this platform ran: exit 1 unless a test of each
+is in the files as run, and none as skipped but those the list names.
 Standard library only; Python 3.9.
 """
 
@@ -191,7 +196,7 @@ def skipped(arguments):
     it is evidence of nothing.
 
     What it cannot see: a test that cancels itself while it runs (Swift Testing's `Test.cancel`) is written to that file
-    as passed. No test here does."""
+    as passed. `audit:unsafe` refuses one."""
     path = swift_testing_file(arguments.xunit)
     try:
         cases = [(f"{classname}/{name}", outcome) for classname, name, outcome in read_cases(path) or []
@@ -208,6 +213,72 @@ def skipped(arguments):
     if not found:
         print(f"No test of {arguments.target} was skipped ({len(cases)} ran).")
     return 1 if found else 0
+
+
+# `<linux|darwin>[, may skip <test>...]: <target>.<type>`, named as the xUnit files name each test and its suite.
+REQUIRED_FORM = "<linux|darwin>[, may skip <test()>...]: <target>.<type>"
+REQUIRED_SUITE = re.compile(r"^(linux|darwin)(?:, may skip((?: [A-Za-z0-9_]+\([A-Za-z0-9_:]*\))+))?"
+                            r": ([A-Za-z_][A-Za-z0-9_]*\.[A-Za-z_][A-Za-z0-9_.]*)$")
+
+
+def read_required(path):
+    """[(platform, the tests that may be skipped, suite)] in the list, which must be whole: a line in another form or a
+    suite named twice is an error, since each could be a suite that nobody asks for."""
+    try:
+        with open(path, encoding="utf-8") as handle:
+            lines = [line for line in handle.read().splitlines() if line and not line.startswith("#")]
+    except (OSError, UnicodeDecodeError) as error:
+        raise Unaccounted(f"it cannot be read: {error}")
+    found = []
+    for line in lines:
+        match = REQUIRED_SUITE.match(line)
+        if match is None:
+            raise Unaccounted(f"expected `{REQUIRED_FORM}`, found: {line}")
+        found.append((match.group(1), (match.group(2) or "").split(), match.group(3)))
+    if len({(platform, suite) for platform, _, suite in found}) != len(found):
+        raise Unaccounted("it names a suite twice")
+    return found
+
+
+def required(arguments):
+    """Each suite the list names for this platform must have run a test and skipped none but those it names. The console
+    says less: it prints `Suite "…" passed` for a suite whose tests are all disabled, and names a skipped test by its
+    title alone.
+
+    A failed test counts as run: `test` gets this far with one only if it passed its re-run as a listed flake."""
+    platform = arguments.platform.lower()
+    try:
+        suites = read_required(arguments.list)
+    except Unaccounted as error:
+        print(f"::error::required-suites.txt: {command_data(str(error))}")
+        return 1
+    try:
+        cases = [case for path in (arguments.xunit, swift_testing_file(arguments.xunit)) for case in read_cases(path) or []]
+    except Unaccounted as error:
+        print(f"::error::whether the suites this platform requires ran cannot be read: {error}")
+        return 1
+    count = missing = 0
+    for place, may_skip, suite in suites:
+        if place != platform:
+            print(f"Not required on {platform}: {suite} ({place})")
+            continue
+        count += 1
+        outcomes = [(name, outcome) for classname, name, outcome in cases if classname == suite]
+        skipped_tests = sorted({name for name, outcome in outcomes if outcome == "skipped"} - set(may_skip))
+        why = None
+        if skipped_tests:
+            why = f"skipped {', '.join(skipped_tests)}"
+        elif len(outcomes) == sum(outcome == "skipped" for _, outcome in outcomes):
+            why = "ran no test"
+        if why is not None:
+            missing += 1
+            print(f"::error::{command_data(f'{suite}, which this platform requires (required-suites.txt), {why}')}")
+    if not count:
+        print(f"::error::required-suites.txt names no suite for {platform}")
+        return 1
+    if not missing:
+        print(f"Every suite {platform} requires ran ({count}).")
+    return 1 if missing else 0
 
 
 def command_data(text):
@@ -309,8 +380,12 @@ def main(arguments):
     skipping = commands.add_parser("skipped")
     skipping.add_argument("--xunit", required=True)
     skipping.add_argument("--target", required=True)
+    requiring = commands.add_parser("required")
+    requiring.add_argument("--xunit", required=True)
+    requiring.add_argument("--list", required=True)
+    requiring.add_argument("--platform", required=True)
     options = parser.parse_args(arguments)
-    return {"plan": plan, "report": report, "skipped": skipped}[options.command](options)
+    return {"plan": plan, "report": report, "skipped": skipped, "required": required}[options.command](options)
 
 
 if __name__ == "__main__":

@@ -333,11 +333,13 @@ CHECKSUM = re.compile(r'(\[tools\.swift\."platforms\.linux-x64"\]\n)checksum = "
 class SwiftPinTestCase(support.ScriptTestCase):
     """The repository's own files, in a scratch directory, with one edited."""
 
-    FILES = ("mise.lock", "mise.toml", ".swift-version", os.path.join(".github", "scripts", "mise-lock.py"))
+    SQLITE_TEST = "Tests/SecureMemoryTests/SQLiteVersionTests.swift"
+    FILES = ("mise.lock", "mise.toml", ".swift-version", SQLITE_TEST, ".github/scripts/mise-lock.py")
 
     def lay_out(self, **edits):
-        """edits: lock, manifest or version, each a function of that file's text."""
-        names = {"mise.lock": "lock", "mise.toml": "manifest", ".swift-version": "version"}
+        """edits: lock, manifest, version or sqlite_test, each a function of that file's text."""
+        names = {"mise.lock": "lock", "mise.toml": "manifest", ".swift-version": "version",
+                 self.SQLITE_TEST: "sqlite_test"}
         for name in self.FILES:
             with open(os.path.join(support.ROOT, name), encoding="utf-8") as handle:
                 text = handle.read()
@@ -369,6 +371,7 @@ class MiseLockTests(SwiftPinTestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertRegex(result.stdout, "::error::.*" + re.escape(text))
         self.assertIn("mise lock --platform linux-x64 swift", result.stdout)
+        self.assertIn("mise lock --platform linux-x64 conda:libsqlite", result.stdout)
 
     def test_the_repository_s_lock_passes(self):
         result = self.audit()
@@ -441,15 +444,97 @@ class MiseLockTests(SwiftPinTestCase):
             with self.subTest(line=line):
                 self.assert_found("not a line this audit can read", lock=lambda text: text + line + "\n")
         self.assert_found("a table this audit does not know", lock=lambda text: text + "[plugins.swift]\n")
-        # conda's, whole and with every checksum: a tool from there needs a rule in the audit first (ADR 0012, D3).
-        digest = 'checksum = "sha256:' + "0" * 64 + '"\nurl = "https://conda.anaconda.org/x"\n'
-        for table in ("[conda-packages.linux-x64.libzlib]\n" + digest,
-                      "[conda-packages.macos-arm64.libzlib]\n" + digest,
-                      '[[tools."conda:libsqlite"]]\nversion = "3.55.0"\nbackend = "conda:libsqlite"\n'):
+        # Another conda tool, whole and with every checksum: it needs a rule in the audit first (ADR 0012, D3).
+        digest = 'checksum = "sha256:' + "0" * 64 + '"\nurl = "https://conda.anaconda.org/conda-forge/linux-64/x.conda"\n'
+        for table in ('[[tools."conda:jq"]]\nversion = "1.8.0"\nbackend = "conda:jq"\n',
+                      '[tools."conda:jq"."platforms.linux-x64"]\n' + digest,
+                      '[tools."conda:jq".options]\nchannel = "conda-forge"\n'):
             with self.subTest(table=table):
                 self.assert_found("a table this audit does not know", lock=lambda text: text + table)
         self.assert_found("not a line this audit can read", lock=lambda text: CHECKSUM.sub(
             r'\1checksum = "blake3:' + "0" * 64 + r'"\nchecksum = ""\n', text))
+
+    SQLITE_LINE = '"conda:libsqlite" = { version = "3.55.0", os = ["linux"] }'
+    SQLITE_ENTRY = '[tools."conda:libsqlite"."platforms.linux-x64"]\n'
+
+    def test_sqlite_is_pinned_once_for_linux_alone(self):
+        for line in ('"conda:libsqlite" = "3.55.0"', '"conda:libsqlite" = { version = "latest", os = ["linux"] }',
+                     '"conda:libsqlite" = { version = "3.55.0", os = ["linux", "macos"] }', "",
+                     '"conda:libsqlite" = { version = "3.55.0", os = ["linux"], channel = "defaults" }',
+                     self.SQLITE_LINE + "\n" + self.SQLITE_LINE, self.SQLITE_LINE + '\n"conda:jq" = "1.8.0"'):
+            with self.subTest(line=line):
+                self.assert_found("must name one conda tool", manifest=self.to(self.SQLITE_LINE, line))
+
+    def test_the_sqlite_versions_agree(self):
+        """mise.toml, mise.lock, the URL it holds, and the test that asks the library built against."""
+        self.assert_found("must say `static let pinned", manifest=self.to(self.SQLITE_LINE, self.SQLITE_LINE.replace(
+            "3.55.0", "3.55.1")))
+        self.assert_found("must say `static let pinned", sqlite_test=self.to('pinned = "3.55.0"', 'pinned = "3.45.1"'))
+        self.assert_found("must say `static let pinned", sqlite_test=self.to('static let pinned = "3.55.0"',
+                                                                            'static var pinned: String { version() }'))
+        self.assert_found("has conda:libsqlite at 3.54.0", lock=self.to(
+            'version = "3.55.0"\nbackend = "conda:libsqlite"', 'version = "3.54.0"\nbackend = "conda:libsqlite"'))
+        self.assert_found("is not conda-forge's 3.55.0", lock=self.to("/libsqlite-3.55.0-", "/libsqlite-3.54.0-"))
+
+    def test_the_test_that_asks_for_the_version_still_asks(self):
+        """It alone tells mise's library from the machine's, so its code is held line by line: a test that runs, passes
+        and asks nothing would leave `required-suites.txt` satisfied."""
+        expect = '#expect(rows == [[.text(Self.pinned)]], "build and test through `mise run`, which uses mise\'s SQLite")'
+        for name, old, new in (
+            ("no expectation", expect, "_ = rows"),
+            ("another expectation", "rows == [[.text(Self.pinned)]]", "!rows.isEmpty"),
+            ("another question", "SELECT sqlite_version()", "SELECT '3.55.0'"),
+            ("a disabled test", '@Test("the library loaded is the one mise.lock names")',
+             '@Test("the library loaded is the one mise.lock names", .disabled("later"))'),
+            ("an early return", expect, "return\n            " + expect),
+            ("a known issue", expect, "withKnownIssue { " + expect + " }"),
+            ("another platform", "#if os(Linux)", "#if os(Windows)"),
+        ):
+            with self.subTest(change=name):
+                self.assert_found("is not the test this audit knows", sqlite_test=self.to(old, new))
+        self.lay_out(sqlite_test=self.to("    @Suite(", "    // A comment.\n\n    @Suite("))
+        self.assertEqual(self.run_process(["bash", MISE_LOCK]).returncode, 0)
+
+    def test_every_conda_entry_needs_its_checksum_and_conda_forge_s_url(self):
+        with open(os.path.join(support.ROOT, "mise.lock"), encoding="utf-8") as handle:
+            text = handle.read()
+        packages = re.findall(r'^\[conda-packages\.linux-x64\."([^"]+)"\]\nurl = ".*"\n(checksum = .*\n)', text, re.M)
+        self.assertGreaterEqual(len(packages), 1)
+        for name, line in packages:
+            with self.subTest(name=name):
+                self.assert_found(f"conda package {name} on linux-x64 has no sha256 checksum", lock=self.to(line, ""))
+                self.assert_found(f"conda package {name} is not conda-forge's", lock=self.to(
+                    f"https://conda.anaconda.org/conda-forge/linux-64/{name}.conda",
+                    f"https://conda.anaconda.org/other/linux-64/{name}.conda"))
+        (line,) = re.findall(re.escape(self.SQLITE_ENTRY) + "(checksum = .*\n)", text)
+        self.assert_found("conda:libsqlite on linux-x64 has no sha256 checksum", lock=self.to(line, ""))
+        self.assert_found("is not conda-forge's 3.55.0", lock=self.to(
+            "https://conda.anaconda.org/conda-forge/linux-64/libsqlite", "https://example.com/linux-64/libsqlite"))
+
+    def test_sqlite_brings_what_it_names_and_nothing_else(self):
+        extra = ('[conda-packages.linux-x64."readline-8.3-1"]\n'
+                 'url = "https://conda.anaconda.org/conda-forge/linux-64/readline-8.3-1.conda"\n'
+                 'checksum = "sha256:' + "0" * 64 + '"\n')
+        self.assert_found("each it brings needs its own checksum", lock=lambda text: text + extra)
+        self.assert_found("each it brings needs its own checksum", lock=lambda text: re.sub(
+            r'\[conda-packages\.linux-x64\."libzlib[^\[]*', "", text))
+        self.assert_found("each it brings needs its own checksum", lock=lambda text: re.sub(
+            r'    "libzlib[^"]*",\n', "", text))
+        self.assert_found("each it brings needs its own checksum", lock=lambda text: re.sub(
+            r'conda_deps = \[[^\]]*\]\n', "", text))
+        self.assert_found("a list that does not end", lock=lambda text: text + "conda_deps = [")
+
+    def test_sqlite_for_another_platform_fails(self):
+        """What an unlocked `mise install conda:libsqlite` leaves in the lock: every platform's build."""
+        digest = 'checksum = "sha256:' + "0" * 64 + '"\n'
+        for platform in ("macos-arm64", "macos-x64", "linux-arm64", "linux-x64-musl"):
+            with self.subTest(platform=platform):
+                self.assert_found(f"an entry for conda:libsqlite on {platform}", lock=lambda text: text +
+                                  f'[tools."conda:libsqlite"."platforms.{platform}"]\n' + digest)
+                self.assert_found(f"the conda package libzlib-1 for {platform}", lock=lambda text: text +
+                                  f'[conda-packages.{platform}."libzlib-1"]\n' + digest)
+        self.assert_found("no linux-x64 entry for conda:libsqlite", lock=self.to(
+            self.SQLITE_ENTRY, self.SQLITE_ENTRY.replace("linux-x64", "linux-arm64")))
 
     def test_every_printed_bump_names_swift_and_linux_alone(self):
         """`mise lock` without a tool's name, or for both platforms, writes a macOS entry for swift."""

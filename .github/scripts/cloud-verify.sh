@@ -2,16 +2,15 @@
 # Runs every CI gate that a Linux cloud-session VM can honestly run.
 #
 # That is both of `ci.yml`'s Linux jobs, `linux` and `scripts`, and the lint of its Mac package job. What it
-# cannot run is anything that needs Xcode: the package tests against CryptoKit and the system SQLite, the
+# cannot run is anything that needs Xcode: the package tests against CryptoKit and the SDK's SQLite, the
 # `app-tests` job with its XCUITest and AutoFill extension suites and Release builds, and the adapters over
 # Security.framework or LocalAuthentication (docs/09-cloud-sessions.md §1). A green run here is
 # evidence the pure modules are sound, never evidence the app is.
 #
-# Each gate is the `mise run <task>` that the matching `ci.yml` step calls, so a gate cannot drift
-# from CI by being copied here. cloud-setup.sh installs mise on a best-effort basis, though, so when
-# mise is missing (or cannot read this checkout's tasks) the script falls back to the plain `swift`
-# commands, which cover build, both test suites, the strict build and lint but not the audits or
-# the tasks' checks that each framework and adversarial suite actually ran.
+# Each gate is the `mise run <task>` that the matching `ci.yml` step calls, so a gate cannot drift from CI by being
+# copied here. Without a working mise there is nothing to fall back to: the package builds only with the SQLite mise
+# installs (ADR 0012, D3), and a plain `swift build` would take the system's or none. So the script stops and says how
+# to get it.
 #
 # Usage: .github/scripts/cloud-verify.sh [--quick]
 #   --quick  build and test only; skips the strict-memory-safety, audit and lint gates.
@@ -56,18 +55,16 @@ skip() { # skip <label> <reason...>
 # `mise tasks info` parses mise.toml and mise-tasks/ without running anything, so it fails on a mise
 # older than mise.toml's min_version or a config it cannot read — the cases where every gate below
 # would fail for a reason that has nothing to do with the code.
-runner="swift"
-if command -v mise > /dev/null 2>&1; then
-    if probe="$(mise tasks info build 2>&1 < /dev/null)"; then
-        runner="mise"
-    else
-        echo "warning: mise is on PATH but cannot read this checkout's tasks; using plain swift instead."
-        echo "         Check \`mise --version\` against min_version in mise.toml; mise's error follows."
-        printf '%s\n' "$probe" | sed 's/^/         /'
-    fi
-else
-    echo "warning: mise is not on PATH; using plain swift. The audit gates will not run."
-    echo "         cloud-setup.sh installs it; see docs/09-cloud-sessions.md §4 if it failed."
+if ! command -v mise > /dev/null 2>&1; then
+    echo "error: mise is not on PATH, and the package is built with the tools it installs. Run"
+    echo "       .github/scripts/cloud-setup.sh (docs/09-cloud-sessions.md §4), or install mise and then run:"
+    echo "       mise trust && mise install swift && mise install conda:libsqlite"
+    exit 1
+elif ! probe="$(mise tasks info build 2>&1 < /dev/null)"; then
+    echo "error: mise cannot read this checkout's tasks. Check \`mise --version\` against min_version in mise.toml,"
+    echo "       and \`mise trust\`; mise's error follows. Then: mise install conda:libsqlite"
+    printf '%s\n' "$probe" | sed 's/^/         /'
+    exit 1
 fi
 
 # `mise run` installs nothing here: a tool that is missing is a finding, not a download.
@@ -97,70 +94,54 @@ sessions_swift() {
 has_swift_format=0
 swift format --version > /dev/null 2>&1 && has_swift_format=1
 
-if [ "$runner" = "mise" ]; then
-    if [ "$(uname -s)" = "Linux" ]; then
-        run "session's Swift" sessions_swift
-        if command -v python3 > /dev/null 2>&1; then
-            run "Swift release" mise run ci:swift-version
-        else
-            skip "Swift release" "python3 is not on PATH, and ci:swift-version reads the pin with it."
-        fi
+if [ "$(uname -s)" = "Linux" ]; then
+    run "session's Swift" sessions_swift
+    if command -v python3 > /dev/null 2>&1; then
+        run "Swift release" mise run ci:swift-version
+    else
+        skip "Swift release" "python3 is not on PATH, and ci:swift-version reads the pin with it."
     fi
-    run "build" mise run build
-    # Both frameworks must keep executing tests; the task greps its own log for evidence of each, so
-    # its output stays visible rather than being piped away.
-    run "tests (Swift Testing + XCTest)" mise run test
-    run "adversarial suite" mise run test:adversarial
+fi
+run "build" mise run build
+# Both frameworks must keep executing tests; the task greps its own log for evidence of each, so
+# its output stays visible rather than being piped away.
+run "tests (Swift Testing + XCTest)" mise run test
+run "adversarial suite" mise run test:adversarial
 
-    if [ "$quick" -eq 0 ]; then
-        run "strict memory safety" mise run build:strict
-        run "unsafe confinement" mise run audit:unsafe
-        # `swift package dump-package` comes with the toolchain; python3 does not, on a minimal VM. Both audits read
-        # their files with it (the manifest's dump, and the workflows and Apps/project.yml as YAML).
-        if command -v python3 > /dev/null 2>&1; then
-            run "no dependencies" mise run audit:dependencies
-            run "action pins" mise run audit:actions
-        else
-            skip "no dependencies" "python3 is not on PATH, and audit:dependencies parses the manifest with it."
-            skip "action pins" "python3 is not on PATH, and audit:actions reads the workflows with it."
-        fi
-        run "mise pins" mise run audit:mise-pins
-        if command -v python3 > /dev/null 2>&1; then
-            run "mise lock" mise run audit:mise-lock
-            run "known flakes" mise run audit:known-flakes
-        else
-            skip "mise lock" "python3 is not on PATH, and audit:mise-lock reads mise.lock with it."
-            skip "known flakes" "python3 is not on PATH, and audit:known-flakes reads the list with it."
-        fi
-        # The workflow and task scripts, against stand-ins for the tools they call (Tests/ScriptTests).
-        if command -v python3 > /dev/null 2>&1 && command -v jq > /dev/null 2>&1; then
-            run "script tests" mise run test:scripts
-        else
-            skip "script tests" "python3 or jq is not on PATH, and test:scripts needs both."
-        fi
-        if [ "$has_swift_format" -eq 1 ]; then
-            run "lint" mise run lint
-        else
-            skip "lint" "swift format is unavailable in this toolchain; let ci.yml's Mac package job cover it."
-        fi
+if [ "$quick" -eq 0 ]; then
+    run "strict memory safety" mise run build:strict
+    run "unsafe confinement" mise run audit:unsafe
+    # `swift package dump-package` comes with the toolchain; python3 does not, on a minimal VM. Both audits read
+    # their files with it (the manifest's dump, and the workflows and Apps/project.yml as YAML).
+    if command -v python3 > /dev/null 2>&1; then
+        run "no dependencies" mise run audit:dependencies
+        run "action pins" mise run audit:actions
+    else
+        skip "no dependencies" "python3 is not on PATH, and audit:dependencies parses the manifest with it."
+        skip "action pins" "python3 is not on PATH, and audit:actions reads the workflows with it."
     fi
-else
-    run "build" swift build
-    run "tests (Swift Testing + XCTest)" swift test --parallel
-    run "adversarial suite" swift test --filter WatchwordAdversarialTests
-
-    if [ "$quick" -eq 0 ]; then
-        run "strict memory safety" swift build -Xswiftc -strict-memory-safety -Xswiftc -warnings-as-errors
-        if [ "$has_swift_format" -eq 1 ]; then
-            run "lint" swift format lint --strict --recursive --configuration .swift-format \
-                Package.swift Sources Tests Apps Fuzz/Package.swift Fuzz/Sources
-        else
-            skip "lint" "swift format is unavailable in this toolchain; let ci.yml's Mac package job cover it."
-        fi
+    run "mise pins" mise run audit:mise-pins
+    if command -v python3 > /dev/null 2>&1; then
+        run "mise lock" mise run audit:mise-lock
+        run "known flakes" mise run audit:known-flakes
+    else
+        skip "mise lock" "python3 is not on PATH, and audit:mise-lock reads mise.lock with it."
+        skip "known flakes" "python3 is not on PATH, and audit:known-flakes reads the list with it."
+    fi
+    # The workflow and task scripts, against stand-ins for the tools they call (Tests/ScriptTests).
+    if command -v python3 > /dev/null 2>&1 && command -v jq > /dev/null 2>&1; then
+        run "script tests" mise run test:scripts
+    else
+        skip "script tests" "python3 or jq is not on PATH, and test:scripts needs both."
+    fi
+    if [ "$has_swift_format" -eq 1 ]; then
+        run "lint" mise run lint
+    else
+        skip "lint" "swift format is unavailable in this toolchain; let ci.yml's Mac package job cover it."
     fi
 fi
 
-printf '\n===== summary (%s) =====\n' "$runner"
+printf '\n===== summary =====\n'
 [ -z "$skipped" ] || printf 'skipped: %s\n' "$skipped"
 if [ -z "$failures" ]; then
     echo "All Linux-runnable gates passed. Xcode-only gates (app-tests, XCUITest, AutoFill) were not run."

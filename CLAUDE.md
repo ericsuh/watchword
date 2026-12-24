@@ -28,11 +28,11 @@ are in `mise.toml`; the rest are scripts in `mise-tasks/` whose `#USAGE` header 
 (`mise run <task> --help`, `mise tasks` for the list).
 
 ```sh
-mise trust && mise install                             # once per checkout (XcodeGen, gh, Swift on Linux; checksums in mise.lock)
+mise trust && mise install                             # once per checkout (XcodeGen, gh; on Linux Swift and SQLite; checksums in mise.lock)
 mise run check                                         # ci.yml's package gates: lint, audits, tests (not ci:swift-version, CI's compiler)
 mise run check:all                                     # ...plus both app test suites (macOS + Xcode only)
 
-mise run build                                         # swift build (extra arguments are passed through)
+mise run build                                         # swift build, with this platform's SQLite (extra arguments are passed through)
 mise run test                                          # Swift Testing + XCTest; fails unless both frameworks ran
 mise run test --filter WatchwordGeneratorTests.PasswordGeneratorTests   # one Swift Testing suite, by type name
 mise run test --filter WatchwordMatchingTests.ItemRankerTests   # one XCTest class; a filter matching no test fails
@@ -53,7 +53,7 @@ mise run fmt                                           # swift format --in-place
 mise run audit                                         # dependency, unsafe, strict-build, action-pin, mise-pin, mise-lock, known-flakes tripwires
 mise run audit:known-flakes                            # fails on a known-flakes entry more than 14 days old (offline: by its date)
 mise run audit:actions                                 # every `uses:` a 40-hex SHA; reads the workflows as YAML and refuses what it cannot read
-mise run audit:mise-lock                               # every mise.lock entry has its checksum; the Swift versions agree
+mise run audit:mise-lock                               # every mise.lock entry has its checksum; the Swift and the SQLite versions agree
 mise run build:strict                                  # -strict-memory-safety, warnings as errors
 mise run ci:swift-version                              # this machine's Swift is the release mise.toml pins (Xcode's; on Linux mise's own)
 
@@ -63,7 +63,7 @@ mise run app:build [ios|macos]                         # both by default; --conf
 mise run app:test [ios|macos]                          # both by default; --only-testing/--skip-testing <ids,…> (need a platform), --results, --simulator
                                                        # a failed test is retried once and reported; the pass counts only if the
                                                        # known-flakes list names it, for 14 days; --no-retry, --repeat <n>
-mise run app:release [ios|macos]                       # Release builds, read for the Debug-only UI-test switch (a step of two app-tests legs)
+mise run app:release [ios|macos]                       # Release builds, read for the Debug-only UI-test switch and the SQLite they load (a step of two app-tests legs)
 mise run app:diagnose [TestResults]                    # a failed run's summary, runner logs, crash reports; ends in STEP lines and "UI-test summary"
 mise run app:screenshots [ios|macos]                   # the screenshot tour: Screenshots/<set>/*.png, index and a one-PNG contact sheet; --appearance dark, --device ipad
 mise run app:test-keychain --team <ID>                 # real Keychain round trip, signed with your team (local only)
@@ -153,18 +153,24 @@ server, and the base image cannot be replaced. So in a cloud session:
 - `mise run build`, `test`, `test:adversarial`, `build:strict`, the `audit:*` tasks and `lint` all
   work — everything `ci.yml`'s two Linux jobs run. Run `.github/scripts/cloud-verify.sh` for the lot: it runs
   those same tasks with a pass/FAIL line each (`--quick` for build and tests only).
-- The setup script installs mise and, with it, the Swift that `mise.lock` names, the same archive as CI's `linux` job,
-  and links its drivers into `/usr/local/bin`. `cloud-verify.sh` starts by checking that this is the Swift in use: if it
-  is not (a snapshot from before a bump), run `.github/scripts/cloud-setup.sh`, and never install one another way.
-  Without a working `mise` it warns and falls back to plain `swift` commands, which skip the audits. mise's shims are
-  not on `PATH` in the Bash tool, so run other pinned tools as `mise exec -- <tool>`.
-- Anything importing Security.framework, LocalAuthentication, SQLite3 or CoreGraphics does not compile, and
-  `xcodebuild` is absent. The Keychain adapters, the SQLite store and the PDF (`docs/02-architecture.md` §15) can be
-  drafted there but **not** built or tested there. `WatchwordCrypto`, PBKDF2 and `VaultSession` do build and test:
-  `import Crypto` is CryptoKit on Apple platforms and swift-crypto's BoringSSL on Linux (ADR 0006), so a Linux pass is
-  evidence about the logic, not about what ships. Push the branch and
-  dispatch `.github/workflows/mac-run.yml` on it (`mise run ci:gate`, `docs/09-cloud-sessions.md` §5) to compile and
-  test it on a macOS runner; until a run passes, say so rather than reporting a layer as verified.
+- The setup script installs mise and, with it, the Swift and the SQLite that `mise.lock` names, the same files as CI's
+  `linux` job, and links Swift's drivers into `/usr/local/bin`. `cloud-verify.sh` starts by checking that this is the
+  Swift in use: if it is not (a snapshot from before a bump), run `.github/scripts/cloud-setup.sh`, and never install
+  one another way. Without a working `mise` it stops and says how to get one. mise's shims are not on `PATH` in the Bash
+  tool, so run other pinned tools as `mise exec -- <tool>`.
+- **Build only through the tasks, or `bash mise-tasks/swift.sh build|test <arguments>`**, which every task calls and
+  which shows the compiler, linker and loader the one SQLite `mise.lock` names (ADR 0012, D3). A plain `swift test`
+  takes the image's own SQLite and fails the suite "SQLite version", as it should: never change that version to get a
+  run through. On Linux the script builds with mise's Swift whatever is on `PATH`. If either is missing it stops with
+  the command (`mise install swift`, `mise install conda:libsqlite`). No task installs a tool and no install writes
+  `mise.lock` (`mise.toml`'s `[settings]`); never set `MISE_LOCKED=0` to get past that.
+- Anything importing Security.framework, LocalAuthentication, CloudKit or CoreGraphics does not compile, and
+  `xcodebuild` is absent. The Keychain adapters and the PDF (`docs/02-architecture.md` §15) can be drafted there but
+  **not** built or tested there. The SQLite stores, `WatchwordCrypto`, PBKDF2 and `VaultSession` do build and test, the
+  stores against conda-forge's SQLite and not the one that ships; `import Crypto` is CryptoKit on Apple platforms and
+  swift-crypto's BoringSSL on Linux (ADR 0006), so a Linux pass is evidence about the logic, not about what ships. Push
+  the branch and dispatch `.github/workflows/mac-run.yml` on it (`mise run ci:gate`, `docs/09-cloud-sessions.md` §5) to
+  compile and test it on a macOS runner; until a run passes, say so rather than reporting a layer as verified.
 - The toolchain is Swift 6.4.0 (`.swift-version`), the release Xcode 27.0's Swift is and the one `ci.yml`'s `linux` job
   uses, but swift.org's build of it, and without CryptoKit or the Apple SDKs. A clean cloud build is evidence about the
   portable code, not that the macOS CI jobs pass.
@@ -178,12 +184,12 @@ simulator and the Xcode MCP server.
 property to keep: `WatchwordSync` reaches keys only through its `SyncKeyring` and `RecordMerger` ports, and the day it
 imports CryptoKit, milestone 3 becomes Mac-only. `WatchwordStore`'s port, `InMemoryRecordStore` and `WatchwordKit`'s
 policies and ports are portable too, and so are `WatchwordCrypto`, `WatchwordSharing`, `VaultSession` and `WatchwordAutoFill` through
-swift-crypto (ADR 0006);
-`SQLiteRecordStore` (`#if canImport(SQLite3)`, which is false on Linux, so guard test helpers that name it) and
-`WatchwordPlatform` are not, except `FileDeviceLocalStore` (its backup flag and protection class aside),
+swift-crypto (ADR 0006), and the SQLite stores through `CSQLite` (ADR 0012), so nothing that names a store needs a
+guard. `WatchwordPlatform` is not, except `FileDeviceLocalStore` (its backup flag and protection class aside),
 `AutoSyncDriver` and `PendingDownloads` (the iCloud adapter's record of version downloads asked for), which build and
 test on Linux; every other file there is guarded (`#if canImport(Darwin)`,
-`canImport(CloudKit)`, ...), so on Linux its suites are absent, not green. nor is `Apps/` (SwiftUI), so keep views thin and put screen logic in
+`canImport(CloudKit)`, ...), so on Linux its suites are absent, not green; a list requires each on macOS ("Tests").
+Nor is `Apps/` (SwiftUI) portable, so keep views thin and put screen logic in
 `WatchwordPresentation`, which is portable like `WatchwordKit`. `WatchwordHygiene` is wholly portable: it imports `Foundation`, `Crypto`, `SecureMemory`
 and `WatchwordModel`, and its only way to the network is the `HTTPClient` port, so the day it imports `URLSession`
 its tests stop being able to say what leaves the device.
@@ -326,9 +332,9 @@ lists what is open (file protection and the screens, Credential Exchange, restor
 ### The core and platform services (ADR 0012)
 
 `docs/adr/0012-platform-ports-and-linux-ci.md` is the decision and its `-guide.md` the exact rules (D1 to D8). The
-Linux CI jobs are built ("CI", below); the modules it adds and renames and the checks that enforce it are **not built
-yet**, and the pull request that builds each updates this file. These rules bind new code now, and a change may not
-move old code away from them:
+Linux CI jobs ("CI", below) and SQLite on Linux (D3) are built; the modules it adds and renames and the checks that
+enforce it are **not built yet**, and the pull request that builds each updates this file. These rules bind new code
+now, and a change may not move old code away from them:
 
 - **The core** is every module but `WatchwordPlatform`, `SecureMemory` and `WatchwordTestSupport`. It carries no
   platform conditional: no `#if` but `#if DEBUG` around a test seam, and no `#available`.
@@ -1351,7 +1357,9 @@ directions are tested; keep both when adjusting constants.
 - **No third-party dependencies, ever, without an ADR.** The one exception is swift-crypto (ADR 0006).
   `.github/scripts/assert-no-dependencies.sh` fails CI on any other package or product, a version or
   `Package.resolved` commit other than the ones it names, `CryptoExtras` linked on a non-Linux platform,
-  `.binaryTarget`, `.plugin(` or `unsafeFlags`, a manifest with a block comment, an `import` line other than
+  a system-library target but `CSQLite` (which only `SecureMemory` may depend on, and only on Linux), `.binaryTarget`,
+  `.plugin(` or `unsafeFlags`, a build setting of any tool, anything else in a target or package of either manifest that
+  the script does not name, a manifest with a block comment, an `import` line other than
   `import PackageDescription`, or one of a list of names that tell machines apart (`#if`, `Context`, `ProcessInfo`,
   `getenv`, `#file`, `random`, `hashValue`, `MemoryLayout`, `FileManager`, ...: it must evaluate to the same package
   everywhere, and the list is a tripwire that cannot be complete), and a language mode
@@ -1365,7 +1373,10 @@ directions are tested; keep both when adjusting constants.
 - **No unsafe constructs** outside `SecureMemory` — enforced by the strict build (`build:strict`, in CI on both
   platforms) plus the `.github/scripts/assert-unsafe-confined.sh` tripwire (a marked construct would compile anywhere,
   and `@_silgen_name`-style bindings are not flagged by the compiler at all). No symlinks or non-Swift files
-  under `Sources/`, no custom target paths, no experimental features (`assert-no-dependencies.sh`). Inside
+  under `Sources/` but the two of `Sources/CSQLite`, held to their exact bytes, and no C, assembly, module map or binary
+  library anywhere else in the tree; `CSQLite` and `SQLite3` are named in no code, tests included, but on the three
+  lines of `SQLiteConnection.swift` that import them; no custom target paths, no experimental features
+  (`assert-no-dependencies.sh`). Inside
   `SecureMemory`, every unsafe construct is marked with the `unsafe` keyword (SE-0458): `unsafe (expression)`, the
   form the module uses throughout, or `unsafe expression`, which Swift 6.4 parses the same way. Never
   `unsafe(expression)` without the space: that parses as a call to a function named `unsafe`, and since the Swift
@@ -1517,9 +1528,16 @@ skipped this step kept adding bugs to the mechanisms they introduced; rounds tha
   line, once: a suite that is disabled or skipped counts as missing, as does one whose name merely contains
   another's, and `test:adversarial` fails on any skipped test. Don't disable an adversarial test to get a run through. Each adversarial test's doc comment states the concrete threat
   (which adversary from `docs/02-architecture.md` §2, with what access) it checks. A suite only an Apple platform can
-  build (`"local vault store"`, `"Keychain item protection"`, `"Apple adapters: HTTP client"`, `"…: iCloud Drive
+  build (`"Keychain item protection"`, `"Apple adapters: HTTP client"`, `"…: iCloud Drive
   transport"`, `"…: CloudKit transport"`) has a `darwin:` line: required on macOS, reported as not required on Linux
   (`mise-tasks/test/adversarial-suites.sh`), so a Linux run's tests and adversarial gates pass outright.
+- **A test file that only one platform compiles is one whole-file `#if`, and every suite in it is on a list**: an
+  adversarial one has its `darwin:` line above, any other a `darwin:` or `linux:` line in
+  `mise-tasks/test/required-suites.txt`, as `<target>.<type>`. The unfiltered `test` fails unless each ran a test on its
+  platform and skipped none (`, may skip <test>` on a line names a test for a signed process, and admits no other skip
+  and no suite that ran nothing; `audit:unsafe` refuses `Test.cancel`, which reads as a pass), and `test:scripts` fails
+  where either list and the suites in `Tests/` differ. The SQLite stores' suites have no guard: they run on both
+  platforms, and no `.sqlite` case may stand in another store.
 - Any PR touching crypto, envelope, sharing, `SecureMemory`, or a Keychain/LocalAuthentication
   adapter must add or update an adversarial test (`docs/03-implementation-plan.md`, working
   agreements).
@@ -1572,7 +1590,8 @@ skipped this step kept adding bugs to the mechanisms they introduced; rounds tha
   test-hook check, the app tasks' resolved-package check, `app:release` and `app:test`'s retry and flaky-test report,
   what the UI tests' sources must hold (allowances set only through `allowance(_:)`, the tour's part names), `ci:gate`'s
   `--repeat`, the package tests' re-run of failed tests (`rerun.sh`, `rerun.py`) and the suite check across it,
-  `test:mutate`, `cloud-setup.sh`), each run
+  `test:mutate`, `cloud-setup.sh`, `mise-tasks/swift.sh` with the check that no script builds without it, and
+  `required-suites.txt` and `system-sqlite.sh`), each run
   as it is against stand-ins for `gh`, `curl`, `mise`, `xcrun`, `sips`, `swift` and `xcodebuild`. Standard library
   only, Python 3.9 syntax (Xcode's `python3`), and bash that macOS's 3.2 runs. CI runs them on Linux, so neither of
   those two is checked by a pull request's run: `mac-run.yml`'s `lint` gate runs them all on a Mac. A change to one of
@@ -1583,17 +1602,17 @@ claiming a layer is covered.
 
 ## CI
 
-`.github/workflows/ci.yml`, on Linux: `plan` (which Mac jobs this run needs), `linux` (the package with mise's Swift:
-build, tests, the security suite, the strict build), `scripts` (the script tests and the audits that need no compiler).
-On macOS: `package-tests` (one job, Xcode 27.0 on `xcode-27`: swift-format, the tests with the security suite, the
-strict build, the unsafe-confinement audit) and `app-tests` (a macOS leg and four iOS-simulator legs, each a group of
-UI-test classes passed to `app:test` as `--only-testing`/`--skip-testing`; the macOS leg and the import and export leg
-also run `app:release`, the only compile of the Release configuration, read afterwards for the Debug-only UI-test
-switch). And `required` (`Required checks`), the one check branch protection names, so renaming a matrix leg for a
-runner bump never strands `main` waiting on a check that no longer reports. It runs on pull requests, pushes to `main`,
-a dispatch and, whole, on `main` every Sunday (`schedule`, in a concurrency group of its own). What each job runs, under
-which `if:` and with how much time is a table in `test_ci_workflow.py`: a step added, moved behind a condition or
-removed changes that table in the same pull request.
+`.github/workflows/ci.yml`, on Linux: `plan` (which Mac jobs this run needs), `linux` (the package with mise's Swift and
+SQLite: build, tests, the security suite, the strict build), `scripts` (the script tests and the audits that need no
+compiler). On macOS: `package-tests` (one job, Xcode 27.0 on `xcode-27`: swift-format, the tests with the security
+suite, the strict build, the unsafe-confinement audit) and `app-tests` (a macOS leg and four iOS-simulator legs, each a
+group of UI-test classes passed to `app:test` as `--only-testing`/`--skip-testing`; the macOS leg and the import and
+export leg also run `app:release`, the only compile of the Release configuration, read afterwards for the Debug-only
+UI-test switch and for the SQLite it loads). And `required` (`Required checks`), the one check branch protection names,
+so renaming a matrix leg for a runner bump never strands `main` waiting on a check that no longer reports. It runs on
+pull requests, pushes to `main`, a dispatch and, whole, on `main` every Sunday (`schedule`, in a concurrency group of
+its own). What each job runs, under which `if:` and with how much time is a table in `test_ci_workflow.py`: a step
+added, moved behind a condition or removed changes that table in the same pull request.
 
 **When the Mac jobs are left out.** The rule (`docs/08-repository-hardening.md` §5): only where the run can show that
 they could report nothing new, or where the run cannot let anything merge; whatever cannot be shown runs everything; and
@@ -1655,7 +1674,8 @@ finds (`docs/08-repository-hardening.md` §5). A job or matrix leg added, rename
 Everything Xcode-, AppKit- or screen-dependent runs on `xcode-27`, and since the Xcode 16.4 / macOS 15 floor leg was
 dropped (2026-12-10) so does every other macOS job: none uses `macos-15`. Each step after checkout and Xcode selection
 is `mise run <task>`; put new CI logic in a task, not inline in a workflow.
-`security-nightly.yml` — long randomised runs, the libFuzzer harness in `Fuzz/` (`mise run fuzz`), and the audit that
+`security-nightly.yml` — long randomised runs, the libFuzzer harness in `Fuzz/` (`mise run fuzz`, on macOS, and on Linux
+with `--require`, where the toolchain always has libFuzzer), and the audit that
 every `uses:` is a 40-hex commit SHA, which also gates pull requests in `scripts`. `mac-run.yml` — dispatch-only, one
 gate on one branch on a macOS runner (`mise run ci:gate`), so a cloud session can run Mac-only gates before opening a
 pull request; it gates nothing. A dispatch runs the workflow and `ci:gate` as they are on that branch (one cut before
@@ -1717,23 +1737,26 @@ Supply-chain rules that apply to edits in `.github/`:
   digits in the path, the branch only as a `-f` query field, and neither is printed) and `plan` adds `actions: read` and
   `pull-requests: read` (what a commit was merged from, and that run's jobs); neither checks anything out.
 - Xcode selection goes through `.github/scripts/select-xcode.sh`, not a third-party action.
-- Build tools reach CI only through mise with `MISE_LOCKED=1`, so every tool needs a `mise.lock` entry
+- Build tools reach CI only through mise, locked, so every tool needs a `mise.lock` entry
   (URL and SHA-256, or BLAKE3 for Swift). An entry with a URL and no checksum is installed unchecked, so
   `mise run audit:mise-lock` (in the `scripts` job) refuses one. Bump a tool by editing `mise.toml` and locking **that
   tool alone**: `mise lock --platform macos-arm64,linux-x64 <tool>` for gh and (on a Mac) xcodegen, and on Linux
-  `mise lock --platform linux-x64 swift` for Swift; commit both files. For a tool mise does not list on the machine
-  (XcodeGen on Linux, Swift on a Mac) the command writes nothing and exits 0. A tool for one platform says so in
-  `mise.toml` (`os`); never set `MISE_DISABLE_TOOLS`, since `mise install` of a disabled tool ignores pin and lock.
-  Without a tool's name the command also writes a macOS entry for Swift. Swift's digest comes only from a download
-  checked against its signing key (`docs/07-supply-chain.md` §3.3). mise itself is
-  pinned by version and SHA-256 in `.github/scripts/install-mise.sh` (and again in `cloud-setup.sh`; `mise run
-  audit:mise-pins`, in the `scripts` job, fails if they differ), and a bump is reviewed like an action pin. That script
-  also writes mise's CI settings to `$GITHUB_ENV`, including `MISE_TASK_RUN_AUTO_INSTALL=0`, so a job that needs a tool
-  installs it by name (`mise install xcodegen`, `mise install swift`).
+  `mise lock --platform linux-x64 swift` for Swift, whose digest you then put in by hand, and `mise lock --platform
+  linux-x64 conda:libsqlite` for SQLite, whose version `Tests/SecureMemoryTests/SQLiteVersionTests.swift` names too;
+  commit them all. For a tool mise does not list on the machine (XcodeGen on Linux, Swift on a Mac) the command writes
+  nothing and exits 0. A tool for one platform says so in `mise.toml` (`os`); never set `MISE_DISABLE_TOOLS`, since
+  `mise install` of a disabled tool ignores pin and lock. Without a tool's name the command also writes a macOS entry
+  for Swift. `mise.toml`'s `[settings]` (`locked`, no auto-install in tasks) hold for every machine, so only `mise lock`
+  writes the lock; add no other setting. Swift's digest comes only from a download checked against its signing key
+  (`docs/07-supply-chain.md` §3.3). mise itself is pinned by version and SHA-256 in `.github/scripts/install-mise.sh`
+  (and again in `cloud-setup.sh`; `mise run audit:mise-pins`, in the `scripts` job, fails if they differ), and a bump is
+  reviewed like an action pin. That script also writes mise's CI settings to `$GITHUB_ENV`, including
+  `MISE_TASK_RUN_AUTO_INSTALL=0`, so a job that needs a tool installs it by name (`mise install xcodegen`, `mise install
+  swift`, `mise install conda:libsqlite`).
 
-- `cloud-setup.sh` installs a toolchain as root on a cloud session's VM: mise's, with `MISE_LOCKED=1`, or none. A
-  download that is not the one `mise.lock` names ends the attempt and is reported to the session. Never add a second
-  installer or a fallback after a failed check (`docs/07-supply-chain.md` §3.3).
+- `cloud-setup.sh` installs a toolchain and SQLite as root on a cloud session's VM: mise's, with `MISE_LOCKED=1`, or
+  none. A download that is not the one `mise.lock` names ends the attempt and is reported to the session. Never add a
+  second installer or a fallback after a failed check, the system's SQLite included (`docs/07-supply-chain.md` §3.3).
 
 `.claude/` and other agent/editor configuration is intentionally uncommitted
 (`docs/07-supply-chain.md` §5). `docs/08-repository-hardening.md` is the `gh` runbook for branch

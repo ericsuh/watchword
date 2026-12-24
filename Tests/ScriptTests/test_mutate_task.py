@@ -421,6 +421,7 @@ class MutateTaskTestCase(support.ScriptTestCase):
         self.write(os.path.join("Package", "README.md"), "the package\n")
         self.write(os.path.join("Package", "Package.swift"), "// swift-tools-version:6.0\n")
         self.write(os.path.join("Package", ".gitignore"), ".build/\n")
+        self.write(os.path.join("Package", "mise-tasks", "swift.sh"), support.PLAIN_SWIFT)
         self.write(os.path.join("Package", ".build", "checkouts", "dependency", "Sources.swift"), "// a dependency\n")
         self.write(os.path.join("Package", ".build", "out", "Products", "big.o"), "never copied")
         support.git(self.checkout, "init", "-q")

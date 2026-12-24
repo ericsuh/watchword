@@ -2820,8 +2820,8 @@ first release with sharing.
 
 `VaultSession+Sharing.swift` holds the session's side and `VaultSession+SharingSync.swift` the sync pass and the
 judge; `SyncEngine` asks a `WriteJudge` port (`WriteJudge.swift`) and stays free of cryptography. Everything here was
-built and tested on Linux against swift-crypto; the SQLite adapter (`SQLiteSharingStore`) compiles only on a Mac and
-has not been run.
+built and tested on Linux against swift-crypto; the SQLite adapter (`SQLiteSharingStore`) builds there and on a Mac,
+and no test runs it yet.
 
 **What the session keeps** per shared vault: the `MembershipLedger`, at most one saved `RotationPlan`, the records it
 proposed and has not seen adopted, and a **stream index** (`SharedStreamIndex`): for every segment of every device's
@@ -3765,7 +3765,8 @@ As built in milestone 2 (`WatchwordKit.VaultSession`):
 `SymmetricKey` bridging for CryptoKit, `ConstantTime` comparison, and the CommonCrypto PBKDF2 call
 (which needs raw pointers, and reads the password from and writes the key into protected storage).
 From milestone 2 it also holds the four system bindings whose signatures are pointer-typed
-(ADR 0001, milestone 2 amendment): the SQLite wrapper, `SecItemCopyMatching` (which copies
+(ADR 0001, milestone 2 amendment): the SQLite wrapper (over the SDK's `SQLite3`, or on Linux `CSQLite`, a module map
+over the pinned library's own header; ADR 0012), `SecItemCopyMatching` (which copies
 Keychain data into `SecureBytes`), `LAContext.canEvaluatePolicy` and the PDF
 `CGContext` initializer. Each is one small file with a safe API.
 
@@ -4778,6 +4779,7 @@ Package.swift (SwiftPM, tools 6.2, Swift 6 language mode)
   Sources/WatchwordCrypto       2SKD, keyset, vault keys, HPKE wrap  (CryptoKit)   [milestone 1, done]
                                 encrypted Watchword archive (§14.1)                [milestone 7]
   Sources/SecureMemory          SecureBytes (only unsafe code)                      [milestone 1, done]
+  Sources/CSQLite               module map over sqlite3.h, for Linux builds only    [ADR 0012; no code]
   Sources/WatchwordStore        record-store port, in-memory and SQLite stores     [milestone 2, done]
   Sources/WatchwordSync         change log, merge, SyncTransport protocol,
                                 SQLite sync state                                  [milestone 3; transports in Platform]

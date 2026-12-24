@@ -11,7 +11,7 @@
 # docs/04-test-plan.md §6.8. The harness is the package in Fuzz/ (its manifest says why it is a package of its own).
 # Crashing inputs land in artifacts/<target>-<hash>; reproduce one without a sanitiser build:
 #
-#   swift build --package-path Fuzz -c release --product WatchwordFuzz
+#   bash mise-tasks/swift.sh build --package-path Fuzz -c release --product WatchwordFuzz
 #   Fuzz/.build/release/WatchwordFuzz replay <target> artifacts/<file>
 #
 # A timeout artifact (artifacts/<target>-timeout-…) is replayed with a bound, so that a hang ends:
@@ -44,6 +44,7 @@
 # 176-189, 270-277, 313-325; FuzzerUtilPosix.cpp:83-86. Only the fallback prints a replay command. Any of them fails
 # the run.
 set -euo pipefail
+swift="$(dirname "${BASH_SOURCE[0]}")/swift.sh"
 
 if [ ! -d Fuzz ]; then
   echo "::notice::No Fuzz/ directory yet; nothing to fuzz"
@@ -51,8 +52,8 @@ if [ ! -d Fuzz ]; then
 fi
 
 # The replay build: any toolchain, and the source of the target list.
-swift build --package-path Fuzz -c release --product WatchwordFuzz
-replay="$(swift build --package-path Fuzz -c release --show-bin-path)/WatchwordFuzz"
+bash "$swift" build --package-path Fuzz -c release --product WatchwordFuzz
+replay="$(bash "$swift" build --package-path Fuzz -c release --show-bin-path)/WatchwordFuzz"
 
 if [ "${usage_list:-false}" = true ]; then
   "$replay" list
@@ -148,8 +149,8 @@ if [ "$libfuzzer" = true ]; then
   # Its own scratch path: the sanitised objects must not replace the replay build's.
   scratch=Fuzz/.build/libfuzzer
   flags=(-Xswiftc -sanitize=fuzzer -Xswiftc -parse-as-library -Xswiftc -DWATCHWORD_LIBFUZZER)
-  swift build --package-path Fuzz --scratch-path "$scratch" -c release --product WatchwordFuzz "${flags[@]}"
-  fuzzer="$(swift build --package-path Fuzz --scratch-path "$scratch" -c release --show-bin-path)/WatchwordFuzz"
+  bash "$swift" build --package-path Fuzz --scratch-path "$scratch" -c release --product WatchwordFuzz "${flags[@]}"
+  fuzzer="$(bash "$swift" build --package-path Fuzz --scratch-path "$scratch" -c release --show-bin-path)/WatchwordFuzz"
   for name in "${targets[@]}"; do
     echo "===== fuzz $name (${per_target}s) ====="
     mkdir -p "$usage_corpus/$name" "Fuzz/Corpus/$name"

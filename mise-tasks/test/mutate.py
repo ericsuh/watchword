@@ -189,6 +189,8 @@ def build_flags(system):
 
 
 BUILD_FLAGS = build_flags(platform.system())
+# The slot's own copy of the script every build goes through (HEAD's, like the rest of the slot).
+SWIFT = ["bash", "mise-tasks/swift.sh"]
 NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
 KEYS = {"name", "file", "find", "replace", "filter"}
 GIB = 1 << 30
@@ -615,8 +617,11 @@ class Runner:
         with os.fdopen(os.open(log, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o644), "ab") as output:
             output.write(("$ " + " ".join(command) + "\n").encode())
             output.flush()
+            # A slot is this checkout's HEAD, so mise reads its mise.toml (swift.sh asks where SQLite is) on the same
+            # trust as the checkout's own, for this command alone.
             process = subprocess.Popen(command, cwd=cwd, stdout=output, stderr=subprocess.STDOUT,
-                                       stdin=subprocess.DEVNULL, start_new_session=True)
+                                       stdin=subprocess.DEVNULL, start_new_session=True,
+                                       env={**os.environ, "MISE_TRUSTED_CONFIG_PATHS": cwd})
             with self.lock:
                 self.children.add(process)
             if self.stopping.is_set():  # an interruption between the check above and the start
@@ -920,7 +925,7 @@ class Runner:
 
     def build(self, checkout, log):
         cpus = max(1, (os.cpu_count() or 2) // self.options.jobs)
-        return self.run(["swift", "build", "--build-tests", "-j", str(cpus), *BUILD_FLAGS], checkout, log)
+        return self.run([*SWIFT, "build", "--build-tests", "-j", str(cpus), *BUILD_FLAGS], checkout, log)
 
     def build_and_test(self, checkout, filter, log, expected=None):
         """(status, detail, build seconds, test seconds, {framework: tests that passed}) for the slot as it stands.
@@ -935,7 +940,7 @@ class Runner:
             with contextlib.suppress(FileNotFoundError):
                 os.unlink(path)
         status, test_seconds = self.run(
-            ["swift", "test", "--skip-build", "--parallel", *BUILD_FLAGS, "--filter", filter, "--xunit-output", xunit],
+            [*SWIFT, "test", "--skip-build", "--parallel", *BUILD_FLAGS, "--filter", filter, "--xunit-output", xunit],
             checkout, log, timeout=self.options.timeout)
         verdict, detail, passed = self.verdict(filter, status, xunit, expected)
         return verdict, detail, build_seconds, test_seconds, passed

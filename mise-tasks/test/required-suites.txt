@@ -1,0 +1,13 @@
+# The suites, other than the adversarial ones (adversarial-suites.txt), that live in a file only one platform compiles:
+# `<darwin|linux>: <test target>.<type>`, as the xUnit files name them. The unfiltered `test` task fails unless each ran a
+# test on its platform and skipped none, so a guard that compiles a file out where it should run, or a test that was
+# turned off, is a failure and not fewer tests (ADR 0012, D2; rerun.py's `required`). `, may skip <test> ...` after the
+# platform names tests that only some processes can run: no other may be skipped, and another must still run. A new
+# whole-file `#if` in Tests/ needs a line here; Tests/ScriptTests fails without it.
+# (Data, not a task: mise runs only executable files.)
+linux: SecureMemoryTests.SQLiteVersionTests
+darwin, may skip realCloudKit(): WatchwordPlatformTests.CloudKitTransportTests
+darwin: WatchwordPlatformTests.CoordinatedFileSyncTransportTests
+darwin: WatchwordPlatformTests.EmergencyKitDocumentTests
+darwin, may skip entitled() roundTrip(): WatchwordPlatformTests.SystemKeychainStoreTests
+darwin: WatchwordPlatformTests.URLSessionHTTPClientTests

@@ -3,10 +3,12 @@ let a test play an adversary or leave a check out (`playModifiedClient` and the 
 assigningDeviceID:)`, `MemberKeyCheck.unchecked(in:)` and `MemberKeyCheck`'s initialiser) are visible to every target
 of the package, so the compiler would let a shipped one call them. The script allows each on the lines that define or
 apply it, matched whole and counted, and under Sources/WatchwordTestSupport only (review of round 7,
-docs/06-adversarial-review.md Z168; the evasions of round 8, Z172; a copy of an allowed line, round 9, Z178). Run
+docs/06-adversarial-review.md Z168; the evasions of round 8, Z172; a copy of an allowed line, round 9, Z178). And its
+one exception to "only Swift files under Sources/", the module that names SQLite's C API on Linux (ADR 0012, D3). Run
 as it is, in a scratch tree of Swift files, and once on the repository as it stands."""
 
 import os
+import shutil
 import subprocess
 import sys
 import unittest
@@ -103,7 +105,7 @@ EVASIONS = {
 }
 
 
-class TestHookTripwireTests(support.ScriptTestCase):
+class TripwireTestCase(support.ScriptTestCase):
     def setUp(self):
         super().setUp()
         for directory in ("Sources", "Tests", "Apps"):
@@ -120,6 +122,8 @@ class TestHookTripwireTests(support.ScriptTestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("test hooks only in tests", result.stdout)
 
+
+class TestHookTripwireTests(TripwireTestCase):
     def assert_refused(self, expected):
         result = self.run_script()
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
@@ -222,6 +226,186 @@ class TestHookTripwireTests(support.ScriptTestCase):
             "let replayModifiedClientCount = 0\n"
             "let assigningDeviceIDs: [UUID] = []\n",
         )
+        self.assert_passes()
+
+
+class CancelledTestTests(TripwireTestCase):
+    """A test that cancels itself is a passing test in the xUnit file, so a suite of them would count as run."""
+
+    def test_a_test_that_can_cancel_itself_is_refused(self):
+        for text in ('try Test.cancel("later")', "try Test .cancel()", "try Testing.Test. cancel()",
+                     "try `Test`.`cancel`()", "try Test\n    .cancel()", "try Test.\n    cancel()", "let later = Test.cancel",
+                     "withUnsafeCurrentTask { $0?.cancel() }"):
+            for name in ("Tests/ATests/A.swift", "Sources/WatchwordTestSupport/A.swift"):
+                with self.subTest(text=text, name=name):
+                    self.setUp()
+                    self.write(name, f"import Testing\n{text}\n")
+                    result = self.run_script()
+                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                    self.assertIn("A test may not cancel itself", result.stdout)
+
+    def test_cancelling_anything_else_passes(self):
+        self.write("Tests/ATests/A.swift", "// never Test.cancel\n@Test\nfunc a() async {\n    task.cancel()\n"
+                   "    myTest.cancel()\n    Test.cancelled = 1\n    #expect(throws: LockTest.self) {}\n}\n")
+        self.assert_passes()
+
+
+class SQLiteModuleTests(TripwireTestCase):
+    """Sources/CSQLite is the one place under Sources/ for a file that is not Swift: two files, byte for byte, and only
+    SQLiteConnection.swift names what they import."""
+
+    MODULE = os.path.join("Sources", "CSQLite")
+    CONNECTION = "Sources/SecureMemory/SQLiteConnection.swift"
+    IMPORTS = "#if canImport(SQLite3)\n    import SQLite3\n#else\n    import CSQLite\n#endif\n"
+
+    def setUp(self):
+        super().setUp()
+        shutil.copytree(os.path.join(support.ROOT, self.MODULE), self.path(self.MODULE))
+        self.write(self.CONNECTION, self.IMPORTS)
+
+    def assert_refused(self, expected):
+        result = self.run_script()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(expected, result.stdout)
+
+    def test_the_module_as_the_repository_has_it_passes(self):
+        self.assert_passes()
+
+    def test_another_file_that_is_not_swift_is_refused(self):
+        for name in ("Sources/CSQLite2/shim.h", "Sources/SecureMemory/shim.h", "Sources/WatchwordStore/CSQLite/shim.h"):
+            with self.subTest(name=name):
+                self.setUp()
+                self.write(name, "#include <sqlite3.h>\n")
+                self.assert_refused("Only .swift files may live under Sources/")
+
+    def test_anything_beside_the_two_files_is_refused(self):
+        for name in ("extra.c", "extra.h", "Extra.swift", os.path.join("include", "sqlite3.h"), ".hidden"):
+            with self.subTest(name=name):
+                self.setUp()
+                self.write(os.path.join(self.MODULE, name), "\n")
+                self.assert_refused("holds module.modulemap and shim.h and nothing else")
+        self.setUp()
+        os.remove(self.path(self.MODULE, "shim.h"))
+        self.assert_refused("holds module.modulemap and shim.h and nothing else")
+
+    def test_either_file_changed_is_refused(self):
+        for name, addition in (("shim.h", "static inline int peek(int *p) { return *p; }\n"), ("shim.h", "\n"),
+                               ("module.modulemap", 'module Other { header "/usr/include/string.h" }\n')):
+            with self.subTest(name=name, addition=addition):
+                self.setUp()
+                with open(self.path(self.MODULE, name), "a", encoding="utf-8") as handle:
+                    handle.write(addition)
+                self.assert_refused(f"Sources/CSQLite/{name} is not the one this script allows")
+
+    def test_a_link_in_its_place_is_refused(self):
+        os.rename(self.path(self.MODULE, "shim.h"), self.path("shim.h"))
+        os.symlink(self.path("shim.h"), self.path(self.MODULE, "shim.h"))
+        self.assert_refused("Symlinks under Sources/")
+
+    def test_the_c_api_named_anywhere_else_is_refused(self):
+        for line in ("import CSQLite", "import SQLite3", "    @preconcurrency internal import SQLite3",
+                     "import func SQLite3.sqlite3_open", "import `CSQLite`", "import\nSQLite3",
+                     "#if canImport(SQLite3)", "let open = CSQLite.sqlite3_open"):
+            for name in ("Sources/WatchwordStore/Store.swift", "Sources/SecureMemory/Other.swift", "Apps/Shared/App.swift",
+                         "Fuzz/Sources/WatchwordFuzz/Target.swift", "Sources/Other/SQLiteConnection.swift",
+                         "Tests/WatchwordStoreTests/StoreTests.swift"):
+                with self.subTest(line=line, name=name):
+                    self.setUp()
+                    self.write(name, line + "\n")
+                    self.assert_refused("SQLite's C API may")
+
+    def test_its_own_file_imports_it_and_no_more(self):
+        """`@_exported` hands the C API to every module that imports SecureMemory, none of which then names it."""
+        for old, new in (
+            ("    import CSQLite", "    @_exported import CSQLite"),
+            ("    import SQLite3", "    @_exported import SQLite3"),
+            ("    import CSQLite", "    public import CSQLite"),
+            ("    import CSQLite", "    import CSQLite; import Other"),
+            ("    import CSQLite", "    import CSQLite\n    import CSQLite"),
+            ("    import CSQLite", "    import CSQLite\n    let open = CSQLite.sqlite3_open"),
+            ("    import CSQLite", "    import Foundation"),
+        ):
+            with self.subTest(new=new):
+                self.setUp()
+                self.write(self.CONNECTION, self.IMPORTS.replace(old, new))
+                self.assert_refused("Sources/SecureMemory/SQLiteConnection.swift names SQLite's C API on these lines")
+
+    def test_a_comment_line_that_is_the_end_of_a_string_is_code(self):
+        """Inside a multi-line string `//` begins no comment, so the line can close the string and go on."""
+        for line in ('let a = """\n    // """; import SQLite3', 'let a = """\n    // \\(CSQLite.sqlite3_open)\n    """',
+                     'let a = #"""\n    // """#; import SQLite3'):
+            with self.subTest(line=line):
+                self.write("Sources/WatchwordStore/Store.swift", line + "\n")
+                self.assert_refused("SQLite's C API may")
+        self.write("Sources/WatchwordStore/Store.swift", 'let a = """\n    // """; let b = unsafeBitCast(1, to: Int.self)\n')
+        self.assert_refused("Unsafe constructs outside Sources/SecureMemory")
+
+    def test_a_line_that_code_can_follow_a_comment_on_is_code(self):
+        for text in ("/*\n// */ import CSQLite\n", "// a comment\rimport CSQLite\n"):
+            with self.subTest(text=text):
+                self.write("Sources/WatchwordStore/Store.swift", text)
+                self.assert_refused("SQLite's C API may")
+        self.write("Sources/WatchwordStore/Store.swift", "// CSQLite, in a file with CRLF line ends.\r\nlet a = 1\r\n")
+        self.assert_passes()
+
+    def test_a_file_with_a_nul_byte_is_read(self):
+        """`grep` calls it binary and prints none of its lines."""
+        for name, line, expected in (
+            ("Sources/WatchwordStore/Store.swift", "import CSQLite", "Store.swift:2:import CSQLite"),
+            (self.CONNECTION, "    @_exported import CSQLite", "SQLiteConnection.swift names SQLite's C API"),
+            ("Fuzz/Sources/WatchwordFuzz/A.swift", "import CSQLite", "A.swift:2:import CSQLite"),
+        ):
+            with self.subTest(name=name):
+                self.setUp()
+                self.write(name, f"// \0\n{line}\n")
+                self.assert_refused(expected)
+
+    def test_the_exemption_is_one_file_s(self):
+        """A colon or a newline in a name makes a line of `grep -n` read as another file's."""
+        for name in (self.CONNECTION + ":1:.swift", "Tests/A:B/C.swift", "Fuzz/Sources/WatchwordFuzz/A:1:.swift",
+                     "Tests/A\nB/C.swift"):
+            with self.subTest(name=name):
+                self.setUp()
+                self.write(name, "import CSQLite\n")
+                self.assert_refused("A colon or a newline in a name")
+
+    def test_c_and_module_maps_have_no_other_place(self):
+        """SwiftPM finds a C target by the files in its directory, and a compiler a module map by its search path."""
+        for name in ("Tests/CHelper/helper.c", "Tests/WatchwordStoreTests/module.modulemap", "Tests/ScriptTests/helper.c"):
+            with self.subTest(name=name):
+                self.setUp()
+                self.write(name, "\n")
+                self.assert_refused("Tests/ holds Swift files, and Python in Tests/ScriptTests")
+        for name in ("Fuzz/Extra/module.modulemap", "Fuzz/Extra/helper.c", "Fuzz/Extra/Helper.swift"):
+            with self.subTest(name=name):
+                self.setUp()
+                self.write("Fuzz/Sources/WatchwordFuzz/A.swift", "\n")
+                self.write(name, "\n")
+                self.assert_refused("Fuzz/ holds its manifest, Swift under Sources/ and data under Corpus/")
+        for name in ("Fuzz/Corpus/csv/helper.c", "docs/sqlite3.h", "module.modulemap", "Extra/module.map", "vendor/SQLite.C",
+                     "mise-tasks/libsqlite3.so", "vendor/start.S", "vendor/x.mm", "vendor/x.hpp", "vendor/libz.a", "x.tbd",
+                     "a b/x.h", 'vendor/a"b.c', "vendor/ü.c"):
+            with self.subTest(name=name):
+                self.setUp()
+                self.write(name, "\n")
+                self.assert_refused("C, assembly, module maps and binaries have no place but Sources/CSQLite")
+
+    def test_a_tree_git_cannot_list_is_not_a_clean_one(self):
+        os.rename(self.path(".git"), self.path("git-aside"))
+        result = self.run_script()
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("not a git repository", result.stderr)
+
+    def test_python_and_corpus_data_pass(self):
+        for name in ("Tests/ScriptTests/test_x.py", "Tests/ScriptTests/__pycache__/test_x.cpython-313.pyc",
+                     "Tests/WatchwordStoreTests/StoreTests.swift", "Fuzz/Package.swift", "Fuzz/Package.resolved",
+                     "Fuzz/Corpus/csv/one.csv", "Fuzz/Corpus/envelope/seed", "Fuzz/Sources/WatchwordFuzz/A.swift"):
+            self.write(name, "\n")
+        self.assert_passes()
+
+    def test_a_comment_or_a_longer_name_passes(self):
+        self.write("Sources/WatchwordStore/Store.swift",
+                   "// Apple's `SQLite3`, or CSQLite on Linux.\nlet store = SQLite3Store()\n")
         self.assert_passes()
 
 

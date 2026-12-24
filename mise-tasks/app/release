@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="Build the iOS and/or macOS app in the Release configuration and fail if the product holds a Debug-only UI-test facility"
+#MISE description="Build the iOS and/or macOS app in the Release configuration and fail if the product holds a Debug-only UI-test facility or loads an SQLite other than the system's"
 #MISE depends=["app:generate"]
 #USAGE arg "[platform]" default="all" help="Which app to build and inspect" {
 #USAGE   choices "ios" "macos" "all"
@@ -20,11 +20,15 @@
 # embedded AutoFill extension included. One limit: the optimiser can build a string of 15 bytes or fewer in registers,
 # so a short literal need not appear as bytes in an arm64 binary. `--uitest` is that short; the other markers are not,
 # and `--uitest-appearance=`, which holds it, is long enough. The long markers are the evidence.
+#
+# It also reads which SQLite the product loads: the system's, never another the machine has (system-sqlite.sh).
 set -euo pipefail
 # shellcheck source=signing.sh
 source "$(dirname "${BASH_SOURCE[0]}")/signing.sh"
 # shellcheck source=packages.sh
 source "$(dirname "${BASH_SOURCE[0]}")/packages.sh"
+# shellcheck source=../system-sqlite.sh
+source "$(dirname "${BASH_SOURCE[0]}")/../system-sqlite.sh"
 
 markers=(
   "--uitest"
@@ -56,7 +60,7 @@ build() { # build <scheme> <destination> <derived data> <build settings...>
     -configuration Release -derivedDataPath "$data" "${package_arguments[@]}" "$@"
 }
 
-inspect() { # inspect <platform's name> <derived data>: 0 if the Release app holds no marker
+inspect() { # inspect <platform's name> <derived data>: 0 if the Release app holds no marker and loads the system's SQLite
   local name="$1" products="$2/Build/Products" apps app found status=0
   apps=$(find "$products" -maxdepth 2 -type d -name Watchword.app 2> /dev/null || true)
   if [ -z "$apps" ] || [ "$(printf '%s\n' "$apps" | wc -l | tr -d ' ')" -ne 1 ]; then
@@ -82,6 +86,7 @@ inspect() { # inspect <platform's name> <derived data>: 0 if the Release app hol
     fi
   done
   [ "$status" -ne 0 ] || echo "Release build of $name: none of the ${#markers[@]} Debug-only markers in $app (the control was found)"
+  check_system_sqlite "Release build of $name" "$app" || status=1
   return "$status"
 }
 

@@ -38,7 +38,6 @@ import support  # noqa: E402
 
 MUTATE = os.path.join(support.ROOT, "Fuzz", "Sources", "WatchwordFuzz", "Mutate.swift")
 GATE = os.path.join(support.ROOT, "mise-tasks", "ci", "gate")
-FUZZ = os.path.join(support.ROOT, "mise-tasks", "fuzz")
 
 # How long a driver run may go on before it counts as hung and its test fails. Fake-clock runs take milliseconds and
 # the real-clock one about a second; this only turns a hang into a failure, and decides no pass.
@@ -470,7 +469,7 @@ class FuzzTaskFallbackTests(support.ScriptTestCase):
             "STUB_LOG": self.path("mutate.log"),
             "STUB_TARGETS": " ".join(targets or self.TARGETS),
         }
-        return self.run_process(["bash", FUZZ], **{**defaults, **environment})
+        return self.run_process(["bash", self.task_with_plain_swift("fuzz")], **{**defaults, **environment})
 
     def calls(self, targets=None, share=5):
         return [

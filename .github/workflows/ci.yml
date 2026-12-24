@@ -38,7 +38,7 @@ defaults:
 # Which jobs run where. Linux: `plan`, `linux` (the package's tests, the security suite and the strict build, on the
 # Swift mise.toml pins), `scripts` (the script tests and the audits that need no compiler) and `required`. macOS, the
 # scarce and slow runners: `package-tests` and the five legs of `app-tests`, which alone build against the Apple SDKs,
-# CryptoKit and the system SQLite. The rule for leaving a Mac job out of a run (docs/08-repository-hardening.md §5):
+# CryptoKit and the SQLite that ships. The rule for leaving a Mac job out of a run (docs/08-repository-hardening.md §5):
 # only where the run can show that it could report nothing new, or where the run cannot let anything merge. Whatever
 # cannot be shown runs everything.
 #
@@ -347,6 +347,11 @@ jobs:
       # runner's image has. The next step fails if the one on PATH is not that release.
       - name: Install Swift (mise, locked)
         run: mise install swift
+
+      # The SQLite the package is built and tested with here, at the SHA-256 in mise.lock (ADR 0012, D3). The image has
+      # one of its own; mise-tasks/swift.sh never looks for it, and the "SQLite version" test fails on it.
+      - name: Install SQLite (mise, locked)
+        run: mise install conda:libsqlite
 
       - name: mise run ci:swift-version
         id: swift

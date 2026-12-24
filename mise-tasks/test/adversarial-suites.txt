@@ -11,7 +11,7 @@ password generator
 phishing resistance
 crypto core
 unlock and quick unlock
-darwin: local vault store
+local vault store
 darwin: Keychain item protection
 sync log
 sync log, item metadata

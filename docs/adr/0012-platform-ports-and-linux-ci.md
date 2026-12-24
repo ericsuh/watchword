@@ -1,6 +1,6 @@
 # ADR 0012: A portable core, with platform services behind shared tests
 
-Status: accepted, 2026-12-10. Steps 1 and 2 of the rollout are built. Amends ADR 0001 and ADR 0006. Building or
+Status: accepted, 2026-12-10. Steps 1 to 3 of the rollout are built. Amends ADR 0001 and ADR 0006. Building or
 reviewing a slice? The exact rules are in the [detailed guide](0012-platform-ports-and-linux-ci-guide.md) (sections D1
 to D8).
 
@@ -14,13 +14,13 @@ work lands in five steps.
 
 ## Problems and solutions
 
-| Problem today | Solution |
+| Problem | Solution |
 | --- | --- |
 | Core modules contain platform code: the SQLite stores, `#if` blocks, direct clock and file calls. | The core has no platform conditionals. Every effect reaches it through a small interface (a *port*), passed in as a parameter. |
-| On Linux, Apple-only code drops out of the build unnoticed: 96 of about 2,590 tests never compile, and 17 labelled "sqlite" test the in-memory store instead. | Real SQLite on Linux. A required suite that goes missing fails the run. |
+| On Linux, Apple-only code dropped out of the build unnoticed: 96 of about 2,590 tests never compiled, and 17 labelled "sqlite" tested the in-memory store instead. | Real SQLite on Linux. A required suite that goes missing fails the run. |
 | Nearly every test of the vault session trusts a fake Keychain that is never compared with the real one. | One shared test suite (a *contract*) for each port a platform implements, run against every implementation of it. |
 | No test builds the services the way the shipped app does. | One factory assembles them for the app, and a test runs it. |
-| CI runs no package tests on Linux, and jobs that need no Mac still wait for one. | Two Linux jobs: package tests, and script tests with the audits. The Mac jobs are two: the package, and the apps. |
+| CI ran no package tests on Linux, and jobs that need no Mac waited for one. | Two Linux jobs: package tests, and script tests with the audits. The Mac jobs are two: the package, and the apps. |
 | Mac runners are scarce, and are spent on changes they cannot say anything new about. | A first job leaves the Mac jobs out for a draft, a change to documents only, and a merge whose exact tree was already tested. When it cannot prove one of these, they run. |
 
 ## The design
@@ -85,7 +85,7 @@ Each step is its own pull request, built on the one before, except step 4, which
 
 1. This ADR and the guide (done).
 2. Linux CI jobs, and fewer Mac ones, with the code as it is (done).
-3. SQLite on Linux.
+3. SQLite on Linux (done).
 4. The restructure, in four parts: move the modules; add the ports; move store decisions into the core; add the check
    that enforces the core's rules.
 5. The remaining contracts, the emulated Keychain, and the test of the app's assembly.

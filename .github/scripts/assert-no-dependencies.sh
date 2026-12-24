@@ -215,17 +215,42 @@ manifest_is_constant Package.swift || fail=1
 check_pins Package.resolved "it must be committed so the pinned commits are the ones built (ADR 0006)." || fail=1
 
 # Structural checks on the resolved manifest rather than its text, so formatting cannot hide anything:
-# - only plain Swift source and test targets (no binary, plugin, macro, system-library or C targets);
+# - only plain Swift source and test targets (no binary, plugin, macro or C targets), and one system library, `CSQLite`,
+#   which holds no code: it names the SQLite that mise.lock pins for Linux (ADR 0012, D3). Only SecureMemory may depend
+#   on it, on Linux only, no product may offer it, and it may name no package manager to install it from;
 # - every target at its conventional path (a custom `path:`/`sources:` could compile files no other check scans);
-# - no settings that change what the compiler enforces (unsafeFlags, experimental features, C++ interop, a target
-#   put back into the Swift 5 language mode), and the package as a whole in Swift 6 mode: the actors' invariants rest
-#   on the data-race checking that mode turns into errors;
+# - no settings at all, of any tool: one could link another library or framework, add a header search path, define a
+#   condition, or change what the compiler enforces (unsafeFlags, experimental features, C++ interop, a target put back
+#   into the Swift 5 language mode). The package as a whole is in Swift 6 mode: the actors' invariants rest on the
+#   data-race checking that mode turns into errors;
+# - nothing else in a target or the package that `unknown` does not name: a resource, an excluded file, a package-wide
+#   pkgConfig, a trait, or whatever a later SwiftPM adds is refused until it has its rule here;
 # - WatchwordTestSupport (seeded and deliberately broken RNGs) linked only into test targets.
-if ! swift package dump-package | python3 -I -c '
+#
+# What a dumped manifest holds beyond the keys the checks below read, for both manifests. An empty value holds nothing.
+unknown='
+def unknown(manifest):
+    package = {"name", "packageKind", "platforms", "products", "dependencies", "targets", "toolsVersion", "swiftLanguageVersions"}
+    problems = [f"the package: {key} is not permitted" for key in sorted(set(manifest) - package) if manifest[key]]
+    for target in manifest["targets"]:
+        name = target["name"]
+        # The one system library names its pkg-config file and is checked for it below.
+        held = {"name", "type", "dependencies", "settings", "packageAccess"} | ({"pkgConfig", "providers"} if target["type"] == "system" else set())
+        if target.get("path") is not None or target.get("sources") is not None:
+            problems.append(f"{name}: custom path/sources are not permitted")
+        problems += [f"{name}: {key} is not permitted" for key in sorted(set(target) - held - {"path", "sources"}) if target[key]]
+        for setting in target.get("settings", []):
+            for kind in setting.get("kind") or ["of an unknown kind"]:
+                problems.append(f"{name}: setting {kind} is not permitted")
+    if problems:
+        problems.append("what a manifest may hold is listed in `unknown` in .github/scripts/assert-no-dependencies.sh, and docs/07-supply-chain.md §2 says why")
+    return problems
+'
+if ! swift package dump-package | python3 -I -c "$unknown"'
 import json, os, sys
 manifest = json.load(sys.stdin)
 problems = []
-forbidden_settings = {"unsafeFlags", "enableExperimentalFeature", "interoperabilityMode", "swiftLanguageMode"}
+problems += unknown(manifest)
 modes = manifest.get("swiftLanguageVersions")
 if modes != ["6"]:
     problems.append(f"swiftLanguageModes must be [.v6], found {modes}")
@@ -239,18 +264,25 @@ for package in manifest["dependencies"]:
         problems.append(f"package {url or package}: only {allowed_url} at exactly {allowed_version} is allowed (ADR 0006)")
 if len(manifest["dependencies"]) > 1:
     problems.append("only one package dependency is allowed (ADR 0006)")
+sqlite, sqlite_user, on_linux = "CSQLite", "SecureMemory", {"platformNames": ["linux"]}
+for product in manifest.get("products", []):
+    if sqlite in product["targets"]:
+        problems.append("product " + product["name"] + f" offers {sqlite}: only {sqlite_user} may use it (ADR 0012)")
 for target in manifest["targets"]:
     name, kind = target["name"], target["type"]
-    if kind not in ("regular", "test"):
+    if (name == sqlite) != (kind == "system"):
+        problems.append(f"{name}: target type {kind} is not permitted ({sqlite} is the one system library, ADR 0012)")
+    elif kind == "system":
+        if target.get("pkgConfig") != "sqlite3" or target.get("providers"):
+            problems.append(f"{name}: a system library takes pkgConfig sqlite3 and no providers (ADR 0012)")
+        if target["dependencies"]:
+            problems.append(f"{name}: a system library depends on nothing")
+    elif kind not in ("regular", "test"):
         problems.append(f"{name}: target type {kind} is not permitted")
-    if target.get("path") is not None or target.get("sources") is not None:
-        problems.append(f"{name}: custom path/sources are not permitted")
-    for setting in target.get("settings", []):
-        for key in setting.get("kind", {}):
-            if key in forbidden_settings:
-                problems.append(f"{name}: setting {key} is not permitted")
     for dependency in target["dependencies"]:
         names = [v[0] for v in dependency.values() if isinstance(v, list) and v]
+        if sqlite in names and (name != sqlite_user or list(dependency.values())[0][-1] != on_linux):
+            problems.append(f"{name}: only {sqlite_user} may depend on {sqlite}, and on Linux only (ADR 0012)")
         if "product" in dependency:
             product, package, _, condition = dependency["product"]
             if package is not None and product not in allowed_products:
@@ -281,11 +313,11 @@ if [ -d Fuzz ]; then
   fi
   manifest_is_constant Fuzz/Package.swift || fail=1
   check_pins Fuzz/Package.resolved "it must be committed so the harness builds the pinned commits." || fail=1
-  if ! swift package --package-path Fuzz dump-package | python3 -I -c '
+  if ! swift package --package-path Fuzz dump-package | python3 -I -c "$unknown"'
 import json, os, sys
 manifest = json.load(sys.stdin)
 problems = []
-forbidden_settings = {"unsafeFlags", "enableExperimentalFeature", "interoperabilityMode", "swiftLanguageMode"}
+problems += unknown(manifest)
 modes = manifest.get("swiftLanguageVersions")
 if modes != ["6"]:
     problems.append(f"swiftLanguageModes must be [.v6], found {modes}")
@@ -301,12 +333,6 @@ for target in manifest["targets"]:
     name, kind = target["name"], target["type"]
     if kind not in ("regular", "executable"):
         problems.append(f"{name}: target type {kind} is not permitted")
-    if target.get("path") is not None or target.get("sources") is not None:
-        problems.append(f"{name}: custom path/sources are not permitted")
-    for setting in target.get("settings", []):
-        for key in setting.get("kind", {}):
-            if key in forbidden_settings:
-                problems.append(f"{name}: setting {key} is not permitted")
     for dependency in target["dependencies"]:
         if "product" in dependency and dependency["product"][1] != "Watchword":
             product = dependency["product"][0]
@@ -336,6 +362,6 @@ elif [ -d Apps ]; then
 fi
 
 if [ "$fail" -eq 0 ]; then
-  echo "No third-party dependencies beyond swift-crypto (CryptoExtras on Linux only), binary targets, build plugins, custom target paths, or compiler-relaxing settings; Fuzz/ depends on this repository alone."
+  echo "No third-party dependencies beyond swift-crypto (CryptoExtras on Linux only), system libraries but SQLite's (Linux only), binary targets, build plugins, custom target paths, or build settings of any kind; Fuzz/ depends on this repository alone."
 fi
 exit "$fail"

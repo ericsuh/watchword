@@ -1,7 +1,7 @@
 # Sourced by `test` and `test:adversarial` (not a task: mise runs only executable files). Checks that every adversarial
 # area listed in adversarial-suites.txt ran, given the test log. A `darwin:` line names a suite that only an Apple
-# platform can run (it needs SQLite3, Security.framework, URLSession or CloudKit), so it is required on macOS and
-# reported as skipped elsewhere, where it cannot compile. Returns non-zero if any required suite is missing.
+# platform can run (it needs Security.framework, URLSession or CloudKit), so it is required on macOS and reported as
+# skipped elsewhere, where it cannot compile. Returns non-zero if any required suite is missing.
 #
 # "Ran" means Swift Testing's own line for the suite, once: `<symbol> Suite "Adversarial: <area>" passed after <n>
 # seconds`, with the whole display name between the quotes and nothing but the result symbol before it. The area's name
@@ -23,9 +23,9 @@
 # awk reads the log as bytes (`LC_ALL=C`). The result symbol is not ASCII, and a byte-oriented awk classes its bytes
 # by the caller's locale: in a Latin-1 locale the first byte of the tick is a letter, and every genuine pass was
 # reported missing (Z110).
-suite_result() { # suite_result <log> <area>: 0 passed, once; 1 no pass; 2 skipped, or failed beside a pass; 3 passed
+suite_result() { # suite_result <log> <display name>: 0 passed, once; 1 no pass; 2 skipped, or failed beside a pass; 3 passed
   # twice; 4 failed, once, and nothing else said about it
-  SUITE_NAME="Suite \"Adversarial: $2\"" LC_ALL=C awk '
+  SUITE_NAME="Suite \"$2\"" LC_ALL=C awk '
     BEGIN {
       name = ENVIRON["SUITE_NAME"]
       want = name " passed after "
@@ -93,13 +93,13 @@ check_adversarial_suites() { # check_adversarial_suites <log> [<log of the re-ru
       fi
     fi
     result=0
-    suite_result "$log" "$suite" || result=$?
+    suite_result "$log" "Adversarial: $suite" || result=$?
     case "$result" in
       0) ;;
       4)
         echo "::error::Adversarial suite failed: $suite"; missing=1
         again=1
-        [ -z "$retry" ] || { again=0; suite_result "$retry" "$suite" || again=$?; }
+        [ -z "$retry" ] || { again=0; suite_result "$retry" "Adversarial: $suite" || again=$?; }
         if [ "$again" -eq 0 ]; then
           echo "  (its failed tests passed when re-run alone: diagnosis only, a re-run never passes a security test)"
         fi

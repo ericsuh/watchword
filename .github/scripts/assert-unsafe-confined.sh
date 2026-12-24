@@ -7,7 +7,14 @@
 # function such as `memset` without any pointer type in sight (review finding R1). This check covers both:
 #
 # 1. No symlinks under Sources/ or Tests/: grep does not follow them, but SwiftPM compiles them.
-# 2. Only .swift files under Sources/: a C, C++ or assembly file would be a target nobody scans.
+# 2. Only .swift files under Sources/: a C, C++ or assembly file would be a target nobody scans. One directory is
+#    allowed, Sources/CSQLite, the module map and header through which the package sees SQLite on Linux (ADR 0012, D3),
+#    with exactly the bytes below and nothing beside them. Tests/ holds .swift files too, and Python in
+#    Tests/ScriptTests; Fuzz/ its manifest, Swift and corpus data; and no file git tracks or would add, wherever it is,
+#    has a name a C compiler, an assembler, the module system or the linker takes (a file git ignores is not seen).
+#    A pointer-typed C API is as unsafe through `CSQLite` as through Apple's `SQLite3`, so neither module is named in
+#    code in Sources/, Tests/, Apps/ or Fuzz/ but on the three lines of Sources/SecureMemory/SQLiteConnection.swift that
+#    import it: no other form of import there, `@_exported` above all, which would hand the C API to every importer.
 # 3. Outside SecureMemory, no code line mentions `unsafe` in any form (the `unsafe` expression, `Unsafe*Pointer`,
 #    `withUnsafe*`, `unsafeBitCast`, `nonisolated(unsafe)`, `unowned(unsafe)`), `@unchecked`, any underscored
 #    attribute (`@_silgen_name`, `@_cdecl`, `@_extern`, `@_section`, `@_used`, ...), `@extern`, `@section`, `@used`
@@ -37,9 +44,18 @@
 #    in the same change; a new hook, an entry in `test_hooks`. `dropKeys` and the other `package` members are
 #    production code shared between modules, not hooks.
 #
-# Comment lines are ignored. This is a tripwire, not a proof: review (and CODEOWNERS on Sources/SecureMemory) remains
-# the backstop. Tests are out of scope: they are not shipped and not built by the strict job.
+# 7. No test cancels itself, by `Test.cancel` or by cancelling its own task (`withUnsafeCurrentTask`): the xUnit files
+#    call such a test passed, and they are how `test` knows that a required suite ran. An alias of `Test`, or another way
+#    of writing the call (`(Test).cancel()`), is not found; a code line that ends in the word `Test` is refused whatever
+#    it says. `XCTSkip` is another matter: the files call that test skipped.
+#
+# Comment lines are ignored, except those that code may follow a comment on (`code_only`). This is a tripwire, not a
+# proof: review (and CODEOWNERS on Sources/SecureMemory) remains the backstop. Tests are out of scope but for rules 1, 2
+# and 7: they are not shipped and not built by the strict job.
 set -euo pipefail
+
+# Without `-a` a file with a NUL byte is binary to grep, which then prints none of its lines.
+grep() { command grep -a "$@"; }
 
 fail=0
 report() {
@@ -53,8 +69,30 @@ roots=(Sources Tests Apps)
 links=$(find "${roots[@]}" -type l -not -path 'Fuzz/.build/*')
 [ -z "$links" ] || report "Symlinks under Sources/, Tests/, Apps/ or Fuzz/ are not permitted (grep would not scan them):" "$links"
 
-foreign=$(find Sources -type f ! -name '*.swift')
+# `grep -n` prints `<name>:<line>:<text>`, so a name with a colon in it could pass for a file that is allowed more.
+odd=$(find "${roots[@]}" -name $'*[:\n]*' -not -path 'Fuzz/.build/*')
+[ -z "$odd" ] || report "A colon or a newline in a name under Sources/, Tests/, Apps/ or Fuzz/ is not permitted:" "$odd"
+
+foreign=$(find Sources -type f ! -name '*.swift' ! -path 'Sources/CSQLite/*')
 [ -z "$foreign" ] || report "Only .swift files may live under Sources/:" "$foreign"
+foreign=$(find Tests -type f ! -name '*.swift' ! -path 'Tests/ScriptTests/*.py' ! -path 'Tests/ScriptTests/__pycache__/*.pyc')
+[ -z "$foreign" ] || report "Tests/ holds Swift files, and Python in Tests/ScriptTests, and nothing else:" "$foreign"
+# Every file git tracks or would add. `core.quotePath` off, or a name with a byte that is not ASCII is quoted; one
+# with a quote or a control character still is.
+listed=$(git -c core.quotePath=false ls-files --cached --others --exclude-standard)
+foreign=$(printf '%s\n' "$listed" | grep -iE '\.(c|cc|cp|cpp|cxx|c\+\+|m|mm|i|ii|h|hh|hp|hpp|hxx|h\+\+|ipp|inc|inl|tcc|s|asm|modulemap|apinotes|o|a|so|so\.[0-9.]+|dylib|tbd|bc|ll|swiftmodule|swiftinterface)"?$|(^|/)module\.map"?$' \
+  | grep -vxE 'Sources/CSQLite/(module\.modulemap|shim\.h)' || true)
+[ -z "$foreign" ] || report "C, assembly, module maps and binaries have no place but Sources/CSQLite:" "$foreign"
+if [ -e Sources/CSQLite ]; then
+  held=$(find Sources/CSQLite -mindepth 1 | LC_ALL=C sort)
+  [ "$held" = "$(printf 'Sources/CSQLite/module.modulemap\nSources/CSQLite/shim.h')" ] \
+    || report "Sources/CSQLite holds module.modulemap and shim.h and nothing else:" "$held"
+  printf 'module CSQLite [system] {\n    header "shim.h"\n    link "sqlite3"\n    export *\n}\n' \
+    | cmp -s - Sources/CSQLite/module.modulemap \
+    || report "Sources/CSQLite/module.modulemap is not the one this script allows:" "$(cat Sources/CSQLite/module.modulemap 2>&1)"
+  printf '#include <sqlite3.h>\n' | cmp -s - Sources/CSQLite/shim.h \
+    || report "Sources/CSQLite/shim.h is not the one this script allows:" "$(cat Sources/CSQLite/shim.h 2>&1)"
+fi
 
 # Apps/: XcodeGen compiles every file under a target's source path, so a .c, .m or .h file there would be built with
 # nothing scanning it. Tracked files only: the generated project, Info.plists and entitlements are gitignored.
@@ -63,15 +101,35 @@ apps_foreign=$(git ls-files Apps | grep -vE '(\.swift|^Apps/project\.yml)$' || t
 
 # Apps/ is scanned too: the app and extension targets are built by xcodebuild, not by the package's strict build, so
 # this script is the only gate that keeps unsafe code out of them.
+code_only() { # the lines of `grep -rn` output that are no comment, or that code may follow one on: past the end of a
+  # string or a block comment, in an interpolation, or after a bare CR, which ends a line for Swift and not for grep
+  awk '{ text = $0; sub(/^[^:]*:[0-9]+:/, "", text) } text !~ /^[ \t]*\/\// || text ~ /"""|\\#*\(|\*\/|\r./'
+}
 code_lines() {
-  grep -rnE "$1" Sources Apps --include='*.swift' | grep -vE '^[^:]+:[0-9]+:[[:space:]]*//' || true
+  local pattern="$1"
+  shift
+  { grep -rnE "$pattern" "$@" Sources Apps --include='*.swift' || true; } | code_only
 }
 
 outside=$(code_lines '[Uu]nsafe|@unchecked|@_[A-Za-z]|@(extern|section|used|exclusivity)([^A-Za-z0-9_]|$)' | grep -v '^Sources/SecureMemory/' || true)
 [ -z "$outside" ] || report "Unsafe constructs outside Sources/SecureMemory (ADR 0001):" "$outside"
 
+sqlite_names='(^|[^A-Za-z0-9_])(CSQLite|SQLite3)([^A-Za-z0-9_]|$)'
+connection=Sources/SecureMemory/SQLiteConnection.swift
+sqlite=$(code_lines "$sqlite_names" Tests | grep -v "^$connection:" || true)
+[ -z "$sqlite" ] || report "SQLite's C API may be named only in $connection (ADR 0012, D3):" "$sqlite"
+if [ -e "$connection" ]; then
+  named=$({ grep -nE "$sqlite_names" "$connection" || true; } | sed 's/^/:/' | code_only | sed -E 's/^:[0-9]+:[[:space:]]*//')
+  [ "$named" = "$(printf '#if canImport(SQLite3)\nimport SQLite3\nimport CSQLite')" ] \
+    || report "$connection names SQLite's C API on these lines, and may on \`#if canImport(SQLite3)\`, \`import SQLite3\` and \`import CSQLite\` alone, once each:" "$named"
+fi
+
 bindings=$(code_lines '@(_silgen_name|_cdecl|_extern|extern)([^A-Za-z0-9_]|$)')
 [ -z "$bindings" ] || report "Hand-written foreign symbol bindings are not permitted anywhere:" "$bindings"
+
+# The last alternative is a call that goes on in the next line.
+cancelled=$(code_lines '(^|[^@A-Za-z0-9_])`?Test`?[[:space:]]*(\.[[:space:]]*`?cancel([^A-Za-z0-9_]|$)|\.?[[:space:]]*$)|withUnsafeCurrentTask' Tests)
+[ -z "$cancelled" ] || report "A test may not cancel itself (Test.cancel, or its own task's cancel): the xUnit files call it passed, so a suite that did not run would count as run (required-suites.txt):" "$cancelled"
 
 # A name, then the pattern that finds it in a code line.
 test_hooks=(
@@ -118,12 +176,17 @@ if [ -d Fuzz ]; then
   entry=Fuzz/Sources/WatchwordFuzz/LibFuzzerEntry.swift
   fuzz_foreign=$(find Fuzz/Sources -type f ! -name '*.swift')
   [ -z "$fuzz_foreign" ] || report "Only .swift files may live under Fuzz/Sources/:" "$fuzz_foreign"
+  fuzz_foreign=$(printf '%s\n' "$listed" | grep '^Fuzz/' | grep -vE '^Fuzz/(Package\.(swift|resolved)$|Sources/|Corpus/)' || true)
+  [ -z "$fuzz_foreign" ] || report "Fuzz/ holds its manifest, Swift under Sources/ and data under Corpus/, and nothing else:" "$fuzz_foreign"
 
   fuzz_lines() {
-    grep -rnE "$1" Fuzz/Sources --include='*.swift' | grep -vE '^[^:]+:[0-9]+:[[:space:]]*//' || true
+    { grep -rnE "$1" Fuzz/Sources --include='*.swift' || true; } | code_only
   }
   fuzz_outside=$(fuzz_lines '[Uu]nsafe|@unchecked|@_[A-Za-z]|@(extern|section|used|exclusivity)([^A-Za-z0-9_]|$)' | grep -v "^$entry:" || true)
   [ -z "$fuzz_outside" ] || report "Unsafe constructs in Fuzz/ outside $entry:" "$fuzz_outside"
+
+  fuzz_sqlite=$(fuzz_lines "$sqlite_names")
+  [ -z "$fuzz_sqlite" ] || report "SQLite's C API may not be named in Fuzz/:" "$fuzz_sqlite"
 
   fuzz_attributes=$(fuzz_lines '@_[A-Za-z]|@(extern|section|used|exclusivity)([^A-Za-z0-9_]|$)' | grep -vF '@_cdecl("LLVMFuzzerTestOneInput")' || true)
   [ -z "$fuzz_attributes" ] || report "The only underscored attribute permitted in Fuzz/ is libFuzzer's entry point:" "$fuzz_attributes"
@@ -132,5 +195,5 @@ if [ -d Fuzz ]; then
   [ "$fuzz_entries" -le 1 ] || report "Fuzz/ may export one symbol, libFuzzer's entry point:" "$(fuzz_lines '@_cdecl')"
 fi
 
-[ "$fail" -eq 0 ] && echo "Unsafe constructs are confined to Sources/SecureMemory (and libFuzzer's entry point in Fuzz/); no hand-bound foreign symbols; test hooks only in tests."
+[ "$fail" -eq 0 ] && echo "Unsafe constructs are confined to Sources/SecureMemory (and libFuzzer's entry point in Fuzz/); no hand-bound foreign symbols; SQLite's C API, tests included, only where SQLiteConnection.swift imports it; test hooks only in tests; no test cancels itself."
 exit "$fail"
