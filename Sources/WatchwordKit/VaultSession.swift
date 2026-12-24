@@ -158,7 +158,7 @@ public actor VaultSession: SharesExecutor {
     /// more), and, where one would bound a restore's carry, a reason for the carry to wait for the next sync.
     var downloadCopyWaits: [UUID: Set<SyncObjectLocation>] = [:]
     /// Whoever asked to be told of every lock (`lockEvents()`), by a number of their own.
-    var lockListeners: [Int: AsyncStream<Void>.Continuation] = [:]
+    var lockListeners: [Int: AsyncStream<UInt64>.Continuation] = [:]
     var nextLockListener = 0
     var syncInFlight = false
     /// A registration of this installation is between its first await and its end (`registerThisDevice`): another,
@@ -1049,14 +1049,15 @@ public actor VaultSession: SharesExecutor {
         backgroundedAt = nil
         // After the keyset is zeroised, never before (§13.8): nothing the engine does can keep the keys resident.
         stopHygiene()
-        for listener in lockListeners.values { listener.yield() }
+        for listener in lockListeners.values { listener.yield(lockEpoch) }
     }
 
     /// One element for every lock from now on, whatever caused it (`lock()`, auto-lock, a lock during an operation),
-    /// for state outside the session that must go with the keys: a screen's decrypted values, an export's bytes. The
-    /// stream ends when its consumer stops listening; at most one unread lock is kept.
-    public func lockEvents() -> AsyncStream<Void> {
-        let (stream, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+    /// for state outside the session that must go with the keys: a screen's decrypted values, an export's bytes. Each
+    /// element is `lockCount` as that lock left it, so a listener that hears of a lock late, once the vault is open
+    /// again, can tell. The stream ends when its consumer stops listening; at most one unread lock is kept, the latest.
+    public func lockEvents() -> AsyncStream<UInt64> {
+        let (stream, continuation) = AsyncStream<UInt64>.makeStream(bufferingPolicy: .bufferingNewest(1))
         let number = nextLockListener
         nextLockListener += 1
         lockListeners[number] = continuation
@@ -1087,6 +1088,16 @@ public actor VaultSession: SharesExecutor {
         }
         lastActivity = now
         return nil
+    }
+
+    /// Whether the idle timeout has passed at `now`: the next tick or action locks the vault, whatever it is. Locks
+    /// nothing itself, because the app learns why the vault locked from the call that locked it. Asked before work
+    /// that nobody is waiting for is started (`runHygieneStep()`).
+    func isAutoLockDue(at now: Date) -> Bool {
+        guard keys != nil, let lastActivity else { return false }
+        return AutoLockPolicy.decide(
+            event: .tick, now: now, lastActivity: lastActivity, backgroundedAt: nil, settings: configuration.autoLock)
+            != nil
     }
 
     /// Applies the auto-lock policy to `event`. Returns why it locked, if it did.

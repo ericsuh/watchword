@@ -178,6 +178,9 @@ enum AccessibilityID {
     enum Detail {
         /// One of the item's websites: the host as it resolves and how far the scope reaches, read as one element.
         static func scope(_ host: String) -> String { "detail.scope.\(host)" }
+        /// Archives the item, or brings it back into use.
+        static let archive = "detail.archive"
+        static let archived = "detail.archived"
     }
 
     enum Import {

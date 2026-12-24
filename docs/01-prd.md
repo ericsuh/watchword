@@ -285,7 +285,8 @@ Requirement IDs are stable and referenced from the test plan.
 
 - F9.1 Every password is checked against Have I Been Pwned Pwned Passwords using the k-anonymity
   range API with `Add-Padding: true`, a specific `User-Agent`, and local prefix caching. Only the
-  five-character hash prefix leaves the device.
+  five-character hash prefix leaves the device. An archived item is out of use, like one in the trash: it is
+  neither checked nor in the report, and the report says so (owner's decision, 2026-12-25).
 - F9.2 Checks run on item creation/edit, after unlock for items changed since the last scan, and on
   a background schedule (weekly full re-scan) while key material is available.
 - F9.3 Strength assessment uses a zxcvbn-class estimator plus checks for reuse across items, age,

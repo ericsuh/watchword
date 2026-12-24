@@ -38,8 +38,11 @@ final class AppModel {
     /// The last unlock was refused because the account password was changed on another device (PRD F10.1). The unlock
     /// screen then offers the way out for a person who did not make that change (docs/02-architecture.md §7.8).
     private(set) var passwordChangedElsewhere = false
-    /// Whether this build checks passwords against Pwned Passwords (only UI-test builds, until the network adapter).
-    let breachChecksAvailable: Bool
+    /// Runs the breach scan between an unlock and the next lock (docs/02-architecture.md §13.8); `nil` where the
+    /// session has no hygiene settings.
+    let breachChecks: BreachCheckDriver?
+    /// Whether this launch checks passwords against Pwned Passwords.
+    var breachChecksAvailable: Bool { breachChecks != nil }
     var errorMessage: String?
     var isWorking = false
 
@@ -83,17 +86,17 @@ final class AppModel {
         switch environment {
         case .ready(let session):
             self.session = session
-            breachChecksAvailable = false
+            breachChecks = BreachCheckDriver(session: session, locks: lockSignal)
         #if DEBUG
             case .uiTest(let session, let peer, let sharing):
                 self.session = session
                 uiTestPeer = peer
                 uiTestSharing = sharing
-                breachChecksAvailable = true
+                breachChecks = BreachCheckDriver(session: session, locks: lockSignal)
         #endif
         case .unavailable(let message):
             session = nil
-            breachChecksAvailable = false
+            breachChecks = nil
             phase = .unavailable(message)
         }
         // Every lock of the session clears the last sync's summary, not only the app's own lock paths (review of
@@ -330,6 +333,10 @@ final class AppModel {
         unreadableCount = listing.unreadable.count
         try await reloadVaults()
         phase = .unlocked
+        // The vault is on screen now: after an unlock, once the items could be read and the Emergency Kit, if it was
+        // still to be saved, is confirmed; and after the app's own saves, syncs and imports (PRD F9.2). A change made
+        // elsewhere, on a devices or vaults screen, is found within the driver's hour.
+        if let breachChecks { breachChecks.vaultOpened(lockCount: await session.lockCount) }
     }
 
     /// The vaults and each shared vault's standing (PRD F2.1, F4.5).
@@ -378,6 +385,15 @@ final class AppModel {
         guard let session else { return }
         await perform {
             try await session.trash(id: item.id)
+            try await self.reload()
+        }
+    }
+
+    /// PRD F1.5. An archived item stays in the list, marked, and out of AutoFill and the security report.
+    func setArchived(_ archived: Bool, _ item: Item) async {
+        guard let session else { return }
+        await perform {
+            try await session.setArchived(archived, id: item.id)
             try await self.reload()
         }
     }

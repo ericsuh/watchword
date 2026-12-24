@@ -65,10 +65,11 @@ class TripwireTestCase(support.ScriptTestCase):
     def run_script(self, *arguments):
         return self.run_process(["bash", SCRIPT, *arguments], STUB_MANIFEST=self.path("manifest.json"))
 
-    def assert_refused(self, expected):
+    def assert_refused(self, *expected):
         result = self.run_script()
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn(expected, result.stdout)
+        for text in expected:
+            self.assertIn(text, result.stdout)
         return result.stdout
 
     def assert_passes(self):
@@ -289,6 +290,139 @@ class AppSpecTests(TripwireTestCase):
     def test_a_value_taken_from_the_environment_is_refused(self):
         self.spec("  bundleIdPrefix: com.ericsuh\n", "  bundleIdPrefix: ${BUNDLE_PREFIX}\n")
         self.assert_refused("expanded from the environment when the project is generated")
+
+    def test_outgoing_connections_are_the_mac_app_s_alone(self):
+        """The breach checks need `com.apple.security.network.client` on the Mac app. The AutoFill extension answers
+        pages and has no use for the network, so an entitlement that reached it, or any other target, is refused."""
+        network = "        com.apple.security.network.client: true\n"
+        with open(self.path(self.SPEC), encoding="utf-8") as handle:
+            self.assertEqual(handle.read().count(network), 1)
+        for path in (
+            "AutoFill/AutoFill-macOS.entitlements",
+            "AutoFill/AutoFill-iOS.entitlements",
+            "iOS/Watchword.entitlements",
+            "KeychainHost/WatchwordKeychainHost.entitlements",
+        ):
+            with self.subTest(path=path):
+                self.setUp()
+                own = f"      path: {path}\n      properties:\n"
+                self.spec(own, own + network)
+                self.assert_refused("only targets.Watchword-macOS may have this entitlement")
+
+    MAC_EXTENSION = "      path: AutoFill/AutoFill-macOS.entitlements\n"
+
+    def test_a_target_signed_with_another_s_entitlements_is_refused(self):
+        """What the audit reads under a target must be what the target is signed with. XcodeGen writes one file for each
+        path, so an extension that names the app's file, or an Info.plist that names an entitlements file, would leave
+        the extension with entitlements the audit read under another name, or did not read as entitlements at all."""
+        app = "macOS/Watchword.entitlements"
+        own_file = "is not that target's own file"
+        for path in (app, app.swapcase(), "macOS/./Watchword.entitlements", "AutoFill/Other.entitlements"):
+            with self.subTest(path=path):
+                self.setUp()
+                self.spec(self.MAC_EXTENSION, f"      path: {path}\n")
+                self.assert_refused("targets.AutoFillExtension-macOS.entitlements.path", own_file)
+        self.setUp()
+        self.spec(f"      path: {app}\n", "      path: AutoFill/Other.entitlements\n")
+        self.assert_refused("targets.Watchword-macOS.entitlements.path", own_file)
+
+    def test_a_new_target_with_entitlements_is_refused_until_named(self):
+        self.spec(
+            "\nschemes:\n",
+            "\n  Another:\n    type: application\n    platform: macOS\n    sources: [Another]\n    entitlements:\n"
+            "      path: Another/Another.entitlements\n      properties: {}\n\nschemes:\n",
+        )
+        self.assert_refused("targets.Another.entitlements.path", "is not that target's own file")
+
+    def test_two_generated_files_at_one_path_are_refused(self):
+        own = "      path: AutoFill/Info-macOS.plist\n"
+        for path, first in (
+            ("AutoFill/AutoFill-macOS.entitlements", None),
+            ("autofill/autofill-MACOS.entitlements", None),
+            ("macOS/Watchword.entitlements", "targets.Watchword-macOS.entitlements.path"),
+            ("AutoFill/info-ios.plist", "targets.AutoFillExtension-iOS.info.path"),
+        ):
+            with self.subTest(path=path):
+                self.setUp()
+                self.spec(own, f"      path: {path}\n")
+                self.assert_refused("is the same file as " + (first or "targets.AutoFillExtension-macOS.info.path"))
+
+    def test_an_entitlement_in_an_info_plist_is_refused(self):
+        own = "      path: AutoFill/Info-macOS.plist\n      properties:\n"
+        for lines, name in (
+            ("        com.apple.security.network.client: true\n", "com.apple.security.network.client"),
+            ("        com.apple.Security.network.server: true\n", "com.apple.Security.network.server"),
+            ("        keychain-access-groups: [a]\n", "keychain-access-groups"),
+            ("        Nested:\n          com.apple.security.app-sandbox: true\n", "com.apple.security.app-sandbox"),
+        ):
+            with self.subTest(name=name):
+                self.setUp()
+                self.spec(own, own + lines)
+                self.assert_refused(f"targets.AutoFillExtension-macOS.info.properties: {name} is an entitlement")
+
+    def test_a_template_that_generates_a_file_is_refused(self):
+        own = "  WatchwordApp:\n    type: application\n"
+        for key, path in (("entitlements", "Shared/App.entitlements"), ("info", "Shared/Info.plist")):
+            with self.subTest(key=key):
+                self.setUp()
+                self.spec(own, own + f"    {key}:\n      path: {path}\n      properties: {{}}\n")
+                self.assert_refused(f"targetTemplates.WatchwordApp.{key}: a template generates no file")
+
+    def test_the_holder_of_outgoing_connections_is_an_application(self):
+        target = "  Watchword-macOS:\n    templates: [WatchwordApp]\n"
+        wanted = "targets.Watchword-macOS may have the entitlement com.apple.security.network.client"
+        self.spec(target, target + "    type: app-extension\n")
+        self.assert_refused(wanted)
+        self.setUp()
+        self.spec("  WatchwordApp:\n    type: application\n", "  WatchwordApp:\n    type: app-extension\n")
+        self.assert_refused(wanted)
+        self.setUp()
+        self.spec("  WatchwordApp:\n    type: application\n", "  WatchwordApp:\n")
+        self.assert_refused(wanted)
+
+    def test_an_entitlement_that_is_text_is_refused(self):
+        """`"true"` is a word in YAML, and the file it generates would hold a string where the system reads a
+        boolean."""
+        for name in ("com.apple.security.app-sandbox", "com.apple.security.network.client"):
+            for value in ('"true"', "'true'", "|-\n          true", ">-\n          true"):
+                with self.subTest(name=name, value=value):
+                    self.setUp()
+                    own = "      path: macOS/Watchword.entitlements\n      properties:\n"
+                    with open(self.path(self.SPEC), encoding="utf-8") as handle:
+                        text = handle.read()
+                    start = text.index(own)
+                    line = f"        {name}: true\n"
+                    end = text.index(line, start) + len(line)
+                    self.spec(text[start:end], text[start:end - len("true\n")] + value + "\n")
+                    self.assert_refused(f"{name} must be true, or absent, and written without quotes")
+
+    def test_an_entitlement_nobody_named_is_refused(self):
+        own = "      path: macOS/Watchword.entitlements\n      properties:\n"
+        for name in ("com.apple.security.network.server", "com.apple.security.get-task-allow"):
+            with self.subTest(name=name):
+                self.setUp()
+                self.spec(own, own + f"        {name}: true\n")
+                self.assert_refused(
+                    f"{name} is not an entitlement the app project may have",
+                    "ENTITLEMENT_SWITCHES and ENTITLEMENT_LISTS in yaml-audit.py",
+                )
+
+    def test_a_sandbox_switched_off_is_refused(self):
+        own = "      path: macOS/Watchword.entitlements\n      properties:\n        com.apple.security.app-sandbox: "
+        self.spec(own + "true\n", own + "false\n")
+        self.assert_refused("com.apple.security.app-sandbox must be true, or absent", "must have the entitlement")
+
+    def test_a_mac_target_without_the_sandbox_is_refused(self):
+        """A deleted line is as good as `false`: without the sandbox no entitlement bounds what the app may reach."""
+        for target, path in (
+            ("Watchword-macOS", "macOS/Watchword.entitlements"),
+            ("AutoFillExtension-macOS", "AutoFill/AutoFill-macOS.entitlements"),
+        ):
+            with self.subTest(target=target):
+                self.setUp()
+                own = f"      path: {path}\n      properties:\n"
+                self.spec(own + "        com.apple.security.app-sandbox: true\n", own)
+                self.assert_refused(f"targets.{target} must have the entitlement com.apple.security.app-sandbox")
 
     def test_other_kinds_of_target_are_refused(self):
         for kind in ("tool", "framework", "library.dynamic", "bundle", "xpc-service", "[application, tool]"):

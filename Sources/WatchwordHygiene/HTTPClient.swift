@@ -220,6 +220,16 @@ public struct HygieneUserAgent: Hashable, Sendable {
         guard allowed else { return nil }
         value = "Watchword/" + version
     }
+
+    private init(product value: String) {
+        self.value = value
+    }
+
+    /// The app's own, from the version in its Info.plist. A version that is missing, or that no header may hold, is
+    /// sent as `0`: a build with an odd version string still has its security report.
+    public static func app(version: String?) -> HygieneUserAgent {
+        version.flatMap(HygieneUserAgent.init(version:)) ?? HygieneUserAgent(product: "Watchword/0")
+    }
 }
 
 /// How long to wait before asking again, as a server stated it in `Retry-After`, held within bounds: a hostile or

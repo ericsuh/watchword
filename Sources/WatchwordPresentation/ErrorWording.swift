@@ -122,7 +122,9 @@ public enum ErrorWording {
         case .syncNotConfigured:
             return "Sync between your devices is not available in this version yet."
         case .hygieneNotConfigured:
-            return "The security report is not available in this version yet."
+            return "This build of Watchword cannot make a security report."
+        case .hygieneUnavailable:
+            return "Watchword could not make the security report just now. Your vault is not affected. Try again."
         case .deviceIDDoesNotCommit:
             return "That device's code was made by an older version of Watchword. Make a new one on that device."
         case .deviceRegistryUnavailable:

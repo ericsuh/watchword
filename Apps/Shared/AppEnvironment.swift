@@ -9,17 +9,19 @@ import WatchwordSync
 
 /// Builds the `VaultSession` and its ports for this launch (docs/02-architecture.md §15).
 ///
-/// Production wiring: the SQLite store in the App Group container, the system Keychain in the shared access group, and
-/// LocalAuthentication. Debug builds launched with `--uitest` instead use in-memory ports and the KDF floor, so UI tests
-/// never touch a real vault or Keychain (docs/04-test-plan.md §2), and sync over an in-memory transport shared with a
-/// simulated second device (`UITestPeer`). That switch does not exist in Release builds.
+/// Production wiring: the SQLite store in the App Group container, the system Keychain in the shared access group,
+/// LocalAuthentication, and for the security report (§13.8) `URLSessionHTTPClient`, the one part of the app that
+/// reaches the network, with this device's sealed records in the App Group container.
+///
+/// Debug builds launched with `--uitest` instead use in-memory ports and the KDF floor, so UI tests never touch a real
+/// vault or Keychain (docs/04-test-plan.md §2), and sync over an in-memory transport shared with a simulated second
+/// device (`UITestPeer`). That switch does not exist in Release builds.
 ///
 /// Production builds do not sync yet: the CloudKit and iCloud Drive transports are milestone 3's open work, and the
 /// session is built without `SyncSettings` until one exists. Without sync there is no sharing either, and the key
-/// directory's adapter is still to come. Nor do they check breaches: the security report needs `HygieneSettings`,
-/// which wait for `URLSessionHTTPClient` and the file adapter for `DeviceLocalStore` (milestone 6). Each of those
-/// screens says so. A `--uitest` launch has all three, over in-memory ports: sync and sharing shared with
-/// `UITestPeer`, and breach checks answered by `UITestPwnedPasswords`, which never touches the network.
+/// directory's adapter is still to come. Each of those screens says so. A `--uitest` launch has both, over in-memory
+/// ports shared with `UITestPeer`, and its breach checks are answered by `UITestPwnedPasswords`, which never touches the
+/// network.
 enum AppEnvironment {
     case ready(VaultSession)
     #if DEBUG
@@ -119,13 +121,19 @@ enum AppEnvironment {
         }
         do {
             let store = try SQLiteRecordStore(url: url)
+            // Without its place on disk there is no report and no check; the vault opens all the same.
+            let hygiene = AppContainer.deviceLocalStore(appGroup: appGroup).map { localStore in
+                HygieneSettings(
+                    http: URLSessionHTTPClient(),
+                    userAgent: .app(version: info["CFBundleShortVersionString"] as? String), localStore: localStore)
+            }
             let keychainGroup = (info["WatchwordKeychainGroup"] as? String).flatMap { $0.isEmpty ? nil : $0 }
             return .ready(
                 VaultSession(
                     store: store,
                     keychain: SystemKeychainStore(service: keychainService, accessGroup: keychainGroup),
                     biometrics: LocalAuthenticationGate(),
-                    configuration: VaultConfiguration(appVersion: appVersion)
+                    configuration: VaultConfiguration(appVersion: appVersion, hygiene: hygiene)
                 ))
         } catch {
             return .unavailable("Watchword could not open its vault database.")

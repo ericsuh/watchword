@@ -108,8 +108,8 @@ with password re-entry, import of 1PUX/CSV fixtures.
 - AutoFill in Safari cannot be reliably enabled from automation on the simulator; the job that
   attempts it (via the Settings app) is non-blocking and its result is recorded as an artifact.
 - Milestone 2 status: `OnboardingAndUnlockTests` (onboarding with the short-password error, the
-  Emergency Kit confirmation, item creation with a generated password, lock, wrong password, unlock, and Move to Trash, which only
-  takes effect once its confirmation is accepted)
+  Emergency Kit confirmation, item creation with a generated password, lock, wrong password, unlock, Archive and
+  Unarchive, and Move to Trash, which only takes effect once its confirmation is accepted)
   runs on the iOS simulator and macOS from `Apps/UITests/Shared`. Milestone 3 adds `SyncConflictTests`: an item
   renamed here and, concurrently, on another device (`UITestPeer`, a second `VaultSession` of the same account in the
   app's process, driven from a Debug-only Settings section) shows both names after Sync Now; keeping the other one
@@ -1622,7 +1622,37 @@ keyset that knows this device's ID can neither open its ledger nor plant one say
 not answer a check in another, so a member's probe items always go to the network (Z88); and sealed range records
 have one length whatever their range holds (Z89). Functional: "Vault session: hygiene" (reports, reuse, an edit due at once, rows the
 sync engine wrote reconciled, the ledger and cache surviving a relaunch, eviction and erasure with the account,
-the device secret kept in the Keychain and its loss making the sealed records open as nothing).
+the device secret kept in the Keychain and its loss making the sealed records open as nothing; an engine that could not
+start: `hygieneUnavailable`, never `locked`, with the vault open, one attempt a call, shared by calls that arrive
+together; a row that does not open counted, set aside without holding up the others or losing its result, and taken in
+again; a read that failed not taken for damage; a breach found kept across unlocks in which its row does not open, its
+vault is in no directory or a take-out has it, and forgotten once the row is deleted, while locked or not, also on disk;
+a take-out that begins or ends while the store is asked, and one that begins after the row was read; a lock during that
+question; the ledger stored after a deletion and not again, stored later when the write was refused or a lock came
+first, and left alone by an engine that did not start; one written while another is, by a deletion or a check, being the
+one on disk at the end, with a refusal, a lock and an unlock during a write, and the bound). "Vault session: synced
+hygiene": that breach still shown as this device's own when another device's "not found" for the same password arrived
+meanwhile. Adversarial too: a lock during a second attempt to start the engine wins, and no check starts once the
+auto-lock is due. "Hygiene engine": a check that fails after its item was deleted, trashed, set aside or left without a
+password, or rebuilt with another at the same version, leaves the backoff and nothing of the item; one that ends after
+such a rebuild records no result, and a wait from before it does not hold the new password back; an older copy of an
+item set aside stays refused. "Vault session: hygiene": an item that was forgotten and comes back at the same version is
+in the report and checked again; one deleted, and one saved again, right after its row was read is not put back.
+
+**The driver in the apps** (`BreachCheckDriver`, `02-architecture.md` §13.8). Adversarial, in the same suite
+(`AdversarialBreachDriverTests.swift`): a lock while its request is held returns without the answer, and the late answer
+starts, stores and shows nothing; a timer from before a lock asks nothing; a lock and an unlock around a held request
+never put two in flight; checks, and the report they refresh, never put off the auto-lock; a report read across a lock
+is not shown; a day of driving sends each password's range request once and nothing else; a scan that could not reach
+the service is never worded as a clean result. Functional (`WatchwordPresentationTests`): "Breach check driver: rules"
+(every answer's wait and bound, one step at a time, what ends a wait's doubling, a lock's end), "Breach check driver:
+over real sessions" (everything checked with nobody asking, an edit, an unannounced change within the hour, offline, a
+relaunch, a device-local store that fails, an engine that could not start, a lock heard of after the next unlock, an
+auto-lock that is due, or was and did not come, a replaced timer) and "Screen models: what the security report says
+about checks" (every ending's sentence, items that could not be read, archived items left out and not asked about, a
+lock during or at the end of Check Now). No test waits: a `SteppedSleep` ends the driver's timers when the test says,
+and a test that waits for a timer or a held request fails once nothing is left that would set or send one. Not covered
+by any test: `AppEnvironment`'s wiring, which only a Release build on a device or a Mac exercises.
 
 The functional suites (`WatchwordHygieneTests`) cover: SHA-1 prefix and suffix and the reuse HMAC against
 vectors from Python's `hashlib`/`hmac`; the parser on padded, unpadded, malformed, oversized and

@@ -197,7 +197,8 @@ def claims(platform, extension):
                 "application-identifier": identifier, "beta-reports-active": True, "get-task-allow": False}
     mac = {**common, "com.apple.security.application-groups": [f"{TEAM}.{BUNDLE}"],
            "com.apple.application-identifier": identifier, "com.apple.security.app-sandbox": True}
-    return mac if extension else {**mac, "com.apple.security.files.user-selected.read-write": True}
+    return mac if extension else {**mac, "com.apple.security.files.user-selected.read-write": True,
+                                  "com.apple.security.network.client": True}
 
 
 def unsigned_app(platform, change=None):
@@ -279,7 +280,9 @@ class DistributeTestCase(support.ScriptTestCase):
 
     def profile(self, platform, extension, **changes):
         granted = {**claims(platform, extension), "keychain-access-groups": [f"{TEAM}.*"]}
-        for sandbox in ("com.apple.security.app-sandbox", "com.apple.security.files.user-selected.read-write"):
+        # As in a real profile, which lists none of the sandbox's own entitlements.
+        for sandbox in ("com.apple.security.app-sandbox", "com.apple.security.files.user-selected.read-write",
+                        "com.apple.security.network.client"):
             granted.pop(sandbox, None)
         if platform == "macos":
             del granted["com.apple.security.application-groups"]

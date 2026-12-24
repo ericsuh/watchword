@@ -32,6 +32,21 @@ struct ItemDetailView: View {
                     .accessibilityElement(children: .combine)
                     .accessibilityIdentifier(AccessibilityID.Detail.scope(scope.host))
                 }
+                // Here and not in the toolbar, where one more button could push Lock or Move to Trash out of sight on a
+                // narrow window or phone. Above the label, so that it stays put when pressed.
+                Button(item.archived ? "Unarchive" : "Archive") {
+                    Task { await model.setArchived(!item.archived, item) }
+                }
+                .accessibilityIdentifier(AccessibilityID.Detail.archive)
+                .disabled(isReadOnly)
+                if item.archived {
+                    Label(
+                        "Archived. AutoFill does not offer it, and the Security Report does not check it.",
+                        systemImage: "archivebox"
+                    )
+                    .font(.callout).foregroundStyle(.secondary)
+                    .accessibilityIdentifier(AccessibilityID.Detail.archived)
+                }
             }
             Section("Fields") {
                 ForEach(item.fields) { field in

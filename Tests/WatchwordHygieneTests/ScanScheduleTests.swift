@@ -831,6 +831,30 @@ struct ScanScheduleTests {
         #expect(schedule.reason(for: ScanCandidate(id: Self.id(1), version: 1), now: await clock.now()) == .created)
     }
 
+    @Test("forgetting and pruning say whether they dropped anything, whichever kind of thing it was")
+    func droppingIsSaid() {
+        let now = HygieneFixtures.now
+        let ledgers = [
+            ScanLedger(entries: [Self.id(1): .init(itemVersion: 1, scannedAt: now, results: [:])]),
+            ScanLedger(failures: [Self.id(1): .init(itemVersion: 1, count: 1, failedAt: now)]),
+            ScanLedger(reported: [Self.id(1): [:]]),
+            ScanLedger(deferred: [Self.id(1): now]),
+        ]
+        for ledger in ledgers {
+            var schedule = ScanSchedule(ledger: ledger)
+            let others = [schedule.forget(Self.id(2)), schedule.prune(keeping: [Self.id(1), Self.id(2)])]
+            #expect(others == [false, false])
+            #expect(schedule.ledger == ledger)
+            var pruned = schedule
+            let dropped = [
+                schedule.forget(Self.id(1)), schedule.forget(Self.id(1)), pruned.prune(keeping: [Self.id(2)]),
+                pruned.prune(keeping: []),
+            ]
+            #expect(dropped == [true, false, true, false])
+            #expect(schedule.ledger == ScanLedger() && pruned.ledger == ScanLedger())
+        }
+    }
+
     @Test("a policy is held within sane bounds whatever it is given")
     func policyBounds() {
         let policy = ScanPolicy(

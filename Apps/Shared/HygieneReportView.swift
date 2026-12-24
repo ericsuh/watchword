@@ -2,10 +2,11 @@ import SwiftUI
 import WatchwordPresentation
 
 /// The security report (PRD F9.1–F9.3): breached passwords, with the source of a breach another device of the vault
-/// reported (`ItemHygiene.breachSource`), reused and weak passwords and the other suggestions. The breach scan is
-/// driven from here (`VaultSession.runHygieneStep()`); nothing is sent while the vault is locked. No password, or any
-/// part of one, is shown.
+/// reported (`ItemHygiene.breachSource`), reused and weak passwords and the other suggestions. `BreachCheckDriver` runs
+/// the breach scan while the vault is unlocked, and Check Now runs it from here; nothing is sent while it is locked. No
+/// password, or any part of one, is shown.
 struct HygieneReportView: View {
+    @Environment(AppModel.self) private var app
     @State private var model: HygieneModel
 
     init(context: ScreenContext, breachChecksAvailable: Bool) {
@@ -17,7 +18,8 @@ struct HygieneReportView: View {
             if !model.isAvailable {
                 ContentUnavailableView(
                     "Security report unavailable", systemImage: "checkmark.shield",
-                    description: Text("The security report is not available in this version yet.")
+                    description: Text(
+                        "This build of Watchword cannot make a security report. Your vault is not affected.")
                 )
                 .accessibilityIdentifier(AccessibilityID.Hygiene.unavailable)
             } else {
@@ -43,21 +45,27 @@ struct HygieneReportView: View {
         .navigationTitle("Security Report")
         .closesSheet()
         .task { await model.load() }
+        // The scan goes on while the report is open: what it finds is shown as it finds it.
+        .onChange(of: app.breachChecks?.checksFinished) { Task { await model.refresh() } }
     }
 
     private var summary: some View {
         Section {
-            if model.itemsNeedingAttention == 0 {
-                Label("Nothing needs your attention.", systemImage: "checkmark.shield")
+            if model.itemsNeedingAttention > 0 {
+                Label(model.headline, systemImage: "exclamationmark.shield").foregroundStyle(.orange)
             } else {
-                Label(
-                    "\(model.itemsNeedingAttention) item(s) need your attention.", systemImage: "exclamationmark.shield"
-                )
-                .foregroundStyle(.orange)
+                Label(model.headline, systemImage: model.isClear ? "checkmark.shield" : "shield")
+            }
+            if let note = model.unreadableNote {
+                Label(note, systemImage: "exclamationmark.triangle").font(.footnote).foregroundStyle(.orange)
             }
             if model.breachChecksAvailable {
                 if model.itemsAwaitingBreachCheck > 0 {
                     Text("\(model.itemsAwaitingBreachCheck) item(s) not yet checked against known breaches.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+                if let oldest = model.oldestBreachCheck {
+                    Text("Oldest check: \(oldest.formatted(date: .abbreviated, time: .shortened)).")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 Button(model.isScanning ? "Checking…" : "Check Now") { Task { await model.checkNow() } }
@@ -68,16 +76,12 @@ struct HygieneReportView: View {
                         .accessibilityIdentifier(AccessibilityID.Hygiene.status)
                 }
                 if let next = model.nextCheckAt {
-                    Text("Next check after \(next.formatted(date: .omitted, time: .shortened)).")
+                    Text("Next check after \(next.formatted(date: .abbreviated, time: .shortened)).")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
-                Text(
-                    "Checks send the first five characters of each password's SHA-1 hash to Have I Been Pwned, never "
-                        + "the password."
-                )
-                .font(.footnote).foregroundStyle(.secondary)
+                Text(HygieneModel.checksExplanation).font(.footnote).foregroundStyle(.secondary)
             } else {
-                Text("Checking passwords against known breaches is not available in this version yet.")
+                Text("This build of Watchword cannot check passwords against known breaches.")
                     .font(.footnote).foregroundStyle(.secondary)
             }
         }

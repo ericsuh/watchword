@@ -49,6 +49,10 @@ public final class LockSignal {
     /// stores nothing if it changed (review of round 10, Z183). It moves only when the watch runs on the main actor;
     /// `mark(_:)` adds the session's own count, which moves in `lock()` itself.
     public private(set) var generation = 0
+    /// While the models are told of a lock that the session announced, that lock's number (`VaultSession.lockCount` as
+    /// it left it); `nil` for a fire of the app's own. A model that goes on with something tells by it a lock heard of
+    /// late, from before the vault was opened again; one that drops what it holds need not ask.
+    public private(set) var sessionLock: UInt64?
 
     public init() {}
 
@@ -64,9 +68,9 @@ public final class LockSignal {
         stop()
         let events = await session.lockEvents()
         watch = Task { [weak self] in
-            for await _ in events {
+            for await lock in events {
                 guard let self else { return }
-                self.fire()
+                self.fire(sessionLock: lock)
             }
         }
     }
@@ -77,8 +81,10 @@ public final class LockSignal {
     }
 
     /// Drops what every registered model holds. The app also calls it on its own lock paths; twice is harmless.
-    public func fire() {
+    public func fire(sessionLock lock: UInt64? = nil) {
         generation &+= 1
+        sessionLock = lock
+        defer { sessionLock = nil }
         entries.removeAll { $0.model == nil }
         for entry in entries { entry.model?.dropOnLock() }
     }

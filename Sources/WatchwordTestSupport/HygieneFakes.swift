@@ -1,5 +1,8 @@
 import Foundation
+import WatchwordEnvelope
 import WatchwordHygiene
+import WatchwordKit
+import WatchwordStore
 
 public enum FakeHTTPError: Error, Equatable, Sendable {
     /// The test scripted no reply for this request.
@@ -71,6 +74,24 @@ public actor FakeHTTPClient: HTTPClient {
     public func hold() {
         holding = true
     }
+
+    /// What `waitForHeldRequest(unless:)` throws: no request is waiting, and none will.
+    public struct NobodyWillAsk: Error {}
+
+    /// `waitForHeldRequest()`, where what would send it can end without: throws once `finished` says that it has, so
+    /// that a test whose request never comes fails by name instead of waiting for ever.
+    public nonisolated func waitForHeldRequest(unless finished: @MainActor @Sendable () -> Bool) async throws {
+        while true {
+            try Task.checkCancellation()
+            // Asked first: what finished after its request was held has that request to show.
+            let hasFinished = await finished()
+            if await isHolding { return }
+            if hasFinished { throw NobodyWillAsk() }
+            await Task.yield()
+        }
+    }
+
+    private var isHolding: Bool { !held.isEmpty }
 
     /// Returns once a request is waiting.
     public func waitForHeldRequest() async {
@@ -177,14 +198,22 @@ public actor CheckpointGate {
     /// The checkpoint itself.
     public func pass() async {
         passes += 1
-        guard passes == holdAt else { return }
+        guard passes == holdAt, !arrived else { return }
         arrived = true
         arrival?.resume()
         arrival = nil
         await withCheckedContinuation { held = $0 }
     }
 
-    /// Returns once the checkpoint is holding.
+    /// Whoever was to pass has ended: if it did not, `waitUntilHeld` returns and nobody is held any more, so a test that
+    /// expects the pass fails where it would otherwise wait for ever.
+    public func nobodyWillPass() {
+        arrived = true
+        arrival?.resume()
+        arrival = nil
+    }
+
+    /// Returns once the checkpoint is holding, or nobody will pass it any more.
     public func waitUntilHeld() async {
         guard !arrived else { return }
         await withCheckedContinuation { arrival = $0 }
@@ -295,4 +324,106 @@ extension String {
         }
         return hash
     }
+}
+
+/// A record store whose reads of scan-status rows, which only hygiene makes, do what a test says: how a test has the
+/// hygiene engine fail to start while the vault opens as usual. Its next read of one item can be made to fail, or be
+/// held, too. Otherwise an `InMemoryRecordStore`.
+public actor UnreliableScanStore: RecordStore {
+    public struct Failure: Error {}
+
+    public let base = InMemoryRecordStore()
+    private var onNextItemRead: (@Sendable () async throws -> Void)?
+    private var onNextListing: (vaultID: UUID, body: @Sendable () async throws -> Void)?
+    private var onScanRead: (@Sendable () async throws -> Void)?
+    /// How many times scan-status rows were asked for.
+    public private(set) var scanReads = 0
+
+    public init() {}
+
+    /// Runs `body` before each read of scan-status rows; the read fails with what it throws. `nil` for none.
+    public func onScanRead(_ body: (@Sendable () async throws -> Void)?) {
+        onScanRead = body
+        scanReads = 0
+    }
+
+    public func failScanReads() {
+        onScanRead { throw Failure() }
+    }
+
+    /// Runs `body` in the next read of one item by its ID, once: after the row was looked up, and before the answer is
+    /// given, so what `body` changes the answer does not know. The read fails with what it throws.
+    public func onNextItemRead(_ body: @escaping @Sendable () async throws -> Void) {
+        onNextItemRead = body
+    }
+
+    /// The same for the next listing of one vault's items: `body` runs once its rows were read, whichever order the
+    /// vaults are read in.
+    public func onNextListing(of vaultID: UUID, _ body: @escaping @Sendable () async throws -> Void) {
+        onNextListing = (vaultID, body)
+    }
+
+    public func failNextItemRead() {
+        onNextItemRead { throw Failure() }
+    }
+
+    public func loadAccount() async throws -> AccountRecord? { await base.loadAccount() }
+    public func record(_ key: RecordKey) async throws -> StoredRecord? {
+        let row = await base.record(key)
+        if key.kind == .item, let body = onNextItemRead {
+            onNextItemRead = nil
+            try await body()
+        }
+        return row
+    }
+
+    public func records(in vaultID: UUID, kind: EnvelopeKind) async throws -> [StoredRecord] {
+        if kind == .scanStatus {
+            scanReads += 1
+            try await onScanRead?()
+        }
+        let rows = await base.records(in: vaultID, kind: kind)
+        if kind == .item, let listing = onNextListing, listing.vaultID == vaultID {
+            onNextListing = nil
+            try await listing.body()
+        }
+        return rows
+    }
+
+    public func commit(_ change: StoreChange) async throws { try await base.commit(change) }
+    public func eraseAll() async throws { await base.eraseAll() }
+}
+
+/// A device-local store whose writes a test can have fail, over one the test can read. It counts both kinds.
+public actor UnreliableLocalStore: DeviceLocalStore {
+    public struct Failure: Error {}
+
+    private let base: InMemoryDeviceLocalStore
+    private var writesFail = false
+    private var onNextWrite: (name: UUID, body: @Sendable () async -> Void)?
+    public private(set) var writes = 0
+    public private(set) var refusals = 0
+
+    public init(_ base: InMemoryDeviceLocalStore) { self.base = base }
+
+    public func failWrites(_ fail: Bool) { writesFail = fail }
+
+    /// Runs `body` in the next write under `name`, once, before its bytes land.
+    public func onNextWrite(as name: UUID, _ body: @escaping @Sendable () async -> Void) { onNextWrite = (name, body) }
+
+    public func read(_ name: UUID) async throws -> [UInt8]? { await base.read(name) }
+    public func write(_ bytes: [UInt8], as name: UUID) async throws {
+        if let write = onNextWrite, write.name == name {
+            onNextWrite = nil
+            await write.body()
+        }
+        if writesFail {
+            refusals += 1
+            throw Failure()
+        }
+        await base.write(bytes, as: name)
+        writes += 1
+    }
+    public func delete(_ names: [UUID]) async throws { await base.delete(names) }
+    public func deleteAll() async throws { await base.deleteAll() }
 }

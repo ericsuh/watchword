@@ -22,10 +22,13 @@ struct SyncedHygieneTests {
         let httpB: FakeHTTPClient
         let vaultID: UUID
 
-        static func make(breached: [String: UInt32] = ["hunter2": 17_043]) async throws -> Pair {
+        /// - Parameter breachedForB: what the service tells B, where it is not what it tells A.
+        static func make(
+            breached: [String: UInt32] = ["hunter2": 17_043], breachedForB: [String: UInt32]? = nil
+        ) async throws -> Pair {
             let transport = InMemorySyncTransport()
             let (settingsA, httpA) = await HygieneSessionFixture.settings(breached: breached)
-            let (settingsB, httpB) = await HygieneSessionFixture.settings(breached: breached)
+            let (settingsB, httpB) = await HygieneSessionFixture.settings(breached: breachedForB ?? breached)
             let a = TestVault.syncing(over: transport, hygiene: settingsA)
             try await a.createAccount()
             let b = try await a.enrolledDevice(deviceID: deviceB, over: transport, hygiene: settingsB)
@@ -78,6 +81,45 @@ struct SyncedHygieneTests {
         }
         #expect(entry.breachSource == .anotherDevice)
         #expect(entry.findings.first?.detail == .breached(occurrences: 17_043))
+    }
+
+    /// The case the ledger is kept for (review finding N1): a device that forgot its own breach would show the password
+    /// as clear on another's word, and put its own check off.
+    @Test("a breach this device found outlasts an unlock without its item, whatever another device reports meanwhile")
+    func breachOutlastsAnUnreadableRow() async throws {
+        let pair = try await Pair.make(breachedForB: [:])
+        let session = pair.a.session
+        let item = try await session.save(
+            HygieneSessionFixture.login(pair.vaultID, title: "Forum", host: "forum.example", password: "hunter2"))
+        try await pair.exchange()
+        #expect(try await pair.scan(pair.a) == [.scanned(breachedPasswords: 1, networkRequests: 1)])
+        #expect(try await pair.scan(pair.b) == [.scanned(breachedPasswords: 0, networkRequests: 1)])
+
+        await session.lock()
+        let store = try #require(pair.a.store as? InMemoryRecordStore)
+        let row = try #require(await store.record(RecordKey(recordID: item.id, kind: .item)))
+        var damaged = row
+        damaged.envelope[damaged.envelope.count - 1] ^= 1
+        await store.tamper(damaged)
+        try await session.unlock(password: TestVault.password)
+        _ = try await session.save(
+            HygieneSessionFixture.login(pair.vaultID, title: "Bank", host: "bank.example", password: "Zr8@Wn4&x7#Vq9!"))
+        #expect(try await pair.scan(pair.a) == [.scanned(breachedPasswords: 0, networkRequests: 1)])
+        try await pair.b.session.sync()
+        try await session.sync()
+
+        await session.lock()
+        await store.tamper(row)
+        try await session.unlock(password: TestVault.password)
+        // B's word did arrive, for the password the item holds.
+        let status = try #require(await store.record(RecordKey(recordID: item.id, kind: .scanStatus)))
+        #expect(status.version > 1)
+        let entry = try #require(try await session.hygieneReport().item(item.id))
+        guard case .breached = entry.breachStatus else {
+            Issue.record("expected breached, got \(entry.breachStatus)")
+            return
+        }
+        #expect(entry.breachSource == .thisDevice)
     }
 
     @Test("a password changed after A's check is checked again on B: no earlier result covers it")

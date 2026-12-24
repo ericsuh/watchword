@@ -141,6 +141,10 @@ targets:
       properties:
         com.apple.security.app-sandbox: true
         com.apple.security.files.user-selected.read-write: true
+        # Outgoing connections, for the breach checks (docs/02-architecture.md §13.8). The app alone: the AutoFill
+        # extension makes none, and yaml-audit.py refuses this key anywhere else. The sandbox names no host, so what
+        # bounds the app is that its only client is given requests to HygieneHost's two hosts and to nothing else.
+        com.apple.security.network.client: true
         com.apple.security.application-groups: [$(WATCHWORD_APP_GROUP_MACOS)]
         keychain-access-groups: [$(WATCHWORD_KEYCHAIN_GROUP)]
         com.apple.developer.authentication-services.autofill-credential-provider: true

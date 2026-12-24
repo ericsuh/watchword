@@ -38,6 +38,9 @@ struct ItemListView: View {
                             if let host = item.scopes.first?.host {
                                 Text(host).font(.caption).foregroundStyle(.secondary)
                             }
+                            if item.archived {
+                                Label("Archived", systemImage: "archivebox").font(.caption2).foregroundStyle(.secondary)
+                            }
                             if model.vaultFilter == nil, model.vaults.count > 1, let vault = model.vault(item.vaultID) {
                                 Text(vault.label).font(.caption2).foregroundStyle(.secondary)
                             }

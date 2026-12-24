@@ -27,7 +27,7 @@ Apple SDK boundary described in `09-cloud-sessions.md` §1.
 | 3 — sync (portable half and vault side done) | The change log, Lamport merge and multi-client simulation — done, with signing and encryption behind a port; multiple vaults, the device registry, enrolment over the transport and the automatic sync policy — done, portable, against swift-crypto; the account screens' models (`WatchwordPresentation`) | done: the production keyring in `VaultSession`, SQLite sync state, the conflict UI and its XCUITest; drafted, not yet compiled on a Mac: `CloudKitTransport`, the coordinated iCloud Drive transport, the sync driver, and the vault, device and quarantine screens with their XCUITests; open: a macOS run of those and of everything the sync-core work added, `CKSyncEngine`, sync in production builds, the manual CloudKit workflow, the Secure Enclave device-key adapter |
 | 4 — sharing (protocol core done) | The protocol core — membership chain, verified contacts, invitations, key grants, rotation plans — with real Ed25519 and HPKE through swift-crypto (ADR 0006), and its adversarial suite | the implementation that ships (CryptoKit); wiring into `VaultSession` and sync; `CKShare`, `UICloudSharingController`/`NSSharingService`, the folder-share flow; a macOS build of the sharing UI (written) |
 | 5 — AutoFill (portable core done) | The request model, TOTP, the passkey authenticator and identity planning — done, behind a vault port with fakes | AuthenticationServices, app-extension targets, `VaultSession`'s conformance, simulator and device QA |
-| 6 — hygiene (portable core done) | HIBP clients, scheduling, strength estimator, reuse/age/2FA checks, the report and `HygieneEngine` — done; the device-local file store, tested here too | drafted, not yet compiled on a Mac: the `URLSession` adapter and the report UI; open: a macOS run of them, configuring hygiene in the app, background-task glue, the report's snapshot tests |
+| 6 — hygiene (portable core done) | HIBP clients, scheduling, strength estimator, reuse/age/2FA checks, the report and `HygieneEngine` — done; the device-local file store, tested here too | done: the `URLSession` adapter and the report UI, built and tested on macOS in CI, and the driver that runs checks in the apps; open: a run of the production wiring against the live service, a setting to turn the checks off, background-task glue, the report's snapshot tests |
 | 7 — interchange (parsers, exporters, fuzz targets, session wiring and the encrypted archive done) | Parsers, adversarial parser tests, and the fuzz targets — a better host for them; the session wiring and the encrypted archive, portable through swift-crypto; done | open: Credential Exchange on iOS 26/macOS 26, a macOS build of the screens (written) and a device check of their file protection, and a macOS run of the archive against CryptoKit and CommonCrypto |
 | 8 — hardening and release | Reading the source for external review | performance and accessibility passes, TestFlight |
 
@@ -610,34 +610,39 @@ VaultSession", the screen models in "Screen models: sharing", and the adversaria
 
 **Open:**
 
-- `URLSessionHTTPClient` in `WatchwordPlatform` is **drafted, not yet compiled** (remote session, Darwin only;
-  `02-architecture.md` §13.8): ephemeral, nothing stored, redirects refused, the decoded body cut at the limit, idle,
-  resource and overall time limits, each clamped, `User-Agent: Watchword` by default and a fixed `Accept-Language`.
-  Tests through a real `URLSession` with a URL-loading stub: "URLSession HTTP client" and the adversarial suite "Apple
-  adapters: HTTP client" (oversized, stalled and dripping against an injected deadline, redirecting, clamped limits).
-  Open: a passing Mac run; a compressed body expanding past the limit, which a stub cannot produce (URLSession decodes only what
-  its own HTTP stack received); configuring hygiene in the app; and a capture of real range responses on a Mac to
-  check the fixtures against.
+- `URLSessionHTTPClient` in `WatchwordPlatform` is **done** (Darwin only; `02-architecture.md` §13.8): ephemeral,
+  nothing stored, redirects refused, the decoded body cut at the limit, idle, resource and overall time limits, each
+  clamped, `User-Agent: Watchword` by default and a fixed `Accept-Language`. Tests through a real `URLSession` with a
+  URL-loading stub: "URLSession HTTP client" and the adversarial suite "Apple adapters: HTTP client" (oversized, stalled
+  and dripping against an injected deadline, redirecting, clamped limits). Both pass on macOS in CI. Open: a compressed
+  body expanding past the limit, which a stub cannot produce (URLSession decodes only what its own HTTP stack received);
+  and a capture of real range responses on a Mac to check the fixtures against.
+- Breach checks in the shipping apps are **written** (`02-architecture.md` §13.8): `AppEnvironment` configures hygiene
+  with the two adapters, `BreachCheckDriver` (portable, over real sessions on Linux) runs the scan between an unlock and
+  the next lock, and the Mac app alone may open outgoing connections (`07-supply-chain.md` §2.3). Tests: "Breach check
+  driver: rules", "Breach check driver: over real sessions", "Screen models: what the security report says about checks"
+  and the driver's part of the adversarial suite "hygiene in the vault session". CI's Mac jobs compile the app's
+  side. Open: one check on a Mac and an iPhone that a Release build finds a known breached password (the live service;
+  nothing in CI asks it), and a setting to turn the checks off, on by default (owner, 2026-12-25: not needed to ship).
 - Wiring into `VaultSession` is **done** (Linux; `02-architecture.md` §13.8): the reuse key and the device-local
   key derived from `Ksym` under labels of their own, the ledger and the prefix cache as sealed per-device records
   in the `DeviceLocalStore` port, the engine updated on every commit and reconciled with the store before every
-  query and after every sync, `unlock`/`lock` in that order around the keyset, and `runHygieneStep()` for the UI or
-  a background task to drive. Tests: "Vault session: hygiene" and the adversarial suite "hygiene in the vault
+  query and after every sync, `unlock`/`lock` in that order around the keyset, and `runHygieneStep()` for the app
+  to drive. Tests: "Vault session: hygiene" and the adversarial suite "hygiene in the vault
   session". The file adapter, `FileDeviceLocalStore`, is **done** (portable apart from the backup flag and iOS
   protection class; run on Linux): App Group, excluded from backup, `completeUntilFirstUserAuthentication` on iOS,
   atomic writes, fail-closed reads. Tests: "Device-local file store" and the adversarial area "device-local store
-  files" (A8's links, directories, huge and stray files). Still open: the app configuring hygiene with it, and a Mac
-  run of the backup and protection checks.
+  files" (A8's links, directories, huge and stray files). Both, and the backup check, pass on macOS in CI. Still open:
+  the protection check, which only iOS can run.
 - Breach results and scan times synced with the vault is **done** (Linux; owner decision 10, ADR 0005 amendment of
   2026-11-16, `02-architecture.md` §13.9): a `scanStatus` record beside each item, a join per device, results bound to
   each password under a vault-derived key, a synced "not found" only postponing this device's own check (within an
   interval, and 28 days in all) and never hiding a breach it saw. Tests: "Synced scan results", "Vault session:
-  synced hygiene" and the adversarial suite "synced breach-check results". Not compiled or run on Apple platforms yet.
+  synced hygiene" and the adversarial suite "synced breach-check results", on macOS in CI too.
 - `BGProcessingTask` / `NSBackgroundActivityScheduler` glue that wakes the loop.
-- The report UI is **written, not yet built on a Mac**: breached, reused, weak and other findings in sections, a
+- The report UI is **done**: breached, reused, weak and other findings in sections, a
   breach another device of the vault reported named as such (`ItemHygiene.breachSource`), and Check Now driving
-  `runHygieneStep()` until the schedule is idle or asks for a wait longer than ten seconds. Production builds show
-  it as not available until `URLSessionHTTPClient` and the file `DeviceLocalStore` exist; `--uitest` launches check
+  `runHygieneStep()` until the schedule is idle or asks for a wait longer than ten seconds. `--uitest` launches check
   against `UITestPwnedPasswords`, in process. Still open: per-item badges in the item list, settings for the site
   directory and the HIBP API key, and the UI snapshot tests (the screenshot tour's `security-report` is the
   picture for now).

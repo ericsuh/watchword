@@ -48,7 +48,6 @@ public struct ItemAnalysis: Hashable, Sendable, Identifiable {
     public let id: UUID
     public let version: UInt64
     public let title: String
-    public let isArchived: Bool
     public let passwords: [PasswordFact]
     /// How many password fields the item has beyond `ItemAnalyzer.maximumPasswordsPerItem`. They were not assessed,
     /// are not in the reuse index and will not be breach-checked, so nothing may call the item clear (the report
@@ -130,7 +129,7 @@ public struct ItemAnalyzer: Sendable {
         }
         let passwordFieldCount = item.fields.reduce(0) { $0 + (Self.isPassword($1) ? 1 : 0) }
         return ItemAnalysis(
-            id: item.id, version: item.version, title: item.title, isArchived: item.archived, passwords: passwords,
+            id: item.id, version: item.version, title: item.title, passwords: passwords,
             passwordsNotAnalysed: max(0, passwordFieldCount - Self.maximumPasswordsPerItem),
             insecureURLFields: item.fields.filter { $0.kind == .url && Self.isInsecureURL($0.value) }.map(\.id),
             hasOneTimeCode: item.fields.contains { $0.kind == .totp && !$0.value.isEmpty },

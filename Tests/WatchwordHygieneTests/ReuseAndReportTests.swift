@@ -496,7 +496,7 @@ struct HygieneReportTests {
         let scannedItem = HygieneFixtures.item(1)
         let items = [
             scannedItem, HygieneFixtures.item(2, password: "password"), HygieneFixtures.item(3, password: nil),
-            HygieneFixtures.item(4, password: HygieneFixtures.strongPassword(1), archived: true),
+            HygieneFixtures.item(4, password: HygieneFixtures.strongPassword(1)),
         ]
         let ledger = ScanLedger(
             entries: [scannedItem.id: HygieneFixtures.scanned(scannedItem, .notFound)],
@@ -512,7 +512,6 @@ struct HygieneReportTests {
         // Items 1 and 4 share a password.
         #expect(report.totals.itemsByKind[.reusedPassword] == 2)
         #expect(report.totals.itemsNeedingAttention == 3)
-        #expect(report.item(HygieneFixtures.id(4))?.isArchived == true)
     }
 
     @Test("no finding, summary or explanation contains a password")

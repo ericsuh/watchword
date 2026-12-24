@@ -44,6 +44,7 @@ BUNDLE = "com.ericsuh.Watchword"
 AUTOFILL = "com.apple.developer.authentication-services.autofill-credential-provider"
 SANDBOX = "com.apple.security.app-sandbox"
 FILES = "com.apple.security.files.user-selected.read-write"
+NETWORK = "com.apple.security.network.client"
 GROUPS = "com.apple.security.application-groups"
 KEYCHAIN = "keychain-access-groups"
 TEAM = "com.apple.developer.team-identifier"
@@ -108,6 +109,7 @@ def entitlements(platform, team, extension):
         claims[SANDBOX] = True
         if not extension:
             claims[FILES] = True
+            claims[NETWORK] = True  # the breach checks (docs/07-supply-chain.md §2.3)
     identifier = f"{team}.{BUNDLE}" + (".AutoFill" if extension else "")
     claims[TEAM] = team
     if platform == "macos":
@@ -352,7 +354,7 @@ def install_profile(shop, platform, target, secret, team, certificate):
     if certificate not in certificates:
         problems.append("it does not name the certificate being signed with")
     # The sandbox's own entitlements need no profile, and nor does a Mac app group that begins with the team ID.
-    free = {SANDBOX, FILES} | ({GROUPS} if platform == "macos" else set())
+    free = {SANDBOX, FILES, NETWORK} | ({GROUPS} if platform == "macos" else set())
     for claim, value in target.entitlements.items():
         needless = claim in free or (value is False and claim not in granted)
         if not needless and not allows(granted.get(claim), value):
