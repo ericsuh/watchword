@@ -278,6 +278,8 @@ struct AdversarialVaultStoreTests {
         let f = try await Self.fixture()
         try f.raw.execute(sql)
         #expect(throws: RecordStoreError.self) { _ = try SQLiteRecordStore(url: f.url) }
+        // And as the AutoFill extension opens it, to which a trigger does nothing but a view or a table could answer.
+        #expect(throws: RecordStoreError.self) { _ = try SQLiteRecordStore(readingExisting: f.url) }
     }
 
     /// Threat: forensic recovery after "erase all data" (F10.3) by A2 after first unlock, or from a device backup. In

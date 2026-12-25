@@ -99,8 +99,8 @@ extension VaultSession {
     /// lost), where `restoredWork` would read the rows too (review of round 19, Z238): a vault whose state verifies,
     /// for this device's ID (a move made again over what an earlier attempt saved) or for `previous` (a first
     /// restore), needs no row (the state names the IDs before it, and the backfill writes this device's row from the
-    /// state the move saves), so a process that never configures sharing (the AutoFill extension) still makes those
-    /// moves, and leaves this one to the app (both checks are pinned, Z235). Nothing replaces the state while it
+    /// state the move saves), so a session without sharing configured still makes those moves, and leaves this one
+    /// until it is configured (both checks are pinned, Z235). Nothing replaces the state while it
     /// waits: a sync then only downloads, and its download saves no state (`savingState`, V60: it saved its copy
     /// bookkeeping in a state started over for the new ID, which the move then read as begun); and nothing that may
     /// write a vault's sync state or chain row runs while a move is pending (the sync's writes, its take-out included,

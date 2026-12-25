@@ -31,6 +31,8 @@ public enum RecordStoreError: Error, Equatable, Sendable {
     case unexpectedSchema(String)
     /// The write-ahead log could not be emptied (another process is reading it), so erased data may still be on disk.
     case checkpointIncomplete
+    /// A write to a store opened for reading (the AutoFill extension's). Nothing was changed.
+    case readOnly
 }
 
 /// How a commit changes the account header.

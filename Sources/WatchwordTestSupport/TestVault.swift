@@ -110,6 +110,31 @@ public struct TestVault: Sendable {
             sync: sync, seed: seed, deviceKeys: deviceKeys)
     }
 
+    /// The biometric domain state every `autoFillSession` sees: another than the app's, as in another process of the
+    /// same device (docs/02-architecture.md §10).
+    public static let foreignEnrolment = BiometricEnrolment.enrolled(domainState: [0xE0, 0xE1])
+
+    /// The AutoFill extension's session on this device: the same store, Keychain and clock from another process. By
+    /// default the ports are the app's own and refuse nothing, so what a test sees is what the session's role does;
+    /// `overItsPorts` puts it behind the refusing ones, as the extension runs.
+    public func autoFillSession(
+        overItsPorts: Bool = false, store: (any RecordStore)? = nil, appVersion: String = TestVault.appVersion,
+        biometrics: BiometricEnrolment = TestVault.foreignEnrolment, hygiene: HygieneSettings? = nil,
+        seed: UInt64 = 17
+    ) -> VaultSession {
+        let store = store ?? self.store
+        return VaultSession(
+            store: overItsPorts ? ReadOnlyRecordStore(store) : store,
+            keychain: overItsPorts ? AutoFillKeychain(keychain) : keychain,
+            biometrics: FakeBiometricGate(biometrics),
+            clock: clock,
+            configuration: VaultConfiguration(
+                appVersion: appVersion, kdf: .fixed(.baseline), autoLock: .neverIdle, hygiene: hygiene,
+                role: .autoFillExtension),
+            random: SeededGenerator(seed: TestEnvironment.seed(fallback: 0) &+ seed)
+        )
+    }
+
     /// A copy of this device's record store and sync state as they are now, for a later restore onto other hardware
     /// (review of round 13): what a backup of the App Group container holds, and nothing of the Keychain. `nil` unless
     /// both are the in-memory ones.

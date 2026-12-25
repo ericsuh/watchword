@@ -528,6 +528,16 @@ extension AdversarialAccountTests {
         await #expect(throws: VaultError.personalVaultMismatch) { try await relaunched.session.quickUnlock() }
         #expect(try await relaunched.session.state() == .locked)
         #expect(await relaunched.session.keys == nil)
+        // The AutoFill extension reads the same rows, by either way of unlocking (§10).
+        let filling = vault.autoFillSession()
+        let refused = { (error: any Error) in
+            // The foreign header names another credential entry too, which the extension checks first.
+            error as? VaultError == .personalVaultMismatch
+                || variant == "header row replaced by another's" && error as? VaultError == .accountHeaderRolledBack
+        }
+        await #expect(performing: { try await filling.unlock(password: TestVault.password) }, throws: refused)
+        await #expect(performing: { try await filling.quickUnlock() }, throws: refused)
+        #expect(await filling.keys == nil)
 
         // As it was: the same password opens the same Personal vault.
         await store.tamper(account: genuine)
@@ -546,6 +556,7 @@ extension AdversarialAccountTests {
         let vault = TestVault()
         let kit = try await vault.createAccount()
         let session = vault.session
+        try await session.enableQuickUnlock(password: TestVault.password)
         let account = try #require(await session.account)
         let keys = try #require(await session.keys)
         var generator = SeededGenerator(seed: 77)
@@ -571,10 +582,18 @@ extension AdversarialAccountTests {
         await store.tamper(account: redirected)
         await vault.keychain.delete(.deviceRegistryAnchor(accountID: account.accountID))
 
+        // The extension first (§10), whose refusals leave everything as it is for the app.
+        let filling = vault.autoFillSession()
+        await #expect(throws: VaultError.personalVaultMismatch) {
+            try await filling.unlock(password: TestVault.password)
+        }
+        await #expect(throws: VaultError.personalVaultMismatch) { try await filling.quickUnlock() }
+        #expect(await filling.keys == nil)
         let relaunched = vault.relaunched()
         await #expect(throws: VaultError.personalVaultMismatch) {
             try await relaunched.session.unlock(password: TestVault.password, secretKey: kit.secretKey)
         }
+        await #expect(throws: VaultError.personalVaultMismatch) { try await relaunched.session.quickUnlock() }
         #expect(try await relaunched.session.state() == .locked)
     }
 

@@ -556,9 +556,15 @@ VaultSession", the screen models in "Screen models: sharing", and the adversaria
     as the actor's own lock check, one ID per item across vaults, and the extension unlocking through quick
     unlock or the password. S1 and S2 run through it ("Request model over a real vault session"), with the CAS,
     a lock between read and release, moves between vaults and the extension's unlock in "Vault session as the
-    AutoFill vault". What remains is the extension process itself: building the session over the App Group
-    store and the shared Keychain access group;
-  - the encrypted index record, so the extension lists without decrypting every item;
+    AutoFill vault";
+  - what makes the shared store and Keychain safe with a second process is **done** (Linux;
+    `02-architecture.md` §10, "The extension's session"): the session's role, the ports that refuse writes, the
+    store opened for reading, Keychain items replaced in place, and quick unlock's state read again after its
+    prompt. The Keychain part compiles on a Mac; its round trips still need a signed run. What remains is the
+    extension process itself: building that session over the App Group store and the shared Keychain access group;
+  - saving from the extension, whose session writes nothing;
+  - the encrypted index record, so the extension lists without decrypting every item: deferred until N2 has been
+    measured on a device (`02-architecture.md` §5);
   - on-device QA for S1 and S2, including three things only a device can answer. First, what the system
     hands back for a QuickType tap and on which hosts it offers a stored identity: the core assumes the
     stored identity with no page, offered anywhere under the registrable domain, and so publishes password

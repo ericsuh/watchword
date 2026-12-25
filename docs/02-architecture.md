@@ -242,8 +242,9 @@ extension build its in-memory index after unlock without decrypting every full i
 plaintext index of its own; AutoFill QuickType suggestions are instead published to the OS-managed
 `ASCredentialIdentityStore`, which the OS protects and which is cleared when the extension is
 disabled. That store is still a metadata disclosure outside our control — see the threat model —
-so F6.8 allows per-item exclusion. The index record is built with the AutoFill extension (milestone 5);
-milestone 2 stores full item records only.
+so F6.8 allows per-item exclusion. The index record is **deferred**: it needs writes, a migration and a sync
+rule of its own. The store holds full item records only, and the extension's first version decrypts them all
+(N2 is measured on a device before the index is designed).
 
 ## 6. Local storage
 
@@ -321,12 +322,23 @@ milestone 2 stores full item records only.
   - `quickUnlockState` — the policy inputs of F5.4 (password-unlock time, failure counter, app
     version, credential generation, biometric domain state) and the AUK sealed under the LUK as an
     `.accountHeader` envelope bound to the AUK's key ID and the credential generation. Kept in the
-    Keychain rather than the database so the failure counter cannot be reset by editing a file.
+    Keychain rather than the database so the failure counter cannot be reset by editing a file. The app and
+    the extension keep one count between them (§10).
   - `accountSigningKey` — the account's Ed25519 *public* key, copied from the keyset at every unlock, so
     sync can check signatures on downloads while the vault is locked (§7.4). Not secret; in the Keychain
     rather than the database so that A8, who can edit the file, cannot substitute a key of their own.
   - All items: `kSecUseDataProtectionKeychain` (iOS semantics on macOS), non-synchronisable,
     accessed through `WatchwordPlatform.SystemKeychainStore`.
+  - **Replacing an item never deletes it first**, because another process may read it at any moment and an absent
+    one can mean something (no registry anchor, quick unlock off). `SystemKeychainStore.store` updates the item
+    (`SecItemUpdate`) and adds one only where there is none. An update keeps every attribute it does not name, so
+    it names the accessibility class with the value: a replaced item is protected as a new one is, whatever an
+    older build stored
+    ([Apple](https://developer.apple.com/documentation/security/ksecattraccessible) has the class changed on an
+    existing item). A failed update is reported with nothing deleted, never followed by a deletion. The one
+    exception is `quickUnlockKey`, deleted and added: an update would keep the access control of the old item,
+    bound to the old biometric enrolment, and an absent key only refuses quick unlock. That a reader in another
+    process sees the old value or the new one and never none, while an update runs, is Apple's to keep: unverified.
   - `deviceSigningKey` — this device's own signing key, with which it signs everything it writes to the sync
     store beside the account Ed25519 key (§7.8). Reached through the `DeviceKeyStore` port: a Secure Enclave
     P-256 key where there is one (that adapter is Apple-only and not built yet), otherwise — and today — a
@@ -3701,12 +3713,14 @@ checked against the row the write read, and the commit is conditional on that ro
 merge landing in between is refused with `versionConflict`; the session stamps the edit
 (`ItemMerge.stamped`) and runs every scope through `ScopePolicy`, as `save` does. `isBackedUp()` is
 whether the session syncs. `confirmUnlocked()` is the actor's own check that keys are resident.
-The extension process builds a session over the App Group store and the shared Keychain and
-unlocks it with `quickUnlock(prompt:)` (the Local Unlock Key the Keychain releases after biometric
-authentication, then the AUK, then the keyset) or the password; nothing else is exposed for it.
+The extension process builds a session in the role `autoFillExtension` over the App Group store and the
+shared Keychain, both behind ports that refuse writes, and unlocks it with `quickUnlock(prompt:)` (the
+Local Unlock Key the Keychain releases after biometric authentication, then the AUK, then the keyset)
+or the password. It is reached through `CredentialVault` and `AutoFillUnlocking` and nothing else (§10,
+"The extension's session").
 
-Still open for milestone 5, all on a Mac: the extension targets' adapter over this model, the
-encrypted index record that lets the extension list without decrypting every item, and on-device
+Still open for milestone 5: the screens and adapter that build that session and show this model's
+outcomes, saving from the extension (its session writes nothing), the deferred index record (§5), and on-device
 QA (first, what the system hands back for a QuickType tap and on which hosts it offers an identity,
 §9.1; then what it passes as `prf` salts, and how it treats UP = 0 on a conditional registration).
 
@@ -3721,7 +3735,8 @@ Locked ──password ok──▶ Deriving(AUK) ──▶ Unlocked(keys in Secur
 
 Quick-unlock policy (`UnlockPolicy`) is a pure function of (now, lastPasswordUnlock,
 failedAttempts, appVersion, enrolmentChanged, settings) → `.allowed | .requirePassword(reason)`,
-which makes F5.4 unit-testable. The extension uses the same policy with its own `LAContext`.
+which makes F5.4 unit-testable. The extension uses the same policy but for the comparison of the
+biometric domain state, which it cannot make ("The extension's session", below).
 
 As built in milestone 2 (`WatchwordKit.VaultSession`):
 
@@ -3739,7 +3754,26 @@ As built in milestone 2 (`WatchwordKit.VaultSession`):
   was up (Z7). The price is that a crash, a kill or an unrelated Keychain error during the prompt
   counts as a failed attempt, and three send the person back to the password. Bytes from the Keychain
   that fail to open the wrapped AUK, or an AUK that fails to open the keyset, destroy the enrolment;
-  a bad vault-key row does not.
+  a bad vault-key row does not. This is the app's rule; the extension only refuses (below).
+- **The state written back is the enrolment's that is there.** A prompt can be up for minutes while the
+  other process enrols again. The state is read with nothing awaited between it and the count written
+  before the prompt, and read again after the keyset opened: the count is reset only in a state of the
+  same enrolment (`unlockKeyID`), and nothing is written where there is another. Both writes go through
+  `KeychainStore.replace`, which changes an item that is there and never adds one: with the state gone (quick
+  unlock turned off, or the account erased, in between) the count before the prompt is refused (`notEnabled`)
+  and no prompt shown, and the reset writes nothing. Only enrolling adds a state.
+- **The limit is not exact between processes.** Between such a read and its write there is no compare-and-swap.
+  A process held there overwrites every count made meanwhile, one that had reached the limit included, so more
+  prompts than `maximumFailedAttempts` can be shown; and an enrolment that lands there leaves a key and a state
+  that do not match, for which the app turns quick unlock off. What bounds the attempts then is the system: the
+  Keychain's access control releases the key only for the enrolled biometrics (or a paired Watch on the Mac), and
+  Apple documents that biometry
+  is [locked after too many failed attempts](https://developer.apple.com/documentation/localauthentication/laerror-swift.struct/code/biometrylockout)
+  until the passcode is entered. That the Keychain's own prompt meets the same lockout has not been checked here.
+- **A password change learned during the prompt refuses it.** `passwordChangePending` is asked again as the last
+  thing awaited before the keys are installed, of the registry's rows read again (the app's sync commits them before it
+  names them in the anchor), and answered as before the prompt (`credentialsChanged`; the app deletes the key and
+  keeps the state, so the new password enrols again).
 - **The row is not believed about the Personal vault.** Both ways of unlocking check, before a key
   is installed, that the Personal vault the account row names is the one the header seals under the
   AUK (§6, Z5), and that no password change is pending that this device has not been given (§7.7).
@@ -3759,6 +3793,42 @@ As built in milestone 2 (`WatchwordKit.VaultSession`):
 - **Auto-lock** (`AutoLockPolicy`, F5.5) is likewise pure: idle timeout, background grace (default
   zero: backgrounding locks at once), screen lock/sleep, and a clock that moved backwards locks.
 
+**The extension's session** (`SessionRole.autoFillExtension` in `VaultConfiguration.role`; built and tested on
+Linux, not yet used by the extension targets). The app and the extension share the database and the
+Keychain, a page can start the extension at will, and two processes that both keep that state would undo
+each other's steps. So:
+
+> The extension changes nothing it shares with the app but the count of failed biometric attempts, deletes
+> nothing, and opens nothing the app would refuse.
+
+| | The app | The extension |
+| --- | --- | --- |
+| A refused quick unlock, the third failure, a key that is gone or wrong | Destroys the enrolment | Refuses with the same error and leaves it; the app meets the same facts and destroys it |
+| The biometric domain state | Compared with the one at enrolment | Not compared: it [differs between processes](https://developer.apple.com/documentation/localauthentication/lacontext/evaluatedpolicydomainstate). `biometryCurrentSet` refuses a changed enrolment in the Keychain |
+| The anchor's intent (`trustedAnchor`) | Settled and written | Settled in memory. A step of the app's that is under way stays the app's |
+| After an unlock | Renews quick unlock, the signing key's copy and the registry; purges the trash; starts hygiene | None of it. It reads which vaults are shared |
+| No readable anchor | Goes on, and restores it from what the open keys can check | `deviceRegistryUnavailable`, unless the store has no account header row either (Z16) |
+| A header of the generation followed that names another credential entry (a fork's, §7.8) | Refused by the reconciliation after the unlock, which locks again | Refused before a key is installed (`accountHeaderRolledBack`) |
+| A password change pending | The new password follows it | Every password is answered `passwordChangedOnAnotherDevice`; followed in the app |
+| Storing a Secret Key, passing over a change, turning quick unlock on or off | Yes | `notAvailableInAutoFill`, from those four calls and no other |
+| Saving, changing the password, erasing the account and every other write | Yes | Not in `AutoFillUnlocking`; the ports below refuse the write (`readOnly`, `AutoFillRefusal`) |
+
+Under the role are ports that refuse, so that a check missed above them is an error and not a write:
+`ReadOnlyRecordStore` (no `commit`, no `eraseAll`), `AutoFillKeychain` (no `store`, no deletion; one
+replacement, of the quick-unlock state as it stands with another count; no read of the device's signing key or
+local secret) and
+`RefusingDeviceKeyStore`. The session does not put itself behind them: whoever builds it does, and the tests
+of the role run over ports that refuse nothing. `SQLiteRecordStore(readingExisting:)` is the store
+underneath: it creates and migrates nothing, takes no write lock (so it opens while the app writes), sets
+`query_only`, and accepts only this build's schema, so after an update that changes it the extension refuses
+until the app has been opened. SQLite still keeps its own files: opened while the app has the database closed,
+it makes the write-ahead log and its index (`-wal`, `-shm`) beside it, or uses the ones left there (whether they
+go when the last connection closes depends on the SQLite), and closing the last connection may copy the log into
+the file, which changes no content.
+
+A session answers one request and is then dropped: the account record it read at the start is as fresh as
+the request, and no keys stay between requests.
+
 ## 11. Secure memory
 
 `SecureMemory` is the only module allowed to use unsafe pointers. It provides `SecureBytes`, the
@@ -3772,14 +3842,14 @@ Keychain data into `SecureBytes`), `LAContext.canEvaluatePolicy` and the PDF
 
 Keychain secrets (the Secret Key, the Local Unlock Key, the device seed) are not in `SecureBytes` all the way: a read
 leaves the `CFData` the Security framework allocated, released unwiped when `KeychainBridge.copyData` returns, and a
-write hands `SecItemAdd` one `NSMutableData`, made straight from `SecureBytes` (`withMutableDataCopy`, the one
-helper in `SecureMemory` for it) and zeroed through the object once the call is done (`SystemKeychainStore.store`),
-so the zeros reach that buffer even if the framework kept a reference to it (review finding Z126; a `Data` wiped
-with `resetBytes` copies a shared buffer first and zeroes the copy), beside whatever the framework copies
-internally. The quick-unlock state is decoded from one `Data` copy that nothing else references (the decoder
-returns before the wipe), zeroed after decoding. Wiping the framework's `CFData` would need a write through a pointer to
-storage this code does not own; that copy is accepted and tracked (review §Z, Z98), and a post-lock memory image of
-the process may still hold one of these keys until the allocator reuses the block.
+write hands `SecItemUpdate`, `SecItemAdd` or both one `NSMutableData`, made straight from `SecureBytes`
+(`withMutableDataCopy`, the one helper in `SecureMemory` for it) and zeroed through the object once they are done
+(`SystemKeychainStore`), so the zeros reach that buffer even if the framework kept a reference to it (review finding
+Z126; a `Data` wiped with `resetBytes` copies a shared buffer first and zeroes the copy), beside whatever the
+framework copies internally. The quick-unlock state is decoded from one `Data` copy that nothing else references (the
+decoder returns before the wipe), zeroed after decoding. Wiping the framework's `CFData` would need a write through a
+pointer to storage this code does not own; that copy is accepted and tracked (review §Z, Z98), and a post-lock memory
+image of the process may still hold one of these keys until the allocator reuses the block.
 `SecureBytes`:
 
 - heap storage that is page-aligned and a whole number of pages, so `mlock` (best effort; the result

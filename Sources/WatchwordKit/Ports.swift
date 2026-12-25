@@ -72,6 +72,12 @@ public enum KeychainError: Error, Equatable, Sendable {
 public protocol KeychainStore: Sendable {
     /// Stores `value`, replacing any existing item.
     func store(_ value: SecureBytes, for item: KeychainItem) async throws
+    /// Replaces the item only if it is there, and answers whether it was; where there is none, writes nothing. For a
+    /// value another process may have deleted since it was read, which `store` would bring back. Not for
+    /// `.quickUnlockKey`, whose access control belongs to the enrolment it was stored in (docs/02-architecture.md §6).
+    ///
+    /// No default implementation: one over `read` and `store` would add the item back.
+    func replace(_ value: SecureBytes, for item: KeychainItem) async throws -> Bool
     /// The item's bytes, or `nil` if there is none (including an item the OS invalidated after re-enrolment).
     /// `prompt` is the reason shown by a biometric prompt for `.quickUnlockKey`; it is ignored for other items.
     func read(_ item: KeychainItem, prompt: String) async throws -> SecureBytes?

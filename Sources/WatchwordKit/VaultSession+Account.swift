@@ -298,6 +298,10 @@ extension VaultSession {
     /// - The account row is still at the anchor's generation: the step was never committed, and the intent is
     ///   dropped.
     /// - Anything else is left as it is, intent and all, and judged as a password change pending.
+    ///
+    /// The AutoFill extension decides the same way and writes neither (§10): it can meet the intent between the app's
+    /// writing it and the commit it announces, and an intent dropped there would make the app's own step look like
+    /// somebody else's.
     func trustedAnchor(_ account: AccountRecord) async -> RegistryAnchor? {
         guard var anchor = await readAnchor(account.accountID) else { return nil }
         guard let intent = anchor.intent else { return anchor }
@@ -317,7 +321,7 @@ extension VaultSession {
                 genesis: view.state.genesis, credential: view.state.credential.id,
                 generation: view.state.credential.generation, heads: view.state.heads,
                 pending: view.state.pendingCredentials.map(\.id))
-            try? await writeAnchor(completed, accountID: account.accountID)
+            if configuration.role == .app { try? await writeAnchor(completed, accountID: account.accountID) }
             registryView = nil
             return completed
         }
@@ -325,7 +329,7 @@ extension VaultSession {
             stored?.header.credentialID == anchor.credential
         {
             anchor.intent = nil
-            try? await writeAnchor(anchor, accountID: account.accountID)
+            if configuration.role == .app { try? await writeAnchor(anchor, accountID: account.accountID) }
         }
         return anchor
     }
@@ -712,7 +716,7 @@ extension VaultSession {
     /// the credentials it already follows. Best effort except for that refusal — a registry that cannot be repaired
     /// here stops sync (`deviceRegistryUnavailable`), not the person's access to their vault.
     ///
-    /// The session may lock at any suspension in here (auto-lock, the AutoFill extension finishing): `keys` is then
+    /// The session may lock at any suspension in here (auto-lock, a lock command): `keys` is then
     /// zeroised, and reading it traps. So the lock epoch is re-checked after every suspension before `keys` is
     /// touched, and a lock ends the reconciliation quietly — it runs again at the next unlock.
     func reconcileAccountObjects(account: AccountRecord, keys: UnlockedKeys) async throws {
@@ -826,11 +830,36 @@ extension VaultSession {
     /// once the keyset has opened, which is what authenticates `keysetVersion` (it is bound into the wrap), and
     /// before any key is installed. Needs nothing from the file but the account record, so deleting registry
     /// entries hides nothing.
+    ///
+    /// The AutoFill extension runs no `reconcileAccountObjects`, so what that would restore or refuse after the unlock
+    /// is refused here, from what is stored (§10): an anchor it cannot read, or that is missing beside a published
+    /// header; and a header of the generation followed that names another credential entry, which is a fork's.
     func refuseRolledBackHeader(_ account: AccountRecord) async throws {
-        guard let anchor = await trustedAnchor(account) else { return }
+        guard let anchor = await trustedAnchor(account) else {
+            if configuration.role == .autoFillExtension { try await requireNoRegistryHere(account) }
+            return
+        }
         // The two move together with every credential change; apart, one of them was edited.
         guard account.keysetVersion == account.credentialGeneration, account.keysetVersion >= anchor.generation
         else { throw VaultError.accountHeaderRolledBack }
+        if configuration.role == .autoFillExtension, account.keysetVersion == anchor.generation,
+            let stored = try await storedHeader(account), stored.header.credentialID != anchor.credential
+        {
+            throw VaultError.accountHeaderRolledBack
+        }
+    }
+
+    /// That there is no anchor because this account has no registry (one made before it existed), not because the
+    /// anchor cannot be read or was lost: `readAnchor` answers `nil` to all three.
+    private func requireNoRegistryHere(_ account: AccountRecord) async throws {
+        let stored: SecureBytes?
+        do {
+            stored = try await keychain.read(.deviceRegistryAnchor(accountID: account.accountID), prompt: "")
+        } catch {
+            throw VaultError.deviceRegistryUnavailable
+        }
+        guard stored == nil, try await store.record(Self.headerKey(account.accountID)) == nil
+        else { throw VaultError.deviceRegistryUnavailable }
     }
 
     /// Whether credential entry `candidate` is `ancestor` or follows from it link by link.

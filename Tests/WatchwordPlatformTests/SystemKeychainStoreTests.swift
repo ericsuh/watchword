@@ -59,6 +59,62 @@
             try Self.store.delete(item)
         }
 
+        /// The app and the AutoFill extension read each other's items, and an absent one can mean something
+        /// (docs/02-architecture.md §6). The reader is another task and not another process, which this bundle has none
+        /// of; a store that deletes first is absent to both.
+        @Test("an item stored again is never absent to a reader", .enabled(if: isEntitled))
+        func replacedInPlace() async throws {
+            let item = KeychainItem.deviceRegistryAnchor(accountID: UUID())
+            let store = Self.store
+            defer { try? store.delete(item) }
+            try store.store(SecureBytes(copying: [0]), for: item)
+            let (reading, started) = AsyncStream<Void>.makeStream()
+            let reader = Task.detached {
+                var absences = 0
+                repeat {
+                    if try store.read(item, prompt: "") == nil { absences += 1 }
+                    started.finish()
+                } while !Task.isCancelled
+                return absences
+            }
+            for await _ in reading {}
+            for value in UInt8(1)...200 { try store.store(SecureBytes(copying: [value]), for: item) }
+            reader.cancel()
+            #expect(try await reader.value == 0)
+            #expect(try store.read(item, prompt: "")?.unprotectedCopy() == [200])
+        }
+
+        /// The attempt count is written this way, so that it cannot bring back a quick unlock turned off since it was read
+        /// (docs/02-architecture.md §10).
+        @Test("a replacement writes over an item that is there and adds none", .enabled(if: isEntitled))
+        func replaceNeverAdds() throws {
+            let item = KeychainItem.quickUnlockState(accountID: UUID())
+            defer { try? Self.store.delete(item) }
+            #expect(try !Self.store.replace(SecureBytes(copying: [1]), for: item))
+            #expect(try Self.store.read(item, prompt: "") == nil)
+            try Self.store.store(SecureBytes(copying: [1]), for: item)
+            #expect(try Self.store.replace(SecureBytes(copying: [2]), for: item))
+            #expect(try Self.store.read(item, prompt: "")?.unprotectedCopy() == [2])
+        }
+
+        /// An update keeps what it does not name, so an item an older build stored under another class would stay
+        /// readable where a new one is not.
+        @Test("an item stored again takes today's protection, whatever it had", .enabled(if: isEntitled))
+        func protectionRenewed() throws {
+            let item = KeychainItem.accountSigningKey(accountID: UUID())
+            defer { try? Self.store.delete(item) }
+            var old = Self.store.baseQuery(for: item)
+            old[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+            old[kSecValueData as String] = Data([1])
+            try #require(SecItemAdd(old as CFDictionary, nil) == errSecSuccess)
+            try Self.store.store(SecureBytes(copying: [2]), for: item)
+
+            var today = Self.store.baseQuery(for: item)
+            today[kSecAttrAccessible as String] = kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly
+            #expect(SecItemCopyMatching(today as CFDictionary, nil) == errSecSuccess)
+            #expect(try Self.store.read(item, prompt: "")?.unprotectedCopy() == [2])
+        }
+
         @Test("error statuses map to typed errors")
         func errorMapping() {
             #expect(SystemKeychainStore.error(for: errSecUserCanceled) == .userCancelled)
