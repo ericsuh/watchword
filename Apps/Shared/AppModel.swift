@@ -74,6 +74,8 @@ final class AppModel {
         /// (`uiTestStatusLine`), so that a test waiting for the step their reveal brings reads it when it times out.
         private(set) var uiTestMemberStopped: String?
         private var uiTestSharing: SharingSettings?
+        /// What `UITestAutoFillView` opens the extension's vault over.
+        private(set) var uiTestAutoFill: UITestAutoFill?
         /// The last invitation the app issued, for the hook that has the other person accept it.
         var uiTestInvitation: Invitation?
         /// The last archive the app exported, for the restore screen's UI-test source.
@@ -88,10 +90,11 @@ final class AppModel {
             self.session = session
             breachChecks = BreachCheckDriver(session: session, locks: lockSignal)
         #if DEBUG
-            case .uiTest(let session, let peer, let sharing):
+            case .uiTest(let session, let peer, let sharing, let autoFill):
                 self.session = session
                 uiTestPeer = peer
                 uiTestSharing = sharing
+                uiTestAutoFill = autoFill
                 breachChecks = BreachCheckDriver(session: session, locks: lockSignal)
         #endif
         case .unavailable(let message):

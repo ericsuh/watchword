@@ -9,10 +9,10 @@ import XCTest
 /// (XCTest runs a class's tests in the order of their names, and each part's two-digit number keeps that order
 /// numeric; `app:screenshots` orders the parts by the number in their indexes, whatever order they ran in): the item
 /// flows, the lock and the conflict; the quarantine; vaults, sharing and the invitation; the full codes; joining the
-/// other person's vault; the security report; import; export, backup and restore; and a password changed elsewhere and
-/// the device removed for it. One test once went through all of them in one launch, and on the iOS legs it took 43 to
-/// 79 % of its 1800-second allowance (and the sharing test, the same flows in small, ran past its 600 s): a test that
-/// long keeps no margin (docs/04-test-plan.md §5.2). A part sets up what its flow needs itself, as the other UI tests
+/// other person's vault; the security report; import; export, backup and restore; a password changed elsewhere and the
+/// device removed for it; and the AutoFill extension's screen. One test once went through all but the last in one
+/// launch, and on the iOS legs it took 43 to 79 % of its 1800-second allowance (and the sharing test, the same flows in
+/// small, ran past its 600 s): a test that long keeps no margin (docs/04-test-plan.md §5.2). A part sets up what its flow needs itself, as the other UI tests
 /// do (an account, an item, a first sync), so that what each one pictures and asserts does not depend on another part
 /// having run.
 ///
@@ -29,7 +29,7 @@ import XCTest
 final class ScreenshotTourTests: XCTestCase {
     /// How many parts the tour has: each part's index says it is one of these, and `app:screenshots` holds the set
     /// incomplete until every one of them has listed its screens.
-    static let parts = 9
+    static let parts = 10
 
     override func setUp() {
         continueAfterFailure = false
@@ -532,6 +532,33 @@ final class ScreenshotTourTests: XCTestCase {
         app.tap(AccessibilityID.Devices.confirm, at: .outsideForm)
         app.waitForText("was removed", in: AccessibilityID.Devices.notice)
         Screens.capture("devices-after-revoke", in: app, showing: "The other device removed")
+        app.closeScreen()
+        Screens.attachIndex()
+    }
+
+    /// The AutoFill extension's screen, in the app: the unlock, the list, and a look-alike page (PRD F6.6, F11.3).
+    @MainActor
+    func testTour10AutoFill() throws {
+        let app = launchedPart(10)
+        app.addLogin(title: "Library", host: "citylibrary.org", username: "pat", password: nil)
+        step("the AutoFill extension's screen")
+        app.openScreen(AccessibilityID.Debug.autoFill)
+        app.tap(AccessibilityID.AutoFill.askSaved, at: .either)
+        let password = app.secureTextFields[AccessibilityID.AutoFill.password]
+        XCTAssertTrue(password.appears(within: 10), app.debugDescription)
+        password.click()
+        Screens.capture("autofill-unlock", in: app, showing: "The AutoFill extension asking for the account password")
+        app.unlockAutoFill()
+        let row = app.element(AccessibilityID.AutoFill.row("Library"))
+        XCTAssertTrue(row.appears(within: 15), app.debugDescription)
+        Screens.capture("autofill-list", in: app, showing: "The logins the page may be filled with, none chosen")
+        app.tap(AccessibilityID.AutoFill.close, at: .outsideForm)
+        app.tap(AccessibilityID.AutoFill.askLookAlike, at: .either)
+        app.unlockAutoFill()
+        app.waitForText("city1ibrary.org", in: AccessibilityID.AutoFill.lookAlikeHost, as: .staticText)
+        Screens.capture(
+            "autofill-look-alike", in: app, showing: "A look-alike page: both addresses, and only the way back")
+        app.tap(AccessibilityID.AutoFill.close, at: .outsideForm)
         app.closeScreen()
         Screens.attachIndex()
     }

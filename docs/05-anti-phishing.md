@@ -152,6 +152,33 @@ representatives, then applies the `rn`→`m` and `vv`→`w` digraphs. Only those
 extra entry raises the chance that two unrelated hosts collapse together, and a false warning
 spends credibility the real warning needs.
 
+**A page below a saved site is not its imitation.** With a login for exactly `example.com`, or one that leaves
+`m.example.com` out, a page below `example.com` is offered nothing and is `.unrecognized`: it is that site's own page,
+and a warning there would be false. A tenant of a hosting suffix is not such a page: `bandcamp.bandcamp.com` still
+warns beside a saved `bandcamp.com` (review finding Z79). Two consequences:
+
+- *Shared vaults.* With the person's own login for exactly `example.com` and a member's for `www.example.com`, the page
+  `www.example.com` lists the member's login alone and suggests it, where it used to warn. A save there with the same
+  user name offers to update the member's item and does not mention the person's own, and a member's passkey for that
+  host is published to the keyboard, which shows no vault. No password goes to an impostor, since it is the site's own
+  page; what the member gains is that the person may sign in to the member's account. That was already so beside a
+  login for a sibling host, and where the person has none for the site. The extension's list names the shared vault, and
+  nothing is filled that was not tapped.
+- *Hosting sites the embedded list does not name* (L3's known tail). With a login for exactly such a site, a tenant's page
+  gets no warning. A member's item for the tenant is listed there, and the tenant then answers for the site when an app
+  names both it and a look-alike of the site. Nothing of the person's is offered.
+
+**What may answer for a look-alike.** An app names its domains, and one of them can resemble the site another of them
+is. Any signal refuses the whole request with the warning, whatever else is named and in any order. The one exception is
+a name whose only signal is `savedNameOutOfPosition`, where every site it resembles is answered for by another name
+(`02-architecture.md` §9.2, "The names of a request"): a firm's second domain has that form (`amazon-corp.com`). It is
+never a misspelling or a confusable of its first, and never one that cannot be read, so nothing answers for those. That
+holds for what gives a signal. Two forms give none today: a confusable of the saved name under another host or suffix,
+and one out of position. With a login for `amazon.com`, `amaz0n.com` warns, and `www.amaz0n.com`, `amaz0n.net`,
+`amaz0n-login.com` and `amaz0n.com.evil.test` do not. The exception has a price for the other firm: `live.nbcsports.com`
+refuses NBC's app for whoever has a login for `live.com`, and so does `chess.com`, a near miss, for whoever has one for
+`chase.com`.
+
 Two tuning decisions worth stating because they are what make the warning trustworthy:
 
 - **Mixed script is tested per label, not per host.** Testing the whole host flags every real
@@ -184,8 +211,8 @@ than a claim about which site it imitates. `impersonatesSavedSite` distinguishes
 
 **Suspicious host, AutoFill invoked.** The extension shows, in place of a credential list: the
 normalised host (punycode form shown explicitly when present), the saved site it resembles, and
-the reason. The only actions are "Go back" and "Open the real site" (which hands the saved scope's
-URL to the system). There is no "fill anyway" button — adding one converts a strong control into a
+the reason. The one action is "Go Back", which ends the request. The saved site is text, not a link: the
+extension opens no address. There is no "fill anyway" button — adding one converts a strong control into a
 dialog people click through.
 
 **Suspicious host, person wants to use it anyway.** The sole route is adding the host as a scope on

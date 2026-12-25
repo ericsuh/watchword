@@ -18,6 +18,7 @@ public actor FakeCredentialVault: CredentialVault {
     private var locked = false
     private var backedUp: Bool
     private var readsUntilLock: Int?
+    private var unreadableItems = 0
     private var nextSaveError: CredentialVaultError?
     /// Successful saves, in order.
     public private(set) var saves: [Item] = []
@@ -43,6 +44,9 @@ public actor FakeCredentialVault: CredentialVault {
 
     // MARK: CredentialVault
 
+    /// From now on the vault holds this many items it cannot read.
+    public func loseItems(_ count: Int) { unreadableItems = count }
+
     public func credentialSnapshot() throws -> CredentialSnapshot {
         try requireUnlocked()
         readCount += 1
@@ -61,7 +65,8 @@ public actor FakeCredentialVault: CredentialVault {
                 id: id, name: sharedVaults[id] ?? (id == vaultID ? "Personal" : "Own"),
                 isShared: sharedVaults[id] != nil)
         }
-        return CredentialSnapshot(items: items, vaults: vaults, defaultVaultID: vaultID)
+        return CredentialSnapshot(
+            items: items, vaults: vaults, defaultVaultID: vaultID, unreadableItems: unreadableItems)
     }
 
     public func confirmUnlocked() throws {

@@ -536,7 +536,7 @@ jobs:
 
   app-tests:
     # The Xcode app, unit and UI test suites (milestone 2 in docs/03-implementation-plan.md): AppKit and UIKit, the
-    # AutoFill extension shells, and XCUITest, which needs the logged-in GUI session, automation mode and simulators
+    # AutoFill extensions, and XCUITest, which needs the logged-in GUI session, automation mode and simulators
     # that only the macOS runner image provides. One leg for macOS, and the iOS simulator's UI tests split over four
     # legs that run side by side, each on its own runner and simulator, because one simulator running them all took
     # longer than a job may: the tour alone, the import and export tests, the sharing and device tests, and the rest

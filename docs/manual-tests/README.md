@@ -9,13 +9,14 @@ enrolled finger or face, no camera, no signed and entitled build, and no second 
 | [`quick-unlock.md`](quick-unlock.md) | Face ID and Touch ID | The simulator has no Secure Enclave and CI has no enrolled biometrics. |
 | [`keychain-and-device-binding.md`](keychain-and-device-binding.md) | What the Keychain keeps, and where it will not follow | Needs a signed, entitled build and a device backup or a second device. |
 | [`export-and-backup.md`](export-and-backup.md) | Exported files, the `.watchwordbackup` type, restore | The system file picker and the Files app are outside the app's process. |
+| [`autofill.md`](autofill.md) | Filling a password from the AutoFill extension | The system starts the extension, in a process of its own, for a provider a person turned on, and only in a signed build. |
 | [`emergency-kit.md`](emergency-kit.md) | The Emergency Kit PDF | Printing, and scanning a printed page, need paper and a camera. |
 | [`screen-privacy.md`](screen-privacy.md) | The app switcher, locking on leaving | The app switcher's snapshot is taken by the system. |
 | [`camera-scanning.md`](camera-scanning.md) | Scanning a vault sharing code (ADR 0010) | CI has no camera, and the permission prompt is the system's. |
 | [`vault-sharing-code.md`](vault-sharing-code.md) | Two people checking each other with a vault sharing code | Needs two people at two devices (one, with the UI-test stand-ins, until the board adapter exists). |
 
 Cases are added with the feature they cover, in the same pull request. Not here yet, because the feature is not
-built: AutoFill in Safari and other apps, and sync over iCloud. The two sharing-code files use a Debug build launched
+built: AutoFill of passkeys and one-time codes, and sync over iCloud. The two sharing-code files use a Debug build launched
 with `--uitest`, not the normal launch below, until the sharing board has a production adapter: each says so.
 
 ## Before you start

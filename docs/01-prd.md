@@ -210,7 +210,9 @@ Requirement IDs are stable and referenced from the test plan.
 ### 5.6 AutoFill and platform integration (F6)
 
 - F6.1 Password AutoFill in Safari and apps on iOS, iPadOS and macOS with QuickType suggestions
-  from published identities.
+  from published identities. (Status: an extension that fills a password from its own list, after an
+  unlock for every fill, is written and has not run on a Mac or a device; no identity is published yet, so
+  there are no suggestions. `02-architecture.md` §9.3, `manual-tests/autofill.md`.)
 - F6.2 Passkey creation and assertion through the credential provider extension, including
   conditional (automatic) passkey upgrade when a site requests it and the PRF extension.
 - F6.3 One-time code AutoFill (iOS 18 / macOS 15 and later).

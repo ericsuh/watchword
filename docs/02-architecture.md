@@ -3588,12 +3588,59 @@ What holds across all of them:
   evidence (SEC6, F11.1).
 - **No override.** There is no parameter, mode or second call that releases after a refusal
   (F11.4, F11.7). A look-alike host gets a `LookAlikeWarning` *instead of* a list (F11.3).
-- **Only `https` pages (F6.9).** A page loaded over plain `http` gets nothing: lists name nothing for
-  it (and with nothing else named are `refused(.gate(.insecurePage))`), a password, code or text is
+- **The names of a request: the page speaks for its site.** A request can name several sites, and a
+  broader name given beside the page never brings back what the gate refuses for the page (the retail
+  login on the AWS console, a login kept off this host). `RequestedSites` is the one reading of the
+  identifiers and `VaultSnapshot.offer(on:)` the one answer to what they are offered, for lists, releases
+  and warnings alike. Apple puts the more specific identifiers first
+  ([`prepareCredentialList(for:)`](https://developer.apple.com/documentation/authenticationservices/ascredentialproviderviewcontroller/preparecredentiallist(for:)),
+  "Items in the array with lower indices represent more specific identifiers").
+  1. An `http` URL anywhere refuses the request, passkeys included (F6.9). So do more than 64 names,
+     counted after rules 2 and 3: one cut short could lose the name that keeps an item out. Each name is judged
+     against every item. In a release build on a four-core Linux VM in use for other work, a list took:
+
+     | items | 1 name | 16 | 64 |
+     | --- | --- | --- | --- |
+     | 500 | 6 ms | 25 ms | 80 ms |
+     | 1,500 | 25 ms | 95 ms | 0.27 s |
+     | 5,000 | 90 ms | 0.25 s | 0.9 s |
+
+     A choice that ends up refused takes up to twice that. So 64 names over 5,000 items miss N2's 300 ms by three
+     times and more. How many domains real apps name has not been measured; the bound is high because a slow list in a
+     rare case is better than refusing a firm's app altogether. The saved sites are prepared for the look-alike check
+     once for a request (`SavedSites`).
+  2. A URL is the page. The first one is the only name that counts, wherever it stands: a domain beside it,
+     its parent or not, adds nothing.
+  3. Among domains alone (an app's), a parent after its subdomain is dropped. One before it stays: an app may
+     be associated with `example.com` and `www.example.com`, and a login for exactly `example.com` is right
+     there.
+  4. A name that cannot be read refuses the request if a readable one follows it, which could be its parent.
+     At the end of the list it is ignored.
+  5. Of the domains left, the app is on all at once. An item is offered if one of them offers it and none that
+     its scopes cover refuses it, being shadowed there or excluded. The cost: in an app that names
+     `example.com` and `www.example.com`, the login for `example.com` is left out if another is saved for
+     `www.example.com`, as it is on that page in a browser; it is reachable in the app. A login for exactly
+     `example.com` is not offered where `www.example.com` alone counts, on its page or in an app that names it
+     before `example.com`. That is what the person chose, or what a login saved from a page gets; nothing is
+     said about a look-alike there, since a page below a saved site is none. For the same reason a member's item
+     for `www.example.com` in a shared vault is offered there, alone, beside such a login: `05-anti-phishing.md`
+     (L5) says what the member gains.
+  6. A domain that resembles a saved site refuses the request with its warning, whatever else is named and in
+     any order. One exception: a name that only carries a saved site's name out of position, such as
+     `amazon-corp.com` in the app of `amazon.com`, where every site it resembles is answered for by another name
+     that the gate recognises. A name answers for its own site, above and below it as far as the next public suffix
+     (a tenant is not its operator), and for the other sites of the person's own logins it offers (one login for
+     `amazon.com` and `amazon.co.uk`). An item of a shared vault answers for no other site: a member could scope it
+     to any two. A confusable, a near miss, a mixed script and punycode are never answered for, where
+     `PhishingDetector` sees one. It misses two forms today: with a login for `amazon.com`, `www.amaz0n.com` and
+     `amaz0n.net` (another host or suffix) and `amaz0n-login.com` (out of position) are taken for nothing in
+     particular, and refuse nothing. The price is in `05-anti-phishing.md` (L5).
+- **Only `https` pages (F6.9).** A page loaded over plain `http` gets nothing: a list is
+  `refused(.gate(.insecurePage))`, whatever else the request names; a password, code or text is
   refused even when chosen, no login is saved from it, and no password is generated for it. The gate
-  decides it (§9 above); the lists read the page through `AutoFillGate.page`, as a release does. Domain
-  identifiers and passkeys are unchanged, and a QuickType fill on an `http` page cannot be refused,
-  since the tap does not name the page.
+  decides it (§9 above), through `AutoFillGate.page`. Domain identifiers carry no scheme, and a passkey's
+  relying party is judged on its own unless the list names an `http` page; a QuickType fill on an `http`
+  page cannot be refused, since the tap does not name the page.
 - **A vault is a trust domain (Z60).** The model reads, with the items, which vaults other accounts
   write, and treats an item of such a vault as what a member said. It never shadows an item of
   another vault (§9), so the person's own login stays listed and released beside it and the two are a
@@ -3719,10 +3766,64 @@ Local Unlock Key the Keychain releases after biometric authentication, then the 
 or the password. It is reached through `CredentialVault` and `AutoFillUnlocking` and nothing else (§10,
 "The extension's session").
 
-Still open for milestone 5: the screens and adapter that build that session and show this model's
-outcomes, saving from the extension (its session writes nothing), the deferred index record (§5), and on-device
+Still open for milestone 5: every request but a password's (§9.3), publishing identities, saving from the
+extension (its session writes nothing), the deferred index record (§5), and on-device
 QA (first, what the system hands back for a QuickType tap and on which hosts it offers an identity,
 §9.1; then what it passes as `prf` salts, and how it treats UP = 0 on a conditional registration).
+
+### 9.3 The extension's screen and the life of a request
+
+The extension fills passwords and nothing else yet: `ProvidesPasswords` is the one capability it claims, and any other
+request is answered `failed`. Written and tested on Linux up to the adapter. The adapter and the views compile, and
+their screen tests pass over a stand-in for the system's request (`AutoFillRequestTests`, on both platforms); the
+extension has not run in a signed app on a device (`docs/manual-tests/autofill.md`).
+
+> The extension answers one request, for the page the system named, with what `CredentialProviderModel` released, or
+> with nothing. Each request opens a vault of its own, locked; the person unlocks it; it is locked again before the
+> answer is given, and as soon as nothing is left to choose. Each request is answered at most once: whoever ends it
+> takes the reply with them, and whatever finishes later is dropped and locks the vault it may have opened.
+
+`AutoFillRequestModel` (`WatchwordPresentation`, portable) holds all of it, wording included. The adapter
+(`Apps/AutoFill`) turns the system's types into its requests and its one reply into `completeRequest` or
+`cancelRequest`; the views (`Apps/AutoFillUI`) lay its screens out.
+
+- **Every fill needs an unlock** (owner decision, 2026-12-25): no keys and no "recently unlocked" are kept between
+  requests. So a suggestion asked for without an interface is always answered `userInteractionRequired`, before
+  anything is opened, and the system then asks with one.
+- **The list** is `credentialList(for:)`, and a choice is authorised again by `password(for:identifiers:)`. Search
+  narrows what the gate listed and reaches nothing else. Nothing is chosen for the person, a single login included.
+- **A suggestion** is `passwordWithoutInteraction(for:)`, after the unlock. It names no page (§9.1), so one the planner
+  would not publish now is refused with a sentence, never with a list.
+- **No page, no list.** A request that names none is refused with a sentence, the logins unlisted. So is one that
+  names itself only in a way this version does not know: Apple's
+  [`.app` kind](https://developer.apple.com/documentation/authenticationservices/ascredentialserviceidentifier/identifiertype)
+  is left out, never read as a domain. A kind unknown to this version is passed on as a name that cannot be read, so
+  that a broader domain after it does not count (§9.2).
+- **After a refusal** the vault is locked and the one button closes. The look-alike screen shows the address and the
+  saved one as text, with no link and no way on (F11.4, F11.7; `05-anti-phishing.md` §3).
+- **A second request** takes the place of the first, which gets no answer: both have the extension's one context, and an
+  answer to the first could be taken for the second's.
+- **Leaving** (Cancel, the view gone, on iOS the host in the background or the device locking, on macOS sleep or the
+  screen locking) ends the request: the vault is locked, then the request is answered. Cancel alone answers first, and
+  only while an unlock is under way, because deriving a key can take seconds. The keys being derived are not used: the
+  session finds that it was locked meanwhile and drops them, and an unlock that returned all the same is followed by a
+  lock of its own. While a list is up the idle timeout (F5.5) is checked every 15 seconds and before a
+  choice, and runs from the unlock.
+- **What could not be read.** Where some of the vault's items do not open (`CredentialSnapshot.unreadableItems`),
+  "Nothing to fill" adds that a login may be missing, and names nothing.
+- **What only the app can settle** is worded so: a password changed on another device (the extension refuses the new
+  one too, §10), a missing Secret Key, a database from before an update. Quick unlock set up again in the app while the
+  extension was about to count an attempt is a retry, not such a case (`AutoFillRefusal.quickUnlockChanged`).
+- **What the extension may be made of** is checked: `yaml-audit.py` holds its sources, products, extension point and
+  capabilities to a list, and a script test the import lines and names of every file those sources lead to. No session,
+  store, network client, log or pasteboard is named there. The requests, replies and entries print neither a page nor an account.
+
+Vaults that are shared are left out by the session (§8.10: it is given no sharing state, so it withholds them). No
+production build has such a vault yet, so no screen mentions it; when sharing ships, "Nothing to fill" must say where a
+shared login went.
+
+In Debug builds the app shows the same view and model over a second session in the extension's role, behind buttons that
+stand in for the system (`UITestAutoFill`), which is what the UI tests drive.
 
 ## 10. Unlock state machine
 
@@ -3794,7 +3895,7 @@ As built in milestone 2 (`WatchwordKit.VaultSession`):
   zero: backgrounding locks at once), screen lock/sleep, and a clock that moved backwards locks.
 
 **The extension's session** (`SessionRole.autoFillExtension` in `VaultConfiguration.role`; built and tested on
-Linux, not yet used by the extension targets). The app and the extension share the database and the
+Linux; the extension builds it through `VaultSession.autoFillVault` and `AutoFillServices`, not yet run on a Mac). The app and the extension share the database and the
 Keychain, a page can start the extension at will, and two processes that both keep that state would undo
 each other's steps. So:
 
@@ -3817,7 +3918,7 @@ Under the role are ports that refuse, so that a check missed above them is an er
 `ReadOnlyRecordStore` (no `commit`, no `eraseAll`), `AutoFillKeychain` (no `store`, no deletion; one
 replacement, of the quick-unlock state as it stands with another count; no read of the device's signing key or
 local secret) and
-`RefusingDeviceKeyStore`. The session does not put itself behind them: whoever builds it does, and the tests
+`RefusingDeviceKeyStore`. The session does not put itself behind them: whoever builds it does (`VaultSession.autoFillVault`), and the tests
 of the role run over ports that refuse nothing. `SQLiteRecordStore(readingExisting:)` is the store
 underneath: it creates and migrates nothing, takes no write lock (so it opens while the app writes), sets
 `query_only`, and accepts only this build's schema, so after an update that changes it the extension refuses
@@ -3827,7 +3928,7 @@ go when the last connection closes depends on the SQLite), and closing the last 
 the file, which changes no content.
 
 A session answers one request and is then dropped: the account record it read at the start is as fresh as
-the request, and no keys stay between requests.
+the request, and no keys stay between requests (§9.3).
 
 ## 11. Secure memory
 
@@ -4942,7 +5043,7 @@ Package.swift (SwiftPM, tools 6.2, Swift 6 language mode)
   Sources/WatchwordSync         change log, merge, SyncTransport protocol,
                                 SQLite sync state                                  [milestone 3; transports in Platform]
   Sources/WatchwordAutoFill     credential provider request model, TOTP, passkey
-                                authenticator, identity planner (§9.2)             [milestone 5; extension adapter open]
+                                authenticator, identity planner (§9.2)             [milestone 5]
   Sources/WatchwordSharing      membership chain, verified contacts, invitations,
                                 vault sharing codes (board port), key grants,
                                 rotation plans                                     [milestone 4; protocol core
@@ -4962,12 +5063,13 @@ Package.swift (SwiftPM, tools 6.2, Swift 6 language mode)
                                 URLSessionHTTPClient, FileDeviceLocalStore          [milestone 6]
   Sources/WatchwordPresentation the apps' screen models over VaultSession: vaults,
                                 sharing, devices, quarantine, security report,
-                                import, export, wording; BreachCheckDriver
-                                (portable)                                          [milestones 3-7]
+                                import, export, wording; BreachCheckDriver;
+                                the AutoFill extension's screen (§9.3) (portable)   [milestones 3-7]
   Sources/WatchwordTestSupport  seeded/broken generators (milestone 1); fakes for every port and
                                 scenario builders as the ports arrive
 Apps/ (Xcode project generated with XcodeGen from project.yml)
   Watchword (iOS/iPadOS), Watchword (macOS), AutoFillExtension (iOS), AutoFillExtension (macOS)
+  AutoFill                      the extension's adapter; AutoFillUI its views, compiled into the apps too
 Fuzz/ (a package of its own, depending on this one by path; nothing in it reaches an app)
   Sources/WatchwordFuzz         libFuzzer targets for the parsers that read hostile bytes   [milestone 7]
   Corpus/<target>               committed seed inputs

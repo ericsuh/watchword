@@ -15,6 +15,9 @@ struct SettingsView: View {
     /// The screens about the account rather than one item, each opened in a sheet of its own.
     enum AccountScreen: String, Identifiable {
         case vaults, devices, quarantine, hygiene, importItems, export, restore
+        #if DEBUG
+            case autoFill
+        #endif
         var id: String { rawValue }
     }
 
@@ -64,6 +67,9 @@ struct SettingsView: View {
                 #if DEBUG
                     if model.uiTestPeer != nil {
                         UITestSection()
+                        Section("UI test: AutoFill") {
+                            screenButton("Fill a password (UI test)", .autoFill, AccessibilityID.Debug.autoFill)
+                        }
                     }
                 #endif
                 if model.screenContext != nil {
@@ -152,6 +158,9 @@ struct SettingsView: View {
         case .importItems: ImportView(context: context, restoring: false)
         case .export: ExportView(context: context)
         case .restore: ImportView(context: context, restoring: true)
+        #if DEBUG
+            case .autoFill: if let ports = model.uiTestAutoFill { UITestAutoFillView(ports: ports) }
+        #endif
         }
     }
 }

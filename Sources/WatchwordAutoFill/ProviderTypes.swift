@@ -79,8 +79,8 @@ public enum SilentOutcome<Value: Equatable & Sendable>: Equatable, Sendable {
 // MARK: - Credential list
 
 /// Shown in place of an empty list when the host resembles a saved site and is not it (PRD F11.3;
-/// docs/05-anti-phishing.md §3). There is nothing to choose and nothing to override: the extension offers "go back"
-/// and "open the real site".
+/// docs/05-anti-phishing.md §3). There is nothing to choose and nothing to override: the extension offers "Go Back"
+/// and nothing else.
 public struct LookAlikeWarning: Hashable, Sendable {
     /// The host as normalised, punycode left as it arrived.
     public let host: String
@@ -151,6 +151,9 @@ public struct CredentialList: Equatable, Sendable {
     public let suggested: PasswordEntry?
     /// Why no passkey is listed although the request asked for some, if the relying party itself was refused.
     public let passkeyRefusal: ProviderRefusal?
+    /// How many items of the vault could not be read (`CredentialSnapshot.unreadableItems`): one of them could have
+    /// been for this site.
+    public let unreadableItems: Int
 
     public var isEmpty: Bool { passwords.isEmpty && passkeys.isEmpty }
 }

@@ -72,10 +72,11 @@ public actor CredentialProviderModel {
     /// matches less specifically than another) is never released there, so it is not listed either; it stays
     /// reachable in the app (PRD F6.6, owner decision 2026-11-16).
     ///
-    /// When nothing matches and a host resembles a saved site, the answer is the warning instead of an empty list
-    /// (F11.3). A page loaded over plain `http` lists nothing, and when it is the only page named the answer is
-    /// `refused(.gate(.insecurePage))` (F6.9). When the system names no site at all there is nothing to authorise a
-    /// password for, and a request without passkey parameters is refused.
+    /// The identifiers are read as `RequestedSites` says: the page alone where they hold one, or the domains of an app.
+    /// Where one of them resembles a saved site, the answer is the warning instead of a list (F11.3). A request that
+    /// names a page loaded over plain `http` is `refused(.gate(.insecurePage))`, whatever else it names (F6.9). When the system
+    /// names no site at all there is nothing to authorise a password for, and a request without passkey parameters is
+    /// refused.
     public func credentialList(
         for identifiers: [ServiceIdentifier], passkey request: PasskeyAssertionRequest? = nil
     ) async -> CredentialListOutcome {
@@ -88,9 +89,12 @@ public actor CredentialProviderModel {
         guard !identifiers.isEmpty || request != nil else { return .refused(.noServiceIdentifier) }
 
         let matching = Matching(identifiers: identifiers, snapshot: snapshot)
+        if matching.isInsecurePage, let refusal = matching.refusal { return .refused(refusal) }
         var passwords: [PasswordEntry] = []
         for match in matching.primary where match.item.field(.password) != nil {
-            let names = match.item.loginNames.filter { !$0.isEmpty }
+            // A user name that is the email address too is one login.
+            var names: [String] = []
+            for name in match.item.loginNames where !name.isEmpty && !names.contains(name) { names.append(name) }
             for name in names.isEmpty ? [""] : names {
                 passwords.append(Self.passwordEntry(match, userName: name, in: snapshot))
             }
@@ -103,6 +107,7 @@ public actor CredentialProviderModel {
         var passkeys: [PasskeyEntry] = []
         var passkeyRefusal: ProviderRefusal?
         var assessedHosts = matching.hosts
+        var relyingPartyHost: [NormalizedHost] = []
         if let request {
             do {
                 let relyingParty = try Self.relyingParty(request.relyingPartyID)
@@ -113,6 +118,7 @@ public actor CredentialProviderModel {
                     !assessedHosts.contains(host)
                 {
                     assessedHosts.append(host)
+                    relyingPartyHost = [host]
                 }
             } catch {
                 if case .refused(let refusal) = Self.blocked(error) { passkeyRefusal = refusal }
@@ -120,20 +126,17 @@ public actor CredentialProviderModel {
         }
 
         if passwords.isEmpty && passkeys.isEmpty {
-            if let warning = Self.warning(for: assessedHosts, in: snapshot) {
+            if let warning = matching.warning ?? Self.warning(for: relyingPartyHost, in: snapshot) {
                 return .warning(warning)
             }
-            if matching.hosts.isEmpty, let page = matching.insecurePages.first {
-                return .refused(.gate(.insecurePage(page)))
-            }
-            if assessedHosts.isEmpty, let error = matching.firstError {
-                return .refused(passkeyRefusal ?? .gate(.unusableIdentifier(error)))
+            if assessedHosts.isEmpty, !identifiers.isEmpty, let refusal = matching.refusal {
+                return .refused(passkeyRefusal ?? refusal)
             }
         }
         return .list(
             CredentialList(
                 hosts: assessedHosts.map(\.value), passwords: passwords, passkeys: passkeys, suggested: suggested,
-                passkeyRefusal: passkeyRefusal))
+                passkeyRefusal: passkeyRefusal, unreadableItems: snapshot.unreadableItems))
     }
 
     /// The password for a login the person chose in the extension's list. The choice is authorised again here: what
@@ -219,13 +222,8 @@ public actor CredentialProviderModel {
             }
         }
         if entries.isEmpty && matching.primary.isEmpty {
-            if let warning = Self.warning(for: matching.hosts, in: snapshot) { return .warning(warning) }
-            if matching.hosts.isEmpty, let page = matching.insecurePages.first {
-                return .refused(.gate(.insecurePage(page)))
-            }
-            if matching.hosts.isEmpty, let error = matching.firstError {
-                return .refused(.gate(.unusableIdentifier(error)))
-            }
+            if let refusal = matching.refusal { return .refused(refusal) }
+            if let warning = matching.warning { return .warning(warning) }
         }
         return .list(entries)
     }
@@ -300,13 +298,8 @@ public actor CredentialProviderModel {
         guard !identifiers.isEmpty else { return .refused(.noServiceIdentifier) }
         let matching = Matching(identifiers: identifiers, snapshot: snapshot)
         if matching.primary.isEmpty {
-            if let warning = Self.warning(for: matching.hosts, in: snapshot) { return .warning(warning) }
-            if matching.hosts.isEmpty, let page = matching.insecurePages.first {
-                return .refused(.gate(.insecurePage(page)))
-            }
-            if matching.hosts.isEmpty, let error = matching.firstError {
-                return .refused(.gate(.unusableIdentifier(error)))
-            }
+            if let refusal = matching.refusal { return .refused(refusal) }
+            if let warning = matching.warning { return .warning(warning) }
         }
         let items = matching.primary.compactMap {
             Self.insertableItem($0.item, in: snapshot, including: { $0 != .passkey })
@@ -628,62 +621,41 @@ public actor CredentialProviderModel {
     }
 }
 
-/// What the named hosts match, for a list. Display only: nothing here releases anything, and every entry a list
-/// shows is authorised again by `ReleaseGate` when it is chosen.
+/// What a request's sites match, for a list. Display only: nothing here releases anything, and every entry a list shows
+/// is authorised again by `ReleaseGate`, over the same offer, when it is chosen.
 struct Matching {
-    /// The identifiers that normalised, in order, each once, less pages loaded over plain `http`.
+    /// The names the request was read as (`RequestedSites`), the most specific first.
     var hosts: [NormalizedHost] = []
-    var firstError: HostNormalizationError?
-    /// The hosts of identifiers that named a page loaded over plain `http` (PRD F6.9). Nothing is listed for them:
-    /// they are neither ranked nor assessed, and a list with nothing else to show is refused as `insecurePage`.
-    var insecurePages: [NormalizedHost] = []
-    /// Items in use that the gate offers on at least one host. Archived and excluded items, and items that share
-    /// an ID, take part in the ranking and are not listed. Items the ranking shadows are not listed either: the
-    /// gate never releases them on the host (PRD F6.6). Nor is anything listed for a host the gate refuses, among
-    /// them one only a shared vault is scoped to that resembles a site saved in another vault.
+    /// Why the request's names were not taken at all.
+    var refusal: ProviderRefusal?
+    /// The warning in place of a list, about the name that refused the request (PRD F11.3).
+    var warning: LookAlikeWarning?
+    /// Items in use that the gate offers. Archived and excluded items, and items that share an ID, take part in the
+    /// ranking and are not listed. Items the ranking shadows are not listed either: the gate never releases them on
+    /// the host (PRD F6.6).
     var primary: [RankedMatch] = []
-    /// The item to suggest first: set when every usable identifier's decision is to fill this one item. Never set
-    /// where an item of a shared vault stands beside one of the person's own: that is a choice (review finding Z60).
+    /// The item to suggest first (`SiteOffer.onlyFill`).
     var onlyFill: UUID?
 
     init(identifiers: [ServiceIdentifier], snapshot: VaultSnapshot) {
-        var fills = Set<UUID>()
-        var undecided = false
-        for identifier in identifiers.prefix(ReleaseGate.maximumIdentifiers) {
-            let host: NormalizedHost
-            // The gate's own reading of the page, so a list cannot show what a release would refuse.
-            switch AutoFillGate.page(identifier) {
-            case .success(let found):
-                host = found
-            case .failure(.insecurePage(let page)):
-                if !insecurePages.contains(page) { insecurePages.append(page) }
-                continue
-            case .failure(.unusableIdentifier(let error)):
-                firstError = firstError ?? error
-                continue
-            case .failure:
-                firstError = firstError ?? .invalidHost(identifier.identifier)
-                continue
-            }
-            guard !hosts.contains(host) else { continue }
-            hosts.append(host)
-            // One decision, the gate's, for what is listed and for what is suggested.
-            let offered: [RankedMatch]
-            switch snapshot.decide(for: identifier) {
-            case .fill(let match):
-                offered = [match]
-                if snapshot.isInUse(match.item) { fills.insert(match.item.id) } else { undecided = true }
-            case .chooseAmong(let matches):
-                offered = matches
-                undecided = true
-            case .refuse:
-                offered = []
-            }
-            for match in offered
-            where snapshot.isInUse(match.item) && !primary.contains(where: { $0.item.id == match.item.id }) {
-                primary.append(match)
-            }
+        let requested: RequestedSites
+        switch RequestedSites.read(identifiers) {
+        case .success(let read): requested = read
+        case .failure(let refused):
+            refusal = refused
+            return
         }
-        if !undecided, fills.count == 1 { onlyFill = fills.first }
+        hosts = requested.hosts
+        switch snapshot.offer(on: requested) {
+        case .success(let offer):
+            primary = offer.matches.map(\.match).filter { snapshot.isInUse($0.item) }
+            onlyFill = offer.onlyFill
+        case .failure(let lookAlike): warning = lookAlike
+        }
+    }
+
+    var isInsecurePage: Bool {
+        if case .gate(.insecurePage) = refusal { return true }
+        return false
     }
 }

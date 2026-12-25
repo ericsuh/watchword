@@ -105,7 +105,7 @@ let package = Package(
         // Emergency Kit PDF (WatchwordKit); the device-local file store (§13.8); the URLSession client of hygiene's
         // HTTPClient port; the coordinated iCloud Drive and CloudKit sync transports (§7.2, §7.3). In the package
         // rather than Apps/ so the strict build (`build:strict`), the unsafe tripwire, lint and `swift test` cover
-        // them.
+        // them. Also what opens the AutoFill extension's vault over the shared container and Keychain (§10).
         .target(
             name: "WatchwordPlatform",
             dependencies: ["WatchwordKit", "WatchwordStore", "WatchwordSync", "WatchwordHygiene", "SecureMemory"]
@@ -125,15 +125,16 @@ let package = Package(
         .target(name: "WatchwordInterchange", dependencies: ["WatchwordModel", "WatchwordMatching"]),
 
         // What the apps' screens show and do, as view models over `VaultSession`: vaults, devices, the quarantine,
-        // sharing, the security report, import and export (§15). Portable, so the screens' logic runs under `swift test`
-        // on Linux against real sessions; the SwiftUI views in Apps/ only lay it out. Decides nothing about security:
-        // every refusal is the session's, and the models word it.
+        // sharing, the security report, import and export (§15), and the AutoFill extension's one screen (§9.3). Portable,
+        // so the screens' logic runs under `swift test` on Linux against real sessions; the SwiftUI views in Apps/ only lay
+        // it out. Decides nothing about security: every refusal is the session's or `WatchwordAutoFill`'s, and the models
+        // word it.
         .target(
             name: "WatchwordPresentation",
             dependencies: [
                 "WatchwordKit", "WatchwordModel", "WatchwordSync", "WatchwordStore", "WatchwordEnvelope",
                 "WatchwordCrypto", "WatchwordSharing", "WatchwordHygiene", "WatchwordInterchange", "WatchwordMatching",
-                "SecureMemory",
+                "WatchwordAutoFill", "SecureMemory",
             ]
         ),
 
@@ -219,8 +220,8 @@ let package = Package(
             name: "WatchwordPresentationTests",
             dependencies: [
                 "WatchwordPresentation", "WatchwordKit", "WatchwordModel", "WatchwordSync", "WatchwordStore",
-                "WatchwordCrypto", "WatchwordSharing", "WatchwordHygiene", "WatchwordInterchange",
-                "WatchwordTestSupport",
+                "WatchwordCrypto", "WatchwordSharing", "WatchwordHygiene", "WatchwordInterchange", "WatchwordAutoFill",
+                "WatchwordMatching", "WatchwordTestSupport",
             ]
         ),
 

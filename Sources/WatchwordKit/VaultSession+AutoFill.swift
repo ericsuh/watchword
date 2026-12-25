@@ -40,7 +40,9 @@ extension VaultSession: CredentialVault {
     }
 
     private func autoFillContents() async throws -> CredentialSnapshot {
-        let listing = try await items().items
+        let read = try await items()
+        let listing = read.items
+        // The count covers vaults withheld from AutoFill too: only that something could not be read is said of it.
         let withheld = try await vaultsWithheldFromAutoFill()
         guard let account = try await loadAccount() else { throw VaultError.noAccount }
         let personal = account.personalVaultID
@@ -50,7 +52,7 @@ extension VaultSession: CredentialVault {
         }
         return CredentialSnapshot(
             items: withheld.isEmpty ? listing : listing.filter { !withheld.contains($0.vaultID) },
-            vaults: described, defaultVaultID: personal)
+            vaults: described, defaultVaultID: personal, unreadableItems: read.unreadable.count)
     }
 
     /// The vaults, other than Personal, holding an item whose clock names a device that is not this account's (review

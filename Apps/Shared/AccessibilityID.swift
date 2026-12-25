@@ -229,7 +229,32 @@ enum AccessibilityID {
         static let ignoreChange = "unlock.ignoreChange"
     }
 
+    /// The AutoFill extension's screen (`AutoFillRequestView`), and the buttons of the Debug-only view that asks for it.
+    enum AutoFill {
+        static let close = "autofill.close"
+        static let password = "autofill.password"
+        static let unlock = "autofill.unlock"
+        static let biometrics = "autofill.biometrics"
+        static let unlockMessage = "autofill.unlockMessage"
+        static let host = "autofill.host"
+        static let listMessage = "autofill.listMessage"
+        static let search = "autofill.search"
+        static let lookAlikeHost = "autofill.lookAlikeHost"
+        static let lookAlikeSaved = "autofill.lookAlikeSaved"
+        static let message = "autofill.message"
+        static func row(_ title: String) -> String { "autofill.row.\(title)" }
+
+        static let askSaved = "debug.autofill.saved"
+        static let askLookAlike = "debug.autofill.lookAlike"
+        static let askInsecure = "debug.autofill.insecure"
+        static let askUnnamed = "debug.autofill.unnamed"
+        static let askSuggestion = "debug.autofill.suggestion"
+        static let askStale = "debug.autofill.stale"
+        static let answer = "debug.autofill.answer"
+    }
+
     enum Debug {
+        static let autoFill = "debug.autofill"
         static let peerRename = "debug.peerRename"
         static let peerJoin = "debug.peerJoin"
         static let peerPassword = "debug.peerPassword"

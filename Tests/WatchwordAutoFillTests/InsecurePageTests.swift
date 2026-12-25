@@ -60,13 +60,13 @@ struct InsecurePageTests {
             return
         }
         #expect(list.passwords.map(\.itemID) == [Fixtures.amazonRetail.id])
-        // Beside an https page, the http identifier contributes nothing.
-        guard case .list(let mixed) = await harness.model.credentialList(for: [Self.plainBank, Self.secureShop]) else {
-            Issue.record("mixed request was not listed")
+        // Beside an https page, the http identifier refuses the request.
+        guard case .refused(let mixed) = await harness.model.credentialList(for: [Self.secureShop, Self.plainBank])
+        else {
+            Issue.record("a mixed request was listed")
             return
         }
-        #expect(mixed.hosts == ["www.amazon.com"])
-        #expect(mixed.passwords.map(\.itemID) == [Fixtures.amazonRetail.id])
+        #expect(Self.isInsecurePage(mixed, "www.firstbank.co.uk"))
     }
 
     @Test("a password, a one-time code and text are refused for an http page, even when chosen")

@@ -38,6 +38,8 @@ targetTemplates:
     type: application
     sources:
       - path: Shared
+      # The AutoFill extension's screen, for the UI tests' stand-in for the system (UITestAutoFill.swift).
+      - path: AutoFillUI
     dependencies:
       - package: Watchword
         product: WatchwordKit
@@ -61,6 +63,8 @@ targetTemplates:
         product: WatchwordHygiene
       - package: Watchword
         product: WatchwordInterchange
+      - package: Watchword
+        product: WatchwordAutoFill
     settings:
       base:
         PRODUCT_NAME: Watchword
@@ -163,20 +167,35 @@ targets:
       - target: AutoFillExtension-macOS
         embed: true
 
-  # AutoFill credential provider shells. Requests are answered in milestone 5; until then the extension explains that
-  # and cancels, so enabling it in Settings is harmless.
+  # The AutoFill credential provider (docs/02-architecture.md §9.3). It fills passwords: `ProvidesPasswords` is its one
+  # capability, and yaml-audit.py refuses another key, product or source for either target until it is added there.
   AutoFillExtension-iOS:
     type: app-extension
     platform: iOS
     sources:
       - path: AutoFill
         excludes: ["*.plist", "*.entitlements"]
+      - path: AutoFillUI
+      - path: Shared/AccessibilityID.swift
+    dependencies:
+      - package: Watchword
+        product: WatchwordAutoFill
+      - package: Watchword
+        product: WatchwordMatching
+      - package: Watchword
+        product: WatchwordPlatform
+      - package: Watchword
+        product: WatchwordPresentation
     info:
       path: AutoFill/Info-iOS.plist
       properties:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         CFBundleDisplayName: Watchword
+        WatchwordAppGroup: $(WATCHWORD_APP_GROUP_IOS)
+        WatchwordKeychainGroup: $(WATCHWORD_KEYCHAIN_GROUP)
+        # Quick unlock asks for Face ID in the extension's own process.
+        NSFaceIDUsageDescription: Watchword uses Face ID to unlock your vault without typing your account password.
         NSExtension:
           NSExtensionPointIdentifier: com.apple.authentication-services-credential-provider-ui
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).CredentialProviderViewController
@@ -201,12 +220,25 @@ targets:
     sources:
       - path: AutoFill
         excludes: ["*.plist", "*.entitlements"]
+      - path: AutoFillUI
+      - path: Shared/AccessibilityID.swift
+    dependencies:
+      - package: Watchword
+        product: WatchwordAutoFill
+      - package: Watchword
+        product: WatchwordMatching
+      - package: Watchword
+        product: WatchwordPlatform
+      - package: Watchword
+        product: WatchwordPresentation
     info:
       path: AutoFill/Info-macOS.plist
       properties:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         CFBundleDisplayName: Watchword
+        WatchwordAppGroup: $(WATCHWORD_APP_GROUP_MACOS)
+        WatchwordKeychainGroup: $(WATCHWORD_KEYCHAIN_GROUP)
         NSExtension:
           NSExtensionPointIdentifier: com.apple.authentication-services-credential-provider-ui
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).CredentialProviderViewController

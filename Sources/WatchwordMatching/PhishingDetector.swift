@@ -127,6 +127,7 @@ public enum PhishingDetector {
         }
 
         public init(_ scopes: [ServiceScope]) {
+            PhishingDetector.PreparationMeter.note(scopes.count)
             entries = scopes.compactMap { scope in
                 guard !scope.host.isEmpty else { return nil }
                 let skeleton = PhishingDetector.skeleton(scope.host)
@@ -166,8 +167,14 @@ public enum PhishingDetector {
                 signals.insert(.punycode(punycodeLabel))
             }
 
+            let ownSite = PublicSuffix.namesAbove(hostValue)
+
             for entry in entries {
                 let scopeHost = entry.scope.host
+                // A page of the saved site itself, which the scope does not reach (an exact host, an exclusion):
+                // nothing is offered there, but it is no imitation. A tenant of a hosting suffix is not such a page.
+                if ownSite.contains(scopeHost) { continue }
+
                 if hostSkeleton == entry.skeleton {
                     signals.insert(.confusableWithSavedScope(scopeHost))
                     impersonating.insert(scopeHost)
@@ -219,8 +226,7 @@ public enum PhishingDetector {
     public static func assess(
         host: NormalizedHost, againstItemsIn items: [Item], sharedVaults: Set<UUID> = []
     ) -> PhishingAssessment {
-        guard !sharedVaults.isEmpty else { return assess(host: host, against: items.flatMap(\.scopes)) }
-        return SiteIndex(items: items, sharedVaults: sharedVaults).assess(host)
+        SiteIndex(items: items, sharedVaults: sharedVaults).assess(host)
     }
 
     /// Saved items' scopes by trust domain, prepared for comparison.
@@ -250,11 +256,13 @@ public enum PhishingDetector {
                     ownScopes.append(contentsOf: item.scopes)
                 }
             }
-            own = ScopeIndex(ownScopes)
+            let own = ScopeIndex(ownScopes)
             let order = sharedScopes.keys.sorted { $0.uuidString < $1.uuidString }
+            let shared = order.map { ScopeIndex(sharedScopes[$0] ?? []) }
+            self.own = own
+            self.shared = shared
             sharedIDs = order
-            shared = order.map { ScopeIndex(sharedScopes[$0] ?? []) }
-            everything = ScopeIndex(ownScopes + order.flatMap { sharedScopes[$0] ?? [] })
+            everything = ScopeIndex(entries: own.entries + shared.flatMap(\.entries))
         }
 
         /// How many saved scopes one assessment may compare a host with.
@@ -293,6 +301,25 @@ public enum PhishingDetector {
             if assessment.isSuspicious { return assessment }
             let vouched = zip(sharedIDs, recognising).contains { $0 == vault && $1 }
             return vouched ? .recognized : assessment
+        }
+    }
+
+    /// Counts the saved scopes prepared for comparison while a test counts: what shows that a request with many names
+    /// prepares them once, counted rather than timed. Nothing in a release build.
+    enum PreparationMeter {
+        @TaskLocal static var current: AsyncStream<Int>.Continuation?
+
+        static func note(_ scopes: Int) {
+            #if DEBUG
+                current?.yield(scopes)
+            #endif
+        }
+
+        static func counting(_ body: () async throws -> Void) async rethrows -> Int {
+            let (counts, continuation) = AsyncStream<Int>.makeStream(bufferingPolicy: .unbounded)
+            try await $current.withValue(continuation) { try await body() }
+            continuation.finish()
+            return await counts.reduce(0, +)
         }
     }
 

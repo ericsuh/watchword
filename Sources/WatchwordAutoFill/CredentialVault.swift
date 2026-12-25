@@ -57,11 +57,15 @@ public struct CredentialSnapshot: Sendable {
     public var vaults: [CredentialVaultInfo]
     /// The vault a new item is created in (the Personal vault).
     public var defaultVaultID: UUID
+    /// How many items could not be read, and so are not here. Only for an empty list to say that something may be
+    /// missing.
+    public var unreadableItems: Int
 
-    public init(items: [Item], vaults: [CredentialVaultInfo], defaultVaultID: UUID) {
+    public init(items: [Item], vaults: [CredentialVaultInfo], defaultVaultID: UUID, unreadableItems: Int = 0) {
         self.items = items
         self.vaults = vaults
         self.defaultVaultID = defaultVaultID
+        self.unreadableItems = unreadableItems
     }
 }
 

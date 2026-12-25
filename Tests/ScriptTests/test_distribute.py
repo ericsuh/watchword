@@ -210,10 +210,9 @@ def unsigned_app(platform, change=None):
     plugin = f"{inside}PlugIns/{extension}.appex/"
     group = f"{TEAM}.{BUNDLE}" if platform == "macos" else f"group.{BUNDLE}"
     both = {"CFBundleShortVersionString": VERSION, "CFBundleVersion": BUILD,
-            "CFBundleSupportedPlatforms": ["MacOSX" if platform == "macos" else "iPhoneOS"]}
-    main = {**both, "CFBundleIdentifier": BUNDLE, "CFBundleExecutable": "Watchword", "WatchwordAppGroup": group,
-            "WatchwordKeychainGroup": f"{TEAM}.{BUNDLE}.shared",
-            ENCRYPTION: False}
+            "CFBundleSupportedPlatforms": ["MacOSX" if platform == "macos" else "iPhoneOS"],
+            "WatchwordAppGroup": group, "WatchwordKeychainGroup": f"{TEAM}.{BUNDLE}.shared"}
+    main = {**both, "CFBundleIdentifier": BUNDLE, "CFBundleExecutable": "Watchword", ENCRYPTION: False}
     icon = {"CFBundleIconName": "AppIcon"}
     main.update(icon if platform == "macos" else {"CFBundleIcons": {"CFBundlePrimaryIcon": icon}})
     second = {**both, "CFBundleIdentifier": BUNDLE + ".AutoFill", "CFBundleExecutable": extension}
@@ -661,6 +660,11 @@ altool --upload-package $HERE/Watchword.ipa --api-key {KEY_ID} --api-issuer {ISS
             "other encryption": (lambda f, app, e: app.update({ENCRYPTION: True}), ENCRYPTION),
             "encryption as text": (lambda f, app, e: app.update({ENCRYPTION: "NO"}), ENCRYPTION),
             "encryption as a number": (lambda f, app, e: app.update({ENCRYPTION: 0}), ENCRYPTION),
+            "no group in the extension": (
+                lambda f, app, e: e.pop("WatchwordAppGroup"), "WatchwordAppGroup of the AutoFill extension"),
+            "another keychain group in the extension": (
+                lambda f, app, e: e.update(WatchwordKeychainGroup=f"{TEAM}.{BUNDLE}"),
+                "WatchwordKeychainGroup of the AutoFill extension"),
             "no icon's name": (lambda f, app, e: app.pop("CFBundleIconName"), "the app has no icon"),
             "no icon": (without("Contents/Resources/Assets.car"), "the app has no icon"),
             "a library": (with_file("Contents/Frameworks/libX.dylib", EXECUTABLE), "libX.dylib"),

@@ -26,7 +26,7 @@ Apple SDK boundary described in `09-cloud-sessions.md` §1.
 | 2 — local vault and unlock (done) | No | Keychain, LocalAuthentication, App Group container, PDF generation, the `Apps/` project, XCUITest, on-device QuickType |
 | 3 — sync (portable half and vault side done) | The change log, Lamport merge and multi-client simulation — done, with signing and encryption behind a port; multiple vaults, the device registry, enrolment over the transport and the automatic sync policy — done, portable, against swift-crypto; the account screens' models (`WatchwordPresentation`) | done: the production keyring in `VaultSession`, SQLite sync state, the conflict UI and its XCUITest; drafted, not yet compiled on a Mac: `CloudKitTransport`, the coordinated iCloud Drive transport, the sync driver, and the vault, device and quarantine screens with their XCUITests; open: a macOS run of those and of everything the sync-core work added, `CKSyncEngine`, sync in production builds, the manual CloudKit workflow, the Secure Enclave device-key adapter |
 | 4 — sharing (protocol core done) | The protocol core — membership chain, verified contacts, invitations, key grants, rotation plans — with real Ed25519 and HPKE through swift-crypto (ADR 0006), and its adversarial suite | the implementation that ships (CryptoKit); wiring into `VaultSession` and sync; `CKShare`, `UICloudSharingController`/`NSSharingService`, the folder-share flow; a macOS build of the sharing UI (written) |
-| 5 — AutoFill (portable core done) | The request model, TOTP, the passkey authenticator and identity planning — done, behind a vault port with fakes | AuthenticationServices, app-extension targets, `VaultSession`'s conformance, simulator and device QA |
+| 5 — AutoFill (portable core done) | The request model, TOTP, the passkey authenticator, identity planning, `VaultSession`'s conformance and the extension's screen model — done | the extension's password adapter and views compile, and their screen tests pass over a stand-in for the system's request; not run in a signed app on a device; open: every other request, identity publishing, device QA |
 | 6 — hygiene (portable core done) | HIBP clients, scheduling, strength estimator, reuse/age/2FA checks, the report and `HygieneEngine` — done; the device-local file store, tested here too | done: the `URLSession` adapter and the report UI, built and tested on macOS in CI, and the driver that runs checks in the apps; open: a run of the production wiring against the live service, a setting to turn the checks off, background-task glue, the report's snapshot tests |
 | 7 — interchange (parsers, exporters, fuzz targets, session wiring and the encrypted archive done) | Parsers, adversarial parser tests, and the fuzz targets — a better host for them; the session wiring and the encrypted archive, portable through swift-crypto; done | open: Credential Exchange on iOS 26/macOS 26, a macOS build of the screens (written) and a device check of their file protection, and a macOS run of the archive against CryptoKit and CommonCrypto |
 | 8 — hardening and release | Reading the source for external review | performance and accessibility passes, TestFlight |
@@ -547,10 +547,14 @@ VaultSession", the screen models in "Screen models: sharing", and the adversaria
   attacks every request type. That is against swift-crypto's P-256 and HMAC; the macOS matrix runs the same
   suites against CryptoKit, and until a run there passes the module is verified on Linux only.
 - Still open, all needing a Mac:
-  - the `AutoFillExtension` targets: an `ASCredentialProviderViewController` that converts each request to
-    the model's value types, shows what the outcome describes, and returns what it carries, plus the
-    `ASCredentialIdentityStore` adapter for `CredentialIdentityPublisher`. No security decision belongs in
-    it;
+  - the `AutoFillExtension` targets fill a **password** (written; `02-architecture.md` §9.3): an
+    `ASCredentialProviderViewController` that converts each request to the model's value types and returns its one
+    answer, over `AutoFillRequestModel`, which is tested on Linux. To do: a macOS build and a run of its UI tests
+    (`AutoFillRequestTests`, tour part 10), and `docs/manual-tests/autofill.md` on signed devices. No security decision
+    belongs in the adapter;
+  - next, in this order: the `ASCredentialIdentityStore` adapter for `CredentialIdentityPublisher`, on with the provider
+    and with a note in Settings (owner decision, 2026-12-25); then one-time codes, passkeys, text insertion with a
+    search for one item where no site is named, and saving;
   - `VaultSession`'s conformance to `CredentialVault` is **done** (Linux; `02-architecture.md` §9.2): the
     compare-and-swap inside the actor's `write`, `isBackedUp` from whether sync is configured, `confirmUnlocked`
     as the actor's own lock check, one ID per item across vaults, and the extension unlocking through quick
@@ -560,9 +564,12 @@ VaultSession", the screen models in "Screen models: sharing", and the adversaria
   - what makes the shared store and Keychain safe with a second process is **done** (Linux;
     `02-architecture.md` §10, "The extension's session"): the session's role, the ports that refuse writes, the
     store opened for reading, Keychain items replaced in place, and quick unlock's state read again after its
-    prompt. The Keychain part compiles on a Mac; its round trips still need a signed run. What remains is the
-    extension process itself: building that session over the App Group store and the shared Keychain access group;
-  - saving from the extension, whose session writes nothing;
+    prompt. The Keychain part compiles on a Mac; its round trips still need a signed run. The extension that
+    builds that session over the App Group store and the shared Keychain access group (`AutoFillServices`)
+    compiles, its screen tests pass over a stand-in for the system's request, and it has not run in a signed app on a
+    device;
+  - saving from the extension, whose session writes nothing. A login saved from a page is for that exact host, so one
+    saved on `example.com` is not offered on `www.example.com` (`02-architecture.md` §9.2): to be looked at again then;
   - the encrypted index record, so the extension lists without decrypting every item: deferred until N2 has been
     measured on a device (`02-architecture.md` §5);
   - on-device QA for S1 and S2, including three things only a device can answer. First, what the system
@@ -575,8 +582,9 @@ VaultSession", the screen models in "Screen models: sharing", and the adversaria
   - an owner decision the review left open: with no host named, text insertion gives only fields that are not
     secrets, which narrows F6.4 (recovery codes, security answers and PINs insert only where the system names
     the host). `ManualChoice.isInsertable` is the one place to change it;
-  - the UI tests in `04-test-plan.md` §6.7 ("no override affordance", the F11.7 confirmation in the app; the
-    confirmation's logic is tested on Linux, `AdversarialItemEditorTests`, review finding Z61).
+  - the UI test in `04-test-plan.md` §6.7 of the F11.7 confirmation in the app ("no override affordance" is written,
+    `AutoFillRequestTests`, and passes on macOS and the iOS simulator; the confirmation's logic is tested on Linux,
+    `AdversarialItemEditorTests`, review finding Z61).
 
 ## Milestone 6 — Hygiene (portable core done)
 

@@ -12,12 +12,12 @@ milestone-1 cryptographic core, milestone 2's local vault (`WatchwordStore`, `Wa
 vaults, the device registry and enrolment over the transport), whose CloudKit and iCloud Drive transports and sync driver
 are drafted in `WatchwordPlatform` but not yet compiled on a Mac nor wired into the app,
 milestone 4's sharing protocol core (`WatchwordSharing`) and its wiring into `VaultSession` and `SyncEngine`, milestone 5's portable AutoFill core
-(`WatchwordAutoFill`) short of the extension adapter, milestone 6's hygiene core (`WatchwordHygiene`), driven by the session, with its
+(`WatchwordAutoFill`) and an extension that fills a password over it (it compiles, its screen tests pass over a stand-in for the system's request, and it has not run in a signed app on a device), milestone 6's hygiene core (`WatchwordHygiene`), driven by the session, with its
 device-local file store and `URLSession` adapter, configured in the apps and run there by `BreachCheckDriver`, short of
 background glue, and milestone 7's import and export parsers (`WatchwordInterchange`),
 wired into the session with the encrypted Watchword archive, short of Credential Exchange calls; and the apps' screen
 models (`WatchwordPresentation`). `Apps/project.yml` is the XcodeGen spec for the iOS and macOS apps, their
-AutoFill extension shells and the UI tests; the generated `.xcodeproj`, Info.plists and entitlements
+AutoFill extensions and the UI tests; the generated `.xcodeproj`, Info.plists and entitlements
 are not committed. The account screens (vaults and sharing, devices, held-aside changes, the security report, import,
 export and restore) keep their logic in `WatchwordPresentation`, tested on Linux; their SwiftUI views and XCUITests are
 built and run on macOS and an iOS simulator by CI's `app-tests`.
@@ -97,7 +97,7 @@ buttons that stand in for the system file picker (a sample CSV, the last exporte
 Settings in sheets of their own, each with a Done button (`screen.done`). UI tests find elements by `AccessibilityID`
 (`Apps/Shared/AccessibilityID.swift`, compiled into the UI-test bundles too); the identifiers are stable, so rename one
 only with every test that names it. `ScreenshotTourTests` is the screenshot tour: one test per flow, its parts
-(`testTour01…` to `testTour09…`, two digits so that XCTest's order by name is their numeric order, each from a launch
+(`testTour01…` to `testTour10…`, two digits so that XCTest's order by name is their numeric order, each from a launch
 of its own with the setup its flow needs, and each under the same 600 s allowance as every other UI test), which between
 them attach a picture of each major screen (`Screens.capture("name", in: app)`, numbered in capture order within a part
 and again across the tour by `app:screenshots`, in the order of the part numbers; the app's window on macOS and the
@@ -265,7 +265,8 @@ Fifteen shipped modules, dependency-ordered, plus test support:
   `VaultSession+Interchange.swift`), `UnlockPolicy`, `AutoLockPolicy`, `ItemCodec`, `VaultMetadataCodec`, `ItemSearch`,
   `EmergencyKit`, the ports (`KeychainStore`, `BiometricGate`, `WallClock`, `DeviceKeyStore` with the software
   `KeychainDeviceKeyStore`), the AutoFill extension's role and refusing ports (`AutoFillSession.swift`: `SessionRole`,
-  `AutoFillUnlocking`, `AutoFillKeychain`, `RefusingDeviceKeyStore`), and `VaultSyncAdapter`, the production
+  `AutoFillUnlocking`, `AutoFillKeychain`, `RefusingDeviceKeyStore`, and `VaultSession.autoFillVault`, which composes
+  them), and `VaultSyncAdapter`, the production
   `SyncKeyring` and `ItemSealer`
   (`VaultSession+Sync.swift`); the session's conformance to `WatchwordAutoFill`'s `CredentialVault`
   (`VaultSession+AutoFill.swift`); and hygiene (`VaultSession+Hygiene.swift`: `HygieneSettings`, the
@@ -289,7 +290,8 @@ Fifteen shipped modules, dependency-ordered, plus test support:
   PDF, the App Group paths; `FileDeviceLocalStore` (the `DeviceLocalStore` port's files, §13.8); `URLSessionHTTPClient`
   (hygiene's `HTTPClient`); `CoordinatedFileSyncTransport` with `SyncFolderPresenter` (iCloud Drive, §7.3) and
   `CloudKitTransport` over the `CloudKitDatabase` seam (`SystemCloudKitDatabase` forwards to `CKDatabase`; §7.2);
-  `AutoSyncDriver` (the timer for `AutoSyncPolicy`, §7.9). In the package rather than `Apps/` so every CI gate covers
+  `AutoSyncDriver` (the timer for `AutoSyncPolicy`, §7.9); `AutoFillServices` (the extension's vault) and `AppBuild`
+  (the Keychain service name and version string the app and the extension share). In the package rather than `Apps/` so every CI gate covers
   them. Depends on `WatchwordKit`, `WatchwordStore`, `WatchwordSync`, `WatchwordHygiene` and `SecureMemory`.
 - **`WatchwordInterchange`** — import and export of other password managers' formats (milestone 7): `CSVReader`/
   `CSVWriter` and `PasswordCSV` (1Password and Apple Passwords CSV), `OnePUX`, `CredentialExchange` (CXF 1.0), the
@@ -299,7 +301,8 @@ Fifteen shipped modules, dependency-ordered, plus test support:
 - **`WatchwordPresentation`** — the apps' screen models: one main-actor `@Observable` model per account screen
   (`VaultsModel`, `SharedVaultModel`, `InvitationModel`, `AcceptInvitationModel`, `DevicesModel`, `QuarantineModel`,
   `HygieneModel`, `ImportModel`, `ExportModel`, `EmergencyKitModel`) over a `ScreenContext` (the session, and the
-  app's activity and lock hooks), `StagingFolder` and `StagingSweeper` (the one folder files are written into for the
+  app's activity and lock hooks), `AutoFillRequestModel` (the AutoFill extension's screen and the life of a request,
+  §9.3, over `AutoFillVault`), `StagingFolder` and `StagingSweeper` (the one folder files are written into for the
   file mover, Z80), `BreachCheckDriver` over `BreachCheckState` (runs the breach scan while unlocked, §13.8),
   `ScreenPrivacy` and `RevealedSecrets` (when revealed secrets are hidden again, F5.7, Z95), and the wording
   (`ErrorWording`, `SyncSummary`, `InterchangeWording`, `SharingCodes`). Depends on `WatchwordKit` and the modules whose
@@ -316,7 +319,7 @@ Fifteen shipped modules, dependency-ordered, plus test support:
   and records every create), and `SyncTransportContract` (the transport contract, run against every
   transport); for the band prototype `BandHousehold`, `BandTestClient`, `HostileBandTransport`, the band fakes and
   `BandTransportContract`; for AutoFill `FakeCredentialVault`, `FakeCredentialIdentityPublisher`,
-  `AutoFillHarness` and the S1 to S4 items in `AutoFillFixtures`; for hygiene `FakeHTTPClient`, which records every
+  `AutoFillHarness`, `SteppedAutoFillVault` (stopped at any one call) and the S1 to S4 items in `AutoFillFixtures`; for hygiene `FakeHTTPClient`, which records every
   request, `RecordingPwnedRangeCache`, `SimulatedPwnedPasswords`, and `HygieneSessionFixture` (a session with hygiene
   on); for sharing, with real keys, `HostileSharingStore`,
   `SimulatedMember` (the reference for the integration's sync pass, §8.8), `SharingHousehold` and `ForgedRecord`, an
@@ -817,6 +820,15 @@ An import file is hostile (adversary A7); `docs/02-architecture.md` §14 is the 
   between processes; never another, and never in the app. Four calls throw `notAvailableInAutoFill`; every other write
   is refused by the ports alone. The refusing ports are the second layer: never put the session behind them itself, and
   test the role over ports that refuse nothing (`TestVault.autoFillSession`).
+- **One request, one vault, one answer** (`AutoFillRequestModel`, §9.3). Each request opens a locked vault of its own
+  and is ended by taking its `Run` away first (`takeCurrent`), reply and all: after every `await`, check
+  `current === run` (and `run.step` where a list was involved) before touching the screen or answering, and lock the
+  vault an unlock opened too late. Lock before every answer (Cancel during an unlock alone answers first) and before any
+  screen with nothing to choose; only a list holds keys. A replaced request is never answered. No way on after a refusal,
+  no page's address or account in a description, no "recently unlocked" between requests. The extension's
+  targets are held to a list (`EXTENSION_*` in `yaml-audit.py`), and every file its sources lead to is held to imports
+  and names (`test_autofill_extension.py`): a new capability, product or import is a change to those lists, in the same
+  pull request as what answers it.
 - A Keychain item is replaced in place, never deleted first (`SystemKeychainStore.store`): the other process may read it
   in between, and "absent" means something. The update names the item's protection, which it would otherwise keep from
   the old item. Only the Local Unlock Key is deleted and added, so that it is bound to today's enrolment. A new
@@ -1248,6 +1260,16 @@ An import file is hostile (adversary A7); `docs/02-architecture.md` §14 is the 
   private to `ReleaseGate.swift`; `ReleaseGate.authorize` is its one caller and runs `AutoFillGate.authorize` (or
   `authorizeOneTimeCode`) first. A new request type reads secrets through `Authorization`'s methods, never from an
   `Item` it looked up itself, and an explicit choice by the person is authorised like any other (SEC6, F11.1).
+- **The page speaks for its site** (§9.2, "The names of a request"). A request's identifiers are read by
+  `RequestedSites` and nowhere else, and what they are offered is `VaultSnapshot.offer(on:)`, for lists, releases and
+  warnings alike: never loop over identifiers yourself. An `http` URL refuses the whole request; a URL is the only name
+  that counts; a parent after its subdomain is dropped; more than 64 names left refuse, never a cut; an unreadable name refuses if a readable one follows; among an
+  app's domains one that refuses an item it knows vetoes it, and a look-alike refuses all. The one exception is a name
+  whose only signal is `savedNameOutOfPosition` (`amazon-corp.com`), if every site it resembles is answered for by
+  another name the gate recognises: by that name's own site (no public suffix between), or another site of a login of the person's own it offers,
+  never of a shared vault's item. No confusable, near miss, mixed script or punycode is ever answered for
+  (`docs/05-anti-phishing.md` L5). Only ever narrow this: a broader name never brings back what the page's own is
+  refused. The saved sites are prepared once per snapshot (`SavedSites`): never build a look-alike index per name.
 - **No override.** Nothing releases after a refusal: no flag, no presence level, no second call (F11.4, F11.7). A
   look-alike host gets `LookAlikeWarning` in place of a list. Do not add a "fill anyway".
 - Shadowed items are neither listed nor released (owner decision, 2026-11-16: the extension has no "other accounts"

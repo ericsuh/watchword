@@ -808,8 +808,8 @@ Foundation's values (`Date`, `Data`, `URL`) stay usable in the core.
     (`Apps/Shared/AppModel.swift:82`), which gains the factory's staging.
   - **The rule**: in `Apps/`' app and extension targets (test bundles excepted), no code constructs a service of
     `WatchwordAppleServices` or `WatchwordCommonServices` except through the factory; the core's in-memory ports in the
-    `--uitest` branch, and `StagingSweeper`, a core type, are not services. The AutoFill extensions will call it when
-    they open the vault (today they are shells, `Apps/AutoFill/CredentialProviderViewController.swift`). So the
+    `--uitest` branch, and `StagingSweeper`, a core type, are not services. The AutoFill extensions will call it where
+    they open the vault (today `AutoFillServices.openVault`, `Sources/WatchwordPlatform/AutoFillServices.swift`). So the
     factory is the only constructor of `AppleFileAttributePolicy` and of `URLSessionTransport`; a shipped binary cannot
     be composed with a Linux stand-in (no Xcode target links `WatchwordLinuxServices`, D1), and the only Apple
     transport is the hardened one. `assert-portable-core.sh` (slice 4d) refuses, in `Apps/`, an initialiser call
