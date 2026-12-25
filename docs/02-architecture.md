@@ -3649,10 +3649,9 @@ What holds across all of them:
      that the gate recognises. A name answers for its own site, above and below it as far as the next public suffix
      (a tenant is not its operator), and for the other sites of the person's own logins it offers (one login for
      `amazon.com` and `amazon.co.uk`). An item of a shared vault answers for no other site: a member could scope it
-     to any two. A confusable, a near miss, a mixed script and punycode are never answered for, where
-     `PhishingDetector` sees one. It misses two forms today: with a login for `amazon.com`, `www.amaz0n.com` and
-     `amaz0n.net` (another host or suffix) and `amaz0n-login.com` (out of position) are taken for nothing in
-     particular, and refuse nothing. The price is in `05-anti-phishing.md` (L5).
+     to any two. A confusable of a saved name is never answered for, wherever it stands (`www.amaz0n.com`,
+     `amaz0n-corp.com`), nor is a mixed script, punycode or a near miss, though a near miss out of position
+     (`amazom-corp.com`) gives no signal. The price is in `05-anti-phishing.md` (L5).
 - **Only `https` pages (F6.9).** A page loaded over plain `http` gets nothing: a list is
   `refused(.gate(.insecurePage))`, whatever else the request names; a password, code or text is
   refused even when chosen, no login is saved from it, and no password is generated for it. The gate

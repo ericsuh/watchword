@@ -1397,7 +1397,13 @@ Four invariants to preserve when touching this module:
 matches, the UI shows nothing, and the person types the password by hand. It turns that silence into
 `PhishingAssessment.suspicious` (visual-skeleton confusables, mixed script, punycode, bounded edit
 distance, saved label out of registrable position). `FillRefusal` carries the assessment so the UI can
-explain itself. See `docs/05-anti-phishing.md`.
+explain itself. A saved name spelled otherwise (equal once folded, different as written) is a confusable wherever it
+stands in the host, so compare names both ways, and find a host's name before folding it: folding first moves the public
+suffix. What is looked for out of position must be a name and not a word ordinary hosts hold, or one member's scope
+makes them all warn (`SoughtName`, `commonWords`, `spellings`): never search the top-level domain, never take a
+registry's word in the host (`registryWords`) for another spelling, and let a shared vault's scope speak neither by an
+operator's name in the public suffix nor by a common name's domain at a host's end or hyphenated. See
+`docs/05-anti-phishing.md`.
 
 `PublicSuffix` is a deliberately small embedded list, not the full PSL — adopting the ~14,000-entry
 file is a supply-chain decision with an open ADR. Don't expand it into a de facto PSL; add the

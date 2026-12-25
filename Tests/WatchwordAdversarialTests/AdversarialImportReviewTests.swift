@@ -74,19 +74,22 @@ extension AdversarialSessionInterchangeTests {
     /// saved, so there was no concern. The item then filled on `amaz0n.com`, and so did every later password the
     /// person saved to it from `amazon.com`. Now each host is also compared with the entry's other hosts, for
     /// resemblance only (they vouch for nothing), bounded by the 32 URLs an entry may have.
-    @Test("a look-alike beside its original in one entry needs a decision")
-    func lookAlikeWithinOneEntry() async throws {
+    /// One with a label before it, or under another suffix, was still taken for a regional sibling.
+    @Test(
+        "a look-alike beside its original in one entry needs a decision",
+        arguments: ["amaz0n.com", "login.amaz0n.com", "amaz0n.net"])
+    func lookAlikeWithinOneEntry(lookAlike: String) async throws {
         let (vault, personal) = try await Self.vault()
         let file = Self.onePUX([
-            ("Amazon", "active", ["https://amazon.com/", "https://amaz0n.com/"]),
+            ("Amazon", "active", ["https://amazon.com/", "https://\(lookAlike)/"]),
             ("Shop", "active", ["https://shop.example/", "https://www.shop.example/"]),
         ])
         let preview = try await vault.session.previewImport(file, format: .onePUX, into: personal)
         #expect(preview.concerns.count == 1, "\(preview.concerns)")
         let concern = try #require(preview.concerns.first)
         #expect(concern.importedID == preview.entries.first?.id)
-        #expect(Set(concern.lookAlikeHosts.map(\.host)) == ["amazon.com", "amaz0n.com"])
-        #expect(concern.lookAlikeHosts.first { $0.host == "amaz0n.com" }?.resembles == ["amazon.com"])
+        #expect(Set(concern.lookAlikeHosts.map(\.host)) == ["amazon.com", lookAlike])
+        #expect(concern.lookAlikeHosts.first { $0.host == lookAlike }?.resembles == ["amazon.com"])
         #expect(InterchangeLimits.standard.maximumURLsPerItem <= 32, "the pairwise comparison is bounded")
     }
 }

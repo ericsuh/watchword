@@ -359,6 +359,28 @@ def named_in_swift(source):
     return found
 
 
+# The one string that holds the word and names no document: a line of words that many hosts hold (`docs.example.com`).
+# The check stands for "nothing the Mac jobs build or run opens a document", and a word in that list opens none. A file
+# and a whole line (its indentation aside), allowed once, so that every other line of that file is still refused.
+WORD_LINES = (
+    ("Sources/WatchwordMatching/PhishingDetector.swift",
+     "developer developers digital direct docs download downloads email event events file files forum forums gateway"),
+)
+
+
+def documents_named(sources, allowed=WORD_LINES):
+    """What is wrong in `sources`, (path, text) pairs: each line that names a document and is not allowed there, and
+    each allowed line that is no longer in its file."""
+    left, wrong = list(allowed), []
+    for path, source in sources:
+        for line in (named_in_yaml if path.endswith(".yml") else named_in_swift)(source):
+            if (path, line.strip()) in left:
+                left.remove((path, line.strip()))
+            else:
+                wrong.append(f"{path}: {line.strip()}")
+    return wrong + [f"stale: {path}: {line}" for path, line in left]
+
+
 class DocumentsAloneTests(unittest.TestCase):
     """A pull request that changes documents alone may leave the Mac jobs out, because nothing they build or run reads
     one. (The script tests read some, and run on every pull request, on Linux.)"""
@@ -372,10 +394,29 @@ class DocumentsAloneTests(unittest.TestCase):
                 below[:] = [name for name in below if name != ".build"]
                 files += [os.path.join(directory, name) for name in names if name.endswith(".swift")]
         self.assertGreater(len(files), 400)
+        sources = []
         for name in files:
             with open(name, encoding="utf-8") as handle:
-                found = (named_in_yaml if name.endswith(".yml") else named_in_swift)(handle.read())
-            self.assertEqual(found, [], os.path.relpath(name, support.ROOT))
+                sources.append((os.path.relpath(name, support.ROOT), handle.read()))
+        self.assertEqual(documents_named(sources), [])
+
+    def test_the_word_list_is_allowed_in_its_own_file_alone(self):
+        (path, line), = WORD_LINES
+        listed = f'let words = """\n    {line}\n    """\n'
+        self.assertEqual(documents_named([(path, listed)]), [])
+        stale = f"stale: {path}: {line}"
+        for sources, wrong in (
+            ([("Sources/Other.swift", listed)], [f"Sources/Other.swift: {line}", stale]),
+            ([(path, listed), ("Tests/A.swift", listed)], [f"Tests/A.swift: {line}"]),
+            ([(path, listed + 'open("docs/a.md")\n')], [f'{path}: open("docs/a.md")']),
+            ([(path, listed + listed)], [f"{path}: {line}"]),
+            ([(path, listed.replace(line, line + " hosting"))], [f"{path}: {line} hosting", stale]),
+            ([(path, listed.replace("docs ", ""))], [stale]),
+            ([(path, f"// {line}\n")], [stale]),
+            ([], [stale]),
+        ):
+            with self.subTest(sources=sources):
+                self.assertEqual(documents_named(sources), wrong)
 
     def test_what_counts_as_a_string_that_names_one(self):
         for line in ('let a = "docs/x.md"', 'let a = root + "/docs"', 'path("docs", "x.md")', 'let a = "README.md"',

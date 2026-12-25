@@ -432,7 +432,7 @@ struct AutoFillRequestModelTests {
             return
         }
         #expect(warning.host == "amaz0n.com")
-        #expect(warning.resembles == ["amazon.com"])
+        #expect(warning.resembles == Fixtures.amazonHosts)
         #expect(!warning.explanation.isEmpty)
         #expect(await !vault.isUnlocked)
         await model.cancel().value

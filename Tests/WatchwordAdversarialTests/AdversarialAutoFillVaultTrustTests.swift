@@ -191,6 +191,56 @@ extension AdversarialAutoFillRequestTests {
         #expect(candidates.map(\.title) == ["Bank", "Bank"])
     }
 
+    /// Threat: A4 breaks AutoFill for the others with one item of a shared vault. Its host's name is a word that
+    /// ordinary hosts hold, as written or folded, or a hosting operator's. The person's own login was refused in an app
+    /// that names a second domain, another shared vault's login was refused on its own site, and adding any such host
+    /// asked for a confirmation. So did an odd spelling of a word a country's registry registers names under.
+    @Test(
+        "one member's scope does not refuse the person's logins, another vault's, or a new host",
+        arguments: AdversarialPhishingTests.commonScopes
+            + ["zendesk.com", "c0.example", "0rg.example", "online.de", "shop.com", "contact.us"])
+    func memberScopeRefusesNoClassOfHosts(planted: String) async throws {
+        let otherVault = Fixtures.id(990)
+        let household = [Fixtures.sharedVaultID: Fixtures.sharedVaultName, otherVault: "Club"]
+        let member = Self.login(
+            91, vault: Fixtures.sharedVaultID, title: "Planted",
+            scope: ServiceScope(host: planted, includeSubdomains: false), userName: "m", password: "member")
+        let own = Self.login(
+            92, vault: Fixtures.vaultID, title: "Garden", scope: ServiceScope(host: "garden.com"), userName: "me",
+            password: "own")
+        let hosts = [
+            "www.orchid.com", "login.orchid.net", "mail.orchid.org", "shop.orchid.eu", "orchid.info",
+            "cloud.orchid.online", "orchid.zendesk.com", "orchid.co.id", "www.orchid.com.vn", "orchid.org.pk",
+            "orchid-online.de", "orchid-shop.com", "contact-us.orchid.net",
+        ]
+        let club = hosts.enumerated().map { index, host in
+            Self.login(
+                93 + index, vault: otherVault, title: host, scope: ServiceScope(host: host), userName: "club",
+                password: "club")
+        }
+        let model = AutoFillHarness(items: [member, own] + club, sharedVaults: household).model
+        for host in hosts {
+            guard case .list(let list) = await model.credentialList(for: [Fixtures.domain(host)]) else {
+                Issue.record("\(host) is refused beside a member's \(planted)")
+                continue
+            }
+            #expect(list.passwords.map(\.title) == [host])
+        }
+        let app = [
+            "garden.com", "gardencdn.com", "login.gardencdn.net", "garden-shop.info", "garden.co.id", "garden.com.vn",
+        ].map(Fixtures.domain)
+        guard case .list(let list) = await model.credentialList(for: app) else {
+            Issue.record("the app is refused beside a member's \(planted)")
+            return
+        }
+        #expect(list.passwords.map(\.title) == ["Garden"])
+
+        let sites = SavedSites(stored: [member, own], ownVaults: [Fixtures.vaultID]).prepared()
+        for host in hosts {
+            #expect(sites.standing(ofNewHost: host, inVault: Fixtures.vaultID) == .ordinary, "\(host)")
+        }
+    }
+
     /// Threat: A4 working with A6, or an honest member who was phished into adding a host. The victim's own vault
     /// holds `amazon.com`. A scope for a look-alike host in the shared vault made that host "recognised": the
     /// look-alike warning went away and the extension offered the shared item there, vouching for the page, after
@@ -199,7 +249,7 @@ extension AdversarialAutoFillRequestTests {
     /// listed, released, published or silently saved there, until the person scopes an item of their own to the host.
     @Test(
         "a member's scope does not vouch for a look-alike of a site the person saved themselves",
-        arguments: ["amaz0n.com", "arnazon.com", "amazon.com.evil.example"])
+        arguments: ["amaz0n.com", "arnazon.com", "www.amaz0n.com", "amaz0n.net", "amazon.com.evil.example"])
     func memberScopeDoesNotVouchForALookAlike(lookAlike: String) async throws {
         var planted = Self.login(
             67, vault: Fixtures.sharedVaultID, title: "Amazon", scope: ServiceScope(host: lookAlike),

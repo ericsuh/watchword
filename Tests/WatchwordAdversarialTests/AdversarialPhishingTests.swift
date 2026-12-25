@@ -46,6 +46,9 @@ struct AdversarialPhishingTests {
         "xn--mazon-1nf.com",  // punycode homograph
         "firstbank.co.uk.evil.example",
         "firstbamk.co.uk",
+        // The confusables again, under another host or suffix, or out of position.
+        "www.amaz0n.com", "amaz0n.net", "www.\u{0430}mazon.co.uk", "firstb4nk.example",
+        "amaz0n-login.example", "login.arnazon.com.evil.example",
     ]
 
     @Test("no credential is offered on an impersonating host", arguments: impersonatingHosts)
@@ -91,7 +94,8 @@ struct AdversarialPhishingTests {
         arguments: [
             "arnazon.com", "amaz0n.com", "\u{0430}mazon.com", "amazon.com.evil.example",
             "secure-amazon.example", "amazon-login.example", "amazom.com",
-            "firstbank.co.uk.evil.example", "firstbamk.co.uk",
+            "firstbank.co.uk.evil.example", "firstbamk.co.uk", "www.amaz0n.com", "amaz0n.net",
+            "www.\u{0430}mazon.co.uk", "firstb4nk.example", "amaz0n-login.example", "login.arnazon.com.evil.example",
         ])
     func namesTheImitatedSite(_ value: String) throws {
         let assessment = PhishingDetector.assess(host: try Self.host(value), against: Self.scopes)
@@ -219,6 +223,205 @@ struct AdversarialPhishingTests {
         #expect(!assessment.isSuspicious, "\(value) produced a false phishing warning")
     }
 
+    /// Threat: A6 misspells a saved name and puts it anywhere but in the saved host's own place: below `www.`, under
+    /// another suffix, or in a label beside its own domain. Each was taken for the site's regional sibling, or for
+    /// nothing, since the names were compared folded, or not folded at all. Spelled as saved, a name keeps the rules it
+    /// had: quiet under another suffix.
+    @Test("a saved name spelled otherwise is a confusable wherever it stands")
+    func confusableNameAnywhere() throws {
+        for (saved, pages) in [
+            (
+                "amazon.com",
+                ["www.amaz0n.com", "login.amaz0n.com", "amaz0n.co.uk", "signin.amaz0n.net", "www.amazón.com"]
+            ),
+            ("amazon.com", ["amaz0n-login.com", "login-amaz0n.net", "amaz0n.com.evil.test", "amazon.amaz0n.test"]),
+            ("paypal.com", ["www.paypa1.com", "paypa1.de"]), ("signin.aws.amazon.com", ["amaz0n.com"]),
+            // A hyphenated name, and one too short to be looked for out of position.
+            ("first-bank.com", ["www.first-b4nk.com"]), ("bbc.com", ["www.8bc.com", "8bc.de"]),
+            ("ebay.com", ["eb4y-login.example"]),
+            // The name is found before it is folded: folded, these would be tenants of the site.
+            ("wordpress.com", ["login.w0rdpress.com"]), ("web.app", ["login.we6.app"]),
+            // Two real sites. The person has no login for the first, and it is not the one they saved.
+            ("muller.com", ["www.müller.de", "müller.com"]), ("modem.com", ["modern.de"]),
+        ] {
+            for page in pages {
+                let assessment = PhishingDetector.assess(
+                    host: try Self.host(page), against: [ServiceScope(host: saved)])
+                guard case .suspicious(let signals, let impersonating) = assessment else {
+                    Issue.record("\(page) beside \(saved): \(assessment)")
+                    continue
+                }
+                #expect(signals.contains(.confusableWithSavedScope(saved)) && impersonating == [saved], "\(page)")
+            }
+        }
+        for (saved, page) in [
+            ("amaz0n.com", "www.amaz0n.de"), ("müller.de", "www.müller.com"), ("modern.com", "modern.de"),
+            ("bbc.com", "8bc-club.org"), ("one.s3.amazonaws.com", "two.s3.amazonaws.com"),
+            ("one.s3.amazonaws.com", "amazonaws.de"),
+        ] {
+            let assessment = PhishingDetector.assess(host: try Self.host(page), against: [ServiceScope(host: saved)])
+            #expect(assessment == .unrecognized, "\(page) beside \(saved)")
+        }
+    }
+
+    /// Whether `page` warns beside a login for `saved`, the person's own or a member's.
+    static func warns(_ page: String, beside saved: String, shared: Bool = false) throws -> Bool {
+        let item = Item(
+            vaultID: vault, title: "Saved", scopes: [ServiceScope(host: saved, includeSubdomains: false)], fields: [])
+        return PhishingDetector.assess(
+            host: try host(page), againstItemsIn: [item], sharedVaults: shared ? [vault] : []
+        ).isSuspicious
+    }
+
+    /// Threat: A6 with the name of a site whose name has a hyphen, or is a word many hosts hold. Names were compared
+    /// part by part, so `t-mobile` was found nowhere; and a common word is looked for with its suffix.
+    @Test("a hyphenated or common saved name is found out of position, and not in its firm's own sites")
+    func wholeNameOutOfPosition() throws {
+        for (saved, page) in [
+            ("t-mobile.com", "t-mobile.com.evil.test"), ("t-mobile.com", "my-t-mobile.net"),
+            ("t-mobile.com", "t-m0bile.com.evil.test"), ("mail.ru", "mail.ru.evil.test"),
+            ("login.gov", "l0gin.gov.evil.test"), ("login.gov", "secure-login.gov.test"),
+            // A tenant's page under the operator's name (review finding Z79).
+            ("zendesk.com", "garden.zendesk.com"), ("1337.com", "1337-login.net"),
+            ("a-b-c-d-e-f-g-h.com", "a-b-c-d-e-f-g-h.com.evil.test"),
+            // A common name's domain with hyphens for dots.
+            ("login.gov", "login-gov.com"), ("mail.ru", "www.mail-ru.com"), ("mobile.de", "my-mobile-de.net"),
+            ("login.gov", "l0gin-gov.us"), ("internal.gov", "internal-gov.com"), ("mail.co.uk", "mail-co-uk.com"),
+            ("mail.co.uk", "mail.co.uk.evil.test"),
+        ] {
+            #expect(try Self.warns(page, beside: saved), "\(page) beside \(saved)")
+        }
+        for (saved, page) in [
+            ("t-mobile.com", "t-mobile.cz"), ("t-mobile.com", "mobile.garden.net"),
+            ("coca-cola.com", "jobs.coca-cola.de"), ("coca-cola.com", "coca-cola.zendesk.com"),
+            ("mail.ru", "mail.garden.net"), ("login.gov", "login.garden.net"), ("bbc.com", "bbc-club.org"),
+            // The whole public suffix is part of a common name's domain.
+            ("mail.co.uk", "www.garden.co.uk"), ("login.gov", "login-garden.gov"),
+            // A number is not a word, and nine parts are more than are looked for.
+            ("seat.com", "5347.garden.net"), ("a-b-c-d-e-f-g-h-i.com", "a-b-c-d-e-f-g-h-i.com.evil.test"),
+        ] {
+            #expect(try !Self.warns(page, beside: saved), "\(page) beside \(saved)")
+        }
+        // Spelled as saved, only its place is wrong, and an app that also names the real site answers for that.
+        let hyphenated = PhishingDetector.assess(
+            host: try Self.host("login-gov.com"),
+            against: [ServiceScope(host: "login.gov", includeSubdomains: false)])
+        guard case .suspicious(let signals, _) = hyphenated else {
+            Issue.record("login-gov.com did not warn")
+            return
+        }
+        let isOnlyOutOfPosition = signals.allSatisfy { if case .savedNameOutOfPosition = $0 { true } else { false } }
+        #expect(!signals.isEmpty && isOnlyOutOfPosition, "\(signals)")
+    }
+
+    /// What A4, a member of a shared vault, may scope an item to so that its name, as written or folded, is a word
+    /// that ordinary hosts hold: `corn` folds to `com`, `vvvvvv` to `www`, `rnail` to `mail`.
+    static let commonScopes = [
+        "corn.example", "vvvvvv.example", "rnail.example", "mail.example", "l0gin.example", "login.example",
+        "5hop.example", "shop.example", "info.example", "0nline.example", "online.example", "c1oud.example",
+        "intemal.example", "travel.example", "dental.example",
+    ]
+    static let ordinaryPages = [
+        "www.garden.com", "mail.garden.com", "login.garden.com.au", "garden-login.net", "shop.garden.org",
+        "www.garden.shop", "garden.info", "www.garden.online", "garden.cloud", "cloud.garden.eu", "garden.travel",
+        "garden.dental", "internal.garden.net",
+    ]
+
+    /// Threat: A4 saves one item, and every page of a whole class warns: the person learns to dismiss the warning, or
+    /// turns AutoFill off. The person's own login for such a site has the same effect unmeant.
+    @Test("no saved name makes a class of ordinary hosts look-alikes", arguments: commonScopes)
+    func commonWordsAreNoNames(_ saved: String) throws {
+        for page in Self.ordinaryPages {
+            #expect(try !Self.warns(page, beside: saved, shared: true), "\(page) beside a member's \(saved)")
+            #expect(try !Self.warns(page, beside: saved), "\(page) beside \(saved)")
+        }
+    }
+
+    /// Threat: the same with any word of the list, under a suffix that ordinary hosts have too. The hosts are made from
+    /// the list, so that each word in it is tried. From a member, the word's domain is not looked for at the end of a
+    /// host, where it ends a longer name (`t-online.de` beside `online.de`), nor with a hyphen (`contact-us.` beside
+    /// `contact.us`). The person's own login warns there, which is what it costs to warn on `login-gov.com`.
+    @Test(
+        "no listed word, saved as a site's name, makes the hosts that hold it look-alikes",
+        arguments: ["example", "com", "de", "us", "online", "co.uk"])
+    func everyCommonWord(under suffix: String) throws {
+        #expect(PhishingDetector.commonWords.count > 100)
+        for word in PhishingDetector.commonWords.sorted() {
+            let saved = "\(word).\(suffix)"
+            let hyphenated = saved.replacing(".", with: "-")
+            for page in ["\(word).garden.org", "garden-\(word).net", "\(word)-garden.\(suffix)"] {
+                #expect(try !Self.warns(page, beside: saved, shared: true), "\(page) beside a member's \(saved)")
+                #expect(try !Self.warns(page, beside: saved), "\(page) beside \(saved)")
+            }
+            for page in ["garden-\(saved)", "www.garden-\(saved)", "\(hyphenated).garden.org", "g-\(hyphenated).net"] {
+                #expect(try !Self.warns(page, beside: saved, shared: true), "\(page) beside a member's \(saved)")
+                #expect(try Self.warns(page, beside: saved), "\(page) beside \(saved)")
+            }
+            for shared in [true, false] {
+                #expect(try Self.warns("\(saved).evil.test", beside: saved, shared: shared), "\(saved), \(shared)")
+            }
+        }
+    }
+
+    /// Another spelling of `word` with the same skeleton.
+    static func otherSpelling(of word: String) throws -> String {
+        let spelled = PhishingDetector.confusables.keys.sorted { !$0.isASCII && $1.isASCII || $0 < $1 }.lazy
+            .compactMap { odd in
+                word.firstIndex(of: PhishingDetector.confusables[odd] ?? odd)
+                    .map { word.replacingCharacters(in: $0...$0, with: String(odd)) }
+            }
+        return try #require(spelled.first { PhishingDetector.skeleton($0) == PhishingDetector.skeleton(word) })
+    }
+
+    /// Threat: A4 scopes an item to an odd spelling of a word that a country's registry registers names under. The
+    /// embedded list of suffixes lacks most countries', so the word was taken for the name of every site there.
+    @Test(
+        "an odd spelling of a registry's word speaks against no country",
+        arguments: PhishingDetector.registryWords.sorted())
+    func registryWordsAreNoNames(_ word: String) throws {
+        // `zz` is no country's, so the list has no suffix under it.
+        for saved in [try Self.otherSpelling(of: word) + ".example", "\(word).example"] {
+            for page in ["garden.\(word).zz", "www.garden.\(word).zz"] {
+                #expect(try !Self.warns(page, beside: saved, shared: true), "\(page) beside a member's \(saved)")
+                #expect(try !Self.warns(page, beside: saved), "\(page) beside \(saved)")
+            }
+        }
+        // The word itself, spelled otherwise in the host, is no registry's.
+        let odd = try Self.otherSpelling(of: word)
+        #expect(try Self.warns("www.\(odd).net", beside: "\(word).example", shared: true))
+    }
+
+    /// The same as people meet it, and what a floor on the length of a host's name would have lost.
+    @Test("a site under a country's second level is no look-alike, and a short name still is")
+    func countriesSecondLevels() throws {
+        for (saved, page) in [
+            ("c0.example", "garden.co.id"), ("corn.example", "www.garden.com.vn"), ("0rg.example", "garden.org.pk"),
+            ("g0uv.example", "garden.gouv.ci"), ("norn.example", "garden.nom.co"),
+        ] {
+            #expect(try !Self.warns(page, beside: saved, shared: true), "\(page) beside a member's \(saved)")
+            #expect(try !Self.warns(page, beside: saved), "\(page) beside \(saved)")
+        }
+        for (saved, page) in [
+            ("bbc.com", "8bc.net"), ("bbc.com", "www.8bc.co.uk"), ("amazon.com", "amaz0n.co.id"),
+            ("taxes.gouv.fr", "fine-gouv.info"), ("taxes.gouv.fr", "fine-g0uv.info"),
+        ] {
+            #expect(try Self.warns(page, beside: saved, shared: true), "\(page) beside a member's \(saved)")
+        }
+    }
+
+    /// Threat: the same with the real site of a hosting operator, whose name stands in the public suffix of each of its
+    /// tenants. The person's own login for the operator warns there; a member's does not.
+    @Test(
+        "a member's login for a hosting operator speaks against none of its tenants",
+        arguments: zip(
+            ["zendesk.com", "github.com", "amaz0naws.com", "amazonaws.com"],
+            ["garden.zendesk.com", "someone.github.io", "garden.s3.amazonaws.com", "garden.s3.amazonaws.com"]))
+    func operatorsNameInASharedVault(_ saved: String, _ tenant: String) throws {
+        #expect(try Self.warns(tenant, beside: saved))
+        #expect(try !Self.warns(tenant, beside: saved, shared: true))
+        #expect(try Self.warns("\(saved).evil.test", beside: saved, shared: true))
+    }
+
     // MARK: - Skeleton and script machinery
 
     static let lookAlikeSpellings = [
@@ -290,6 +493,7 @@ struct AdversarialPhishingTests {
         }
         for page in [
             "example.com.evil.net", "www-example.com", "www.example.com.evil.net", "examp1e.com", "exampl.com",
+            "www.examp1e.com",
         ] {
             for scope in [exact, kept] {
                 #expect(PhishingDetector.assess(host: try Self.host(page), against: [scope]).isSuspicious, "\(page)")

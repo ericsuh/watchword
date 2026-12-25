@@ -27,7 +27,10 @@ extension AdversarialAccountScreenTests {
     /// is written until the person says yes; and a full URL, pasted whole, was never a host at all.
     @Test(
         "adding a look-alike host to an item by hand needs a confirmation that names the site and the item",
-        arguments: ["amaz0n.com", "arnazon.com", "amazon.com.evil.example", "\u{0430}mazon.com"])
+        arguments: [
+            "amaz0n.com", "arnazon.com", "www.amaz0n.com", "amaz0n-login.example", "amazon.com.evil.example",
+            "\u{0430}mazon.com",
+        ])
     func handEditedLookAlike(lookAlike: String) async throws {
         let vault = TestVault()
         try await vault.createAccount()

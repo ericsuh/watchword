@@ -141,7 +141,7 @@ Signals, each independently testable:
 
 | Signal | Catches | Example |
 | --- | --- | --- |
-| `confusableWithSavedScope` | Visual skeleton collapses onto a saved scope | `arnazon.com`, `amaz0n.com`, `аmazon.com` |
+| `confusableWithSavedScope` | Visual skeleton collapses onto a saved scope, or a name in the host onto its distinctive label, spelled otherwise | `arnazon.com`, `аmazon.com`, `www.amaz0n.net`, `amaz0n-login.example` |
 | `nearMiss` | Edit distance ≤ 2 on the distinctive label | `amazom.com`, `firstbamk.co.uk` |
 | `savedNameOutOfPosition` | Saved site's name in a label carrying no authority | `amazon.com.evil.example`, `secure-amazon.example` |
 | `mixedScript` | A single label mixing writing systems | `аmazon.com` (Cyrillic + Latin) |
@@ -151,6 +151,59 @@ The skeleton folds case, width, and diacritics, maps Cyrillic/Greek/leetspeak co
 representatives, then applies the `rn`→`m` and `vv`→`w` digraphs. Only those two digraphs: each
 extra entry raises the chance that two unrelated hosts collapse together, and a false warning
 spends credibility the real warning needs.
+
+**A saved name spelled otherwise warns wherever it stands.** Under another suffix, below `www.`, or in a label beside
+the attacker's own domain, `amaz0n` is not the regional sibling that `amazon.de` is, and must not get less of a warning
+than `amazon-login.example`. The names are compared as written and folded: the same once folded and different as written
+is the signal. Out of position a name is looked for whole, between dots and hyphens (`t-mobile.com.evil.example`), and a
+part of digits alone is a number, not a word (`5347.example.net` beside `seat.com`).
+
+**What is looked for out of position must be a name.** A saved site whose name is a word that ordinary hosts hold would
+make all of them warn. One item in a shared vault would then refuse the logins of the person's other vaults, an app
+with a second domain, and every new host in the editor (A4). So a name is looked for only if it has four characters or
+more as written and folded (`corn` folds to `com`, `vvvvvv` to `www`), and never in the top-level domain (`info`,
+`shop`). One that folds to a common word of hosts (`login`, `rnail`; `PhishingDetector.commonWords`) is looked for with
+its suffix: `mail.ru.evil.example` warns beside `mail.ru`, `mail.school.example` does not. A member's scope counts for
+less than the person's own login, or it would speak against a class of hosts: a hosting operator's name counts in its
+tenants' public suffix only from the person's own login, and so does a common name's domain at the end of a host
+(`t-online.de` beside `online.de`) or with hyphens for dots (`login-gov.com` beside `login.gov`).
+
+In the registrable position a name counts at any length (`8bc.net` beside `bbc.com`), but a registry's word is nobody's
+name. The embedded suffix list lacks most countries' second levels, so the name of `shop.co.id` is taken to be `co`,
+and one saved `c0.example` would speak against every site there. A word that registries register names under
+(`PhishingDetector.registryWords`: `co`, `com`, `gouv`), correctly spelled in the host, is therefore never another
+spelling of a saved name.
+
+Shared vaults are not simply left out of position altogether: that would silence the commonest form
+(`netflix-billing.com`) for every site a household shares, and one shared vault's guard against another (review finding
+Z60), and would leave a person's own `login.gov` warning on every `login.` page. The costs and limits:
+
+- *Two real sites can fold together.* Beside a login for `muller.com`, `www.müller.de` warns, as `müller.com` always
+  did; so does `modern.de` beside `modem.com`, and `a1.net` beside `al.com`. An accent cannot be let through:
+  `amạzon.net` is one too. The person sees the address in ASCII, the one it resembles, and that some characters only
+  look alike, which is true and accuses nobody. It happens only where no login of theirs covers the address (one saved
+  from a page covers that host alone); adding one asks once. An app that names both sites is refused until then.
+- *The list of common words is a judgement and not complete.* A member can still save a site named for a word it lacks,
+  and the hosts that hold that word warn. Words that are chiefly a site's name stay out (`live`, `office`, `booking`),
+  at that price. With a listed word, `secure-mail.example` does not warn beside `mail.ru`.
+- *A shared login for a site with a common name* does not warn on `secure-mail.ru` or `mail-ru.com` beside `mail.ru`;
+  it does on `mail.ru.evil.example`. The first is the form of every longer name (`garden-shop.com` beside `shop.com`),
+  and with a hyphen a member's `contact.us` would speak against every `contact-us.` host. The person's own login warns
+  on all three, and so on `t-online.de` beside their own `online.de`.
+- *More can follow a common name's domain in an ordinary host too*, and then a member's login warns there: under a
+  second level the suffix list lacks (`garden-bank.com.ng` beside `bank.com`), and where a label begins with a word that
+  is also a top-level domain (`mail.de-cix.net` beside `mail.de`). `mail.ru-login.com` has the second form.
+- *Second levels of few countries* (`firm`, `ind`, `shop.pl`) are not among the registries' words: an odd spelling of
+  one in a shared vault still speaks against the sites below it. Below any second level that the suffix list lacks, a
+  saved name of under four characters is not found.
+- *A government's `gouv` is looked for, spelled as saved too*, so that `fine-gouv.info` warns. A login for
+  `taxes.gouv.fr` therefore warns on every site under `gouv.qc.ca`.
+- *A shared login for a hosting operator* (`github.com`) does not warn on its tenants (`someone.github.io`); the
+  person's own does.
+- *Open: a brand as a tenant's name.* `paypal.github.io`, `paypal.weebly.com` and `amazon.s3.amazonaws.com` are quiet
+  beside the brand's own site, as the same name under another suffix. Anyone can take such a name, and real firms do
+  (`coca-cola.zendesk.com`), so warning there is a choice still to be made.
+- *Not caught:* a near miss out of position (`amazom-login.com`), and a name of more than eight parts.
 
 **A page below a saved site is not its imitation.** With a login for exactly `example.com`, or one that leaves
 `m.example.com` out, a page below `example.com` is offered nothing and is `.unrecognized`: it is that site's own page,
@@ -172,12 +225,9 @@ warns beside a saved `bandcamp.com` (review finding Z79). Two consequences:
 is. Any signal refuses the whole request with the warning, whatever else is named and in any order. The one exception is
 a name whose only signal is `savedNameOutOfPosition`, where every site it resembles is answered for by another name
 (`02-architecture.md` §9.2, "The names of a request"): a firm's second domain has that form (`amazon-corp.com`). It is
-never a misspelling or a confusable of its first, and never one that cannot be read, so nothing answers for those. That
-holds for what gives a signal. Two forms give none today: a confusable of the saved name under another host or suffix,
-and one out of position. With a login for `amazon.com`, `amaz0n.com` warns, and `www.amaz0n.com`, `amaz0n.net`,
-`amaz0n-login.com` and `amaz0n.com.evil.test` do not. The exception has a price for the other firm: `live.nbcsports.com`
-refuses NBC's app for whoever has a login for `live.com`, and so does `chess.com`, a near miss, for whoever has one for
-`chase.com`.
+never a misspelling or a confusable of its first, and never one that cannot be read, so nothing answers for those (what
+gives no signal at all is above). The exception has a price for the other firm: `live.nbcsports.com` refuses NBC's app
+for whoever has a login for `live.com`, and so does `chess.com`, a near miss, for whoever has one for `chase.com`.
 
 Two tuning decisions worth stating because they are what make the warning trustworthy:
 
@@ -185,8 +235,8 @@ Two tuning decisions worth stating because they are what make the warning trustw
   internationalised domain, because the top-level label is Latin even when the name is not
   (`амазон.com`). A label that mixes Cyrillic and Latin is the attack itself. This matches UTS #39,
   and the test that caught the original whole-host implementation is in the suite.
-- **The same name under a different public suffix is not a signal.** `amazon.de` against a saved
-  `amazon.com` is a plausible regional site, not an impersonation. Without this exception the
+- **The same name, spelled the same, under a different public suffix is not a signal.** `amazon.de` against a
+  saved `amazon.com` is a plausible regional site, not an impersonation. Without this exception the
   `savedNameOutOfPosition` check fires on every legitimate regional sibling.
 
 A suspicious host with an empty `impersonating` list (punycode or mixed script with no resemblance
