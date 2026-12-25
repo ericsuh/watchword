@@ -19,6 +19,7 @@ markers=(
   "UI test: another device"
   "Lock now (UI test)"
   "Fill a password (UI test)"
+  "Forget this device's Keychain"
 )
 # The positive control: text the app always compiles in, which the same search must find in the same binary. Without
 # it, "none of the markers" is also what a search reports of an executable it cannot read (compressed, encrypted, or

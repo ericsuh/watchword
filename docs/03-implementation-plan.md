@@ -292,6 +292,13 @@ half delivered** on a Mac; the transports are open.
   first, as review finding S49 requires), discarded only through a confirmation. XCUITests: `DeviceRevocationTests`
   and `QuarantineTests` (`04-test-plan.md` §5), with `UITestPeer` able to join, change the password and write a
   version past the UI-test launch's version-jump ceiling of 16.
+- **The trash, the Secret Key at unlock, and the editor's fields** (architecture §10, §15; the views and UI tests are
+  written, not yet built on a Mac): a **Trash** screen in Settings (what becomes of each item, Restore, Delete
+  Permanently, each of the version shown); the unlock screen asks a device that has no Secret Key for the one on the
+  Emergency Kit; and the item editor writes a value back to the field it showed. Logic in `TrashModel`, `UnlockModel`
+  and `ItemEditorForm`; the session's deletion and restore take the version shown.
+  XCUITests: `TrashTests`, `SecretKeyEntryTests`. Open: a way to take an item out of a deleted vault (it can only be
+  deleted), and the restored-device case on two devices (`manual-tests/keychain-and-device-binding.md`).
 - **Starting again after a reset** (owner decision, 2026-11-17: re-upload, "but ask the user first"; architecture
   §7.10). Portable, run on Linux:
   - *Engine.* `SyncEngine.sync(handingOn:)`: one snapshot of everything the device holds, written only on that

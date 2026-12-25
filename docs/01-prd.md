@@ -122,7 +122,10 @@ Requirement IDs are stable and referenced from the test plan.
   Moving an item to the trash asks for confirmation first, and the dialog says it is deleted
   permanently after 30 days; that confirmed action is what lets the purge run without asking again
   (F7.7). An item sync left in the trash without anyone choosing to discard it (F7.7 lists the cases)
-  is never purged; it stays until the person restores or deletes it.
+  is never purged; it stays until the person restores or deletes it. A Trash screen lists what is in the trash and
+  says of each item when it will be deleted, or that it will not be; it offers Restore, and Delete Permanently
+  behind a confirmation that says it cannot be undone and reaches every device. Both are about the version shown: an
+  item that changed since is shown again instead.
 
 ### 5.2 Vaults and organisation
 
@@ -183,6 +186,8 @@ Requirement IDs are stable and referenced from the test plan.
 - F5.1 Creating an account generates a 128-bit Secret Key on the device and shows an Emergency Kit
   (PDF with the Secret Key and a QR code) that the person must confirm they saved.
 - F5.2 Unlocking requires the account password; the Secret Key is read from the device Keychain.
+  A device that holds the vault and has no Secret Key (restored from a backup, or its passcode turned
+  off) asks for the one on the Emergency Kit at unlock, once.
   Enrolling a new device requires entering or scanning the Secret Key, or an authenticated
   device-to-device transfer.
 - F5.3 Optional quick unlock with Face ID / Touch ID / Optic ID, and on the Mac with Apple Watch,
@@ -195,11 +200,11 @@ Requirement IDs are stable and referenced from the test plan.
   the app is updated, and after the Secret Key or password changes.
 - F5.5 Auto-lock after inactivity (default 5 min on iOS, 10 min on macOS, configurable), on
   backgrounding (iOS, configurable grace period), on screen lock/sleep (macOS). Locking zeroises
-  key material and decrypted items in memory.
+  key material and decrypted items in memory. The last two also end an unlock that is under way.
 - F5.6 Clipboard copies expire (default 60 s) and use the "local only"/expiry pasteboard options.
 - F5.7 Screenshots/screen recording of secret fields are discouraged on iOS by marking secure text
   fields; secrets are hidden from the app switcher snapshot. A revealed secret (a field shown, the Secret
-  Key on the Emergency Kit) is hidden again when the app stops being active or the screen starts being
+  Key on the Emergency Kit or typed at unlock) is hidden again when the app stops being active or the screen starts being
   recorded, mirrored or shared, and cannot be revealed while it is; on macOS the app's windows ask to be
   left out of screen capture (`NSWindow.sharingType = .none`), which is not promised to show a shared
   screen or a recording blank until docs/04's manual check passes on a current macOS (later versions are

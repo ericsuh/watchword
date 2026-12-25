@@ -135,6 +135,32 @@ struct RecordStoreContractTests {
         }
     }
 
+    /// Two devices can write the same version of a record: a change that must apply to one row and no other names its
+    /// writer too, on a deletion as on a write, and a mismatch changes nothing.
+    @Test("an expectation of one device's version refuses another's", arguments: StoreKind.allCases)
+    func expectationOfTheWriter(_ kind: StoreKind) async throws {
+        let store = try kind.make()
+        let row = StoreFixtures.record(version: 3)
+        try await store.commit(StoreChange(upserts: [row]))
+        for (version, device) in [(UInt64(3), StoreFixtures.vaultB), (2, row.deviceID), (4, row.deviceID)] {
+            await #expect(throws: RecordStoreError.versionConflict(recordID: row.recordID)) {
+                try await store.commit(
+                    StoreChange(
+                        conditionalDeletions: [row.key: 3],
+                        expectations: [row.key: .written(version: version, by: device)]))
+            }
+            #expect(try await store.record(row.key) == row)
+        }
+        try await store.commit(
+            StoreChange(
+                conditionalDeletions: [row.key: 3],
+                expectations: [row.key: .written(version: 3, by: row.deviceID)]))
+        #expect(try await store.record(row.key) == nil)
+        await #expect(throws: RecordStoreError.versionConflict(recordID: row.recordID)) {
+            try await store.commit(StoreChange(expectations: [row.key: .written(version: 3, by: row.deviceID)]))
+        }
+    }
+
     @Test("creating an account never overwrites an existing one", arguments: StoreKind.allCases)
     func createIsExclusive(_ kind: StoreKind) async throws {
         let store = try kind.make()

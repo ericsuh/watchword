@@ -27,6 +27,8 @@ public enum ErrorWording {
             return "That code is not one Watchword made. Copy it again, exactly as it was sent."
         case CryptoError.authenticationFailed:
             return "Incorrect password."
+        case is SecretKeyError:
+            return "That is not a complete Secret Key. Check it against your Emergency Kit, character by character."
         case KeychainError.userCancelled, is CancellationError:
             return ""
         case SyncError.syncInProgress:
@@ -35,6 +37,11 @@ public enum ErrorWording {
             return "Sync storage could not be reached. Nothing was sent."
         case RecordStoreError.versionConflict:
             return "This item changed while you were editing it. Review it and try again."
+        case is VaultStillOpening:
+            return "Watchword is still opening your vault. If it does not appear within a minute, quit Watchword and "
+                + "open it again."
+        case is AccountMadeAndLocked:
+            return "Your account was created, and Watchword locked. Unlock it to see your Emergency Kit."
         case RecordStoreError.readOnly, is AutoFillRefusal:
             return openWatchword
         default:
@@ -49,10 +56,15 @@ public enum ErrorWording {
         switch error {
         case .locked, .lockedDuringUnlock:
             return "Watchword locked. Unlock it and try again."
+        case .alreadyUnlocked:
+            return "Watchword is already unlocked."
         case .passwordTooShort(let minimum):
             return "Use at least \(minimum) characters."
         case .secretKeyMissing:
-            return "This device does not have your Secret Key. Enter it from your Emergency Kit."
+            // Asked for on the unlock screen and nowhere else (`UnlockModel`, which has its own words there): met while
+            // the vault is open when the passcode was turned off meanwhile, which takes the key off the device.
+            return "This device does not have your Secret Key any more. Lock Watchword, then unlock it with the Secret "
+                + "Key from your Emergency Kit."
         case .secretKeyForAnotherAccount:
             return "That Secret Key belongs to another account."
         case .scopeRejected:

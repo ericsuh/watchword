@@ -94,3 +94,28 @@ actor LockingStore: RecordStore {
     func commit(_ change: StoreChange) async throws { try await base.commit(change) }
     func eraseAll() async throws { await base.eraseAll() }
 }
+
+/// A record store that, once told to, refuses the next conditional deletion as one whose row changed: what a commit
+/// answers when a sync's version landed after the session read the row.
+actor ConflictingStore: RecordStore {
+    private let base = InMemoryRecordStore()
+    private var refuses = false
+
+    func refuseNextDeletion() { refuses = true }
+
+    func loadAccount() async throws -> AccountRecord? { await base.loadAccount() }
+    func record(_ key: RecordKey) async throws -> StoredRecord? { await base.record(key) }
+    func records(in vaultID: UUID, kind: EnvelopeKind) async throws -> [StoredRecord] {
+        await base.records(in: vaultID, kind: kind)
+    }
+
+    func commit(_ change: StoreChange) async throws {
+        if refuses, let key = change.conditionalDeletions.keys.first {
+            refuses = false
+            throw RecordStoreError.versionConflict(recordID: key.recordID)
+        }
+        try await base.commit(change)
+    }
+
+    func eraseAll() async throws { await base.eraseAll() }
+}

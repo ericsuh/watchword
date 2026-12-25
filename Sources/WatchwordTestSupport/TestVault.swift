@@ -180,3 +180,16 @@ public struct TestVault: Sendable {
         try await session.createAccount(password: password)
     }
 }
+
+extension VaultSession {
+    /// Deletes an item for good as it is now. For tests about something else than which version a person was shown,
+    /// which is what production code has to say (`deletePermanently(id:expecting:)`).
+    public func deletePermanently(id: UUID) async throws {
+        try await deletePermanently(id: id, expecting: ShownItemVersion(try await item(id: id)))
+    }
+
+    /// Restores an item as it is now, for the same tests.
+    public func restore(id: UUID) async throws {
+        try await restore(id: id, expecting: ShownItemVersion(try await item(id: id)))
+    }
+}

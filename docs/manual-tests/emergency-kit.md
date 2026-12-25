@@ -11,6 +11,18 @@ Steps:
    account.
 3. **Expected**: "Continue" cannot be used until "I have saved or printed my Emergency Kit" is on.
 
+### Leaving while the account is made loses nothing
+
+Steps:
+1. On an iPhone or iPad with a fresh installation, type a password twice, choose "Create account" and go to the Home
+   Screen at once. Come back.
+2. **Expected**: the unlock screen, which says "Your account was created, and Watchword locked. Unlock it to see your
+   Emergency Kit." If the kit is on screen instead, you left too late: start again with a fresh installation.
+3. Unlock with the password.
+4. **Expected**: the Emergency Kit. Acknowledge it and choose "Continue".
+5. Add an item with the "+" button.
+6. **Expected**: the editor opens, and the item is in the list once saved.
+
 ### The PDF holds what is needed to sign in on a new device, and no password
 
 Steps:

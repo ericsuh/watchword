@@ -75,7 +75,8 @@ final class SyncConflictTests: XCTestCase {
 
 extension XCUIApplication {
     /// Onboarding through to the empty vault, confirming the Emergency Kit.
-    func createAccount(password: String) {
+    @discardableResult
+    func createAccount(password: String) -> String {
         let field = secureTextFields["onboarding.password"]
         XCTAssertTrue(field.appears(within: 10))
         field.click()
@@ -83,10 +84,12 @@ extension XCUIApplication {
         let confirm = secureTextFields["onboarding.confirm"]
         confirm.click()
         confirm.enterText(password + "\n")
-        XCTAssertTrue(staticTexts["kit.secretKey"].appears(within: 30))
-        switches["kit.confirmSaved"].toggleOn()
-        buttons["kit.continue"].click()
+        let secretKey = staticTexts["kit.secretKey"]
+        XCTAssertTrue(secretKey.appears(within: 30))
+        let shown = secretKey.displayedText
+        confirmEmergencyKit()
         XCTAssertTrue(buttons["items.add"].appears(within: 10), debugDescription)
+        return shown
     }
 
     func addItem(title: String) {

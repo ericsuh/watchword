@@ -155,7 +155,10 @@ public actor VaultSession: SharesExecutor {
     /// password unlock); `nil` after a quick unlock. Only `unconfirmedEmergencyKit` reads it (Z86).
     var passwordEnteredEpoch: UInt64?
     private var lastActivity: Date?
+    /// When the app went to the background, with the vault open or an opening under way; `nil` in front.
     private var backgroundedAt: Date?
+    /// The calls now opening the vault (`beginOpening()`).
+    private var openings = 0
     /// Lamport high-water mark per vault, so one record with an absurd version cannot freeze writes elsewhere.
     var highestVersionSeen: [UUID: UInt64] = [:]
     /// Per vault, the names the latest download in this session that listed the vault found it does not merge past
@@ -335,9 +338,10 @@ public actor VaultSession: SharesExecutor {
         guard password.count >= VaultConfiguration.minimumPasswordLength else {
             throw VaultError.passwordTooShort(minimum: VaultConfiguration.minimumPasswordLength)
         }
+        let epoch = beginOpening()
+        defer { endOpening() }
         guard try await loadAccount() == nil else { throw VaultError.accountAlreadyExists }
         let now = await clock.now()
-        let epoch = lockEpoch
 
         let accountID = UUID.random(using: &random)
         // This device's key first, so that its ID can commit to the account under it (review finding Z157).
@@ -397,15 +401,13 @@ public actor VaultSession: SharesExecutor {
         account = record
         registryView = nil
         try? await writeAnchor(genesis.anchor, accountID: accountID)
-        guard epoch == lockEpoch, keys == nil else {
-            newKeys.zeroise()
-            throw VaultError.lockedDuringUnlock
-        }
+        try requireStillOpening(since: epoch, discarding: newKeys)
         install(newKeys, at: now, withPassword: true)
         try? await refreshSigningKey(account: record, keys: newKeys)
         // Which vaults are shared, read before anything picks a key for one (VaultSession+SharedMarker.swift). Last:
         // nothing after it reads `newKeys`, which a lock during the read would have zeroised.
         await loadSharedMarkersIfNeeded(force: true)
+        try requireNoLock(since: epoch)
         return kit
     }
 
@@ -474,6 +476,41 @@ public actor VaultSession: SharesExecutor {
             accountID: record.accountID, secretKey: secretKey.formatted, createdAt: record.createdAt)
     }
 
+    // MARK: - Opening the vault (docs/02-architecture.md §10, "Lock wins")
+
+    /// Begins a call that will install keys: creating the account, enrolling, both unlocks. Until `endOpening()`,
+    /// `handle(_:)` judges what happens to the device and the app as if the vault were open already, so that it does not
+    /// open behind a screen that locked meanwhile. Called before the first `await`, so that no event falls in between.
+    /// Returns the epoch the keys may be installed in.
+    func beginOpening() -> UInt64 {
+        // Whoever starts an opening is in front of the app: another window's old background is not this one's.
+        if openings == 0, keys == nil { backgroundedAt = nil }
+        openings += 1
+        return lockEpoch
+    }
+
+    func endOpening() {
+        openings -= 1
+    }
+
+    /// The last look before an opening installs `newKeys`, with no suspension in between; they are zeroised if it may
+    /// not. A lock is said first: only where none came was another opening faster (`alreadyUnlocked`).
+    func requireStillOpening(since epoch: UInt64, discarding newKeys: UnlockedKeys) throws {
+        do {
+            try requireNoLock(since: epoch)
+            guard keys == nil else { throw VaultError.alreadyUnlocked }
+        } catch {
+            newKeys.zeroise()
+            throw error
+        }
+    }
+
+    /// The last line of every opening: a lock that came after the keys were installed took them, so the vault did not
+    /// open, and the caller is told that and not "open".
+    func requireNoLock(since epoch: UInt64) throws {
+        guard epoch == lockEpoch else { throw VaultError.lockedDuringUnlock }
+    }
+
     // MARK: - Unlock (PRD F5.2)
 
     /// Unlocks with the account password and the Secret Key held in this device's Keychain. In the AutoFill extension
@@ -497,8 +534,16 @@ public actor VaultSession: SharesExecutor {
     /// Unlocks with the password and a Secret Key typed or scanned from the Emergency Kit, for a device whose
     /// Keychain does not hold it (a store restored from backup; Keychain items are device-only, ADR 0004). On
     /// success the Secret Key is saved to this device's Keychain.
-    public func unlock(password: String, secretKey text: String) async throws {
+    ///
+    /// The two must open the header this device has, or, failing that, a password change made elsewhere, as when the
+    /// key is in the Keychain: an entered key changes where the key comes from and nothing else. So
+    /// `ignoringPasswordChange` means here what it means there (docs/02-architecture.md §7.8): this device's own header
+    /// or nothing, with no candidate read.
+    public func unlock(password: String, secretKey text: String, ignoringPasswordChange: Bool = false) async throws {
         try requireAppRole()
+        // From here, not from after the reads below: a lock during those counts too.
+        let epoch = beginOpening()
+        defer { endOpening() }
         var keyText = text
         if let setup = EmergencyKit.parseSetupCode(text) {
             guard try await loadAccount()?.accountID == setup.accountID else {
@@ -508,14 +553,19 @@ public actor VaultSession: SharesExecutor {
         }
         let secretKey = try SecretKey(parsing: keyText)
         defer { secretKey.zeroise() }
-        try await unlock(password: password, enteredSecretKey: secretKey, ignoringPasswordChange: false)
+        try await unlock(
+            password: password, enteredSecretKey: secretKey, ignoringPasswordChange: ignoringPasswordChange,
+            since: epoch)
     }
 
-    private func unlock(password: String, enteredSecretKey: SecretKey?, ignoringPasswordChange: Bool)
-        async throws
-    {
+    /// `began` is the epoch in which the person's call began, where something was awaited before this.
+    private func unlock(
+        password: String, enteredSecretKey: SecretKey?, ignoringPasswordChange: Bool, since began: UInt64? = nil
+    ) async throws {
         guard keys == nil else { throw VaultError.alreadyUnlocked }
-        let epoch = lockEpoch
+        let opening = beginOpening()
+        defer { endOpening() }
+        let epoch = began ?? opening
         guard var record = try await loadAccount() else { throw VaultError.noAccount }
 
         let secretKey: SecretKey
@@ -531,7 +581,7 @@ public actor VaultSession: SharesExecutor {
 
         let opened = try await openAccount(
             password: password, secretKey: secretKey, account: record,
-            ignoringPasswordChange: ignoringPasswordChange)
+            ignoringPasswordChange: ignoringPasswordChange, since: epoch)
         record = opened.account
         let unlockKey = opened.unlockKey
         let newKeys: UnlockedKeys
@@ -557,12 +607,12 @@ public actor VaultSession: SharesExecutor {
                 secretKey.bytes.extracting(0..<SecretKey.byteCount), for: .secretKey(accountID: record.accountID))
         }
         let now = await clock.now()
-        guard epoch == lockEpoch, keys == nil else {
-            newKeys.zeroise()
-            throw VaultError.lockedDuringUnlock
-        }
+        try requireStillOpening(since: epoch, discarding: newKeys)
         install(newKeys, at: now, withPassword: true)
-        guard configuration.role == .app else { return await loadSharedMarkersIfNeeded(force: true) }
+        guard configuration.role == .app else {
+            await loadSharedMarkersIfNeeded(force: true)
+            return try requireNoLock(since: epoch)
+        }
         // Best effort: a Keychain hiccup here must not turn a correct password into a failed unlock.
         try? await refreshQuickUnlock(after: now, account: record)
         try? await refreshSigningKey(account: record, keys: newKeys)
@@ -586,6 +636,7 @@ public actor VaultSession: SharesExecutor {
         // The chain rows a restore's move could not write without sharing configured (Z222).
         if let account = try? await loadAccount() { await backfillRestoredChains(account: account, since: epoch) }
         try? await purgeExpiredTrash()
+        try requireNoLock(since: epoch)
     }
 
     /// Derives the AUK and opens the keyset: under the header this device has, and only if the password does not
@@ -600,11 +651,18 @@ public actor VaultSession: SharesExecutor {
     /// a pending change gets one attempt, on its newest header; a change that branches off *before* the credentials
     /// this device follows is not tried from the lock screen at all (`followPasswordChange`).
     private func openAccount(
-        password: String, secretKey: SecretKey, account record: AccountRecord, ignoringPasswordChange: Bool
+        password: String, secretKey: SecretKey, account record: AccountRecord, ignoringPasswordChange: Bool,
+        since epoch: UInt64
     ) async throws -> (unlockKey: EncryptionKey, keyset: Keyset, account: AccountRecord) {
-        let epoch = lockEpoch
         do {
-            let unlockKey = try deriveUnlockKey(password: password, secretKey: secretKey, account: record)
+            // A count tampered with is refused here, with nothing begun (SEC5, SEC9).
+            try record.kdf.validate()
+            // Off the actor, so that a lock during it takes effect at once and does not wait for it.
+            let derived = await awayFromSession(
+                .unlockDerivation, unlessLockedSince: epoch, discarding: { try? $0.get().zeroise() },
+                { Result { try Self.deriveUnlockKey(password: password, secretKey: secretKey, account: record) } })
+            guard let derived else { throw VaultError.lockedDuringUnlock }
+            let unlockKey = try derived.get()
             let keyset: Keyset
             do {
                 keyset = try unwrapKeyset(unlockKey: unlockKey, account: record)
@@ -836,7 +894,8 @@ public actor VaultSession: SharesExecutor {
     /// step is a boolean; each is a key that only the previous step can produce.
     public func quickUnlock(prompt: String = "Unlock Watchword") async throws {
         guard keys == nil else { throw VaultError.alreadyUnlocked }
-        let epoch = lockEpoch
+        let epoch = beginOpening()
+        defer { endOpening() }
         guard let record = try await loadAccount() else { throw VaultError.noAccount }
         let accountID = record.accountID
         guard try await loadQuickUnlockState(accountID: accountID) != nil else {
@@ -884,11 +943,17 @@ public actor VaultSession: SharesExecutor {
         // present a face until the prompt was about to give up, kill the app, and start again without limit. The
         // price is that a crash or a kill during the prompt counts as a failed attempt, and three send the person
         // back to the password.
+        //
+        // A lock that came before this shows no prompt and counts nothing. One that comes while the count is written
+        // shows none either, and that attempt stays counted: taken back, it could take another's with it, since the
+        // state is shared and read before it is written.
+        try requireNoLock(since: epoch)
         state.failedAttempts += 1
         // Gone since it was read (quick unlock turned off, or the account erased): nothing is counted and no prompt shown.
         guard try await replaceQuickUnlockState(state, accountID: accountID) else {
             throw VaultError.quickUnlockRefused(.notEnabled)
         }
+        try requireNoLock(since: epoch)
         let releasedKey: SecureBytes?
         do {
             releasedKey = try await keychain.read(.quickUnlockKey(accountID: accountID), prompt: prompt)
@@ -961,17 +1026,20 @@ public actor VaultSession: SharesExecutor {
         // the store, not of the registry evaluated before the prompt: the other process commits the entries first and
         // names them in the anchor afterwards. The last thing awaited before the keys are installed.
         invalidateRegistry()
+        // The prompt can have been up for longer than the idle timeout, and the event that follows it must not find the
+        // vault idle since before it.
+        let openedAt = await clock.now()
         if await passwordChangePending(record) {
             newKeys.zeroise()
             try await suspendQuickUnlock(accountID: accountID, forget: false)
             throw VaultError.quickUnlockRefused(.credentialsChanged)
         }
-        guard epoch == lockEpoch, keys == nil else {
-            newKeys.zeroise()
-            throw VaultError.lockedDuringUnlock
+        try requireStillOpening(since: epoch, discarding: newKeys)
+        install(newKeys, at: openedAt, withPassword: false)
+        guard configuration.role == .app else {
+            await loadSharedMarkersIfNeeded(force: true)
+            return try requireNoLock(since: epoch)
         }
-        install(newKeys, at: now, withPassword: false)
-        guard configuration.role == .app else { return await loadSharedMarkersIfNeeded(force: true) }
         try? await refreshSigningKey(account: record, keys: newKeys)
         do {
             try await reconcileAccountObjects(account: record, keys: newKeys)
@@ -988,10 +1056,17 @@ public actor VaultSession: SharesExecutor {
         // Personal one is held closed.
         await loadSharedMarkersIfNeeded(force: true)
         if let account = try? await loadAccount() { await backfillRestoredChains(account: account, since: epoch) }
+        try requireNoLock(since: epoch)
     }
 
     /// Derives AUK. `KDFParameters.validate()` runs inside, before any work (SEC5, SEC9).
     func deriveUnlockKey(password: String, secretKey: SecretKey, account: AccountRecord) throws
+        -> EncryptionKey
+    {
+        try Self.deriveUnlockKey(password: password, secretKey: secretKey, account: account)
+    }
+
+    nonisolated static func deriveUnlockKey(password: String, secretKey: SecretKey, account: AccountRecord) throws
         -> EncryptionKey
     {
         try TwoSecretKeyDerivation.accountUnlockKey(
@@ -1086,8 +1161,8 @@ public actor VaultSession: SharesExecutor {
         passwordEnteredEpoch = withPassword ? lockEpoch : nil
         // Ledgers loaded before a lock stay loaded: the keys their vaults may use are chosen again (Z59).
         withholdUnvouchedKeys()
+        // `backgroundedAt` stays: an app that went to the background during the unlock is still there.
         lastActivity = now
-        backgroundedAt = nil
         if configuration.role == .app { startHygiene() }
     }
 
@@ -1097,6 +1172,10 @@ public actor VaultSession: SharesExecutor {
     /// hears of it, so work outside the session that must not keep what it made across a lock compares it after its
     /// awaits (review of round 11, Z188; `LockSignal.Mark`).
     public var lockCount: UInt64 { lockEpoch }
+
+    /// `lockCount`, and whether the vault is open now, in one answer: asked one after the other, a lock can come
+    /// between the two questions and be missed by both.
+    public var lockStanding: (locks: UInt64, isOpen: Bool) { (lockEpoch, keys != nil) }
 
     /// Zeroises every key. Safe to call at any time, including while another operation is in flight: that
     /// operation then fails with `locked` or `lockedDuringUnlock`.
@@ -1151,6 +1230,9 @@ public actor VaultSession: SharesExecutor {
         return nil
     }
 
+    /// The auto-lock settings, for what the locked app itself must not keep: text typed to unlock it (`UnlockModel`).
+    public nonisolated var autoLockSettings: AutoLockSettings { configuration.autoLock }
+
     /// Whether the idle timeout has passed at `now`: the next tick or action locks the vault, whatever it is. Locks
     /// nothing itself, because the app learns why the vault locked from the call that locked it. Asked before work
     /// that nobody is waiting for is started (`runHygieneStep()`).
@@ -1162,10 +1244,16 @@ public actor VaultSession: SharesExecutor {
     }
 
     /// Applies the auto-lock policy to `event`. Returns why it locked, if it did.
+    ///
+    /// An unlock under way is judged as an open vault is: an event that would lock the one locks the other, and the
+    /// unlock ends in `lockedDuringUnlock`. Only idle time does not count then: the person is at it, and the system's
+    /// biometric prompt may be up for minutes. That prompt is no event at all: it makes the app inactive, which is not
+    /// the background, and the return from it (`enteringForeground` with no background before) locks nothing.
     @discardableResult
     public func handle(_ event: AutoLockEvent) async -> LockReason? {
         let now = await clock.now()
-        guard keys != nil, let lastActivity else { return nil }
+        guard keys != nil || openings > 0 else { return nil }
+        let lastActivity = keys == nil ? now : self.lastActivity ?? now
         let reason = AutoLockPolicy.decide(
             event: event, now: now, lastActivity: lastActivity, backgroundedAt: backgroundedAt,
             settings: configuration.autoLock)
@@ -1486,6 +1574,11 @@ public actor VaultSession: SharesExecutor {
     }
 
     public func item(id: UUID) async throws -> Item {
+        try await itemAndRow(id: id).item
+    }
+
+    /// `item(id:)` with the row it was opened from.
+    private func itemAndRow(id: UUID) async throws -> (item: Item, row: StoredRecord) {
         let epoch = lockEpoch
         _ = try requireKeys()
         guard let row = try await store.record(RecordKey(recordID: id, kind: .item)) else {
@@ -1495,7 +1588,8 @@ public actor VaultSession: SharesExecutor {
         if let account = try await loadAccount(), row.vaultID != account.personalVaultID {
             inDeletedVault = try await vaultDirectory(account)[row.vaultID]?.isDeleted ?? false
         }
-        return Self.presented(try openItem(row, keys: try requireKeys(since: epoch)), inDeletedVault: inDeletedVault)
+        let item = try openItem(row, keys: try requireKeys(since: epoch))
+        return (Self.presented(item, inDeletedVault: inDeletedVault), row)
     }
 
     /// Creates or updates an item. The vault owns `createdAt`, `modifiedAt`, `version`, `history`, `trashedAt` and
@@ -1601,8 +1695,10 @@ public actor VaultSession: SharesExecutor {
         }
     }
 
-    public func restore(id: UUID) async throws {
-        try await write(id: id) { item, _, _ in
+    /// Takes an item out of the trash, if it is still as the person was shown it (`versionConflict` otherwise): one
+    /// restored or changed elsewhere since is for them to look at again.
+    public func restore(id: UUID, expecting shown: ShownItemVersion) async throws {
+        try await write(id: id, expecting: .shown(shown)) { item, _, _ in
             item.trashedAt = nil
             item.keptAfterDeletion = false
         }
@@ -1624,24 +1720,33 @@ public actor VaultSession: SharesExecutor {
         }
     }
 
-    /// Permanently deletes a trashed item. Items not in the trash are refused, so one call cannot destroy data.
+    /// Permanently deletes a trashed item, in the version the person was shown and confirmed. Items not in the trash
+    /// are refused, so one call cannot destroy data.
+    ///
+    /// **What is deleted is what was shown, or nothing** (PRD F7.7). A deletion covers everything its author had seen
+    /// (`ItemErasure`), on every device and for good, so it must not find something newer than the person did: an item
+    /// that is not `shown` any more, because a sync merged another device's edit while the question was on screen, is
+    /// refused with `versionConflict`. The row that was compared is the one the commit names, by version and writer, so
+    /// one that lands after the comparison fails the commit (`RecordStoreError.versionConflict`). There is no form of
+    /// this call without `shown`.
     ///
     /// A deletion is a write: in a shared vault it needs `writePermission` like any other (F4.5), and in one with no
     /// ledger on this device it is refused (review findings Z41, Z44). A deletion made while this account may not
     /// write would take effect here, and wait, signed, to be published the day it may.
-    public func deletePermanently(id: UUID) async throws {
-        let item = try await item(id: id)
+    public func deletePermanently(id: UUID, expecting shown: ShownItemVersion) async throws {
+        let (item, row) = try await itemAndRow(id: id)
+        try shown.check(item)
         guard item.isTrashed else { throw VaultError.itemNotTrashed(id) }
         _ = try requireKeys()
         guard let record = try await loadAccount() else { throw VaultError.noAccount }
         try await checkSharedWrite(item.vaultID, account: record)
         _ = try requireKeys()
-        // Conditional on the version just read, so a restore that lands in between is not silently undone. The item's
-        // synced scan results go with it (§13.9).
+        // The item's synced scan results go with it (§13.9).
         try await writer(for: record).commit(
             StoreChange(
                 deletions: try await scanStatusKeys(of: [id]),
-                conditionalDeletions: [RecordKey(recordID: id, kind: .item): item.version]))
+                conditionalDeletions: [row.key: row.version],
+                expectations: [row.key: .written(version: row.version, by: row.deviceID)]))
     }
 
     /// Deletes items that have been in the trash for 30 days (PRD F1.5). Run after every password unlock. Not a
@@ -1696,6 +1801,7 @@ public actor VaultSession: SharesExecutor {
         try expectation?.check(existingRow, id: id)
 
         let existing = try existingRow.map { try openItem($0, keys: keys) }
+        try expectation?.check(existing)
         guard var item = existing ?? draft else { throw VaultError.itemNotFound(id) }
         let targetVault = vaultID ?? item.vaultID
         if let existing, existing.vaultID != targetVault { throw VaultError.vaultChangeNotSupported }

@@ -1588,9 +1588,10 @@ extension VaultSession {
     package func enrol(password: String, secretKey text: String, accountID: UUID?, assigningDeviceID: UUID?)
         async throws
     {
-        guard let transport = syncSettings?.transport, keys == nil, try await loadAccount() == nil else {
-            throw VaultError.enrolmentUnavailable
-        }
+        guard let transport = syncSettings?.transport, keys == nil else { throw VaultError.enrolmentUnavailable }
+        let epoch = beginOpening()
+        defer { endOpening() }
+        guard try await loadAccount() == nil else { throw VaultError.enrolmentUnavailable }
         var keyText = text
         var named = accountID
         if let setup = EmergencyKit.parseSetupCode(text) {
@@ -1603,7 +1604,6 @@ extension VaultSession {
         guard let accountID = named else { throw VaultError.enrolmentUnavailable }
         let secretKey = try SecretKey(parsing: keyText)
         defer { secretKey.zeroise() }
-        let epoch = lockEpoch
         let now = await clock.now()
 
         // The newest headers first, a bounded number of them: each costs a key derivation.
@@ -1776,16 +1776,14 @@ extension VaultSession {
             accountID: accountID)
         let newKeys = UnlockedKeys(accountUnlockKey: unlockKey, keyset: keyset, vaultKeys: vaultKeys)
         installed = true
-        guard epoch == lockEpoch, keys == nil else {
-            newKeys.zeroise()
-            throw VaultError.lockedDuringUnlock
-        }
+        try requireStillOpening(since: epoch, discarding: newKeys)
         registryView = nil
         install(newKeys, at: now, withPassword: true)
         try? await refreshSigningKey(account: account, keys: newKeys)
         // Which vaults are shared (VaultSession+SharedMarker.swift); until this has been read, every vault but the
         // Personal one is held closed.
         await loadSharedMarkersIfNeeded(force: true)
+        try requireNoLock(since: epoch)
     }
 
     // MARK: - Account objects on the transport (docs/02-architecture.md §7.7)

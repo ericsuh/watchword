@@ -164,6 +164,63 @@ extension AdversarialAccountTests {
         }
     }
 
+    /// Threat: the same adversary, and a device that has lost its Secret Key and kept the rest of its Keychain, so that
+    /// the person types the kit's key at the lock screen. An entered key changes where the key comes from and nothing
+    /// else: without `ignoringPasswordChange` the retired password is refused as retired; with it, the password and the
+    /// key open this device's own header or nothing. No candidate is tried, neither the adversary's nor the genuine
+    /// one; the adversary's change is followed by nobody, stays pending and closes the sync as before; and a pair that
+    /// opened nothing is not saved.
+    @Test(
+        "an entered Secret Key with the change ignored opens this device as it is, and follows no change",
+        arguments: [TestVault.password, "a password of the thief's own"])
+    func enteredKeyFollowsNothing(rogue password: String) async throws {
+        let f = try await Self.fixture()
+        let b = try await f.enrolled(Self.deviceB)
+        let lost = try await f.enrolled(Self.deviceX)
+        let deviceA = try #require(await f.a.session.account?.deviceID)
+        let rogue = try await Self.rogueChange(from: lost, revoking: deviceA, passwords: [password])
+        try await f.a.session.revokeDevice(
+            Self.deviceX, password: .change(current: TestVault.password, new: Self.newPassword))
+        try await f.a.session.sync()
+        let genuine = try await f.registryView(f.a).state.credential.id
+        await Self.plant(rogue, in: f)
+        #expect(try await b.session.syncAll().account.candidateHeadersFetched == 2)
+        let before = try await f.registryView(b).state
+        await b.session.lock()
+        let item = KeychainItem.secretKey(accountID: f.accountID)
+        await b.keychain.delete(item)
+
+        await #expect(throws: VaultError.passwordChangedOnAnotherDevice) {
+            try await b.session.unlock(password: TestVault.password, secretKey: f.kit.secretKey)
+        }
+        for other in [Self.newPassword, "a password of the thief's own"] {
+            await #expect(throws: CryptoError.authenticationFailed) {
+                try await b.session.unlock(
+                    password: other, secretKey: f.kit.secretKey, ignoringPasswordChange: true)
+            }
+        }
+        #expect(await b.keychain.raw(item) == nil, "a pair that opened nothing was saved")
+        #expect(try await b.session.state() == .locked)
+        #expect(await b.session.account?.credentialGeneration == 0)
+
+        try await b.session.unlock(
+            password: TestVault.password, secretKey: f.kit.secretKey, ignoringPasswordChange: true)
+        let ignoring = try await f.registryView(b).state
+        #expect(ignoring.credential.id == before.credential.id && ignoring.credential.generation == 0)
+        #expect(Set(ignoring.pendingCredentials.map(\.id)) == [genuine, rogue.credentials[0].id])
+        for device in [deviceA, Self.deviceB, Self.deviceX] {
+            #expect(ignoring.standing(of: device) == before.standing(of: device), "the unlock moved the registry")
+        }
+        #expect(try await b.session.syncAll().awaitingNewPassword, "a pending change closes the sync as before")
+        await b.session.lock()
+
+        // The new password still reaches the genuine change, with the key this device has again.
+        try await b.session.unlock(password: Self.newPassword)
+        let after = try await f.registryView(b).state
+        #expect(after.credential.id == genuine)
+        #expect(after.standing(of: Self.deviceX) == .revoked && after.standing(of: deviceA) == .active)
+    }
+
     /// Threat: the same adversary chains changes of its own (generations 1 to 4, each under a key nobody derives and
     /// parameters of its choosing), so that their headers sort ahead of the genuine one and use up the derivations an
     /// unlock spends, and the new password reports as wrong. Each authoring device gets one attempt, so the device

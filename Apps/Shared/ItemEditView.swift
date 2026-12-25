@@ -6,27 +6,21 @@ import WatchwordPresentation
 /// Create or edit an item. Scopes are checked by the vault when saving (PRD F11.2); an over-broad host is refused
 /// there, not here, so no UI path can skip the check. A host that resembles a saved site is refused there too until
 /// the person confirms it by name (PRD F11.7): the question, which names the site and the item, comes from
-/// `ItemEditorModel`.
+/// `ItemEditorModel`. What is shown, and which field each value goes back to, is `ItemEditorForm`'s.
 struct ItemEditView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var editor: ItemEditorModel?
-    @State private var draft: Item
-    @State private var hosts: String
-    @State private var username: String
-    @State private var password: String
+    @State private var form: ItemEditorForm
 
     init(item: Item) {
-        _draft = State(initialValue: item)
-        _hosts = State(initialValue: item.scopes.map(\.host).joined(separator: ", "))
-        _username = State(initialValue: item.field(.username)?.value ?? item.field(.email)?.value ?? "")
-        _password = State(initialValue: item.field(.password)?.value ?? "")
+        _form = State(initialValue: ItemEditorForm(item))
     }
 
     var body: some View {
         NavigationStack {
             Form {
-                if let vault = model.vault(draft.vaultID) {
+                if let vault = model.vault(form.vaultID) {
                     // Where the item goes, by ownership and role, not by name alone: a member who may write can call
                     // a shared vault "Personal" (review of the account screens, finding 4).
                     Label {
@@ -41,45 +35,45 @@ struct ItemEditView: View {
                     .accessibilityElement(children: .combine)
                     .accessibilityIdentifier("edit.vault")
                 }
-                TextField("Title", text: $draft.title).accessibilityIdentifier("edit.title")
-                TextField("Websites (comma-separated)", text: $hosts)
+                TextField("Title", text: $form.title).accessibilityIdentifier("edit.title")
+                TextField("Websites (comma-separated)", text: $form.websites)
                     .autocorrectionDisabled()
                     #if os(iOS)
                         .textInputAutocapitalization(.never)
                         .keyboardType(.URL)
                     #endif
                     .accessibilityIdentifier("edit.host")
-                TextField("Username or email", text: $username)
+                TextField("Username or email", text: $form.login)
                     .autocorrectionDisabled()
                     #if os(iOS)
                         .textInputAutocapitalization(.never)
                     #endif
                     .accessibilityIdentifier("edit.username")
                 HStack {
-                    SecureField("Password", text: $password).accessibilityIdentifier("edit.password")
+                    SecureField("Password", text: $form.password).accessibilityIdentifier("edit.password")
                     Button("Generate") {
                         var generator = PasswordGenerator()
-                        password = (try? generator.generate(RandomPasswordPolicy())) ?? password
+                        form.password = (try? generator.generate(RandomPasswordPolicy())) ?? form.password
                     }
                     .accessibilityIdentifier("edit.generate")
                 }
                 // Notes are where people put recovery phrases: no autocorrection or capitalisation, so the
                 // keyboard neither learns nor rewrites them (review §Z, Z97).
-                TextField("Notes", text: $draft.notes, axis: .vertical)
+                TextField("Notes", text: $form.notes, axis: .vertical)
                     .autocorrectionDisabled()
                     #if os(iOS)
                         .textInputAutocapitalization(.never)
                     #endif
-                Toggle("Hide from AutoFill suggestions", isOn: $draft.excludedFromSuggestions)
+                Toggle("Hide from AutoFill suggestions", isOn: $form.excludedFromSuggestions)
                 ErrorText(message: model.errorMessage)
             }
             .formStyle(.grouped)
-            .navigationTitle(draft.title.isEmpty ? "New item" : draft.title)
+            .navigationTitle(form.title.isEmpty ? "New item" : form.title)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") { Task { await save(confirmed: false) } }
-                        .disabled(draft.title.isEmpty || model.isWorking)
+                        .disabled(form.title.isEmpty || model.isWorking)
                         .accessibilityIdentifier("edit.save")
                 }
             }
@@ -111,22 +105,6 @@ struct ItemEditView: View {
         guard let context = model.screenContext else { return }
         let editor = editor ?? ItemEditorModel(context: context)
         self.editor = editor
-        if await model.save(assembled(), with: editor, confirmed: confirmed) { dismiss() }
-    }
-
-    private func assembled() -> Item {
-        var item = draft
-        item.scopes = ItemEditorModel.scopes(from: hosts, keeping: item.scopes)
-        set(.username, label: "Username", value: username, in: &item)
-        set(.password, label: "Password", value: password, in: &item)
-        return item
-    }
-
-    private func set(_ kind: FieldKind, label: String, value: String, in item: inout Item) {
-        if let index = item.fields.firstIndex(where: { $0.kind == kind }) {
-            item.fields[index].value = value
-        } else if !value.isEmpty {
-            item.fields.append(Field(kind: kind, label: label, value: value))
-        }
+        if await model.save(form.item, with: editor, confirmed: confirmed) { dismiss() }
     }
 }

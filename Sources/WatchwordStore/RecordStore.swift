@@ -64,6 +64,10 @@ public enum RecordExpectation: Sendable, Hashable {
     case absent
     /// A record at exactly this version.
     case version(UInt64)
+    /// The record the device `by` wrote at this version. Two devices can write the same version of a record, and a shared
+    /// vault's take-out can put the one in the other's place without a higher number (docs/02-architecture.md §8.10),
+    /// so a change that must apply to one row and no other names its writer too.
+    case written(version: UInt64, by: UUID)
 }
 
 /// One atomic change to the store.
@@ -125,7 +129,7 @@ extension StoreChange {
     /// Checks shared by every implementation, run against the current state before anything is written.
     func validate(
         currentAccount: AccountRecord?,
-        existingVersion: (RecordKey) throws -> UInt64?
+        existing: (RecordKey) throws -> StoredRecord?
     ) throws {
         switch account {
         case .create:
@@ -140,22 +144,21 @@ extension StoreChange {
         if let expectedDeviceID, currentAccount?.deviceID != expectedDeviceID {
             throw RecordStoreError.accountVersionConflict
         }
-        for (key, expected) in conditionalDeletions where try existingVersion(key) != expected {
+        for (key, expected) in conditionalDeletions where try existing(key)?.version != expected {
             throw RecordStoreError.versionConflict(recordID: key.recordID)
         }
         for (key, expectation) in expectations {
-            let found = try existingVersion(key)
+            let found = try existing(key)
+            let holds: Bool
             switch expectation {
-            case .absent where found != nil, .version where found == nil:
-                throw RecordStoreError.versionConflict(recordID: key.recordID)
-            case .version(let expected) where found != expected:
-                throw RecordStoreError.versionConflict(recordID: key.recordID)
-            default:
-                break
+            case .absent: holds = found == nil
+            case .version(let expected): holds = found?.version == expected
+            case .written(let version, let device): holds = found?.version == version && found?.deviceID == device
             }
+            guard holds else { throw RecordStoreError.versionConflict(recordID: key.recordID) }
         }
         for record in upserts {
-            if let stored = try existingVersion(record.key), record.version <= stored {
+            if let stored = try existing(record.key)?.version, record.version <= stored {
                 throw RecordStoreError.versionRegression(
                     recordID: record.recordID, stored: stored, attempted: record.version)
             }

@@ -527,19 +527,34 @@ extension XCUIApplication {
     /// the form had been scrolled to its foot to show this device's account check; XCUITest called it hittable, the
     /// tap landed outside the sheet, and the screen never moved on (mac-run 48243340462). `.outsideForm` is for a
     /// control in no form (the unlock screen's), which the window alone judges. The control is revealed again once it
-    /// is enabled, so the tap acts on the layout after the wait.
+    /// is enabled, so the tap acts on the layout after the wait. `onShownScreen` as for `reveal`.
     func tapWhenEnabled(
         _ identifier: String, as type: XCUIElement.ElementType? = .button, at position: FormPosition,
-        file: StaticString = #filePath, line: UInt = #line
+        onShownScreen: Bool = false, file: StaticString = #filePath, line: UInt = #line
     ) {
         // A disabled control may not count as hittable, so it is only required to be there until it is enabled.
-        let target = reveal(identifier, as: type, at: position, mayBeDisabled: true, file: file, line: line)
+        let target = reveal(
+            identifier, as: type, at: position, onShownScreen: onShownScreen, mayBeDisabled: true, file: file,
+            line: line)
         if !waitUntilEnabled(target, timeout: 15) {
             failShowingHookStatus(
                 "\(identifier) stayed disabled", tree: "tap \(identifier)", target: identifier, file: file, line: line)
         }
         // In view (below the top bar too, for a form row) and hittable, or the test has failed with the status line.
-        reveal(identifier, as: type, at: position, file: file, line: line).click()
+        reveal(identifier, as: type, at: position, onShownScreen: onShownScreen, file: file, line: line).click()
+    }
+
+    /// Says the Emergency Kit is saved and continues, on the onboarding screen whose Secret Key the caller has just
+    /// seen. The one way a test takes this step.
+    ///
+    /// Both rows are scrolled to. Continue is the form's last row, and where it starts depends on the Secret Key, which
+    /// is random: on an iPhone 17 a key that wraps to two lines puts the row's top just inside the window, and one that
+    /// wraps to three puts the whole row below it, where the form has not made it. Tapped by its identifier alone it
+    /// was found by the first kind of key and not by the second (mac-run 51799424516; docs/04-test-plan.md §5).
+    func confirmEmergencyKit(file: StaticString = #filePath, line: UInt = #line) {
+        // `.either`: the caller may have scrolled to Continue already.
+        reveal("kit.confirmSaved", as: .switch, at: .either, onShownScreen: true, file: file, line: line).toggleOn()
+        tapWhenEnabled("kit.continue", at: .below, onShownScreen: true, file: file, line: line)
     }
 
     /// Chooses the export format whose `ExportKind` raw value is `kind`, and waits until the form shows it chosen (the
@@ -930,6 +945,12 @@ extension XCUIApplication {
 
     /// Locks from the item list and unlocks with `password`, expecting the vault.
     func lockAndUnlock(password: String) {
+        lockAndEnter(password: password)
+        XCTAssertTrue(buttons["items.add"].appears(within: 15), debugDescription)
+    }
+
+    /// Locks from the item list and enters `password`, whatever comes of it.
+    func lockAndEnter(password: String) {
         backToList()
         let lock = buttons["items.lock"].firstMatch
         XCTAssertTrue(lock.appears(within: 10), debugDescription)
@@ -938,7 +959,33 @@ extension XCUIApplication {
         XCTAssertTrue(unlock.appears(within: 10), debugDescription)
         unlock.click()
         unlock.enterText(password + "\n")
-        XCTAssertTrue(buttons["items.add"].appears(within: 15), debugDescription)
+    }
+
+    /// Opens the item called `title` and moves it to the trash, confirming.
+    func moveToTrash(_ title: String) {
+        itemRow(title).firstMatch.click()
+        let trash = buttons["detail.trash"].firstMatch
+        XCTAssertTrue(trash.appears(within: 10), debugDescription)
+        trash.click()
+        // The dialog's button may or may not carry its identifier; it is the other button with the same label.
+        let confirmTrash = buttons.matching(
+            NSPredicate(format: "label == %@ AND identifier != %@", "Move to Trash", "detail.trash")
+        ).firstMatch
+        XCTAssertTrue(confirmTrash.appears(within: 10), debugDescription)
+        confirmTrash.click()
+        XCTAssertTrue(itemRow(title).disappears(within: 10), "the trashed item is still listed")
+        backToList()
+    }
+
+    /// Leaves the device as a restore onto other hardware does, with an empty Keychain, then locks and enters
+    /// `password`: the unlock screen now asks for the Secret Key.
+    func loseKeychainAndLock(password: String) {
+        openSettings()
+        runHook(AccessibilityID.Debug.forgetKeychain, at: .either, expecting: "Keychain is empty")
+        closeSettings()
+        lockAndEnter(password: password)
+        XCTAssertTrue(
+            secureTextFields[AccessibilityID.Unlock.secretKey].appears(within: 15), debugDescription)
     }
 
     /// Launches a `--uitest` app for the account-screen tests and creates the account.

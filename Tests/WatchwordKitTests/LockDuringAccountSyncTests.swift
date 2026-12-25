@@ -123,7 +123,9 @@ struct LockDuringAccountSyncTests {
         await vault.session.lock()
 
         await store.lock(vault.session, onNextUnlockedRead: .accountHeader)
-        try await vault.session.unlock(password: TestVault.password)
+        await #expect(throws: VaultError.lockedDuringUnlock) {
+            try await vault.session.unlock(password: TestVault.password)
+        }
         #expect(await store.locks == 1)
         #expect(try await vault.session.state() == .locked)
 
@@ -165,7 +167,9 @@ struct LockDuringAccountSyncTests {
         await vault.keychain.onRead { item in
             if case .quickUnlockState = item { await once.lock(session) }
         }
-        try await vault.session.unlock(password: TestVault.password)
+        await #expect(throws: VaultError.lockedDuringUnlock) {
+            try await vault.session.unlock(password: TestVault.password)
+        }
         #expect(await once.locks == 1)
         #expect(try await vault.session.state() == .locked)
 

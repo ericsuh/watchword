@@ -15,29 +15,28 @@ import WatchwordSync
 @MainActor
 @Observable
 final class AppModel {
-    enum Phase: Equatable {
-        case loading
-        case unavailable(String)
-        case onboarding
-        case emergencyKit(EmergencyKit)
-        case locked
-        case unlocked
+    /// Which screen is shown and what the app keeps of the vault to show it; `nil` only where there is no session.
+    private let screens: AppScreenModel?
+    /// Why there is no session, where there is none.
+    private let unavailable: String?
+    var phase: AppScreenModel.Phase { screens?.phase ?? .unavailable(unavailable ?? "") }
+    var items: [Item] { screens?.items ?? [] }
+    var unreadableCount: Int { screens?.unreadableCount ?? 0 }
+    var vaults: [VaultRow] { screens?.vaults ?? [] }
+    /// The vault the item list shows; `nil` for every vault.
+    var vaultFilter: UUID? {
+        get { screens?.vaultFilter }
+        set { screens?.vaultFilter = newValue }
     }
+    /// Where a new item goes: the vault the list shows, if this account may write to it, else Personal.
+    var newItemVaultID: UUID? { screens?.newItemVaultID }
 
-    private(set) var phase: Phase = .loading
-    private(set) var items: [Item] = []
-    private(set) var unreadableCount = 0
     private(set) var quickUnlockEnabled = false
     private(set) var quickUnlockAllowed = false
-    /// The account's vaults, with each shared vault's standing, for the list's filter and for read-only vaults.
-    private(set) var vaults: [VaultRow] = []
-    /// The vault the item list shows; `nil` for every vault.
-    var vaultFilter: UUID?
     /// What the last sync did, for Settings.
     private(set) var lastSync: SyncSummary?
-    /// The last unlock was refused because the account password was changed on another device (PRD F10.1). The unlock
-    /// screen then offers the way out for a person who did not make that change (docs/02-architecture.md §7.8).
-    private(set) var passwordChangedElsewhere = false
+    /// The unlock screen's fields and what it says; `nil` only where there is no session.
+    private(set) var unlocking: UnlockModel?
     /// Runs the breach scan between an unlock and the next lock (docs/02-architecture.md §13.8); `nil` where the
     /// session has no hygiene settings.
     let breachChecks: BreachCheckDriver?
@@ -88,10 +87,12 @@ final class AppModel {
         switch environment {
         case .ready(let session):
             self.session = session
+            unavailable = nil
             breachChecks = BreachCheckDriver(session: session, locks: lockSignal)
         #if DEBUG
             case .uiTest(let session, let peer, let sharing, let autoFill):
                 self.session = session
+                unavailable = nil
                 uiTestPeer = peer
                 uiTestSharing = sharing
                 uiTestAutoFill = autoFill
@@ -100,14 +101,17 @@ final class AppModel {
         case .unavailable(let message):
             session = nil
             breachChecks = nil
-            phase = .unavailable(message)
+            unavailable = message
         }
+        // Named first: a closure may not read a property of the model before all of them are set.
+        let signal = lockSignal
+        screens = session.map { AppScreenModel(session: $0, locks: signal) }
         // Every lock of the session clears the last sync's summary, not only the app's own lock paths (review of
         // round 11, Z188).
         lockSignal.register(self)
+        unlocking = screenContext.map { UnlockModel(context: $0, privacy: privacy) }
     }
 
-    var personalVaultID: UUID?
     private var monitoring = false
 
     /// What the screen models are given: the session, activity for auto-lock, and a way to report a lock.
@@ -143,18 +147,12 @@ final class AppModel {
         #endif
         startMonitoring()
         do {
-            let status = try await session.status()
-            personalVaultID = await session.personalVaultID
-            quickUnlockEnabled = status.quickUnlock != nil
-            quickUnlockAllowed = status.quickUnlock == .allowed
-            switch status.state {
-            case .noAccount: phase = .onboarding
-            case .locked: phase = .locked
+            await refreshStatus()
             // Already unlocked (another window's start): no unlock happened, so no unlock sweep (Z99).
-            case .unlocked: try await enterVault(sweeping: false)
-            }
+            try await screens?.start()
+            await listShown()
         } catch {
-            show(error)
+            await show(error)
         }
     }
 
@@ -189,35 +187,38 @@ final class AppModel {
         Clipboard.clearIfOurs()
     }
 
-    /// After an unlock: the vault, unless the Emergency Kit was never confirmed, in which case the kit again (F5.1).
-    /// The session shows that kit without the password only to keys opened with it (Z86): after a quick unlock the
-    /// vault opens and the kit is in Settings, behind the password. Every unlock sweeps the staging folder (Z80); a
-    /// window opened on a session already unlocked does not (Z99).
-    private func enterVault(sweeping: Bool = true) async throws {
-        guard let session else { return }
-        if sweeping { staging.sweep() }
-        if try await !session.status().emergencyKitConfirmed {
-            do {
-                phase = .emergencyKit(try await session.unconfirmedEmergencyKit())
-                return
-            } catch VaultError.accountPasswordRequired {}
+    /// Opens the vault and shows it, or the Emergency Kit (`AppScreenModel.open`). Every unlock sweeps the staging
+    /// folder (Z80); a window opened on a session already unlocked does not (Z99).
+    private func open(_ opening: @MainActor () async throws -> Bool) async {
+        await perform {
+            try await self.screens?.open {
+                guard try await opening() else { return false }
+                self.staging.sweep()
+                return true
+            }
+            // Whatever another unlock said meanwhile was about the screen that is gone.
+            if self.phase != .locked { self.errorMessage = nil }
+            await self.listShown()
         }
-        try await reload()
+    }
+
+    /// The vault is on screen now: after an unlock, once the items could be read and the Emergency Kit, if it was
+    /// still to be saved, is confirmed; and after the app's own saves, syncs and imports (PRD F9.2). A change made
+    /// elsewhere, on a devices or vaults screen, is found within the driver's hour.
+    private func listShown() async {
+        guard phase == .unlocked, let session, let breachChecks else { return }
+        breachChecks.vaultOpened(lockCount: await session.lockCount)
     }
 
     // MARK: Account
 
     func createAccount(password: String, confirmation: String) async {
-        guard let session else { return }
+        guard let screens else { return }
         guard password == confirmation else {
             errorMessage = "The passwords do not match."
             return
         }
-        await perform {
-            let kit = try await session.createAccount(password: password)
-            self.personalVaultID = await session.personalVaultID
-            self.phase = .emergencyKit(kit)
-        }
+        await perform { try await screens.createAccount(password: password) }
     }
 
     func confirmEmergencyKitSaved() async {
@@ -228,35 +229,23 @@ final class AppModel {
         }
     }
 
-    func unlock(password: String) async {
-        await unlock(password: password, ignoringPasswordChange: false)
-    }
-
-    /// For the person who did not change the password elsewhere: unlocks with the password this device still has, so
-    /// they can remove the device that changed it and choose a password of their own (§7.8).
-    func unlockIgnoringPasswordChange(password: String) async {
-        await unlock(password: password, ignoringPasswordChange: true)
-    }
-
-    private func unlock(password: String, ignoringPasswordChange: Bool) async {
-        guard let session else { return }
-        await perform {
-            do {
-                try await session.unlock(password: password, ignoringPasswordChange: ignoringPasswordChange)
-            } catch VaultError.passwordChangedOnAnotherDevice {
-                self.passwordChangedElsewhere = true
-                throw VaultError.passwordChangedOnAnotherDevice
-            }
-            self.passwordChangedElsewhere = false
-            try await self.enterVault()
+    /// Unlocks with what is typed on the unlock screen (`UnlockModel`). With `ignoringPasswordChange`, for the person
+    /// who did not change the password elsewhere, so they can remove the device that changed it and choose a password
+    /// of their own (§7.8).
+    func unlock(ignoringPasswordChange: Bool = false) async {
+        guard let unlocking else { return }
+        await open {
+            if try await unlocking.unlock(ignoringPasswordChange: ignoringPasswordChange) { return true }
+            self.errorMessage = unlocking.errorMessage
+            return false
         }
     }
 
     func quickUnlock() async {
         guard let session else { return }
-        await perform {
+        await open {
             try await session.quickUnlock(prompt: "Unlock your Watchword vault")
-            try await self.enterVault()
+            return true
         }
         await refreshStatus()
     }
@@ -285,15 +274,11 @@ final class AppModel {
     private func didLock(_ reason: LockReason) {
         lockSignal.fire()
         privacy.locked()
-        items = []
-        vaults = []
-        unreadableCount = 0
+        screens?.locked()
+        // Only this one: any other error is about something the person did, which the lock does not answer.
+        if errorMessage == ErrorWording.message(for: VaultStillOpening()) { errorMessage = nil }
         // The last sync's summary names items and vaults by title (Z171): it does not outlast the keys (Z176).
         lastSync = nil
-        switch phase {
-        case .unlocked, .emergencyKit: phase = .locked
-        default: break
-        }
         if reason != .backgrounded {
             Clipboard.clearIfOurs()
         }
@@ -322,6 +307,8 @@ final class AppModel {
 
     func handle(_ event: AutoLockEvent) async {
         guard let session else { return }
+        // What is typed on the unlock screen goes by its own rule. An unlock under way is the session's to lock.
+        unlocking?.handle(event)
         if let reason = await session.handle(event) {
             didLock(reason)
         }
@@ -329,24 +316,14 @@ final class AppModel {
 
     // MARK: Items and vaults
 
+    /// Stores nothing read across a lock, whoever calls and whatever they do with the error (`AppScreenModel`).
     func reload() async throws {
-        guard let session else { return }
-        let listing = try await session.items()
-        items = listing.items.filter { !$0.isTrashed }
-        unreadableCount = listing.unreadable.count
-        try await reloadVaults()
-        phase = .unlocked
-        // The vault is on screen now: after an unlock, once the items could be read and the Emergency Kit, if it was
-        // still to be saved, is confirmed; and after the app's own saves, syncs and imports (PRD F9.2). A change made
-        // elsewhere, on a devices or vaults screen, is found within the driver's hour.
-        if let breachChecks { breachChecks.vaultOpened(lockCount: await session.lockCount) }
+        try await screens?.reload()
+        await listShown()
     }
 
-    /// The vaults and each shared vault's standing (PRD F2.1, F4.5).
     func reloadVaults() async throws {
-        guard let session else { return }
-        vaults = try await VaultRow.load(from: session)
-        if let vaultFilter, !vaults.contains(where: { $0.id == vaultFilter }) { self.vaultFilter = nil }
+        try await screens?.reloadVaults()
     }
 
     /// The items the list shows: the chosen vault's, or every vault's.
@@ -363,12 +340,6 @@ final class AppModel {
     /// write whatever the screen offers; this is what the screen says instead of offering it.
     func readOnlyReason(_ vaultID: UUID) -> String? {
         vault(vaultID)?.readOnlyReason
-    }
-
-    /// Where a new item goes: the vault the list shows, if this account may write to it, else Personal.
-    var newItemVaultID: UUID? {
-        if let vaultFilter, readOnlyReason(vaultFilter) == nil { return vaultFilter }
-        return personalVaultID
     }
 
     /// Saves through the editor's model, which turns the session's refusal of a look-alike host into the questions
@@ -477,6 +448,16 @@ final class AppModel {
             let done = "The other device made an implausible edit."
             await onOtherDevice(AccessibilityID.Debug.peerImplausible, done) { peer, kit in
                 try await peer.makeImplausibleEdit(kit: kit)
+            }
+        }
+
+        /// Leaves this device as a restore onto other hardware does: with its vault and an empty Keychain (ADR 0004).
+        func uiTestForgetKeychain() async {
+            await runHook(AccessibilityID.Debug.forgetKeychain, done: "This device's Keychain is empty.") { _ in
+                guard let keychain = self.uiTestAutoFill?.keychain,
+                    let accountID = try await self.session?.status().accountID
+                else { throw UITestHookError.noPeer }
+                for item in KeychainItem.all(accountID: accountID) { await keychain.delete(item) }
             }
         }
 
@@ -760,14 +741,12 @@ final class AppModel {
         do {
             try await body()
         } catch {
-            show(error)
+            await show(error)
         }
     }
 
-    private func show(_ error: Error) {
-        if case VaultError.locked = error {
-            didLock(.requested)
-        }
+    private func show(_ error: Error) async {
+        if case VaultError.locked = error { await screenContext?.foundLocked() }
         errorMessage = ErrorWording.message(for: error)
     }
 }

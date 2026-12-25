@@ -97,7 +97,7 @@ buttons that stand in for the system file picker (a sample CSV, the last exporte
 Settings in sheets of their own, each with a Done button (`screen.done`). UI tests find elements by `AccessibilityID`
 (`Apps/Shared/AccessibilityID.swift`, compiled into the UI-test bundles too); the identifiers are stable, so rename one
 only with every test that names it. `ScreenshotTourTests` is the screenshot tour: one test per flow, its parts
-(`testTour01…` to `testTour10…`, two digits so that XCTest's order by name is their numeric order, each from a launch
+(`testTour01…` to `testTour11…`, two digits so that XCTest's order by name is their numeric order, each from a launch
 of its own with the setup its flow needs, and each under the same 600 s allowance as every other UI test), which between
 them attach a picture of each major screen (`Screens.capture("name", in: app)`, numbered in capture order within a part
 and again across the tour by `app:screenshots`, in the order of the part numbers; the app's window on macOS and the
@@ -300,8 +300,16 @@ Fifteen shipped modules, dependency-ordered, plus test support:
   `WatchwordMatching`; Foundation only, no keys, files or clocks. `WatchwordKit` depends on it, never the reverse.
 - **`WatchwordPresentation`** — the apps' screen models: one main-actor `@Observable` model per account screen
   (`VaultsModel`, `SharedVaultModel`, `InvitationModel`, `AcceptInvitationModel`, `DevicesModel`, `QuarantineModel`,
-  `HygieneModel`, `ImportModel`, `ExportModel`, `EmergencyKitModel`) over a `ScreenContext` (the session, and the
-  app's activity and lock hooks), `AutoFillRequestModel` (the AutoFill extension's screen and the life of a request,
+  `HygieneModel`, `ImportModel`, `ExportModel`, `EmergencyKitModel`, `TrashModel`, which dates only what the purge will
+  take), `UnlockModel` (the password, and the Secret Key where the device has none; what is typed goes at success, at
+  any lock, at sleep, after the idle timeout and with the screen, never merely for leaving the app, §10),
+  `ItemEditorForm` (each value back to the field it was read from, an unchanged item saved equal, §15) and
+  `AppScreenModel` (which screen the app shows and all it keeps of the vault, stored in one place and never across a
+  lock, over `VaultListing`; add nothing of the vault to `AppModel` itself; the unlock screen over a locked vault only,
+  Z281: a new call that may bring the vault onto the screen runs in `underWay`, a new way to open it goes through `open`,
+  from the unlock screen nothing else shows it, a new window's `start` included, and `alreadyUnlocked` never counts as an
+  unlock; a caught `locked` goes to `ScreenContext.foundLocked`, never straight to `didLock`), over a `ScreenContext`
+  (the session, and the app's activity and lock hooks), `AutoFillRequestModel` (the AutoFill extension's screen and the life of a request,
   §9.3, over `AutoFillVault`), `StagingFolder` and `StagingSweeper` (the one folder files are written into for the
   file mover, Z80), `BreachCheckDriver` over `BreachCheckState` (runs the breach scan while unlocked, §13.8),
   `ScreenPrivacy` and `RevealedSecrets` (when revealed secrets are hidden again, F5.7, Z95), and the wording
@@ -838,17 +846,24 @@ An import file is hostile (adversary A7); `docs/02-architecture.md` §14 is the 
   `arrivedByGrant`. A new unlock path does the same.
 - **The device's own header first** (Z1, `openAccount`). A typed password is tried against the header this device
   has before anything else, and never against a candidate when it opens that or when `ignoringPasswordChange` is
-  set. Candidates are pending changes only, one attempt per authoring device, those whose registration the followed
-  checkpoint sealed first (Z13); a fork is followed only from an unlocked session, with the password the device
-  follows re-derived under its own header (`followPasswordChange(by:current:password:)`, Z8, Z14). Never try a
-  candidate ahead of the trusted header, and never adopt one whose branch revokes this device. A candidate's
-  derivation runs off the actor (`AwayWork.candidateDerivation`).
+  set, with an entered Secret Key as with the stored one. Candidates are pending changes only, one attempt per
+  authoring device, those whose registration the followed checkpoint sealed first (Z13); a fork is followed only from
+  an unlocked session, with the password the device follows re-derived under its own header
+  (`followPasswordChange(by:current:password:)`, Z8, Z14). Never try a candidate ahead of the trusted header, and never
+  adopt one whose branch revokes this device. Both derivations run off the actor (`AwayWork.unlockDerivation`,
+  `.candidateDerivation`).
 - **A header ahead of the anchor is no step of this device's unless the Keychain named it** (Z9). `adopt` and
   `rotateCredentials` commit through `commitOwnStep`, which writes the intent (credential entry, SHA-256 of the
   header row) into the anchor first; decisions read `trustedAnchor`, which completes or drops it. Never move an
   existing anchor from what the file holds, and never decide on `readAnchor` directly.
 - The actor is re-entrant across `await`: after every suspension, re-check the lock epoch (`requireKeys(since:)`)
   before touching key material, so `lock()` always wins.
+- **What would lock an open vault locks one that is being opened** (Z280). A call that installs keys begins with
+  `beginOpening()` before its first `await`, which returns the epoch it may install in, looks once more with
+  `requireStillOpening(since:discarding:)` just before it installs them, and ends with `requireNoLock(since:)`;
+  `handle(_:)` judges events in between as for an open vault, idle time excepted. A new way to open the vault does the
+  same. The biometric prompt makes the app inactive: never map that to an event. A quick unlock's attempt whose write a
+  lock overtook stays counted: never take a count back but in the reset after the keyset opened (Z7).
 - Read contexts come from the store row, and a decrypted item's `id`/`vaultID`/`version` must equal the row's.
 - Scopes are checked with `ScopePolicy` in `save`, whatever the UI sends (and in `resolveConflict`). A host a save
   adds is judged against `SavedSites` (what the gate ranks among, every vault): one that resembles a saved site or
@@ -865,6 +880,12 @@ An import file is hostile (adversary A7); `docs/02-architecture.md` §14 is the 
 - A save is a compare-and-swap: `write(expecting:)` checks the row it read and commits conditionally on it. `save`
   refuses a draft whose `version` is not the stored item's (`versionConflict`, Y29); `saveCredentialItem` requires
   absent or the version the model read. Never let a stale editor's draft through `ItemMerge.stamped`.
+- **A person's permanent deletion or restore is of the version they were shown, or nothing** (F7.7, §7.5): both take a
+  `ShownItemVersion` (version *and* clock, since a shared vault can hold another row under the same number), and the
+  deletion's commit names the row compared, by version and writer. Never add a form without it to `Sources/`
+  (`WatchwordTestSupport` has one for tests), and never read the item again between the comparison and the commit.
+- A screen's "may this vault be changed" is `writeRefusal(inVault:)`, the answer `checkSharedWrite` throws: don't
+  derive another from roles or ledgers.
 - Every read goes through `openItem`, which returns `ItemMerge.canonical` of the decrypted item (Y30): the UI and
   AutoFill never see sync metadata as a writer claimed it.
 - Hygiene keys (`DeviceLocalKeys`, `package`) are derived on the actor at unlock and the device-local key never
@@ -1459,6 +1480,9 @@ directions are tested; keep both when adjusting constants.
   flagged by Swift 6.3 (Xcode 26, not supported) but are not by 6.4, so the module passes a method reference
   (`src.withUnsafeBytes(dst.copyMemory(from:))`), which keeps the marker necessary whichever way a compiler
   classifies the call; keep that form.
+- **A password, a passphrase or the Secret Key is typed into a `SecureField` only** (docs/02-architecture.md §10): a
+  person's own keyboard may type into any other field. To show it, put text beside the field, never another field in
+  its place. `test_secret_fields.py` reads the views for it.
 - `WatchwordMatching` deliberately does not import AuthenticationServices; it mirrors
   `ASCredentialServiceIdentifier` with its own `ServiceIdentifier` so the logic is testable under
   plain `swift test`. Keep core modules platform-independent (ADR 0012); adapters belong in `WatchwordPlatform`, and
