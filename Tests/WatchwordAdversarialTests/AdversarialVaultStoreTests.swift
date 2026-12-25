@@ -106,6 +106,8 @@ struct AdversarialVaultStoreTests {
         let listing = try await f.vault.session.items()
         #expect(listing.items.map(\.id) == [f.second.id])
         #expect(listing.unreadable.count == 1)
+        // AutoFill is told that something is missing, and not what.
+        #expect(try await f.vault.session.credentialSnapshot().unreadableItems == 1)
     }
 
     /// Threat: kind confusion. An item envelope copied into a key-wrap row (or the reverse) must not be parsed as the

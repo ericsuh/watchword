@@ -272,6 +272,42 @@ struct AdversarialPhishingTests {
         #expect(ScopePolicy.isAcceptable(ServiceScope(host: value)), "\(value) was rejected as a scope")
     }
 
+    /// Threat: a false warning on the saved site's own page, which spends the credibility of the one about a look-alike
+    /// (A5); and the look-alikes that must not pass for such a page.
+    @Test("a page below a saved site is not its look-alike, and is offered nothing")
+    func pageBelowASavedSite() throws {
+        let exact = ServiceScope(host: "example.com", includeSubdomains: false)
+        let login = ServiceScope(host: "login.example.com", includeSubdomains: false)
+        let kept = ServiceScope(host: "example.com", excludedHosts: ["m.example.com"])
+        for (scope, page) in [
+            (exact, "www.example.com"), (exact, "a.b.example.com"), (login, "x.login.example.com"),
+            (kept, "m.example.com"), (kept, "x.m.example.com"),
+        ] {
+            #expect(PhishingDetector.assess(host: try Self.host(page), against: [scope]) == .unrecognized, "\(page)")
+            let item = Item(vaultID: Self.vault, title: "Example", scopes: [scope], fields: [])
+            let decision = AutoFillGate.decide(for: ServiceIdentifier(page, kind: .domain), among: [item])
+            #expect(decision == .refuse(.noMatchingItem(.unrecognized)), "\(page)")
+        }
+        for page in [
+            "example.com.evil.net", "www-example.com", "www.example.com.evil.net", "examp1e.com", "exampl.com",
+        ] {
+            for scope in [exact, kept] {
+                #expect(PhishingDetector.assess(host: try Self.host(page), against: [scope]).isSuspicious, "\(page)")
+            }
+        }
+        // Being below one saved site answers for no other, and a name that cannot be read stays so.
+        let bank = ServiceScope(host: "firstbank.com")
+        for page in ["firstbank.example.com", "firstbamk.example.com.firstbank.net"] {
+            #expect(PhishingDetector.assess(host: try Self.host(page), against: [exact, bank]).isSuspicious, "\(page)")
+        }
+        #expect(PhishingDetector.assess(host: try Self.host("\u{430}bc.example.com"), against: [exact]).isSuspicious)
+        // A tenant of a hosting suffix is someone else, at any depth.
+        let operatorSite = ServiceScope(host: "wordpress.com", includeSubdomains: false)
+        for page in ["phish.wordpress.com", "login.phish.wordpress.com"] {
+            #expect(PhishingDetector.assess(host: try Self.host(page), against: [operatorSite]).isSuspicious, "\(page)")
+        }
+    }
+
     /// The reason over-broad scopes matter: a `com` scope would otherwise become the top match on
     /// an attacker's domain where the person has nothing saved.
     @Test("an over-broad scope would have matched an attacker's host")

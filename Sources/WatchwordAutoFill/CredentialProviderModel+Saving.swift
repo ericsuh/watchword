@@ -129,7 +129,7 @@ extension CredentialProviderModel {
         // The gate's reading of the page: a login typed into a page loaded over plain `http` is not saved here, so
         // that nothing would offer it there again (PRD F6.9).
         let host: NormalizedHost
-        switch AutoFillGate.page(request.serviceIdentifier) {
+        switch RequestedSites.page(request.serviceIdentifier) {
         case .success(let found): host = found
         case .failure(let refusal): throw Blocked.refused(.gate(refusal))
         }
@@ -254,7 +254,7 @@ extension CredentialProviderModel {
         for request: GeneratePasswordRequest = GeneratePasswordRequest()
     ) -> Outcome<GeneratedPassword> {
         if let identifier = request.serviceIdentifier,
-            case .failure(.insecurePage(let host)) = AutoFillGate.page(identifier)
+            case .failure(.insecurePage(let host)) = RequestedSites.page(identifier)
         {
             return .refused(.gate(.insecurePage(host)))
         }

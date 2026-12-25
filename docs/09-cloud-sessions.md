@@ -337,8 +337,8 @@ wrote. It is how a session without a Mac checks a screen it added to the tour, a
 `-f device=ipad` for the other sets. The pull request's head must be the dispatched commit. (GitHub accepted that
 dispatch before the file was on `main`, because the workflow had already run once for the pull request.)
 
-Since the tour became nine parts, each with a launch and an account of its own (`04-test-plan.md` §5.1), it is most
-of a capture. Measured on `xcode-27` (runs 48203381479 and 48203377883): on the iOS simulator the parts took 1138 s
+The tour is ten parts, each with a launch and an account of its own (`04-test-plan.md` §5.1), and most of a capture.
+Measured on `xcode-27` when it had nine (runs 48203381479 and 48203377883): on the iOS simulator the parts took 1138 s
 together (59 to 215 s each), and the capture step 27 minutes, about two of them the build and six the simulator's
 boot and the app's install; on macOS the parts took about 400 s together (31 to 61 s each), and an `app:test macos`
 gate step, every UI test and the tour, 17 minutes. Budget forty minutes from the job's start before deciding an iOS

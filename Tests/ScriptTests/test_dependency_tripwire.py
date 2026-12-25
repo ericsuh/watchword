@@ -396,6 +396,69 @@ class AppSpecTests(TripwireTestCase):
                     self.spec(text[start:end], text[start:end - len("true\n")] + value + "\n")
                     self.assert_refused(f"{name} must be true, or absent, and written without quotes")
 
+    EXTENSION = "  AutoFillExtension-macOS:\n    type: app-extension\n    platform: macOS\n    sources:\n"
+
+    def extension(self, old, new):
+        """Edits the Mac extension's part of the spec, where old appears once."""
+        with open(self.path(self.SPEC), encoding="utf-8") as handle:
+            text = handle.read()
+        start = text.index(self.EXTENSION)
+        end = text.index("\n  WatchwordUITests:", start)
+        self.assertEqual(text[start:end].count(old), 1, old)
+        self.spec(text[start:end], text[start:end].replace(old, new))
+
+    def test_an_app_extension_that_claims_another_capability_is_refused(self):
+        """A page can start the extension, and the system asks it only for what it claims (docs/02-architecture.md
+        §9.3). A key added here would open a request this version does not answer."""
+        own = "              ProvidesPasswords: true\n"
+        for key in ("ProvidesPasskeys", "ProvidesOneTimeCodes", "ProvidesTextToInsert", "ShowsConfigurationUI",
+                    "SupportsConditionalPasskeyRegistration", "SupportsSavePasswordCredentials"):
+            with self.subTest(key=key):
+                self.setUp()
+                self.extension(own, own + f"              {key}: true\n")
+                self.assert_refused(f"ASCredentialProviderExtensionCapabilities.{key} is not permitted")
+        for changed in ("", '              ProvidesPasswords: "true"\n', "              ProvidesPasswords: false\n"):
+            with self.subTest(changed=changed):
+                self.setUp()
+                self.extension(own, changed)
+                self.assert_refused("ASCredentialProviderExtensionCapabilities")
+
+    def test_an_app_extension_of_another_kind_is_refused(self):
+        self.extension("com.apple.authentication-services-credential-provider-ui", "com.apple.share-services")
+        self.assert_refused("NSExtension.NSExtensionPointIdentifier must be")
+        self.setUp()
+        self.extension("          NSExtensionAttributes:\n",
+                       "          NSExtensionMainStoryboard: Main\n          NSExtensionAttributes:\n")
+        self.assert_refused("NSExtension.NSExtensionMainStoryboard is not permitted")
+        self.setUp()
+        self.extension("          NSExtensionAttributes:\n",
+                       "          NSExtensionAttributes:\n            NSExtensionActivationRule: x\n")
+        self.assert_refused("NSExtensionAttributes.NSExtensionActivationRule is not permitted")
+
+    def test_an_app_extension_links_and_compiles_only_its_own(self):
+        product = "        product: WatchwordAutoFill\n"
+        for name in ("WatchwordSync", "WatchwordKit", "WatchwordHygiene", "SecureMemory"):
+            with self.subTest(product=name):
+                self.setUp()
+                self.extension(product, product + f"      - package: Watchword\n        product: {name}\n")
+                self.assert_refused(f"an app extension may not link `{name}`")
+        self.setUp()
+        self.extension(product, product + "      - target: WatchwordKeychainHost\n")
+        self.assert_refused("an app extension may not link `None`")
+        for path in ("Shared", "Shared/AppModel.swift", "macOS"):
+            with self.subTest(path=path):
+                self.setUp()
+                self.extension("      - path: AutoFillUI\n", f"      - path: AutoFillUI\n      - path: {path}\n")
+                self.assert_refused(f"an app extension may not compile `{path}`")
+
+    def test_an_app_extension_takes_nothing_from_a_template(self):
+        self.extension(self.EXTENSION, self.EXTENSION.replace("    platform", "    templates: [WatchwordApp]\n    platform"))
+        self.assert_refused("an app extension takes nothing from a template")
+        self.setUp()
+        own = "targetTemplates:\n"
+        self.spec(own, own + "  Another:\n    type: app-extension\n    platform: macOS\n")
+        self.assert_refused("an app extension is written out as a target, never a template")
+
     def test_an_entitlement_nobody_named_is_refused(self):
         own = "      path: macOS/Watchword.entitlements\n      properties:\n"
         for name in ("com.apple.security.network.server", "com.apple.security.get-task-allow"):

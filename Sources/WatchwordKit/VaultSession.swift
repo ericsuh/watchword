@@ -85,6 +85,13 @@ public struct VaultStatus: Sendable, Hashable {
     public var emergencyKitConfirmed: Bool
     /// Whether quick unlock is enrolled, and what the policy would say about using it now. `nil` when not enrolled.
     public var quickUnlock: UnlockDecision?
+
+    package init(state: VaultState, accountID: UUID?, emergencyKitConfirmed: Bool, quickUnlock: UnlockDecision?) {
+        self.state = state
+        self.accountID = accountID
+        self.emergencyKitConfirmed = emergencyKitConfirmed
+        self.quickUnlock = quickUnlock
+    }
 }
 
 /// The items of every unlocked vault, and the records that could not be opened. One bad record is reported rather

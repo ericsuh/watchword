@@ -27,30 +27,23 @@ enum AppEnvironment {
     #if DEBUG
         /// A UI-test launch: in-memory ports, the rest of the household the test drives from Settings, and the
         /// sharing settings the app's session is configured with when it starts.
-        case uiTest(VaultSession, UITestPeer, SharingSettings)
+        case uiTest(VaultSession, UITestPeer, SharingSettings, UITestAutoFill)
     #endif
     /// The App Group container is missing (an unsigned build, or a provisioning problem).
     case unavailable(String)
-
-    static let keychainService = "com.ericsuh.Watchword"
 
     /// The session this launch has, if any.
     var session: VaultSession? {
         switch self {
         case .ready(let session): return session
         #if DEBUG
-            case .uiTest(let session, _, _): return session
+            case .uiTest(let session, _, _, _): return session
         #endif
         case .unavailable: return nil
         }
     }
 
-    static var appVersion: String {
-        let info = Bundle.main.infoDictionary ?? [:]
-        let version = info["CFBundleShortVersionString"] as? String ?? "0"
-        let build = info["CFBundleVersion"] as? String ?? "0"
-        return "\(version) (\(build))"
-    }
+    static var appVersion: String { AppBuild.version(info: Bundle.main.infoDictionary) }
 
     #if DEBUG
         /// The appearance a UI-test launch asks to be drawn in whatever the system's is: `--uitest-appearance=light`
@@ -109,7 +102,9 @@ enum AppEnvironment {
                             localStore: InMemoryDeviceLocalStore())),
                     sync: sync
                 )
-                return .uiTest(session, peer, UITestPeer.appSharing(directory: directory, board: board))
+                return .uiTest(
+                    session, peer, UITestPeer.appSharing(directory: directory, board: board),
+                    UITestAutoFill(store: store, keychain: keychain))
             }
         #endif
         let info = Bundle.main.infoDictionary ?? [:]
@@ -131,7 +126,7 @@ enum AppEnvironment {
             return .ready(
                 VaultSession(
                     store: store,
-                    keychain: SystemKeychainStore(service: keychainService, accessGroup: keychainGroup),
+                    keychain: SystemKeychainStore(service: AppBuild.keychainService, accessGroup: keychainGroup),
                     biometrics: LocalAuthenticationGate(),
                     configuration: VaultConfiguration(appVersion: appVersion, hygiene: hygiene)
                 ))

@@ -779,7 +779,7 @@ extension AdversarialUnlockTests {
         ]
         for change in changes {
             let value = try encoded(change)
-            await #expect(throws: AutoFillRefusal.keychainWrite) { _ = try await port.replace(value, for: item) }
+            await #expect(throws: AutoFillRefusal.quickUnlockChanged) { _ = try await port.replace(value, for: item) }
         }
         await #expect(throws: AutoFillRefusal.keychainWrite) {
             _ = try await port.replace(SecureBytes(copying: [1, 2, 3]), for: item)

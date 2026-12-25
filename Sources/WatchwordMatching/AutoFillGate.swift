@@ -71,26 +71,36 @@ public enum AutoFillGate {
     /// `sharedVaults` names the vaults accounts other than this one may write, as for `ItemRanker.rank`. Where the
     /// only items scoped to the host are in such vaults, the host is still compared with what the other vaults hold,
     /// and one that resembles a site saved there is refused as `resemblesSavedSite`.
+    ///
+    /// `index` is the look-alike index of these very items, where the caller has made it (`SavedSites`): a request with
+    /// many names, or many requests, need not prepare the saved scopes each time.
     public static func candidates(
-        on host: NormalizedHost, among items: [Item], sharedVaults: Set<UUID> = []
+        on host: NormalizedHost, among items: [Item], sharedVaults: Set<UUID> = [],
+        index: PhishingDetector.SiteIndex? = nil
     ) -> Result<ItemRanking, FillRefusal> {
         let ranking = ItemRanker.rank(items: items, host: host, sharedVaults: sharedVaults)
         guard !ranking.primary.isEmpty else {
-            return .failure(
-                .noMatchingItem(PhishingDetector.assess(host: host, againstItemsIn: items, sharedVaults: sharedVaults)))
+            return .failure(.noMatchingItem(assess(host, items, sharedVaults, index)))
         }
         // An item of the person's own that matches is never shadowed by a shared vault's, so this is exactly the
         // case in which nothing of the person's own is scoped to the host.
         if ranking.primary.allSatisfy({ sharedVaults.contains($0.item.vaultID) }) {
-            let assessment = PhishingDetector.assess(host: host, againstItemsIn: items, sharedVaults: sharedVaults)
+            let assessment = assess(host, items, sharedVaults, index)
             if assessment.isSuspicious { return .failure(.resemblesSavedSite(assessment)) }
         }
         return .success(ranking)
     }
 
+    private static func assess(
+        _ host: NormalizedHost, _ items: [Item], _ sharedVaults: Set<UUID>, _ index: PhishingDetector.SiteIndex?
+    ) -> PhishingAssessment {
+        (index ?? PhishingDetector.SiteIndex(items: items, sharedVaults: sharedVaults)).assess(host)
+    }
+
     /// What to offer for an incoming request.
     public static func decide(
-        for identifier: ServiceIdentifier, among items: [Item], sharedVaults: Set<UUID> = []
+        for identifier: ServiceIdentifier, among items: [Item], sharedVaults: Set<UUID> = [],
+        index: PhishingDetector.SiteIndex? = nil
     ) -> FillDecision {
         let host: NormalizedHost
         switch page(identifier) {
@@ -98,7 +108,7 @@ public enum AutoFillGate {
         case .failure(let refusal): return .refuse(refusal)
         }
 
-        switch candidates(on: host, among: items, sharedVaults: sharedVaults) {
+        switch candidates(on: host, among: items, sharedVaults: sharedVaults, index: index) {
         case .failure(let refusal): return .refuse(refusal)
         case .success(let ranking):
             return ranking.isAmbiguous ? .chooseAmong(ranking.primary) : .fill(ranking.primary[0])
@@ -112,7 +122,8 @@ public enum AutoFillGate {
         _ item: Item,
         for identifier: ServiceIdentifier,
         among items: [Item],
-        sharedVaults: Set<UUID> = []
+        sharedVaults: Set<UUID> = [],
+        index: PhishingDetector.SiteIndex? = nil
     ) -> Result<NormalizedHost, FillRefusal> {
         let host: NormalizedHost
         switch page(identifier) {
@@ -120,16 +131,14 @@ public enum AutoFillGate {
         case .failure(let refusal): return .failure(refusal)
         }
 
-        switch candidates(on: host, among: items, sharedVaults: sharedVaults) {
+        switch candidates(on: host, among: items, sharedVaults: sharedVaults, index: index) {
         case .failure(.noMatchingItem(let assessment)):
             return .failure(.itemNotScopedToHost(assessment))
         case .failure(let refusal):
             return .failure(refusal)
         case .success(let ranking):
             guard ranking.primary.contains(where: { $0.item.id == item.id }) else {
-                return .failure(
-                    .itemNotScopedToHost(
-                        PhishingDetector.assess(host: host, againstItemsIn: items, sharedVaults: sharedVaults)))
+                return .failure(.itemNotScopedToHost(assess(host, items, sharedVaults, index)))
             }
             return .success(host)
         }
@@ -143,8 +152,9 @@ public enum AutoFillGate {
         _ item: Item,
         for identifier: ServiceIdentifier,
         among items: [Item],
-        sharedVaults: Set<UUID> = []
+        sharedVaults: Set<UUID> = [],
+        index: PhishingDetector.SiteIndex? = nil
     ) -> Result<NormalizedHost, FillRefusal> {
-        authorize(item, for: identifier, among: items, sharedVaults: sharedVaults)
+        authorize(item, for: identifier, among: items, sharedVaults: sharedVaults, index: index)
     }
 }

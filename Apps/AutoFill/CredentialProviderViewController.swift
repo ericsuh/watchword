@@ -1,4 +1,9 @@
 import AuthenticationServices
+import SwiftUI
+import WatchwordAutoFill
+import WatchwordMatching
+import WatchwordPlatform
+import WatchwordPresentation
 
 #if os(iOS)
     import UIKit
@@ -6,59 +11,152 @@ import AuthenticationServices
     import AppKit
 #endif
 
-/// The AutoFill extension shell (milestone 2). Requests are answered in milestone 5, through `AutoFillGate` and the
-/// shared vault; until then every request is cancelled with an explanation, so the extension can never return a
-/// credential. Keeping the target in the project from now means its entitlements and App Group wiring are built and
-/// reviewed with the app's.
+/// The AutoFill extension (docs/02-architecture.md §9.3). It hands what the system asks to `AutoFillRequestModel` and
+/// the model's one answer back, and decides nothing. This version fills passwords: Info.plist names no other
+/// capability, and any other request is refused.
+///
+/// `Tests/ScriptTests` holds these sources to a list of imports and refuses names with no business here: a session, a
+/// store, a network client, a log.
 final class CredentialProviderViewController: ASCredentialProviderViewController {
-    static let explanation = "Watchword AutoFill is not available yet. Open the Watchword app to copy a password."
+    private let model = AutoFillRequestModel(openVault: {
+        try AutoFillServices.openVault(info: Bundle.main.infoDictionary)
+    })
 
-    override func viewDidLoad() {
-        super.viewDidLoad()
-        #if os(iOS)
-            let label = UILabel()
-            label.text = Self.explanation
-            label.numberOfLines = 0
-            label.textAlignment = .center
-            let cancel = UIButton(
-                type: .system, primaryAction: UIAction(title: "Cancel") { [weak self] _ in self?.cancel() })
-            let stack = UIStackView(arrangedSubviews: [label, cancel])
-            stack.axis = .vertical
-            stack.spacing = 16
-            stack.translatesAutoresizingMaskIntoConstraints = false
-            view.backgroundColor = .systemBackground
-            view.addSubview(stack)
-            NSLayoutConstraint.activate([
-                stack.centerYAnchor.constraint(equalTo: view.centerYAnchor),
-                stack.leadingAnchor.constraint(equalTo: view.layoutMarginsGuide.leadingAnchor),
-                stack.trailingAnchor.constraint(equalTo: view.layoutMarginsGuide.trailingAnchor),
-            ])
-        #endif
+    // MARK: Requests
+
+    override func prepareCredentialList(for serviceIdentifiers: [ASCredentialServiceIdentifier]) {
+        begin(.list(serviceIdentifiers.compactMap(Self.identifier)))
     }
 
-    #if os(macOS)
-        override func loadView() {
-            let label = NSTextField(wrappingLabelWithString: Self.explanation)
-            let cancel = NSButton(title: "Cancel", target: self, action: #selector(cancelPressed))
-            let stack = NSStackView(views: [label, cancel])
-            stack.orientation = .vertical
-            stack.edgeInsets = NSEdgeInsets(top: 20, left: 20, bottom: 20, right: 20)
-            view = stack
+    /// The system asks this way where the page also wants a passkey. This version has none to offer.
+    override func prepareCredentialList(
+        for serviceIdentifiers: [ASCredentialServiceIdentifier],
+        requestParameters: ASPasskeyCredentialRequestParameters
+    ) {
+        prepareCredentialList(for: serviceIdentifiers)
+    }
+
+    override func provideCredentialWithoutUserInteraction(for credentialRequest: any ASCredentialRequest) {
+        model.answerWithoutInterface(to: Self.request(credentialRequest)) { [weak self] in self?.answer($0) }
+    }
+
+    override func prepareInterfaceToProvideCredential(for credentialRequest: any ASCredentialRequest) {
+        begin(Self.request(credentialRequest))
+    }
+
+    private func begin(_ request: AutoFillRequest) {
+        model.begin(request) { [weak self] in self?.answer($0) }
+    }
+
+    private static func request(_ request: any ASCredentialRequest) -> AutoFillRequest {
+        let identity = request.credentialIdentity
+        guard request.type == .password, let service = identifier(identity.serviceIdentifier) else {
+            return .unsupported
+        }
+        return .identity(
+            PasswordIdentityRequest(
+                serviceIdentifier: service, user: identity.user, recordIdentifier: identity.recordIdentifier ?? ""))
+    }
+
+    /// `nil` for an app's own ID, which names no site. A kind this version does not know may be the one the page's rule
+    /// needs, so it is passed on as a name that cannot be read, and a broader name after it does not count.
+    private static func identifier(_ identifier: ASCredentialServiceIdentifier) -> ServiceIdentifier? {
+        if #available(iOS 26.2, macOS 26.2, *), identifier.type == .app { return nil }
+        switch identifier.type {
+        case .domain: return ServiceIdentifier(identifier.identifier, kind: .domain)
+        case .URL: return ServiceIdentifier(identifier.identifier, kind: .url)
+        default: return ServiceIdentifier("", kind: .domain)
+        }
+    }
+
+    // MARK: The answer
+
+    private func answer(_ reply: AutoFillReply) {
+        switch reply {
+        case .credential(let credential):
+            extensionContext.completeRequest(
+                withSelectedCredential: ASPasswordCredential(user: credential.user, password: credential.password),
+                completionHandler: nil)
+        case .cancel(let cancellation):
+            extensionContext.cancelRequest(
+                withError: NSError(domain: ASExtensionErrorDomain, code: Self.code(cancellation).rawValue))
+        }
+    }
+
+    private static func code(_ cancellation: AutoFillCancellation) -> ASExtensionError.Code {
+        switch cancellation {
+        case .userCanceled: return .userCanceled
+        case .userInteractionRequired: return .userInteractionRequired
+        case .credentialIdentityNotFound: return .credentialIdentityNotFound
+        case .failed: return .failed
+        }
+    }
+
+    // MARK: The view
+
+    #if os(iOS)
+        override func viewDidLoad() {
+            super.viewDidLoad()
+            view.backgroundColor = .systemBackground
+            let host = UIHostingController(rootView: AutoFillRequestView(model: model))
+            addChild(host)
+            host.view.frame = view.bounds
+            host.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            view.addSubview(host.view)
+            host.didMove(toParent: self)
+            let center = NotificationCenter.default
+            watch(UIApplication.protectedDataWillBecomeUnavailableNotification, from: center)
+            // One process can serve several hosts; the notification's object is the context of the one that left
+            // (developer.apple.com/documentation/foundation/nsnotification/name-swift.struct/nsextensionhostdidenterbackground).
+            // Compared with this controller's own when it arrives, so that nothing rests on the controller keeping one.
+            center.addObserver(forName: .NSExtensionHostDidEnterBackground, object: nil, queue: .main) {
+                [weak self] notification in
+                let host = (notification.object as? NSExtensionContext).map { ObjectIdentifier($0) }
+                MainActor.assumeIsolated {
+                    guard let self, host == ObjectIdentifier(self.extensionContext) else { return }
+                    _ = self.model.hostWentAway()
+                }
+            }
         }
 
-        @objc private func cancelPressed() {
-            cancel()
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            model.appeared()
+        }
+
+        override func viewDidDisappear(_ animated: Bool) {
+            super.viewDidDisappear(animated)
+            model.hostWentAway()
+        }
+    #else
+        override func loadView() {
+            view = NSHostingView(rootView: AutoFillRequestView(model: model).frame(minWidth: 420, minHeight: 420))
+        }
+
+        override func viewDidLoad() {
+            super.viewDidLoad()
+            let workspace = NSWorkspace.shared.notificationCenter
+            watch(NSWorkspace.willSleepNotification, from: workspace)
+            watch(NSWorkspace.screensDidSleepNotification, from: workspace)
+            watch(Notification.Name("com.apple.screenIsLocked"), from: DistributedNotificationCenter.default())
+        }
+
+        override func viewDidAppear() {
+            super.viewDidAppear()
+            model.appeared()
+        }
+
+        override func viewDidDisappear() {
+            super.viewDidDisappear()
+            model.hostWentAway()
         }
     #endif
 
-    /// Never completes a request with a credential: there is no code path to `completeRequest` in this shell.
-    override func provideCredentialWithoutUserInteraction(for credentialIdentity: ASPasswordCredentialIdentity) {
-        extensionContext.cancelRequest(
-            withError: NSError(domain: ASExtensionErrorDomain, code: ASExtensionError.userInteractionRequired.rawValue))
-    }
-
-    private func cancel() {
-        extensionContext.cancelRequest(
-            withError: NSError(domain: ASExtensionErrorDomain, code: ASExtensionError.userCanceled.rawValue))
+    /// The person is leaving: the vault is locked and the request ends (PRD F5.5). An observer outlives this
+    /// controller, and then does nothing.
+    private func watch(_ name: Notification.Name, from center: NotificationCenter) {
+        center.addObserver(forName: name, object: nil, queue: .main) { [weak model = self.model] _ in
+            MainActor.assumeIsolated { _ = model?.hostWentAway() }
+        }
     }
 }

@@ -412,6 +412,17 @@ ENTITLEMENT_LISTS = {"com.apple.security.application-groups", "keychain-access-g
 # app's, for the breach checks; the AutoFill extension, which holds what a page asks for, has none
 # (docs/07-supply-chain.md §2.3).
 ENTITLEMENT_HOLDERS = {"com.apple.security.network.client": {"targets.Watchword-macOS"}}
+# An app extension: everything it compiles, links and tells the system it can do. A page can start it, so it is given
+# the AutoFill screen and what that needs, and answers for passwords alone (docs/02-architecture.md §9.3). The package's
+# products are linked whole, and these bring their own dependencies; what the sources name of them is held to a list of
+# imports by Tests/ScriptTests/test_autofill_extension.py.
+EXTENSION_SOURCES = {"AutoFill", "AutoFillUI", "Shared/AccessibilityID.swift"}
+EXTENSION_PRODUCTS = {"WatchwordAutoFill", "WatchwordMatching", "WatchwordPlatform", "WatchwordPresentation"}
+EXTENSION_POINT = {
+    "NSExtensionPointIdentifier": "com.apple.authentication-services-credential-provider-ui",
+    "NSExtensionPrincipalClass": "$(PRODUCT_MODULE_NAME).CredentialProviderViewController",
+}
+EXTENSION_CAPABILITIES = {"ProvidesPasswords"}
 # The Mac targets that ship. Each must be there and ask for the sandbox: a line that is merely deleted is off.
 SANDBOXED_TARGETS = ("Watchword-macOS", "AutoFillExtension-macOS")
 SCHEME_KEYS = {"build", "run", "test"}
@@ -604,6 +615,47 @@ class SpecAudit:
                 if not kinds or any(kind != "application" for kind in kinds):
                     self.problem(f"{where} may have the entitlement {entitlement}, so its type must be application")
 
+    def extensions(self, targets, templates):
+        """What an app extension may be made of (EXTENSION_SOURCES and what follows it)."""
+        for name, template in templates.items():
+            if isinstance(template, dict) and template.get("type") == "app-extension":
+                self.problem(f"targetTemplates.{name}: an app extension is written out as a target, never a template")
+        for name, target in targets.items():
+            if isinstance(target, dict) and target.get("type") == "app-extension":
+                self.extension(target, f"targets.{name}")
+
+    def extension(self, target, where):
+        if target.get("templates"):
+            self.problem(f"{where}.templates: an app extension takes nothing from a template")
+        for source in self.listed(target.get("sources")):
+            path = source.get("path") if isinstance(source, dict) else source
+            if not one_of(path, EXTENSION_SOURCES):
+                self.problem(f"{where}.sources: an app extension may not compile `{path}` (EXTENSION_SOURCES)")
+        for dependency in self.listed(target.get("dependencies")):
+            product = dependency.get("product") if isinstance(dependency, dict) else None
+            if not one_of(product, EXTENSION_PRODUCTS):
+                self.problem(f"{where}.dependencies: an app extension may not link `{product}` (EXTENSION_PRODUCTS)")
+        info = self.mapping(self.mapping(target.get("info"), f"{where}.info").get("properties"), f"{where}.info")
+        here = f"{where}.info.properties.NSExtension"
+        point = self.mapping(info.get("NSExtension"), here, {*EXTENSION_POINT, "NSExtensionAttributes"})
+        for key, value in EXTENSION_POINT.items():
+            if point.get(key) != value:
+                self.problem(f"{here}.{key} must be {value}")
+        where = f"{here}.NSExtensionAttributes"
+        attributes = self.mapping(
+            point.get("NSExtensionAttributes"), where, {"ASCredentialProviderExtensionCapabilities"})
+        where = f"{where}.ASCredentialProviderExtensionCapabilities"
+        capabilities = self.mapping(
+            attributes.get("ASCredentialProviderExtensionCapabilities"), where, EXTENSION_CAPABILITIES)
+        for key in sorted(EXTENSION_CAPABILITIES):
+            if not switched_on(capabilities.get(key)):
+                self.problem(f"{where}.{key} must be true, and written without quotes")
+
+    @staticmethod
+    def listed(node):
+        """node if it is a list; target() has already refused anything else."""
+        return node if isinstance(node, list) else []
+
     def entitlements(self, properties, where):
         for name, value in properties.items():
             here = f"{where}.entitlements.properties.{name}"
@@ -667,6 +719,7 @@ class SpecAudit:
             self.target(target, f"targets.{name}", set(targets), set(templates), False)
         self.generated_files(targets)
         self.holders(targets, templates)
+        self.extensions(targets, templates)
         for name in SANDBOXED_TARGETS:
             entitlements = self.mapping(self.mapping(targets.get(name, {}), name).get("entitlements", {}), name)
             properties = self.mapping(entitlements.get("properties", {}), name)

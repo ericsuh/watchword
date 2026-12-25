@@ -1,6 +1,8 @@
 import Foundation
 import SecureMemory
+import WatchwordAutoFill
 import WatchwordCrypto
+import WatchwordStore
 
 /// Which process a session runs in (docs/02-architecture.md §10). The app and the AutoFill extension share the
 /// database and the Keychain, and only the app keeps them.
@@ -18,17 +20,40 @@ public protocol AutoFillUnlocking: Sendable {
     func status() async throws -> VaultStatus
     func unlock(password: String) async throws
     func quickUnlock(prompt: String) async throws
+    /// Locks if the auto-lock policy says `event` ends the session, and says why (F5.5).
+    func handle(_ event: AutoLockEvent) async -> LockReason?
     func lock() async
-    func lockEvents() async -> AsyncStream<UInt64>
 }
 
-extension VaultSession: AutoFillUnlocking {}
+/// What the extension is given in place of a session.
+public typealias AutoFillVault = AutoFillUnlocking & CredentialVault
+
+extension VaultSession: AutoFillUnlocking {
+    /// The vault one request of the AutoFill extension is answered from: a locked session in the extension's role,
+    /// behind the ports that refuse what the role should not do (docs/02-architecture.md §10). The role and the ports
+    /// are put together here and nowhere else in `Sources/`, and what comes back has no member that saves settings,
+    /// syncs or exports. Without sharing's state, a vault other than Personal is shared or withheld (§9.2).
+    ///
+    /// - Parameter appVersion: The app's own version string: quick unlock is refused for any other (F5.4).
+    public static func autoFillVault(
+        store: any RecordStore, keychain: any KeychainStore, biometrics: any BiometricGate,
+        clock: any WallClock = SystemWallClock(), appVersion: String
+    ) -> any AutoFillVault {
+        VaultSession(
+            store: ReadOnlyRecordStore(store), keychain: AutoFillKeychain(keychain), biometrics: biometrics,
+            clock: clock, configuration: VaultConfiguration(appVersion: appVersion, role: .autoFillExtension),
+            deviceKeys: RefusingDeviceKeyStore())
+    }
+}
 
 /// A write, or a read of a key the extension has no use for, that its ports refused. Nothing was changed.
 public enum AutoFillRefusal: Error, Sendable, Hashable {
     case keychainWrite
     case keychainRead
     case deviceKey
+    /// The app enrolled quick unlock again while the extension was about to count an attempt under the old enrolment.
+    /// No prompt was shown, and trying again reads the new one.
+    case quickUnlockChanged
 }
 
 /// The Keychain as the extension's session is given it (docs/02-architecture.md §10). The session's role skips every
@@ -58,7 +83,7 @@ public struct AutoFillKeychain: KeychainStore {
         defer { stored.zeroise() }
         guard var current = QuickUnlockState(stored: stored) else { throw AutoFillRefusal.keychainWrite }
         current.failedAttempts = new.failedAttempts
-        guard current == new else { throw AutoFillRefusal.keychainWrite }
+        guard current == new else { throw AutoFillRefusal.quickUnlockChanged }
         return try await base.replace(value, for: item)
     }
 

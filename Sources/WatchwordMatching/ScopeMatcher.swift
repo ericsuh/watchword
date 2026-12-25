@@ -31,6 +31,20 @@ public enum ScopeMatcher {
         return nil
     }
 
+    /// Whether an item with `scopes` is kept off `host` by an exclusion: a scope covers the host, all but the exclusion,
+    /// and no other matches it. An item with no scope for the host is not excluded from it.
+    public static func isExcluded(_ host: NormalizedHost, from scopes: [ServiceScope]) -> Bool {
+        var isCovered = false
+        for scope in scopes {
+            if match(scope, host: host) != nil { return false }
+            guard isExcluded(host.value, by: scope) else { continue }
+            var unlimited = scope
+            unlimited.excludedHosts = []
+            if match(unlimited, host: host) != nil { isCovered = true }
+        }
+        return isCovered
+    }
+
     static func isExcluded(_ host: String, by scope: ServiceScope) -> Bool {
         for excluded in scope.excludedHosts where !excluded.isEmpty {
             if host == excluded || host.hasSuffix("." + excluded) {

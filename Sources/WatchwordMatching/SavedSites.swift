@@ -59,6 +59,8 @@ public struct SavedSites: Sendable {
     public let items: [Item]
     /// The vaults accounts other than this one may write.
     public let sharedVaults: Set<UUID>
+    /// The scopes of `items` prepared for the look-alike check, once: a request can ask about many names.
+    let index: PhishingDetector.SiteIndex
 
     /// - Parameters:
     ///   - stored: The items as stored, trashed ones included.
@@ -71,43 +73,45 @@ public struct SavedSites: Sendable {
         }
         items = ranked
         sharedVaults = Set(stored.map(\.vaultID)).subtracting(ownVaults)
+        index = PhishingDetector.SiteIndex(items: ranked, sharedVaults: sharedVaults)
     }
 
     // MARK: The gate
 
     public func candidates(on host: NormalizedHost) -> Result<ItemRanking, FillRefusal> {
-        AutoFillGate.candidates(on: host, among: items, sharedVaults: sharedVaults)
+        AutoFillGate.candidates(on: host, among: items, sharedVaults: sharedVaults, index: index)
     }
 
     public func decide(for identifier: ServiceIdentifier) -> FillDecision {
-        AutoFillGate.decide(for: identifier, among: items, sharedVaults: sharedVaults)
+        AutoFillGate.decide(for: identifier, among: items, sharedVaults: sharedVaults, index: index)
     }
 
     public func authorize(
         _ item: Item, for identifier: ServiceIdentifier, oneTimeCode: Bool = false
     ) -> Result<NormalizedHost, FillRefusal> {
         oneTimeCode
-            ? AutoFillGate.authorizeOneTimeCode(item, for: identifier, among: items, sharedVaults: sharedVaults)
-            : AutoFillGate.authorize(item, for: identifier, among: items, sharedVaults: sharedVaults)
+            ? AutoFillGate.authorizeOneTimeCode(
+                item, for: identifier, among: items, sharedVaults: sharedVaults, index: index)
+            : AutoFillGate.authorize(item, for: identifier, among: items, sharedVaults: sharedVaults, index: index)
     }
 
     /// The look-alike assessment of a page's host, by trust domain (`PhishingDetector.SiteIndex`).
     public func assess(_ host: NormalizedHost) -> PhishingAssessment {
-        PhishingDetector.assess(host: host, againstItemsIn: items, sharedVaults: sharedVaults)
+        index.assess(host)
     }
 
-    /// This view with its comparisons worked out once, for judging hosts and items before they are saved.
+    /// This view with its items indexed by host, for judging hosts and items before they are saved.
     public func prepared() -> Prepared {
         Prepared(self)
     }
 }
 
-/// `SavedSites` prepared for many questions: each saved scope's skeleton and name computed once, and the items
-/// indexed by host. Built for one save or one import preview, not per AutoFill request.
+/// `SavedSites` prepared for many questions about hosts not saved yet: the items indexed by host too. Built for one save
+/// or one import preview, not per AutoFill request.
 extension SavedSites {
     public struct Prepared: Sendable {
         public let sites: SavedSites
-        private let index: PhishingDetector.SiteIndex
+        private var index: PhishingDetector.SiteIndex { sites.index }
         /// Items by the host of each scope, and saved hosts by each name above them, for `overlap`.
         private let byHost: [String: [Int]]
         private let hostsBelow: [String: [String]]
@@ -117,7 +121,6 @@ extension SavedSites {
 
         init(_ sites: SavedSites) {
             self.sites = sites
-            index = PhishingDetector.SiteIndex(items: sites.items, sharedVaults: sites.sharedVaults)
             var byHost: [String: [Int]] = [:]
             var below: [String: Set<String>] = [:]
             for (position, item) in sites.items.enumerated() {

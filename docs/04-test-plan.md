@@ -115,8 +115,14 @@ with password re-entry, import of 1PUX/CSV fixtures.
   renamed here and, concurrently, on another device (`UITestPeer`, a second `VaultSession` of the same account in the
   app's process, driven from a Debug-only Settings section) shows both names after Sync Now; keeping the other one
   clears the conflict and is published like any edit. `AutoFillSettingsTests` skips
-  itself until the extension answers requests (milestone 5). The accessibility audit is not wired
-  in yet.
+  itself: a provider is turned on by a person, in a signed build (`manual-tests/autofill.md`). The accessibility audit
+  is not wired in yet.
+- `AutoFillRequestTests`, on both platforms (milestone 5; written, not yet run): the AutoFill extension's own view and
+  model in the app, over a second session in the extension's role on the launch's in-memory store and Keychain. Debug-only
+  buttons stand in for the system: the saved site, a look-alike, an `http` page, a request that names no page, a
+  suggestion, and one out of date. It checks that nothing is listed before the unlock, that a fill and a cancel are each
+  answered once and the next request is locked again, and that after every refusal the one control is the one that
+  closes. What each button comes to is checked on Linux too (`AutoFillRequestModelTests.uiTestRequests`).
 - The account screens (vaults and sharing, devices, the quarantine, the security report, import, export and
   restore) add, on both platforms: `VaultSharingTests` (a vault created, renamed and shared, and the other person
   invited with a vault sharing code: no role offered before both codes are checked, a wrong code refused with the
@@ -396,8 +402,8 @@ fresh ones. Its parts are end-to-end tests in their own right: `app:test`, and s
 with the other UI tests, and a flow that breaks fails there.
 
 - **Its parts.** The tour is one test per flow, `testTour01ItemsLockAndConflict` to
-  `testTour09PasswordChangedAndDevices` (XCTest runs them in the order of their names, which the two-digit numbers
-  make numeric, so a tenth part runs after the ninth; `test:scripts` checks the names run from 1 to `parts` with no
+  `testTour10AutoFill` (XCTest runs them in the order of their names, which the two-digit numbers
+  make numeric, so the tenth part runs after the ninth; `test:scripts` checks the names run from 1 to `parts` with no
   gap, each beginning the part its name says; the set's order comes from the number in each part's index, not from
   the order the parts ran in), each from a launch
   of its own with the setup its flow needs (an account, an item, a first sync, as the other UI tests make them), and
@@ -405,8 +411,8 @@ with the other UI tests, and a flow that breaks fails there.
   allowance of 1800 s, until it took 43 to 79 % of that on the iOS legs and the sharing test, the same flows in
   miniature, ran past 600 s: no margin was left (§5.2). The parts are the item flows with the lock and the conflict; the
   quarantine; vaults, sharing and the invitation; the full codes (the other person's looked up, and this account's own);
-  joining the other person's vault; the security report; import; export, backup and restore; and a password changed
-  elsewhere and that device removed. A part numbers its screens from one, and `Screens.begin(part:of:)`, where the part
+  joining the other person's vault; the security report; import; export, backup and restore; a password changed
+  elsewhere and that device removed; and the AutoFill extension's screen. A part numbers its screens from one, and `Screens.begin(part:of:)`, where the part
   starts, says which part of how many (`ScreenshotTourTests.parts`) its index is.
 
 - **What is on screen.** The app is launched with `--uitest`: in-memory ports, an account the test creates, and
@@ -431,7 +437,8 @@ with the other UI tests, and a flow that breaks fails there.
   choice), `import-merge` (the `www` host and the sign-in details a merge would add, none accepted, the password
   hidden), `import-done`, `export` (the standing plaintext warning), `export-report`, `restore-review` (the date the
   backup was made, first), `sync-password-changed`, `unlock-password-changed` (the old password refused and the way
-  out), `devices`, `device-revoke` and `devices-after-revoke`. Files are numbered in that order across the parts
+  out), `devices`, `device-revoke` and `devices-after-revoke`; then `autofill-unlock`, `autofill-list` and
+  `autofill-look-alike` (the Debug-only stand-in's buttons are behind the extension's screen, not in it). Files are numbered in that order across the parts
   (`01-onboarding.png`). Not in the tour: a shared vault gone on in a later format (read-only, "update Watchword"),
   which needs a later version's membership record that no session API can make; its wording is tested in
   `WatchwordPresentationTests`.
@@ -439,7 +446,7 @@ with the other UI tests, and a flow that breaks fails there.
   Names are lower-case words joined by hyphens and unique across the tour; the number comes from the order of capture,
   part by part, so a screen added in the middle renumbers the later ones (`test:scripts` refuses a name captured in two
   places). A new flow is a new part (a `testTour<nn>…` test and `parts` raised), not more steps in one that is near a
-  third of its allowance. Every milestone that adds a screen adds it to the tour (AutoFill settings is still to come).
+  third of its allowance. Every milestone that adds a screen adds it to the tour (AutoFill's part of Settings is still to come).
 - **No sleeping.** A capture follows a tap or keystroke (XCUITest waits for the app to be idle around those, which
   covers a sheet or a push animating in) or a wait for the element that proves the screen is complete (the editor's
   title field gone after Save, the error text after a wrong password). Where only the keyboard is moving, the tour
@@ -512,8 +519,8 @@ What keeps it:
   branch, as for a flaky test (CLAUDE.md, "Flaky tests are bugs"). A report that sets every run against its allowance
   and warns in the job was drafted and is held back for a later pull request (branch `claude/ui-test-duration-report`).
 - The sharing test was split into `testCreateRenameAndShareAVault` and `testInviteWithAVaultSharingCode`, and the tour
-  into its nine parts (§5.1); the third part, vaults and the invitation, measured 160 to 271 s on its first runs, so the
-  full codes went to a part of their own. After that it took 160 to 215 s on the iOS simulator (runs 48203356492 and
+  into its parts (§5.1), nine then and ten now; the third part, vaults and the invitation, measured 160 to 271 s on its
+  first runs, so the full codes went to a part of their own. After that it took 160 to 215 s on the iOS simulator (runs 48203356492 and
   48203381479): typically under the line, its slowest run over it, so it is the part to split next if its typical run
   reaches 200 s. That a vault renamed before it was shared keeps its name once a member has
   joined, which only the one long test showed, is checked by the session's tests instead, on the member's device too
@@ -659,6 +666,22 @@ specification, plus vectors from independent Python implementations for HPKE wit
   `ReadOnlyRecordStore` in "Record store opened for reading"). That suite (`ReadingStoreTests`) also shows, against real
   SQLite files, that opening creates no database and migrates none, takes no write lock, and works with the app's store
   open or closed.
+- The extension's screen (`02-architecture.md` §9.3). `AutoFillRequestModelTests` holds what each request comes to and
+  each sentence, among them a database from before an update and quick unlock set up again meanwhile. In the area
+  "AutoFill request model" (`AdversarialAutoFillScreenTests.swift`) a scripted vault is stopped at every call a fill
+  makes, before and after, while a cancel, the view going away, or a second request lands: never two answers, never a
+  login after the request ended, the vault locked before the answer unless an unlock was under way
+  (`SteppedAutoFillVault`). What a request that names several sites is offered is held by
+  `AdversarialAutoFillNamesTests.swift` in the same area, through every list and every release: the page beside a
+  broader domain, both orders, exclusions, shadowing, `http`, look-alikes, unreadable names, and random lists against
+  what each name alone is offered (`randomNames`). Every look-alike signal beside the real site, before and after it
+  (`noNameAnswersForAnImitation`), what the one exception takes (`answeredNames`, `sharedItemAnswersForNoOtherSite`),
+  which name the warning is about, how many names are compared before a request is refused (`tooManyNames`), and,
+  counted, that the saved sites are prepared once for a request (`preparedOnce`). That a page below a saved site is not
+  its look-alike is held in "phishing resistance" (`pageBelowASavedSite`). In "unlock and quick unlock" the same model
+  fills over real sessions composed as the extension's is. What the targets may be made of, and what their sources may
+  name, are script tests (`test_dependency_tripwire.py`, `test_autofill_extension.py`), as is that a release's
+  extension names the group and the Keychain group it is signed for (`test_distribute.py`).
 - For a Mac: `SystemKeychainStoreTests.replacedInPlace`, `.protectionRenewed` and `.replaceNeverAdds` need a signed run
   (`mise run app:test-keychain`); the reader in the first is a task of the same process. "Adversarial: Keychain item
   protection" checks unsigned that only the Local Unlock Key is deleted first, that no other item has an access control
@@ -1809,8 +1832,8 @@ out of a shared vault (`AdversarialSharedVaultTransferTests`), the credential-va
 host, and a member's passkey beside the person's own is not suggested (`AdversarialAutoFillReviewTests`); every
 write made for a remote party has the item budget (`AdversarialLargeBlobTests`, `PasskeyRequestTests`).
 
-*Still to come:* a UI test that the AutoFill extension presents no override affordance on a
-suspicious host, and one that drives the editor's F11.7 dialog and the import's concern section on a
+That the extension's screen presents no override affordance on a suspicious host is `AutoFillRequestTests` (§5; written,
+not yet run on a Mac). *Still to come:* a UI test that drives the editor's F11.7 dialog and the import's concern section on a
 Mac (milestone 5). Milestone 2 enforces F11.2 at the vault boundary: `VaultSession.save` refuses
 over-broad scopes whatever the UI sends.
 
@@ -2388,7 +2411,7 @@ last scheduled or dispatched run of `main` to have passed. Every Sunday a schedu
 - The Release configuration, a step of two `app-tests` legs: both apps, macOS and the iOS simulator, in the
   configuration nothing else compiles before a release. The task fails on a build error and then if the app bundle or
   its embedded AutoFill extension contains the text of a Debug-only UI-test facility (`--uitest`,
-  `WATCHWORD_UITEST_PASSWORD`, the Settings section and the "Lock now" button): the evidence that the `--uitest` switch
+  `WATCHWORD_UITEST_PASSWORD`, the Settings sections and the "Lock now" button): the evidence that the `--uitest` switch
   of §5 does not ship. Each marker must still be in the sources, and a script test holds that each is used only inside
   `#if DEBUG`. The same search must find one literal the app always compiles in (the positive control), or it has shown
   nothing. It fails too unless the app itself loads SQLite, and it and its extension only the system's (ADR 0012). Each

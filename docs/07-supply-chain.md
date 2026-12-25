@@ -216,6 +216,14 @@ nothing to load at run time. Each file's header names its source, the commit it 
   spec; what a release is signed with is a table of its own, in `mise-tasks/app/distribute.py`, which a script test
   holds equal to the spec and which the signature is read back against (§4.1).
 
+- **[enforced]** The AutoFill extension is a target a page can start, so what it is made of is a list too: its sources,
+  the package products it links (`EXTENSION_PRODUCTS`; no other target), its extension point and principal class, and
+  its capabilities, of which `ProvidesPasswords` is the only one and must be a plain `true`. An extension takes nothing
+  from a template. `test_autofill_extension.py` reads every Swift file those sources lead to, folders below them and the
+  file shared with the app included, and holds its import lines and the names in it to a list. Neither
+  sees what the linked products do inside; those are held by the rules above and by the session's role
+  (`02-architecture.md` §9.3, §10).
+
 ## 3. GitHub Actions and CI
 
 ### 3.1 Actions pinned to commit SHAs (T2)

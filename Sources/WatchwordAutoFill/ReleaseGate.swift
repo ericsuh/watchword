@@ -34,6 +34,8 @@ struct VaultSnapshot: Sendable {
     var sharedVaults: Set<UUID> { sites.sharedVaults }
     /// The vault a new item is created in.
     let defaultVaultID: UUID?
+    /// How many items the vault could not read.
+    let unreadableItems: Int
 
     init(_ snapshot: CredentialSnapshot) {
         var described: [UUID: CredentialVaultInfo] = [:]
@@ -42,7 +44,9 @@ struct VaultSnapshot: Sendable {
             if let held = described[vault.id], held.isShared { continue }
             described[vault.id] = vault
         }
-        self.init(items: snapshot.items, vaults: described, defaultVaultID: snapshot.defaultVaultID)
+        self.init(
+            items: snapshot.items, vaults: described, defaultVaultID: snapshot.defaultVaultID,
+            unreadableItems: snapshot.unreadableItems)
     }
 
     /// Items taken to be the person's own, each in a vault nobody else writes: for `CredentialIdentityPlanner`'s
@@ -55,7 +59,9 @@ struct VaultSnapshot: Sendable {
         self.init(items: items, vaults: described, defaultVaultID: nil)
     }
 
-    private init(items: [Item], vaults: [UUID: CredentialVaultInfo], defaultVaultID: UUID?) {
+    private init(
+        items: [Item], vaults: [UUID: CredentialVaultInfo], defaultVaultID: UUID?, unreadableItems: Int = 0
+    ) {
         all = items
         sites = SavedSites(stored: items, ownVaults: Set(vaults.values.filter { !$0.isShared }.map(\.id)))
         var seen = Set<UUID>()
@@ -66,6 +72,7 @@ struct VaultSnapshot: Sendable {
         duplicatedIDs = duplicated
         self.vaults = vaults
         self.defaultVaultID = defaultVaultID
+        self.unreadableItems = unreadableItems
     }
 
     /// This snapshot with one item alone in it, its vault as described here.
@@ -112,6 +119,7 @@ struct VaultSnapshot: Sendable {
         (try? candidates(on: host).get().primary) ?? []
     }
 
+    /// The gate's decision for the one site of a save or a registration; a list of names is read by `offer(on:)`.
     func decide(for identifier: ServiceIdentifier) -> FillDecision {
         sites.decide(for: identifier)
     }
@@ -174,22 +182,22 @@ struct ManualChoice: Sendable {
 }
 
 enum ReleaseGate {
-    /// An app can declare many associated domains; a request naming more than this is cut short, which can only
-    /// narrow what matches.
-    static let maximumIdentifiers = 64
-
     enum Purpose {
         case credential
         case oneTimeCode
     }
 
-    /// The single place a release is authorised. `itemID` must name the one item in use with that ID, and
-    /// `AutoFillGate` must authorise it for at least one of the identifiers the system supplied, among everything
-    /// outside the trash.
+    /// The single place a release is authorised. `itemID` must name the one item in use with that ID, it must be among
+    /// what the gate offers on the sites of this request (`VaultSnapshot.offer(on:)`, which a list shows too), and
+    /// `AutoFillGate` must authorise it for the name that offers it, among everything outside the trash.
     static func authorize(
         itemID: UUID, for identifiers: [ServiceIdentifier], in snapshot: VaultSnapshot, purpose: Purpose = .credential
     ) -> Result<Authorization, ProviderRefusal> {
-        guard !identifiers.isEmpty else { return .failure(.noServiceIdentifier) }
+        let requested: RequestedSites
+        switch RequestedSites.read(identifiers) {
+        case .success(let read): requested = read
+        case .failure(let refusal): return .failure(refusal)
+        }
         let item: Item
         switch snapshot.itemInUse(itemID) {
         case .success(let found): item = found
@@ -199,13 +207,18 @@ enum ReleaseGate {
         // unique in the snapshot, so "the match with this ID" can only be this item.
         guard let ranked = snapshot.rankable.first(where: { $0.id == itemID }) else { return .failure(.itemNotInUse) }
 
-        var refusals: [FillRefusal] = []
-        for identifier in identifiers.prefix(maximumIdentifiers) {
-            let result = snapshot.sites.authorize(ranked, for: identifier, oneTimeCode: purpose == .oneTimeCode)
-            switch result {
-            case .success(let host): return .success(Authorization(item: item, host: host))
-            case .failure(let refusal): refusals.append(refusal)
-            }
+        func authorize(on name: RequestedSites.Name) -> Result<NormalizedHost, FillRefusal> {
+            snapshot.sites.authorize(ranked, for: name.identifier, oneTimeCode: purpose == .oneTimeCode)
+        }
+        if case .success(let offer) = snapshot.offer(on: requested),
+            let offering = offer.matches.first(where: { $0.match.item.id == itemID })?.name
+        {
+            return authorize(on: offering).map { Authorization(item: item, host: $0) }.mapError { .gate($0) }
+        }
+        // Not offered, so at least one of the names refuses it.
+        let refusals = requested.names.compactMap { name -> FillRefusal? in
+            if case .failure(let refusal) = authorize(on: name) { return refusal }
+            return nil
         }
         return .failure(.gate(mostInformative(refusals)))
     }

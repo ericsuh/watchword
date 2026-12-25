@@ -69,6 +69,19 @@ public enum PublicSuffix {
         return host.split(separator: ".").count == 1
     }
 
+    /// `host` and the names above it that are the same site's: up to, and without, the first public suffix. A tenant of
+    /// `bandcamp.com` is not below its operator's site here, whose scope can only be the exact host.
+    package static func namesAbove(_ host: String) -> Set<String> {
+        var names: Set<String> = [host]
+        var rest = Substring(host)
+        while let dot = rest.firstIndex(of: ".") {
+            rest = rest[rest.index(after: dot)...]
+            guard !isPublicSuffix(String(rest)) else { break }
+            names.insert(String(rest))
+        }
+        return names
+    }
+
     /// The shortest name that anyone's rules could take to be the site `host` belongs to, or `nil` when the host
     /// cannot belong to one (a single label, an IP address).
     ///

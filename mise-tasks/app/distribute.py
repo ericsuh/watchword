@@ -177,9 +177,10 @@ def check_app(platform, app, options):
             "CFBundleExecutable": os.path.basename(target.executable),
             "CFBundleSupportedPlatforms": [PLATFORM[platform]],
         }
+        # Where each looks for the vault, which must be where it is entitled to.
+        wanted["WatchwordAppGroup"] = target.entitlements[GROUPS][0]
+        wanted["WatchwordKeychainGroup"] = target.entitlements[KEYCHAIN][0]
         if not target.path:
-            wanted["WatchwordAppGroup"] = target.entitlements[GROUPS][0]
-            wanted["WatchwordKeychainGroup"] = target.entitlements[KEYCHAIN][0]
             # Without it the build waits in TestFlight for the answer (docs/08-repository-hardening.md §10). The Mac app
             # never goes there: it is held to the same, so that the two say one thing.
             wanted["ITSAppUsesNonExemptEncryption"] = False
