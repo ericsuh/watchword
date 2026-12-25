@@ -324,6 +324,212 @@ struct HygieneEngineTests {
         #expect(await rig.engine.scan(item, now: now) == .scanned(breachedPasswords: 1, networkRequests: 1))
     }
 
+    @Test("an item set aside while its ranges are being fetched is not recorded as checked, and is due when it opens")
+    func setAsideDuringScan() async throws {
+        let rig = await EngineRig(breached: ["hunter2": 5])
+        var item = HygieneFixtures.item(1)
+        item.fields[1].value = "hunter2"
+        try await rig.unlock([item])
+        let now = await rig.clock.now()
+        await rig.http.hold()
+        let scanning = item
+        async let outcome = rig.engine.scan(scanning, now: now)
+        await rig.http.waitForHeldRequest()
+        await rig.engine.setAside(item.id)
+        await rig.http.release()
+        #expect(await outcome == .stale)
+        #expect(try await rig.engine.ledger().entries[item.id] == nil)
+        // The same version, once its row opens again.
+        #expect(try await rig.engine.update(item))
+        #expect(await rig.engine.next(now: now) == .scan(item: item.id, reason: .created))
+        #expect(await rig.engine.scan(item, now: now) == .scanned(breachedPasswords: 1, networkRequests: 0))
+    }
+
+    enum Meanwhile: CaseIterable {
+        case deleted, trashed, archived, setAside, withoutAPassword, rebuilt, edited
+    }
+
+    /// The engine is free while a request is out. What the item's leaving forgot, a failure that comes back afterwards
+    /// must not put back: a deleted item would be in the ledger, and on disk, again.
+    @Test(
+        "a check that fails leaves its failure only on an item that is still to be checked, and always the backoff",
+        arguments: Meanwhile.allCases)
+    func failureOfAnItemThatLeft(_ meanwhile: Meanwhile) async throws {
+        let rig = await EngineRig()
+        let item = HygieneFixtures.item(1)
+        try await rig.unlock([item, HygieneFixtures.item(2)])
+        await rig.http.enqueue(.failure)
+        let now = await rig.clock.now()
+        await rig.http.hold()
+        let scan = Task { await rig.engine.scan(item, now: now) }
+        await rig.http.waitForHeldRequest()
+        switch meanwhile {
+        case .deleted: await rig.engine.remove(item.id)
+        case .trashed: try await rig.engine.update(HygieneFixtures.item(1, version: 2, trashedAt: now))
+        case .archived: try await rig.engine.update(HygieneFixtures.item(1, version: 2, archived: true))
+        case .setAside: await rig.engine.setAside(item.id)
+        case .withoutAPassword: try await rig.engine.update(HygieneFixtures.item(1, password: nil, version: 2))
+        case .rebuilt: try await rig.engine.replace(HygieneFixtures.item(1, password: "another"))
+        case .edited: try await rig.engine.update(HygieneFixtures.item(1, password: "another", version: 2))
+        }
+        await rig.http.release()
+        #expect(await scan.value == .failed(.transport))
+        let ledger = try await rig.engine.ledger()
+        #expect(ledger.items == (meanwhile == .edited ? [item.id] : []))
+        guard case .wait(_, .backoff) = await rig.engine.next(now: now) else {
+            Issue.record("the refusal's backoff was lost")
+            return
+        }
+    }
+
+    /// A shared vault's take-out can rebuild an item at the version it had, with another password (S47).
+    @Test("a check's answer is not recorded for an item rebuilt at the same version with another password")
+    func rebuiltDuringScan() async throws {
+        let rig = await EngineRig(breached: ["hunter2": 5])
+        let item = HygieneFixtures.item(1, password: "a passphrase of its own")
+        try await rig.unlock([item])
+        let now = await rig.clock.now()
+        await rig.http.hold()
+        let scan = Task { await rig.engine.scan(item, now: now) }
+        await rig.http.waitForHeldRequest()
+        let rebuilt = HygieneFixtures.item(1, password: "hunter2")
+        try await rig.engine.replace(rebuilt)
+        await rig.http.release()
+        #expect(await scan.value == .stale)
+        #expect(try await rig.engine.ledger().items.isEmpty)
+        #expect(await rig.runUntilIdle([rebuilt]) == [.scanned(breachedPasswords: 1, networkRequests: 1)])
+    }
+
+    /// The wait after an answer that cannot be read is told by the item's version, which such a rebuild keeps.
+    @Test(
+        "a rebuild at the same version ends the wait after a failed check only if the passwords changed",
+        arguments: [true, false])
+    func rebuiltAfterAFailedCheck(changed: Bool) async throws {
+        let rig = await EngineRig()
+        let item = HygieneFixtures.item(1)
+        try await rig.unlock([item])
+        let now = await rig.clock.now()
+        await rig.http.enqueue(status: 200, body: "not a range")
+        #expect(await rig.engine.scan(item, now: now) == .failed(.malformedResponse))
+        let later = now.addingTimeInterval(60)
+        guard case .wait(_, .retry) = await rig.engine.next(now: later) else {
+            Issue.record("the failed check set no wait")
+            return
+        }
+        let rebuilt = changed ? HygieneFixtures.item(1, password: "another") : item
+        try await rig.engine.replace(rebuilt)
+        if changed {
+            #expect(await rig.engine.next(now: later) == .scan(item: item.id, reason: .created))
+        } else {
+            guard case .wait(_, .retry) = await rig.engine.next(now: later) else {
+                Issue.record("the wait was lifted for the password that failed")
+                return
+            }
+        }
+        #expect(try await rig.engine.ledger().failures[item.id] != nil)
+        // Stored, or the wait would be back after a lock.
+        if changed { #expect(try await rig.engine.takeChangedLedger()?.failures[item.id] != nil) }
+    }
+
+    /// PRD F9.1: an archived item is out of use. What was found about it is kept for when it is in use again.
+    @Test("an archived item leaves the report, the queue and the reuse index, and comes back with what was found")
+    func archivedItem() async throws {
+        let rig = await EngineRig()
+        let item = HygieneFixtures.item(1)
+        let twin = HygieneFixtures.item(2, password: HygieneFixtures.strongPassword(1))
+        try await rig.unlock([item, twin])
+        await rig.runUntilIdle([item, twin])
+        let found = try #require(try await rig.engine.ledger().entries[item.id])
+        let requests = await rig.http.requests.count
+
+        var archived = item
+        archived.archived = true
+        archived.version = 2
+        #expect(try await rig.engine.update(archived))
+        #expect(try await rig.engine.report(now: rig.clock.now()).items.map(\.id) == [twin.id])
+        #expect(try await rig.engine.report(now: rig.clock.now()).totals.itemsByKind[.reusedPassword] == nil)
+        #expect(try await rig.engine.update(item) == false)
+        // The version that was archived, not archived: a copy from just before.
+        var before = archived
+        before.archived = false
+        #expect(try await rig.engine.update(before) == false)
+        await rig.clock.advance(by: 30 * 86_400)
+        await rig.runUntilIdle([twin])
+        #expect(await rig.http.requests.count == requests + 1)
+        #expect(try await rig.engine.ledger().entries[item.id] == found)
+
+        var back = item
+        back.version = 3
+        #expect(try await rig.engine.update(back))
+        #expect(Set(try await rig.engine.report(now: rig.clock.now()).items.map(\.id)) == [item.id, twin.id])
+    }
+
+    @Test("an item that is archived when the vault opens is never asked about")
+    func archivedAtUnlock() async throws {
+        let rig = await EngineRig()
+        var archived = HygieneFixtures.item(1)
+        archived.archived = true
+        try await rig.unlock([archived])
+        await rig.runUntilIdle([archived])
+        #expect(await rig.http.requests.isEmpty)
+        #expect(try await rig.engine.report(now: rig.clock.now()).items.isEmpty)
+    }
+
+    @Test("the ledger is handed out for storing after an item it names is forgotten, and not otherwise")
+    func forgettingChangesTheLedger() async throws {
+        let rig = await EngineRig()
+        let items = (1...3).map { HygieneFixtures.item($0) }
+        try await rig.unlock(items)
+        await rig.runUntilIdle(items)
+        let ledger = try await rig.engine.ledger()
+        await rig.engine.lock()
+
+        try await rig.unlock(items, ledger: ledger)
+        #expect(try await rig.engine.takeChangedLedger() == nil)
+        await rig.engine.remove(HygieneFixtures.item(4).id)
+        #expect(try await rig.engine.takeChangedLedger() == nil)
+        await rig.engine.remove(items[0].id)
+        #expect(try await rig.engine.takeChangedLedger()?.items == [items[1].id, items[2].id])
+        #expect(try await rig.engine.takeChangedLedger() == nil)
+        await rig.engine.ledgerNeedsStoring()
+        #expect(try await rig.engine.takeChangedLedger()?.items == [items[1].id, items[2].id])
+        await rig.engine.lock()
+
+        try await rig.unlock([items[0]], ledger: ledger)
+        #expect(try await rig.engine.takeChangedLedger()?.items == [items[0].id])
+        #expect(try await rig.engine.takeChangedLedger() == nil)
+    }
+
+    @Test("an item set aside is no longer named as using its password, until it opens again")
+    func setAsideIsNotAReuse() async throws {
+        let rig = await EngineRig()
+        var (first, second) = (HygieneFixtures.item(1), HygieneFixtures.item(2))
+        first.fields[1].value = "the same passphrase"
+        second.fields[1].value = "the same passphrase"
+        try await rig.unlock([first, second])
+        #expect(Set(try await rig.engine.items(using: "the same passphrase")) == [first.id, second.id])
+        await rig.engine.setAside(first.id)
+        #expect(try await rig.engine.items(using: "the same passphrase") == [second.id])
+        let report = try await rig.engine.report(now: HygieneFixtures.now)
+        #expect(report.items.map(\.id) == [second.id])
+        #expect(report.totals.itemsByKind[.reusedPassword] == nil)
+        #expect(try await rig.engine.update(first))
+        #expect(Set(try await rig.engine.items(using: "the same passphrase")) == [first.id, second.id])
+    }
+
+    @Test("an older copy of an item set aside is refused, and the version that was seen is taken in")
+    func olderCopyAfterSetAside() async throws {
+        let rig = await EngineRig()
+        let older = HygieneFixtures.item(1, password: "the password before")
+        let seen = HygieneFixtures.item(1, password: "the password now", version: 2)
+        try await rig.unlock([seen])
+        await rig.engine.setAside(seen.id)
+        #expect(try await rig.engine.update(older) == false)
+        #expect(try await rig.engine.items(using: "the password before").isEmpty)
+        #expect(try await rig.engine.update(seen))
+        #expect(try await rig.engine.items(using: "the password now") == [seen.id])
+    }
+
     @Test("a copy from before an item was trashed or deleted does not bring it back")
     func staleAfterRemoval() async throws {
         let rig = await EngineRig()

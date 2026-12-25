@@ -24,7 +24,8 @@ public struct TestVault: Sendable {
     public let deviceKeys: any DeviceKeyStore
 
     /// A session over fresh fakes. KDF parameters are the floor (`KDFParameters.baseline`), which is the cheapest
-    /// derivation the policy accepts; there is no test-only weaker setting.
+    /// derivation the policy accepts; there is no test-only weaker setting. With `hygiene`, the idle timeout is one no
+    /// test reaches unless `autoLock` names another.
     public init(
         store: any RecordStore = InMemoryRecordStore(),
         keychain: FakeKeychain = FakeKeychain(),
@@ -35,7 +36,8 @@ public struct TestVault: Sendable {
         seed: UInt64 = 7,
         deviceName: String = "",
         deviceKeys: (any DeviceKeyStore)? = nil,
-        hygiene: HygieneSettings? = nil
+        hygiene: HygieneSettings? = nil,
+        autoLock: AutoLockSettings? = nil
     ) {
         // The nightly seed varies every vault's randomness without making them all the same: two devices built from
         // one seed would share a device key, which the registry refuses.
@@ -54,7 +56,9 @@ public struct TestVault: Sendable {
             biometrics: biometrics,
             clock: clock,
             configuration: VaultConfiguration(
-                appVersion: appVersion, kdf: .fixed(.baseline), deviceName: deviceName, hygiene: hygiene),
+                appVersion: appVersion, kdf: .fixed(.baseline),
+                autoLock: autoLock ?? (hygiene == nil ? .platformDefault : .neverIdle), deviceName: deviceName,
+                hygiene: hygiene),
             sync: sync,
             deviceKeys: deviceKeys,
             random: SeededGenerator(seed: seed)

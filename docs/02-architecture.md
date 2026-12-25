@@ -3824,8 +3824,8 @@ future flow needs a generated password to outlive a single UI interaction.
 ## 13. Hygiene (`WatchwordHygiene`)
 
 The portable core is built (milestone 6), and so is its wiring into `VaultSession` (§13.8), with results synced
-through the vault (§13.9); the `URLSession`
-adapter, the file adapter for the device-local store, the background-task glue and the report UI are not. The module depends on `WatchwordModel`,
+through the vault (§13.9), its two Apple adapters, the driver that runs checks in the apps and the report's screen
+(§13.8); checks from a background task are not. The module depends on `WatchwordModel`,
 `SecureMemory` and `Crypto` (SHA-1 for the range API, HMAC-SHA-256 for reuse and for result bindings) and on nothing else: it does
 not know the session, the store or any Apple framework, takes the time as a parameter and randomness as a
 generator, and reaches the network only through the `HTTPClient` port. Everything below runs under
@@ -3932,9 +3932,9 @@ into the cache still wins. This replaces the earlier plan of a plaintext `hibp_c
 
 ### 13.3 Scheduling (F9.2, ADR 0005)
 
-`ScanSchedule` is a value: given the candidates (items with a password, not trashed), the `ScanLedger` and
-the time, `decide` returns `.locked`, `.scan(item, reason)`, `.wait(until, why)` or `.idle(nextFullScanAt)`.
-It owns no timer, thread or clock.
+`ScanSchedule` is a value: given the candidates (items with a password, neither trashed nor archived), the `ScanLedger`
+and the time, `decide` returns `.locked`, `.scan(item, reason)`, `.wait(until, why)` or `.idle(nextFullScanAt)`. It owns
+no timer, thread or clock.
 
 - An item with no ledger entry (`created`) or an entry for another version (`changed`) is due at once and
   first. That one rule covers creation, edit, and "changed since the last scan" after an unlock.
@@ -4139,14 +4139,22 @@ as an ID and counts) and reads passwords only from the item handed to `scan`. It
   Every other call does a bounded amount of work on one item.
 - **Stale copies are refused.** The session fetches an item and then calls `update` or `scan`, and the actor
   is re-entrant, so a save can land in between. The engine remembers the highest version of each item it has
-  been shown; an older copy, or a copy from before the item was trashed or deleted, changes nothing
+  been shown; an older copy, or a copy from before the item was trashed, archived or deleted, changes nothing
   (`update` returns `false`, `scan` returns `.stale`), and a scan whose item was saved while its ranges were
   being fetched records nothing. So a stale copy can neither replace a newer analysis nor mark a newer
   password as checked.
+  A check that fails after its item was deleted, trashed, archived, set aside or left without a password records only
+  the pacing, since forgetting the item had forgotten its failure. An item rebuilt at the same version (`replace`) may
+  hold other passwords than were checked. Then the result is not recorded, and nor is a failure, whose wait would hold
+  back the first check of the new ones; the wait after an earlier failure is lifted (`liftWait`), unless the item was
+  rebuilt while the vault was locked, since a failure names a version and no password. Before `replace`, and for a row
+  the engine refuses as stale (the item was forgotten, trashed or archived, and is back at the version it had), the
+  session looks the row up again and takes it in only if the store still holds that very one. If not, the next question
+  reads what the store holds by then.
 - One scan at a time; a check requested by a save obeys the same rate limit and backoff as the loop.
 - At most 16 passwords per item are analysed and checked, and the report says when there were more.
 
-### 13.8 In the session, and what is still to come
+### 13.8 In the session and the apps, and what is still to come
 
 **Session wiring, as built** (`VaultSession+Hygiene.swift`). `VaultConfiguration.hygiene` (`HygieneSettings`)
 turns it on and carries the `HTTPClient` port, the user agent, the policies and the `DeviceLocalStore` port;
@@ -4169,7 +4177,11 @@ there is no host to configure. The session owns one `HygieneEngine` for its life
   Keychain refuses it, there is no local key, so nothing is read or stored and the engine starts from an empty
   ledger.
 - **Unlock.** The engine's `unlock` runs in a task of its own (utility priority) with the decrypted items and
-  the unsealed ledger, after any engine lock still in flight. Every query waits for it, then reconciles.
+  the unsealed ledger, after any engine lock still in flight. Every query waits for it, then reconciles. If it fails
+  (a row could not be read, say) the vault is open all the same: the next hygiene call begins one more attempt, which
+  calls that arrive together share, and answers `hygieneUnavailable` if that fails too, so an attempt is made as often
+  as someone asks and never in a loop. `locked` from a hygiene call means that the vault is locked, or a lock came
+  during the call, and nothing else, because the app shows its unlock screen for it.
 - **Lock.** `lock()` zeroises the keyset, then drops the engine's reuse key and everything derived from a password
   (`HygieneEngine.dropKeys()`), then zeroises the local key and cancels the unlock task, all before it returns;
   only the engine's `lock()`, which empties the prefix cache, runs in a task afterwards. The drop is synchronous
@@ -4183,11 +4195,32 @@ there is no host to configure. The session owns one `HygieneEngine` for its life
 - **Changes.** Every commit of an item (`commitItem`) updates the engine at once, so an edit is due for a check
   (reason `changed`); a sync, and every query, reconciles the engine with the store first: rows whose version (or
   whose vault's deletion) changed are decrypted and shown to it, and rows that are gone are removed. So a merge, a
-  deletion or anything a later path writes is in the report the person is shown.
-- **Scans.** Nothing runs by itself: the UI or a background task calls `runHygieneStep()`, which asks
-  `next(now:)` with the session's clock, checks the item it names (fetched through `item(id:)`), and seals and
-  stores `ledger()` after a check that completed **or failed** (§13.3), and returns when to call again. The
-  stored ledger goes to the next `unlock`; a ledger that does not open is an empty one (everything is due).
+  deletion or anything a later path writes is in the report the person is shown. A row that does not open is in no
+  analysis: the reconcile counts it, and the report's totals say how many there are (`unreadableItems`). An item whose
+  row stops opening while the vault is unlocked, found by a reconcile or when its turn to be checked comes, is set aside
+  (`HygieneEngine.setAside`): it leaves the report and the schedule, where it would have held up every other check, and
+  keeps what was found about its passwords, for when it opens again. Only an item that is gone is forgotten, at an
+  unlock too: the engine is told which items exist and could not be read (`unlock(keeping:)`), and keeps what the ledger
+  holds of them. Which those are, the store is asked, by ID, for each item the ledger names that was not read: it holds
+  the row of one that does not open, and of one whose vault the directory no longer names, which no listing shows. The
+  items a shared vault has taken out and not yet rebuilt count too (`HygieneRuntime.takenOut`, in memory: across a
+  relaunch such an item is new), those of before the store was asked and those of after its last answer: a take-out can
+  begin, or its replay put the row back and end it, while an answer is on its way. A store that cannot answer starts no
+  engine, and nothing is forgotten. What is forgotten leaves the stored ledger as well: an unlock or a reconcile that
+  dropped anything stores the ledger again at once, and one that dropped nothing writes nothing. A write that fails is
+  tried again at the next question; a lock before it leaves it to the next unlock, which finds the row gone; an engine
+  that did not start writes nothing. One ledger is written at a time, since two in flight could land in either order and
+  the older one bring back what the newer forgot, or lose a breach just found: a call that finds a write of its own
+  unlock in flight leaves the change to the writer, which stores again what changed meanwhile (`maximumLedgerWrites`
+  times at most; the rest waits for the next question) and stops at a failure or a lock. So a check that finished during
+  another call's write may not be on disk when `runHygieneStep` returns; after a lock just then, the item is due again
+  at the next unlock, unless another device's check stands in for this one's (§13.9). A write sealed before a lock can
+  still land after the first of the next unlock.
+- **Scans.** Nothing in the session runs by itself: the apps' driver (below) and Check Now call `runHygieneStep()`,
+  which asks `next(now:)` with the session's clock, checks the item it names (fetched through `item(id:)`) unless the
+  auto-lock is due (below), and seals and stores `ledger()` after a check that completed **or failed** (§13.3), and
+  returns when to call again. The stored ledger goes to the next `unlock`; a ledger that does not open is an empty one
+  (everything is due).
 - **Persisted only sealed, per device, unsynced.** (Breach results and scan times are *also* synced, as a record of
   their own in each item's vault, §13.9; the ledger and the cache themselves never are.) The ledger and the prefix
   cache are records in the
@@ -4210,10 +4243,63 @@ there is no host to configure. The session owns one `HygieneEngine` for its life
   breach taken in since; a mark dropped starts the deferral limit again, so A8 together with a member reporting
   "not found" (A4) can postpone this device's check further (docs/06 N6). Deleting the account erases the store and the secret.
 - **What the UI calls:** `hygieneReport()`, `itemsUsingPassword(_:)` for the editor's reuse warning, and
-  `runHygieneStep()`. All throw `locked` while locked and `hygieneNotConfigured` without settings.
+  `runHygieneStep()`. All throw `locked` while locked, `hygieneNotConfigured` without settings and `hygieneUnavailable`
+  while the engine cannot be started.
 
-**Adapters, as built** (`WatchwordPlatform`; not yet compiled or run on a Mac, and not yet configured by the app,
-which builds its session without `HygieneSettings`):
+**In the apps, as built.** `AppEnvironment` gives the production session `HygieneSettings` over the two adapters below;
+a `--uitest` launch keeps its in-process server and reaches no network. Checks run by themselves, as PRD F9.1 and F9.2
+ask, and the report's screen says so and what a check sends. A part that is missing or failing costs the report,
+never the vault: with no place for the device-local store the session has no settings and the report says it is
+unavailable; a store that fails is read as holding nothing, so everything is checked again after the next unlock; a
+version string no header may hold is sent as `0` (`HygieneUserAgent.app`).
+
+The rule of the driver (`BreachCheckDriver` over the value `BreachCheckState`, in `WatchwordPresentation`): **between an
+unlock and the next lock, one driver asks `runHygieneStep()` again and again, one step at a time, when the last answer's
+wait is over or the vault has changed; it decides nothing about what is sent.**
+
+- *Starts and nudges.* `AppModel.reload()` calls `vaultOpened(lockCount:)` once it has read the items: when the vault
+  comes on screen after an unlock (so not before a new account's Emergency Kit is confirmed, nor if the items cannot be
+  read), and after the app's own changes (a save, a trash, a sync, an import, a conflict settled). The driver then asks
+  at once, whatever wait it was in; asking sends nothing sooner, because the schedule still answers with its date. A
+  nudge during a step is remembered and asked about after it, so two steps never overlap, across a lock and an unlock
+  too: a request sent before the lock runs to its end (the client's deadline, 30 s) before the new unlock's first check.
+- *Lock.* Every lock ends the timer, through the app's `LockSignal`, and an answer that comes later starts nothing.
+  `lock()` never waits for the driver. The request in flight is not cancelled: the engine drops its answer all the same,
+  and a cancelled request reads as a failed one, which would back the scan off at each lock. The signal's watch can run
+  after the next unlock, so each lock is numbered: `lockEvents()` yields the session's `lockCount`, and the driver
+  leaves alone a lock no later than the count it was opened with. A signal the app fires itself carries no number and
+  always stops it.
+- *Auto-lock.* Once the idle timeout (F5.5) has passed, `runHygieneStep()` starts no check and answers `lockDue`: the
+  app looks at the clock only now and then, and until it does nothing may be sent from a vault that should be locked.
+  The step does not lock the vault, since the app learns of an idle lock from the call that makes it. The driver asks
+  again a minute later, for as long as that is the answer: the lock ends it, and a clock that was put right before one
+  came leaves the checks going.
+- *Waits.* A finished or failed check is followed by the next question at once: the engine's token bucket and backoff
+  (§13.3) do the pacing, and answer with a date. The driver waits until that date, held between one second and one
+  hour; the hour is what notices a clock that was moved or a change nobody announced, and costs one reconcile and no
+  request. A step that achieved nothing waits 2 s, doubling to ten minutes for each such step since a check last
+  completed or failed, and one that threw a minute, doubling to an hour for each in a row, so nothing spins. A lock
+  ends both counts.
+- *Not activity.* Neither the driver nor the report it refreshes records the person's activity: the auto-lock (F5.5)
+  comes when it would have.
+- *What the screen says.* Never that more was checked than was. "Nothing needs your attention" needs every item read and
+  checked: while one waits for its check or could not be read the headline is "Nothing found so far", and "Not read yet"
+  before there is a report. How many items could not be read is said beside it and in Check Now's result. Check Now says
+  that nothing is waiting only when the schedule said so; one that ends on a check that did not complete says that, and
+  one that ends at its bound on steps, or because the auto-lock is due, says that there may be more. The headline counts
+  the items listed. An archived item is out of use, as a trashed one is: it is in no section, count or reuse finding,
+  and nothing is asked about it (F9.1), so there is nothing the report knows and does not say; what was found about it
+  before is kept for when it is in use again. The screen says that archived items are left out, and the item list and
+  the item's own screen mark them; the latter archives an item and brings it back (F1.5). So an item in use that shares
+  its password with an archived one alone is not reported as reused. The oldest check's date is shown. The report and
+  Check Now's result are stored only if no lock came since the action began (Z188), and Check Now looks before each
+  step, so a lock and an unlock during one end it: the new unlock's checks are the driver's.
+
+On macOS the app target, and it alone, has `com.apple.security.network.client`, without which the sandbox refuses the
+request. What it opens and what bounds it: `07-supply-chain.md` §2.3.
+
+**Adapters, as built** (`WatchwordPlatform`; their suites pass on macOS in CI; no run has yet asked the live service, or
+checked the iOS protection class on a device):
 
 - **`URLSessionHTTPClient`**: an ephemeral session with no cookie, credential or cache storage, cookies neither sent
   nor accepted, the system's TLS validation with TLS 1.2 at least; every redirect refused by the session's and the
@@ -4241,7 +4327,8 @@ Still to come:
 
 - **Background glue**: `BGProcessingTask` (iOS) and `NSBackgroundActivityScheduler` (macOS) only wake the
   loop; whether anything runs is `next(now:)`'s decision, so a wake while locked does nothing.
-- **The report UI** and its snapshot tests, and the settings for the site directory and the API key.
+- The report's snapshot tests, and settings: for the site directory, the API key, and turning the checks off (on by
+  default; the owner's decision of 2026-12-25 is to ship without it and add it later).
 
 ### 13.9 Synced results (owner decision 10; ADR 0005, amendment of 2026-11-16)
 
@@ -4289,10 +4376,10 @@ into account. The prefix cache is not synced; nor is the ledger.
     of its own that found the password clear. A reported breach is remembered in the ledger (`ScanLedger.reported`)
     when taken in, so a later synced "not found", even from the device that reported it, does not remove it: only
     this device's own later check of that password does. A synced "not found" never outweighs any breach;
-  - an item that leaves the candidates but still exists (trashed, or without a password) keeps its results, reports
-    and deferral mark (`ScanSchedule.setAside`): they are about its passwords, which a restore or an edit can bring
-    back. Only a permanent deletion forgets them, and an unlock prunes only items that no longer exist. Otherwise a
-    trash and restore, or a password taken out and put back, would erase a breach this device saw and restart the
+  - an item that leaves the candidates but still exists (trashed, archived, or without a password) keeps its results,
+    reports and deferral mark (`ScanSchedule.setAside`): they are about its passwords, which a restore or an edit can
+    bring back. Only a permanent deletion forgets them, and an unlock prunes only items that no longer exist. Otherwise
+    a trash and restore, or a password taken out and put back, would erase a breach this device saw and restart the
     deferral limit (N1). An item the ledger has no room to mark is not deferred at all (N2);
   - the report labels each status's source (`ItemHygiene.breachSource`).
 - **Shared vaults.** The write judge attributes each observation to its device and revision
@@ -4802,11 +4889,11 @@ Package.swift (SwiftPM, tools 6.2, Swift 6 language mode)
                                 LocalAuthenticationGate, Emergency Kit PDF          [milestone 2, done]
                                 CloudKitTransport, CoordinatedFileSyncTransport,
                                 AutoSyncDriver                                      [milestone 3; not run on a Mac]
-                                URLSessionHTTPClient, FileDeviceLocalStore          [milestone 6; not run on a Mac]
+                                URLSessionHTTPClient, FileDeviceLocalStore          [milestone 6]
   Sources/WatchwordPresentation the apps' screen models over VaultSession: vaults,
                                 sharing, devices, quarantine, security report,
-                                import, export, wording (portable)                  [milestones 3-7; written,
-                                                                                    views unbuilt on a Mac]
+                                import, export, wording; BreachCheckDriver
+                                (portable)                                          [milestones 3-7]
   Sources/WatchwordTestSupport  seeded/broken generators (milestone 1); fakes for every port and
                                 scenario builders as the ports arrive
 Apps/ (Xcode project generated with XcodeGen from project.yml)

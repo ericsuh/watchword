@@ -57,6 +57,10 @@ public enum HygieneStep: Sendable, Hashable {
     case wait(until: Date, ScanWait)
     /// Every item is current; the next weekly pass starts at `nextFullScanAt`.
     case idle(nextFullScanAt: Date)
+    /// Something is due, and so is the auto-lock: the idle timeout has passed, and the vault locks at the next tick or
+    /// action (PRD F5.5). Nothing was sent, and nothing will be while that is so. It ends with the lock, or without
+    /// one if the clock is put right first, so this is no reason never to ask again.
+    case lockDue
 }
 
 /// The hygiene engine and what the session keeps to drive it. Actor-isolated to the session: the device-local key
@@ -70,6 +74,12 @@ struct HygieneRuntime {
         var inDeletedVault: Bool
         /// The version of the item's scan-status row the engine's evidence was matched from (§13.9); `nil` for none.
         var scanVersion: UInt64? = nil
+        /// The row no longer opens, so the engine has set the item aside. Never equal to what a row that opens gives,
+        /// so the item is shown to the engine again when it does.
+        var isUnreadable = false
+
+        /// An item that exists and that the engine has not been shown in this unlock.
+        static let unread = Known(version: 0, inDeletedVault: false, isUnreadable: true)
     }
 
     let engine: HygieneEngine
@@ -82,11 +92,19 @@ struct HygieneRuntime {
     var lockTask: Task<Void, Never>?
     /// The lock epoch for which the engine finished analysing the vault.
     var readyEpoch: UInt64?
+    /// The lock epoch for which the engine's unlock ended without that, though no lock came: the next call that needs
+    /// the engine begins another (`readyHygiene`).
+    var failedEpoch: UInt64?
     /// What the engine was last shown of each item, so a reconcile decrypts only what changed.
     var known: [UUID: Known] = [:]
+    /// How many items could not be read at the last reconcile: in no analysis, so the report says how many.
+    var unreadableItems = 0
     /// Items whose row a shared vault took out to rebuild it (`takeOutWhatNoLongerCounts`), until the replay that
     /// rebuilds them has run: absent from the store meanwhile, but not deleted, so a reconcile must not forget them.
     var takenOut: Set<UUID> = []
+    /// The lock epoch of the unlock that is writing its ledger to the device-local store, if one is. A lock leaves it:
+    /// it says nothing about another unlock (`storeChangedScanLedger`).
+    var ledgerWrite: UInt64?
 }
 
 /// The prefix cache the engine's client uses: sealed records in the device-local store, read and written only
@@ -122,7 +140,7 @@ actor SealedPwnedRangeCache: PwnedRangeCache {
 /// The sealed index of the prefix cache: for each vault and prefix, when it was fetched and how large its record is,
 /// so eviction needs no record opened. `"WWRI"`, a version byte (2), a count, then 16 + 3 + 8 + 4 bytes an entry
 /// (vault ID, prefix, fetch time, record size), big-endian, in key order. Version 1 named prefixes only, from before
-/// the cache was partitioned by vault (Z88); it reads as no index (no production build configures hygiene yet).
+/// the cache was partitioned by vault (Z88); it reads as no index (no released build wrote one).
 struct RangeCacheIndex: Hashable {
     struct Entry: Hashable {
         var fetchedAt: Int64
@@ -195,17 +213,27 @@ struct RangeCacheIndex: Hashable {
 // engine runs on the session's executor), then the local key, cancels that task and has the engine empty its cache,
 // never the other way round. Saves update the
 // engine; every query reconciles it with the store first, so a sync merge, a deletion or anything else that changed
-// a row is reflected in what the person is shown. Nothing here runs by itself: the UI or a background task calls
-// `runHygieneStep()`, and the engine's schedule decides whether anything is sent.
+// a row is reflected in what the person is shown. Nothing here runs by itself: the app's driver
+// (`WatchwordPresentation`'s `BreachCheckDriver`) and the report's Check Now call `runHygieneStep()`, and the engine's
+// schedule decides whether anything is sent.
 extension VaultSession {
+    /// Whether this session was given what the security report and the breach checks need (`HygieneSettings`).
+    public nonisolated var isHygieneConfigured: Bool {
+        configuration.hygiene != nil
+    }
+
     static let hygieneLedgerLimit = 48 << 20
     static let hygieneRangeLimit = 2 << 20
     /// The sealed index at its 4,096 entries of 31 bytes (`RangeCacheIndex`), with room for the envelope.
     static let hygieneIndexLimit = 128 << 10
 
+    /// How often one call stores the ledger again because others changed it meanwhile. What is left waits for the next.
+    static let maximumLedgerWrites = 4
+
     // MARK: - Unlock and lock
 
-    /// After `install`: keys are resident. Derives the engine's keys now, on the actor, and starts its unlock.
+    /// After `install`, and again where that unlock of the engine failed (`readyHygiene`): keys are resident. Derives
+    /// the engine's keys now, on the actor, and starts its unlock.
     func startHygiene() {
         guard let settings = configuration.hygiene, let keys else { return }
         if hygieneRuntime == nil {
@@ -223,12 +251,16 @@ extension VaultSession {
         runtime.localKey?.zeroise()
         runtime.localKey = nil
         runtime.readyEpoch = nil
+        runtime.failedEpoch = nil
         runtime.known = [:]
+        runtime.unreadableItems = 0
         let reuseKey = DeviceLocalKeys.hygieneReuseKey(keyset: keys.keyset)
         let previousLock = runtime.lockTask
         runtime.unlockTask = Task(priority: .utility) {
             await previousLock?.value
             await self.unlockHygieneEngine(reuseKey: reuseKey, since: epoch)
+            // One that was cancelled was replaced by another, or a lock came.
+            if !Task.isCancelled { self.noteHygieneUnlockEnded(since: epoch) }
         }
         hygieneRuntime = runtime
     }
@@ -245,7 +277,9 @@ extension VaultSession {
         runtime.unlockTask?.cancel()
         runtime.unlockTask = nil
         runtime.readyEpoch = nil
+        runtime.failedEpoch = nil
         runtime.known = [:]
+        runtime.unreadableItems = 0
         let engine = runtime.engine
         let previousLock = runtime.lockTask
         runtime.lockTask = Task {
@@ -255,6 +289,13 @@ extension VaultSession {
         hygieneRuntime = runtime
     }
 
+    /// The engine's unlock task has run to its end. If the engine is not ready and no lock came, it failed.
+    private func noteHygieneUnlockEnded(since epoch: UInt64) {
+        guard epoch == lockEpoch, hygieneRuntime?.readyEpoch != epoch else { return }
+        hygieneRuntime?.failedEpoch = epoch
+    }
+
+    /// Any failure leaves the engine locked and `readyEpoch` unset; the vault is open all the same.
     private func unlockHygieneEngine(reuseKey: SecureBytes, since epoch: UInt64) async {
         guard let engine = hygieneRuntime?.engine, epoch == lockEpoch, keys != nil else {
             reuseKey.zeroise()
@@ -265,6 +306,7 @@ extension VaultSession {
         let listing: ItemListing
         let deleted: Set<UUID>
         let evidence: [SyncedScanEvidence]
+        let unread: Set<UUID>
         var scanRows: [UUID: StoredRecord] = [:]
         do {
             listing = try await items()
@@ -274,6 +316,10 @@ extension VaultSession {
             for vaultID in directory.keys {
                 for row in try await store.records(in: vaultID, kind: .scanStatus) { scanRows[row.recordID] = row }
             }
+            // Asked of the store by ID, not of the listing: that has the rows that do not open, and not those of a
+            // vault the directory no longer names.
+            let existing = try await existingItems(among: ledger.items.subtracting(listing.items.map(\.id)))
+            unread = existing.held.union(existing.takenOut)
             let keys = try requireKeys(since: epoch)
             evidence = listing.items.compactMap { item in
                 scanRows[item.id].map { scanEvidence(for: item, row: $0, keys: keys, deviceID: account.deviceID) }
@@ -292,10 +338,14 @@ extension VaultSession {
                             $0.vaultID == vaultID ? $0.version : nil
                         })
                 )
-            }, uniquingKeysWith: { first, _ in first })
+            } + unread.map { ($0, .unread) }, uniquingKeysWith: { first, _ in first })
         do {
+            // What this device found about an item goes only when the item does, so the engine is told of those that
+            // exist and could not be read: pruned here, a breach would be gone from the stored ledger at the next
+            // check, and another device's "not found" could stand in for it once the row opens (§13.9).
             try await engine.unlock(
-                reuseKey: reuseKey, ledger: ledger, items: listing.items, synced: evidence, now: await clock.now())
+                reuseKey: reuseKey, ledger: ledger, items: listing.items, synced: evidence, keeping: unread,
+                now: await clock.now())
         } catch {
             reuseKey.zeroise()
             return
@@ -304,6 +354,20 @@ extension VaultSession {
         hygieneRuntime?.readyEpoch = epoch
         // Reports taken in from synced results are this device's to remember from now on (§13.9).
         await storeChangedScanLedger(since: epoch)
+    }
+
+    /// Which of `ids`, items that were not read, the store holds a row of, whether or not it opens or a vault of the
+    /// directory lists it; and every item a shared vault has taken out to rebuild it, which has none and is not gone.
+    /// Any other of `ids` is. Ordinarily `ids` are the few items deleted since, and none is held.
+    ///
+    /// The taken-out ones are those of before the first lookup and after the last: a take-out can begin while the store
+    /// is asked, and a replay can put a row back, and end the take-out, while the answer that there is none is on its
+    /// way.
+    private func existingItems(among ids: Set<UUID>) async throws -> (held: Set<UUID>, takenOut: Set<UUID>) {
+        let takenOutBefore = hygieneRuntime?.takenOut ?? []
+        var held: Set<UUID> = []
+        for id in ids where try await store.record(RecordKey(recordID: id, kind: .item)) != nil { held.insert(id) }
+        return (held, takenOutBefore.union(hygieneRuntime?.takenOut ?? []))
     }
 
     /// Derives the device-local key from the keyset and this device's secret, which it reads from the Keychain
@@ -340,29 +404,51 @@ extension VaultSession {
     }
 
     /// Waits for the engine's unlock of this unlock, then brings it up to date with the store. Throws `locked` if the
-    /// vault locked meanwhile, or the engine could not be unlocked.
+    /// vault is locked or was meanwhile, and for nothing else: the app shows the unlock screen for it.
+    ///
+    /// An engine whose unlock failed is unlocked again here, once a call, so it is retried as often as someone asks
+    /// and never in a loop of its own; if that fails too, `hygieneUnavailable`. Callers that arrive together share
+    /// the one attempt.
     private func readyHygiene() async throws -> (HygieneEngine, UInt64) {
         let epoch = lockEpoch
         _ = try requireKeys()
         guard let runtime = hygieneRuntime else {
-            throw configuration.hygiene == nil ? VaultError.hygieneNotConfigured : VaultError.locked
+            throw configuration.hygiene == nil ? VaultError.hygieneNotConfigured : VaultError.hygieneUnavailable
         }
         await runtime.unlockTask?.value
         _ = try requireKeys(since: epoch)
-        guard hygieneRuntime?.readyEpoch == epoch else { throw VaultError.locked }
+        if hygieneRuntime?.readyEpoch != epoch {
+            if hygieneRuntime?.failedEpoch == epoch { startHygiene() }
+            await hygieneRuntime?.unlockTask?.value
+            _ = try requireKeys(since: epoch)
+        }
+        guard hygieneRuntime?.readyEpoch == epoch else { throw VaultError.hygieneUnavailable }
         try await reconcileHygiene(since: epoch)
         return (runtime.engine, epoch)
     }
 
+    /// What the engine's refusal of a call means to the session's caller: `locked` only if a lock came since `epoch`.
+    /// Otherwise the engine is locked while the vault is open, and the next call starts it again.
+    private func hygieneFailure(since epoch: UInt64) -> VaultError {
+        guard (try? requireKeys(since: epoch)) != nil else { return .locked }
+        hygieneRuntime?.readyEpoch = nil
+        hygieneRuntime?.failedEpoch = epoch
+        return .hygieneUnavailable
+    }
+
     /// Shows the engine every item whose row changed since it was last shown, and removes what is gone. Rows are
     /// compared by version (and whether their vault was deleted, which changes how the item is presented), so only
-    /// changed items are decrypted.
+    /// changed items are decrypted, and those that do not open, which are counted each time. An item the engine knows
+    /// whose row stopped opening is set aside: named by the schedule, it could never be checked, and would hold up
+    /// every item behind it. So is one whose row the store holds though no vault of the directory lists it: only an
+    /// item without a row is gone.
     func reconcileHygiene(since epoch: UInt64? = nil) async throws {
         let epoch = epoch ?? lockEpoch
         guard let engine = hygieneRuntime?.engine, hygieneRuntime?.readyEpoch == epoch else { return }
         _ = try requireKeys(since: epoch)
         guard let account = try await loadAccount() else { return }
         let directory = try await vaultDirectory(account)
+        let takenOutBefore = hygieneRuntime?.takenOut ?? []
         var rows: [StoredRecord] = []
         var scanRows: [UUID: StoredRecord] = [:]
         for vaultID in directory.keys {
@@ -373,23 +459,36 @@ extension VaultSession {
         guard let known = hygieneRuntime?.known else { return }
         let deviceID = account.deviceID
         var seen: Set<UUID> = []
+        var unreadable: [UUID] = []
         var changed: [(Item, HygieneRuntime.Known, SyncedScanEvidence)] = []
         for row in rows {
             seen.insert(row.recordID)
             let scanRow = scanRows[row.recordID].flatMap { $0.vaultID == row.vaultID ? $0 : nil }
-            hygieneRuntime?.takenOut.remove(row.recordID)
+            // Rebuilt, unless the take-out began only after this row was read.
+            if takenOutBefore.contains(row.recordID) { hygieneRuntime?.takenOut.remove(row.recordID) }
             let now = HygieneRuntime.Known(
                 version: row.version, device: row.deviceID, inDeletedVault: directory[row.vaultID]?.isDeleted ?? false,
                 scanVersion: scanRow?.version)
-            guard known[row.recordID] != now, let item = try? openItem(row, keys: keys) else { continue }
+            guard known[row.recordID] != now else { continue }
+            guard let item = try? openItem(row, keys: keys) else {
+                unreadable.append(row.recordID)
+                continue
+            }
             // Only the results changed: the engine keeps its analysis and takes the new evidence.
             let presented = Self.presented(item, inDeletedVault: now.inDeletedVault)
             changed.append(
                 (presented, now, scanEvidence(for: presented, row: scanRow, keys: keys, deviceID: deviceID)))
         }
+        let unlisted = Set(known.keys).subtracting(seen)
+        let (held, takenOut) = try await existingItems(among: unlisted)
+        _ = try requireKeys(since: epoch)
+        unreadable += held
+        hygieneRuntime?.unreadableItems = unreadable.count
+        for id in unreadable where known[id]?.isUnreadable == false {
+            guard await setAsideForHygiene(id, in: engine, since: epoch) else { return }
+        }
         // An item taken out to be rebuilt is not gone: forgetting it would forget its breaches (review finding S47).
-        let gone = Set(known.keys).subtracting(seen).subtracting(hygieneRuntime?.takenOut ?? [])
-        for id in gone {
+        for id in unlisted.subtracting(held).subtracting(takenOut) {
             await engine.remove(id)
             guard epoch == lockEpoch else { return }
             hygieneRuntime?.known[id] = nil
@@ -399,7 +498,7 @@ extension VaultSession {
         for (item, state, evidence) in changed {
             let previous = hygieneRuntime?.known[item.id]
             if previous?.version != state.version || previous?.device != state.device
-                || previous?.inDeletedVault != state.inDeletedVault
+                || previous?.inDeletedVault != state.inDeletedVault || previous?.isUnreadable == true
             {
                 // A row that replaces the one the engine saw without being newer is the item rebuilt by a shared
                 // vault's take-out (S47): the engine would refuse it as a stale copy, and go on analysing a version
@@ -408,16 +507,34 @@ extension VaultSession {
                     state.version < previous.version
                         || (state.version == previous.version && previous.device.map { $0 != state.device } == true)
                 }
-                if rebuilt == true {
+                var taken = false
+                if rebuilt != true {
+                    guard let updated = try? await engine.update(item), epoch == lockEpoch else { return }
+                    taken = updated
+                }
+                if !taken {
+                    // Rebuilt, or stale to the engine, which saw this version before the item was forgotten, trashed or
+                    // archived. The store's row is the truth, so it is taken in if it is still that row; if it changed
+                    // since it was read above (a save meanwhile), the next question reads it again.
+                    let row = try await store.record(RecordKey(recordID: item.id, kind: .item))
+                    _ = try requireKeys(since: epoch)
+                    guard row?.version == state.version, row?.deviceID == state.device else { continue }
                     guard (try? await engine.replace(item)) != nil, epoch == lockEpoch else { return }
-                } else {
-                    guard (try? await engine.update(item)) != nil, epoch == lockEpoch else { return }
                 }
             }
             guard (try? await engine.updateSynced(evidence, now: now)) != nil, epoch == lockEpoch else { return }
             hygieneRuntime?.known[item.id] = state
         }
-        if !changed.isEmpty { await storeChangedScanLedger(since: epoch) }
+        // For an item forgotten above as well: what was found about it leaves the disk now, not at the next check.
+        await storeChangedScanLedger(since: epoch)
+    }
+
+    /// An item the engine knows whose row no longer opens. `false` if the vault locked meanwhile.
+    private func setAsideForHygiene(_ id: UUID, in engine: HygieneEngine, since epoch: UInt64) async -> Bool {
+        await engine.setAside(id)
+        guard epoch == lockEpoch else { return false }
+        hygieneRuntime?.known[id]?.isUnreadable = true
+        return true
     }
 
     /// After a commit of `item`: the engine sees the new version at once (an edit of a password is due for a check),
@@ -425,7 +542,7 @@ extension VaultSession {
     func noteHygieneWrite(_ item: Item) async {
         let epoch = lockEpoch
         guard let engine = hygieneRuntime?.engine, hygieneRuntime?.readyEpoch == epoch else { return }
-        guard (try? await engine.update(item)) != nil, epoch == lockEpoch else { return }
+        guard (try? await engine.update(item)) == true, epoch == lockEpoch else { return }
         hygieneRuntime?.known[item.id] = HygieneRuntime.Known(
             version: item.version, device: account?.deviceID, inDeletedVault: false)
         guard let scanRow = try? await scanStatusRow(for: item), let account = try? await loadAccount() else { return }
@@ -444,33 +561,38 @@ extension VaultSession {
 
     // MARK: - What the UI calls
 
-    /// The hygiene report (PRD F9.3): every unlocked item's findings and the totals behind them. Waits for the engine
-    /// to finish analysing the vault after an unlock, and reconciles it with the store first.
+    // Each throws `locked` only for a locked vault, or one that a lock reached during the call; an engine that is not
+    // to be had for another reason is `hygieneUnavailable`, and the next call tries again (`readyHygiene`).
+
+    /// The hygiene report (PRD F9.3): every unlocked item's findings and the totals behind them, with how many items
+    /// could not be read. Waits for the engine to finish analysing the vault after an unlock, and reconciles it with
+    /// the store first.
     public func hygieneReport() async throws -> HygieneReport {
         let (engine, epoch) = try await readyHygiene()
         let now = await clock.now()
         _ = try requireKeys(since: epoch)
         do {
-            return try await engine.report(now: now)
-        } catch HygieneEngineError.locked {
-            throw VaultError.locked
+            return try await engine.report(now: now, unreadableItems: hygieneRuntime?.unreadableItems ?? 0)
+        } catch is HygieneEngineError {
+            throw hygieneFailure(since: epoch)
         }
     }
 
     /// The items already using `password`, for the editor to warn before a reused password is saved (PRD F9.2).
     public func itemsUsingPassword(_ password: String) async throws -> [UUID] {
-        let (engine, _) = try await readyHygiene()
+        let (engine, epoch) = try await readyHygiene()
         do {
             return try await engine.items(using: password)
-        } catch HygieneEngineError.locked {
-            throw VaultError.locked
+        } catch is HygieneEngineError {
+            throw hygieneFailure(since: epoch)
         }
     }
 
-    /// One step of the breach scan, for the UI or a background task to call (there is no timer in the session): asks
+    /// One step of the breach scan, for the app to call (there is no timer in the session; `BreachCheckDriver`): asks
     /// the engine's schedule what is due, checks that item if anything is, and stores the sealed ledger after a check
-    /// that completed or failed. Returns when to call again. Nothing is sent while locked, and a scan that a lock
-    /// interrupts records nothing (the engine drops its answers; the session, without keys, writes nothing).
+    /// that completed or failed. Returns when to call again. Nothing is sent while locked, nor once the auto-lock is
+    /// due, and a scan that a lock interrupts records nothing (the engine drops its answers; the session, without
+    /// keys, writes nothing).
     public func runHygieneStep() async throws -> HygieneStep {
         let (engine, epoch) = try await readyHygiene()
         let now = await clock.now()
@@ -480,18 +602,27 @@ extension VaultSession {
         await storeChangedScanLedger(since: epoch)
         switch decision {
         case .locked:
-            throw VaultError.locked
+            throw hygieneFailure(since: epoch)
         case .wait(let until, let reason):
             return .wait(until: until, reason)
         case .idle(let next):
             return .idle(nextFullScanAt: next)
         case .scan(let id, _):
+            guard !isAutoLockDue(at: now) else { return .lockDue }
             let item: Item
             do {
                 item = try await self.item(id: id)
             } catch VaultError.itemNotFound {
                 // Deleted since the engine last saw it: the next reconcile removes it.
                 try await reconcileHygiene(since: epoch)
+                return .scanned(item: id, .stale)
+            } catch {
+                // A row damaged where it stands, at the version the engine saw, which no reconcile opens again. Any
+                // other failure is the caller's to hear of.
+                let row = try await store.record(RecordKey(recordID: id, kind: .item))
+                let keys = try requireKeys(since: epoch)
+                guard let row, (try? openItem(row, keys: keys)) == nil else { throw error }
+                guard await setAsideForHygiene(id, in: engine, since: epoch) else { throw VaultError.locked }
                 return .scanned(item: id, .stale)
             }
             _ = try requireKeys(since: epoch)
@@ -574,27 +705,55 @@ extension VaultSession {
         return try? JSONDecoder().decode(ScanLedger.self, from: Data(plaintext.unprotectedCopy()))
     }
 
-    /// Stores the ledger if something other than a scan changed it (`HygieneEngine.takeChangedLedger`).
+    /// Stores the ledger if something other than a scan changed it, or it could not be stored the last time
+    /// (`HygieneEngine.takeChangedLedger`).
+    ///
+    /// One write at a time: two in flight can land in either order, and the older ledger would bring back an item
+    /// deleted since, or lose a breach just found. A call that finds one in flight returns, and the writer stores again
+    /// what changed meanwhile, unless a lock came. One that cannot be stored is left for the next question, or, after a
+    /// lock, made again by the next unlock. So a caller must not take its return for the ledger being on disk.
     private func storeChangedScanLedger(since epoch: UInt64) async {
-        guard let engine = hygieneRuntime?.engine, case .some(.some(let ledger)) = try? await engine.takeChangedLedger()
-        else { return }
-        await storeScanLedger(ledger, since: epoch)
+        guard let engine = hygieneRuntime?.engine, epoch == lockEpoch, hygieneRuntime?.ledgerWrite != epoch else {
+            return
+        }
+        hygieneRuntime?.ledgerWrite = epoch
+        defer { if hygieneRuntime?.ledgerWrite == epoch { hygieneRuntime?.ledgerWrite = nil } }
+        // Nothing suspends between the last look at the ledger and the end of the write (the engine shares this
+        // actor's executor), or a change noted there would be left to nobody.
+        for _ in 0..<Self.maximumLedgerWrites {
+            guard case .some(.some(let ledger)) = try? withoutSuspending(engine, { try $0.takeChangedLedger() }) else {
+                return
+            }
+            let stored = await storeScanLedger(ledger, since: epoch)
+            guard epoch == lockEpoch else { return }
+            guard stored else {
+                withoutSuspending(engine) { $0.ledgerNeedsStoring() }
+                return
+            }
+        }
     }
 
+    /// Runs `body` on the engine, which shares this actor's executor (`SharesExecutor`), as part of the current step.
+    private func withoutSuspending<T: Sendable>(
+        _ engine: HygieneEngine, _ body: (isolated HygieneEngine) throws -> T
+    ) rethrows -> T {
+        try engine.assumeIsolated(body)
+    }
+
+    /// After a check was recorded.
     private func storeScanLedger(since epoch: UInt64) async {
-        guard let engine = hygieneRuntime?.engine else { return }
-        _ = try? await engine.takeChangedLedger()
-        guard let ledger = try? await engine.ledger() else { return }
-        await storeScanLedger(ledger, since: epoch)
+        guard epoch == lockEpoch, let engine = hygieneRuntime?.engine else { return }
+        withoutSuspending(engine) { $0.ledgerNeedsStoring() }
+        await storeChangedScanLedger(since: epoch)
     }
 
-    private func storeScanLedger(_ ledger: ScanLedger, since epoch: UInt64) async {
+    private func storeScanLedger(_ ledger: ScanLedger, since epoch: UInt64) async -> Bool {
         guard
             let name = localName("scan-ledger", since: epoch), var encoded = try? Array(JSONEncoder().encode(ledger))
-        else { return }
+        else { return false }
         let plaintext = SecureBytes(wiping: &encoded)
         defer { plaintext.zeroise() }
-        try? await sealLocal(plaintext, name: name, since: epoch)
+        return (try? await sealLocal(plaintext, name: name, since: epoch)) != nil
     }
 
     private static func prefixBytes(_ value: UInt32) -> [UInt8] {

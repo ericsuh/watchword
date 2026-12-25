@@ -27,10 +27,60 @@ import WatchwordTestSupport
 struct AdversarialSessionHygieneTests {
     typealias Fixture = HygieneSessionFixture
 
-    static func unlocked(seed: UInt64 = 31) async throws -> (Fixture, UUID) {
-        let fixture = await Fixture(seed: seed)
+    static func unlocked(
+        seed: UInt64 = 31, autoLock: AutoLockSettings = .neverIdle
+    ) async throws -> (Fixture, UUID) {
+        let fixture = await Fixture(seed: seed, autoLock: autoLock)
         _ = try await fixture.session.createAccount(password: TestVault.password)
         return (fixture, try #require(await fixture.session.personalVaultID))
+    }
+
+    /// A2: a thief picks up a device whose idle timeout has passed, before the app's next look at the clock. The vault
+    /// is as good as locked, and nothing may be sent from it that nobody is waiting for.
+    @Test("no check starts once the auto-lock is due, though the vault has not locked yet")
+    func nothingIsSentPastTheIdleDeadline() async throws {
+        let limit = AutoLockSettings(idleTimeout: 300)
+        let fixture = await Fixture(autoLock: limit)
+        _ = try await fixture.session.createAccount(password: TestVault.password)
+        let vaultID = try #require(await fixture.session.personalVaultID)
+        for password in ["password", "a passphrase of its own"] {
+            var item = Fixture.login(vaultID, title: password, host: "forum.example", password: password)
+            item.scopes = []
+            _ = try await fixture.session.save(item)
+        }
+        await fixture.session.recordActivity()
+        await fixture.clock.advance(by: 299)
+        guard case .scanned(_, .scanned) = try await fixture.session.runHygieneStep() else {
+            Issue.record("a check before the deadline was refused")
+            return
+        }
+        await fixture.http.forgetRequests()
+        await fixture.clock.advance(by: 1)
+        for _ in 0..<3 { #expect(try await fixture.session.runHygieneStep() == .lockDue) }
+        #expect(await fixture.http.requests.isEmpty)
+        #expect(await fixture.session.handle(.tick) == .idleTimeout, "the step locked the vault, or put the lock off")
+    }
+
+    /// A2 and A3: the lock lands while the hygiene engine is being started a second time, after its first start failed.
+    /// The lock wins, and it is reported as one.
+    @Test("a lock during a second attempt to start the engine wins, and nothing is resident after it")
+    func lockDuringTheSecondAttempt() async throws {
+        let store = UnreliableScanStore()
+        let fixture = await Fixture(store: store)
+        _ = try await fixture.session.createAccount(password: TestVault.password)
+        await fixture.session.hygieneSettled()
+        await fixture.session.lock()
+        await store.failScanReads()
+        try await fixture.session.unlock(password: TestVault.password)
+        await fixture.session.hygieneSettled()
+        let session = fixture.session
+        await store.onScanRead { await session.lock() }
+        await #expect(throws: VaultError.locked) { try await fixture.session.hygieneReport() }
+        await #expect(throws: VaultError.locked) { try await fixture.session.runHygieneStep() }
+        await fixture.session.hygieneSettled()
+        let engine = try #require(await fixture.session.hygieneEngine)
+        #expect(await engine.next(now: await fixture.clock.now()) == .locked)
+        #expect(await fixture.http.requests.isEmpty)
     }
 
     static func contains(_ haystack: [UInt8], _ needle: [UInt8]) -> Bool {

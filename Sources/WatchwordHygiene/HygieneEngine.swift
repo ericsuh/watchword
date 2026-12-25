@@ -28,8 +28,8 @@ public enum ScanOutcome: Hashable, Sendable {
     /// requests it had sent still count against the rate limit, and a refusal's `Retry-After` still stands.
     case interrupted
     /// The copy handed in is not the item as the engine knows it: an older version than one it has analysed, or a
-    /// copy from before the item was trashed or deleted, or the item was saved again while its ranges were being
-    /// fetched. Nothing was recorded for it. Fetch the item again and ask `next(now:)`.
+    /// copy from before the item was trashed, archived or deleted, or the item was saved again while its ranges were
+    /// being fetched. Nothing was recorded for it. Fetch the item again and ask `next(now:)`.
     case stale
 }
 
@@ -87,10 +87,10 @@ public actor HygieneEngine: SharesExecutor {
         var analyses: [UUID: ItemAnalysis] = [:]
         var reuse = ReuseIndex()
         var schedule: ScanSchedule
-        /// The highest version of each item seen since unlock, trashed and deleted items included.
+        /// The highest version of each item seen since unlock, trashed, archived and deleted items included.
         var versions: [UUID: UInt64] = [:]
-        /// Items that were trashed or deleted at the version above: a copy of that version that is not trashed is
-        /// the item from before it went.
+        /// Items that were trashed, archived or deleted at the version above: a copy of that version that is none of
+        /// those is the item from before it went.
         var gone: Set<UUID> = []
         /// Of those, the items permanently deleted (`remove`), whose results go with them.
         var removed: Set<UUID> = []
@@ -98,8 +98,8 @@ public actor HygieneEngine: SharesExecutor {
         var loading = true
         /// What other devices of each item's vault reported, for the version the session matched it against.
         var synced: [UUID: SyncedScanEvidence] = [:]
-        /// The ledger changed outside a scan (a report taken in, a deferral marked) and has not been handed out
-        /// since (`takeChangedLedger`).
+        /// The ledger changed outside a scan (a report taken in, a deferral marked, an item that is gone forgotten)
+        /// and has not been handed out since (`takeChangedLedger`), or was and could not be stored.
         var ledgerChanged = false
     }
 
@@ -184,15 +184,18 @@ public actor HygieneEngine: SharesExecutor {
     ///     zeroises it on `lock()`.
     ///   - ledger: the scan ledger the session unsealed (the one it stored after the last scan, failed ones
     ///     included), or an empty one.
-    ///   - items: every item in every unlocked vault, decrypted. Trashed items are ignored. The engine keeps an
-    ///     analysis of each, not the item.
+    ///   - items: every item in every unlocked vault, decrypted. Trashed and archived ones are ignored. Of the
+    ///     rest the engine keeps an analysis, not the item.
     /// - Throws: `ReuseKeyError` for a key that is not one; `HygieneEngineError.locked` if `lock()` (or another
     ///   `unlock`) ran before this one finished; `CancellationError` if the task was cancelled, in which case the
     ///   engine is left locked and the prefix cache empty.
     ///   - synced: what other devices reported about the items' passwords (`SyncedScanEvidence`), each for the item
     ///     version the session matched it against; taken in as `updateSynced` would, once the items are analysed.
+    ///   - keeping: items that are not among `items` and still exist: their rows do not open, say. What the ledger
+    ///     holds of them stays. The ledger forgets every other item it names that is not in `items`.
     public func unlock(
-        reuseKey: SecureBytes, ledger: ScanLedger, items: [Item], synced: [SyncedScanEvidence] = [], now: Date
+        reuseKey: SecureBytes, ledger: ScanLedger, items: [Item], synced: [SyncedScanEvidence] = [],
+        keeping: Set<UUID> = [], now: Date
     ) async throws {
         let key = try ReuseKey(reuseKey)
         // `lock()` suspends on the cache, and another `unlock` can get in meanwhile; it is locked out in its turn.
@@ -227,8 +230,11 @@ public actor HygieneEngine: SharesExecutor {
         }
         withResident { state in
             // Results for items that no longer exist describe nothing. An item in the trash or without a password
-            // keeps them: they are about its passwords, which may come back (`ScanSchedule.setAside`).
-            state.schedule.prune(keeping: Set(items.map(\.id)).subtracting(state.removed))
+            // keeps them: they are about its passwords, which may come back (`ScanSchedule.setAside`). So does one
+            // that exists and could not be read.
+            if state.schedule.prune(keeping: keeping.union(items.map(\.id)).subtracting(state.removed)) {
+                state.ledgerChanged = true
+            }
             for evidence in synced { _ = Self.takeIn(evidence, to: &state, now: now) }
             state.loading = false
         }
@@ -262,10 +268,10 @@ public actor HygieneEngine: SharesExecutor {
 
     // MARK: Items
 
-    /// An item was created, edited, restored, trashed or changed by sync.
+    /// An item was created, edited, restored, trashed, archived or changed by sync.
     ///
     /// - Returns: `false` if the copy is stale (the engine has seen a newer version of the item, or this version
-    ///   after it was trashed or deleted) and nothing changed.
+    ///   after it was trashed, archived or deleted) and nothing changed.
     @discardableResult
     public func update(_ item: Item) throws -> Bool {
         guard let applied = withResident({ state in Self.apply(item, to: &state) }) else {
@@ -276,27 +282,41 @@ public actor HygieneEngine: SharesExecutor {
 
     /// The store holds `item` in place of the version the engine last saw, though it is not newer: a shared vault
     /// took out a version that no longer counts and rebuilt the item from the versions that do (docs/02-architecture.md
-    /// §8.10, "taken out"), at a lower version or at the same version by another device. The engine forgets which
-    /// version it saw and takes this one in; what the ledger holds for the item stays, as for any edit.
+    /// §8.10, "taken out"), at a lower version or at the same version by another device; or the item was forgotten,
+    /// trashed or archived here and is back at the version it had. Only for a row the caller has just found in the
+    /// store. The engine forgets which version it saw and takes this one in; what the ledger holds for the item stays,
+    /// as for any edit, but for the wait after a failed check of other passwords, which is told by the version alone.
     public func replace(_ item: Item) throws {
         let applied = withResident { state -> Applied in
+            let held = state.analyses[item.id]
             state.versions[item.id] = nil
             state.gone.remove(item.id)
             state.removed.remove(item.id)
             state.synced[item.id] = nil
-            return Self.apply(item, to: &state)
+            let applied = Self.apply(item, to: &state)
+            if let held, held.version == item.version,
+                state.analyses[item.id]?.passwords.map(\.ledgerBinding) != held.passwords.map(\.ledgerBinding)
+            {
+                state.schedule.liftWait(of: item.id)
+                state.ledgerChanged = true
+            }
+            return applied
         }
         guard applied != nil else { throw HygieneEngineError.locked }
     }
+
+    /// Whether an item's passwords are checked and compared at all. One in the trash or archived is out of use: it is
+    /// in no report, so nothing is asked about it either, which would be to know of a breach and not say so (PRD F9.1).
+    private static func isInUse(_ item: Item) -> Bool { !item.isTrashed && !item.archived }
 
     /// Takes `item` into the resident state, unless it is a stale copy.
     private static func apply(_ item: Item, to state: inout Resident) -> Applied {
         if let seen = state.versions[item.id] {
             if item.version < seen { return .stale }
-            if item.version == seen, state.gone.contains(item.id), !item.isTrashed { return .stale }
+            if item.version == seen, state.gone.contains(item.id), isInUse(item) { return .stale }
         }
         state.versions[item.id] = item.version
-        guard !item.isTrashed else {
+        guard isInUse(item) else {
             state.gone.insert(item.id)
             state.analyses[item.id] = nil
             state.reuse.remove(item.id)
@@ -368,8 +388,9 @@ public actor HygieneEngine: SharesExecutor {
     }
 
     /// The ledger, if something other than a scan changed it since it was last handed out here (a breach another
-    /// device reported, a deferral to synced checks marked): for the session to seal and store, so that
-    /// what it says lasts across a restart. `nil` if nothing did.
+    /// device reported, a deferral to synced checks marked, an item that is gone forgotten): for the session to seal
+    /// and store, so that what it says lasts across a restart, and what it no longer says does not. `nil` if nothing
+    /// did.
     public func takeChangedLedger() throws -> ScanLedger? {
         guard let changed = resident?.ledgerChanged else { throw HygieneEngineError.locked }
         guard changed else { return nil }
@@ -377,6 +398,12 @@ public actor HygieneEngine: SharesExecutor {
             state.ledgerChanged = false
             return state.schedule.ledger
         }
+    }
+
+    /// The ledger is to be stored though nothing here says so (a check was recorded, or the ledger last handed out could
+    /// not be stored): `takeChangedLedger` hands it out.
+    package func ledgerNeedsStoring() {
+        withResident { $0.ledgerChanged = true }
     }
 
     /// An item was permanently deleted. A copy of it from before the deletion is refused from now on.
@@ -387,11 +414,24 @@ public actor HygieneEngine: SharesExecutor {
             state.gone.insert(id)
             state.analyses[id] = nil
             state.reuse.remove(id)
-            state.schedule.forget(id)
+            if state.schedule.forget(id) { state.ledgerChanged = true }
         }
     }
 
-    /// The items already using `password`, for the editor to warn before a reused password is saved.
+    /// The item is still there, but its row no longer opens: nothing in it can be checked or compared, so it leaves
+    /// the report and the schedule. What was found about its passwords stays (`ScanSchedule.setAside`), and a copy
+    /// that opens again, at the same version too, is taken in as any other. An older one stays refused (`replace` is
+    /// the one way past that).
+    public func setAside(_ id: UUID) {
+        withResident { state in
+            state.synced[id] = nil
+            state.analyses[id] = nil
+            state.reuse.remove(id)
+            state.schedule.setAside(id)
+        }
+    }
+
+    /// The items in use (`isInUse`) already using `password`, for the editor to warn before a reused password is saved.
     public func items(using password: String) throws -> [UUID] {
         guard let state = resident else { throw HygieneEngineError.locked }
         return state.reuse.items(sharing: state.reuseKey.token(forUTF8Of: password))
@@ -457,7 +497,7 @@ public actor HygieneEngine: SharesExecutor {
             case stale
             case nothingToCheck
             case deferred(Date)
-            case go(freshAfter: Date?)
+            case go(freshAfter: Date?, checking: [ScanBinding])
         }
         let start: Start? = withResident { state in
             switch Self.apply(item, to: &state) {
@@ -470,15 +510,18 @@ public actor HygieneEngine: SharesExecutor {
             // The weekly pass asks the server again: a cached range from before the pass began does not count.
             let candidate = Self.candidate(for: analysis, in: &state, now: now)
             let weekly = state.schedule.reason(for: candidate, now: now) == .weekly
-            return .go(freshAfter: weekly ? state.schedule.passInProgressSince : nil)
+            return .go(
+                freshAfter: weekly ? state.schedule.passInProgressSince : nil,
+                checking: analysis.passwords.map(\.ledgerBinding))
         }
         let freshAfter: Date?
+        let checking: [ScanBinding]
         switch start {
         case nil: return .locked
         case .stale: return .stale
         case .nothingToCheck: return .nothingToCheck
         case .deferred(let until): return .deferred(until: until)
-        case .go(let fresh): freshAfter = fresh
+        case .go(let fresh, let bindings): (freshAfter, checking) = (fresh, bindings)
         }
 
         scanning = true
@@ -513,9 +556,19 @@ public actor HygieneEngine: SharesExecutor {
                     settleInterrupted(requests: requests + 1, failure: failure, now: now)
                     return .interrupted
                 }
-                resident?.schedule.recordFailure(
-                    item: item.id, version: item.version, error: failure, networkRequests: requests + 1, now: now,
-                    jitter: jitter())
+                // An item deleted, trashed, archived, set aside or left with no password meanwhile had its
+                // failure forgotten with that, and this one must not put it back; one rebuilt with other
+                // passwords at the same version (`replace`) has not failed a check of those. Only the pacing is
+                // recorded then.
+                let held = resident?.analyses[item.id]
+                let rebuilt = held?.version == item.version && held?.passwords.map(\.ledgerBinding) != checking
+                if held?.passwords.isEmpty == false, !rebuilt {
+                    resident?.schedule.recordFailure(
+                        item: item.id, version: item.version, error: failure, networkRequests: requests + 1, now: now,
+                        jitter: jitter())
+                } else {
+                    settleInterrupted(requests: requests + 1, failure: failure, now: now)
+                }
                 return .failed(failure)
             }
         }
@@ -523,10 +576,12 @@ public actor HygieneEngine: SharesExecutor {
             settleInterrupted(requests: requests, failure: nil, now: now)
             return .interrupted
         }
-        // The actor was free while the requests were in flight. If the item was saved, trashed or deleted
-        // meanwhile, these answers are about passwords it no longer has.
+        // The actor was free while the requests were in flight. If the item was saved, trashed, archived or
+        // deleted meanwhile, these answers are about passwords it no longer has. So are they if it was rebuilt
+        // with others at the same version (`replace`).
         let unchanged = withResident { state in
             state.versions[item.id] == item.version && !state.gone.contains(item.id)
+                && state.analyses[item.id]?.passwords.map(\.ledgerBinding) == checking
         }
         guard unchanged == true else {
             resident?.schedule.recordRequests(requests, now: now, jitter: jitter())
@@ -543,10 +598,11 @@ public actor HygieneEngine: SharesExecutor {
         return .scanned(breachedPasswords: breached, networkRequests: requests)
     }
 
-    /// A lock interrupted a scan. Its answers are dropped, but the requests it sent were sent: they are charged to
-    /// the rate limit, and a refusal's backoff is kept, wherever the pacing now lives (with the engine while locked,
-    /// with the new schedule if the vault has been unlocked again). Without this, locking during each request
-    /// would let any number of requests go at once, and drop a `Retry-After` that arrived just after a lock.
+    /// A lock interrupted a scan, or its item was gone or rebuilt when it failed. Its answers are dropped, but the
+    /// requests it sent were sent: they are charged to the rate limit, and a refusal's backoff is kept, wherever the
+    /// pacing now lives (with the engine while locked, with the new schedule if the vault has been unlocked again).
+    /// Without this, locking during each request would let any number of requests go at once, and drop a
+    /// `Retry-After` that arrived just after a lock.
     /// Nothing else is written: not the ledger, and nothing about the item.
     private func settleInterrupted(requests: Int, failure: PwnedPasswordsError?, now: Date) {
         let refusal = failure == .interrupted ? nil : failure
@@ -579,13 +635,14 @@ public actor HygieneEngine: SharesExecutor {
     // MARK: Results
 
     /// The report as of `now`. Throws `.analysing` until `unlock` has returned: a report of the items analysed so
-    /// far would call the vault cleaner than it is.
-    public func report(now: Date) throws -> HygieneReport {
+    /// far would call the vault cleaner than it is. `unreadableItems` is the caller's count of items it could not hand
+    /// to the engine, for the totals to say so.
+    public func report(now: Date, unreadableItems: Int = 0) throws -> HygieneReport {
         guard let state = resident else { throw HygieneEngineError.locked }
         guard !state.loading else { throw HygieneEngineError.analysing }
         return HygieneReport.make(
             analyses: Array(state.analyses.values), ledger: state.schedule.ledger, now: now, policy: policy,
-            synced: state.synced, clockTolerance: scanPolicy.clockTolerance)
+            synced: state.synced, clockTolerance: scanPolicy.clockTolerance, unreadableItems: unreadableItems)
     }
 
     /// The scan ledger, for the session to seal and store. Throws while locked: with keys absent there is nothing

@@ -562,6 +562,11 @@ struct PwnedPasswordsClientTests {
     @Test("a user agent accepts a version and nothing that could break out of the header")
     func userAgent() {
         #expect(HygieneUserAgent(version: "1.0")?.value == "Watchword/1.0")
+        // The app's own is never missing: a version no header may hold is left out, not sent and not fatal.
+        #expect(HygieneUserAgent.app(version: "1.0").value == "Watchword/1.0")
+        for version in [nil, "", "1.0 (7)", "1\r\nCookie: a=b", String(repeating: "1", count: 33)] {
+            #expect(HygieneUserAgent.app(version: version).value == "Watchword/0")
+        }
         #expect(HygieneUserAgent(version: "2.4.1-beta+7")?.value == "Watchword/2.4.1-beta+7")
         for bad in ["", "1.0\r\nX-Injected: 1", "1.0 (evil)", "1/0", "１.0", String(repeating: "1", count: 33)] {
             #expect(HygieneUserAgent(version: bad) == nil)

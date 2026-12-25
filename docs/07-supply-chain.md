@@ -91,8 +91,8 @@ to it in full and each bump is reviewed accordingly. `CryptoExtras`, which compi
   switch off what the compiler enforces. `assert-no-dependencies.sh` hands it to
   `.github/scripts/yaml-audit.py`, which parses it and holds it to an allowlist: the top-level
   keys, option keys, target types, per-target keys, dependency kinds, scheme keys and build
-  settings it may contain are each named there, the one package is the repository's own by path,
-  every source path stays inside `Apps/` except the one named Keychain test file, and
+  settings it may contain, and its entitlements (§2.3), are each named there, the one package is the repository's own by
+  path, every source path stays inside `Apps/` except the one named Keychain test file, and
   `SWIFT_STRICT_MEMORY_SAFETY`, `SWIFT_TREAT_WARNINGS_AS_ERRORS`, `ENABLE_USER_SCRIPT_SANDBOXING`,
   `SWIFT_STRICT_CONCURRENCY` and the Swift 6 language version must be *present* with their values,
   since a setting that is merely deleted is off. No settings per configuration, so nothing can
@@ -193,6 +193,28 @@ nothing to load at run time. Each file's header names its source, the commit it 
   same kind as the full Public Suffix List and needs the same ADR.
 - The only code that makes network requests for this feature builds them from two constant hosts
   (`HygieneHost`); N5's "only network destinations" is checked by the adversarial suite on the request values.
+
+### 2.3 Network access
+
+- **[decision]** The Mac app has the App Sandbox entitlement `com.apple.security.network.client`, for the breach checks
+  (`02-architecture.md` §13.8). Apple describes it as "a Boolean value indicating whether your app may open outgoing
+  network connections"
+  (https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.security.network.client). It names
+  no host, so the sandbox now lets the app's process, and code injected into it, connect to any. What bounds the app's
+  own code is that it has one HTTP client, `URLSessionHTTPClient`, whose requests are `HTTPSURL`s only
+  `WatchwordHygiene` can make, for the two hosts of `HygieneHost`, with redirects refused. The entitlement is macOS's
+  alone; on iOS nothing in the spec opens or closes the network.
+- **[enforced]** `yaml-audit.py` names every entitlement `Apps/project.yml` may ask for and refuses the rest. A switch
+  must be a plain `true` (quoted, it is text) or absent, the Mac app and its extension must have the sandbox, and
+  `com.apple.security.network.client` is refused on every target but `Watchword-macOS`, which must be an application:
+  the AutoFill extension, which answers pages, has no connection of its own
+  (`test_outgoing_connections_are_the_mac_app_s_alone`). XcodeGen writes a file for each `path`
+  (https://github.com/yonaskolb/XcodeGen/blob/master/Docs/ProjectSpec.md), so what is read under a target is what it is
+  signed with only if no other target writes there: each target has the one entitlements file the audit names for it, no
+  two generated files (Info.plists too) are the same path ignoring case, a template generates none, and no entitlement
+  stands in an Info.plist. A new target with entitlements needs its line in `ENTITLEMENTS_FILES`. The audit reads the
+  spec; what a release is signed with is a table of its own, in `mise-tasks/app/distribute.py`, which a script test
+  holds equal to the spec and which the signature is read back against (§4.1).
 
 ## 3. GitHub Actions and CI
 

@@ -127,6 +127,11 @@ public struct ScanLedger: Hashable, Sendable {
         self.fullScanCompletedAt = fullScanCompletedAt
     }
 
+    /// Every item the ledger holds anything about.
+    package var items: Set<UUID> {
+        Set(entries.keys).union(failures.keys).union(reported.keys).union(deferred.keys)
+    }
+
     /// The oldest scan among `items`, or `nil` if any of them has never been scanned at its current version: how
     /// stale the report can be (ADR 0005, consequences).
     public func oldestScan(of items: [ScanCandidate]) -> Date? {
@@ -336,7 +341,7 @@ extension ScanLedger: Codable {
     }
 }
 
-/// An item the scanner should keep checked: one with at least one password, not in the trash.
+/// An item the scanner should keep checked: one with at least one password, neither trashed nor archived.
 public struct ScanCandidate: Hashable, Sendable {
     public let id: UUID
     public let version: UInt64
@@ -827,30 +832,42 @@ public struct ScanSchedule: Sendable {
             networkRequests: networkRequests, error: error, now: now, jitter: jitter, policy: policy)
     }
 
-    /// Drops what is remembered about items that no longer exist.
-    public mutating func prune(keeping items: Set<UUID>) {
+    /// Drops what is remembered about items that no longer exist. Returns whether there was anything to drop.
+    @discardableResult
+    public mutating func prune(keeping items: Set<UUID>) -> Bool {
+        guard !ledger.items.isSubset(of: items) else { return false }
         ledger.entries = ledger.entries.filter { items.contains($0.key) }
         ledger.failures = ledger.failures.filter { items.contains($0.key) }
         ledger.reported = ledger.reported.filter { items.contains($0.key) }
         ledger.deferred = ledger.deferred.filter { items.contains($0.key) }
+        return true
     }
 
-    /// An item that still exists has left the candidates for now: trashed, or without a password. Only its failed
-    /// check goes. What this device found, the breaches it took in and since when synced checks have stood in for its
-    /// own all stay: each is about a password (by binding), and the password may come back with a restore or an edit.
-    /// Forgotten here, a breach this device saw would be hidden on another device's word when it did, and the
-    /// deferral limit would start again at every trash and restore (review finding N1, docs/02-architecture.md
-    /// §13.9).
+    /// An item that still exists has left the candidates for now: trashed, archived, or without a password. Only its
+    /// failed check goes. What this device found, the breaches it took in and since when synced checks have stood in
+    /// for its own all stay: each is about a password (by binding), and the password may come back with a restore or an
+    /// edit. Forgotten here, a breach this device saw would be hidden on another device's word when it did, and the
+    /// deferral limit would start again at every trash and restore (review finding N1, docs/02-architecture.md §13.9).
     public mutating func setAside(_ item: UUID) {
         ledger.failures[item] = nil
     }
 
-    /// Forgets one item's result, so it is due again: the item is gone for good.
-    public mutating func forget(_ item: UUID) {
-        ledger.entries[item] = nil
-        ledger.failures[item] = nil
-        ledger.reported[item] = nil
-        ledger.deferred[item] = nil
+    /// An item holds other passwords at the version whose check failed (`HygieneEngine.replace`). The wait that failure
+    /// set was for the passwords it had, so the new ones do not wait it out; the item still goes behind those that
+    /// never failed.
+    public mutating func liftWait(of item: UUID) {
+        ledger.failures[item]?.notBefore = nil
+    }
+
+    /// Forgets one item's result, so it is due again: the item is gone for good. Returns whether there was anything to
+    /// forget.
+    @discardableResult
+    public mutating func forget(_ item: UUID) -> Bool {
+        let had = ledger.entries.removeValue(forKey: item) != nil
+        let hadFailure = ledger.failures.removeValue(forKey: item) != nil
+        let hadReports = ledger.reported.removeValue(forKey: item) != nil
+        let wasDeferring = ledger.deferred.removeValue(forKey: item) != nil
+        return had || hadFailure || hadReports || wasDeferring
     }
 
     /// Overwrites every remembered time that is further ahead of `now` than this policy could have set it.

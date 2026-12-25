@@ -4,6 +4,15 @@ import WatchwordKit
 import WatchwordModel
 import WatchwordStore
 
+extension AutoLockSettings {
+    /// No idle timeout a test reaches. The hygiene tests move the clock by weeks with nobody at the screen, and a
+    /// session starts no check once its idle timeout has passed (`HygieneStep.lockDue`).
+    public static let neverIdle = AutoLockSettings(idleTimeout: 100 * 365 * 24 * 3600)
+}
+
+/// A test's scan met an auto-lock it did not mean to: the session needs `neverIdle`, or some activity.
+struct AutoLockWasDue: Error {}
+
 /// A `VaultSession` with hygiene on, over fakes: the network is a `FakeHTTPClient` answering as
 /// `SimulatedPwnedPasswords` would, and the device-local records are an `InMemoryDeviceLocalStore` a test can read
 /// as someone at rest would (docs/02-architecture.md §13.8).
@@ -16,11 +25,13 @@ public struct HygieneSessionFixture: Sendable {
     public let local: InMemoryDeviceLocalStore
     public let biometrics: FakeBiometricGate
 
+    /// - Parameter localStore: what the session is given in place of `local`, which it should end in.
     public init(
         breached: [String: UInt32] = ["password": 3_861_493, "123456": 37_359_195],
         store: any RecordStore = InMemoryRecordStore(), keychain: FakeKeychain = FakeKeychain(),
         clock: FakeClock = FakeClock(), http: FakeHTTPClient? = nil, local: InMemoryDeviceLocalStore? = nil,
-        biometrics: FakeBiometricGate = FakeBiometricGate(), seed: UInt64 = 31, scanPolicy: ScanPolicy = .standard
+        biometrics: FakeBiometricGate = FakeBiometricGate(), seed: UInt64 = 31, scanPolicy: ScanPolicy = .standard,
+        autoLock: AutoLockSettings = .neverIdle, localStore: (any DeviceLocalStore)? = nil
     ) async {
         let suppliedHTTP = http
         let http = suppliedHTTP ?? FakeHTTPClient()
@@ -39,9 +50,9 @@ public struct HygieneSessionFixture: Sendable {
         session = VaultSession(
             store: store, keychain: keychain, biometrics: biometrics, clock: clock,
             configuration: VaultConfiguration(
-                appVersion: TestVault.appVersion, kdf: .fixed(.baseline),
+                appVersion: TestVault.appVersion, kdf: .fixed(.baseline), autoLock: autoLock,
                 hygiene: HygieneSettings(
-                    http: http, userAgent: HygieneUserAgent(version: "1.0")!, localStore: local,
+                    http: http, userAgent: HygieneUserAgent(version: "1.0")!, localStore: localStore ?? local,
                     scanPolicy: scanPolicy)),
             deviceKeys: KeychainDeviceKeyStore(keychain: keychain, random: SeededGenerator(seed: seed &+ 0x5EED)),
             random: SeededGenerator(seed: seed))
@@ -80,6 +91,7 @@ public struct HygieneSessionFixture: Sendable {
             case .scanned(_, let outcome): outcomes.append(outcome)
             case .wait(let until, _): await clock.set(until.addingTimeInterval(1))
             case .idle: return outcomes
+            case .lockDue: throw AutoLockWasDue()
             }
         }
         return outcomes
@@ -105,6 +117,7 @@ public struct HygieneSessionFixture: Sendable {
             case .scanned(_, let outcome): outcomes.append(outcome)
             case .wait(let until, _): await clock.set(until.addingTimeInterval(1))
             case .idle: return outcomes
+            case .lockDue: throw AutoLockWasDue()
             }
         }
         return outcomes

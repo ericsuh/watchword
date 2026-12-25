@@ -88,7 +88,6 @@ public enum BreachStatus: Hashable, Sendable {
 public struct ItemHygiene: Hashable, Sendable, Identifiable {
     public let id: UUID
     public let title: String
-    public let isArchived: Bool
     /// Most severe first; then in `HygieneFindingKind` order; then by field.
     public let findings: [HygieneFinding]
     /// Most severe first.
@@ -119,6 +118,8 @@ public struct HygieneReport: Hashable, Sendable {
         public let itemsBySeverity: [HygieneSeverity: Int]
         /// Items whose passwords have not been breach-checked at their current version.
         public let itemsAwaitingBreachCheck: Int
+        /// Items that could not be read, so nothing here is about them: they are in no other count.
+        public let unreadableItems: Int
         /// The oldest breach check among items that have one, so stale results are visible (ADR 0005).
         public let oldestBreachCheck: Date?
         public let lastFullScanCompletedAt: Date?
@@ -147,15 +148,17 @@ public struct HygieneReport: Hashable, Sendable {
     /// Builds the report. Pure: equal inputs give an equal report, in the same order.
     ///
     /// - Parameters:
-    ///   - analyses: one per item (not trashed), in any order.
+    ///   - analyses: one per item in use (neither trashed nor archived), in any order.
     ///   - ledger: this device's breach results; one counts for the password it judged (by binding), or, in an entry
     ///     from before bindings were kept, for the item version it was made for.
     ///   - synced: what other devices of each item's vault reported (`SyncedScanEvidence`), for the item version it
     ///     was matched against. A synced "not found" counts as a check and never outweighs a breach.
     ///   - clockTolerance: a synced check dated further ahead of `now` than this is ignored.
+    ///   - unreadableItems: items there is no analysis of, because they could not be read.
     public static func make(
         analyses: [ItemAnalysis], ledger: ScanLedger, now: Date, policy: HygienePolicy = HygienePolicy(),
-        synced: [UUID: SyncedScanEvidence] = [:], clockTolerance: TimeInterval = ScanPolicy.standard.clockTolerance
+        synced: [UUID: SyncedScanEvidence] = [:], clockTolerance: TimeInterval = ScanPolicy.standard.clockTolerance,
+        unreadableItems: Int = 0
     ) -> HygieneReport {
         var reuse = ReuseIndex()
         for analysis in analyses { reuse.set(analysis.reuseTokens, for: analysis.id) }
@@ -194,7 +197,8 @@ public struct HygieneReport: Hashable, Sendable {
             items: items.count, passwords: passwords,
             itemsNeedingAttention: items.filter { ($0.severity ?? .info) >= .low }.count,
             itemsByKind: byKind, itemsBySeverity: bySeverity, itemsAwaitingBreachCheck: awaiting,
-            oldestBreachCheck: oldest, lastFullScanCompletedAt: ledger.fullScanCompletedAt,
+            unreadableItems: unreadableItems, oldestBreachCheck: oldest,
+            lastFullScanCompletedAt: ledger.fullScanCompletedAt,
             fullScanInProgress: ledger.fullScanStartedAt != nil && ledger.fullScanCompletedAt == nil)
         return HygieneReport(generatedAt: now, items: items, totals: totals)
     }
@@ -269,7 +273,7 @@ public struct HygieneReport: Hashable, Sendable {
             status = .notChecked
         }
         return ItemHygiene(
-            id: analysis.id, title: analysis.title, isArchived: analysis.isArchived, findings: findings,
+            id: analysis.id, title: analysis.title, findings: findings,
             badges: badges, breachStatus: status, breachSource: source)
     }
 }

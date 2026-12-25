@@ -17,8 +17,8 @@ public protocol DeviceLocalStore: Sendable {
     func deleteAll() async throws
 }
 
-/// A `DeviceLocalStore` in memory: what tests and UI-test launches use, and the default until the file adapter
-/// exists (docs/03-implementation-plan.md, milestone 6).
+/// A `DeviceLocalStore` in memory: what tests and UI-test launches use. The apps use
+/// `WatchwordPlatform`'s `FileDeviceLocalStore`.
 public actor InMemoryDeviceLocalStore: DeviceLocalStore {
     private var records: [UUID: [UInt8]] = [:]
 

@@ -28,6 +28,7 @@ Standard library only, Python 3.9 syntax.
 
 import json
 import os
+import posixpath
 import re
 import sys
 
@@ -45,6 +46,11 @@ FLOW_PLAIN = re.compile(r"[A-Za-z0-9_.$/][A-Za-z0-9_.$()/@+=~-]*")
 INDICATORS = "-?:,[]{}#&*!|>'\"%@`"
 FORBIDDEN_CHARACTERS = {0x7F, 0x85, 0x2028, 0x2029, 0xFEFF} | set(range(0x80, 0xA0))
 FORBIDDEN_CHARACTERS |= set(range(0x202A, 0x202F)) | set(range(0x2066, 0x206A)) | {0x200E, 0x200F}
+
+
+class Text(str):
+    """A scalar that YAML reads as text whatever it says, because it is quoted or a block scalar: `"true"` is a word and
+    `true` is a boolean, and a generator writes them differently. Equal to the plain string for every other rule."""
 
 
 def indent_of(line):
@@ -193,7 +199,7 @@ class Reader:
                     result.append("'")
                     position += 2
                     continue
-                return "".join(result), position + 1
+                return Text("".join(result)), position + 1
             if quote == '"' and character == "\\":
                 self.refuse("an escape in a double-quoted value", index)
             result.append(character)
@@ -270,7 +276,7 @@ class Reader:
                     kept = previous.startswith(" ") or line.startswith(" ")
                     text += ("\n" * (blanks + (1 if kept else 0)) if blanks or kept else " ") + line
                 previous, blanks = line, 0
-        return text if strip or not text else text + "\n"
+        return Text(text if strip or not text else text + "\n")
 
 
 def load(path):
@@ -385,6 +391,29 @@ TARGET_SETTINGS = {
     "BUNDLE_LOADER",
 }
 TARGET_SETTING_PREFIXES = ("INFOPLIST_KEY_",)
+# The entitlements file each target is signed with, and no other. XcodeGen writes one file for each `path`, so a target
+# that names another's is signed with whatever was written there last, not with what this audit read under its name.
+ENTITLEMENTS_FILES = {
+    "targets.Watchword-iOS": "iOS/Watchword.entitlements",
+    "targets.Watchword-macOS": "macOS/Watchword.entitlements",
+    "targets.AutoFillExtension-iOS": "AutoFill/AutoFill-iOS.entitlements",
+    "targets.AutoFillExtension-macOS": "AutoFill/AutoFill-macOS.entitlements",
+    "targets.WatchwordKeychainHost": "KeychainHost/WatchwordKeychainHost.entitlements",
+}
+# What a target may be entitled to: a switch, which must be on, or a list of groups.
+ENTITLEMENT_SWITCHES = {
+    "com.apple.security.app-sandbox",
+    "com.apple.security.files.user-selected.read-write",
+    "com.apple.security.network.client",
+    "com.apple.developer.authentication-services.autofill-credential-provider",
+}
+ENTITLEMENT_LISTS = {"com.apple.security.application-groups", "keychain-access-groups"}
+# An entitlement only the targets named here may have, each of them an application. Outgoing connections are the Mac
+# app's, for the breach checks; the AutoFill extension, which holds what a page asks for, has none
+# (docs/07-supply-chain.md §2.3).
+ENTITLEMENT_HOLDERS = {"com.apple.security.network.client": {"targets.Watchword-macOS"}}
+# The Mac targets that ship. Each must be there and ask for the sandbox: a line that is merely deleted is off.
+SANDBOXED_TARGETS = ("Watchword-macOS", "AutoFillExtension-macOS")
 SCHEME_KEYS = {"build", "run", "test"}
 BUILD_ACTIONS = {"run", "test", "profile", "analyze", "archive"}
 CONFIGURATIONS = {"Debug", "Release"}
@@ -393,6 +422,22 @@ PATH = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_-][A-Za-z0-9_.-]*
 # The package's own modules. XcodeGen would accept any product name the package graph can supply, swift-crypto's
 # `Crypto` and `CryptoExtras` (BoringSSL) among them, so the name is held to the repository's.
 PRODUCT = re.compile(r"SecureMemory|Watchword[A-Za-z0-9]*")
+
+
+def switched_on(value):
+    """Whether value is YAML's boolean, written plainly. Text that says `true` is not."""
+    return value == "true" and not isinstance(value, Text)
+
+
+def keys(node):
+    """Every key at any depth."""
+    if isinstance(node, dict):
+        for key, value in node.items():
+            yield key
+            yield from keys(value)
+    elif isinstance(node, list):
+        for value in node:
+            yield from keys(value)
 
 
 def one_of(value, allowed):
@@ -509,9 +554,70 @@ class SpecAudit:
             self.settings(node["settings"], f"{where}.settings", TARGET_SETTINGS, TARGET_SETTING_PREFIXES)
         for key in ("info", "entitlements"):
             if key in node:
+                if template:
+                    self.problem(f"{where}.{key}: a template generates no file (its targets would share it)")
                 generated = self.mapping(node[key], f"{where}.{key}", {"path", "properties"})
                 self.inside_apps(generated.get("path"), f"{where}.{key}.path")
-                self.mapping(generated.get("properties", {}), f"{where}.{key}.properties")
+                properties = self.mapping(generated.get("properties", {}), f"{where}.{key}.properties")
+                if key == "entitlements":
+                    self.entitlements(properties, where)
+                    if not template and generated.get("path") != ENTITLEMENTS_FILES.get(where):
+                        self.problem(
+                            f"{where}.entitlements.path `{generated.get('path')}` is not that target's own file "
+                            "(ENTITLEMENTS_FILES in yaml-audit.py)"
+                        )
+                else:
+                    self.no_entitlements(properties, f"{where}.info.properties")
+
+    def no_entitlements(self, properties, where):
+        """An entitlement in an Info.plist does nothing, unless the file is also what a target is signed with."""
+        for name in keys(properties):
+            if name.lower().startswith("com.apple.security.") or name in ENTITLEMENT_SWITCHES | ENTITLEMENT_LISTS:
+                self.problem(f"{where}: {name} is an entitlement, and has no place in an Info.plist")
+
+    def generated_files(self, targets):
+        """No two files that XcodeGen writes are one file: the later would replace the earlier. Compared as the default
+        macOS file system does, ignoring case."""
+        owners = {}
+        for name, target in targets.items():
+            for key in ("info", "entitlements"):
+                generated = target.get(key) if isinstance(target, dict) else None
+                path = generated.get("path") if isinstance(generated, dict) else None
+                if not isinstance(path, str):
+                    continue
+                here = f"targets.{name}.{key}.path"
+                first = owners.setdefault(posixpath.normpath(path).casefold(), here)
+                if first != here:
+                    self.problem(f"{here} `{path}` is the same file as {first}")
+
+    def holders(self, targets, templates):
+        """An entitlement kept to one target is kept to an application: its name on an extension is another thing."""
+        for entitlement, names in ENTITLEMENT_HOLDERS.items():
+            for where in sorted(names):
+                target = targets.get(where[len("targets."):])
+                if not isinstance(target, dict):
+                    continue
+                used = target.get("templates")
+                used = [name for name in used if isinstance(name, str)] if isinstance(used, list) else []
+                sources = [target] + [templates.get(name) for name in used]
+                kinds = [source["type"] for source in sources if isinstance(source, dict) and "type" in source]
+                if not kinds or any(kind != "application" for kind in kinds):
+                    self.problem(f"{where} may have the entitlement {entitlement}, so its type must be application")
+
+    def entitlements(self, properties, where):
+        for name, value in properties.items():
+            here = f"{where}.entitlements.properties.{name}"
+            if name in ENTITLEMENT_LISTS:
+                self.strings(value, here)
+            elif name not in ENTITLEMENT_SWITCHES:
+                self.problem(
+                    f"{here} is not an entitlement the app project may have "
+                    "(ENTITLEMENT_SWITCHES and ENTITLEMENT_LISTS in yaml-audit.py)"
+                )
+            elif not switched_on(value):
+                self.problem(f"{here} must be true, or absent, and written without quotes")
+            if where not in ENTITLEMENT_HOLDERS.get(name, {where}):
+                self.problem(f"{here}: only {', '.join(sorted(ENTITLEMENT_HOLDERS[name]))} may have this entitlement")
 
     def scheme(self, node, where, target_names):
         node = self.mapping(node, where, SCHEME_KEYS)
@@ -559,6 +665,13 @@ class SpecAudit:
             self.target(template, f"targetTemplates.{name}", set(targets), set(templates), True)
         for name, target in targets.items():
             self.target(target, f"targets.{name}", set(targets), set(templates), False)
+        self.generated_files(targets)
+        self.holders(targets, templates)
+        for name in SANDBOXED_TARGETS:
+            entitlements = self.mapping(self.mapping(targets.get(name, {}), name).get("entitlements", {}), name)
+            properties = self.mapping(entitlements.get("properties", {}), name)
+            if not switched_on(properties.get("com.apple.security.app-sandbox")):
+                self.problem(f"targets.{name} must have the entitlement com.apple.security.app-sandbox: true")
         for name, scheme in self.mapping(document.get("schemes", {}), "schemes").items():
             self.scheme(scheme, f"schemes.{name}", set(targets))
         return self.problems

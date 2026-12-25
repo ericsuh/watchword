@@ -778,15 +778,16 @@ Foundation's values (`Date`, `Data`, `URL`) stay usable in the core.
     today); the options keep values as given, and the cache's capacity and byte bound are clamped once, by
     `HygieneSettings.init` (`:47-48`) when the factory builds the settings, so neither the options nor the factory
     clamps them again. The factory throws if the `configuration` it is given already holds `hygiene`, and sets it
-    itself; today the production branch passes no hygiene settings, and the app passes `nil` until milestone 6
-    configures hygiene. Sync follows the same rule when production syncs (milestone 3's open work,
-    `AppEnvironment.swift:17-18`): `SyncSettings` carries its state store and transport (`VaultSession.swift:53-56`), so
-    it is never passed in; the factory gains a `sync: SyncOptions?` parameter of plain values (which transport, its
-    container or folder, the `SyncConfiguration`) and builds `SyncSettings` over `SQLiteSyncStateStore` beside the
-    record store and the transport named, both entry points growing alike. `stagingFiles(temporaryDirectory:)` returns
-    only the staging files, over `AppleFileAttributePolicy`, in a folder under the directory it is given: the app passes
-    `FileManager.default.temporaryDirectory`, as `StagingFolder.standard` does today (`StagingFolder.swift:26-31`), and
-    the composition test a directory of its own, so it never touches the real `$TMPDIR/Watchword Staging`. It builds no
+    itself; today the production branch builds `HygieneSettings` over the two adapters itself, and passes `nil` only
+    where there is no place for the device-local store. Sync follows the same rule when production syncs (milestone 3's
+    open work, `AppEnvironment.swift:20-21`): `SyncSettings` carries its state store and transport
+    (`VaultSession.swift:53-56`), so it is never passed in; the factory gains a `sync: SyncOptions?` parameter of plain
+    values (which transport, its container or folder, the `SyncConfiguration`) and builds `SyncSettings` over
+    `SQLiteSyncStateStore` beside the record store and the transport named, both entry points growing alike.
+    `stagingFiles(temporaryDirectory:)` returns only the staging files, over `AppleFileAttributePolicy`, in a folder
+    under the directory it is given: the app passes `FileManager.default.temporaryDirectory`, as
+    `StagingFolder.standard` does today (`StagingFolder.swift:26-31`), and the composition test a directory of its own,
+    so it never touches the real `$TMPDIR/Watchword Staging`. It builds no
     sweeper: `StagingSweeper` is `@MainActor` and registers with the app's `LockSignal` (`StagingFolder.swift:149`), so
     the app keeps building it, over the factory's staging and with `locks:`, as `AppModel` does today
     (`Apps/Shared/AppModel.swift:82`). `AppEnvironment` sweeps through it before choosing a branch, and the `--uitest`

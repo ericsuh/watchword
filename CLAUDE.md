@@ -13,13 +13,14 @@ vaults, the device registry and enrolment over the transport), whose CloudKit an
 are drafted in `WatchwordPlatform` but not yet compiled on a Mac nor wired into the app,
 milestone 4's sharing protocol core (`WatchwordSharing`) and its wiring into `VaultSession` and `SyncEngine`, milestone 5's portable AutoFill core
 (`WatchwordAutoFill`) short of the extension adapter, milestone 6's hygiene core (`WatchwordHygiene`), driven by the session, with its
-device-local file store and (not yet compiled on a Mac) `URLSession` adapter, short of background glue, and milestone 7's import and export parsers (`WatchwordInterchange`),
+device-local file store and `URLSession` adapter, configured in the apps and run there by `BreachCheckDriver`, short of
+background glue, and milestone 7's import and export parsers (`WatchwordInterchange`),
 wired into the session with the encrypted Watchword archive, short of Credential Exchange calls; and the apps' screen
 models (`WatchwordPresentation`). `Apps/project.yml` is the XcodeGen spec for the iOS and macOS apps, their
 AutoFill extension shells and the UI tests; the generated `.xcodeproj`, Info.plists and entitlements
 are not committed. The account screens (vaults and sharing, devices, held-aside changes, the security report, import,
 export and restore) keep their logic in `WatchwordPresentation`, tested on Linux; their SwiftUI views and XCUITests are
-written but have not yet been built on a Mac.
+built and run on macOS and an iOS simulator by CI's `app-tests`.
 
 ## Commands
 
@@ -296,13 +297,14 @@ Fifteen shipped modules, dependency-ordered, plus test support:
   (`VaultsModel`, `SharedVaultModel`, `InvitationModel`, `AcceptInvitationModel`, `DevicesModel`, `QuarantineModel`,
   `HygieneModel`, `ImportModel`, `ExportModel`, `EmergencyKitModel`) over a `ScreenContext` (the session, and the
   app's activity and lock hooks), `StagingFolder` and `StagingSweeper` (the one folder files are written into for the
-  file mover, Z80), `ScreenPrivacy` and `RevealedSecrets` (when revealed secrets are hidden again, F5.7, Z95), and the
-  wording (`ErrorWording`, `SyncSummary`, `InterchangeWording`, `SharingCodes`). Depends on
-  `WatchwordKit` and the modules whose types it shows; `WatchwordPresentationTests` drives it over real sessions on
-  Linux. It decides nothing about security: every refusal stays in `VaultSession`, and the model words it. What must
-  go with the keys and is stored after an await (a sync's summary) is stored only if no lock came between, by the
-  session's own count (`VaultSession.lockCount`, moved in `lock()` itself; `LockSignal.mark`, `unchanged(since:in:)`),
-  never by the signal's generation alone, which moves only when its watch runs (Z188).
+  file mover, Z80), `BreachCheckDriver` over `BreachCheckState` (runs the breach scan while unlocked, §13.8),
+  `ScreenPrivacy` and `RevealedSecrets` (when revealed secrets are hidden again, F5.7, Z95), and the wording
+  (`ErrorWording`, `SyncSummary`, `InterchangeWording`, `SharingCodes`). Depends on `WatchwordKit` and the modules whose
+  types it shows; `WatchwordPresentationTests` drives it over real sessions on Linux. It decides nothing about security:
+  every refusal stays in `VaultSession`, and the model words it. What must go with the keys and is stored after an await
+  (a sync's summary) is stored only if no lock came between, by the session's own count (`VaultSession.lockCount`, moved
+  in `lock()` itself; `LockSignal.mark`, `unchanged(since:in:)`), never by the signal's generation alone, which moves
+  only when its watch runs (Z188).
 - **`WatchwordTestSupport`** — `SeededGenerator`, `RepeatingGenerator`, hex helpers, the nightly knobs, and the
   fakes (`FakeKeychain`, `FakeBiometricGate`, `FakeClock`, `FakeDeviceKeyStore`, `TestVault`, whose
   `enrolledDevice` enrols a real second device over the transport; `RegistryFixture` for hand-built registry
@@ -327,9 +329,9 @@ on the transport and enrolment, §7.8 the device registry (and what revocation d
 `docs/03-implementation-plan.md` milestone 3 lists what is still open (a Mac run of the transports, sync in production
 builds, `CKSyncEngine`, a Mac run of the conflict-copy and reset adapters, the Secure Enclave device key, `UITestPeer`). §8 describes sharing as built, and milestone 4
 what is open there (`CKShare`, the key directory's adapter, the UI). §13 describes hygiene as built, and
-milestone 6 what is still open (a Mac run of the `URLSession` adapter, configuring hygiene in the app, background glue,
-the report UI). §14.1 describes import and export through the session and the encrypted archive as built; milestone 7
-lists what is open (file protection and the screens, Credential Exchange, restoring an archive's vaults as vaults).
+milestone 6 what is still open (the live service, a setting to turn the checks off, background glue). §14.1 describes
+import and export through the session and the encrypted archive as built; milestone 7 lists what is open (file
+protection and the screens, Credential Exchange, restoring an archive's vaults as vaults).
 
 ### The core and platform services (ADR 0012)
 
@@ -383,12 +385,14 @@ now, and a change may not move old code away from them:
   finds the engine locked or its task cancelled; until it returns, `next` waits, `scan` is `.busy` and `report`
   throws. Do not add a synchronous loop over every item to the actor. The session zeroises the keyset *before*
   calling `lock()`, never after.
-- **Stale copies are refused.** The engine remembers the highest version of each item it has seen; an older copy
-  (or one from before a trash or deletion) changes nothing: `update` returns `false`, `scan` returns `.stale`. A
-  scan whose item changed while its requests were in flight records nothing. The one way past it is `replace`, for a
-  row the store holds in place of the one shown without being newer (a shared vault's take-out rebuilt the item,
-  S47): the session tells them apart by the row's version *and* device, and keeps an item taken out from being
-  forgotten until its replay has run.
+- **Stale copies are refused.** The engine remembers the highest version of each item it has seen; an older copy (or one
+  from before a trash, an archiving or a deletion) changes nothing: `update` returns `false`, `scan` returns `.stale`. A
+  scan whose item changed while its requests were in flight records nothing. The one way past it is `replace`, for a row
+  the store holds in place of the one shown without being newer: a shared vault's take-out rebuilt the item (S47; the
+  session tells them apart by the row's version *and* device, and keeps an item taken out from being forgotten until its
+  replay has run), or the item was forgotten, trashed or archived and is back at the version it had (`update` answered
+  `false`). Before either, the session asks the store once more and takes in only the very row it read; a row the engine
+  did not take in is never noted as known.
 - "Clear" is about every password in the item: more than 16 password fields is `incomplete`, and two password
   fields sharing an ID share the worse result. An unknown result is never "not breached".
 - The prefix cache and the `ScanLedger` are password-derived (which prefixes; breach counts; bindings). They are
@@ -404,9 +408,14 @@ now, and a change may not move old code away from them:
   nothing more: times beyond `clockTolerance` ahead are ignored and the rest count as no later than now, and synced
   checks stand in for this device's own for at most `maximumSyncDeferral` (`ScanLedger.deferred`, ended only by an
   own check). A breach found elsewhere is shown (`breachSource`) and remembered (`ScanLedger.reported`) until this
-  device's own later check. An item that still exists keeps all of that while trashed or without a password
-  (`ScanSchedule.setAside`); only a permanent deletion forgets it (N1). `PasswordBreachEvidence` is the one place the report and the schedule weigh results:
-  don't read results anywhere else.
+  device's own later check. An item that still exists keeps all of that while trashed, archived or without a password
+  (`ScanSchedule.setAside`), or while its row does not open or no vault lists it (`unlock(keeping:)`, `setAside`); only a
+  permanent deletion forgets it (N1), and then on disk too: what `prune` or `forget` drops marks the ledger changed, and
+  the session stores it at once, one write at a time (`storeChangedScanLedger`; never write the ledger another way).
+  What a check comes back with, a failure too, is recorded only for an item still to be checked, and a result only for
+  the passwords it was about. "Not among the items read" is no evidence that an item is gone, only a store that holds no
+  row of it, and no take-out of it before or after the store was asked, is (`existingItems`). `PasswordBreachEvidence`
+  is the one place the report and the schedule weigh results: don't read results anywhere else.
 - Nothing password-derived or identifying prints: digests, tokens, prefixes (`hex` is the accessor), assessments
   (the exact estimate is internal; a rank names a common password), analyses, ledgers, addresses, URLs
   (`absoluteString`) and header values (`HTTPHeaders.fields`) all have redacting descriptions and mirrors. A new
@@ -426,6 +435,25 @@ now, and a change may not move old code away from them:
   one too. A cover costs `k! ×` the product of its parts, without zxcvbn's `10000^(k-1)` bonus, which rated
   `Spring2026!` strong; keyboard zigzags and parallel columns are single patterns. Explanations never quote the
   password.
+- **The apps' driver asks and decides nothing** (`BreachCheckDriver`, §13.8): one step at a time, across a lock and an
+  unlock too; when the last answer's wait is over, or at once when the vault was changed (what is sent is the schedule's
+  to say). A lock ends its timer and never waits for it, and the request in flight is left to end, never cancelled (that
+  reads as a failure and buys a backoff). Locks are numbered (`lockEvents()` yields `lockCount`): one heard of after the
+  next unlock stops nothing. It never records activity, and nor does the report's `refresh()`; `runHygieneStep()` starts
+  no check once the idle timeout has passed (`lockDue`, for the driver a wait, never a stop: only a lock ends the
+  asking), and locks nothing itself.
+- **`VaultError.locked` from a hygiene call means a lock**, because the app shows its unlock screen for it. An engine
+  that could not be started, or that refuses a call with the vault open, is `hygieneUnavailable`, and the next call
+  tries again, once. Hygiene missing or failing must never keep the vault from opening. A row that does not open is
+  counted (`Totals.unreadableItems`) and set aside (`setAside`), never skipped in silence, nor left in the schedule,
+  where it holds up every other check.
+- No sentence of `HygieneModel` may claim more than was done: "Nothing needs your attention" (`isClear`) only when every
+  item was read and checked, "nothing is waiting" only when the schedule said so, and a scan that a failure, its bound
+  or a due lock ended is worded as that. The headline counts what the sections list. Archived items are out of use like
+  trashed ones (`HygieneEngine.isInUse`): neither checked nor listed, never the one without the other. The report and
+  Check Now's result are stored only under a `LockSignal` mark.
+- The Mac app alone has `com.apple.security.network.client`. `yaml-audit.py` names every entitlement and each target's
+  one entitlements file: two targets that generate one path are signed with the same thing.
 
 ### `WatchwordInterchange` invariants
 
