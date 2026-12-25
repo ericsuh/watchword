@@ -294,7 +294,8 @@ struct LongRunningVaultSimulationTests {
                     else { break }
                     // Choosing discards what is not chosen: the person's decision, and theirs alone.
                     discardable.formUnion(Self.tokens(in: item))
-                    try await session.resolveConflict(itemID: item.id, group: group, choosing: chosen.value)
+                    try await session.resolveConflict(
+                        itemID: item.id, group: group, choosing: chosen.value, expecting: ShownItemVersion(item))
                     note(step, device, "resolve \(item.id)")
                 case 67..<73:
                     let target = pick(active) ?? device

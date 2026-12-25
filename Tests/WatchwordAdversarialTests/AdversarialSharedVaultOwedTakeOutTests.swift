@@ -37,7 +37,7 @@ extension VaultSession {
     func leavePartialTakeOut(of key: RecordKey, in vaultID: UUID) async throws {
         guard let row = try await store.record(key), let syncSettings else { return }
         try await syncSettings.state.quarantine(SyncEntry(row), vaultID: vaultID)
-        try await store.commit(StoreChange(conditionalDeletions: [row.key: row.version]))
+        try await store.commit(StoreChange(conditionalDeletions: [row]))
         takeOutsOwed.insert(vaultID)
     }
 

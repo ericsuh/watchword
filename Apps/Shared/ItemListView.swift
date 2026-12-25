@@ -31,6 +31,8 @@ struct ItemListView: View {
                     )
                     .foregroundStyle(.orange)
                 }
+                // For a person who left the item before the answer to what they decided there came.
+                if let notice = model.decisions?.notice(awayFrom: selection) { ErrorText(message: notice) }
                 ForEach(filtered) { item in
                     HStack {
                         VStack(alignment: .leading) {
@@ -79,8 +81,12 @@ struct ItemListView: View {
                 if let item = model.items.first(where: { $0.id == selection }) {
                     ItemDetailView(item: item, onEdit: { editing = item })
                 } else {
-                    ContentUnavailableView("No item selected", systemImage: "key")
-                        .accessibilityIdentifier("detail.empty")
+                    // A decision refused because the item is gone has no other screen to say so on.
+                    ContentUnavailableView(
+                        "No item selected", systemImage: "key",
+                        description: selection.flatMap { model.decisions?.notice(about: $0) }.map { Text($0) }
+                    )
+                    .accessibilityIdentifier("detail.empty")
                 }
             }
             #if os(macOS)
@@ -89,7 +95,10 @@ struct ItemListView: View {
                 .toolbar { vaultItems }
             #endif
         }
-        .onChange(of: selection) { model.recordActivity() }
+        .onChange(of: selection) { left, _ in
+            model.recordActivity()
+            model.decisions?.left(left)
+        }
         .onChange(of: search) { model.recordActivity() }
         .onChange(of: model.vaultFilter) { model.recordActivity() }
         .onChange(of: editing) { model.recordActivity() }

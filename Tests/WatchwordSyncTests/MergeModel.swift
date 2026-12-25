@@ -306,7 +306,9 @@ struct MergeModel {
         guard !conflicts.isEmpty else { return false }
         let (group, values) = conflicts[pick(conflicts.count)]
         let choices = [item.value(of: group)!] + values.map(\.value)
-        let chosen = choices[pick(choices.count)]
+        var chosen = choices[pick(choices.count)]
+        // The Trash is chosen now, whenever the item was first put there (Z288).
+        if case .trashedAt(.some) = chosen { chosen = .trashedAt(date()) }
         let device = replicas[index].device
         let revision = Revision(version: max(replicas[index].highest, item.version) + 1, device: device)
         let resolved = ItemMerge.resolve(item, group: group, choosing: chosen, origin: origin, revision: revision)

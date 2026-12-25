@@ -26,7 +26,7 @@ extension AdversarialAutoFillRequestTests {
             fields: [Field(kind: .password, label: "Password", value: "typed")])
         let session: any CredentialVault = vault.session
         await #expect(throws: CredentialVaultError.self) {
-            try await session.saveCredentialItem(planted, replacingVersion: nil)
+            try await session.saveCredentialItem(planted, replacing: nil)
         }
         #expect(try await vault.session.items(in: personal).items.count == 1)
 

@@ -39,12 +39,22 @@ struct ConflictSection: View {
                                     .accessibilityIdentifier("conflict.\(name).\(index).value")
                                 Spacer()
                                 Button(index == 0 ? "Keep shown" : "Keep this") {
-                                    Task { await model.resolveConflict(item, group: group, choosing: value) }
+                                    Task {
+                                        await model.decide {
+                                            try await $0.resolveConflict(item, group: group, choosing: value)
+                                        }
+                                    }
                                 }
                                 .buttonStyle(.borderless)
-                                .disabled(model.isWorking || model.readOnlyReason(item.vaultID) != nil)
+                                .disabled(
+                                    model.isWorking || !model.mayDecide(on: item)
+                                        || model.readOnlyReason(item.vaultID) != nil
+                                )
                                 .accessibilityIdentifier("conflict.\(name).\(index)")
                             }
+                        }
+                        if group == .trashedAt {
+                            Text(TrashChoice.explanation(at: Date())).font(.footnote).foregroundStyle(.secondary)
                         }
                     }
                 }
@@ -91,7 +101,7 @@ struct ConflictSection: View {
         case .scopes(let scopes): return scopes.isEmpty ? "No websites" : scopes.map(\.host).joined(separator: ", ")
         case .tags(let tags): return tags.isEmpty ? "No tags" : tags.sorted().joined(separator: ", ")
         case .archived(let archived): return archived ? "Archived" : "Not archived"
-        case .trashedAt(let date): return date == nil ? "Not in the Trash" : "In the Trash"
+        case .trashedAt(let date): return TrashChoice.describe(date)
         case .keptAfterDeletion(let kept): return kept ? "Kept after a deletion elsewhere" : "Not kept"
         case .excludedFromSuggestions(let excluded): return excluded ? "Hidden from suggestions" : "Suggested"
         case .fieldOrder: return "A different field order"

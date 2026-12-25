@@ -53,10 +53,10 @@ struct LockingAfterRead: CredentialVault {
     func confirmUnlocked() async throws { try await session.confirmUnlocked() }
     func isBackedUp() async throws -> Bool { try await session.isBackedUp() }
     func saveCredentialItem(
-        _ item: Item, replacingVersion: UInt64?, confirmingHosts: Set<String>
+        _ item: Item, replacing old: Item?, confirmingHosts: Set<String>
     ) async throws -> Item {
         try await session.saveCredentialItem(
-            item, replacingVersion: replacingVersion, confirmingHosts: confirmingHosts)
+            item, replacing: old, confirmingHosts: confirmingHosts)
     }
 }
 
@@ -83,26 +83,26 @@ struct CredentialVaultTests {
         let vault = TestVault()
         try await vault.createAccount()
         let vaultID = try await vault.session.defaultVaultID()
-        let created = try await vault.session.saveCredentialItem(libraryLogin(vaultID), replacingVersion: nil)
+        let created = try await vault.session.saveCredentialItem(libraryLogin(vaultID), replacing: nil)
         await #expect(throws: CredentialVaultError.versionConflict(created.id)) {
-            try await vault.session.saveCredentialItem(created, replacingVersion: nil)
+            try await vault.session.saveCredentialItem(created, replacing: nil)
         }
         var edited = created
         edited.fields[1].value = "new-password"
-        let saved = try await vault.session.saveCredentialItem(edited, replacingVersion: created.version)
+        let saved = try await vault.session.saveCredentialItem(edited, replacing: created)
         #expect(saved.version > created.version)
         #expect(saved.history.first?.fields == created.fields)
         // A second write prepared against the first version: the store has moved on.
         var stale = created
         stale.fields[1].value = "stale-password"
         await #expect(throws: CredentialVaultError.versionConflict(created.id)) {
-            try await vault.session.saveCredentialItem(stale, replacingVersion: created.version)
+            try await vault.session.saveCredentialItem(stale, replacing: created)
         }
         // Replacing an item that is not there is a conflict too, not a creation.
         await #expect(throws: CredentialVaultError.versionConflict(UUID(0))) {
             var missing = libraryLogin(vaultID)
             missing.id = UUID(0)
-            try await vault.session.saveCredentialItem(missing, replacingVersion: 1)
+            try await vault.session.saveCredentialItem(missing, replacing: missing)
         }
         #expect(try await vault.session.item(id: created.id) == saved)
     }
@@ -113,7 +113,7 @@ struct CredentialVaultTests {
         let vault = TestVault(store: store)
         try await vault.createAccount()
         let vaultID = try await vault.session.defaultVaultID()
-        let created = try await vault.session.saveCredentialItem(libraryLogin(vaultID), replacingVersion: nil)
+        let created = try await vault.session.saveCredentialItem(libraryLogin(vaultID), replacing: nil)
         let session = vault.session
         // The app saves an edit while the extension's write is between its read of the row and its commit.
         await store.arm(RecordKey(recordID: created.id, kind: .item)) {
@@ -124,7 +124,7 @@ struct CredentialVaultTests {
         var fromExtension = created
         fromExtension.fields[1].value = "extension-password"
         await #expect(throws: CredentialVaultError.versionConflict(created.id)) {
-            try await session.saveCredentialItem(fromExtension, replacingVersion: created.version)
+            try await session.saveCredentialItem(fromExtension, replacing: created)
         }
         let stored = try await session.item(id: created.id)
         #expect(stored.title == "City Library")

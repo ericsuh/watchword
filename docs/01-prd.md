@@ -125,7 +125,8 @@ Requirement IDs are stable and referenced from the test plan.
   is never purged; it stays until the person restores or deletes it. A Trash screen lists what is in the trash and
   says of each item when it will be deleted, or that it will not be; it offers Restore, and Delete Permanently
   behind a confirmation that says it cannot be undone and reaches every device. Both are about the version shown: an
-  item that changed since is shown again instead.
+  item that changed since is shown again instead. An item that devices left both in the trash and out of it is settled by
+  the person's choice, and its 30 days start at that choice.
 
 ### 5.2 Vaults and organisation
 

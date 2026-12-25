@@ -225,6 +225,10 @@ struct LongRunningItemMergeExhaustiveTests {
     /// in "three devices" and eighteen in "two devices" (388 there in the nightly run), with the pairs and triples
     /// they form, every other count the same; with the writers stripped, each extra version of the standard run
     /// equals one the old exploration stored.
+    /// Then Z288: the Trash chosen in a conflict is dated by the choice, so where two devices trashed the item at two
+    /// times, choosing either date writes the same item, stored once where it was stored twice. Two devices can come to
+    /// that conflict (each trashes, one receives, one chooses), and either can be the one that chooses: two versions
+    /// fewer from each start that reaches it, with their pairs and triples, every other count the same.
     static func check(
         _ start: MergeModel, alphabet: [MergeModel.Operation], depth: Int, expecting expected: Totals,
         meetingTies: Bool = false, sourceLocation: SourceLocation = #_sourceLocation
@@ -259,7 +263,7 @@ struct LongRunningItemMergeExhaustiveTests {
             expecting: TestEnvironment.isLongRun
                 ? Totals(
                     histories: 121733, conflicts: 25568, resolutions: 64, erased: 694, kept: 2414,
-                    versions: 29581, pairs: 232569, triples: 855053)
+                    versions: 29579, pairs: 232553, triples: 854999)
                 : Totals(
                     histories: 6569, conflicts: 792, resolutions: 0, erased: 42, kept: 54, versions: 2219,
                     pairs: 12595, triples: 36795),
@@ -276,7 +280,7 @@ struct LongRunningItemMergeExhaustiveTests {
             expecting: TestEnvironment.isLongRun
                 ? Totals(
                     histories: 155757, conflicts: 150733, resolutions: 8236, erased: 300, kept: 3286,
-                    versions: 41279, pairs: 400578, triples: 1924816)
+                    versions: 41277, pairs: 400558, triples: 1924724)
                 : Totals(
                     histories: 8079, conflicts: 7901, resolutions: 224, erased: 6, kept: 98, versions: 3039,
                     pairs: 22984, triples: 92000))
@@ -289,8 +293,8 @@ struct LongRunningItemMergeExhaustiveTests {
         Self.check(
             start, alphabet: Self.alphabet, depth: 3,
             expecting: Totals(
-                histories: 8984, conflicts: 2050, resolutions: 4, erased: 159, kept: 625, versions: 2894,
-                pairs: 19142, triples: 66287))
+                histories: 8984, conflicts: 2050, resolutions: 4, erased: 159, kept: 625, versions: 2892,
+                pairs: 19132, triples: 66257))
     }
 
     /// The start `resolutionDiscardsEverywhere` needs: both devices edited a field while it held a conflict, so each

@@ -440,7 +440,7 @@ public actor CredentialProviderModel {
         }
     }
 
-    /// Writes `item` over `old` (or creates it), as a compare-and-swap on the version read, then republishes its
+    /// Writes `item` over `old` (or creates it), as a compare-and-swap on the item read, then republishes its
     /// identities. A conflict is reported, not retried: whoever asked decides again on what is there now.
     /// `confirmingHosts`: the hosts of a new item whose look-alike warning the person was shown and confirmed past
     /// (`NewItemProposal.warning`); empty for everything done without the person.
@@ -448,7 +448,7 @@ public actor CredentialProviderModel {
         let stored: Item
         do {
             stored = try await vault.saveCredentialItem(
-                item, replacingVersion: old?.version, confirmingHosts: confirmingHosts)
+                item, replacing: old, confirmingHosts: confirmingHosts)
         } catch {
             throw Self.blocked(error)
         }

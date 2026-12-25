@@ -81,7 +81,8 @@ struct VaultsView: View {
             }
         }
         .task { await model.load() }
-        .onDisappear { Task { try? await app.reloadVaults() } }
+        // What was opened from here can sync, or take a vault's items off this device: the list behind is read again.
+        .onDisappear { Task { try? await app.reload() } }
     }
 }
 
@@ -153,6 +154,8 @@ struct VaultDetailView: View {
         .closesSheet()
         .overlay { if model.isWorking { ProgressView() } }
         .task { await model.load() }
+        // Done closes the whole sheet from here, and the vaults' list under it had disappeared already.
+        .onDisappear { Task { try? await app.reload() } }
         .sheet(isPresented: $renaming) {
             VaultNameSheet(
                 title: "Rename Vault", action: "Save", initial: row?.name ?? "",

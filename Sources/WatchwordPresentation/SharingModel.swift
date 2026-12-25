@@ -174,7 +174,7 @@ public final class SharedVaultModel {
     public func share() async {
         await perform {
             try await context.session.shareVault(vaultID)
-            try await reload()
+            try await readingAgain { try await reload() }
             notice = "The vault can now be shared. Invite someone to it."
         }
     }
@@ -185,7 +185,7 @@ public final class SharedVaultModel {
     public func setUpAgain() async {
         await perform {
             try await context.session.setUpSharedVaultAgain(vaultID)
-            try await reload()
+            try await readingAgain { try await reload() }
             notice = "The vault is set up on this device again."
         }
     }
@@ -198,7 +198,7 @@ public final class SharedVaultModel {
             if member.role.mayWrite && !role.mayWrite {
                 _ = try await context.session.rotateVaultKey(vaultID)
             }
-            try await reload()
+            try await readingAgain { try await reload() }
             notice = "\(member.name) is now \(MemberRow.name(of: role).lowercased())."
         }
     }
@@ -207,7 +207,7 @@ public final class SharedVaultModel {
     public func remove(_ member: MemberRow) async {
         await perform {
             let status = try await context.session.removeMember(member.id, from: vaultID)
-            try await reload()
+            try await readingAgain { try await reload() }
             notice = "\(member.name) was removed. " + Self.describe(status)
         }
     }
@@ -216,7 +216,7 @@ public final class SharedVaultModel {
     public func leave() async {
         await perform {
             try await context.session.leaveSharedVault(vaultID)
-            try await reload()
+            try await readingAgain { try await reload() }
             notice = "You asked to leave. " + Self.leaveExplanation
         }
     }
@@ -230,7 +230,7 @@ public final class SharedVaultModel {
             do {
                 let removed = try await context.session.removeLocalCopies(
                     ofSharedVault: vaultID, discardingUnshared: shown)
-                try await reload()
+                try await readingAgain { try await reload() }
                 notice = "\(removed) item(s) of this vault were removed from this device."
             } catch let error as SharedVaultError {
                 // The count moved since it was shown: show the new one before anything is asked again.
@@ -243,7 +243,7 @@ public final class SharedVaultModel {
     public func rotate() async {
         await perform {
             let status = try await context.session.rotateVaultKey(vaultID)
-            try await reload()
+            try await readingAgain { try await reload() }
             notice = Self.describe(status)
         }
     }

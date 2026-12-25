@@ -181,7 +181,7 @@ extension VaultSession {
             var replacement = row
             replacement.version = existing.version < .max ? existing.version + 1 : existing.version
             try await store.commit(
-                StoreChange(upserts: [replacement], expectations: [key: .version(existing.version)]))
+                StoreChange(upserts: [replacement], expectations: [key: .row(existing)]))
         } else {
             try await store.commit(StoreChange(upserts: [row], expectations: [key: .absent]))
         }

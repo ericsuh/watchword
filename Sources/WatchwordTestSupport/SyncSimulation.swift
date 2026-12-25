@@ -87,7 +87,7 @@ public actor SyncTestClient {
             revision: Revision(version: item.version, device: deviceID), using: &generator)
         let row = try await keyring.sealItem(item)
         var change = StoreChange(upserts: [row])
-        change.expectations[row.key] = existingRow.map { .version($0.version) } ?? .absent
+        change.expectations[row.key] = .asRead(existingRow)
         try await sessionStore.commit(change)
         return item
     }
@@ -105,7 +105,7 @@ public actor SyncTestClient {
             plaintext, recordID: recordID, kind: kind, schemaVersion: schemaVersion, vaultID: vaultID,
             version: max(highest, existing?.version ?? 0) + 1)
         var change = StoreChange(upserts: [row])
-        change.expectations[key] = existing.map { .version($0.version) } ?? .absent
+        change.expectations[key] = .asRead(existing)
         try await sessionStore.commit(change)
         return row
     }
@@ -116,7 +116,7 @@ public actor SyncTestClient {
         let row = try await keyring.sealItem(item)
         let existing = try await sessionStore.record(row.key)
         var change = StoreChange(upserts: [row])
-        change.expectations[row.key] = existing.map { .version($0.version) } ?? .absent
+        change.expectations[row.key] = .asRead(existing)
         try await sessionStore.commit(change)
     }
 
@@ -130,7 +130,7 @@ public actor SyncTestClient {
     /// Permanently deletes an item, as `VaultSession.deletePermanently` does (conditional on the version read).
     public func delete(_ id: UUID) async throws {
         guard let row = try await sessionStore.record(RecordKey(recordID: id, kind: .item)) else { return }
-        try await sessionStore.commit(StoreChange(conditionalDeletions: [row.key: row.version]))
+        try await sessionStore.commit(StoreChange(conditionalDeletions: [row]))
     }
 
     public func item(_ id: UUID) async throws -> Item {

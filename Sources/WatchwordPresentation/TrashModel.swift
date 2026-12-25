@@ -92,11 +92,25 @@ public struct TrashRow: Hashable, Sendable, Identifiable {
 
     /// Which device's unlock is not said, because it need not be this one or, in a shared vault, this person's. Only
     /// one that may change the vault purges it (`VaultSession.purgeExpiredTrash`): a read-only member's does not.
-    private static let purge =
+    static let purge =
         "is deleted permanently at the next unlock with an account password, on any device that may change its vault."
 
     static func day(_ date: Date) -> String {
         date.formatted(date: .abbreviated, time: .omitted)
+    }
+}
+
+/// What an item's own screen says where the Trash is one of its conflicting values. Choosing it starts the 30 days, at
+/// that moment (`VaultSession.resolveConflict`; review finding Z288), so the person is told the day.
+public enum TrashChoice {
+    public static func describe(_ trashedAt: Date?) -> String {
+        guard let trashedAt else { return "Not in the Trash" }
+        return "In the Trash since \(TrashRow.day(trashedAt))"
+    }
+
+    public static func explanation(at now: Date) -> String {
+        "If you keep it in the Trash, its 30 days start now: it stays there until "
+            + "\(TrashRow.day(now.addingTimeInterval(VaultConfiguration.trashRetention))). After that it \(TrashRow.purge)"
     }
 }
 
@@ -152,7 +166,7 @@ public final class TrashModel: LockSensitive {
     }
 
     public func load() async {
-        await perform {}
+        await perform(changing: false) {}
     }
 
     public func restore(_ row: TrashRow) async {
@@ -166,7 +180,7 @@ public final class TrashModel: LockSensitive {
 
     /// Runs `action`, then lists the trash again whether or not it was done, so that what is on screen is what is
     /// there. One at a time.
-    private func perform(_ action: () async throws -> Void) async {
+    private func perform(changing: Bool = true, _ action: () async throws -> Void) async {
         guard !isWorking else { return }
         isWorking = true
         defer { isWorking = false }
@@ -181,7 +195,10 @@ public final class TrashModel: LockSensitive {
                 changed = true
             }
         }
-        let unread = await operation.run { try await reload() }
+        // Where the action was refused or failed, that is what is said below, and not this.
+        let unread = await operation.run {
+            if changing { try await readingAgain { try await reload() } } else { try await reload() }
+        }
         errorMessage = changed ? Self.changedMessage : failure ?? unread
     }
 

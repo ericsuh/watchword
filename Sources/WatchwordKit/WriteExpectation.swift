@@ -2,51 +2,44 @@ import Foundation
 import WatchwordModel
 import WatchwordStore
 
-/// What a write requires of the row it replaces, checked against the row it read and committed conditionally on that
-/// row (`StoreChange.expectations`), so the check and the write are one compare-and-swap.
+/// What a write requires of the item it replaces, checked against the item it opened and committed conditionally on
+/// the row that item came from (`VaultSession.commitItem`), so the check and the write are one compare-and-swap.
 enum WriteExpectation: Sendable, Hashable {
     /// No item under the ID yet.
     case absent
-    /// The item exists at exactly this version.
-    case version(UInt64)
-    /// If the item exists, it is at this version: what `save` asks of a draft (Y29). A draft of an item that is no
-    /// longer stored replaces nothing, and is saved as it always was.
-    case versionIfPresent(UInt64)
-    /// The item exists and is the one the person was shown: `check(_:id:)` compares its version, `check(_:)` what it
-    /// holds, once it is open.
+    /// The item exists and is as the person was shown it.
     case shown(ShownItemVersion)
+    /// If the item exists, it is as the draft's editor was given it: what `save` asks (Y29, Z285). A draft of an item
+    /// that is no longer stored replaces nothing, and is saved as it always was.
+    case shownIfPresent(ShownItemVersion)
 
-    func check(_ row: StoredRecord?, id: UUID) throws {
-        switch (self, row) {
-        case (.absent, nil), (.versionIfPresent, nil): return
-        case (.absent, .some): throw VaultError.versionConflict(id)
-        case (.version, nil), (.shown, nil): throw VaultError.versionConflict(id)
-        case (.version(let expected), .some(let row)), (.versionIfPresent(let expected), .some(let row)):
-            guard row.version == expected else { throw VaultError.versionConflict(id) }
-        case (.shown(let expected), .some(let row)):
-            guard row.version == expected.version else { throw VaultError.versionConflict(id) }
+    func check(_ stored: Item?, id: UUID) throws {
+        switch (self, stored) {
+        case (.absent, nil), (.shownIfPresent, nil): return
+        case (.absent, .some), (.shown, nil): throw VaultError.versionConflict(id)
+        case (.shown(let expected), .some(let item)), (.shownIfPresent(let expected), .some(let item)):
+            try expected.check(item)
         }
-    }
-
-    /// The half of `.shown` that needs the item opened. Nothing to ask of the others.
-    func check(_ item: Item?) throws {
-        guard case .shown(let expected) = self, let item else { return }
-        try expected.check(item)
     }
 }
 
-/// The version of an item a screen showed the person, whose answer is about that version and no other: what
-/// `deletePermanently(id:expecting:)` and `restore(id:expecting:)` ask for (PRD F7.7; docs/02-architecture.md §7.5).
+/// The version of an item a screen showed the person, whose answer is about that version and no other (PRD F7.7;
+/// docs/02-architecture.md §7.6): what `deletePermanently(id:expecting:)`, `trash(id:expecting:)`,
+/// `restore(id:expecting:)` and `resolveConflict(itemID:group:choosing:expecting:)` ask for, and what `save` and `saveCredentialItem` make of the
+/// item their draft was made from.
 ///
 /// The version number alone does not say it. Two devices can write the same number, and in a shared vault a change of
 /// the membership can take one row out and put the other in its place without a higher one (§8.10). So this holds the
-/// edits the shown item contains too (`Item.clock`), which are what a permanent deletion says its author had seen.
-/// Nothing in it is an item's value.
+/// edits the shown item contains too (`Item.clock`), which are what a permanent deletion says its author had seen:
+/// two items with one ID, one version and one clock would be deleted by the same tombstone on every device. Nothing in
+/// it is an item's value. A commit names the row itself (`RecordExpectation.row`).
 public struct ShownItemVersion: Sendable, Hashable {
-    let version: UInt64
+    private let itemID: UUID
+    private let version: UInt64
     private let edits: VersionVector
 
     public init(_ item: Item) {
+        itemID = item.id
         version = item.version
         edits = item.clock
     }

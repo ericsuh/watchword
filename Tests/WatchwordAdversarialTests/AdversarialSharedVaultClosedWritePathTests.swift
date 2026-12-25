@@ -62,15 +62,16 @@ extension AdversarialSharedVaultTests {
         // The AutoFill port reports a refusal by its type alone.
         let refusedToAutoFill = CredentialVaultError.failed("SharedVaultError")
         await #expect(throws: refusedToAutoFill) {
-            try await session.saveCredentialItem(Self.bank(in: vaultID), replacingVersion: nil)
+            try await session.saveCredentialItem(Self.bank(in: vaultID), replacing: nil)
         }
         await #expect(throws: refusedToAutoFill) {
             var changed = held
             changed.title = "Updated from a page"
-            return try await session.saveCredentialItem(changed, replacingVersion: held.version)
+            return try await session.saveCredentialItem(changed, replacing: held)
         }
         await #expect(throws: refused) {
-            try await session.resolveConflict(itemID: bank.id, group: .title, choosing: .title(held.title))
+            try await session.resolveConflict(
+                itemID: bank.id, group: .title, choosing: .title(held.title), expecting: ShownItemVersion(held))
         }
         await #expect(throws: refused) {
             try await session.previewImport(Self.importFile, format: .passwordCSV, into: vaultID)

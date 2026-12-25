@@ -718,10 +718,18 @@ extension VaultSession {
     /// Resolves a conflict by the person's explicit choice: `group` takes `value`, which must be the value the
     /// item shows or one of those kept in `Item.conflicts`, and every other value for the group is discarded
     /// (`ItemMerge.resolve`). The only way sync's kept values are ever dropped, short of a permanent deletion.
+    ///
+    /// "Every other value" is every one the person was shown beside it, or nothing is done (F7.7; review finding Z282):
+    /// an item that is not `shown` any more, because a sync brought a further value while the choices were on screen,
+    /// is refused with `versionConflict`, for the person to choose again. There is no form of this call without
+    /// `shown`.
+    ///
+    /// The Trash is chosen now, whenever the item was first put there: its 30 days (F1.5) start at this choice, not at
+    /// a date that may be past, on which the purge would delete the item at once (review finding Z288).
     @discardableResult
-    public func resolveConflict(itemID: UUID, group: ItemGroup, choosing value: ItemGroupValue) async throws
-        -> Item
-    {
+    public func resolveConflict(
+        itemID: UUID, group: ItemGroup, choosing value: ItemGroupValue, expecting shown: ShownItemVersion
+    ) async throws -> Item {
         if case .scopes(let scopes) = value {
             for scope in scopes {
                 do {
@@ -740,14 +748,17 @@ extension VaultSession {
         }
         let keys = try requireKeys(since: epoch)
         let item = try openItem(row, keys: keys)
+        try shown.check(item)
         let held = [ItemMerge.currentValue(of: group, in: item)] + (item.conflicts[group] ?? []).map(\.value)
         guard held.contains(value) else { throw VaultError.conflictValueNotHeld }
+        var chosen = value
+        if case .trashedAt(.some) = value { chosen = .trashedAt(now) }
         // Also in a deleted vault: choosing between kept values is how the person settles what a deletion left.
         let vaultKey = try await writableVaultKey(row.vaultID, keys: keys, account: record, allowingDeleted: true)
         _ = try requireKeys(since: epoch)
         let revision = try nextRevision(in: row.vaultID, above: row, account: record)
         var resolved = ItemMerge.resolve(
-            item, group: group, choosing: value, origin: Self.origin(row), revision: revision)
+            item, group: group, choosing: chosen, origin: Self.origin(row), revision: revision)
         resolved.modifiedAt = max(now, resolved.modifiedAt)
         try await commitItem(resolved, replacing: row, vaultKey: vaultKey, account: record)
         return resolved

@@ -263,9 +263,13 @@ rule of its own. The store holds full item records only, and the extension's fir
   read as no state). Still to come: the breach-check
   prefix cache and scan ledger, as sealed local records rather than a plaintext `hibp_cache` table (§13.2,
   §13.3; milestone 6). The schema version is `PRAGMA user_version`; a newer one is refused, not
-  misread. A commit may name the version it read of each record (`StoreChange.expectations`), so a writer
-  that awaited something in between — the sync engine waiting on its merger while the person saves the same
-  item — fails with `versionConflict` instead of overwriting the newer save.
+  misread. A commit names each row it read and was decided on (`StoreChange.expectations`,
+  `conditionalDeletions`), so a writer that awaited something in between — the sync engine waiting on its merger while
+  the person saves the same item — fails with `versionConflict` instead of overwriting the newer save. A row is named
+  by itself, envelope included, and never by its version number, which does not say which row it is (§7.6). The writer
+  holds the row and the store reads the whole stored one to check it, so this costs a comparison and no hash: for 10,000
+  rows of 2,000 bytes, about what a login takes, 13 ms in a release build (measured on the cloud VM; hashing them took
+  20 ms).
 - Account-level rows live in `records` too, under the account's own ID where a vault's would be, so nothing
   about the schema changed: the published account header (kind 3, record ID the account's; any other record ID
   is a candidate header for a password changed elsewhere), one row per device-registry entry (kind 8, named by
@@ -547,7 +551,7 @@ validly signed segment), and acknowledgement and coverage values must be plausib
   the same versions in any order, grouping and number give the same item — and every edit contains the version it was
   made on: an item is a state-based CRDT. `10-sync-correctness.md` states the model and the argument, component by
   component, and how it is checked (random histories, every small history, and arbitrary metadata). The merger
-  answers keep, adopt, or a new version above both, and the commit names the local version it read
+  answers keep, adopt, or a new version above both, and the commit names the local row it read
   (`StoreChange.expectations`).
 - Sync metadata is a claim by whoever wrote the record (an account device, or from milestone 4 a vault member, A4),
   so every record is read the same bounded way before it is merged (`ItemState.init`, `10-sync-correctness.md` §6):
@@ -825,7 +829,7 @@ trusted for the vault, so this is an insider's capability). From the audit of th
 tombstone's version, Y29, Y30 and Y37 are fixed): the engine does not refuse to publish an over-long erasure
 summary (the merger no longer writes one). A version whose merge with the local one is over the payload limit is
 quarantined, the local version kept, and the stream goes on (Y37). The session refuses a draft made from another
-version than the one stored (`VaultError.versionConflict`, Y29), and every read it hands out, the UI's included, is
+version than the one stored (`VaultError.versionConflict`, Y29, Z285), and every read it hands out, the UI's included, is
 `ItemMerge.canonical` of the decrypted item (Y30).
 
 ### 7.6 As built in milestone 3 (the vault side, on a Mac)
@@ -885,21 +889,60 @@ and the simulations run the same merger; only the sealer differs (`VaultSession`
 
 **Saving.** Every write is stamped through `ItemMerge.stamped` with the version the vault assigns, ignoring whatever
 sync metadata the caller passed, and is committed conditionally on the row it replaces (`StoreChange.expectations`):
-the actor is re-entrant, so a merge can store a newer version while a save waits, and the save then fails with
+the actor is re-entrant, so a merge can store another version while a save waits, and the save then fails with
 `versionConflict` instead of overwriting it. With sync configured, the session's own deletions go through
 `DeletionRecordingStore`; the engine writes to the base store, so the deletions it applies are not published again.
 
-> A permanent deletion that a person confirms, and a restore, are of the version they were shown, or do nothing.
+> A decision applies to what the person was shown, and a commit to the row it was decided on. Anything else the store
+> holds by then is left as it is, the call fails with `versionConflict`, and the screen reads again.
 
-A tombstone covers everything its author had seen, for good and everywhere, so the session must not see more than the
-person did: an edit merged between the list and the confirmation would be erased unread on every device (F7.7).
-`deletePermanently(id:expecting:)` and `restore(id:expecting:)` therefore take a `ShownItemVersion`, and there is no
-form without it. It holds the version number *and* the item's clock, because two devices can write the same number and a
-shared vault's take-out can put one in the other's place (§8.10). The session compares it with the item it opens, and
-the commit names that row by version and writer (`RecordExpectation.written`), so a row that lands in between fails the
-commit and no tombstone is recorded. The deletions nobody is shown a version for decide on what they read themselves:
-the purge on items it opened in the same call, a vault's deletion on the rows whose count was confirmed, a move on the
-copy it has just written.
+A tombstone covers everything its author had seen, and a choice between conflicting values discards every other one, for
+good and everywhere: so the session must not see more than the person did (F7.7). What a screen showed is a
+`ShownItemVersion`: the item's ID, its version number *and* its clock, because two devices can write the same number, one
+device can merge different edits under it, and a shared vault's take-out can put such a row in another's place without a
+higher one (§8.10). The clock is what a tombstone says its author had seen, so two items alike in all three would be
+deleted by the same tombstone. The session compares it with the item it opens, and the commit names the row that item came
+from (`RecordExpectation.row`, §6). `DeletionRecordingStore` makes the tombstone from the row the caller names and never
+from one it reads, so no other row can be signed for. In a vault of one account a row is only ever replaced by one with a
+higher number, so nothing is refused there that was not before.
+
+| What is decided | What the person was shown | Compared | Left, and why |
+| --- | --- | --- | --- |
+| `deletePermanently`, `restore` | the item | version and clock | |
+| `trash` | the item | version and clock: the purge deletes, 30 days on and with nobody asked again, all that this write had seen (`Item.isTrashedByPerson`) | |
+| `resolveConflict` | the values to choose from | version and clock | the Trash, chosen, is dated now and not when the item was first put there: its 30 days start at this choice (F1.5) |
+| `save`, `saveCredentialItem` | the item the draft was made from | version and clock, from the draft or the item the request read | a draft of an item no longer stored is saved as new |
+| `purgeExpiredTrash` | nothing now: 30 days ago or more they trashed the item they were shown | the row opened to find it expired | an item holding an edit its trash had not seen is not purged |
+| `deleteVault`, `removeLocalCopies` | how many items, or how much unshared work, there is | the count; then the rows counted | an edit merged before the count is in the count, not shown |
+| `move`, `copy` | what the move would hide or resemble (`TransferConcern`) | the concern; then, for a move, the row copied and the trashed row just written | |
+| an import's merge | the additions, one by one | nothing: it adds to the item as it is, and removes nothing | |
+| `discardQuarantined` | the versions themselves | the versions, whole | |
+| `setArchived` | the item | nothing: it applies to the item as it is | it sets one attribute, nothing reads its stamp later as leave to discard the rest, and the same button undoes it. A conflict about the attribute is kept in `retainedValues`. An item trashed elsewhere meanwhile is then not purged |
+| a recovery code's mark (`markRecoveryCode`) | the code | its place in the list, as the list is now | a list changed elsewhere meanwhile can have another code in that place, which is marked instead; no code is removed, and a mark can be taken back. No screen calls it yet |
+| `renameVault` | the vault's name | nothing; then the description's row as it was read | the last name wins, on every device (§7.7), and an earlier one is in no history: the person types the whole name, and none is a secret |
+| `stopWaitingForRestoredWork` | that what this device changed in one vault before a restore waits to be sent | nothing: it gives up sending whatever waits there then | nothing is deleted here: the rows stay on this device, and are never sent (§8.10). |
+| an item's scan results, deleted with it | nothing | nothing: they are derived from the item | |
+
+Whatever nobody decides (the engine's merges and erasures, a take-out, a carry, a reseal, registration, markers and
+directory rows, scan results) is committed on the row it read, by the same expectation.
+
+A screen reads again after a decision and after a sync, whether or not they were done (`doing(_:thenReading:)`): a sync
+that threw may have merged first, and choices left on screen would otherwise be about an item that is gone. The sharing
+screens sync too, so the list is read again when one closes. A question asked in a dialog is about the item it was asked
+of, not one a sync puts on the screen under it. A refusal is said on the screen where the decision was made, beside the
+item as it is now (`ItemDecisionModel`; the Trash screen's own; the editor's), and on no other. A person who left the
+item before the refusal came is told in the list, by the item's title, until they open the item, decide something else or
+the vault locks. On an item's screen one decision is made at a time, and none on what is left of an item already decided
+on until it was read again.
+
+**Done, and not read again.** A read that fails after something was done says nothing against what was done. It is
+`ReadAgainFailed` (`readingAgain`), worded as that: it was done, the screen may be out of date, lock and unlock (or quit
+and open, for a screen with no lock button). Never the reading's own error, which would have the person do it again.
+This covers every screen that acts and then reads.
+
+An error with no sentence of its own never says that the vault is unchanged either: a sync may have merged before it
+failed, and a change of role may be made whose rotation then fails. It says that this could not be finished, and to look
+at the screen before trying again (`ErrorWording.unknown`).
 
 `resolveConflict` accepts only a value the item holds for that group, shown or conflicting
 (`conflictValueNotHeld` otherwise), and checks a chosen scope with `ScopePolicy` like any save.
@@ -3558,8 +3601,8 @@ protocol CredentialVault            (VaultSession conforms; FakeCredentialVault 
                                     name and whether other accounts write it; where a new item goes
   confirmUnlocked()                 throws `locked` unless unlocked now; the last call before a release
   isBackedUp()                      whether items reach the sync store (the BS flag)
-  saveCredentialItem(_:replacingVersion:confirmingHosts:)
-                                    create, or compare-and-swap on the version read; a host it adds
+  saveCredentialItem(_:replacing:confirmingHosts:)
+                                    create, or compare-and-swap on the item read; a host it adds
                                     that needs a confirmation is refused unless named
 ```
 
@@ -3772,8 +3815,8 @@ the ciphertext. The
 store keeps one row per item ID whatever its vault and sync refuses a record naming an ID another
 vault holds, so an ID occurs once; a move is a copy under a derived ID and the original trashed in
 one commit, so the original is never fillable beside its copy. `saveCredentialItem` is a
-compare-and-swap inside the session's own `write`: the expectation (absent, or the version read) is
-checked against the row the write read, and the commit is conditional on that row, so a save or a
+compare-and-swap inside the session's own `write`: the expectation (absent, or the item read, by version
+and clock, §7.6) is checked against the item the write opened, and the commit is conditional on its row, so a save or a
 merge landing in between is refused with `versionConflict`; the session stamps the edit
 (`ItemMerge.stamped`) and runs every scope through `ScopePolicy`, as `save` does. `isBackedUp()` is
 whether the session syncs. `confirmUnlocked()` is the actor's own check that keys are resident.
@@ -4940,8 +4983,8 @@ creation and modification times the draft carries (which `save` would replace) a
 metadata (a draft has none: `ImportAssembler` builds a clean item, and `stamped` with no previous version clears
 whatever a caller put there). A merge is an edit of the existing item, `DuplicateDetector.merged` computed over the
 item as the write reads it, so nothing written since the preview is undone, with only the hosts and fields in
-`MergeChoices`. An entry the source had in its trash (when the person asked for those) is saved, then moved to the
-trash through `trash(id:)`. One item fails alone (`ImportOutcome.failed`); a `lock()` during a commit stops it
+`MergeChoices`. An entry the source had in its trash (when the person asked for those) is created in the trash, in that
+one write (Z73). One item fails alone (`ImportOutcome.failed`); a `lock()` during a commit stops it
 (`importInterrupted(saved:)`) and the preview is gone with the lock.
 
 **`lock()` never waits for interchange work.** Every step whose cost the file or the account's parameters set runs
@@ -5112,7 +5155,7 @@ website) and other tags; only flags (archived, trash, exclusion, field order), w
 passkeys are counted as omitted (`unresolvedValuesOmitted`). Only the person's own trash is trash on restore
 (`Item.isTrashedByPerson`): an item sync left in the trash (kept after a deletion that had not seen it, trashed
 without seeing every edit, or over a concurrent restore) comes back live, with `restoredFromSyncTrash`, because
-restored as trash `trash(id:)` would make it the person's and the 30-day purge would remove it, and skipped as
+restoring it as trash would make it the person's and the 30-day purge would remove it, and skipped as
 `trashedAtSource` the report would call it the person's (PRD F1.5, F7.7). An entry that is neither a vault nor an
 item that decodes is listed as skipped. Everything else a Watchword item holds is kept: every field's kind, label and
 metadata, the whole history, the times, the archived mark and the exclusion from suggestions. What an archive does
@@ -5198,10 +5241,12 @@ Three of them hold a rule of their own:
   It gives a date only to an item the purge will take (`Item.isTrashedByPerson`, in a vault that may be changed from
   here, `writeRefusal(inVault:)`) and says why any other stays: kept after a deletion, changed elsewhere, its vault
   deleted (it can then be deleted and not restored), or a vault nothing may be changed in. An item leaves by Restore or
-  a confirmed Delete Permanently, each of the version shown (§7.5): one that changed since is listed again. Items that
+  a confirmed Delete Permanently, each of the version shown (§7.6): one that changed since is listed again. Items that
   could not be read are counted, and the trash is then not called empty.
 - **The item editor** (`ItemEditorForm`) writes each value back to the field it was read from, by position, and changes
-  nothing else, so an item opened and saved unchanged is the same item. The login shown is the first user name that
+  nothing else, so an item opened and saved unchanged is the same item. Once the session refuses its draft because the item
+  changed (§7.6), it can save nothing more (`ItemEditorModel.isOutdated`): it says so, that nothing was saved and what to
+  do, and shows and copies the password typed in it, which its own field hides. The login shown is the first user name that
   holds something, or else the first such email, and the password is the first one; a new field is made only where there was none to show
   and something was typed. The websites are read back only when their text was edited, because the text says less than
   the scopes do; a host still named then keeps every scope the item had for it.

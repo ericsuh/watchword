@@ -79,7 +79,7 @@ public final class QuarantineModel: LockSensitive {
     public func discard(_ row: QuarantineRow) async {
         await perform {
             try await context.session.discardQuarantined([row.version])
-            try await reload()
+            try await readingAgain { try await reload() }
         }
     }
 

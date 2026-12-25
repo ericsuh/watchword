@@ -1421,7 +1421,7 @@ extension VaultSession {
                 metadata.version = revision.version
                 let sealed = try sealMetadata(metadata, vaultKey: vaultKey, account: account)
                 try await writer(for: account).commit(
-                    StoreChange(upserts: [sealed], expectations: [sealed.key: .version(row.version)]))
+                    StoreChange(upserts: [sealed], expectations: [sealed.key: .row(row)]))
                 highestVersionSeen[vaultID] = max(highestVersionSeen[vaultID] ?? 0, revision.version)
             case .scanStatus:
                 // Sealed again, not written: every observation keeps its device, revision and the key its bindings
@@ -1430,7 +1430,7 @@ extension VaultSession {
                 record.version = revision.version
                 let sealed = try sealScanStatus(record, vaultKey: vaultKey, account: account)
                 try await writer(for: account).commit(
-                    StoreChange(upserts: [sealed], expectations: [sealed.key: .version(row.version)]))
+                    StoreChange(upserts: [sealed], expectations: [sealed.key: .row(row)]))
             default:
                 continue
             }
@@ -1593,7 +1593,7 @@ extension VaultSession {
         try await store.commit(
             StoreChange(
                 deletions: scans.map(\.key),
-                conditionalDeletions: Dictionary(uniqueKeysWithValues: items.map { ($0.key, $0.version) })))
+                conditionalDeletions: items))
         if let state = syncSettings?.state {
             try await state.discardQuarantined(try await state.quarantined(vaultID: vaultID), vaultID: vaultID)
         }

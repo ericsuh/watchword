@@ -394,7 +394,7 @@ extension VaultSession {
             let existing = try await store.record(RecordKey(recordID: item.id, kind: .item))
         else { throw VaultError.noAccount }
         let sealed = try sealItem(item, vaultKey: key, account: account)
-        try await store.commit(StoreChange(upserts: [sealed], expectations: [sealed.key: .version(existing.version)]))
+        try await store.commit(StoreChange(upserts: [sealed], expectations: [sealed.key: .row(existing)]))
     }
 
     /// Puts `key` in place of every resident key of `vaultID`, as a client choosing its own key ID would.
