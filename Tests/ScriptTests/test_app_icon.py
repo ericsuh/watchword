@@ -1,6 +1,6 @@
 """The app icon has the sizes and the form Apple asks for
-(https://developer.apple.com/documentation/xcode/configuring-your-app-icon), and while it is the placeholder it is what
-mise-tasks/app/placeholder-icon.py draws."""
+(https://developer.apple.com/documentation/xcode/configuring-your-app-icon), and is what mise-tasks/app/app-icon.py
+draws."""
 
 import json
 import os
@@ -11,7 +11,7 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import support  # noqa: E402
 
-SCRIPT = os.path.join(support.ROOT, "mise-tasks", "app", "placeholder-icon.py")
+SCRIPT = os.path.join(support.ROOT, "mise-tasks", "app", "app-icon.py")
 CATALOGUE = os.path.join("Apps", "Shared", "Assets.xcassets")
 
 
@@ -24,8 +24,8 @@ def tree(root):
     return found
 
 
-class PlaceholderIconTests(support.ScriptTestCase):
-    """Delete this with the script when the real icon takes the placeholder's place. AppIconTests stays."""
+class DrawnIconTests(support.ScriptTestCase):
+    """Delete this with the script if pictures drawn elsewhere take their place. AppIconTests stays."""
 
     def test_the_committed_pictures_are_what_the_script_draws(self):
         result = self.run_process([sys.executable, "-I", "-B", SCRIPT])

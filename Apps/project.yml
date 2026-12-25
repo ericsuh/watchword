@@ -83,6 +83,10 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         WatchwordAppGroup: $(WATCHWORD_APP_GROUP_IOS)
         WatchwordKeychainGroup: $(WATCHWORD_KEYCHAIN_GROUP)
+        # The apps' only encryption algorithms are the system's (CryptoKit, CommonCrypto, Security.framework,
+        # URLSession): the owner's answer to App Store Connect's question (docs/08-repository-hardening.md §10).
+        # Shipping encryption that is not the system's means answering again.
+        ITSAppUsesNonExemptEncryption: false
         # The encrypted archive's type, so a backup has a name and the restore picker offers backups only. Exported,
         # never handled: there is deliberately no CFBundleDocumentTypes entry, so nothing outside the app can hand it
         # a file to open (owner decision, 2026-11-17). Identifier and extension are ExportKind's constants.
@@ -127,6 +131,10 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         WatchwordAppGroup: $(WATCHWORD_APP_GROUP_MACOS)
         WatchwordKeychainGroup: $(WATCHWORD_KEYCHAIN_GROUP)
+        # The apps' only encryption algorithms are the system's (CryptoKit, CommonCrypto, Security.framework,
+        # URLSession): the owner's answer to App Store Connect's question (docs/08-repository-hardening.md §10).
+        # Shipping encryption that is not the system's means answering again.
+        ITSAppUsesNonExemptEncryption: false
         # The encrypted archive's type, so a backup has a name and the restore picker offers backups only. Exported,
         # never handled: there is deliberately no CFBundleDocumentTypes entry, so nothing outside the app can hand it
         # a file to open (owner decision, 2026-11-17). Identifier and extension are ExportKind's constants.

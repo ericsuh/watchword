@@ -2379,7 +2379,7 @@ last scheduled or dispatched run of `main` to have passed. Every Sunday a schedu
   reports otherwise than asked, every command written out, a rejected notarisation, an upload that fails with exit
   status 0, removal of the material after each failure, and no secret and no workflow command in any output
   [`test_distribute.py`]. `app:archive` runs against a stand-in `xcodebuild`, and refuses a Debug-only marker or another
-  SQLite as `app:release` does [`test_app_tasks.py`]. The placeholder icon is compared with what its script writes
+  SQLite as `app:release` does [`test_app_tasks.py`]. The app icon is compared with what its script writes
   [`test_app_icon.py`], the one set of files besides Swift and the spec that `audit:unsafe` admits under `Apps/`, by
   whole name, as plain files and PNGs. The same audit refuses a link or submodule anywhere, and two paths that differ in
   capitals alone [`test_unsafe_tripwire.py`]. `audit:mise-pins` refuses every other place mise would take configuration

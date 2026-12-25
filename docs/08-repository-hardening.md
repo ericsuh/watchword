@@ -853,18 +853,30 @@ Before the first release, try everything that needs no key: dispatch `mac-run.ym
 `macos` and once for `ios` (`09-cloud-sessions.md` §5). For iOS it also prints `altool`'s help and fails if that does
 not define, for an upload, an option the upload is given.
 
-Two questions are the owner's to answer, and nothing in the repository answers them:
+Two questions had to be answered first, and the answers are in the repository:
 
-- **Export compliance.** App Store Connect asks of each build whether it uses encryption that is not exempt, until
-  `ITSAppUsesNonExemptEncryption` in the Info.plist says so. The build waits in TestFlight for the answer. Apple's
-  guidance: [the documentation it
-  needs](https://developer.apple.com/help/app-store-connect/reference/export-compliance-documentation-for-encryption)
-  and [the key](https://developer.apple.com/documentation/security/complying-with-encryption-export-regulations). A fact
-  that bears on it: the shipped apps use CryptoKit, CommonCrypto and Security.framework, all part of the system.
-- **The icon.** `Apps/Shared/Assets.xcassets` holds a placeholder. To replace it, put your pictures in its `AppIcon`
-  set **under the same names** (`icon-16.png` to `icon-1024.png`, square, 8-bit RGB with no transparency), and delete
-  `mise-tasks/app/placeholder-icon.py` and the one test that runs it, `PlaceholderIconTests` in
-  `Tests/ScriptTests/test_app_icon.py`. The other test there checks any icon: keep it.
+- **Export compliance.** The owner's answer (2026-12-25) is that the shipped apps use built-in encryption only. The
+  algorithms are CryptoKit's, CommonCrypto's, Security.framework's and `URLSession`'s, so both apps' Info.plists say
+  `ITSAppUsesNonExemptEncryption` is false, App Store Connect does not ask at each upload, and `distribute.py` refuses
+  to sign an app that does not say it. Apple's table asks for [no
+  documentation](https://developer.apple.com/help/app-store-connect/reference/export-compliance-documentation-for-encryption)
+  in App Store Connect from an app limited to the operating system's encryption. `assert-no-dependencies.sh` keeps
+  swift-crypto's own algorithms out of the Apple builds; shipping encryption that is not the system's means answering
+  again. Three things stay with the owner, and nothing here settles them:
+  - the classification itself, which [Apple leaves to the
+    developer](https://developer.apple.com/help/app-store-connect/manage-app-information/overview-of-export-compliance).
+    The algorithms are the system's; how Watchword combines them (two-secret key derivation, the record format, vault
+    sharing) is its own design, published in this repository;
+  - a yearly self-classification report to the U.S. government, which [Apple says such an app might
+    owe](https://developer.apple.com/documentation/security/complying-with-encryption-export-regulations);
+  - France, which controls encryption apps distributed there, secure storage among them. Apple's page on
+    classification, linked above, says so and names the agency to ask, ANSSI.
+- **The icon** is a watchtower whose door is a keyhole, drawn at the owner's request by `mise-tasks/app/app-icon.py`. To
+  use another, change the drawing and run the script, or put your pictures in `Apps/Shared/Assets.xcassets`, in the
+  `AppIcon` set, **under the same names** (`icon-16.png` to `icon-1024.png`, square, 8-bit RGB with no transparency),
+  and delete the script and the one test that runs it, `DrawnIconTests` in `Tests/ScriptTests/test_app_icon.py`. The
+  other test there checks any icon: keep it. The pictures are full squares, for the system to round. That macOS 14 and
+  15, which the app supports, do so is unconfirmed: look at the Dock there before a release.
 
 This project has no privacy manifest of its own: a search of its sources finds none of the interfaces for which Apple
 [requires a reason](https://developer.apple.com/documentation/bundleresources/describing-use-of-required-reason-api).
