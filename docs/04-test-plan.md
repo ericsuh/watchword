@@ -45,8 +45,9 @@ that a test target may contain both as long as a single test does not mix their 
   code should survive is injected, not provoked by an input that raises it under one Python, stack size or compiler and
   not another (`test_an_unexpected_error_ends_in_a_warning_and_success`,
   `Tests/ScriptTests/test_diagnose_attachments.py`).
-- **Extension logic without the extension.** `AutoFillRequestHandler` takes a decoded request
-  value and returns a response value; the real `ASCredentialProviderViewController` is a thin shell.
+- **Extension logic without the extension.** `CredentialProviderModel` takes a request as a value and returns
+  an outcome, and `TestVault.autoFillSession` is the extension's session beside the app's, over the same store
+  and Keychain; the real `ASCredentialProviderViewController` is a thin shell.
 
 ## 3. Coverage obligations by requirement
 
@@ -636,6 +637,38 @@ specification, plus vectors from independent Python implementations for HPKE wit
   Suite "Vault session: a lock during the account's objects" gains three cases (Z4): a lock while a
   password unlock waits on the Keychain, while a quick unlock writes its state, and while a granted
   vault key is being stored. Each trapped before.
+- The AutoFill extension's session (`02-architecture.md` §10; `AdversarialAutoFillSessionTests.swift`, in the same
+  suite). Over the app's own ports, so that the role is what is tested: an unlock with every follow-up step due writes
+  the attempt count and nothing else, byte for byte (`extensionWritesNothing`); each refusal deletes nothing while the
+  app still destroys the key for it (`extensionRefusalDeletesNothing`, `extensionWrongKeyDeletesNothing`); a foreign
+  domain state (`foreignDomainState`); three failures shared between the processes in either order
+  (`countSharedBetweenProcesses`, `extensionKilledDuringThePrompt`); an enrolment made before the count or made or
+  turned off during the prompt stands, in both roles (`enrolmentBeforeTheCount`, `enrolmentDuringThePrompt`); quick
+  unlock turned off between the read of its state and either write of the count stays off, over the plain Keychain and
+  the refusing one, and the next password unlock does not turn it on (`turnedOffBeforeTheCountIsWritten`); an extension
+  that unlocks between a password change's intent, commit and pin leaves the anchor's bytes alone and the app finds its
+  own step (`passwordChangeInterruptedByAnExtension`); a missing, damaged or unreadable anchor
+  (`extensionNeedsTheAnchor`, `extensionOpensAnAccountWithoutARegistry`); a pending password change
+  (`extensionFollowsNoPasswordChange`), and one learned while the prompt is up, in both roles
+  (`passwordChangeDuringThePrompt`); a fork's header at the followed generation, refused by both
+  (`extensionRefusesAForkOfTheSameGeneration`), and by quick unlock, with a rolled-back file
+  (`quickUnlockRefusesAnotherHeader`); and a second vault, read as private until the app shares it and withheld at the
+  next unlock, by either way (`extensionReadsWhatIsShared`). The Personal vault's binding is tested in both roles and
+  both ways of unlocking in `personalVaultIsTheHeadersNotTheRows` and `grantedKeyIsNeverThePersonalKey`. Each refusing
+  port is called directly for every member (`extensionKeychainStores`, `extensionKeychainReads`, `extensionDeviceKeys`;
+  `ReadOnlyRecordStore` in "Record store opened for reading"). That suite (`ReadingStoreTests`) also shows, against real
+  SQLite files, that opening creates no database and migrates none, takes no write lock, and works with the app's store
+  open or closed.
+- For a Mac: `SystemKeychainStoreTests.replacedInPlace`, `.protectionRenewed` and `.replaceNeverAdds` need a signed run
+  (`mise run app:test-keychain`); the reader in the first is a task of the same process. "Adversarial: Keychain item
+  protection" checks unsigned that only the Local Unlock Key is deleted first, that no other item has an access control
+  an update could keep, and what each status of an update or an add leads to (`storingInPlace`, `replacedOrNotThere`).
+- What only a signed device can show: that a reader in another process never finds an item absent while it is
+  updated; that the domain state differs between the two processes; that the Keychain's own prompt meets the system's
+  biometric lockout; whether an update whose query also matches an attribute of the item is atomic between processes,
+  which would let the attempt count be written by compare-and-swap (`02-architecture.md` §10); that a Watch or companion
+  approval works from the extension; and which protection class iOS gives the `-wal` and `-shm` files when the
+  extension's connection makes them.
 
 ### 6.3 AutoFill matching (milestone 2/5)
 - Service identifiers with user-info (`https://amazon.com@evil.example/`), ports, trailing dots,

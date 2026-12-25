@@ -31,6 +31,8 @@ public struct VaultConfiguration: Sendable {
     public var deviceName: String
     /// Breach checks and the hygiene report (docs/02-architecture.md §13.8); `nil` turns hygiene off.
     public var hygiene: HygieneSettings?
+    /// Whether this is the app's session or the AutoFill extension's (docs/02-architecture.md §10).
+    public var role: SessionRole
 
     public init(
         appVersion: String,
@@ -38,7 +40,8 @@ public struct VaultConfiguration: Sendable {
         quickUnlock: QuickUnlockSettings = .standard,
         autoLock: AutoLockSettings = .platformDefault,
         deviceName: String = "",
-        hygiene: HygieneSettings? = nil
+        hygiene: HygieneSettings? = nil,
+        role: SessionRole = .app
     ) {
         self.appVersion = appVersion
         self.kdf = kdf
@@ -46,6 +49,7 @@ public struct VaultConfiguration: Sendable {
         self.autoLock = autoLock
         self.deviceName = deviceName
         self.hygiene = hygiene
+        self.role = role
     }
 }
 
@@ -233,8 +237,12 @@ public actor VaultSession: SharesExecutor {
         random: any RandomNumberGenerator & Sendable = SystemRandomNumberGenerator()
     ) {
         self.store = store
-        // Until the Secure Enclave adapter exists, a device's signing key is a software key in the Keychain.
-        self.deviceKeys = deviceKeys ?? KeychainDeviceKeyStore(keychain: keychain)
+        // Until the Secure Enclave adapter exists, a device's signing key is a software key in the Keychain. The
+        // extension signs nothing and gets none.
+        switch configuration.role {
+        case .app: self.deviceKeys = deviceKeys ?? KeychainDeviceKeyStore(keychain: keychain)
+        case .autoFillExtension: self.deviceKeys = deviceKeys ?? RefusingDeviceKeyStore()
+        }
         self.keychain = keychain
         self.biometrics = biometrics
         self.clock = clock
@@ -283,7 +291,8 @@ public actor VaultSession: SharesExecutor {
                 currentAppVersion: configuration.appVersion,
                 currentCredentialGeneration: account.credentialGeneration,
                 enrolment: await biometrics.enrolment(),
-                settings: configuration.quickUnlock
+                settings: configuration.quickUnlock,
+                role: configuration.role
             )
         }
         return VaultStatus(
@@ -304,6 +313,11 @@ public actor VaultSession: SharesExecutor {
         if let epoch, epoch != lockEpoch { throw VaultError.locked }
         guard let keys else { throw VaultError.locked }
         return keys
+    }
+
+    /// For calls that exist to change what the app and the extension share (docs/02-architecture.md §10).
+    private func requireAppRole() throws {
+        guard configuration.role == .app else { throw VaultError.notAvailableInAutoFill }
     }
 
     // MARK: - Account creation (PRD F5.1)
@@ -455,13 +469,20 @@ public actor VaultSession: SharesExecutor {
 
     // MARK: - Unlock (PRD F5.2)
 
-    /// Unlocks with the account password and the Secret Key held in this device's Keychain.
+    /// Unlocks with the account password and the Secret Key held in this device's Keychain. In the AutoFill extension
+    /// the password is tried against this device's own header alone, and nothing is written (§10).
+    public func unlock(password: String) async throws {
+        try await unlock(password: password, enteredSecretKey: nil, ignoringPasswordChange: false)
+    }
+
+    /// As `unlock(password:)`, with a say in what happens while a password change is pending.
     ///
     /// If the password was changed on another device and this one has been told, the old password is refused with
     /// `passwordChangedOnAnotherDevice` and the new one adopts that change. `ignoringPasswordChange` is for the
     /// person who did not make the change: it unlocks with the password this device still has, so they can revoke
     /// the device that made it and set a password of their own (docs/02-architecture.md §7.8).
-    public func unlock(password: String, ignoringPasswordChange: Bool = false) async throws {
+    public func unlock(password: String, ignoringPasswordChange: Bool) async throws {
+        try requireAppRole()
         try await unlock(
             password: password, enteredSecretKey: nil, ignoringPasswordChange: ignoringPasswordChange)
     }
@@ -470,6 +491,7 @@ public actor VaultSession: SharesExecutor {
     /// Keychain does not hold it (a store restored from backup; Keychain items are device-only, ADR 0004). On
     /// success the Secret Key is saved to this device's Keychain.
     public func unlock(password: String, secretKey text: String) async throws {
+        try requireAppRole()
         var keyText = text
         if let setup = EmergencyKit.parseSetupCode(text) {
             guard try await loadAccount()?.accountID == setup.accountID else {
@@ -533,6 +555,7 @@ public actor VaultSession: SharesExecutor {
             throw VaultError.lockedDuringUnlock
         }
         install(newKeys, at: now, withPassword: true)
+        guard configuration.role == .app else { return await loadSharedMarkersIfNeeded(force: true) }
         // Best effort: a Keychain hiccup here must not turn a correct password into a failed unlock.
         try? await refreshQuickUnlock(after: now, account: record)
         try? await refreshSigningKey(account: record, keys: newKeys)
@@ -597,6 +620,12 @@ public actor VaultSession: SharesExecutor {
         } catch CryptoError.authenticationFailed {
             // Not this device's password. The person who did not make the change never follows one by accident.
             guard !ignoringPasswordChange else { throw CryptoError.authenticationFailed }
+            // The extension follows no change: that writes, and is the person's to do in the app. The same answer as
+            // the retired password gets above, so it says nothing about the one typed.
+            guard configuration.role == .app else {
+                throw await passwordChangePending(record)
+                    ? VaultError.passwordChangedOnAnotherDevice : CryptoError.authenticationFailed
+            }
             let pending = await candidateHeaders(record).pending
             for candidate in pending.prefix(Self.maximumHeaderAttempts) {
                 if let adopted = try await adopt(
@@ -803,7 +832,7 @@ public actor VaultSession: SharesExecutor {
         let epoch = lockEpoch
         guard let record = try await loadAccount() else { throw VaultError.noAccount }
         let accountID = record.accountID
-        guard var state = try await loadQuickUnlockState(accountID: accountID) else {
+        guard try await loadQuickUnlockState(accountID: accountID) != nil else {
             throw VaultError.quickUnlockRefused(.notEnabled)
         }
         // The password was changed on another device: the key this device would release opens credentials that are
@@ -814,13 +843,20 @@ public actor VaultSession: SharesExecutor {
             throw VaultError.quickUnlockRefused(.credentialsChanged)
         }
         let now = await clock.now()
+        let enrolment = await biometrics.enrolment()
+        // Read here, with nothing awaited between it and the count written below: the app and the extension share the
+        // state, and a count written into one read earlier would undo an enrolment or a count made since.
+        guard var state = try await loadQuickUnlockState(accountID: accountID) else {
+            throw VaultError.quickUnlockRefused(.notEnabled)
+        }
         let decision = UnlockPolicy.evaluate(
             now: now,
             state: state,
             currentAppVersion: configuration.appVersion,
             currentCredentialGeneration: record.credentialGeneration,
-            enrolment: await biometrics.enrolment(),
-            settings: configuration.quickUnlock
+            enrolment: enrolment,
+            settings: configuration.quickUnlock,
+            role: configuration.role
         )
         if case .requirePassword(let reason) = decision {
             // Destroy the key rather than merely refusing to use it, so a later bug in this function cannot
@@ -842,7 +878,10 @@ public actor VaultSession: SharesExecutor {
         // price is that a crash or a kill during the prompt counts as a failed attempt, and three send the person
         // back to the password.
         state.failedAttempts += 1
-        try await saveQuickUnlockState(state, accountID: accountID)
+        // Gone since it was read (quick unlock turned off, or the account erased): nothing is counted and no prompt shown.
+        guard try await replaceQuickUnlockState(state, accountID: accountID) else {
+            throw VaultError.quickUnlockRefused(.notEnabled)
+        }
         let releasedKey: SecureBytes?
         do {
             releasedKey = try await keychain.read(.quickUnlockKey(accountID: accountID), prompt: prompt)
@@ -889,9 +928,14 @@ public actor VaultSession: SharesExecutor {
             throw error
         }
         // The chain opened: the attempt counted before the prompt is taken back. If that cannot be written it stays
-        // counted, which is the direction to fail in.
-        state.failedAttempts = 0
-        try? await saveQuickUnlockState(state, accountID: accountID)
+        // counted, which is the direction to fail in. The prompt can be up for minutes, so the state is read again: an
+        // enrolment made meanwhile, or quick unlock turned off, stands, and only this enrolment's count is reset.
+        if var current = try? await loadQuickUnlockState(accountID: accountID),
+            current.unlockKeyID == state.unlockKeyID
+        {
+            current.failedAttempts = 0
+            _ = try? await replaceQuickUnlockState(current, accountID: accountID)
+        }
         let newKeys: UnlockedKeys
         do {
             do {
@@ -906,11 +950,21 @@ public actor VaultSession: SharesExecutor {
             unlockKey.zeroise()
             throw error
         }
+        // Asked again, and answered as before the prompt: a sync may have learned of the change while it was up. Asked of
+        // the store, not of the registry evaluated before the prompt: the other process commits the entries first and
+        // names them in the anchor afterwards. The last thing awaited before the keys are installed.
+        invalidateRegistry()
+        if await passwordChangePending(record) {
+            newKeys.zeroise()
+            try await suspendQuickUnlock(accountID: accountID, forget: false)
+            throw VaultError.quickUnlockRefused(.credentialsChanged)
+        }
         guard epoch == lockEpoch, keys == nil else {
             newKeys.zeroise()
             throw VaultError.lockedDuringUnlock
         }
         install(newKeys, at: now, withPassword: false)
+        guard configuration.role == .app else { return await loadSharedMarkersIfNeeded(force: true) }
         try? await refreshSigningKey(account: record, keys: newKeys)
         do {
             try await reconcileAccountObjects(account: record, keys: newKeys)
@@ -1027,7 +1081,7 @@ public actor VaultSession: SharesExecutor {
         withholdUnvouchedKeys()
         lastActivity = now
         backgroundedAt = nil
-        startHygiene()
+        if configuration.role == .app { startHygiene() }
     }
 
     // MARK: - Lock (PRD F5.5)
@@ -1128,6 +1182,7 @@ public actor VaultSession: SharesExecutor {
     /// interval, so a session opened by quick unlock must not be able to restart it, or someone who can present the
     /// enrolled biometric but does not know the password could keep quick unlock alive forever.
     public func enableQuickUnlock(password: String) async throws {
+        try requireAppRole()
         let epoch = lockEpoch
         _ = try requireKeys()
         guard let record = try await loadAccount() else { throw VaultError.noAccount }
@@ -1141,6 +1196,7 @@ public actor VaultSession: SharesExecutor {
     }
 
     public func disableQuickUnlock() async throws {
+        try requireAppRole()
         guard let record = try await loadAccount() else { throw VaultError.noAccount }
         try await suspendQuickUnlock(accountID: record.accountID, forget: true)
     }
@@ -1177,7 +1233,8 @@ public actor VaultSession: SharesExecutor {
         try await keychain.store(
             localKey.material.extracting(0..<EncryptionKey.byteCount),
             for: .quickUnlockKey(accountID: account.accountID))
-        try await saveQuickUnlockState(state, accountID: account.accountID)
+        var encoded = Array(try JSONEncoder().encode(state))
+        try await keychain.store(SecureBytes(wiping: &encoded), for: .quickUnlockState(accountID: account.accountID))
     }
 
     /// After a password unlock or change: re-enrol with a fresh key if quick unlock was enrolled and the biometric
@@ -1194,7 +1251,12 @@ public actor VaultSession: SharesExecutor {
     }
 
     /// Deletes the Local Unlock Key; with `forget`, also the state, so quick unlock is off until re-enabled.
+    ///
+    /// In the AutoFill extension it deletes nothing (§10): what refused there can be the extension's own view (another
+    /// process's biometrics, the app half way through a step), and using it must not turn quick unlock off in the app,
+    /// which meets a lasting reason itself.
     private func suspendQuickUnlock(accountID: UUID, forget: Bool) async throws {
+        guard configuration.role == .app else { return }
         try await keychain.delete(.quickUnlockKey(accountID: accountID))
         if forget {
             try await keychain.delete(.quickUnlockState(accountID: accountID))
@@ -1206,17 +1268,15 @@ public actor VaultSession: SharesExecutor {
             return nil
         }
         defer { bytes.zeroise() }
-        // Not secret (the AUK in it is sealed under the Local Unlock Key), and decoded from a device-only Keychain
-        // item; a malformed one is treated as absent. One copy, straight from protected storage, wiped once decoded
-        // (review §Z, Z98).
-        var data = Data(bytes)
-        defer { data.resetBytes(in: data.startIndex..<data.endIndex) }
-        return try? JSONDecoder().decode(QuickUnlockState.self, from: data)
+        // A malformed one is treated as absent.
+        return QuickUnlockState(stored: bytes)
     }
 
-    private func saveQuickUnlockState(_ state: QuickUnlockState, accountID: UUID) async throws {
+    /// Writes the count into the state that is there; `false`, and nothing written, where there is none. Only enrolling
+    /// adds a state: a count that did would turn quick unlock on again after it was turned off in another process.
+    private func replaceQuickUnlockState(_ state: QuickUnlockState, accountID: UUID) async throws -> Bool {
         var encoded = Array(try JSONEncoder().encode(state))
-        try await keychain.store(SecureBytes(wiping: &encoded), for: .quickUnlockState(accountID: accountID))
+        return try await keychain.replace(SecureBytes(wiping: &encoded), for: .quickUnlockState(accountID: accountID))
     }
 
     /// The wrapped AUK is an account-level record named by the AUK's key ID, sealed under the Local Unlock Key and

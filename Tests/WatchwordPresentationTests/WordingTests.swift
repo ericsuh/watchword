@@ -528,6 +528,22 @@ struct WordingTests {
         #expect(doesNotCommit.contains("Set it up again"))
     }
 
+    /// The AutoFill extension's session refuses these, and only the app can do anything about them.
+    @Test(
+        "what the AutoFill extension cannot do is worded as opening Watchword",
+        arguments: [
+            VaultError.notAvailableInAutoFill, RecordStoreError.readOnly, AutoFillRefusal.keychainWrite,
+            AutoFillRefusal.keychainRead, AutoFillRefusal.deviceKey,
+        ] as [any Error])
+    func openWatchword(error: any Error) {
+        #expect(ErrorWording.message(for: error).contains("Open Watchword"))
+    }
+
+    @Test("a registry that cannot be checked is worded for the app and the AutoFill extension alike")
+    func registryUnavailable() {
+        #expect(ErrorWording.message(for: VaultError.deviceRegistryUnavailable).contains("Sync in Watchword"))
+    }
+
     @Test("a cancelled biometric prompt or task says nothing")
     func cancelled() {
         #expect(ErrorWording.message(for: KeychainError.userCancelled).isEmpty)

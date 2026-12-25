@@ -27,7 +27,8 @@ struct UnlockPolicyTests {
         after interval: TimeInterval = 60,
         enrolment: BiometricEnrolment = enrolled,
         generation: UInt64 = 4,
-        version: String = "1.0"
+        version: String = "1.0",
+        role: SessionRole = .app
     ) -> UnlockDecision {
         UnlockPolicy.evaluate(
             now: lastPassword.addingTimeInterval(interval),
@@ -35,8 +36,26 @@ struct UnlockPolicyTests {
             currentAppVersion: version,
             currentCredentialGeneration: generation,
             enrolment: enrolment,
-            settings: .standard
+            settings: .standard,
+            role: role
         )
+    }
+
+    /// The extension cannot compare the domain state the app recorded (§10); everything else it judges alike.
+    @Test("in the extension only the comparison of the biometric domain state is left out")
+    func extensionRole() {
+        let role = SessionRole.autoFillExtension
+        #expect(Self.decide(enrolment: .enrolled(domainState: [9]), role: role) == .allowed)
+        let refused: [(UnlockDecision, QuickUnlockRefusal)] = [
+            (Self.decide(state: nil, role: role), .notEnabled),
+            (Self.decide(enrolment: .unavailable, role: role), .biometryUnavailable),
+            (Self.decide(generation: 5, role: role), .credentialsChanged),
+            (Self.decide(version: "1.1", role: role), .appUpdated),
+            (Self.decide(after: -1, role: role), .clockMovedBackwards),
+            (Self.decide(after: 14 * 86_400, role: role), .passwordIntervalExpired),
+            (Self.decide(state: Self.state(failedAttempts: 3), role: role), .tooManyFailedAttempts),
+        ]
+        for (decision, reason) in refused { #expect(decision == .requirePassword(reason)) }
     }
 
     @Test("allowed inside the interval with an unchanged enrolment")

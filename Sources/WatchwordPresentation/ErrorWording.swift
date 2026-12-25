@@ -35,10 +35,15 @@ public enum ErrorWording {
             return "Sync storage could not be reached. Nothing was sent."
         case RecordStoreError.versionConflict:
             return "This item changed while you were editing it. Review it and try again."
+        case RecordStoreError.readOnly, is AutoFillRefusal:
+            return openWatchword
         default:
             return "Something went wrong. Your vault is unchanged."
         }
     }
+
+    /// For what the AutoFill extension cannot do and the app can: the extension has no such screen of its own.
+    static let openWatchword = "Open Watchword to do that."
 
     static func vault(_ error: VaultError) -> String {
         switch error {
@@ -128,7 +133,7 @@ public enum ErrorWording {
         case .deviceIDDoesNotCommit:
             return "That device's code was made by an older version of Watchword. Make a new one on that device."
         case .deviceRegistryUnavailable:
-            return "This device cannot check your other devices yet. Sync, then try again."
+            return "This device cannot check your other devices yet. Sync in Watchword, then try again."
         case .accountHeaderRolledBack:
             return "Watchword's files on this device are older than expected and were not trusted."
         case .vaultKeyMissing, .vaultKeyUnreadable:
@@ -140,6 +145,8 @@ public enum ErrorWording {
         case .deviceKeyUnreadable:
             return "Watchword could not read this device's key just now, which can happen while the device is locked. "
                 + "Nothing was uploaded. Try again."
+        case .notAvailableInAutoFill:
+            return openWatchword
         default:
             return "Something went wrong. Your vault is unchanged."
         }

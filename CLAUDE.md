@@ -224,8 +224,9 @@ Fifteen shipped modules, dependency-ordered, plus test support:
   results, from a vault key), and the encrypted Watchword archive (`AccountArchive`,
   `ArchiveKeyDerivation`; ADR 0008), and `ForkedGenerator` (IDs for work off an actor). Depends on `SecureMemory` and
   `WatchwordEnvelope`.
-- **`WatchwordStore`** — the `RecordStore` port, `InMemoryRecordStore` and `SQLiteRecordStore` (the App Group
-  ciphertext database). Envelopes plus storage locations only; never keys.
+- **`WatchwordStore`** — the `RecordStore` port, `InMemoryRecordStore`, `SQLiteRecordStore` (the App Group
+  ciphertext database; `readingExisting:` for the extension) and `ReadOnlyRecordStore`. Envelopes plus storage
+  locations only; never keys.
 - **`WatchwordSync`** — milestone 3's portable half: object layout, the `SyncTransport` port with
   `InMemorySyncTransport` and `FileSyncTransport`, signed sealed segments and snapshots (`SyncPayload`,
   `SignedObject`), the `SyncKeyring`/`RecordMerger`/`SyncStateStore` ports, conflict-keeping `ItemMerge` over
@@ -263,7 +264,9 @@ Fifteen shipped modules, dependency-ordered, plus test support:
   `VaultSession+Reupload.swift`; import preview and commit, password-checked export and the archive in
   `VaultSession+Interchange.swift`), `UnlockPolicy`, `AutoLockPolicy`, `ItemCodec`, `VaultMetadataCodec`, `ItemSearch`,
   `EmergencyKit`, the ports (`KeychainStore`, `BiometricGate`, `WallClock`, `DeviceKeyStore` with the software
-  `KeychainDeviceKeyStore`), and `VaultSyncAdapter`, the production `SyncKeyring` and `ItemSealer`
+  `KeychainDeviceKeyStore`), the AutoFill extension's role and refusing ports (`AutoFillSession.swift`: `SessionRole`,
+  `AutoFillUnlocking`, `AutoFillKeychain`, `RefusingDeviceKeyStore`), and `VaultSyncAdapter`, the production
+  `SyncKeyring` and `ItemSealer`
   (`VaultSession+Sync.swift`); the session's conformance to `WatchwordAutoFill`'s `CredentialVault`
   (`VaultSession+AutoFill.swift`); and hygiene (`VaultSession+Hygiene.swift`: `HygieneSettings`, the
   `DeviceLocalStore` port with `InMemoryDeviceLocalStore`, the sealed prefix cache, `runHygieneStep()`,
@@ -797,9 +800,27 @@ An import file is hostile (adversary A7); `docs/02-architecture.md` §14 is the 
 
 - Nothing unlocks on a boolean. `BiometricGate` reports enrolment only; quick unlock needs the Keychain to release
   the Local Unlock Key, that key to open the wrapped AUK, and the AUK to open the keyset. Keep it that way.
-- A refused quick unlock *deletes* the Local Unlock Key; it is not merely ignored. An attempt is counted in the
-  Keychain **before** the prompt is shown and taken back only when the released key has opened the keyset (Z7):
-  never move the count behind the read, which does not return if the app is killed.
+- A refused quick unlock *deletes* the Local Unlock Key; it is not merely ignored. An attempt is counted in the Keychain
+  **before** the prompt is shown and taken back only when the released key has opened the keyset (Z7): never move the
+  count behind the read, which does not return if the app is killed. The state is another process's too: read it with
+  nothing awaited before the count is written, and reset the count only in a state read again after the prompt that is
+  still the same enrolment (`unlockKeyID`); never write back the state read before the prompt. Both writes are
+  `KeychainStore.replace`, which never adds: through `store` a count brings back a quick unlock turned off since the
+  read. Only `enrolQuickUnlock` stores a state. `passwordChangePending` is asked again as the last await before the keys
+  are installed, after `invalidateRegistry()`. The count is no compare-and-swap (§10 states the limit): never describe
+  it as exact.
+- **The AutoFill extension's session changes nothing it shares with the app but the attempt count, deletes nothing, and
+  opens nothing the app would refuse** (`VaultConfiguration.role`, §10 "The extension's session"). A new step of an
+  unlock, or a new write below `trustedAnchor`, `status()` or `credentialSnapshot()`, goes behind `role == .app`; a new
+  refusal the app makes after `install` (in `reconcileAccountObjects`) needs its read-only equivalent before it, in
+  `refuseRolledBackHeader`. The role leaves out one check of `UnlockPolicy`, the biometric domain state, which differs
+  between processes; never another, and never in the app. Four calls throw `notAvailableInAutoFill`; every other write
+  is refused by the ports alone. The refusing ports are the second layer: never put the session behind them itself, and
+  test the role over ports that refuse nothing (`TestVault.autoFillSession`).
+- A Keychain item is replaced in place, never deleted first (`SystemKeychainStore.store`): the other process may read it
+  in between, and "absent" means something. The update names the item's protection, which it would otherwise keep from
+  the old item. Only the Local Unlock Key is deleted and added, so that it is bound to today's enrolment. A new
+  `KeychainItem` is decided in `isReplacedInPlace`.
 - **Which vault is Personal is the header's to say, not the row's** (Z5): both unlock paths call
   `requirePersonalVaultBinding` before a key is installed, and the Personal vault's key is never one that
   `arrivedByGrant`. A new unlock path does the same.

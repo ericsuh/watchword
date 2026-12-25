@@ -141,6 +141,9 @@ public enum VaultError: Error, Equatable, Sendable {
     /// What was asked for needs the account password in the same call (the Emergency Kit once it has been confirmed,
     /// or after a quick unlock; review finding Z86).
     case accountPasswordRequired
+    /// A call that changes what the app and the AutoFill extension share, made in the extension's session
+    /// (`SessionRole`, docs/02-architecture.md §10). Nothing was changed; the person does it in Watchword.
+    case notAvailableInAutoFill
 }
 
 /// A host a save would add to an item's scopes that the person has to confirm by name first (PRD F11.7).

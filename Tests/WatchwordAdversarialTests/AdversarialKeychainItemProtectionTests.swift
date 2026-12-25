@@ -1,6 +1,7 @@
 #if canImport(Security)
     import Foundation
     import Security
+    import SecureMemory
     import Testing
     import WatchwordKit
 
@@ -37,6 +38,71 @@
                         protection[kSecAttrAccessible as String] as? String
                             == kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly as String)
                 }
+            }
+        }
+
+        /// Threat: A3 with the passcode adds a face, and the Local Unlock Key of the next enrolment is written over
+        /// the old item, which keeps that item's access control. It alone is deleted and added; every other item is
+        /// updated, so that another process never reads it as absent, and has no access control an update could keep.
+        @Test("only the Local Unlock Key is deleted before it is stored again")
+        func replacedInPlace() throws {
+            for item in Self.items {
+                let protection = try SystemKeychainStore.protectionAttributes(for: item)
+                let hasAccessControl = protection[kSecAttrAccessControl as String] != nil
+                #expect(SystemKeychainStore.isReplacedInPlace(item) != hasAccessControl)
+            }
+            #expect(!SystemKeychainStore.isReplacedInPlace(.quickUnlockKey(accountID: Self.accountID)))
+        }
+
+        /// Threat: a store that falls back to a deletion, or gives up, because the other process was at the item: what
+        /// each status leads to, with statuses in place of the Keychain. A failed update is the answer as it is: nothing
+        /// is added over an item that is there.
+        @Test("an item is added only where the update finds none, and updated if it turned up in between")
+        func storingInPlace() {
+            struct Outcome: Equatable {
+                var made: [String]
+                var status: OSStatus
+            }
+            func calls(updates: [OSStatus], add: OSStatus) -> Outcome {
+                var made: [String] = []
+                var updates = updates
+                let status = SystemKeychainStore.storing(
+                    update: {
+                        made.append("update")
+                        return updates.removeFirst()
+                    },
+                    add: {
+                        made.append("add")
+                        return add
+                    })
+                return Outcome(made: made, status: status)
+            }
+            for failure in [errSecSuccess, errSecInteractionNotAllowed, errSecAuthFailed, errSecDuplicateItem] {
+                #expect(calls(updates: [failure], add: errSecSuccess) == Outcome(made: ["update"], status: failure))
+            }
+            for added in [errSecSuccess, errSecInteractionNotAllowed] {
+                let made = ["update", "add"]
+                #expect(calls(updates: [errSecItemNotFound], add: added) == Outcome(made: made, status: added))
+            }
+            for second in [errSecSuccess, errSecInteractionNotAllowed] {
+                #expect(
+                    calls(updates: [errSecItemNotFound, second], add: errSecDuplicateItem)
+                        == Outcome(made: ["update", "add", "update"], status: second))
+            }
+        }
+
+        /// Threat: the attempt count written over a quick unlock that was turned off meanwhile. "Not there" is an answer
+        /// and never an addition, and no other failure is taken for it; and the Local Unlock Key, which an update would
+        /// leave bound to the enrolment it was added in, cannot be replaced at all.
+        @Test("a replacement reports an item that is not there, and refuses the Local Unlock Key")
+        func replacedOrNotThere() throws {
+            #expect(try SystemKeychainStore.replaced(errSecSuccess))
+            #expect(try !SystemKeychainStore.replaced(errSecItemNotFound))
+            #expect(throws: KeychainError.interactionNotAllowed) {
+                try SystemKeychainStore.replaced(errSecInteractionNotAllowed)
+            }
+            #expect(throws: KeychainError.unexpectedStatus(errSecParam)) {
+                try Self.store.replace(SecureBytes(copying: [1]), for: .quickUnlockKey(accountID: Self.accountID))
             }
         }
 

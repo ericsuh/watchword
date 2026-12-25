@@ -28,13 +28,23 @@ public actor FakeClock: WallClock {
 /// A biometric gate whose enrolment the test controls (docs/04-test-plan.md §2).
 public actor FakeBiometricGate: BiometricGate {
     private var state: BiometricEnrolment
+    private var enrolmentHook: (@Sendable () async -> Void)?
 
     public init(_ state: BiometricEnrolment = .enrolled(domainState: [0x01, 0x02, 0x03])) {
         self.state = state
     }
 
-    public func enrolment() -> BiometricEnrolment {
-        state
+    public func enrolment() async -> BiometricEnrolment {
+        if let enrolmentHook {
+            self.enrolmentHook = nil
+            await enrolmentHook()
+        }
+        return state
+    }
+
+    /// Runs `hook` once, inside the next question and before its answer: what the other process did meanwhile.
+    public func onNextEnrolment(_ hook: @escaping @Sendable () async -> Void) {
+        enrolmentHook = hook
     }
 
     public func set(_ state: BiometricEnrolment) {
@@ -60,11 +70,22 @@ public actor FakeKeychain: KeychainStore {
         case neverReturns
     }
 
+    /// One call that changes the Keychain, made or not.
+    public enum Change: Sendable, Hashable {
+        case store(KeychainItem)
+        case replace(KeychainItem)
+        case delete(KeychainItem)
+    }
+
     private var items: [KeychainItem: [UInt8]] = [:]
+    /// Every `store`, `replace` and `delete` since `forgetChanges()`, in order: what a session that may change nothing is
+    /// checked against, since storing equal bytes again leaves no other trace.
+    public private(set) var changes: [Change] = []
     private var outcomes: [BiometricOutcome] = []
     public private(set) var biometricPrompts = 0
     public private(set) var prompts: [String] = []
     private var readHook: (@Sendable (KeychainItem) async -> Void)?
+    private var releaseHook: (@Sendable () async -> Void)?
     private var storeHook: (@Sendable (KeychainItem) async -> Void)?
     private var refusedWhileLocked: Set<KeychainItem> = []
     private var heldPrompts: [AsyncStream<Void>.Continuation] = []
@@ -76,7 +97,16 @@ public actor FakeKeychain: KeychainStore {
 
     public func store(_ value: SecureBytes, for item: KeychainItem) async {
         if let storeHook { await storeHook(item) }
+        changes.append(.store(item))
         items[item] = value.unprotectedCopy()
+    }
+
+    public func replace(_ value: SecureBytes, for item: KeychainItem) async -> Bool {
+        if let storeHook { await storeHook(item) }
+        changes.append(.replace(item))
+        guard items[item] != nil else { return false }
+        items[item] = value.unprotectedCopy()
+        return true
     }
 
     public func read(_ item: KeychainItem, prompt: String) async throws -> SecureBytes? {
@@ -89,7 +119,13 @@ public actor FakeKeychain: KeychainStore {
         prompts.append(prompt)
         let outcome = outcomes.isEmpty ? .succeed : outcomes.removeFirst()
         switch outcome {
-        case .succeed: return items[item].map { SecureBytes(copying: $0) }
+        case .succeed:
+            let released = items[item].map { SecureBytes(copying: $0) }
+            if let releaseHook {
+                self.releaseHook = nil
+                await releaseHook()
+            }
+            return released
         case .fail: throw KeychainError.authenticationFailed
         case .cancel: throw KeychainError.userCancelled
         case .releaseBytes(let bytes): return SecureBytes(copying: bytes)
@@ -107,6 +143,7 @@ public actor FakeKeychain: KeychainStore {
     }
 
     public func delete(_ item: KeychainItem) {
+        changes.append(.delete(item))
         items[item] = nil
     }
 
@@ -122,6 +159,19 @@ public actor FakeKeychain: KeychainStore {
         readHook = hook
     }
 
+    /// Runs `hook` once, after the next successful prompt has released the key and before its caller has it: what the
+    /// other process did while the prompt was up.
+    public func onNextRelease(_ hook: @escaping @Sendable () async -> Void) {
+        releaseHook = hook
+    }
+
+    public func forgetChanges() {
+        changes = []
+    }
+
+    /// Every item held, byte for byte.
+    public var snapshot: [KeychainItem: [UInt8]] { items }
+
     /// Makes every read of `items` throw `KeychainError.interactionNotAllowed`, as the real Keychain does whenever the
     /// device is locked for an item of a `WhenUnlocked` or `WhenPasscodeSet` accessibility class: the registry anchor
     /// and the account signing key's copy are `WhenPasscodeSetThisDeviceOnly` (`SystemKeychainStore`), so a background
@@ -132,7 +182,7 @@ public actor FakeKeychain: KeychainStore {
         refusedWhileLocked = items
     }
 
-    /// As `onRead`, at the start of every store, before the item is written.
+    /// As `onRead`, at the start of every `store` and `replace`, before the item is written or looked for.
     public func onStore(_ hook: (@Sendable (KeychainItem) async -> Void)?) {
         storeHook = hook
     }

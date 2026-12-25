@@ -9,5 +9,5 @@ linux: SecureMemoryTests.SQLiteVersionTests
 darwin, may skip realCloudKit(): WatchwordPlatformTests.CloudKitTransportTests
 darwin: WatchwordPlatformTests.CoordinatedFileSyncTransportTests
 darwin: WatchwordPlatformTests.EmergencyKitDocumentTests
-darwin, may skip entitled() roundTrip(): WatchwordPlatformTests.SystemKeychainStoreTests
+darwin, may skip entitled() protectionRenewed() replaceNeverAdds() replacedInPlace() roundTrip(): WatchwordPlatformTests.SystemKeychainStoreTests
 darwin: WatchwordPlatformTests.URLSessionHTTPClientTests

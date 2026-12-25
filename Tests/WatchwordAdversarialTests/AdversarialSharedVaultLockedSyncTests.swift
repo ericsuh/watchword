@@ -427,6 +427,9 @@ actor KeychainReadHook: KeychainStore {
     }
 
     func store(_ value: SecureBytes, for item: KeychainItem) async throws { try await base.store(value, for: item) }
+    func replace(_ value: SecureBytes, for item: KeychainItem) async throws -> Bool {
+        try await base.replace(value, for: item)
+    }
     func read(_ item: KeychainItem, prompt: String) async throws -> SecureBytes? {
         if item == self.item, let step {
             self.item = nil

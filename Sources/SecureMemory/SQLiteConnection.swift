@@ -53,9 +53,22 @@ public final class SQLiteConnection: @unchecked Sendable {
     private let lock = NSRecursiveLock()
 
     /// Opens (creating if needed) the database at `path`.
-    public init(path: String) throws {
+    public convenience init(path: String) throws {
+        try self.init(path: path, creating: true, lastPragma: "PRAGMA journal_mode = WAL;")
+    }
+
+    /// Opens the database another process made, to read it: a missing file is an error and is not created, and
+    /// `query_only` refuses every statement that would change the database. The file itself is opened for writing,
+    /// because a reader of a write-ahead-logged database writes the shared index beside it (`-shm`); and the last
+    /// connection to close may still copy the log back into the file, which changes no content.
+    public convenience init(readingExisting path: String) throws {
+        try self.init(path: path, creating: false, lastPragma: "PRAGMA query_only = ON;")
+    }
+
+    private init(path: String, creating: Bool, lastPragma: String) throws {
         var handle: OpaquePointer?
-        let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX | SQLITE_OPEN_NOFOLLOW
+        let flags =
+            SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX | SQLITE_OPEN_NOFOLLOW | (creating ? SQLITE_OPEN_CREATE : 0)
         let code = unsafe (sqlite3_open_v2(path, &handle, flags, nil))
         guard code == SQLITE_OK, let opened = unsafe (handle) else {
             if let opened = unsafe (handle) { _ = unsafe (sqlite3_close_v2(opened)) }
@@ -66,7 +79,7 @@ public final class SQLiteConnection: @unchecked Sendable {
         // `maximumValueLength` before the check below ever sees the length (the default limit is about 1 GB). A
         // row may carry a full-size envelope plus its storage-location columns, hence the small margin.
         _ = unsafe (sqlite3_limit(opened, SQLITE_LIMIT_LENGTH, Int32(Self.maximumValueLength + (1 << 20))))
-        // The app and the AutoFill extension share the file; wait for the other's write lock rather than failing.
+        // Another connection to the file may hold a lock; wait for it rather than failing.
         _ = unsafe (sqlite3_busy_timeout(opened, 2_000))
         do {
             try execute(
@@ -75,8 +88,8 @@ public final class SQLiteConnection: @unchecked Sendable {
                 PRAGMA cell_size_check = ON;
                 PRAGMA secure_delete = ON;
                 PRAGMA foreign_keys = ON;
-                PRAGMA journal_mode = WAL;
                 """)
+            try execute(lastPragma)
         } catch {
             close()
             throw error
@@ -140,9 +153,19 @@ public final class SQLiteConnection: @unchecked Sendable {
     /// Runs `body` inside `BEGIN IMMEDIATE … COMMIT`, rolling back if it throws. The connection's lock is held
     /// throughout, so statements from other callers cannot interleave with the transaction.
     public func transaction<R>(_ body: () throws -> R) throws -> R {
+        try transaction(beginning: "BEGIN IMMEDIATE", body)
+    }
+
+    /// Runs `body` as one read of the database as it stood at `body`'s first statement, without the write lock, so
+    /// it neither waits for a writer nor holds one up.
+    public func readTransaction<R>(_ body: () throws -> R) throws -> R {
+        try transaction(beginning: "BEGIN", body)
+    }
+
+    private func transaction<R>(beginning begin: String, _ body: () throws -> R) throws -> R {
         lock.lock()
         defer { lock.unlock() }
-        try execute("BEGIN IMMEDIATE")
+        try execute(begin)
         do {
             let result = try body()
             try execute("COMMIT")

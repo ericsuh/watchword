@@ -15,6 +15,12 @@ public actor InMemoryKeychainStore: KeychainStore {
         items[item] = value.extracting(0..<value.count)
     }
 
+    public func replace(_ value: SecureBytes, for item: KeychainItem) -> Bool {
+        guard items[item] != nil else { return false }
+        store(value, for: item)
+        return true
+    }
+
     public func read(_ item: KeychainItem, prompt: String) -> SecureBytes? {
         items[item].map { $0.extracting(0..<$0.count) }
     }

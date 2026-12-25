@@ -1,4 +1,5 @@
 import Foundation
+import SecureMemory
 
 /// Settings for quick-unlock expiry (PRD F5.4).
 public struct QuickUnlockSettings: Sendable, Hashable, Codable {
@@ -55,6 +56,15 @@ public struct QuickUnlockState: Sendable, Hashable, Codable {
         self.accountUnlockKeyID = accountUnlockKeyID
         self.wrappedAccountUnlockKey = wrappedAccountUnlockKey
     }
+
+    /// The state as its Keychain item holds it; `nil` if the bytes are none. Not secret (the AUK in it is sealed under
+    /// the Local Unlock Key). One copy, straight from protected storage, wiped once decoded (review §Z, Z98).
+    init?(stored bytes: SecureBytes) {
+        var data = Data(bytes)
+        defer { data.resetBytes(in: data.startIndex..<data.endIndex) }
+        guard let state = try? JSONDecoder().decode(QuickUnlockState.self, from: data) else { return nil }
+        self = state
+    }
 }
 
 /// Why quick unlock is refused and the password is required (PRD F5.3, F5.4).
@@ -77,7 +87,13 @@ public enum UnlockDecision: Sendable, Hashable {
 }
 
 /// The quick-unlock policy as a pure function (docs/02-architecture.md §10), so every expiry reason of F5.4 is a table
-/// test rather than a device experiment. The AutoFill extension evaluates the same function.
+/// test rather than a device experiment. The AutoFill extension evaluates the same function, in its own role.
+///
+/// In the extension's role an enrolment that differs is not a refusal here. The domain state the app recorded cannot be
+/// compared there: Apple says it "is different in different processes, so you can't compare the value from one app to
+/// the value from another app" (developer.apple.com/documentation/localauthentication/lacontext/
+/// evaluatedpolicydomainstate). A changed enrolment is still refused, by the Keychain, which no longer releases a key
+/// stored under `biometryCurrentSet` (F5.3).
 ///
 /// Passing this policy is necessary but never sufficient: the Keychain must still release the Local Unlock Key, and that
 /// key must still open the wrapped AUK, which must still open the keyset.
@@ -88,12 +104,15 @@ public enum UnlockPolicy {
         currentAppVersion: String,
         currentCredentialGeneration: UInt64,
         enrolment: BiometricEnrolment,
-        settings: QuickUnlockSettings
+        settings: QuickUnlockSettings,
+        role: SessionRole = .app
     ) -> UnlockDecision {
         guard let state else { return .requirePassword(.notEnabled) }
         guard case .enrolled(let domainState) = enrolment else { return .requirePassword(.biometryUnavailable) }
         // Compared as bytes; the domain state is an opaque OS value, not a secret.
-        guard Data(domainState) == state.biometricDomainState else { return .requirePassword(.enrolmentChanged) }
+        guard role == .autoFillExtension || Data(domainState) == state.biometricDomainState else {
+            return .requirePassword(.enrolmentChanged)
+        }
         guard state.credentialGeneration == currentCredentialGeneration else {
             return .requirePassword(.credentialsChanged)
         }
