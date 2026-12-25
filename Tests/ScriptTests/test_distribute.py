@@ -38,6 +38,7 @@ SCRIPT = os.path.join(support.ROOT, "mise-tasks", "app", "distribute.py")
 TEAM = "ABCDE12345"
 VERSION, BUILD = "1.2.3", "41.2"
 BUNDLE = "com.ericsuh.Watchword"
+ENCRYPTION = "ITSAppUsesNonExemptEncryption"
 AUTOFILL = "com.apple.developer.authentication-services.autofill-credential-provider"
 CERTIFICATE = {"macos": b"the Developer ID certificate", "ios": b"the Apple Distribution certificate"}
 DIGEST = "A" * 40  # what `security` prints for the certificate, which nothing works out again
@@ -211,7 +212,8 @@ def unsigned_app(platform, change=None):
     both = {"CFBundleShortVersionString": VERSION, "CFBundleVersion": BUILD,
             "CFBundleSupportedPlatforms": ["MacOSX" if platform == "macos" else "iPhoneOS"]}
     main = {**both, "CFBundleIdentifier": BUNDLE, "CFBundleExecutable": "Watchword", "WatchwordAppGroup": group,
-            "WatchwordKeychainGroup": f"{TEAM}.{BUNDLE}.shared"}
+            "WatchwordKeychainGroup": f"{TEAM}.{BUNDLE}.shared",
+            ENCRYPTION: False}
     icon = {"CFBundleIconName": "AppIcon"}
     main.update(icon if platform == "macos" else {"CFBundleIcons": {"CFBundlePrimaryIcon": icon}})
     second = {**both, "CFBundleIdentifier": BUNDLE + ".AutoFill", "CFBundleExecutable": extension}
@@ -462,6 +464,11 @@ class SigningTests(DistributeTestCase):
                                      "$(CURRENT_PROJECT_VERSION)")
                     self.assertEqual(spec["targets"][target]["info"]["properties"]["CFBundleShortVersionString"],
                                      "$(MARKETING_VERSION)")
+                    self.assertEqual(spec["targets"][target]["info"]["properties"].get(ENCRYPTION),
+                                     None if extension else "false", "the apps say it, and the extensions do not")
+        # The reader gives text for every value: unquoted, it is a Boolean to XcodeGen.
+        with open(os.path.join(support.ROOT, "Apps", "project.yml"), encoding="utf-8") as handle:
+            self.assertEqual(handle.read().count(f" {ENCRYPTION}: false\n"), 2)
 
     def test_every_command_is_the_one_that_was_reviewed(self):
         """Written out, so that no option can go or come unseen: `--strict`, `=https`, the one program that may use the
@@ -650,6 +657,10 @@ altool --upload-package $HERE/Watchword.ipa --api-key {KEY_ID} --api-issuer {ISS
             "a simulator's": (lambda f, app, e: app.update(CFBundleSupportedPlatforms=["iPhoneSimulator"]), "Platforms"),
             "no team in the group": (lambda f, app, e: app.update(WatchwordAppGroup=BUNDLE), "WatchwordAppGroup"),
             "no keychain group": (lambda f, app, e: app.pop("WatchwordKeychainGroup"), "WatchwordKeychainGroup"),
+            "no word on encryption": (lambda f, app, e: app.pop(ENCRYPTION), ENCRYPTION),
+            "other encryption": (lambda f, app, e: app.update({ENCRYPTION: True}), ENCRYPTION),
+            "encryption as text": (lambda f, app, e: app.update({ENCRYPTION: "NO"}), ENCRYPTION),
+            "encryption as a number": (lambda f, app, e: app.update({ENCRYPTION: 0}), ENCRYPTION),
             "no icon's name": (lambda f, app, e: app.pop("CFBundleIconName"), "the app has no icon"),
             "no icon": (without("Contents/Resources/Assets.car"), "the app has no icon"),
             "a library": (with_file("Contents/Frameworks/libX.dylib", EXECUTABLE), "libX.dylib"),
@@ -663,6 +674,7 @@ altool --upload-package $HERE/Watchword.ipa --api-key {KEY_ID} --api-issuer {ISS
                 self.assertEqual(self.calls("security"), [], "the certificate was imported for an app that is refused")
         result = self.distribute("ios", change=lambda files, app, extension: app.update(CFBundleVersion="1"))
         self.assert_refused(result, "CFBundleVersion")
+        self.assert_refused(self.distribute("ios", change=lambda files, app, e: app.pop(ENCRYPTION)), ENCRYPTION)
         for icons in (None, {}, {"CFBundlePrimaryIcon": {}}):
             result = self.distribute("ios", change=lambda files, app, extension: (
                 app.pop("CFBundleIcons") if icons is None else app.update(CFBundleIcons=icons)))

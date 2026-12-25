@@ -180,8 +180,11 @@ def check_app(platform, app, options):
         if not target.path:
             wanted["WatchwordAppGroup"] = target.entitlements[GROUPS][0]
             wanted["WatchwordKeychainGroup"] = target.entitlements[KEYCHAIN][0]
+            # Without it the build waits in TestFlight for the answer (docs/08-repository-hardening.md §10). The Mac app
+            # never goes there: it is held to the same, so that the two say one thing.
+            wanted["ITSAppUsesNonExemptEncryption"] = False
         for key, value in wanted.items():
-            if info.get(key) != value:
+            if type(info.get(key)) is not type(value) or info[key] != value:  # 0 == False, and is no Boolean
                 raise Failure(f"{key} of {target.label} is {info.get(key)!r}, not {value!r}")
         if not target.path:
             check_icon(platform, app, info)
