@@ -706,10 +706,10 @@ VaultSession", the screen models in "Screen models: sharing", and the adversaria
   URL is a website only where the item is scoped to its host, and merged fields drop the hints that speak
   for their entry (category, subtitle). The first fix had left a road open: a URL kept as text was merged
   as a field and then written by every exporter as a sign-in URL of the existing item. Exporters now write
-  a sign-in URL only for a host the item is scoped to (or a URL no scope can come from), report the rest
+  a sign-in URL only for a host a scope of the item covers (or a URL no scope can come from), report the rest
   (`ExportWarning.websiteNotScoped`), and the CSV export no longer puts an arbitrary `url` field in its URL
   column. The `1pux`, `cxf` and `password-csv` fuzz targets check that an export, read back, names no host
-  the items were not scoped to.
+  that no scope of the items covered.
 - Done on the owner's decisions of 2026-11-16: an imported `www` host also matches its apex (a further scope,
   same subdomain setting, through the policy, reported as `apexScopeAdded`; opt-out with
   `ImportOptions.matchApexOfWWWHosts`, which replaced the opt-in `stripsLeadingWWW`), and through the

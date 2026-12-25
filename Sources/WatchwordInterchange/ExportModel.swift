@@ -1,4 +1,5 @@
 import Foundation
+import WatchwordMatching
 import WatchwordModel
 
 /// Something an export could not carry as it was. Exports never fail over one item: what a format cannot hold is
@@ -30,9 +31,11 @@ public enum ExportWarning: Hashable, Sendable {
     case historyOmitted(itemID: UUID, entries: Int)
     /// The scope for `host` did not include subdomains, or excluded hosts. No format here can say so: the file names
     /// the host only, and whatever imports it (this app included) will offer the item on its subdomains too.
-    case scopeRestrictionOmitted(itemID: UUID, host: String)
+    /// With `hostExcluded`, the scope excludes `host` itself, so it offers the item nowhere, and the file does not name
+    /// the host for it: whatever imports the file would offer the item there.
+    case scopeRestrictionOmitted(itemID: UUID, host: String, hostExcluded: Bool = false)
     /// `count` URLs the item holds as its websites were written as ordinary fields (lines of the notes in CSV), not
-    /// among its sign-in URLs: each names a host the item is not scoped to, or came after the first
+    /// among its sign-in URLs: each names a host no scope for it covers, or came after the first
     /// `InterchangeLimits.maximumURLsPerItem`. Whatever imports the file would otherwise offer the item there.
     case websiteNotScoped(itemID: UUID, count: Int)
     /// The item is archived and the format has no archived mark (CXF, CSV): it was written as an active item.
@@ -95,14 +98,17 @@ enum ExportSupport {
     /// survives. Which field stands for which scope is decided here, by deriving each field's host again, never
     /// from a hint. Website fields no scope can come from (URLs the scope policy refused on import) follow.
     ///
-    /// **Nothing here names a host the item is not scoped to.** Whatever reads the file offers the item's secrets on
-    /// every URL written here, so a website field whose URL derives to a host that is not one of the item's scopes
-    /// is not written: the item is not offered there in this app (the person removed the scope, or the field came
-    /// from somewhere that never checked), and an export must not widen that (PRD SEC6, F11.2). Such a field is
-    /// left to the caller to write like any other field, and reported. So is one beyond the number of URLs an
-    /// import considers for one entry, which is not parsed at all.
+    /// **Nothing here names a host that none of the item's scopes covers.** Whatever reads the file offers the item's
+    /// secrets on every URL written here, so a website field whose URL no scope on its host, or on that host's apex,
+    /// covers is left out: the item is not offered there in this app (the person removed the scope or excluded the
+    /// host, or the field came from somewhere that never checked), and an export must not widen that (PRD SEC6, F11.2).
+    /// Such a field is left to the caller to write like any other field, and reported. So is one beyond the number of
+    /// URLs an import considers for one entry, which is not parsed at all. A scope that excludes its own host covers
+    /// nothing, so it gets no URL, and `commonWarnings` says so.
+    ///
+    /// A `www` URL written for its apex's scope gives whatever reads it a scope on the `www` host beside the apex,
+    /// which the apex's scope covered.
     static func websites(of item: Item, report: inout ExportReport) -> (urls: [String], fieldIDs: Set<UUID>) {
-        let scoped = Set(item.scopes.map(\.host))
         var websiteFields: [Field] = []
         var byHost: [String: [Int]] = [:]
         var unscoped = 0
@@ -116,8 +122,7 @@ enum ExportSupport {
                 continue
             }
             parsed += 1
-            if let hosts = ScopeDerivation.websiteHosts(of: field.value) {
-                let own = hosts.filter(scoped.contains)
+            if let own = ScopeDerivation.websiteHosts(of: field.value, among: item.scopes) {
                 guard !own.isEmpty else {
                     unscoped += 1
                     continue
@@ -130,7 +135,7 @@ enum ExportSupport {
         }
         var urls: [String] = []
         var written = Set<Int>()
-        for scope in item.scopes {
+        for scope in item.scopes where ScopeMatcher.coversItsOwnHost(scope) {
             let own = (byHost[scope.host] ?? []).filter { written.insert($0).inserted }
             if own.isEmpty {
                 urls.append(ScopeDerivation.canonicalURL(for: scope))
@@ -181,7 +186,9 @@ enum ExportSupport {
         for scope in item.scopes {
             let restricted = !scope.includeSubdomains && !ScopeDerivation.isAddress(scope.host)
             if restricted || !scope.excludedHosts.isEmpty {
-                report.warnings.append(.scopeRestrictionOmitted(itemID: item.id, host: scope.host))
+                report.warnings.append(
+                    .scopeRestrictionOmitted(
+                        itemID: item.id, host: scope.host, hostExcluded: !ScopeMatcher.coversItsOwnHost(scope)))
             }
         }
         for field in item.fields where field.meta.keys.contains(where: { !InterchangeMeta.all.contains($0) }) {

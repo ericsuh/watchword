@@ -287,9 +287,11 @@ public struct ImportOptions: Hashable, Sendable {
     /// Give an entry whose URL names `www.<apex>` a further scope for `<apex>`, with the same subdomain setting, beside
     /// the `www` one, which is kept (owner decision, 2026-11-16). On by default: a login saved on `www.example.com` is
     /// then offered on `example.com` too, as the person almost always means. The apex must pass `ScopePolicy` (never
-    /// a public suffix: `www.co.uk` adds nothing), only one leading `www` label is removed
-    /// (`ScopeDerivation.apexScope(beside:)`), and each addition is listed in the report (`apexScopeAdded`) so the
-    /// preview can show it. Off, a scope matches exactly the host the source recorded and its subdomains.
+    /// a public suffix: `www.co.uk` adds nothing) and is never a `www` host itself (`www.www.example.com` adds none),
+    /// so however often a file is exported and imported, an item gains no host that none of its scopes covered but the
+    /// apex of a `www` host, once (`ScopeDerivation.apexScope(beside:)`). Each addition is listed in the report
+    /// (`apexScopeAdded`) so the preview can show it. Off, a scope matches exactly the host the source recorded and its
+    /// subdomains.
     public var matchApexOfWWWHosts: Bool
 
     public init(includesTrashed: Bool = false, favoriteTag: String? = "Favorite", matchApexOfWWWHosts: Bool = true) {

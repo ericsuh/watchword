@@ -1129,9 +1129,13 @@ ships.
   area's suite present, no test skipped), so the suite's own run is the `linux` job's. The app-test job has its five
   legs, two of which also build the Release configuration. A small check in a Mac job of its own spends more of a runner
   on starting than on checking.
-- **The nightly jobs.** The long randomised run (`security-nightly.yml`, `long-adversarial`) needs no Apple tool, but it
-  stays on `xcode-27`: its value is hours of randomised merges and envelopes over the primitives that ship (CryptoKit,
-  CommonCrypto, the SDK's SQLite), and a Linux run would exercise BoringSSL and conda's SQLite instead. The fuzz job is
+- **The nightly jobs.** The long randomised run (`security-nightly.yml`) needs no Apple tool. The half whose value is
+  randomised work over the primitives that ship (CryptoKit, CommonCrypto, the SDK's SQLite) stays on `xcode-27`
+  (`long-adversarial`, `mise run test:long --without-sync`), where a Linux run would exercise BoringSSL and conda's
+  SQLite instead. `WatchwordSyncTests`' long suites drive the merge and the engines over fakes, with neither in them,
+  and were four fifths of the run: they are a Linux job (`long-sync`, `--only-sync`), optimised. What macOS no longer
+  covers at nightly depth is the merge and the engines as Apple's compiler builds them, over Apple's Foundation: there
+  they run only at a pull request's depth (`package-tests`). The fuzz job is
   the other way round: on `xcode-27` the toolchain may have no libFuzzer runtime, and `mise-tasks/fuzz` (its probe at
   `:75-80`, its fallback from `:165`) then falls back to replaying seeds with blind mutation, while swift.org's Linux
   toolchains carry libFuzzer. So the nightly has a Linux fuzz job too (`fuzz-linux`, `mise run fuzz --require`),
@@ -1615,5 +1619,6 @@ no reason for a compiler conditional (D8.1); check `Analyze (swift)` on each sli
 - A signed CloudKit test host (the live CloudKit test, `CloudKitTransportTests`, is set up by no task or host).
 - Any production Linux product.
 - Narrowing the macOS package leg to the platform subset, once the Linux job has a record.
-- The nightly long randomised run on Linux as well as macOS (D6 keeps it on macOS, on the primitives that ship).
+- The half of the nightly long run that uses the primitives on Linux as well as macOS (D6 keeps it on macOS, on those
+  that ship).
 - swift-crypto 5.x: a supply-chain decision for the owner (`07-supply-chain.md` §2), not taken here.

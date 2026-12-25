@@ -22,11 +22,11 @@ defaults:
 
 jobs:
   long-adversarial:
-    # Longer randomised runs of the sync/sharing simulations and adversarial suites
-    # (docs/04-test-plan.md §1). WATCHWORD_LONG_TESTS lets tests opt into more iterations.
+    # Longer randomised runs of the adversarial suites and the vault and sharing simulations, over the cryptography and
+    # SQLite that ship (docs/04-test-plan.md §1). WATCHWORD_LONG_TESTS lets tests opt into more iterations.
     name: Long randomised adversarial runs
     runs-on: xcode-27
-    timeout-minutes: 120
+    timeout-minutes: 60
     permissions:
       contents: read
     steps:
@@ -37,11 +37,37 @@ jobs:
         run: .github/scripts/select-xcode.sh 27.0
       - name: Install mise
         run: .github/scripts/install-mise.sh
-      # Replay a failure locally with `mise run test:long --seed <the seed printed in this step>`.
+      # Replay a failure locally with the same command and the seed printed in this step.
       - name: mise run test:long
         env:
           SEED: ${{ github.run_id }}
-        run: mise run test:long --seed "$SEED"
+        run: mise run test:long --without-sync --seed "$SEED"
+
+  long-sync:
+    # The other half: WatchwordSync's exhaustive merge checks and simulations, over fakes, with no cryptography or
+    # SQLite in them, so they need no macOS runner (ADR 0012, D6).
+    name: Long randomised sync runs (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install mise
+        run: .github/scripts/install-mise.sh
+      - name: Install Swift (mise, locked)
+        run: mise install swift
+      - name: Install SQLite (mise, locked)
+        run: mise install conda:libsqlite
+      - name: mise run ci:swift-version
+        run: mise run ci:swift-version
+      # Replay a failure locally with the same command and the seed printed in this step.
+      - name: mise run test:long
+        env:
+          SEED: ${{ github.run_id }}
+        run: mise run test:long --only-sync --seed "$SEED"
 
   fuzz:
     # libFuzzer harnesses for the import parsers, the envelope and sync-object decoders and the

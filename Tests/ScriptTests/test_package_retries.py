@@ -30,6 +30,7 @@ KNOWN_FLAKES = os.path.join(support.ROOT, "mise-tasks", "test", "known-flakes.tx
 KNOWN_FLAKES_MODULE = os.path.join(support.ROOT, "mise-tasks", "test", "known_flakes.py")
 REQUIRED_LIST = os.path.join(support.ROOT, "mise-tasks", "test", "required-suites.txt")
 SUITE_LIST = os.path.join(support.ROOT, "mise-tasks", "test", "adversarial-suites.txt")
+LONG_LIST = os.path.join(support.ROOT, "mise-tasks", "test", "long-suites.txt")
 TODAY = datetime.datetime.now(datetime.timezone.utc).date()
 
 
@@ -72,6 +73,12 @@ def required(location):
     with open(REQUIRED_LIST, encoding="utf-8") as handle:
         lines = [line.split(": ", 1) for line in handle.read().splitlines() if line and not line.startswith("#")]
     return {suite: place.partition(", may skip ")[2].split() for place, suite in lines if place.split(",")[0] == location}
+
+
+def long_suites():
+    """[(half, `<target>.<type>`, display name)] as long-suites.txt lists them."""
+    with open(LONG_LIST, encoding="utf-8") as handle:
+        return [tuple(line.split(" ", 2)) for line in handle.read().splitlines() if line and not line.startswith("#")]
 
 
 def suites_passed(but=()):
@@ -501,7 +508,8 @@ class RequiredSuiteListTests(unittest.TestCase):
 
     SUITE = re.compile(r'@Suite\(\s*"([^"]+)"[^\n]*\)\s*(?:@\w+\s+)*(?:final )?(?:struct|class|actor|enum) (\w+)')
 
-    def sources(self):
+    @staticmethod
+    def sources():
         """(target, file name, text) for each Swift file in Tests/."""
         root = os.path.join(support.ROOT, "Tests")
         for where, _, names in os.walk(root):
@@ -762,15 +770,147 @@ class SkippedAdversarialTestTests(PackageRetryTestCase):
 
 
 class LongTaskTests(support.ScriptTestCase):
-    """`test:long` runs the adversarial target once: a failure there is the task's, with no re-run (CLAUDE.md, "Flaky
-    tests are bugs": a re-run never passes a security test)."""
+    """`test:long` runs each long test once: a failure there is the task's, with no re-run (CLAUDE.md, "Flaky tests are
+    bugs": a re-run never passes a security test). Its two halves are the nightly's two jobs, and hold every suite."""
+
+    RUNNER = "WatchwordSyncTests-test-runner"
+
+    def says(self, result="passed", but=(), system="Darwin"):
+        """What a run of every long and adversarial suite prints, less the suites named in `but`."""
+        with open(SUITE_LIST, encoding="utf-8") as handle:
+            names = [line for line in handle.read().splitlines() if line and not line.startswith("#")]
+        names = ["Adversarial: " + name.replace("darwin: ", "", 1) for name in names
+                 if system == "Darwin" or not name.startswith("darwin: ")]
+        names += [title for _, _, title in long_suites()]
+        lines = [f'✔ Suite "{name}" passed after 0.100 seconds.' for name in names if name not in but]
+        return "\n".join(lines + [f"✔ Test run with 900 tests in 27 suites {result} after 9.000 seconds."])
+
+    def long(self, says=None, status=0, system="Linux", **usage):
+        """The result, and each test run: its program, its arguments and the two knobs it was given."""
+        self.write("says.log", (self.says(system=system) if says is None else says) + "\n")
+        runs_tests = ('printf "%s\\t" "${0##*/}" "$@" >> "$STUB_LOG"\n'
+                      'echo "$WATCHWORD_LONG_TESTS $WATCHWORD_TEST_SEED" >> "$STUB_LOG"\n'
+                      f'cat "$STUB_SAYS"\nexit {status}\n')
+        self.install("uname", f"#!/bin/sh\necho {system}\n")
+        self.install("swift", '#!/bin/sh\ncase "$*" in\n'
+                              '  build*--show-bin-path*) dirname "$0"; exit "${STUB_BIN_PATH:-0}" ;;\n'
+                              '  build*) echo "$*" >> "$STUB_LOG.builds"; exit "${STUB_BUILD:-0}" ;;\nesac\n' + runs_tests)
+        self.install(self.RUNNER, "#!/bin/sh\n" + runs_tests)
+        self.write("swift.log", "")
+        self.write("swift.log.builds", "")
+        result = self.run_process(["bash", self.task_with_plain_swift(LONG_TASK)], STUB_LOG=self.path("swift.log"),
+                                  STUB_SAYS=self.path("says.log"), **usage)
+        runs = [line.split("\t") for line in self.read("swift.log").splitlines()]
+        return result, [run[:-1] for run in runs], [run[-1] for run in runs]
 
     def test_a_failure_fails_the_task_and_nothing_is_re_run(self):
-        self.install("swift", '#!/bin/sh\necho "$*" >> "$STUB_LOG"\necho "Test run with 900 tests failed"\nexit 1\n')
-        self.write("swift.log", "")
-        result = self.run_process(["bash", self.task_with_plain_swift(LONG_TASK)], STUB_LOG=self.path("swift.log"))
+        for half in ("usage_only_sync", "usage_without_sync"):
+            for system in ("Linux", "Darwin"):
+                with self.subTest(half=half, system=system):
+                    result, runs, _ = self.long(self.says("failed"), 1, system, **{half: "true"})
+                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                    self.assertEqual(len(runs), 1)
+
+    def test_without_a_flag_both_halves_run_even_if_the_first_fails(self):
+        result, runs, knobs = self.long(self.says("failed"), 1, usage_seed="1234")
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertEqual(self.read("swift.log"), "test --parallel --filter WatchwordAdversarialTests|LongRunning\n")
+        self.assertEqual(knobs, ["1 1234", "1 1234"])
+        halves = [self.long(**{half: "true"})[1][0] for half in ("usage_without_sync", "usage_only_sync")]
+        self.assertEqual(runs, halves)
+        self.assertEqual(self.long()[0].returncode, 0)
+
+    def test_the_sync_half_is_optimised_and_keeps_its_assertions(self):
+        """On Linux only its own target is built, and its runner started; elsewhere `swift test` does both."""
+        flags = "--scratch-path .build/optimised -Xswiftc -O -Xswiftc -assert-config -Xswiftc Debug"
+        _, (run,), _ = self.long(usage_only_sync="true")
+        self.assertEqual(run[0], self.RUNNER)
+        self.assertEqual(self.read("swift.log.builds"), f"build --target {self.RUNNER} {flags}\n")
+        _, (run,), _ = self.long(usage_only_sync="true", system="Darwin")
+        self.assertEqual(run[0], "swift")
+        self.assertTrue(" ".join(run).endswith(flags), run)
+        _, (run,), _ = self.long(usage_without_sync="true")
+        self.assertNotIn("-Xswiftc", run)
+
+    def test_every_run_is_parallel(self):
+        """The nightly's limits rest on it."""
+        for system in ("Linux", "Darwin"):
+            _, runs, _ = self.long(system=system)
+            self.assertEqual([run.count("--parallel") for run in runs], [1, 1])
+
+    def test_a_sync_half_that_does_not_build_or_cannot_say_where_fails(self):
+        for failure in ("STUB_BUILD", "STUB_BIN_PATH"):
+            with self.subTest(failure=failure):
+                result, runs, _ = self.long(usage_only_sync="true", **{failure: "1"})
+                self.assertEqual((result.returncode, runs), (1, []))
+
+    def test_a_half_that_ran_no_test_fails(self):
+        for says in ("", "Test run with 0 tests in 0 suites passed"):
+            for half in ("usage_only_sync", "usage_without_sync"):
+                with self.subTest(says=says, half=half):
+                    result, _, _ = self.long(says, **{half: "true"})
+                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                    self.assertIn("::error::No long test ran", result.stdout)
+
+    def test_a_half_fails_unless_each_of_its_suites_ran(self):
+        """By name, from the same list the suites in the tree are held to below: some test having run is not enough."""
+        halves = {"sync": "usage_only_sync", "rest": "usage_without_sync"}
+        for half, _, title in long_suites():
+            for other in halves:
+                with self.subTest(suite=title, half=other):
+                    result, _, _ = self.long(self.says(but=[title]), **{halves[other]: "true"})
+                    self.assertEqual(result.returncode, 1 if other == half else 0, result.stdout + result.stderr)
+                    self.assertEqual(f"twice: {title} (" in result.stdout, other == half, result.stdout)
+        result, _, _ = self.long(self.says(but=["Adversarial: sync log"]), usage_without_sync="true")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("::error::Adversarial suite missing: sync log\n", result.stdout)
+
+    def test_a_long_suite_reported_as_failed_fails_its_half_whatever_the_exit_status(self):
+        title = next(title for half, _, title in long_suites() if half == "sync")
+        says = f'✘ Suite "{title}" failed after 0.100 seconds with 1 issue.\n' + self.says(but=[title])
+        result, _, _ = self.long(says, usage_only_sync="true")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(f"::error::Long suite failed: {title} (", result.stdout)
+
+    def test_a_skipped_test_fails_either_half(self):
+        """A suite whose every test is disabled is reported as passed, so the suites' names do not show it."""
+        for half in ("usage_only_sync", "usage_without_sync"):
+            for system in ("Linux", "Darwin"):
+                for line in ('➜ Test "devices converge" skipped: "off"', "➜ Test convergence(_:) skipped."):
+                    with self.subTest(half=half, system=system, line=line):
+                        result, _, _ = self.long(line + "\n" + self.says(system=system), system=system, **{half: "true"})
+                        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                        self.assertIn(f"::error::A test was skipped; the security suite and the long run each run whole "
+                                      f"or fail:\n{line}\n", result.stdout)
+
+    def test_both_flags_at_once_are_refused(self):
+        result, runs, _ = self.long(usage_only_sync="true", usage_without_sync="true")
+        self.assertEqual((result.returncode, runs), (2, []))
+
+    def test_every_long_suite_is_listed_in_the_half_that_runs_it(self):
+        """Against the suites in the tree, so that a new one, in any target, cannot be in neither half, in both, or in
+        one that does not say so. Every long suite is Swift Testing's: the Linux half's runner starts nothing else."""
+        long, adversarial, named = [], [], {}
+        for target, _, text in RequiredSuiteListTests.sources():
+            named.update({f"{target}.{kind}": title for title, kind in RequiredSuiteListTests.SUITE.findall(text)})
+            for kind, inherits in re.findall(r"^ *(?:[\w()]+ )*(?:struct|class|actor|enum) (\w+)([^{]*)", text, re.M):
+                if "LongRunning" in kind:
+                    self.assertNotIn("XCTestCase", inherits, f"{kind}: a long suite is a Swift Testing suite")
+                    long.append(f"{target}.{kind}")
+                elif target == "WatchwordAdversarialTests":
+                    adversarial.append(f"{target}.{kind}")
+        self.assertEqual(sorted((kind, title) for _, kind, title in long_suites()),
+                         sorted((kind, named.get(kind)) for kind in long))
+
+        def selected(run):
+            chosen, left_out = (re.compile(run[run.index(flag) + 1]) if flag in run else None
+                                for flag in ("--filter", "--skip"))
+            return {kind for kind in long + adversarial
+                    if chosen.search(kind + "/test()") and not (left_out and left_out.search(kind + "/test()"))}
+
+        for system in ("Darwin", "Linux"):
+            _, (rest, sync), _ = self.long(system=system)
+            self.assertEqual(selected(sync), {kind for half, kind, _ in long_suites() if half == "sync"})
+            self.assertEqual(selected(rest), {kind for half, kind, _ in long_suites() if half == "rest"} | set(adversarial))
 
 
 class KnownFlakesListTests(support.ScriptTestCase):

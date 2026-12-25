@@ -9,6 +9,13 @@ import WatchwordModel
 /// `co.uk`, `github.io`) is refused. Nothing is repaired on the way: a refused URL stays a URL field.
 public enum ScopeDerivation {
     public static func scope(forURL text: String) -> Result<ServiceScope, ScopeRefusal> {
+        derived(from: text).map(\.scope)
+    }
+
+    /// The scope a URL gives, and the host it was derived from as the matcher takes it.
+    private static func derived(
+        from text: String
+    ) -> Result<(host: NormalizedHost, scope: ServiceScope), ScopeRefusal> {
         // A scheme makes it a URL; anything else must be a bare host, and a path or port then refuses it.
         let kind: ServiceIdentifierKind = text.contains("://") ? .url : .domain
         let host: NormalizedHost
@@ -34,7 +41,7 @@ public enum ScopeDerivation {
             ? ServiceScope(host: host.value, includeSubdomains: false) : ScopePolicy.newScope(forHost: host.value)
         do {
             try ScopePolicy.validate(scope)
-            return .success(scope)
+            return .success((host, scope))
         } catch let error as ScopeValidationError {
             return .failure(.policy(error))
         } catch {
@@ -42,18 +49,27 @@ public enum ScopeDerivation {
         }
     }
 
+    /// `host` without its leading `www` label, or `nil` where it has none, nothing follows it, or what follows is a
+    /// `www` host again (`www.www.example.com`). The one place that takes the label off, so that an apex never has an
+    /// apex: an export names every scope of an item, the added ones too, and a file cannot say which was which.
+    /// Compared on bytes: to `Character`s, `www.` before a combining mark is not `www.`.
+    static func apexHost(of host: String) -> String? {
+        let www = Array("www.".utf8)
+        let bytes = Array(host.utf8)
+        let apex = bytes.dropFirst(www.count)
+        guard bytes.starts(with: www), !apex.isEmpty, !apex.starts(with: www) else { return nil }
+        return String(decoding: apex, as: UTF8.self)
+    }
+
     /// The scope an import adds beside one for `www.<apex>` (`ImportOptions.matchApexOfWWWHosts`, owner decision
     /// 2026-11-16): `<apex>`, with the same subdomain setting, so that an entry saved on a site's `www` host is offered
-    /// on the site itself too. Exactly one leading `www` label is removed, never more: `www.www.example.com` gives
-    /// `www.example.com`, and that is not stripped again. `nil` when the scope is not on a `www` host, when what
-    /// remains is a dotted-decimal address, and when the scope policy refuses it (`www.co.uk` gives nothing: `co.uk`
-    /// is a public suffix).
+    /// on the site itself too. **What is added is never a `www` host itself** (`apexHost(of:)`): `www.www.example.com`
+    /// gives nothing. Were `www.example.com` added there, an export would name it, and the next import would add
+    /// `example.com`: a site nobody saved, one label further each time (PRD F11.2). `nil` too when the scope is not on
+    /// a `www` host, when what remains is a dotted-decimal address, and when the scope policy refuses it (`www.co.uk`
+    /// gives nothing: `co.uk` is a public suffix).
     public static func apexScope(beside scope: ServiceScope) -> ServiceScope? {
-        let www = Array("www.".utf8)
-        let host = Array(scope.host.utf8)
-        guard host.count > www.count, host.starts(with: www) else { return nil }
-        let apex = String(decoding: host.dropFirst(www.count), as: UTF8.self)
-        guard !isAddress(apex) else { return nil }
+        guard let apex = apexHost(of: scope.host), !isAddress(apex) else { return nil }
         let candidate = ServiceScope(host: apex, includeSubdomains: scope.includeSubdomains)
         // Never a public suffix, even as an exact host the policy would accept (`www.github.io` gives nothing).
         guard candidate.host == apex, !PublicSuffix.isPublicSuffix(apex), ScopePolicy.isAcceptable(candidate) else {
@@ -86,15 +102,17 @@ public enum ScopeDerivation {
         host.utf8.allSatisfy { (UInt8(ascii: "0")...UInt8(ascii: "9")).contains($0) || $0 == UInt8(ascii: ".") }
     }
 
-    /// The hosts a URL kept as text can stand for among an item's scopes: the host derived from it, and that host
-    /// without a leading `www.` (the apex scope an import adds beside a `www` one stands for the same URL, and an
-    /// older import derived the apex alone). `nil` for a URL no scope can come from.
-    /// Derived from the text every time it is asked, with the rules an import applies, never read from a hint.
-    static func websiteHosts(of text: String) -> [String]? {
-        guard case .success(let scope) = scope(forURL: text) else { return nil }
-        var hosts = [scope.host]
-        if scope.host.hasPrefix("www.") { hosts.append(String(scope.host.dropFirst(4))) }
-        return hosts
+    /// The hosts among `scopes` a URL kept as text stands for: the host derived from it, and that host's apex
+    /// (`apexHost(of:)`: the apex scope an import adds beside a `www` one stands for the same URL, and an older import
+    /// derived the apex alone), each only where the scope on it covers the URL's own host. A scope for the apex as an
+    /// exact host does not, nor one that excludes the URL's host: the item is not offered where the URL says. Empty for
+    /// a host no scope on either name covers, `nil` for a URL no scope can come from. Derived from the text every time
+    /// it is asked, with the rules an import applies, never read from a hint.
+    static func websiteHosts(of text: String, among scopes: [ServiceScope]) -> [String]? {
+        guard case .success(let (host, _)) = derived(from: text) else { return nil }
+        return [host.value, apexHost(of: host.value)].compactMap { $0 }.filter { name in
+            scopes.contains { $0.host == name && ScopeMatcher.match($0, host: host) != nil }
+        }
     }
 
     /// The URL an export writes for a scope that has no URL of its own on record.

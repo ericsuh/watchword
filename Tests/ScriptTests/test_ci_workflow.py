@@ -181,7 +181,7 @@ class CIWorkflowTests(unittest.TestCase):
                     self.assertEqual(step.get("with", {}).get("persist-credentials"), "false")
             checkouts[name] = len(found)
         self.assertEqual(checkouts, {"ci.yml": 4, "claude-pr.yml": 1, "mac-run.yml": 1, "release.yml": 4,
-                                     "screenshots.yml": 1, "security-nightly.yml": 4})
+                                     "screenshots.yml": 1, "security-nightly.yml": 5})
 
     def test_every_script_test_module_runs_in_one_job(self):
         """test:scripts takes a flag for each half. With a flag in no job a module would run nowhere, and with one in two
@@ -227,6 +227,23 @@ class CIWorkflowTests(unittest.TestCase):
                          [".github/scripts/install-mise.sh", "mise install swift", "mise install conda:libsqlite",
                           "mise run ci:swift-version", "mise run fuzz --require --max-total-time 1800"])
         self.assertNotIn("--require", " ".join(step.get("run", "") for step in jobs["fuzz"]["steps"]))
+
+    def test_the_nightly_runs_both_halves_of_the_long_run_with_one_seed(self):
+        """The half over cryptography and SQLite on the platform whose they are; the other needs no Mac."""
+        jobs = gate.workflow(os.path.join(support.ROOT, ".github", "workflows", "security-nightly.yml"))["jobs"]
+        steps = {key: step for key, job in jobs.items() for step in job["steps"] if "test:long" in step.get("run", "")}
+        self.assertEqual({key: (jobs[key]["runs-on"], step["run"]) for key, step in steps.items()}, {
+            "long-adversarial": ("xcode-27", 'mise run test:long --without-sync --seed "$SEED"'),
+            "long-sync": ("ubuntu-24.04", 'mise run test:long --only-sync --seed "$SEED"')})
+        for key, limit in (("long-adversarial", "60"), ("long-sync", "90")):
+            self.assertEqual(jobs[key]["timeout-minutes"], limit)
+            self.assertEqual(steps[key]["env"], {"SEED": "${{ github.run_id }}"})
+            self.assertNotIn("if", steps[key])
+            for part in [jobs[key], *jobs[key]["steps"]]:
+                self.assertNotIn("continue-on-error", part)
+        self.assertEqual([step["run"] for step in jobs["long-sync"]["steps"] if "run" in step][:4],
+                         [".github/scripts/install-mise.sh", "mise install swift", "mise install conda:libsqlite",
+                          "mise run ci:swift-version"])
 
     def test_nothing_is_built_before_the_dependencies_are_audited(self):
         for job in ("linux", "package-tests"):

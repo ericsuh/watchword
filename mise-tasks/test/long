@@ -1,15 +1,93 @@
 #!/usr/bin/env bash
 #MISE description="Long randomised adversarial runs, as the nightly workflow does (WATCHWORD_LONG_TESTS=1)"
 #USAGE flag "--seed <n>" help="WATCHWORD_TEST_SEED (a UInt64) for this run; omit it for each test's fixed fallback seed. Pass a failing nightly's seed to replay it"
+#USAGE flag "--only-sync" help="Only the long suites of WatchwordSyncTests, built with optimisation: the nightly's Linux job"
+#USAGE flag "--without-sync" help="Everything else, over the platform's own cryptography and SQLite: the nightly's macOS job"
 #
 # docs/04-test-plan.md §1. Tests opt into wider iteration budgets through TestEnvironment. One run and its result: no
 # re-run of a failed test, here above all, where the adversarial target runs with wider budgets and a seed to replay (a
 # re-run never passes an adversarial test, CLAUDE.md "Flaky tests are bugs"; test_package_retries.py holds this).
+#
+# The two flags halve the run by one expression, which one half selects and the other skips, so a long suite added in
+# any target is in exactly one of them. Without a flag both halves run, one after the other. Each half then checks by
+# name that every suite assigned to it ran (long-suites.txt, and adversarial-suites.txt for the half that runs those),
+# and that no test was skipped: a suite whose tests are all disabled is reported as passed.
+#
+# WatchwordSync's suites are hours of set arithmetic over fakes, with no cryptography or SQLite in them, so what they
+# say depends little on the platform: on the compiler and on Foundation, which are not Apple's in the nightly's Linux
+# job. An optimised build makes them four to seven times faster. `-assert-config Debug` keeps `assert` in it, and it has
+# a build directory of its own, because the flags change every object. On Linux only that target is built: `swift test`
+# would optimise every test target first, which takes longer than the tests, and runs none without all. Its runner is
+# started for Swift Testing alone, so a long suite there may not be an XCTestCase (the script tests refuse one).
 set -euo pipefail
+
+if [ "${usage_only_sync:-false}" = true ] && [ "${usage_without_sync:-false}" = true ]; then
+  echo "::error::--only-sync and --without-sync leave nothing to run" >&2
+  exit 2
+fi
 
 export WATCHWORD_LONG_TESTS=1
 if [ -n "${usage_seed:-}" ]; then
   export WATCHWORD_TEST_SEED="$usage_seed"
   echo "WATCHWORD_TEST_SEED=$WATCHWORD_TEST_SEED"
 fi
-bash "$(dirname "${BASH_SOURCE[0]}")/../swift.sh" test --parallel --filter 'WatchwordAdversarialTests|LongRunning'
+
+here="$(dirname "${BASH_SOURCE[0]}")"
+swift="$here/../swift.sh"
+# shellcheck source=adversarial-suites.sh
+source "$here/adversarial-suites.sh"
+log="$(mktemp)"
+trap 'rm -f "$log"' EXIT
+
+# half <sync|rest> <command>: fails if a test does, if none ran, if a suite of that half did not, or if a test was
+# skipped
+half() {
+  local name="$1" status=0
+  shift
+  "$@" 2>&1 | tee "$log" || status=$?
+  if ! grep -Eq 'Test run with [1-9][0-9]* tests?' "$log"; then
+    echo "::error::No long test ran: $*"
+    return 1
+  fi
+  long_suites_ran "$name" || status=1
+  if [ "$name" = rest ]; then check_adversarial_suites "$log" || status=1; fi
+  no_skipped_tests "$log" || status=1
+  return "$status"
+}
+
+long_suites_ran() { # long_suites_ran <sync|rest>: every suite long-suites.txt assigns to that half ran, once
+  local half suite title result missing=0
+  while read -r half suite title; do
+    [ "$half" = "$1" ] || continue
+    result=0
+    suite_result "$log" "$title" || result=$?
+    case "$result" in
+      0) ;;
+      4) echo "::error::Long suite failed: $title ($suite)"; missing=1 ;;
+      *) echo "::error::Long suite missing, skipped or reported twice: $title ($suite)"; missing=1 ;;
+    esac
+  done < "$here/long-suites.txt"
+  return "$missing"
+}
+
+sync_half() {
+  local sync='^WatchwordSyncTests\..*LongRunning' bin
+  local optimised=(--scratch-path .build/optimised -Xswiftc -O -Xswiftc -assert-config -Xswiftc Debug)
+  if [ "$(uname -s)" != Linux ]; then
+    half sync bash "$swift" test --parallel --filter "$sync" "${optimised[@]}"
+    return
+  fi
+  bash "$swift" build --target WatchwordSyncTests-test-runner "${optimised[@]}" || return 1
+  bin="$(bash "$swift" build --show-bin-path "${optimised[@]}")" || return 1
+  half sync "$bin/WatchwordSyncTests-test-runner" --testing-library swift-testing --parallel --filter "$sync"
+}
+
+status=0
+if [ "${usage_only_sync:-false}" != true ]; then
+  half rest bash "$swift" test --parallel --filter 'WatchwordAdversarialTests|LongRunning' --skip '^WatchwordSyncTests\.' \
+    || status=1
+fi
+if [ "${usage_without_sync:-false}" != true ]; then
+  sync_half || status=1
+fi
+exit "$status"

@@ -113,7 +113,7 @@ session with an older snapshot when it runs the script by hand (§4).
 | --- | --- | --- |
 | `BASH_DEFAULT_TIMEOUT_MS` | `600000` | A cold `swift build` or a full `swift test` run exceeds the 2-minute default, and Claude then has to shepherd a backgrounded command. |
 | `BASH_MAX_TIMEOUT_MS` | `1800000` | Headroom for `WATCHWORD_LONG_TESTS=1` runs. |
-| `WATCHWORD_TEST_SEED` | *(optional)* | Pin the SplitMix64 `SeededGenerator` when reproducing a nightly failure. |
+| `WATCHWORD_TEST_SEED` | *(optional)* | Pin the SplitMix64 `SeededGenerator` when reproducing a nightly failure, on that night's commit. |
 
 Set no `MISE_DISABLE_TOOLS`, and remove one from an earlier setup: `mise.toml` says which platform each tool is for,
 and one that names `swift` makes `ci:swift-version` fail and `mise install swift` ignore the lock. The setup script ignores it.

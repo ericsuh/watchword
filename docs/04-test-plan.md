@@ -11,7 +11,7 @@ explicitly, not just its happy path.
 | Unit and property tests for pure modules | Swift Testing (parameterised tests, tags) | `swift test`, on Linux in every CI run and on macOS in every run whose Mac jobs run (§7) | < 2 min |
 | Legacy-style and `XCTestCase`-based tests (measure blocks, expectations, UI tests) | XCTest | `swift test` (package) and `xcodebuild test` (apps) | < 5 min |
 | Scenario / integration tests against `VaultSession` with in-memory ports | Swift Testing | as above | < 3 min |
-| Multi-client sync and sharing simulations | Swift Testing | as above (short), and nightly (long, randomised) | 2 min / 30 min |
+| Multi-client sync and sharing simulations | Swift Testing | as above (short), and nightly (long, randomised; the sync suites on Linux, the rest on macOS, §7) | 2 min / 30 min |
 | Adversarial security suite | Swift Testing, suites named `Adversarial…`, tag `.adversarial` | on Linux a step of its own in the `linux` job, in every CI run; on macOS part of the package job's `mise run test`, in every run whose Mac jobs run (§7) | < 3 min |
 | App UI tests | XCUITest | `xcodebuild test` on macOS and the iOS simulator, in every CI run whose Mac jobs run (§7) | < 15 min |
 | Real Keychain round trip | Swift Testing in an app-hosted unit-test bundle (`WatchwordKeychainTests`) | signed, locally on a Mac (`mise run app:test-keychain --team <ID>`); unentitled in CI, where it skips | < 1 min |
@@ -1565,9 +1565,15 @@ session"):
   sets, a repeat with nothing to repeat, a run past the declared lengths, a block that cannot end), every
   prefix of valid streams, and seeded random damage.
 - `www` hosts (owner decision, 2026-11-16): `www.example.com` gains `example.com` beside it, with the same
-  subdomain setting, and the report says so; `www.co.uk`, `www.github.io`, `www.1.2.3.4` and `wwwexample.com`
-  gain nothing; `www.www.example.com` gains `www.example.com` and nothing more; an apex the entry lists itself is
-  not an addition; opting out (`matchApexOfWWWHosts: false`) keeps exactly the recorded host; a merge into an
+  subdomain setting, and the report says so; `www.co.uk`, `www.github.io`, `www.1.2.3.4`, `wwwexample.com`
+  and `www.www.example.com` gain nothing, so exporting and importing again, in each format, adds no host that no scope
+  covered (`importingAnExportAddsNoHost`, with a `www` URL past the number an import considers,
+  `importingAnyExportAddsNoHost`, which the nightly widens, and the seeds of the `password-csv`, `1pux` and `cxf` fuzz
+  targets), and an item for a `www` host alone gains its apex once (`apexOfAWWWOnlyItem`); a website is written as one,
+  or kept as one by a merge, only where a scope covers its host (`websiteOfAnUncoveredWWWHost`,
+  `websiteOfAScopeThatExcludesIt`), and a scope that excludes its own host is in no export
+  (`scopeThatExcludesItsHost`, `scopeThatCoversItsHost`); an apex the entry lists itself
+  is not an addition; opting out (`matchApexOfWWWHosts: false`) keeps exactly the recorded host; a merge into an
   item scoped `www.example.com` offers `example.com` as a choice and never adds it unasked (`ImportMappingTests`);
   every apex a random URL yields passes the scope policy (`importedScopesPassPolicy`, and the `host` fuzz target).
 - CSV: formula payloads (and values with an apostrophe already in front) imported, exported and imported
@@ -1882,16 +1888,16 @@ selected by `WATCHWORD_FUZZ_TARGET`: `csv`, `password-csv`, `inflate`, `zip`, `1
 import's scope derivation), `otpauth`, `passkey` and `archive` (`AccountArchive.parse`, everything checked before a key
 is derived; its seed is the archive an independent implementation wrote), and since ADR 0010 a sixteenth,
 `sharing-code` (what a vault sharing code session reads from the camera, a keyboard or the board: `ScannedSharingCode`,
-`FingerprintCode`, typed numbers and codes, and the three board messages, each held to its one spelling). Each target runs a parser over arbitrary bytes and then checks
-what must hold of anything it accepted (a CSV file re-reads as itself, an export re-imports and names no
-host that no exported item was scoped to, an inflated
-stream is within its caps, every imported scope passes `ScopePolicy`, every one-time-password and passkey
-field decodes, an accepted envelope serialises to its own bytes); a broken invariant traps, which is a
-finding. `mise run fuzz` builds it with `-sanitize=fuzzer`, splits its time budget between the targets,
-reads the committed seeds in `Fuzz/Corpus/<target>` and writes findings to `artifacts/`. Built without the
-sanitiser the same executable replays inputs (`WatchwordFuzz replay <target> <file>`), which reproduces a
-finding on any toolchain, and mutates a corpus blindly; the task falls back to that, with a warning, where
-the toolchain has no libFuzzer runtime (`--require` fails instead).
+`FingerprintCode`, typed numbers and codes, and the three board messages, each held to its one spelling). Each target
+runs a parser over arbitrary bytes and then checks what must hold of anything it accepted (a CSV file re-reads as
+itself, an export re-imports and names no host that no scope of the exported items covered, the items' `www` scopes also
+taken away and the others narrowed to one host or to exclude every `www` host, an inflated stream is within its caps,
+every imported scope passes `ScopePolicy`, every one-time-password and passkey field decodes, an accepted envelope
+serialises to its own bytes); a broken invariant traps, which is a finding. `mise run fuzz` builds it with
+`-sanitize=fuzzer`, splits its time budget between the targets, reads the committed seeds in `Fuzz/Corpus/<target>` and
+writes findings to `artifacts/`. Built without the sanitiser the same executable replays inputs (`WatchwordFuzz replay
+<target> <file>`), which reproduces a finding on any toolchain, and mutates a corpus blindly; the task falls back to
+that, with a warning, where the toolchain has no libFuzzer runtime (`--require` fails instead).
 
 The time budget is a bound on the run, in both modes: `mise run fuzz --max-total-time <T>` ends within `T` plus the
 builds plus a bounded overrun a target, whatever the runner's speed. Each target stops at its share of `T` by a clock,
@@ -2479,7 +2485,27 @@ last scheduled or dispatched run of `main` to have passed. Every Sunday a schedu
 - `security-nightly.yml`: scheduled fuzzing, long randomised sync simulations and the action pinning audit again
   [`fuzz`, `test:long`, `audit:actions`]. The fuzzing runs twice: on macOS against what ships, where Xcode's toolchain
   may have no libFuzzer and the task then mutates blindly, and on Linux (`fuzz-linux`), coverage-guided, with
-  `--require` so that it fails rather than fall back.
+  `--require` so that it fails rather than fall back. The long run is two jobs with one seed, the run's ID. Every long
+  suite runs in exactly one of them, and each is expected to end within half its limit, so that a slow runner or a
+  grown test shows in the times before it stops the job:
+  - `long-adversarial` (macOS, `test:long --without-sync`): the adversarial target, the vault simulation and the
+    membership forks, over the cryptography and SQLite that ship. On `xcode-27` they took 12 minutes on 2026-12-21,
+    after 6 of build; the slowest of each on the nights measured come to 21 minutes together. The limit is 60.
+  - `long-sync` (Linux, `test:long --only-sync`): the merge's exhaustive histories and laws and the sync simulations, over
+    fakes. Not covered at this depth: the merge and the engines as Apple's compiler builds them, over Apple's
+    Foundation, which run only at a pull request's depth, in `package-tests`. Unoptimised, on a macOS runner, they took
+    80 to 106 minutes, and the one job there was reached its limit of 120 on five nights in December 2026. They are
+    built with `-O` (assertions kept): on one Linux machine the longest exhaustive check then took a quarter of the time
+    and the simulations a seventh. That check, `twoDevicesInConflict`, is one serial test and takes about 10 minutes
+    there, and the whole half took 28 on that machine's four cores while they were shared with other work, so the job is
+    expected to take 20 to 35 minutes with its build. The limit is 90.
+
+  Each half fails unless every suite assigned to it ran, by name (`mise-tasks/test/long-suites.txt`, and
+  `adversarial-suites.txt` for the first), and if any test was skipped: a suite whose tests are all disabled is reported
+  as passed. `test_package_retries.py` holds that list to every long suite in the tree and each half's filter to its
+  lines, and refuses a long XCTest class, which the Linux half's runner would not start; `test_ci_workflow.py` holds the
+  jobs to the two halves and their limits. A seed replays on the commit of the night it comes from: which values a test
+  draws from it is the test's code (the AutoFill harness adds it to a seed of its own).
 - Mutation checks are not a CI job: a fix names the mutants its tests must kill (`CLAUDE.md`, "Fixes"), and they are run
   with `mise run test:mutate <mutants.json>` [`test:mutate`], each in a copy of HEAD in a private directory of the
   user's cache, never by editing a checkout (a run interrupted mid-mutant once left a mutant in a real worktree). Every

@@ -230,7 +230,6 @@ public enum DuplicateDetector {
         var result = existing
         result.scopes += additions.scopes.filter { choices.hosts.contains($0.host) }
         result.fields += additions.signInFields.filter { choices.fieldIDs.contains($0.id) }.map(asField)
-        let scoped = Set(result.scopes.map(\.host))
         // As many URLs are parsed as an import parses for one entry; one beyond that is a link.
         var derivations = 0
         for field in additions.urlFields where choices.fieldIDs.contains(field.id) {
@@ -240,7 +239,7 @@ public enum DuplicateDetector {
                 if derivations < InterchangeLimits.standard.maximumURLsPerItem {
                     derivations += 1
                     standsForScope =
-                        ScopeDerivation.websiteHosts(of: field.value)?.contains(where: scoped.contains) ?? false
+                        ScopeDerivation.websiteHosts(of: field.value, among: result.scopes)?.isEmpty == false
                 }
                 if !standsForScope { added.meta[InterchangeMeta.sourceType] = nil }
             }

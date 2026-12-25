@@ -58,11 +58,10 @@ suite_result() { # suite_result <log> <display name>: 0 passed, once; 1 no pass;
     }' "$1"
 }
 
-# For `test:adversarial`: no test of the security suite may be skipped. A suite whose every test is disabled is
+# For `test:adversarial` and `test:long`: no test of theirs may be skipped. A suite whose every test is disabled is
 # still reported as passed, so the suite lines above do not see it; Swift Testing reports each such test as
-# `<symbol> Test <name> skipped`, with the reason if one was given. (The form is from Swift Testing's source, not
-# from a run: no test here is disabled to look at.) A title that merely ends in the word is not that line: the name
-# before it must close with `"` or `)`.
+# `<symbol> Test <name> skipped`, with the reason if one was given. A title that merely ends in the word is not that
+# line: the name before it must close with `"` or `)`.
 no_skipped_tests() { # no_skipped_tests <log>
   local skipped
   skipped=$(LC_ALL=C awk '
@@ -73,7 +72,7 @@ no_skipped_tests() { # no_skipped_tests <log>
       if (line ~ /^[^[:alnum:]"]*Test .*[")] skipped(\.|: ".*")$/) print line
     }' "$1")
   if [ -n "$skipped" ]; then
-    echo "::error::An adversarial test was skipped; the security suite runs whole or the run fails:"
+    echo "::error::A test was skipped; the security suite and the long run each run whole or fail:"
     echo "$skipped"
     return 1
   fi

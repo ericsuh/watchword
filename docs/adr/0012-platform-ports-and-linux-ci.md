@@ -55,8 +55,9 @@ nor been shown unnecessary.
 - **"Apple", not "macOS", services.** The module also ships in the iOS app and the AutoFill extensions.
 - **The Linux module is for tests only.** Real services that run on Linux live in the common module.
 - **mise's SQLite is for Linux only.** Apple builds keep the system SQLite, which is what ships.
-- **The nightly randomised run stays on macOS**, though it needs no Mac: its value is hours spent on the cryptography
-  and SQLite that ship.
+- **The nightly randomised run stays on macOS where it uses the cryptography and SQLite that ship**, though it needs no
+  Mac: that is its value. The sync module's long suites use neither, and run on Linux; built by Apple's
+  compiler, over Apple's Foundation, that module is tested at a pull request's depth only.
 - **The common services are not core.** They read and write files and databases; the core stays pure logic that could
   be ported to Lean or verified Rust.
 - **Secure memory, cryptography and Foundation's value types are used directly, not injected.** Putting key buffers or
