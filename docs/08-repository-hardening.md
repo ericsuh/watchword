@@ -32,12 +32,12 @@ Steps 1–7 are safe to run with PR #1 open. Step 8 (signatures) is the one to d
 
 ## 1. Make the default token read-only and allow only GitHub-owned actions
 
-The highest-value pair, and it pairs directly with the SHA pinning in `07-supply-chain.md` §3.1.
-With `setup-xcode` removed, the actions in use are `actions/checkout` and `actions/upload-artifact`,
-both GitHub-owned, plus one exception: `anthropics/claude-code-action` in `claude-pr.yml`
-(`07-supply-chain.md` §3.2), a composite action that itself runs `oven-sh/setup-bun`. Both are
-allowed by name at the SHAs the workflow and the action pin; nothing else third-party may run, and a
-workflow naming anything else fails to start.
+The highest-value pair, and it pairs directly with the SHA pinning in `07-supply-chain.md` §3.1. With `setup-xcode`
+removed, the actions in use are `actions/checkout`, `actions/upload-artifact`, `actions/download-artifact` and
+`actions/attest`, all GitHub-owned, plus one exception: `anthropics/claude-code-action` in `claude-pr.yml`
+(`07-supply-chain.md` §3.2), a composite action that itself runs `oven-sh/setup-bun`. Both are allowed by name at the
+SHAs the workflow and the action pin; nothing else third-party may run, and a workflow naming anything else fails to
+start.
 
 ```sh
 # Default GITHUB_TOKEN is read-only; workflows cannot approve PRs.
@@ -92,10 +92,11 @@ as passing while one that never reports blocks the merge.
 
 ### 1.2 The `staging` environment
 
-`claude-pr.yml` holds the repository's one secret (`07-supply-chain.md` §3.2), and its `authorize` job cannot be what
-protects it: on three of its four triggers GitHub runs the pull request's own copy of the workflow, and any workflow on
-a branch of this repository may name `environment: staging`. What decides who reads the secret is the environment.
-Nothing in the tree creates it or shows how it is set, so it is created here and printed in step 9.
+`claude-pr.yml` holds the one secret a pull request's workflow can ask for (`07-supply-chain.md` §3.2), and its
+`authorize` job cannot be what protects it: on three of its four triggers GitHub runs the pull request's own copy of the
+workflow, and any workflow on a branch of this repository may name `environment: staging`. What decides who reads the
+secret is the environment. Nothing in the tree creates it or shows how it is set, so it is created here and printed in
+step 9.
 
 ```sh
 # The secret lives in the environment and nowhere else. A repository secret of either name would be readable by
@@ -597,31 +598,64 @@ On a solo repo this is documentation and routing, not enforcement — see the no
 
 ## 7. Protect release tags
 
-The classic tag-protection endpoint (`/repos/{owner}/{repo}/tags/protection`) is deprecated;
-rulesets replace it. This prevents a published release tag from being **moved or deleted** while
-still letting you create new ones.
+Two rulesets on the tags `v*`, because a bypass counts for a whole ruleset:
+
+| Ruleset | Rules | Bypass |
+| --- | --- | --- |
+| Who may create one | `creation` | the owner alone |
+| What stays as it is | `update`, `deletion`, `non_fast_forward` | nobody |
+
+`creation` is what keeps an account that can only write from starting a release. `update` refuses moving a tag, also
+forward to a descendant of its commit, which `non_fast_forward` alone lets through
+([GitHub](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets)).
+
+Look first. This prints every ruleset on tags, whatever its name:
 
 ```sh
-gh api -X POST repos/ericsuh/watchword/rulesets --input - <<'JSON'
-{
-  "name": "Protect release tags",
-  "target": "tag",
-  "enforcement": "active",
-  "conditions": {
-    "ref_name": { "include": ["refs/tags/v*"], "exclude": [] }
-  },
-  "rules": [
-    { "type": "deletion" },
-    { "type": "non_fast_forward" }
-  ],
-  "bypass_actors": []
+tag_rulesets() {
+  for id in $(gh api repos/ericsuh/watchword/rulesets --jq '.[] | select(.target == "tag") | .id'); do
+    gh api "repos/ericsuh/watchword/rulesets/$id" --jq '{id, name, enforcement, tags: .conditions.ref_name,
+      rules: [.rules[].type], bypass_actors, you: .current_user_can_bypass}'
+  done
 }
-JSON
+tag_rulesets
 ```
 
-A moved release tag is how a reviewed commit gets swapped for an unreviewed one after the fact,
-which is exactly what the build-provenance attestation in `07-supply-chain.md` §4 is meant to
-make detectable.
+On 2026-12-24 there was one, for `refs/tags/v*`, with all four rules. From there, **in this order**, so that creating a
+tag is restricted throughout:
+
+1. Add the second ruleset. Nobody can pass it by.
+
+   ```sh
+   gh api -X POST repos/ericsuh/watchword/rulesets --input - <<'JSON'
+   {
+     "name": "v* tags stay as they are", "target": "tag", "enforcement": "active",
+     "conditions": { "ref_name": { "include": ["refs/tags/v*"], "exclude": [] } },
+     "rules": [{ "type": "update" }, { "type": "deletion" }, { "type": "non_fast_forward" }],
+     "bypass_actors": []
+   }
+   JSON
+   ```
+
+2. Make the ruleset that was there about creation alone, with you as its one bypass. Put in its `id` from the list. (If
+   the list was empty, use `-X POST repos/ericsuh/watchword/rulesets` instead.)
+
+   ```sh
+   owner_id=$(gh api users/ericsuh --jq .id)
+   gh api -X PUT repos/ericsuh/watchword/rulesets/ID --input - <<JSON
+   {
+     "name": "v* tags are the owner's to create", "target": "tag", "enforcement": "active",
+     "conditions": { "ref_name": { "include": ["refs/tags/v*"], "exclude": [] } },
+     "rules": [{ "type": "creation" }],
+     "bypass_actors": [{ "actor_id": $owner_id, "actor_type": "User", "bypass_mode": "always" }]
+   }
+   JSON
+   ```
+
+   If GitHub refuses a bypass of type `User` (not tried here), nothing has changed. Do it on the ruleset's page: leave
+   only **Restrict creations** ticked and add **Repository admin** to the bypass list, which here is you alone.
+3. Check, signed in as yourself: `tag_rulesets` again. `you` must be `always` for the ruleset with `creation`, or your
+   first tag will be refused, and `never` for the other.
 
 ## 8. Require signed commits — last, and only after steps 2 and the PR #1 note
 
@@ -650,7 +684,7 @@ gh api repos/ericsuh/watchword/actions/permissions --jq '{enabled, allowed_actio
 gh api repos/ericsuh/watchword/actions/permissions/selected-actions
 gh api repos/ericsuh/watchword/actions/permissions/workflow
 
-echo "— staging environment (the one secret; step 1.2) —"
+echo "— staging environment (step 1.2) —"
 gh api repos/ericsuh/watchword/environments/staging \
   --jq '{reviewers: [.protection_rules[] | select(.type == "required_reviewers") | .reviewers[].reviewer.login],
          self_review_prevented: [.protection_rules[] | select(.type == "required_reviewers") | .prevent_self_review],
@@ -659,6 +693,16 @@ gh api repos/ericsuh/watchword/environments/staging/deployment-branch-policies \
   --jq '[.branch_policies[] | {name, type}]'
 gh api repos/ericsuh/watchword/environments/staging/secrets --jq '[.secrets[].name]'
 gh api repos/ericsuh/watchword/actions/secrets --jq '[.secrets[].name]'
+
+echo "— release environment (step 10) —"
+gh api repos/ericsuh/watchword/environments/release \
+  --jq '{reviewers: [.protection_rules[] | select(.type == "required_reviewers") | .reviewers[].reviewer.login],
+         branch_policy: .deployment_branch_policy, can_admins_bypass}'
+gh api repos/ericsuh/watchword/environments/release/deployment-branch-policies \
+  --jq '[.branch_policies[] | {name, type}]'
+gh api repos/ericsuh/watchword/environments/release/secrets --jq '[.secrets[].name]'
+gh api repos/ericsuh/watchword/actions/variables --jq '[.variables[].name]'
+gh api repos/ericsuh/watchword/immutable-releases --jq .enabled
 
 echo "— security features —"
 gh api repos/ericsuh/watchword --jq '.security_and_analysis'
@@ -669,13 +713,14 @@ gh api repos/ericsuh/watchword/code-scanning/default-setup \
 
 echo "— rulesets —"
 gh api repos/ericsuh/watchword/rulesets --jq '.[] | {name, target, enforcement}'
+tag_rulesets   # the function of step 7
 ```
 
 Expected: one context, `Required checks`, with `strict: true`, `admins: true`, no force-push, no deletions,
 `allowed_actions: "selected"` with `github_owned_allowed: true` and `patterns_allowed` holding exactly the two
 SHA-pinned entries above,
 `default_workflow_permissions: "read"`, secret scanning and push protection `enabled`, code
-scanning `configured` for `["swift"]`, and one active tag ruleset.
+scanning `configured` for `["swift"]`, and the two active tag rulesets of step 7.
 
 For `staging`: `reviewers: ["ericsuh"]` (an empty list means anyone who can push a branch can run a job that reads
 the secret), `branch_policy` with `custom_branch_policies: true` and `protected_branches: false`, exactly the two
@@ -683,8 +728,250 @@ policies `main` and `refs/pull/*/merge`, one environment secret (`CLAUDE_CODE_OA
 and an empty list of repository secrets. A 404 on the first command means the environment was never created with
 rules: GitHub makes an unprotected one the first time a workflow names it.
 
+For `release`: `reviewers: ["ericsuh"]`, the one policy `v*` of type `tag`, the eleven secrets of step 10.5 and the
+repository variable `APPLE_TEAM_ID`, and `true` for immutable releases (a 404 means they are off). `can_admins_bypass`
+must not be `true`. It is not in GitHub's published schema, so `null` means only that GitHub did not say: look at the
+page. Of the tag rulesets, the one with `creation` has you as its only `bypass_actors` and says `"you": "always"`; the
+one with `update`, `deletion` and `non_fast_forward` has none and says `never`. GitHub shows `bypass_actors` only to an
+account that can change the ruleset.
+
 One context is correct only while `Analyze (swift)` stays advisory (step 3.1). If that decision
 is revisited, this sentence is the second place to update.
+
+## 10. Releases: certificates, the `release` environment, and how to release
+
+`release.yml` signs and ships a version when a tag `v1.2.3` is pushed (`07-supply-chain.md` §4.1, ADR 0013). Steps 10.1
+to 10.5 are done once, in this order, and need the Apple Developer Program's Account Holder. No key ever belongs in a
+chat, a commit or a command's arguments: the commands below read each from a file or ask for it.
+
+> Not run here: there was no Apple account to try them with. Where a page of Apple's or GitHub's says it, it is linked;
+> the rest is marked.
+
+### 10.1 Apple's developer website: identifiers
+
+In [Certificates, Identifiers & Profiles](https://developer.apple.com/account/resources), under Identifiers:
+
+1. An App Group `group.com.ericsuh.Watchword`. (The Mac app's group begins with the team ID and is not registered.)
+2. An App ID `com.ericsuh.Watchword` and an App ID `com.ericsuh.Watchword.AutoFill`, explicit, both with **App Groups**
+   (the group above) and **AutoFill Credential Provider**.
+
+Apple lists all of these for Developer ID as well as for the App Store
+([capabilities on macOS](https://developer.apple.com/help/account/reference/supported-capabilities-macos/)).
+
+### 10.2 Two certificates
+
+Each on a Mac, from a certificate signing request made in Keychain Access:
+
+1. **Developer ID Application**, for the Mac app. Only the Account Holder can make one
+   ([steps](https://developer.apple.com/help/account/certificates/create-developer-id-certificates)).
+2. **Apple Distribution**, for TestFlight.
+
+Then in Keychain Access, under My Certificates, export each alone, with its private key, as a `.p12` with a long random
+password of its own. Keep both files and passwords somewhere safe and offline, or delete them once 10.5 is done and make
+new certificates when they are next needed. Anyone who has the first can ship software as you, and revoking it stops
+every installed copy of the app from starting ([Apple](https://developer.apple.com/support/developer-id/)).
+
+### 10.3 Four profiles
+
+Under Profiles, all under Distribution, each naming the certificate from 10.2:
+
+| Secret | Kind | App ID |
+| --- | --- | --- |
+| `IOS_APP_PROFILE` | App Store Connect ([steps](https://developer.apple.com/help/account/provisioning-profiles/create-an-app-store-provisioning-profile)) | `com.ericsuh.Watchword` |
+| `IOS_AUTOFILL_PROFILE` | App Store Connect | `com.ericsuh.Watchword.AutoFill` |
+| `MAC_APP_PROFILE` | Developer ID | `com.ericsuh.Watchword` |
+| `MAC_AUTOFILL_PROFILE` | Developer ID | `com.ericsuh.Watchword.AutoFill` |
+
+A new certificate, or a capability changed on an App ID, needs new profiles.
+
+### 10.4 App Store Connect, and the environment
+
+1. In App Store Connect, [add the
+   app](https://developer.apple.com/help/app-store-connect/create-an-app-record/add-a-new-app) with the bundle ID
+   `com.ericsuh.Watchword`, for iOS.
+2. Under Users and Access, Integrations, App Store Connect API, make a **team** key: an individual key cannot be used to
+   notarise
+   ([Apple](https://developer.apple.com/documentation/appstoreconnectapi/creating-api-keys-for-app-store-connect-api)).
+   Give it the role Developer, the least one that [may upload
+   builds](https://developer.apple.com/help/app-store-connect/manage-builds/upload-builds). If something is refused with
+   it, try App Manager. Its `.p8` file can be downloaded once.
+3. Create the environment, with the owner as its reviewer and the tags `v*` alone:
+
+```sh
+owner_id=$(gh api users/ericsuh --jq .id)
+gh api -X PUT repos/ericsuh/watchword/environments/release --input - <<JSON
+{
+  "wait_timer": 0,
+  "prevent_self_review": false,
+  "reviewers": [{ "type": "User", "id": $owner_id }],
+  "deployment_branch_policy": { "protected_branches": false, "custom_branch_policies": true }
+}
+JSON
+gh api -X POST repos/ericsuh/watchword/environments/release/deployment-branch-policies -f name='v*' -f type=tag
+```
+
+4. **In the browser**, Settings, Environments, `release`: clear **Allow administrators to bypass configured protection
+   rules** and save. It is on by default
+   ([GitHub](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments)). Look at
+   the box again whenever the command above has been run: whether it changes the box is not documented.
+5. Turn on [immutable
+   releases](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases), **before the
+   first release**: they protect only releases published afterwards. Without them, anyone with write access can replace
+   the files of a published release. Its title, its notes and which one is "latest" can be changed all the same.
+
+   ```sh
+   gh api -X PUT repos/ericsuh/watchword/immutable-releases
+   gh api repos/ericsuh/watchword/immutable-releases --jq .enabled   # true
+   ```
+
+6. Set up both tag rulesets (step 7), if that is not done yet.
+
+### 10.5 The secrets
+
+Secrets of the environment, never of the repository. Use your own file names:
+
+```sh
+in_release() { gh secret set "$1" --repo ericsuh/watchword --env release; }   # reads the value from standard input
+base64 < DeveloperID.p12     | in_release DEVELOPER_ID_P12
+base64 < Distribution.p12    | in_release DISTRIBUTION_P12
+base64 < IosApp.mobileprovision        | in_release IOS_APP_PROFILE
+base64 < IosAutoFill.mobileprovision   | in_release IOS_AUTOFILL_PROFILE
+base64 < MacApp.provisionprofile       | in_release MAC_APP_PROFILE
+base64 < MacAutoFill.provisionprofile  | in_release MAC_AUTOFILL_PROFILE
+in_release ASC_KEY_P8 < AuthKey_XXXXXXXXXX.p8     # the file as it is, not base64
+
+# These four ask for the value.
+for name in DEVELOPER_ID_P12_PASSWORD DISTRIBUTION_P12_PASSWORD ASC_KEY_ID ASC_ISSUER_ID; do
+  gh secret set "$name" --repo ericsuh/watchword --env release
+done
+
+# Not a secret, and a variable of the repository, because the jobs that build need it too: the ten-character team ID.
+gh variable set APPLE_TEAM_ID --repo ericsuh/watchword --body XXXXXXXXXX
+```
+
+Before the first release, try everything that needs no key: dispatch `mac-run.yml` with the gate `app:archive`, once for
+`macos` and once for `ios` (`09-cloud-sessions.md` §5). For iOS it also prints `altool`'s help and fails if that does
+not define, for an upload, an option the upload is given.
+
+Two questions are the owner's to answer, and nothing in the repository answers them:
+
+- **Export compliance.** App Store Connect asks of each build whether it uses encryption that is not exempt, until
+  `ITSAppUsesNonExemptEncryption` in the Info.plist says so. The build waits in TestFlight for the answer. Apple's
+  guidance: [the documentation it
+  needs](https://developer.apple.com/help/app-store-connect/reference/export-compliance-documentation-for-encryption)
+  and [the key](https://developer.apple.com/documentation/security/complying-with-encryption-export-regulations). A fact
+  that bears on it: the shipped apps use CryptoKit, CommonCrypto and Security.framework, all part of the system.
+- **The icon.** `Apps/Shared/Assets.xcassets` holds a placeholder. To replace it, put your pictures in its `AppIcon`
+  set **under the same names** (`icon-16.png` to `icon-1024.png`, square, 8-bit RGB with no transparency), and delete
+  `mise-tasks/app/placeholder-icon.py` and the one test that runs it, `PlaceholderIconTests` in
+  `Tests/ScriptTests/test_app_icon.py`. The other test there checks any icon: keep it.
+
+This project has no privacy manifest of its own: a search of its sources finds none of the interfaces for which Apple
+[requires a reason](https://developer.apple.com/documentation/bundleresources/describing-use-of-required-reason-api).
+swift-crypto brings one, which declares nothing. If Apple disagrees, it says so in an e-mail about the upload.
+
+### 10.6 How to release
+
+Once, on your own computer, make a clone that you use for nothing else, and beside it a copy of the script that shows
+you what you are about to sign. Take the script by a commit's hash, never by the name of a branch. The first time that
+is the commit that added `release.yml`: copy its hash from its page on GitHub.
+
+```sh
+gh auth status                  # has to name ericsuh, not the account that writes the code
+mkdir ~/watchword-release && cd ~/watchword-release
+gh repo clone ericsuh/watchword clone -- --no-checkout && cd clone
+git show <hash>:.github/scripts/review-release.sh > ../review
+cat -v ../review                # read this copy: it is what you will trust
+chmod +x ../review
+```
+
+When a release holds a newer version, the script says so at its end, with the command that takes it.
+
+1. Choose a commit of `main` whose `Required checks` are green, and tag it. The three numbers become the version, and
+   each release needs a higher one than every release before it. For the newest commit, in `~/watchword-release/clone`:
+
+   ```sh
+   git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+   git push origin refs/remotes/origin/main:refs/tags/v0.2.0
+   ```
+
+   The long names matter: a plain `origin/main` can be a tag somebody else made, and git takes that first.
+2. Wait for the two build jobs. GitHub then asks for an approval for `release`, once for the Mac app and once for the
+   iOS app if they are not ready together.
+3. **Before approving, read what will be signed.** Anything merged to `main` since the last release goes out under your
+   name, merged by you or by whoever held a token that can write. Nothing after you looks. In the same clone:
+
+   ```sh
+   ../review v0.2.0 | less -+S
+   ```
+
+   - **Find the word.** The first line gives a word that is new each time. Only lines that begin with `===` and that
+     word are the script's own. Read on to the one that says `The end`; without it you have not seen everything.
+   - **Look through the list of changed files.** `Bin` marks one that git does not take for text, with its size: icons,
+     and samples under `Fuzz/`. Reject the run if there is one you do not expect, source code above all.
+   - **Read all of the rest**, whoever a change says it is from. Read what is outside `docs/` and `Tests/` line by line:
+     it is the app, or it runs while the app is built. Text that is not plain ASCII is shown as `M-` codes, so that
+     nothing can hide in it.
+   - **If it ends in `REJECT`, reject the run**: it changes nothing, is not on `main`, lacks a release you approved, or
+     has no run at the commit you tagged.
+   - **If it ends in `STOPPED`**, nothing is known yet. Usually GitHub shows no approval of yours for a tag, and it says
+     why. `NO RUN` is normal for a tag pushed more than 90 days ago, because GitHub deletes runs then. For a younger one
+     it is a warning sign: find out who deleted the run before you go on. Then answer with `--since` and the last tag in
+     `../approved`, the list described below. A wrong answer hides changes, such as a fault that was mended and brought
+     back. If the script names a newer tag that came out and is not in your list, if the list is lost, or if you are not
+     sure, this is always right, and shows every file:
+
+     ```sh
+     ../review v0.2.0 --since nothing | less -+S
+     ```
+   - Approve on the page it names at the end, and on no other. **As soon as you have approved one of the apps, write it
+     down**: GitHub forgets it after 90 days, and nobody else can write this file. Delete a line you wrote by mistake.
+
+     ```sh
+     date '+%F v0.2.0' >> ../approved
+     ```
+
+   **The first release** shows every file: about 119,000 lines outside `docs/` and `Tests/`. Read at least these whole,
+   in this order:
+
+   1. what builds it, 8,500 lines: `.github/`, `mise.toml`, `mise.lock`, `mise-tasks/app/`,
+      `mise-tasks/system-sqlite.sh`, `Package.swift`, `Package.resolved`, `Sources/CSQLite` and `Apps/project.yml`;
+   2. what reaches the network, the Keychain or other apps, 15,500: `Sources/WatchwordHygiene/HTTPClient.swift`, which
+      names the hosts the app may ask, `Sources/WatchwordPlatform`, `WatchwordAutoFill` and `Apps/`;
+   3. what holds the keys and unlocks, 18,900: `Sources/SecureMemory`, `WatchwordCrypto`, and in `WatchwordKit` the
+      files `VaultSession*.swift`.
+
+   **Once you approve, none of it is shown again**, so nobody will have looked at what you left out. Keep a list of it,
+   and read it later. That holds from the first approval: if you approve the Mac app and then reject the iOS app, the
+   next comparison still starts at this release.
+
+   If something is not right, reject the run. Nothing has been signed.
+4. The Mac app appears under Releases with its checksum. `README.md` has the command that checks where it was built. The
+   iOS build appears in TestFlight, where it needs the export answer above and a group of testers.
+
+### 10.7 When a job fails
+
+A failed job's last lines say why. Nothing is published by halves: a release appears only with both its files.
+
+| What failed | What to do |
+| --- | --- |
+| `Check the commit`: checks not finished | Re-run the failed job when they have. |
+| `Check the commit`: a release whose tag is not a version | Somebody who can write made it. Find out who, delete that release, then re-run the failed job. |
+| `Check the commit`: anything else | Do what it says. A tag on the wrong commit cannot be moved (step 7): use the next number. |
+| A build job | Re-run it if a runner or the network failed. Otherwise fix it on `main` and tag the next number. |
+| `Sign and notarise`: a secret, certificate or profile | Correct the secret it names (10.5), then re-run the failed jobs. |
+| `Sign and notarise`: not accepted | The notary's own log is printed above the error. A fix to the app needs a new tag. |
+| `Upload the iOS app`: not listed, or still processing | Re-run that job. It uploads nothing App Store Connect already has. |
+| `Upload the iOS app`: `INVALID` or `FAILED` | Apple's reason comes by e-mail. Fix what it names and tag the next number, also if only a new build number is needed: a published version is not built twice. |
+| `Publish`: not immutable | The release is out, but its files can be replaced. Turn the setting on (10.4) and ship the next number. |
+| `Publish`: the release was not created | If the tag has no release, delete any draft it left and re-run the job. |
+
+A re-run uses the tag's commit and its copy of the workflow. Unsigned and signed zips are kept for seven days; after
+that, re-run all jobs, or tag the next number if the Mac app is already out.
+
+**If a key may have leaked**: revoke the App Store Connect key first (Users and Access, Integrations), since that costs
+nothing but a new key. Revoke the certificate next, knowing what 10.2 says about installed copies. Then replace the
+secrets.
 
 ## Optional: Dependabot for action pins
 

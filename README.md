@@ -52,6 +52,23 @@ mise run app:screenshots                   # a picture of every major screen, in
 mise tasks                                 # everything else; `mise run <task> --help` for flags
 ```
 
+## Checking a download
+
+A release's Mac app is signed with Developer ID and notarised, which macOS checks when you open it. To check also that
+this repository's release workflow made the zip, from the commit its tag names, run this where the zip is, with the
+[GitHub CLI](https://cli.github.com) signed in:
+
+```sh
+version=0.2.0   # the one you downloaded
+commit=$(gh api "repos/ericsuh/watchword/commits/tags/v$version" --jq .sha) &&
+  gh attestation verify "Watchword-$version.zip" --repo ericsuh/watchword \
+    --signer-workflow ericsuh/watchword/.github/workflows/release.yml \
+    --source-ref "refs/tags/v$version" --source-digest "$commit"
+```
+
+Use this command, not one from a release's notes: anyone who can write to this repository can edit those, though not the
+files. What it does and does not show is in [docs/07-supply-chain.md](docs/07-supply-chain.md) §4.1.
+
 ## Passkey AAGUID
 
 Watchword's passkeys carry the AAGUID `5B0C7A3E-9D41-4F6C-A2B8-3E1F7C0D9A54`

@@ -62,7 +62,7 @@ to it in full and each bump is reviewed accordingly. `CryptoExtras`, which compi
   `Package.resolved` inside the generated project for a local package whose dependencies are
   remote, and the first version of this check, which read that file, failed closed on every app
   job. So the evidence is the sources themselves. Every `xcodebuild` call in `app:build`,
-  `app:test`, `app:release` and `app:test-keychain` (and in `pick-simulator.sh`) is given one
+  `app:test`, `app:release`, `app:archive` and `app:test-keychain` (and in `pick-simulator.sh`) is given one
   `-clonedSourcePackagesDirPath`, `.build/app-source-packages`, which makes each dependency a git
   working copy under `checkouts/` there. The tasks have Xcode resolve first
   (`xcodebuild -resolvePackageDependencies`) and stop, before anything is compiled, unless
@@ -105,16 +105,20 @@ to it in full and each bump is reviewed accordingly. `CryptoExtras`, which compi
   to the list in the same pull request. Adding a setting or target type is therefore an edit to
   that list, visible in review, like a dependency.
 - **[enforced]** `.github/scripts/assert-unsafe-confined.sh` (the `scripts` job, and the Mac package job) fails on
-  unsafe constructs, `@unchecked`, or underscored attributes outside `Sources/SecureMemory`, on
-  hand-bound foreign symbols (`@_silgen_name`, `@_cdecl`, `@_extern`) anywhere, and on symlinks or
-  non-Swift files under `Sources/`, but for `Sources/CSQLite`'s module map and one-line header, which it holds to
-  their exact bytes. `Tests/` holds Swift, and Python in `Tests/ScriptTests`; `Fuzz/` its manifest, Swift and corpus
-  data; and no file git tracks or would add, wherever it is, has the name of C, assembly, a module map or a binary
-  library (one that git ignores is seen only under `Sources/`, `Tests/` and `Fuzz/Sources`). `CSQLite` and `SQLite3` may
-  be named in no Swift code, tests included, but on the three lines of `SQLiteConnection.swift` that import them, which
-  shuts out `@_exported`. No test cancels itself (`Test.cancel`), which the run's xUnit files would call passed. The
-  match is on text, not on parsed Swift. It is a tripwire for a
-  malicious or careless contribution (milestone-1 review finding R1), with review as the backstop.
+  unsafe constructs, `@unchecked`, or underscored attributes outside `Sources/SecureMemory`, on hand-bound foreign
+  symbols (`@_silgen_name`, `@_cdecl`, `@_extern`) anywhere, and on non-Swift files under `Sources/`, but for
+  `Sources/CSQLite`'s module map and one-line header, which it holds to their exact bytes. `Tests/` holds Swift, and
+  Python in `Tests/ScriptTests`; `Fuzz/` its manifest, Swift and corpus data; and no file git tracks or would add,
+  wherever it is, has the name of C, assembly, a module map or a binary library (one that git ignores is seen only under
+  `Sources/`, `Tests/` and `Fuzz/Sources`). `CSQLite` and `SQLite3` may be named in no Swift code, tests included, but
+  on the three lines of `SQLiteConnection.swift` that import them, which shuts out `@_exported`. No test cancels itself
+  (`Test.cancel`), which the run's xUnit files would call passed. No symbolic link or submodule may be committed
+  anywhere: with `mise.toml` a link into `docs/`, the build could change where nobody looks for it. Nor may two paths
+  that differ in capitals alone, which a Mac's disk takes for one: `apps/x.swift` would be built and not be scanned.
+  Under `Apps/` only `.swift` files, `project.yml` and the app icon's set (its PNG pictures and two `Contents.json`,
+  each by its whole name) may be committed, as plain files and none executable, and a picture has to begin as a PNG
+  does. The match on code is on text, not on parsed Swift. It is a tripwire for a malicious or careless contribution
+  (milestone-1 review finding R1), with review as the backstop.
 - **[enforced]** The libFuzzer harness is a package of its own, `Fuzz/`, which depends on this repository by
   path; the root `Package.swift` does not mention it, so nothing in it can be linked into an app. libFuzzer
   calls a C function with a pointer and a length, which is the one thing outside `SecureMemory` that must name
@@ -201,6 +205,8 @@ comment:
 ```
 actions/checkout              v7.0.1   -> 3d3c42e5aac5ba805825da76410c181273ba90b1
 actions/upload-artifact       v7.0.2   -> cf430e030ddbb5b0abf93d22962f4752f3646cd9
+actions/download-artifact     v8.0.2   -> 9000827ccba6bdab643e8b6fd33ac0654aef8333
+actions/attest                v4.2.1   -> 508db95dd578ae2727ebd6217d5ba78e4fbda05d
 anthropics/claude-code-action v1.0.263 -> 8041f1d17e0e7d2f2cfe35002962e9f26237c0bb
 ```
 
@@ -239,9 +245,11 @@ at run time, so that download is trusted the way the runner image is (§3.3).
 
 ### 3.2 Token and secret exposure (T5)
 
-- **[done]** `permissions: contents: read` at workflow level and repeated per job. No job needs
+- **[done]** `permissions: contents: read` at workflow level and repeated per job. On a pull request no job needs
   write access, except the Claude job in `claude-pr.yml` and the comment job in `screenshots.yml`
-  (both below), each `pull-requests: write` and nothing more.
+  (both below), each `pull-requests: write` and nothing more. `release.yml` runs on a version tag only. Its `publish`
+  job has `contents: write` and its `attest` job `id-token: write` and `attestations: write`; neither checks anything
+  out or sees a secret (§4.1).
 - **[done]** `ci.yml`'s `required` job (`Required checks`, the one check branch protection names) is one of two jobs in
   that workflow with more than `contents: read` (the other, `plan`, is next): it adds `actions: read`, which is what
   lets its token list the jobs of its own run attempt (`GET …/actions/runs/{run_id}/attempts/{attempt}/jobs`). It needs
@@ -302,7 +310,7 @@ at run time, so that download is trusted the way the runner image is (§3.3).
   prompt-influenced input fails loudly instead of running the wrong thing or passing without testing.
 - **[done]** `claude-pr.yml` runs Claude Code on pull requests: a review when an admin opens one
   ready for review or marks it ready, and an answer when an admin writes `@claude` in a PR comment,
-  review or review comment. It is the one workflow that holds a secret (`ANTHROPIC_API_KEY` or
+  review or review comment. It is the one workflow a pull request can start that holds a secret (`ANTHROPIC_API_KEY` or
   `CLAUDE_CODE_OAUTH_TOKEN`) and a token that can write, and its `issue_comment` trigger runs the
   default branch's copy with secrets even when the pull request comes from a fork. Its controls:
   - **Admins only, on the trigger where this file decides.** A separate `authorize` job, read-only
@@ -560,20 +568,24 @@ at run time, so that download is trusted the way the runner image is (§3.3).
   mise in `install-mise.sh`, tools through `mise lock` for that tool alone. The job still has `contents: read` and no
   secrets, and no token is passed to mise, so a bad artifact could at worst falsify that job's own
   result.
-- **mise in every job.** **[accepted]** Every CI step past checkout and Xcode selection is now
-  `mise run <task>` (`mise.toml`, `mise-tasks/`), so a failure reproduces locally with the same
-  command. That puts mise in the trust base of every job, not only `app-tests`: the same pinned
-  release, installed by `install-mise.sh` (macOS arm64, and linux x64 for the Linux jobs, whose digest is the one
-  `cloud-setup.sh` already pins; `mise run audit:mise-pins` fails if the two scripts ever disagree, on every pull
-  request since review finding Z104: it used to run in no workflow, only in a local `mise run audit`). The same script
-  writes mise's CI settings to `$GITHUB_ENV`, so every job gets them from one place. Auto-install is off
-  (`MISE_TASK_RUN_AUTO_INSTALL=0`), so a job downloads no tool it does not name; only `app-tests` (XcodeGen), and
-  `linux` and the nightly's `fuzz-linux` (Swift and SQLite) install one. The residual is the one above: mise as its
-  maintainers built it, with `contents: read` and no secrets in reach. The task scripts are repository files, reviewed
-  like the workflow steps they replaced.
+- **mise in every job.** **[accepted]** Every CI step past checkout and Xcode selection is now `mise run <task>`
+  (`mise.toml`, `mise-tasks/`), so a failure reproduces locally with the same command. That puts mise in the trust base
+  of every job, not only `app-tests`: the same pinned release, installed by `install-mise.sh` (macOS arm64, and linux
+  x64 for the Linux jobs, whose digest is the one `cloud-setup.sh` already pins; `mise run audit:mise-pins` fails if the
+  two scripts ever disagree, on every pull request since review finding Z104: it used to run in no workflow, only in a
+  local `mise run audit`). mise would also read a dozen other files as
+  [configuration](https://mise.jdx.dev/configuration.html) or [tasks](https://mise.jdx.dev/tasks/file-tasks.html)
+  (`.tool-versions`, `.config/mise/conf.d/`, `mise.<env>.toml`), so the same audit refuses every tracked path that could
+  be one, but `mise.toml`, `mise.lock` and `mise-tasks/`. `install-mise.sh` writes mise's CI settings to `$GITHUB_ENV`,
+  so every job gets them from one place. Auto-install is off (`MISE_TASK_RUN_AUTO_INSTALL=0`), so a job downloads no
+  tool it does not name; only the jobs that build the apps (XcodeGen: `app-tests`, `mac-run.yml`, `screenshots.yml` and
+  `release.yml`'s build jobs), and `linux` and the nightly's `fuzz-linux` (Swift and SQLite) install one. The residual
+  is the one above: mise as its maintainers built it, with `contents: read` and no secrets in reach. The task scripts
+  are repository files, reviewed like the workflow steps they replaced.
 - **The runner image itself** is a large trust base (Xcode, Homebrew, preinstalled tooling) that we
   do not control. Accepted: the alternative is self-hosted runners, which trade this for a
-  machine we would have to secure ourselves. Revisit if the project ever signs releases in CI.
+  machine we would have to secure ourselves. Since `release.yml` (§4.1) it includes the signing keys: a compromised
+  image could take them from the job that signs. That job runs nothing of ours but one script, and lasts minutes.
   Since 2026-12-10 that is one image: every macOS job runs on `xcode-27` with Xcode 27.0, the only supported toolchain
   (Swift 6.4; both manifests declare `swift-tools-version: 6.2`, see §3.4). The Xcode 16.4 leg on `macos-15`, and
   with it a second image and Xcode, was dropped by the owner's decision.
@@ -630,15 +642,128 @@ in an order that does not lock you out, are in `08-repository-hardening.md`:
   force-push; no deletion.
 - Require signed commits on `main`, so a push with stolen credentials is distinguishable.
 - Restrict who may edit `.github/` (a CODEOWNERS entry), because a workflow edit is code execution.
-- Tag protection on release tags, with two-person review.
-- Release provenance: build from a tagged commit and attach an attestation
-  (`actions/attest-build-provenance`, pinned), so a binary can be traced to a reviewed commit.
-- Signing keys (T6): Developer ID and App Store Connect API keys live in a dedicated Environment
-  with required reviewers, or better, in a hardware-backed keychain used only for release builds —
-  never in a secret readable by a PR-triggered workflow.
+- Tag protection on release tags: the owner alone creates one, and nobody moves or deletes one
+  (`08-repository-hardening.md` §7).
+- The environment `release`, which holds the signing keys (T6) and which §4.1 rests on (`08-repository-hardening.md`
+  §10.4).
 - Secret scanning and push protection enabled.
 - **[done]** CodeQL code scanning enabled via default setup (§3.4). Whether `Analyze (swift)`
   joins the required-check list is an open choice, recorded in `08-repository-hardening.md` §3.1.
+
+### 4.1 Signed releases (T6)
+
+`release.yml` runs when a tag `v*` is pushed (ADR 0013). Its rule:
+
+> A build that carries the owner's signature is made only from a commit that is on `main` and whose `Required checks`
+> passed, under a version above every published one, only after the owner approves that run, and the signing material is
+> readable only by the steps that sign or upload, in a job that holds no write token. The job that can write a release
+> holds no signing material and runs no repository code. A run that cannot prove any of this ends before a secret is
+> read. Once published, a version's tag and files do not change.
+>
+> The approver compares it with the newest commit they approved, established by what only the owner can write. Nothing a
+> write-role account can create (a release, "latest", a branch, a tag outside `v*`, a pull request's title or author)
+> chooses it. Anything uncertain stops and asks them, and a comparison that rests on their answer says so.
+
+Four things outside the workflow's file complete it. `08-repository-hardening.md` sets each up:
+
+- **Who may create a tag `v*`: the owner alone**, by a tag ruleset with the rule `creation` and the owner as its only
+  bypass. A second ruleset refuses to move or delete one, for everybody (§7).
+- **What the approver reads** (§10.6): every line that changed since the last release *they approved*, shown by a copy
+  of `review-release.sh` kept outside the repository. A tag runs its own commit's copy of `release.yml`, so a green
+  `check` alone establishes nothing. The script takes the tags `v*` and `main` as GitHub lists them, and the commits by
+  their hash. It requires the tag's commit to be on `main` and to have one run of `release.yml`.
+  - The baseline is the newest release whose run has the owner's approval in GitHub's record, which nobody else can
+    make. A newer tag without an approval stops the script until the owner answers for it, from a list of their own. It
+    does not fall back to an older release by itself, because that can show *less*: a fault that one release mended and
+    this one brings back is no change at all since the release before both. With no release approved, or an owner who is
+    not sure (`--since nothing`), every file is shown.
+  - **The record can be gone.** A write account can delete a run, and GitHub deletes a public repository's runs after 90
+    days, or fewer if its settings say so
+    ([GitHub](https://github.com/github/docs/blob/main/data/reusables/actions/about-artifact-log-retention.md), read
+    2026-12-24; this repository's setting is unverified). So a missing run is a warning sign only for a younger release.
+    The script cannot tell the age, since a write account can choose a commit's dates, and says so. The owner's answer
+    stands in for a run that is gone, never against one that is there and shows a rejection or no approval.
+  - Nothing in the commit or in the owner's git settings chooses how it is shown: a moved file is shown whole, a binary
+    one as text, and neither `.gitattributes` nor a control character hides a line. The script's own lines carry a
+    random word, so no file can imitate them.
+- **What cannot be replaced**: the files of a published release and its tag, by [immutable
+  releases](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases) (§10.4). The
+  same page says that the title and notes can still be edited, and so can which release is "latest". So neither is
+  evidence of anything.
+- **What a downloader can check.** Gatekeeper shows Apple's notarisation and the Developer ID signature, which is the
+  evidence of the owner's approval. The attestation is evidence of where the zip came from, and only the command in
+  `README.md` asks the whole question: with `--repo` alone an attestation of any workflow on any branch passes. The
+  release's notes point to it, and hold no command of their own because they can be edited. It shows that a run of the
+  `release.yml` at that tag, on that commit, stated this file's digest. It does not show that the commit is on `main`,
+  that anyone approved it, or that the workflow at that commit was the reviewed one.
+
+**[enforced]** by the workflow, and tested as it is in the file (`Tests/ScriptTests/test_release_workflow.py`,
+`test_distribute.py`):
+
+- **The commit.** `check` refuses a tag that is not `vMAJOR.MINOR.PATCH`, a commit that is not `main`'s or an ancestor
+  of it, and one whose newest run of `ci.yml` on `main` (push, dispatch or schedule) does not hold one job `Required
+  checks` that succeeded. It reads that run's jobs, never the commit's checks, so a check of the same name from another
+  app or workflow is not looked at. A run that left the Mac jobs out counts, because its `Required checks` shows that
+  the same tree passed them (`08-repository-hardening.md` §5). A request that fails, or a listing that is not whole,
+  ends the run.
+- **The version.** `check` refuses one that is not above every published release's, number by number, so an old version
+  with a known fault cannot be shipped again as the newest. A release whose tag is not a version is named and ends the
+  run, so an account that can write can stop every release with one called `foo` until the owner deletes it. It fails
+  closed. A release that was deleted counts no longer, so a version below it is let through. GitHub lists drafts only to
+  a token that can write, so `check` sees none; one was never published.
+- **The environment.** `check` also refuses to go on unless `release` has the repository's owner as its one reviewer
+  and admits the tags `v*` alone. GitHub makes an unprotected environment the first time a workflow names one that does
+  not exist.
+- **Who sees a key.** `sign-macos` and `upload-ios` alone are in the environment, and each secret is in the environment
+  of one step. They run on a machine of their own, compile nothing and install nothing. `distribute.py` takes the
+  secrets out of its environment before it starts a program, writes none to disk until the app has passed its checks,
+  keeps their files at mode 0600 in one directory of mode 0700, and removes that however it ends; an `always()` step
+  does it again.
+- **What is signed.** The zip whose SHA-256 the build job gave. Its entries are checked before one is written: plain
+  files and directories inside `Watchword.app`, no link, special file or mode, no path that leaves it, no two names a
+  Mac would take for one, and a bounded number and size. It must hold one app with the version, build number, team's
+  groups and icon asked for, and exactly two executables. Each profile must be the team's, for that bundle, of the right
+  kind, unexpired and holding that very certificate, byte for byte. Each signature is read back, on the Mac again after stapling: whole, by
+  that certificate's kind and team, with the hardened runtime and a timestamp, and claiming exactly the entitlements in
+  `distribute.py`, which a test holds equal to `Apps/project.yml`. The app that ships is also read as `app:release`
+  reads its builds, by the same function: no Debug-only marker, and no SQLite but the system's. For
+  that, each architecture is taken out of each binary and read alone, and one that was not read fails the check.
+- **What is printed.** What a tool prints is searched for the secrets, and no line of it, nor a path from the zip, can
+  be read as a workflow command.
+- **What is published.** The zip whose SHA-256 the signing job gave, if the tag still names the checked commit.
+  `gh release create` refuses a tag that has a release, uploads to a draft and then publishes it, and nothing in the
+  workflow edits or overwrites one. `publish` then reads the release back and ends in red if GitHub does not call it
+  immutable: after the fact, because reading the setting itself takes `Administration`, which no workflow's token has.
+- **Provenance.** `attest` makes the attestation above, with `actions/attest`, which `actions/attest-build-provenance`
+  is now a wrapper of.
+
+**What it rests on, and what is open:**
+
+- **[planned]** The environment is the boundary: a changed `release.yml` in a tagged commit can leave `check` out, and
+  cannot approve itself. So the reviewer, the tag rule, "no bypass for administrators", the two rulesets and immutable
+  releases have to be set, and none of them shows in the tree. GitHub's published schema of an environment does not
+  mention the bypass, though Google's client library reads one, `can_admins_bypass`. `check` refuses when that field is
+  there and not `false`, and says so when it is absent.
+- **[accepted]** A stolen token of a write account can merge to `main`: its pull requests need green checks and nobody's
+  review. It cannot tag, approve or read a key. But what it merged is in the next release unless the owner sees it when
+  approving (§10.6). That reading is the only control, and a careful attacker writes a change that reads well.
+- **[accepted]** The version is compared once, when `check` runs. An approval can come days later, or to a re-run, so an
+  older run that still waits can ship after a newer one. `review-release.sh` rejects it once the newer is approved, and
+  nothing else does.
+- **[accepted]** What the owner approves without reading it is not shown again: the next comparison starts there. That
+  weighs most on the first release, which is too long to read whole (§10.6).
+- **[accepted]** One person holds it all: whoever has the owner's GitHub session can push, approve and sign.
+- **[accepted]** A leaked Developer ID certificate has to be revoked, and Apple then stops every copy signed with it
+  from starting ([Apple](https://developer.apple.com/support/developer-id/)).
+- **[accepted]** `security` takes the certificate's password as an argument, where other processes of the machine can
+  read it. That is one reason the job runs nothing else.
+- **Unproven.** Both apps' unsigned builds have passed on a Mac, with `mac-run.yml`'s `app:archive` gate, which for iOS
+  also finds in `altool`'s help the options the upload is given. Nothing after them has been run: the stand-ins show
+  what the scripts decide, not that Apple's tools and services answer as documented. Not seen yet in particular: the
+  certificate that `security` reads back being the bytes a profile holds, App Store Connect accepting an `.ipa`
+  made by hand, the filters of its `/v1/builds`, a re-run reading an artifact of an earlier attempt, what the release's
+  `immutable` field says just after publishing, and that GitHub names a tag's run after the tag (if it does not,
+  `review-release.sh` rejects every run).
 
 ## 5. Developer machines (T7)
 
@@ -657,6 +782,6 @@ in an order that does not lock you out, are in `08-repository-hardening.md`:
 | Decision | Why it is open |
 | --- | --- |
 | Full Public Suffix List vs. the embedded subset | The full list is a recurring third-party data dependency with a refresh obligation (T4). The subset covers the realistic cases with no update process. Needs an ADR before milestone 5. |
-| Self-hosted runners | Would shrink the runner trust base but add a machine to secure. Only worth it if releases are ever built in CI. |
+| Self-hosted runners | Would shrink the runner trust base but add a machine to secure. Since releases are signed in CI (§4.1), a Mac of the owner's for the signing jobs alone is the case worth weighing. |
 | Reproducible builds | Would let a second party verify a release binary against source. Expensive on Apple platforms; worth re-examining at 1.0. |
 | Rust core behind a generated binding | ADR 0001 defers it. Note that it would *add* supply-chain surface (crates, `cargo`, the FFI shim), which belongs in that ADR's trade-off. |

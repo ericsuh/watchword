@@ -2323,13 +2323,37 @@ last scheduled or dispatched run of `main` to have passed. Every Sunday a schedu
   `WatchwordKeychainTests` bundle, unentitled, so it compiles and its round trip skips; the signed
   run is local only (`app:test-keychain`, §6.2), because CI has no provisioning profile.
 - The Release configuration, a step of two `app-tests` legs: both apps, macOS and the iOS simulator, in the
-  configuration nothing else compiles. The task fails on a build error and then if the app bundle or its embedded
-  AutoFill extension contains the text of a Debug-only UI-test facility (`--uitest`, `WATCHWORD_UITEST_PASSWORD`, the
-  Settings section and the "Lock now" button): the evidence that the `--uitest` switch of §5 does not ship. Each marker
-  must still be in the sources, and a script test holds that each is used only inside `#if DEBUG`. The same search must
-  find one literal the app always compiles in (the positive control), or it has shown nothing. It fails too unless the
-  app loads SQLite and only the system's (`otool -L`, ADR 0012)
-  [`app:release macos`, `app:release ios`].
+  configuration nothing else compiles before a release. The task fails on a build error and then if the app bundle or
+  its embedded AutoFill extension contains the text of a Debug-only UI-test facility (`--uitest`,
+  `WATCHWORD_UITEST_PASSWORD`, the Settings section and the "Lock now" button): the evidence that the `--uitest` switch
+  of §5 does not ship. Each marker must still be in the sources, and a script test holds that each is used only inside
+  `#if DEBUG`. The same search must find one literal the app always compiles in (the positive control), or it has shown
+  nothing. It fails too unless the app itself loads SQLite, and it and its extension only the system's (ADR 0012). Each
+  architecture is taken out of each binary and read alone; the script tests' `otool` shows one half of a universal
+  binary whatever it is told, as LLVM's does [`app:release macos`, `app:release ios`].
+- `release.yml`, on a version tag (ADR 0013): its two inline steps run as they are in the file against a stand-in `gh`
+  (a tag that is malformed, moved or not on `main`; checks red, absent, unfinished or another workflow's; a version not
+  above every release; an environment with a reviewer besides the owner, another rule or a bypass; a digest that does
+  not match; a release that exists, or that GitHub does not call immutable), and the file is held to its shape: which
+  job has which permission, environment, secret and checkout [`Tests/ScriptTests/test_release_workflow.py`]. The command
+  in `README.md` asks for the workflow, the tag and the commit, and never without a commit [same file].
+  `review-release.sh`, which the owner reads before approving, runs on a real repository that an account with write
+  access has worked on: a release called `zzz` on the same commit, a rejected version, a deleted run that would hide a
+  revert, branches and tags called like `main`, `origin/main` or the last version, `.gitattributes`, control characters
+  and settings of the owner's that would hide a line, every changed path in exactly one part, and each case that has to
+  end in `REJECT` or `STOPPED`, with what each such message tells the owner and the one answer it offers, and the
+  owner's answer refused where GitHub shows a rejection or a run without an approval [`test_review_release.py`].
+  `distribute.py` runs against stand-ins for Apple's tools and App Store Connect, `openssl` aside, which is real: a
+  missing or wrong secret, a key written before the app has passed, a zip with an entry that is not a plain file of the
+  app, a profile or certificate that does not fit, an entitlement or executable too many, a signature that codesign
+  reports otherwise than asked, every command written out, a rejected notarisation, an upload that fails with exit
+  status 0, removal of the material after each failure, and no secret and no workflow command in any output
+  [`test_distribute.py`]. `app:archive` runs against a stand-in `xcodebuild`, and refuses a Debug-only marker or another
+  SQLite as `app:release` does [`test_app_tasks.py`]. The placeholder icon is compared with what its script writes
+  [`test_app_icon.py`], the one set of files besides Swift and the spec that `audit:unsafe` admits under `Apps/`, by
+  whole name, as plain files and PNGs. The same audit refuses a link or submodule anywhere, and two paths that differ in
+  capitals alone [`test_unsafe_tripwire.py`]. `audit:mise-pins` refuses every other place mise would take configuration
+  or a task from [`test_audit_tasks.py`]. None of it shows that Apple's tools behave as the stand-ins do.
 - `security-nightly.yml`: scheduled fuzzing, long randomised sync simulations and the action pinning audit again
   [`fuzz`, `test:long`, `audit:actions`]. The fuzzing runs twice: on macOS against what ships, where Xcode's toolchain
   may have no libFuzzer and the task then mutates blindly, and on Linux (`fuzz-linux`), coverage-guided, with

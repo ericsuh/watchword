@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+#MISE description="Build the unsigned Release app a version of Watchword is signed from, check it, and zip it (release.yml's build jobs)"
+#MISE depends=["app:generate"]
+#USAGE arg "<platform>" help="Which app to build" {
+#USAGE   choices "ios" "macos"
+#USAGE }
+#USAGE flag "--version <version>" default="0.0.1" help="The marketing version (CFBundleShortVersionString): MAJOR.MINOR.PATCH"
+#USAGE flag "--build <number>" default="1" help="The build number (CFBundleVersion): one to three integers separated by dots"
+#USAGE flag "--team <id>" default="DRYRUN0000" help="The Apple team ID the app's group identifiers begin with. The default is no team's, for a dry run"
+#
+# Nothing here is signed or needs a secret, so it runs in a job that has none (docs/07-supply-chain.md §4.1), and
+# `mise run ci:gate app:archive --platform=…` on a Mac runner is a dry run of everything before the signing. For iOS it
+# also asks `altool`, which will upload the app, whether an upload takes the options it will be given.
+#
+# The archive is what `xcodebuild archive` makes for a device, not the simulator. Without a signature Xcode has no team
+# to put in `$(TeamIdentifierPrefix)` and `$(AppIdentifierPrefix)`, and the app reads two identifiers built from them
+# out of its Info.plist, so those two settings are given here. distribute.py then checks what came out: the Info.plists,
+# the icon, and that the app holds two executables and no other code. It writes
+# .build/app-archive/<platform>/Watchword-<platform>-unsigned.zip, whose SHA-256 is the output `sha256` in a workflow.
+set -euo pipefail
+# shellcheck source=packages.sh
+source "$(dirname "${BASH_SOURCE[0]}")/packages.sh"
+# shellcheck source=release-inspection.sh
+source "$(dirname "${BASH_SOURCE[0]}")/release-inspection.sh"
+distribute="$(dirname "${BASH_SOURCE[0]}")/distribute.py"
+expected=(--version "$usage_version" --build "$usage_build" --team "$usage_team")
+
+check_markers_are_current
+python3 -I -B "$distribute" check-request "${expected[@]}"
+if [ "$usage_platform" = ios ]; then
+  python3 -I -B "$distribute" check-altool
+fi
+case "$usage_platform" in
+  ios) name=iOS ;;
+  macos) name=macOS ;;
+esac
+output=".build/app-archive/$usage_platform"
+archive="$output/Watchword.xcarchive"
+app="$archive/Products/Applications/Watchword.app"
+zip="$output/Watchword-$usage_platform-unsigned.zip"
+rm -rf "$output" # an earlier product must not be what is signed
+mkdir -p "$output"
+
+resolve_packages
+xcodebuild archive -project Apps/Watchword.xcodeproj -scheme "Watchword-$name" \
+  -destination "generic/platform=$name" -configuration Release -archivePath "$archive" "${package_arguments[@]}" \
+  CODE_SIGNING_ALLOWED=NO "MARKETING_VERSION=$usage_version" "CURRENT_PROJECT_VERSION=$usage_build" \
+  "WATCHWORD_APP_GROUP_MACOS=$usage_team.com.ericsuh.Watchword" \
+  "WATCHWORD_KEYCHAIN_GROUP=$usage_team.com.ericsuh.Watchword.shared"
+check_resolved_packages "After building"
+if [ ! -d "$app" ]; then
+  echo "::error::xcodebuild archive left no $app"
+  exit 1
+fi
+inspect_release_app "$name" "$app"
+python3 -I -B "$distribute" check-app "$usage_platform" --app "$app" "${expected[@]}"
+
+# One file, because an artifact upload does not keep the executables' permissions. Without extended attributes, which a
+# zip holds as files of their own beside the app: the signing job takes nothing but the app.
+ditto -c -k --norsrc --keepParent "$app" "$zip"
+digest=$(shasum -a 256 "$zip" | cut -d ' ' -f 1)
+echo "$zip: SHA-256 $digest"
+if [ -n "${GITHUB_OUTPUT:-}" ]; then
+  echo "sha256=$digest" >> "$GITHUB_OUTPUT"
+fi

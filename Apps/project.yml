@@ -15,6 +15,8 @@ settings:
   base:
     SWIFT_VERSION: "6.0"
     SWIFT_STRICT_CONCURRENCY: complete
+    # `app:archive` gives a release its own two on the command line. Each Info.plist below names them, because XcodeGen
+    # otherwise writes a literal 1.0 and 1 there.
     MARKETING_VERSION: "0.2.0"
     CURRENT_PROJECT_VERSION: "1"
     ENABLE_USER_SCRIPT_SANDBOXING: YES
@@ -77,6 +79,8 @@ targets:
     info:
       path: iOS/Info.plist
       properties:
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         WatchwordAppGroup: $(WATCHWORD_APP_GROUP_IOS)
         WatchwordKeychainGroup: $(WATCHWORD_KEYCHAIN_GROUP)
         # The encrypted archive's type, so a backup has a name and the restore picker offers backups only. Exported,
@@ -101,6 +105,9 @@ targets:
       base:
         TARGETED_DEVICE_FAMILY: "1,2"
         INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
+        # An iPad app supports every orientation, or it does not support resizable windows:
+        # https://developer.apple.com/documentation/technotes/tn3192-migrating-your-app-from-the-deprecated-uirequiresfullscreen-key
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
         # iPhone and iPad scan the other person's screen at a vault sharing code session (ADR 0010); the camera is used
         # on that screen alone. The Mac shows codes and scans none, so its target asks for no camera.
         INFOPLIST_KEY_NSCameraUsageDescription: Watchword uses the camera only to scan the code on another person's screen when you share a vault with them.
@@ -116,6 +123,8 @@ targets:
     info:
       path: macOS/Info.plist
       properties:
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         WatchwordAppGroup: $(WATCHWORD_APP_GROUP_MACOS)
         WatchwordKeychainGroup: $(WATCHWORD_KEYCHAIN_GROUP)
         # The encrypted archive's type, so a backup has a name and the restore picker offers backups only. Exported,
@@ -153,6 +162,8 @@ targets:
     info:
       path: AutoFill/Info-iOS.plist
       properties:
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         CFBundleDisplayName: Watchword
         NSExtension:
           NSExtensionPointIdentifier: com.apple.authentication-services-credential-provider-ui
@@ -181,6 +192,8 @@ targets:
     info:
       path: AutoFill/Info-macOS.plist
       properties:
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         CFBundleDisplayName: Watchword
         NSExtension:
           NSExtensionPointIdentifier: com.apple.authentication-services-credential-provider-ui

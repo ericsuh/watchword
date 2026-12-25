@@ -96,5 +96,5 @@ if [ "$(uname -s)" = Darwin ]; then
   bundles=()
   while IFS= read -r bundle; do bundles+=("$bundle"); done < <(find "$bin" -maxdepth 1 -name '*.xctest')
   [ "${#bundles[@]}" -gt 0 ] || { echo "::error::No test bundle under $bin, so which SQLite the tests used was not shown"; exit 1; }
-  check_system_sqlite "Package tests" "${bundles[@]}"
+  check_system_sqlite "Package tests" "" "${bundles[@]}"
 fi

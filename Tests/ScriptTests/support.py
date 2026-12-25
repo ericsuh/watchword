@@ -116,6 +116,10 @@ FAKE_GH = r'''#!/usr/bin/env python3
 import json, os, subprocess, sys, urllib.parse
 home = os.environ["GH_STUB"]
 arguments = sys.argv[1:]
+if arguments[:2] == ["release", "create"]:
+    with open(os.path.join(home, "calls.jsonl"), "a", encoding="utf-8") as log:
+        log.write(json.dumps({"method": "RELEASE", "path": arguments[2], "body": arguments[3:], "paginate": False}) + "\n")
+    sys.exit(int(os.environ.get("GH_RELEASE_EXIT", "0")))
 assert arguments[0] == "api", arguments
 method, path, expression, body, paginate, rest = None, None, None, None, False, arguments[1:]
 fields = []
@@ -322,7 +326,8 @@ def index_attachment(*screens):
 # is a clone checked out at that commit, with "edit" (a tracked file changed) or "add" (a file added) if given;
 # {"plain": true} is a directory that is no working copy; {"link": path} is a symbolic link. It records what it did in
 # workspace-state.json, as Xcode does. A call with `-derivedDataPath` also lays down the products $STUB_PRODUCTS
-# describes ({"ios" | "macos": {path under Build/Products: contents}}). A test run prints the file $STUB_OUTPUT names,
+# describes ({"ios" | "macos": {path under Build/Products: contents}}), and one with `-archivePath` those $STUB_ARCHIVE
+# describes, {path in the archive's Products/Applications: contents}. A test run prints the file $STUB_OUTPUT names,
 # as xcodebuild prints its tests' results. Exits as $STUB_RESOLVE_EXIT or $STUB_EXIT say.
 FAKE_XCODEBUILD = r'''#!/usr/bin/env python3
 import json, os, shutil, subprocess, sys
@@ -382,22 +387,90 @@ if "-derivedDataPath" in arguments and os.environ.get("STUB_PRODUCTS"):
         os.makedirs(os.path.dirname(target), exist_ok=True)
         with open(target, "wb") as handle:
             handle.write(contents.encode("latin-1"))
+if "-archivePath" in arguments:
+    root = os.path.join(arguments[arguments.index("-archivePath") + 1], "Products", "Applications")
+    for relative, contents in json.loads(os.environ["STUB_ARCHIVE"]).items():
+        target = os.path.join(root, relative)
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        with open(target, "wb") as handle:
+            handle.write(contents.encode("latin-1"))
 if arguments[0] in ("test", "test-without-building") and os.environ.get("STUB_TEST_EXIT"):
     sys.exit(int(os.environ["STUB_TEST_EXIT"]))  # the tests fail, the build (build-for-testing) does not
 sys.exit(int(os.environ.get("STUB_EXIT", "0")))
 '''
 
 
-# `otool -L`, which prints the file's path and then, indented, each library it loads. A file holding SQLITE_MARK loads
-# the SQLite named by $STUB_SQLITE (the system's by default; "none" for no such library); every other loads none.
+# What a Mac's `lipo` and `otool` say of a binary, which in the tests is Mach-O's first bytes and then text: one holding
+# SQLITE_MARK loads an SQLite, one holding DAMAGED_MARK cannot be read, and universal() joins one for each architecture.
 SQLITE_MARK = "sqlite3_open_v2"
+DAMAGED_MARK = "a damaged binary"
 SYSTEM_SQLITE = "/usr/lib/libsqlite3.dylib"
-FAKE_OTOOL = f'''#!/bin/sh
-[ "$1" = -L ] || exit 1
-printf '%s:\\n\\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1356.0.0)\\n' "$2"
-if [ "$STUB_SQLITE" != none ] && LC_ALL=C grep -q {SQLITE_MARK} "$2"; then
-  printf '\\t%s (compatibility version 9.0.0, current version 382.0.0)\\n' "${{STUB_SQLITE:-{SYSTEM_SQLITE}}}"
-fi
+THIN = b"\xcf\xfa\xed\xfe"
+CPU = {"arm64": 0x0100000C, "x86_64": 0x01000007}
+
+
+def universal(**slices):
+    '''A universal binary: universal(x86_64=…, arm64=…), each the text of a binary with one architecture.'''
+    header = struct.pack(">II", 0xCAFEBABE, len(slices))
+    offset, bodies = 8 + 20 * len(slices), b""
+    for name, text in slices.items():
+        body = THIN + struct.pack("<I", CPU[name]) + text.encode("latin-1")
+        header += struct.pack(">IIIII", CPU[name], 0, offset + len(bodies), len(body), 0)
+        bodies += body
+    return (header + bodies).decode("latin-1")
+
+
+# The SQLite a binary loads is $STUB_SQLITE, and in an Intel one $STUB_INTEL_SQLITE: the system's by default, "none" for
+# no such library, "nothing" for no library at all, "odd" for a line that names none. Of a universal binary `otool`
+# shows the arm64 half, whatever it is told, as LLVM's does on such a Mac. $STUB_LIPO makes lipo leave an architecture
+# out ("one"), name one twice ("twice"), take out the wrong one ("wrong") or read nothing ("fails").
+FAKE_BINARY_TOOL = rf'''#!/usr/bin/env python3
+import os, struct, sys
+tool, arguments = os.path.basename(sys.argv[0]), sys.argv[1:]
+lie = os.environ.get("STUB_LIPO")
+path = arguments[0] if "-thin" in arguments else arguments[-1]
+with open(path, "rb") as handle:
+    data = handle.read()
+names = {{number: name for name, number in {CPU!r}.items()}}
+if data[:4] == b"\xca\xfe\xba\xbe":
+    slices = {{}}
+    for entry in range(struct.unpack(">I", data[4:8])[0]):
+        cpu, _, offset, size, _ = struct.unpack(">IIIII", data[8 + 20 * entry:28 + 20 * entry])
+        slices[names[cpu]] = data[offset:offset + size]
+elif data[:4] == {THIN!r}:
+    slices = {{names.get(struct.unpack("<I", (data[4:8] + bytes(4))[:4])[0], "arm64"): data}}
+elif tool == "otool":
+    print(path + ": is not an object file")
+    sys.exit(0)
+else:
+    sys.exit("fatal error: lipo: can't figure out the architecture type of: " + path)
+if tool == "lipo" and "-thin" in arguments:
+    wanted = arguments[arguments.index("-thin") + 1]
+    if len(slices) == 1 and data[:4] == {THIN!r}:
+        sys.exit("fatal error: lipo: input file (" + path + ") must be a fat file when the -thin option is specified")
+    with open(arguments[arguments.index("-output") + 1], "wb") as handle:
+        handle.write(slices["arm64" if lie == "wrong" else wanted])
+elif tool == "lipo":
+    assert arguments[0] == "-archs"
+    if lie == "fails":
+        sys.exit("fatal error: lipo: truncated or malformed object: " + path)
+    shown = list(slices)
+    if len(shown) > 1:
+        shown = {{"one": ["arm64"], "twice": ["arm64", "arm64"]}}.get(lie, shown)
+    print(" ".join(shown) + " ")
+else:
+    assert "-L" in arguments
+    shown = "arm64" if "arm64" in slices else list(slices)[0]
+    library = os.environ.get("STUB_SQLITE" if shown == "arm64" else "STUB_INTEL_SQLITE") or "{SYSTEM_SQLITE}"
+    print(path + ":")
+    if library != "nothing":
+        print("\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1356.0.0)")
+    if library == "odd":
+        print("\tBad offset (99) for name of LC_LOAD_DYLIB command 3")
+    if b"{DAMAGED_MARK}" in slices[shown]:
+        sys.exit("error: '" + path + "': truncated or malformed object")
+    if library not in ("none", "nothing", "odd") and b"{SQLITE_MARK}" in slices[shown]:
+        print("\t" + library + " (compatibility version 9.0.0, current version 382.0.0)")
 '''
 
 
@@ -416,6 +489,15 @@ def git(directory, *arguments):
         ["git", "-C", directory, *arguments], env=environment, capture_output=True, text=True, check=True
     )
     return done.stdout.strip()
+
+
+def track(directory, path, content):
+    """Puts a file into the index of a repository and not on the disk. There, a Mac takes `MISE.toml` for mise.toml, and
+    `git add` with it."""
+    data = content.encode() if isinstance(content, str) else content
+    blob = subprocess.run(["git", "-C", directory, "hash-object", "-w", "--stdin"], input=data, capture_output=True,
+                          check=True).stdout.decode().strip()
+    git(directory, "update-index", "--add", "--cacheinfo", f"100644,{blob},{path}")
 
 
 class PackageSources:

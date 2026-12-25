@@ -283,7 +283,12 @@ class AdversarialSuitesTests(support.ScriptTestCase):
 
 
 class MisePinsTests(support.ScriptTestCase):
-    """audit:mise-pins compares the mise release that CI installs with the one a cloud session installs."""
+    """audit:mise-pins compares the mise release that CI installs with the one a cloud session installs, and refuses a
+    second place to configure mise."""
+
+    def setUp(self):
+        super().setUp()
+        support.git(self.scratch, "init", "-q")
 
     def audit(self, edit_cloud=None, edit_ci=None):
         for name, edit in (("install-mise.sh", edit_ci), ("cloud-setup.sh", edit_cloud)):
@@ -309,6 +314,39 @@ class MisePinsTests(support.ScriptTestCase):
         result = self.audit(edit_cloud=lambda text: text.replace("readonly MISE_SHA256=", "MISE_SHA256=", 1))
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("<missing>", result.stdout)
+
+    def test_mise_is_configured_in_mise_toml_alone(self):
+        """The approver of a release reads what changed (docs/07-supply-chain.md §4.1); a second configuration under a
+        name nobody knows would be the easiest line to miss."""
+        def track(name):
+            support.track(self.scratch, name, "")
+
+        for name in ("mise.toml", "mise.lock", "mise-tasks/audit/mise-pins", ".github/scripts/mise-lock.py",
+                     ".github/scripts/install-mise.sh", ".swift-version", "docs/premise.md"):
+            track(name)
+        self.write("mise.local.toml", "")  # untracked: a developer's own
+        result = self.audit()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        for name in (".mise.toml", "mise.ci.toml", "mise.local.toml", ".config/mise.toml", ".config/mise/conf.d/a.toml",
+                     ".config/mise/tasks/build", "mise/config.toml", ".mise/config.toml", ".mise-tasks/build",
+                     ".miserc.toml", ".tool-versions", "Apps/.tool-versions", "Sources/mise.toml",
+                     "Sources/mise-tasks/build", "MISE.toml", "Mise-Tasks/build", ".Tool-Versions", "misextoml",
+                     "misexlock", "mise.toml.d", "mise.lock.d", "mise-tasks.toml",
+                     ".github/scripts/mise-lock.py.d", "mi\u017fe.toml"):
+            with self.subTest(name=name):
+                track(name)
+                result = self.audit()
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                shown = name if name.isascii() else '"mi\\305\\277e.toml"'
+                self.assertIn("refused for their names alone, whatever they hold", result.stdout.splitlines()[0])
+                self.assertEqual(result.stdout.splitlines()[1:], [shown])
+                support.git(self.scratch, "update-index", "--force-remove", "--", name)
+
+    def test_a_listing_that_fails_is_no_pass(self):
+        shutil.rmtree(self.path(".git"))
+        self.environment["GIT_CEILING_DIRECTORIES"] = os.path.dirname(os.path.realpath(self.scratch))
+        result = self.audit()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
 
     def test_the_audits_gate_every_pull_request(self):
         """An audit in no job that `required` needs, or only in the nightly, would leave `Required checks` green on a

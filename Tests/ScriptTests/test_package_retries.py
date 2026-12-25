@@ -373,9 +373,10 @@ class PlatformOnlySuiteTests(PackageRetryTestCase):
         self.again()
         return self.task(TEST_TASK, [{**self.passing(whole(TRUNCATED + ("passed",), *cases, but=but)), "xctest": xctest}])
 
-    def on_a_mac(self, *cases, but=(), sqlite="", bundle=support.SQLITE_MARK):
+    def on_a_mac(self, *cases, but=(), sqlite="", bundle=support.universal(arm64=support.SQLITE_MARK)):
         self.install("uname", "#!/bin/sh\necho Darwin\n")
-        self.install("otool", support.FAKE_OTOOL)
+        for tool in ("lipo", "otool"):
+            self.install(tool, support.FAKE_BINARY_TOOL)
         self.task_with_plain_swift(TEST_TASK)
         shutil.copy(os.path.join(support.ROOT, "mise-tasks", "system-sqlite.sh"), self.path("mise-tasks"))
         with open(SUITE_LIST, encoding="utf-8") as handle:
@@ -386,7 +387,8 @@ class PlatformOnlySuiteTests(PackageRetryTestCase):
         shutil.rmtree(products, ignore_errors=True)
         os.makedirs(products)
         if bundle is not None:
-            self.write("sqlite-products/WatchwordStoreTests.xctest/Contents/MacOS/WatchwordStoreTests", bundle)
+            self.write("sqlite-products/WatchwordStoreTests.xctest/Contents/MacOS/WatchwordStoreTests",
+                       bundle.encode("latin-1"))
         suites = "".join(f'✔ Suite "Adversarial: {area}" passed after 0.100 seconds.\n' for area in areas() + apple)
         run = self.passing(whole(TRUNCATED + ("passed",), *cases, location="darwin", but=but), suites)
         return self.task(TEST_TASK, [run, {"output": products + "\n", "status": 0}], STUB_SQLITE=sqlite)
@@ -483,7 +485,7 @@ class PlatformOnlySuiteTests(PackageRetryTestCase):
         for expected, setting in (
             ("loads /opt/homebrew/lib/libsqlite3.0.dylib, not the system's SQLite",
              {"sqlite": "/opt/homebrew/lib/libsqlite3.0.dylib"}),
-            ("Package tests: no binary was found to load SQLite", {"bundle": "nothing of it"}),
+            ("Package tests: no binary was found to load SQLite", {"bundle": support.universal(arm64="nothing of it")}),
             ("No test bundle under", {"bundle": None}),
         ):
             with self.subTest(expected=expected):

@@ -920,14 +920,18 @@ stops with the command that installs it; and a build made outside those paths fa
   checks hold that none of it is used:
   - on macOS `swift.sh` shows SwiftPM a trap, a `sqlite3.pc` whose `Libs` name a library that does not exist, so a
     package build in which that target's flags reached the linker fails;
-  - `mise-tasks/system-sqlite.sh` reads `otool -L` of what was built and fails unless some binary loads SQLite and every
-    one that does loads `/usr/lib/libsqlite3.dylib`: the test bundles at the end of an unfiltered `test`, and the
-    Release products in `app:release`, the extension included. The app check is in `app:release` and not `app:build`,
+  - `mise-tasks/system-sqlite.sh` reads which libraries each binary of a build loads, and fails unless every SQLite
+    among them is `/usr/lib/libsqlite3.dylib`: the test bundles at the end of an unfiltered `test`, where one of them
+    has to load it, and the Release products in `app:release` and in `app:archive`, the extension included, where the
+    app itself has to. It takes each architecture out with `lipo` and reads it alone with `otool -L`, because LLVM's
+    `otool` shows one half of a universal binary even when told `-arch all`. It fails too for a binary it could not read
+    whole, and for one that loads SQLite in one half only. The app check is in `app:release` and not `app:build`,
     because that is the task CI runs, and it already knows where its products are. Xcode is not shown the trap.
 
   Both have run on macOS 27 with Xcode 27.0 (Mac runs 51609834573 and 51609838582): the package linked beside the trap,
-  and the test bundles and both Release apps load `/usr/lib/libsqlite3.dylib`. Those runs do not say whether Homebrew's
-  file was there to answer.
+  and the test bundles and both Release apps load `/usr/lib/libsqlite3.dylib`. Those runs read one architecture of each
+  binary, and do not say whether Homebrew's file was there to answer. The check of each architecture has run on
+  universal binaries that LLVM's tools made on Linux, not on a Mac.
 - **Two failure modes outside the tasks, both loud** (`09-cloud-sessions.md` §4). On a machine with no `sqlite3.h` the
   package does not compile, and the compiler reports the missing header from `Sources/CSQLite/shim.h`. On a machine with
   a system SQLite it compiles against that library, and the version test fails. The fix for both is the install command

@@ -6,7 +6,9 @@
 # does the compiler classify everything memory-unsafe: an `@_silgen_name` declaration with integer parameters binds a C
 # function such as `memset` without any pointer type in sight (review finding R1). This check covers both:
 #
-# 1. No symlinks under Sources/ or Tests/: grep does not follow them, but SwiftPM compiles them.
+# 1. No symlinks under Sources/ or Tests/: grep does not follow them, but SwiftPM compiles them. And none tracked
+#    anywhere, nor a submodule: a link lets a file that builds the app change under docs/, where the approver of a
+#    release expects none (docs/07-supply-chain.md §4.1). Nor two tracked paths that differ in capitals alone.
 # 2. Only .swift files under Sources/: a C, C++ or assembly file would be a target nobody scans. One directory is
 #    allowed, Sources/CSQLite, the module map and header through which the package sees SQLite on Linux (ADR 0012, D3),
 #    with exactly the bytes below and nothing beside them. Tests/ holds .swift files too, and Python in
@@ -95,9 +97,42 @@ if [ -e Sources/CSQLite ]; then
 fi
 
 # Apps/: XcodeGen compiles every file under a target's source path, so a .c, .m or .h file there would be built with
-# nothing scanning it. Tracked files only: the generated project, Info.plists and entitlements are gitignored.
-apps_foreign=$(git ls-files Apps | grep -vE '(\.swift|^Apps/project\.yml)$' || true)
-[ -z "$apps_foreign" ] || report "Only .swift files and project.yml may be committed under Apps/:" "$apps_foreign"
+# nothing scanning it. Tracked files only: the generated project, Info.plists and entitlements are gitignored. Each has
+# to be a plain file (mode 100644): `*.swift` can also name a symbolic link or a submodule, which nothing here would
+# read. The one exception to .swift and the spec is data: the app icon's pictures and the two Contents.json that
+# describe them, each named here, and a picture has to begin as a PNG does.
+data='^Apps/Shared/Assets\.xcassets/(Contents\.json|AppIcon\.appiconset/Contents\.json)$'
+picture='^Apps/Shared/Assets\.xcassets/AppIcon\.appiconset/icon-(16|32|64|128|256|512|1024)\.png$'
+apps_foreign=$(git ls-files --stage Apps | while IFS=$'\t' read -r entry path; do
+  read -r mode blob _ <<< "$entry"
+  if [ "$mode" != 100644 ]; then
+    echo "$path (mode $mode, not a plain file)"
+  elif [[ "$path" =~ $picture ]]; then # what is committed; the disk of a Mac may hold `icon-16.PNG` there
+    [ "$(git cat-file blob "$blob" | head -c 8 | od -An -tx1 | tr -d ' \n')" = 89504e470d0a1a0a ] \
+      || echo "$path (not a PNG)"
+  elif ! [[ "$path" =~ \.swift$ || "$path" == Apps/project.yml || "$path" =~ $data ]]; then
+    echo "$path"
+  fi
+done)
+[ -z "$apps_foreign" ] \
+  || report "Only .swift files, project.yml and the app icon's pictures may be committed under Apps/:" "$apps_foreign"
+
+tracked=$(git ls-files --stage)
+special=$(grep -v '^100' <<< "$tracked" || true)
+[ -z "$tracked" ] || [ -z "$special" ] || report "Symbolic links and submodules may not be committed:" "$special"
+
+# Checked on Linux, `apps/Shared/x.swift` is not under Apps/, so nothing below scans it; a Mac's disk puts it there and
+# it is built. (Letters beyond ASCII, which it folds as well, are in no tracked name: audit:mise-pins refuses them.)
+twins=$(git ls-files | LC_ALL=C awk -F/ '{
+  path = ""
+  for (i = 1; i <= NF; i++) {
+    path = path "/" $i
+    folded = tolower(path)
+    if (folded in seen && seen[folded] != path) { print $0 " (beside " substr(seen[folded], 2) ")"; next }
+    seen[folded] = path
+  }
+}')
+[ -z "$twins" ] || report "These paths are one with another on a Mac's disk, which ignores capitals:" "$twins"
 
 # Apps/ is scanned too: the app and extension targets are built by xcodebuild, not by the package's strict build, so
 # this script is the only gate that keeps unsafe code out of them.

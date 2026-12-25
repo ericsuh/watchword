@@ -64,6 +64,8 @@ mise run app:test [ios|macos]                          # both by default; --only
                                                        # a failed test is retried once and reported; the pass counts only if the
                                                        # known-flakes list names it, for 14 days; --no-retry, --repeat <n>
 mise run app:release [ios|macos]                       # Release builds, read for the Debug-only UI-test switch and the SQLite they load (a step of two app-tests legs)
+mise run app:archive <ios|macos>                       # the unsigned Release archive a release is signed from, checked and zipped;
+                                                       # --version, --build, --team
 mise run app:diagnose [TestResults]                    # a failed run's summary, runner logs, crash reports; ends in STEP lines and "UI-test summary"
 mise run app:screenshots [ios|macos]                   # the screenshot tour: Screenshots/<set>/*.png, index and a one-PNG contact sheet; --appearance dark, --device ipad
 mise run app:test-keychain --team <ID>                 # real Keychain round trip, signed with your team (local only)
@@ -1372,11 +1374,11 @@ directions are tested; keep both when adjusting constants.
   spec and the workflows plainly: no anchors, flow mappings, quoted keys or values continued on the next line.
 - **No unsafe constructs** outside `SecureMemory` — enforced by the strict build (`build:strict`, in CI on both
   platforms) plus the `.github/scripts/assert-unsafe-confined.sh` tripwire (a marked construct would compile anywhere,
-  and `@_silgen_name`-style bindings are not flagged by the compiler at all). No symlinks or non-Swift files
-  under `Sources/` but the two of `Sources/CSQLite`, held to their exact bytes, and no C, assembly, module map or binary
-  library anywhere else in the tree; `CSQLite` and `SQLite3` are named in no code, tests included, but on the three
-  lines of `SQLiteConnection.swift` that import them; no custom target paths, no experimental features
-  (`assert-no-dependencies.sh`). Inside
+  and `@_silgen_name`-style bindings are not flagged by the compiler at all). No symlink or submodule anywhere, and no
+  two paths that differ in capitals alone. No non-Swift files under `Sources/` but the two of `Sources/CSQLite`, held to
+  their exact bytes, and no C, assembly, module map or binary library anywhere else in the tree; `CSQLite` and `SQLite3`
+  are named in no code, tests included, but on the three lines of `SQLiteConnection.swift` that import them; no custom
+  target paths, no experimental features (`assert-no-dependencies.sh`). Inside
   `SecureMemory`, every unsafe construct is marked with the `unsafe` keyword (SE-0458): `unsafe (expression)`, the
   form the module uses throughout, or `unsafe expression`, which Swift 6.4 parses the same way. Never
   `unsafe(expression)` without the space: that parses as a call to a function named `unsafe`, and since the Swift
@@ -1587,7 +1589,9 @@ skipped this step kept adding bugs to the mechanisms they introduced; rounds tha
   `screenshots.yml` and of `ci.yml`'s `plan` and `required`, what holds between `ci.yml`'s jobs, and the supply-chain
   gates themselves (`audit:actions`, the adversarial-suite check, `audit:mise-pins`, `audit:mise-lock`,
   `ci:swift-version`, `assert-no-dependencies.sh` with its `Apps/project.yml` allowlist, `assert-unsafe-confined.sh`'s
-  test-hook check, the app tasks' resolved-package check, `app:release` and `app:test`'s retry and flaky-test report,
+  test-hook check and its list of what `Apps/` may hold, the app tasks' resolved-package check, `app:release`,
+  `app:archive`, `release.yml`'s inline steps, `distribute.py`, `review-release.sh`, `app:test`'s
+  retry and flaky-test report,
   what the UI tests' sources must hold (allowances set only through `allowance(_:)`, the tour's part names), `ci:gate`'s
   `--repeat`, the package tests' re-run of failed tests (`rerun.sh`, `rerun.py`) and the suite check across it,
   `test:mutate`, `cloud-setup.sh`, `mise-tasks/swift.sh` with the check that no script builds without it, and
@@ -1607,12 +1611,13 @@ SQLite: build, tests, the security suite, the strict build), `scripts` (the scri
 compiler). On macOS: `package-tests` (one job, Xcode 27.0 on `xcode-27`: swift-format, the tests with the security
 suite, the strict build, the unsafe-confinement audit) and `app-tests` (a macOS leg and four iOS-simulator legs, each a
 group of UI-test classes passed to `app:test` as `--only-testing`/`--skip-testing`; the macOS leg and the import and
-export leg also run `app:release`, the only compile of the Release configuration, read afterwards for the Debug-only
-UI-test switch and for the SQLite it loads). And `required` (`Required checks`), the one check branch protection names,
-so renaming a matrix leg for a runner bump never strands `main` waiting on a check that no longer reports. It runs on
-pull requests, pushes to `main`, a dispatch and, whole, on `main` every Sunday (`schedule`, in a concurrency group of
-its own). What each job runs, under which `if:` and with how much time is a table in `test_ci_workflow.py`: a step
-added, moved behind a condition or removed changes that table in the same pull request.
+export leg also run `app:release`, the only compile of the Release configuration before a release, read afterwards for
+the Debug-only UI-test switch and for the SQLite it loads, as `app:archive` reads the app that ships). And `required`
+(`Required checks`), the one check branch protection names, so renaming a matrix leg for a runner bump never strands
+`main` waiting on a check that no longer reports. It runs on pull requests, pushes to `main`, a dispatch and, whole, on
+`main` every Sunday (`schedule`, in a concurrency group of its own). What each job runs, under which `if:` and with how
+much time is a table in `test_ci_workflow.py`: a step added, moved behind a condition or removed changes that table in
+the same pull request.
 
 **When the Mac jobs are left out.** The rule (`docs/08-repository-hardening.md` §5): only where the run can show that
 they could report nothing new, or where the run cannot let anything merge; whatever cannot be shown runs everything; and
@@ -1684,8 +1689,8 @@ no secrets and the read-only token are the controls. Its `repeat` input (`app:te
 times with no retry, to show a flaky test failing or its fix holding (`docs/09-cloud-sessions.md` §5).
 `claude-pr.yml` — Claude reviews a PR an admin opens ready for review or marks ready, and answers an admin's `@claude`
 in a PR comment, review or review comment (in the thread, or on the whole PR for a re-review). It is the one workflow
-with a secret and a write-scoped token (`pull-requests: write`, never `contents: write`); its Claude job alone runs in
-the `staging` environment, which holds that secret. Its controls are in
+a pull request can start with a secret and a write-scoped token (`pull-requests: write`, never `contents: write`); its
+Claude job alone runs in the `staging` environment, which holds that secret. Its controls are in
 `docs/07-supply-chain.md` §3.2. `issue_comment` runs the default branch's copy of the file; the other triggers run the
 PR's, so the `authorize` job's "admin only" binds `issue_comment` alone, and what keeps the secret from an account
 that can push is the environment's required reviewer (`docs/08-repository-hardening.md` §1.2), a setting the tree
@@ -1706,6 +1711,27 @@ deliberately no comment command (`docs/07-supply-chain.md` §3.2). Its two no-ch
 test:scripts` (in the `scripts` job) runs those scripts as they are in the file against a stand-in `gh`, so a change to
 any of them needs its test in `Tests/ScriptTests`.
 The same capture is the `app:screenshots` gate of `mac-run.yml`.
+`release.yml` — a pushed tag `vMAJOR.MINOR.PATCH` ships that commit: the Mac app signed, notarised and attached to a
+GitHub release, the iOS app in TestFlight (ADR 0013). The rule is `docs/07-supply-chain.md` §4.1: `check` proves the
+commit (on `main`, `Required checks` passed in `ci.yml`'s own run there), a version above every published one and the
+environment's rules; `build-*` compile, with no secret (`mise run app:archive`, also a `mac-run.yml` gate); `sign-macos`
+and `upload-ios`, alone in the environment `release`, sign the build by its SHA-256 and compile nothing; `attest` and
+`publish` hold the write tokens and check nothing out, and `publish` fails unless GitHub calls the release immutable.
+Never give a job two of those three (repository code that builds, a secret, a write token), never add a secret to
+another step, and never believe an Apple tool's exit status alone. The signing is `mise-tasks/app/distribute.py`, plain
+Python and not a mise task, so that nothing but Apple's tools, `openssl` and `curl` runs beside the keys; its table of
+entitlements is held equal to `Apps/project.yml` by `test:scripts`, so a new entitlement, bundle or embedded library
+changes both; every command it starts is written out in its test. What a tool says is printed only through `quote`. A
+tag runs its own copy of the file, so the environment's required reviewer is the boundary, and only the owner may create
+a tag `v*` (`docs/08-repository-hardening.md` §7, and §10, the runbook). What the owner reads before approving comes
+from `.github/scripts/review-release.sh`, run from a copy outside the repository: it compares with the newest release
+that has their approval in GitHub's record of its run, stops at a newer tag without one until they answer for it from
+their own list (a write account can delete a run, GitHub deletes each after 90 days, and an older baseline can hide a
+revert: never offer one as the answer, only `--since nothing`, and never let the answer stand against a run that is
+there), and takes nothing a write account can create (a release, "latest", a branch, a tag outside `v*`) as a baseline.
+Never tell them to compare with anything else. The command a downloader checks with is in `README.md`, because notes can
+be edited. Both apps' unsigned builds have passed on a Mac; nothing after them has run, with a certificate or against
+Apple's services: say so until it has.
 
 One check on every PR has **no workflow file**: `Analyze (swift)`, from CodeQL *default setup*,
 which GitHub configures in repository settings and runs on a generated workflow you cannot see in
@@ -1729,7 +1755,7 @@ Supply-chain rules that apply to edits in `.github/`:
   header block. `audit:actions` fails the pull request otherwise (`scripts` job), and the nightly again. No local
   actions (`uses: ./…`): the audit refuses every one, because the manifest it would run is the pull request's own.
 - Keep `permissions: contents: read` at workflow and job level, `persist-credentials: false` on every
-  checkout, and the trigger as `pull_request` — never `pull_request_target`. The two jobs with more
+  checkout, and the trigger as `pull_request` — never `pull_request_target`. A pull request's two jobs with more
   (`pull-requests: write` in `claude-pr.yml` and in `screenshots.yml`'s `comment`) check out and run nothing from
   the pull request; a job that runs the pull request's code never holds a write token. `ci.yml`'s `required` adds
   `actions: read` (read-only: to list its own run attempt's jobs and, once failed with a job cancelled or unfinished, to
@@ -1737,6 +1763,8 @@ Supply-chain rules that apply to edits in `.github/`:
   digits in the path, the branch only as a `-f` query field, and neither is printed) and `plan` adds `actions: read` and
   `pull-requests: read` (what a commit was merged from, and that run's jobs); neither checks anything out.
 - Xcode selection goes through `.github/scripts/select-xcode.sh`, not a third-party action.
+- mise is configured in `mise.toml`, `mise.lock` and `mise-tasks/` alone: `mise run audit:mise-pins` refuses any other
+  tracked file it could read (`.tool-versions`, `.config/mise/`, `mise.<env>.toml`, ...).
 - Build tools reach CI only through mise, locked, so every tool needs a `mise.lock` entry
   (URL and SHA-256, or BLAKE3 for Swift). An entry with a URL and no checksum is installed unchecked, so
   `mise run audit:mise-lock` (in the `scripts` job) refuses one. Bump a tool by editing `mise.toml` and locking **that

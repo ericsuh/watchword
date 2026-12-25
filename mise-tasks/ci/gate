@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 #MISE description="Run one CI gate as its ci.yml job does and end the log with a failure summary (the Mac run workflow's only step)"
 #USAGE arg "<gate>" help="The gate to run, as its mise task name" {
-#USAGE   choices "build" "test" "test:adversarial" "build:strict" "lint" "app:test" "app:release" "app:screenshots" "fuzz" "check"
+#USAGE   choices "build" "test" "test:adversarial" "build:strict" "lint" "app:test" "app:release" "app:archive" "app:screenshots" "fuzz" "check"
 #USAGE }
 #USAGE flag "--filter <pattern>" help="For `test`: a `swift test --filter` regex. For `app:test` (with ios or macos): xcodebuild `-only-testing` identifiers, comma-separated, such as `WatchwordMacUITests/OnboardingAndUnlockTests`. Other gates take none. It must match at least one test and must not start with `-`; write it as `--filter=<pattern>`"
-#USAGE flag "--platform <platform>" default="macos" help="For `app:test`, `app:release` and `app:screenshots`: which app's scheme to test, build or tour" {
+#USAGE flag "--platform <platform>" default="macos" help="For `app:test`, `app:release`, `app:archive` (ios or macos) and `app:screenshots`: which app's scheme to test, build or tour" {
 #USAGE   choices "macos" "ios" "all"
 #USAGE }
 #USAGE flag "--appearance <appearance>" default="light" help="For `app:screenshots`: `dark` tours the app in the dark appearance" {
@@ -75,6 +75,10 @@ if [ "$gate" = app:screenshots ] && [ "$device" = ipad ] && [ "$platform" = maco
   refuse "--device ipad needs --platform ios or all"
 fi
 
+if [ "$gate" = app:archive ] && [ "$platform" = all ]; then
+  refuse "app:archive builds one app: --platform ios or macos"
+fi
+
 # Each gate runs steps ci.yml runs, in order, stopping at the first failure. ci.yml's Mac package job (`package-tests`)
 # is `test`, `build:strict` and the `lint` step of `lint` together:
 #   build             package-tests' build step: `build -v`
@@ -93,6 +97,8 @@ fi
 #                     identifiers runs one of those groups
 #   app:release       app-tests' last step on two of its legs: `app:release <platform>`, the Release configuration built
 #                     and read for Debug-only UI-test facilities. `all` builds both apps in one job
+#   app:archive       no ci.yml job: what release.yml's build jobs run, with a stand-in version and team ID. A dry run of a
+#                     release up to where the secrets begin; `app:archive` says what it checks
 #   app:screenshots   screenshots.yml's capture job: `app:screenshots <platform>`, with text previews of each screen in
 #                     the log, and `app:diagnose` on each result bundle if the tour fails. `all` runs both in one job
 #   fuzz              security-nightly.yml's fuzz job: `fuzz --max-total-time 1800`, the parsers fuzzed for the
@@ -144,6 +150,7 @@ case "$gate" in
     fi
     ;;
   app:release) step app:release "$platform" ;;
+  app:archive) step app:archive "$platform" ;;
   app:screenshots)
     step app:screenshots "$platform" "--appearance=$appearance" "--device=$device" --results TestResults/Screenshots \
       --previews

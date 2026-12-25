@@ -809,7 +809,7 @@ class GateRepeatTests(support.ScriptTestCase):
                 self.assertEqual(self.mise_calls(), [])
 
     def test_a_repeat_is_refused_for_every_other_gate(self):
-        for gate in ("test", "build", "app:release", "app:screenshots", "lint"):
+        for gate in ("test", "build", "app:release", "app:archive", "app:screenshots", "lint"):
             with self.subTest(gate=gate):
                 result = self.gate(gate=gate, repeat="3")
                 self.assertEqual(result.returncode, 2, result.stdout + result.stderr)

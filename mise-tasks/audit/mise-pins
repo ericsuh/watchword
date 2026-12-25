@@ -1,9 +1,16 @@
 #!/usr/bin/env bash
-#MISE description="Fail if CI and cloud sessions pin different mise releases or linux-x64 checksums"
+#MISE description="Fail if CI and cloud sessions pin different mise releases, or on mise settings beside mise.toml"
 #
 # mise is pinned twice: install-mise.sh for CI runners, and cloud-setup.sh for cloud sessions, which fetches it from
-# another host first. This keeps a bump from updating only one of them; it
-# runs on every pull request (ci.yml's `scripts` job) and in `check`.
+# another host first. This keeps a bump from updating only one of them; it runs on every pull request (ci.yml's
+# `scripts` job) and in `check`.
+#
+# It also refuses every tracked file mise might read as configuration or tasks but mise.toml, mise.lock and mise-tasks/.
+# mise takes a dozen names, in the root and in directories of their own (https://mise.jdx.dev/configuration.html,
+# https://mise.jdx.dev/tasks/file-tasks.html), and one of them could set another tool, variable or task while mise.toml
+# reads as it always did. So the rule is on what they have in common: no path has a part that begins with `mise` or
+# `.mise`, in capitals or not, or is `.tool-versions`. A name git has to quote is refused too: a Mac's disk takes
+# `mi\u017fe.toml` (a long s) for mise.toml.
 set -euo pipefail
 
 pin() { # pin <file> <variable> -> the quoted value assigned to `readonly <variable>=` in <file>
@@ -21,5 +28,15 @@ for pair in MISE_VERSION:MISE_VERSION MISE_SHA256_LINUX_X64:MISE_SHA256; do
     status=1
   fi
 done
-[ "$status" -ne 0 ] || echo "CI and cloud sessions pin the same mise release."
+
+tracked=$(git -c core.quotePath=true ls-files) || exit 1
+others=$(printf '%s\n' "$tracked" | grep -iE '^"|(^|/)(\.?mise|\.tool-versions)' \
+  | grep -vE '^(mise\.toml|mise\.lock|mise-tasks/.*|\.github/scripts/mise-lock\.py)$' || true)
+if [ -n "$others" ]; then
+  echo "::error::These are refused for their names alone, whatever they hold: mise could take them for configuration" \
+    "or tasks, which belong in mise.toml, mise.lock and mise-tasks/. Rename them."
+  echo "$others"
+  status=1
+fi
+[ "$status" -ne 0 ] || echo "CI and cloud sessions pin the same mise release, and mise.toml is its one configuration."
 exit "$status"

@@ -19,6 +19,7 @@ assert-no-dependencies.sh that names the allowed commits: a made-up repository c
 commit ID, so that line names the stand-in repositories' (support.pinned_tripwire)."""
 
 import glob
+import hashlib
 import json
 import os
 import re
@@ -28,6 +29,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import support  # noqa: E402
+import test_distribute  # noqa: E402
 import test_required_checks  # noqa: E402
 
 TASKS = os.path.join(support.ROOT, "mise-tasks", "app")
@@ -56,7 +58,8 @@ class AppTaskTestCase(support.ScriptTestCase):
         os.makedirs(self.path("Apps", "Watchword.xcodeproj"))
         shutil.copytree(TASKS, self.path("mise-tasks", "app"))
         shutil.copy(os.path.join(os.path.dirname(TASKS), "system-sqlite.sh"), self.path("mise-tasks"))
-        self.install("otool", support.FAKE_OTOOL)
+        for tool in ("lipo", "otool"):
+            self.install(tool, support.FAKE_BINARY_TOOL)
         # app:test's flaky-test report reads the known-flakes list and its parser from mise-tasks/test.
         os.makedirs(self.path("mise-tasks", "test"))
         for name in ("known_flakes.py", "known-flakes.txt"):
@@ -220,6 +223,8 @@ class ResolvedPackagesTests(AppTaskTestCase):
             "test (a chosen simulator)": {"usage_platform": "ios", "usage_simulator": "0000-UDID"},
             "test-keychain": {"usage_team": "ABCDE12345"},
             "release": {"usage_platform": "all", "usage_derived_data": "derived"},
+            "archive": {"usage_platform": "macos", "usage_version": "1.2.3", "usage_build": "1",
+                        "usage_team": "ABCDE12345", "STUB_ARCHIVE": "{}"},
         }
         shutil.copytree(os.path.join(support.ROOT, "Apps", "Shared"), self.path("Apps", "Shared"))
         seen = set()
@@ -231,7 +236,8 @@ class ResolvedPackagesTests(AppTaskTestCase):
                 seen.update(self.actions())
         self.assertEqual(
             seen,
-            {"-resolvePackageDependencies", "-showdestinations", "build", "build-for-testing", "test", "test-without-building"},
+            {"-resolvePackageDependencies", "-showdestinations", "archive", "build", "build-for-testing", "test",
+             "test-without-building"},
         )
 
     def test_no_xcodebuild_command_in_the_repository_s_scripts_lacks_the_directory(self):
@@ -246,7 +252,7 @@ class ResolvedPackagesTests(AppTaskTestCase):
                 self.assertIn(DIRECTORY_ARGUMENT, command, f"{os.path.relpath(path, support.ROOT)}: {command}")
             if commands:
                 found[os.path.basename(path)] = len(commands)
-        expected = {"build": 1, "packages.sh": 1, "pick-simulator.sh": 1, "release": 1, "test": 3, "test-keychain": 1}
+        expected = {"archive": 1, "build": 1, "packages.sh": 1, "pick-simulator.sh": 1, "release": 1, "test": 3, "test-keychain": 1}
         self.assertEqual(found, expected)
 
     def test_the_reading_of_the_scripts_sees_a_call_without_it(self):
@@ -376,7 +382,7 @@ class ReleaseBuildTests(AppTaskTestCase):
         self.assertIn("Release build of macOS: none of", result.stdout)
 
     def test_the_markers_the_task_reads_for_are_the_finding_s(self):
-        with open(os.path.join(TASKS, "release"), encoding="utf-8") as handle:
+        with open(os.path.join(TASKS, "release-inspection.sh"), encoding="utf-8") as handle:
             text = handle.read()
         for marker in MARKERS:
             self.assertIn(f'  "{marker}"\n', text)
@@ -407,7 +413,7 @@ class ReleaseBuildTests(AppTaskTestCase):
     def test_the_control_is_a_literal_the_app_always_compiles(self):
         """Long enough to be stored as bytes (over 15), in code outside `#if DEBUG`, and the one the task names."""
         self.assertGreater(len(CONTROL.encode()), 15)
-        with open(os.path.join(TASKS, "release"), encoding="utf-8") as handle:
+        with open(os.path.join(TASKS, "release-inspection.sh"), encoding="utf-8") as handle:
             self.assertIn(f'\ncontrol="{CONTROL}"\n', handle.read())
         with open(os.path.join(support.ROOT, "Apps", "Shared", "AppEnvironment.swift"), encoding="utf-8") as handle:
             lines = handle.read().splitlines()
@@ -441,19 +447,94 @@ class ReleaseBuildTests(AppTaskTestCase):
             with self.subTest(library=library):
                 result = self.release(STUB_SQLITE=library)
                 self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-                self.assertIn(MACOS_APP + " loads " + library + ", not the system's SQLite", result.stdout)
+                self.assertIn(f"{MACOS_APP} (architecture arm64) loads {library}, not the system's SQLite", result.stdout)
                 self.assertIn("::error::Release builds failed inspection: macOS", result.stdout)
         # In the extension alone, as well.
         only_there = self.products(macos={MACOS_APP: CLEAN.replace(support.SQLITE_MARK, ""),
                                           MACOS_EXTENSION: BARE + support.SQLITE_MARK})
         result = self.release(products=only_there, STUB_SQLITE="/opt/homebrew/opt/sqlite/lib/libsqlite3.0.dylib")
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn(MACOS_EXTENSION + " loads ", result.stdout)
+        self.assertIn(MACOS_EXTENSION + " (architecture arm64) loads /opt/", result.stdout)
+
+    BOTH = support.universal(x86_64=CLEAN, arm64=CLEAN)
+
+    def assert_not_shown(self, result, name=MACOS_APP):
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(f"{name} could not be read for every architecture in it\n", result.stdout)
+        self.assertNotIn("SQLite is the system's", result.stdout)
+
+    def test_each_architecture_s_sqlite_is_read(self):
+        """The Mac app that ships is for Intel too, and otool shows one half of it whatever it is told."""
+        other = "/usr/local/opt/sqlite/lib/libsqlite3.0.dylib"
+        both = self.products(macos={MACOS_APP: self.BOTH})
+        os.mkdir(self.path("temporary"))
+        result = self.release(products=both, TMPDIR=self.path("temporary"))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(os.listdir(self.path("temporary")), [])
+        for half in ("x86_64", "arm64"):
+            self.assertIn(f"{MACOS_APP} (architecture {half}) loads {support.SYSTEM_SQLITE}\n", result.stdout)
+        self.assertIn(MACOS_EXTENSION + " loads no SQLite (architecture arm64)\n", result.stdout)
+        for half, setting in (("x86_64", "STUB_INTEL_SQLITE"), ("arm64", "STUB_SQLITE")):
+            with self.subTest(half=half):
+                result = self.release(products=both, **{setting: other})
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                errors = [line for line in result.stdout.splitlines() if " loads " in line and "::error::" in line]
+                self.assertEqual(len(errors), 1, result.stdout)
+                self.assertTrue(errors[0].endswith(
+                    f"{MACOS_APP} (architecture {half}) loads {other}, not the system's SQLite"), errors[0])
+
+    def test_a_binary_loads_sqlite_in_every_half_or_in_none(self):
+        """Both halves are built from one source, so the half without it got it some other way."""
+        for name, app in ((MACOS_APP, {}), (MACOS_EXTENSION, {MACOS_APP: CLEAN})):
+            with self.subTest(name=name):
+                result = self.release(products=self.products(macos={**app, name: self.BOTH}), STUB_INTEL_SQLITE="none")
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn(f"{name} loads SQLite for arm64 and not for x86_64", result.stdout)
+
+    def test_no_architecture_is_passed_over(self):
+        """What lipo says is held against the file's own header, and what it takes out against what was asked for."""
+        for lie in ("one", "twice", "wrong", "fails"):
+            with self.subTest(lie=lie):
+                self.assert_not_shown(self.release(products=self.products(macos={MACOS_APP: self.BOTH}), STUB_LIPO=lie))
+        for header in ("\xca\xfe\xba\xbe\x00\x00\x00\x00", "\xca\xfe\xba\xbe", "\xca\xfe\xba\xbf\x00\x00\x00\x01"):
+            with self.subTest(header=header):
+                result = self.release(products=self.products(macos={MACOS_EXTENSION: header}))
+                self.assert_not_shown(result, MACOS_EXTENSION)
+
+    def test_a_binary_otool_cannot_read_fails(self):
+        """Another file shows the system's SQLite, which says nothing about this one. A file that is no binary, such as
+        an Info.plist, is not such a file."""
+        name = "Release/Watchword.app/Contents/Frameworks/odd\n::notice::name"
+        result = self.release(products=self.products(macos={name: BARE + support.DAMAGED_MARK}))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertRegex(result.stdout,
+                         r"(?m)^::error::Release build of macOS: the libraries of .*odd\\n::notice::name' could not be")
+        self.assertIn("::error::Release builds failed inspection: macOS", result.stdout)
+        for shown in ("nothing", "odd"):
+            with self.subTest(shown=shown):
+                self.assert_not_shown(self.release(products=self.products(macos={MACOS_APP: self.BOTH}),
+                                                   STUB_INTEL_SQLITE=shown))
+        for text in ("text", "", "\x89PN", support.SQLITE_MARK):
+            with self.subTest(text=text):
+                result = self.release(products=self.products(macos={"Release/Watchword.app/Contents/Info.plist": text}))
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_files_that_could_not_all_be_listed_prove_nothing(self):
+        """find prints what it reached, and says by its status alone that there was more."""
+        self.install("find", f'#!/bin/sh\n{shutil.which("find")} "$@"\ncase "$*" in *-print0*) exit 1 ;; esac\n')
+        result = self.release()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("::error::Release build of macOS: not every file could be listed", result.stdout)
 
     def test_an_app_whose_sqlite_is_not_found_proves_nothing(self):
-        result = self.release(STUB_SQLITE="none")
-        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn("Release build of macOS: no binary was found to load SQLite", result.stdout)
+        elsewhere = {"in the extension": {MACOS_EXTENSION: BARE + support.SQLITE_MARK},
+                     "in a file beside it": {MACOS_APP + " 2": BARE + support.SQLITE_MARK}, "nowhere": {}}
+        for where, files in elsewhere.items():
+            with self.subTest(where=where):
+                result = self.release(products=self.products(
+                    macos={MACOS_APP: CLEAN.replace(support.SQLITE_MARK, ""), **files}))
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn(MACOS_APP + " was not found to load SQLite", result.stdout)
 
     def test_the_embedded_extension_is_read_too(self):
         binary = CLEAN + "WATCHWORD_UITEST_PASSWORD\x00"
@@ -515,7 +596,7 @@ class ReleaseBuildTests(AppTaskTestCase):
         absence from a Release build the evidence, and a marker that only a comment still mentions a stale one."""
         directory = os.path.join(support.ROOT, "Apps", "Shared")
         compiled = set()
-        for name in sorted(os.listdir(directory)):
+        for name in sorted(name for name in os.listdir(directory) if name.endswith(".swift")):
             with open(os.path.join(directory, name), encoding="utf-8") as handle:
                 depth, debug = 0, []
                 for number, line in enumerate(handle.read().splitlines(), 1):
@@ -577,6 +658,134 @@ class ReleaseBuildTests(AppTaskTestCase):
                 with open(path, encoding="utf-8") as handle:
                     classes |= set(re.findall(r"^final class (\w+): XCTestCase", handle.read(), re.MULTILINE))
         self.assertLessEqual(set(named), {f"WatchwordUITests/{name}" for name in classes})
+
+
+class ArchiveTests(AppTaskTestCase):
+    """`app:archive`: the unsigned app release.yml's signing jobs are given. What it refuses in the app itself is
+    distribute.py's check, tested in test_distribute.py; here, that the check is made of what was built."""
+
+    def setUp(self):
+        super().setUp()
+        shutil.copytree(os.path.join(support.ROOT, "Apps", "Shared"), self.path("Apps", "Shared"))
+        for tool in ("ditto", "xcrun"):
+            self.install(tool, test_distribute.FAKE_TOOL)
+        self.write("stand-in/answers.json", json.dumps({"altool help": test_distribute.UploadTests.HELP}))
+        self.write("output.txt", "")
+
+    def archive(self, platform="macos", change=None, marker="", **environment):
+        """Archives an app that loads SQLite in every architecture, two on a Mac, and says marker in the first."""
+        app = test_distribute.unsigned_app(platform, change)
+        main = "Contents/MacOS/Watchword" if platform == "macos" else "Watchword"
+        halves = {"x86_64": CLEAN + marker, "arm64": CLEAN} if platform == "macos" else {"arm64": CLEAN + marker}
+        app[main] = support.universal(**halves).encode("latin-1")
+        plan = {f"Watchword.app/{name}": data.decode("latin-1") for name, data in app.items()}
+        return self.task("archive", **{
+            "usage_platform": platform, "usage_version": test_distribute.VERSION, "usage_build": test_distribute.BUILD,
+            "usage_team": test_distribute.TEAM, "STUB_ARCHIVE": json.dumps(plan), "STAND_IN": self.path("stand-in"),
+            "GITHUB_OUTPUT": self.path("output.txt"), **environment})
+
+    def product(self, platform="macos"):
+        return self.path(".build", "app-archive", platform, f"Watchword-{platform}-unsigned.zip")
+
+    def assert_nothing_to_sign(self, result, expected):
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(expected, result.stdout)
+        self.assertEqual(self.read("output.txt"), "")
+        self.assertFalse(os.path.exists(self.product()))
+
+    def test_the_app_is_archived_unsigned_for_a_device_and_its_digest_given(self):
+        for platform, name in (("macos", "macOS"), ("ios", "iOS")):
+            with self.subTest(platform=platform):
+                self.write("stub.log", "")
+                self.write("output.txt", "")
+                self.write("stand-in/calls.jsonl", "")
+                result = self.archive(platform)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(self.actions(), ["-resolvePackageDependencies", "archive"])
+                call = self.calls()[1]
+                given = {option: call[call.index(option) + 1] for option in ("-scheme", "-destination", "-configuration")}
+                self.assertEqual(given, {"-scheme": f"Watchword-{name}", "-destination": f"generic/platform={name}",
+                                         "-configuration": "Release"})
+                team, bundle = test_distribute.TEAM, test_distribute.BUNDLE
+                for setting in ("CODE_SIGNING_ALLOWED=NO", "MARKETING_VERSION=1.2.3", "CURRENT_PROJECT_VERSION=41.2",
+                                f"WATCHWORD_APP_GROUP_MACOS={team}.{bundle}",
+                                f"WATCHWORD_KEYCHAIN_GROUP={team}.{bundle}.shared"):
+                    self.assertIn(setting, call)
+                with open(self.product(platform), "rb") as handle:
+                    digest = hashlib.sha256(handle.read()).hexdigest()
+                self.assertEqual(self.read("output.txt"), f"sha256={digest}\n")
+                self.assertIn(f"-unsigned.zip: SHA-256 {digest}\n", result.stdout)
+                tools = [json.loads(line) for line in self.read("stand-in/calls.jsonl").splitlines()]
+                expected = [["altool", "--help"]] if platform == "ios" else []
+                expected += [["ditto", "-c", "-k", "--norsrc", "--keepParent"]]
+                self.assertEqual([[tool["tool"], *tool["arguments"][:4]] for tool in tools], expected)
+
+    def test_a_run_by_hand_has_no_outputs_to_write(self):
+        result = self.archive(GITHUB_OUTPUT="")
+        self.assertEqual((result.returncode, self.read("output.txt")), (0, ""), result.stdout + result.stderr)
+
+    def test_the_markers_are_checked_before_anything_is_built(self):
+        shutil.rmtree(self.path("Apps", "Shared"))
+        self.write("Apps/Shared/Empty.swift", "")
+        self.assert_nothing_to_sign(self.archive(), "is no longer in Apps/Shared")
+        self.assertEqual(self.actions(), [])
+
+    def test_altool_is_asked_for_its_options_before_an_ios_app_is_built(self):
+        self.write("stand-in/answers.json", json.dumps({"altool help": "--upload-app --type --apiKey"}))
+        self.assert_nothing_to_sign(self.archive("ios"), "altool's help does not list --upload-package, --api-key")
+        self.assertEqual(self.actions(), [])
+
+    def test_a_file_s_name_gives_the_runner_no_command(self):
+        def named(files, app, extension):
+            files["x\n::warning::x\n##[error]x"] = (CLEAN + MARKERS[1]).encode("latin-1")
+
+        result = self.archive(change=named)
+        self.assert_nothing_to_sign(result, "  | ::warning::x\n  | ## [error]x\n")
+        self.assertNotIn("\n::warning", result.stdout)
+
+    def test_what_ships_is_read_for_the_ui_test_switch(self):
+        for marker in MARKERS:
+            with self.subTest(marker=marker):
+                self.assert_nothing_to_sign(self.archive(marker=marker), f'macOS contains "{marker}"')
+
+    def test_what_ships_loads_the_system_s_sqlite(self):
+        library = "/opt/homebrew/opt/sqlite/lib/libsqlite3.0.dylib"
+        for platform in ("macos", "ios"):
+            with self.subTest(platform=platform):
+                self.assert_nothing_to_sign(self.archive(platform, STUB_SQLITE=library),
+                                            f"loads {library}, not the system's SQLite")
+        self.assert_nothing_to_sign(self.archive(STUB_INTEL_SQLITE=library),
+                                    f"(architecture x86_64) loads {library}, not the system's SQLite")
+        self.assert_nothing_to_sign(self.archive("ios", STUB_SQLITE="none"),
+                                    "Watchword.app/Watchword was not found to load SQLite")
+
+    def test_what_ships_is_the_app_that_was_asked_for(self):
+        def literal(files, app, extension):
+            app.update(CFBundleShortVersionString="1.0")
+
+        self.assert_nothing_to_sign(self.archive(change=literal), "CFBundleShortVersionString of the app is '1.0'")
+        self.assert_nothing_to_sign(self.archive(STUB_ARCHIVE="{}"), "xcodebuild archive left no")
+        alone = json.dumps({"Watchword.app/Contents/MacOS/Watchword": CLEAN})
+        self.assert_nothing_to_sign(self.archive(STUB_ARCHIVE=alone), "holds no app extension")
+
+    def test_a_request_in_the_wrong_form_builds_nothing(self):
+        for name, value in (("usage_version", "1.2"), ("usage_build", "x"), ("usage_team", "")):
+            with self.subTest(name=name):
+                self.assert_nothing_to_sign(self.archive(**{name: value}), "which is not in the form of one")
+                self.assertEqual(self.actions(), [])
+
+    def test_it_is_built_from_the_pinned_commits_only(self):
+        moved = self.sources.plan(swift_crypto=self.sources.at("swift-crypto", 1))
+        self.assert_nothing_to_sign(self.archive(STUB_CHECKOUTS=moved), "swift-crypto: checked out at")
+        self.assertEqual(self.actions(), ["-resolvePackageDependencies"])
+        # And again after building, as every other task does.
+        self.write("stub.log", "")
+        self.assert_nothing_to_sign(self.archive(STUB_REBUILT=moved), "After building")
+
+    def test_an_earlier_product_is_not_what_is_signed(self):
+        self.assertEqual(self.archive().returncode, 0)
+        self.write("output.txt", "")
+        self.assert_nothing_to_sign(self.archive(STUB_EXIT="65"), "")
 
 
 if __name__ == "__main__":

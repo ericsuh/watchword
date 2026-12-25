@@ -1,0 +1,435 @@
+name: Release
+
+# Pushing a tag `vMAJOR.MINOR.PATCH` builds both apps, signs and notarises the Mac app and attaches it to a GitHub
+# release, and uploads the iOS app to TestFlight. docs/08-repository-hardening.md §10 is how to set it up and use it.
+#
+# The rule (docs/07-supply-chain.md §4.1): a build that carries the owner's signature is made only from a commit that is
+# on `main` and whose `Required checks` passed, under a version above every published one, only after the owner approves
+# that run, and the signing material is readable only by the steps that sign or upload, in a job that holds no write
+# token. The job that can write a release holds no signing material and runs no repository code. A run that cannot prove
+# any of this ends before a secret is read. Once published, a version's tag and files do not change.
+#
+#   check         proves the commit, by asking GitHub. No checkout.
+#   build-macos,  compile and inspect the unsigned apps. The only jobs that compile anything, dependencies included, so
+#   build-ios     the only ones where a build could leave something running: they hold no secret.
+#   sign-macos,   wait for the approval (`environment: release`), take the build by its SHA-256, and sign it. They
+#   upload-ios    compile nothing.
+#   attest        signs a statement of which workflow run made the Mac zip. No checkout, no secret, no file.
+#   publish       creates the release. No checkout, no secret.
+#
+# The Mac and iOS halves share only `check`, so a failure of one does not cost the other.
+#
+# A tag's push runs the tag's own copy of this file, so `check` binds an honest copy. What binds any other is in the
+# repository's settings, which the tree cannot show: the owner alone creates a tag `v*` (docs/08-repository-hardening.md
+# §7), and the environment has the owner as its reviewer, the tags `v*` only and no bypass for administrators (§10.4).
+# `check` refuses to go on where it can see that the environment is not so.
+
+on:
+  push:
+    tags: ["v*"]
+
+# One run a tag at a time, and none is stopped half way: a signing or an upload is not to be interrupted.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+# Pinned to full commit SHAs, not tags (docs/07-supply-chain.md §3.1).
+#   actions/checkout          v7.0.1 -> 3d3c42e5aac5ba805825da76410c181273ba90b1
+#   actions/upload-artifact   v7.0.2 -> cf430e030ddbb5b0abf93d22962f4752f3646cd9
+#   actions/download-artifact v8.0.2 -> 9000827ccba6bdab643e8b6fd33ac0654aef8333
+#   actions/attest            v4.2.1 -> 508db95dd578ae2727ebd6217d5ba78e4fbda05d
+
+jobs:
+  check:
+    name: Check the commit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      # ci.yml's runs and their jobs, and the environment's rules.
+      actions: read
+    outputs:
+      commit: ${{ steps.check.outputs.commit }}
+      version: ${{ steps.check.outputs.version }}
+      build: ${{ steps.check.outputs.build }}
+    steps:
+      # Inline because nothing is checked out. Values reach it only through `env:`, and what the API answers is used only
+      # after its shape is checked. Tests/ScriptTests/test_release_workflow.py runs it as it is here.
+      #
+      # Every question that cannot be answered ends the run: a request that fails is not a yes. A run of ci.yml that has
+      # not finished ends it too, rather than being waited for: re-running this job later costs one click, and a wait
+      # would hold a runner for as long as the Mac tests take.
+      - name: Check the tag, its commit and the environment
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+          TAG: ${{ github.ref_name }}
+          REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
+          RUN: ${{ github.run_number }}
+          ATTEMPT: ${{ github.run_attempt }}
+          TEAM: ${{ vars.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          number='(0|[1-9][0-9]{0,5})' id='^[1-9][0-9]{0,19}$'
+          no() {
+            echo "::error::$1"
+            exit 1
+          }
+
+          # The form of an App Store marketing version: three integers. So there are no pre-releases by tag; every
+          # build reaches TestFlight, which is where one is tried.
+          [[ "$TAG" =~ ^v($number\.$number\.$number)$ ]] || no "The tag is not vMAJOR.MINOR.PATCH, three whole numbers and nothing more"
+          version=${BASH_REMATCH[1]}
+          [ "$REF" = "refs/tags/$TAG" ] || no "This run is not a tag's"
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || no "This run names no commit"
+          [[ "$TEAM" =~ ^[A-Z0-9]{10}$ ]] || no "The repository variable APPLE_TEAM_ID is not set to a team ID (docs/08-repository-hardening.md §10.5)"
+
+          now=$(gh api "repos/$REPO/commits/tags/$TAG" --jq .sha) || no "The tag's commit could not be read"
+          [ "$now" = "$SHA" ] || no "The tag $TAG has been moved since this run started: it no longer names $SHA"
+
+          main=$(gh api "repos/$REPO/git/ref/heads/main" --jq .object.sha) || no "main could not be read"
+          [[ "$main" =~ ^[0-9a-f]{40}$ ]] || no "main names no commit"
+          # How the commit stands to main: behind it, or the same.
+          stands=$(gh api "repos/$REPO/compare/$main...$SHA" --jq .status) || no "$SHA could not be compared with main"
+          case "$stands" in
+            identical | behind) ;;
+            *) no "$SHA is not on main (it is $stands): tag a commit that has been merged" ;;
+          esac
+
+          # The runs of ci.yml that were about this commit as main's. A pull request's run is not one, and nor is a check
+          # of the same name that something else reported: only this workflow's own jobs are read. The newest run
+          # speaks, and a re-run is a new attempt of the same run, of which GitHub lists the latest.
+          run=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$SHA&branch=main&per_page=100" --jq "
+            if .total_count != (.workflow_runs | length) then \"incomplete\" else
+              [.workflow_runs[] | select(.head_sha == \"$SHA\" and .head_branch == \"main\"
+                and .head_repository.full_name == \"$REPO\"
+                and (.event | IN(\"push\", \"workflow_dispatch\", \"schedule\"))) | .id] | max // \"none\" end") \
+            || no "The runs of ci.yml could not be listed"
+          [ "$run" != none ] || no "ci.yml has not run on $SHA as a commit of main. Tag a commit it ran on, or dispatch it on main while $SHA is main's newest"
+          [[ "$run" =~ $id ]] || no "The listing of ci.yml's runs is not whole"
+          address="https://github.com/$REPO/actions/runs/$run"
+          # A run that has not come to the job yet lists none by its name, whose status is then null: unfinished.
+          gate=$(gh api "repos/$REPO/actions/runs/$run/jobs?filter=latest&per_page=100" --jq '
+            if .total_count != (.jobs | length) then "incomplete" else
+              [.jobs[] | select(.name == "Required checks")]
+              | if length > 1 then "listed more than once"
+                elif .[0].status != "completed" then "unfinished" else (.[0].conclusion // "unknown") end end') \
+            || no "The jobs of $address could not be listed"
+          case "$gate" in
+            success) ;;
+            unfinished) no "Required checks have not finished on $SHA: $address. When they have passed, re-run this job" ;;
+            cancelled) no "Required checks were cancelled on $SHA: re-run $address, then this job" ;;
+            *) no "Required checks did not pass on $SHA ($gate): $address" ;;
+          esac
+
+          # Above every published release, number by number: an old version is not to be shipped again as the newest. A
+          # tag that is not a version cannot be compared, so it is named. (Drafts are listed only to a token that can
+          # write, which this one cannot.)
+          tags=$(gh api --paginate "repos/$REPO/releases?per_page=100" --jq '.[].tag_name | @json') \
+            || no "The releases could not be listed"
+          IFS=. read -r major minor patch <<< "$version"
+          while IFS= read -r tag; do
+            [ -n "$tag" ] || continue
+            [[ "$tag" =~ ^\"v$number\.$number\.$number\"$ ]] || no "The release $tag is not of a version, so $TAG cannot be shown to be newer"
+            theirs=("${BASH_REMATCH[@]:1:3}")
+            ((major > theirs[0] || (major == theirs[0] && (minor > theirs[1] || (minor == theirs[1] && patch > theirs[2]))))) \
+              || no "$TAG is not above $tag, which is released: tag a higher version"
+          done <<< "$tags"
+
+          # GitHub makes an environment nobody set up, with no rules, the first time a workflow names it.
+          # can_admins_bypass is not in GitHub's published schema, only in what its clients read
+          # (https://github.com/google/go-github, repos_environments.go), so its absence is said and not refused.
+          rules=$(gh api "repos/$REPO/environments/release" --jq '
+            ([.protection_rules[]? | select(.type == "required_reviewers") | .reviewers[]?
+              | "\(.type) \(.reviewer.login)"] | join(", ")),
+            .deployment_branch_policy.custom_branch_policies,
+            (if has("can_admins_bypass") then .can_admins_bypass else "unread" end)') \
+            || no "The environment release could not be read: it has to exist (docs/08-repository-hardening.md §10.4)"
+          { read -r reviewers; read -r custom; read -r bypass; } <<< "$rules"
+          [ "$reviewers" = "User $OWNER" ] || no "The environment release has the reviewers \"$reviewers\", not $OWNER alone (docs/08-repository-hardening.md §10.4)"
+          [ "$custom" = true ] || no "The environment release has no rule for which tags may use it (docs/08-repository-hardening.md §10.4)"
+          case "$bypass" in
+            false) ;;
+            unread) echo "::notice::GitHub did not say whether administrators can pass by the rules of the environment release. Look at its page before approving (docs/08-repository-hardening.md §10.4)" ;;
+            *) no "Administrators can pass by the rules of the environment release: clear that box on its page (docs/08-repository-hardening.md §10.4)" ;;
+          esac
+          refs=$(gh api "repos/$REPO/environments/release/deployment-branch-policies" \
+            --jq '[.branch_policies[] | "\(.type) \(.name)"] | join(", ")') || no "The refs the environment release admits could not be read"
+          [ "$refs" = "tag v*" ] || no "The environment release admits \"$refs\", not the tags v* alone (docs/08-repository-hardening.md §10.4)"
+
+          # One build number for both apps. A re-run of all jobs is a new attempt, so a new number; a re-run of the
+          # failed ones keeps this job's answer, and the number with it.
+          {
+            echo "commit=$SHA"
+            echo "version=$version"
+            echo "build=$RUN.$ATTEMPT"
+          } >> "$GITHUB_OUTPUT"
+          echo "Watchword $version ($RUN.$ATTEMPT) from $SHA, which is on main and passed $address"
+
+  build-macos:
+    name: Build the Mac app
+    needs: check
+    runs-on: xcode-27
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    outputs:
+      sha256: ${{ steps.archive.outputs.sha256 }}
+      artifact: ${{ steps.keep.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.check.outputs.commit }}
+          persist-credentials: false
+
+      - name: Select Xcode
+        run: .github/scripts/select-xcode.sh 27.0
+
+      - name: Install mise
+        run: .github/scripts/install-mise.sh
+
+      - name: Install XcodeGen (mise, locked)
+        run: mise install xcodegen
+
+      - name: mise run app:archive macos
+        id: archive
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+          BUILD: ${{ needs.check.outputs.build }}
+          TEAM: ${{ vars.APPLE_TEAM_ID }}
+        run: mise run app:archive macos "--version=$VERSION" "--build=$BUILD" "--team=$TEAM"
+
+      - name: Keep the unsigned app
+        id: keep
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned-macos-${{ github.run_attempt }}
+          path: .build/app-archive/macos/Watchword-macos-unsigned.zip
+          if-no-files-found: error
+          retention-days: 7
+
+  build-ios:
+    name: Build the iOS app
+    needs: check
+    runs-on: xcode-27
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    outputs:
+      sha256: ${{ steps.archive.outputs.sha256 }}
+      artifact: ${{ steps.keep.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.check.outputs.commit }}
+          persist-credentials: false
+
+      - name: Select Xcode
+        run: .github/scripts/select-xcode.sh 27.0
+
+      - name: Install mise
+        run: .github/scripts/install-mise.sh
+
+      - name: Install XcodeGen (mise, locked)
+        run: mise install xcodegen
+
+      - name: mise run app:archive ios
+        id: archive
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+          BUILD: ${{ needs.check.outputs.build }}
+          TEAM: ${{ vars.APPLE_TEAM_ID }}
+        run: mise run app:archive ios "--version=$VERSION" "--build=$BUILD" "--team=$TEAM"
+
+      - name: Keep the unsigned app
+        id: keep
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned-ios-${{ github.run_attempt }}
+          path: .build/app-archive/ios/Watchword-ios-unsigned.zip
+          if-no-files-found: error
+          retention-days: 7
+
+  sign-macos:
+    name: Sign and notarise the Mac app
+    needs: [check, build-macos]
+    runs-on: xcode-27
+    # The notary is given an hour.
+    timeout-minutes: 90
+    environment: release
+    permissions:
+      contents: read
+    outputs:
+      sha256: ${{ steps.sign.outputs.sha256 }}
+      artifact: ${{ steps.keep.outputs.artifact-id }}
+    steps:
+      # For mise-tasks/app/distribute.py alone, from the commit `check` proved. mise is not installed here: the fewer
+      # programs beside the secrets the better.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.check.outputs.commit }}
+          persist-credentials: false
+
+      - name: Select Xcode
+        run: .github/scripts/select-xcode.sh 27.0
+
+      - name: Fetch the unsigned app
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build-macos.outputs.artifact }}
+          path: unsigned
+
+      - name: Sign, notarise and staple
+        id: sign
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+          BUILD: ${{ needs.check.outputs.build }}
+          SHA256: ${{ needs.build-macos.outputs.sha256 }}
+          TEAM: ${{ vars.APPLE_TEAM_ID }}
+          DEVELOPER_ID_P12: ${{ secrets.DEVELOPER_ID_P12 }}
+          DEVELOPER_ID_P12_PASSWORD: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}
+          MAC_APP_PROFILE: ${{ secrets.MAC_APP_PROFILE }}
+          MAC_AUTOFILL_PROFILE: ${{ secrets.MAC_AUTOFILL_PROFILE }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: >-
+          python3 -I -B mise-tasks/app/distribute.py macos --archive unsigned/Watchword-macos-unsigned.zip
+          "--sha256=$SHA256" "--output=Watchword-$VERSION.zip" "--version=$VERSION" "--build=$BUILD" "--team=$TEAM"
+
+      - name: Remove the signing material
+        if: always()
+        run: python3 -I -B mise-tasks/app/distribute.py clean
+
+      - name: Keep the signed app
+        id: keep
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed-macos-${{ github.run_attempt }}
+          path: Watchword-${{ needs.check.outputs.version }}.zip
+          if-no-files-found: error
+          retention-days: 7
+
+  upload-ios:
+    name: Upload the iOS app to TestFlight
+    needs: [check, build-ios]
+    runs-on: xcode-27
+    # App Store Connect is asked for 45 minutes whether it has processed the build.
+    timeout-minutes: 75
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.check.outputs.commit }}
+          persist-credentials: false
+
+      - name: Select Xcode
+        run: .github/scripts/select-xcode.sh 27.0
+
+      - name: Fetch the unsigned app
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build-ios.outputs.artifact }}
+          path: unsigned
+
+      - name: Sign, upload and see it arrive
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+          BUILD: ${{ needs.check.outputs.build }}
+          SHA256: ${{ needs.build-ios.outputs.sha256 }}
+          TEAM: ${{ vars.APPLE_TEAM_ID }}
+          DISTRIBUTION_P12: ${{ secrets.DISTRIBUTION_P12 }}
+          DISTRIBUTION_P12_PASSWORD: ${{ secrets.DISTRIBUTION_P12_PASSWORD }}
+          IOS_APP_PROFILE: ${{ secrets.IOS_APP_PROFILE }}
+          IOS_AUTOFILL_PROFILE: ${{ secrets.IOS_AUTOFILL_PROFILE }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: >-
+          python3 -I -B mise-tasks/app/distribute.py ios --archive unsigned/Watchword-ios-unsigned.zip
+          "--sha256=$SHA256" "--version=$VERSION" "--build=$BUILD" "--team=$TEAM"
+
+      - name: Remove the signing material
+        if: always()
+        run: python3 -I -B mise-tasks/app/distribute.py clean
+
+  attest:
+    name: Attest where the Mac app came from
+    needs: [check, sign-macos]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      # A short-lived certificate in this workflow's name, and the right to store what it signed.
+      id-token: write
+      attestations: write
+    steps:
+      # Given no predicate, the action states build provenance: a run of this workflow, at this tag and commit, made a
+      # file with this digest. What that shows, and the command that asks for all of it: docs/07-supply-chain.md §4.1.
+      - uses: actions/attest@508db95dd578ae2727ebd6217d5ba78e4fbda05d # v4.2.1
+        with:
+          subject-name: Watchword-${{ needs.check.outputs.version }}.zip
+          subject-digest: sha256:${{ needs.sign-macos.outputs.sha256 }}
+
+  publish:
+    name: Publish the release
+    needs: [check, sign-macos, attest]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Fetch the signed app
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.sign-macos.outputs.artifact }}
+          path: signed
+
+      # Inline because nothing is checked out. `gh release create` refuses a tag that has a release already, makes the
+      # release a draft until both files are in it, and here never overwrites anything: a second run ends in red. With
+      # immutable releases on, publishing the draft is what fixes the files and the tag. Whether they are on can be read
+      # only from the release: no workflow's token can be given `Administration`, which the setting takes.
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          COMMIT: ${{ needs.check.outputs.commit }}
+          VERSION: ${{ needs.check.outputs.version }}
+          BUILD: ${{ needs.check.outputs.build }}
+          SHA256: ${{ needs.sign-macos.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          no() {
+            echo "::error::$1"
+            exit 1
+          }
+          cd signed
+          file="Watchword-$VERSION.zip"
+          [[ "$SHA256" =~ ^[0-9a-f]{64}$ ]] || no "The signing job gave no SHA-256"
+          [ -f "$file" ] && [ ! -L "$file" ] || no "The artifact does not hold $file"
+          printf '%s  %s\n' "$SHA256" "$file" > "$file.sha256"
+          sha256sum --check "$file.sha256" || no "$file is not the file the signing job made: nothing was published"
+          now=$(gh api "repos/$REPO/commits/tags/$TAG" --jq .sha) || no "The tag's commit could not be read"
+          [ "$now" = "$COMMIT" ] || no "The tag $TAG has been moved: it no longer names $COMMIT, which this app was built from"
+          notes="Watchword for Mac $VERSION ($BUILD), signed with Developer ID and notarised by Apple.
+
+          SHA-256: \`$SHA256\`
+
+          Built from commit \`$COMMIT\`. How to check that this repository's release workflow made this file from it:
+          https://github.com/$REPO/blob/$TAG/README.md#checking-a-download"
+          gh release create "$TAG" "$file" "$file.sha256" --repo "$REPO" --verify-tag --title "Watchword $VERSION" \
+            --notes "$notes" \
+            || no "The release was not created. If $TAG has a published release already, nothing in it was changed: a new build takes a new tag"
+          fixed=$(gh api "repos/$REPO/releases/tags/$TAG" --jq .immutable) || no "$TAG is published, but could not be read back: look at it"
+          [ "$fixed" = true ] || no "$TAG is published, but GitHub does not call it immutable, so its files can be replaced: turn on immutable releases (docs/08-repository-hardening.md §10.4) and ship the next version"
