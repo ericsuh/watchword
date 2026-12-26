@@ -143,6 +143,9 @@ public enum AutoFillFixtures {
             totp(awsSecret, id: id(203)),
         ], version: 1)
 
+    /// The hosts S1's two items are saved for: a look-alike of the name resembles each.
+    public static let amazonHosts = ["amazon.com", "console.aws.amazon.com", "signin.aws.amazon.com"]
+
     /// S2: Google, with a passkey and recovery codes in one item.
     public static let google = Item(
         id: id(3), vaultID: vaultID, title: "Google", scopes: [ServiceScope(host: "google.com")],

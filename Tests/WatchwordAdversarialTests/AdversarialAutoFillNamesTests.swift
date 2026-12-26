@@ -179,6 +179,7 @@ extension AdversarialAutoFillRequestTests {
         "a misspelt, confusable or unreadable name warns, whatever is named beside it",
         arguments: [
             "amaz0n.com", "arnazon.com", "\u{430}mazon.com", "xn--mazon-3ve.com", "amazom.com", "amazonn.net",
+            "www.amaz0n.com", "amaz0n.net", "amaz0n-corp.com",
             // The saved name out of position as well.
             "amazon.amazom.com", "amazon.xn--mazon-3ve.com", "amazon.\u{430}mazon.test", "amazon-corp.\u{441}lub.test",
             "amazon-corp.xn--mazon-1nf.com",

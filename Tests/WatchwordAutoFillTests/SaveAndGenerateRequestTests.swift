@@ -260,7 +260,7 @@ struct SaveAndGenerateRequestTests {
             Issue.record("expected a proposal")
             return
         }
-        #expect(proposal.warning?.impersonating == ["amazon.com"])
+        #expect(proposal.warning?.impersonating == Fixtures.amazonHosts)
         #expect(await harness.model.savePasswordWithoutInteraction(request) == .requiresInteraction(.confirmation))
         #expect(await harness.vault.saves.isEmpty)
     }

@@ -3,8 +3,8 @@ import WatchwordModel
 
 /// Why a host looks like an impersonation of something the person has saved.
 public enum PhishingSignal: Hashable, Sendable {
-    /// The host collapses to the same visual skeleton as a saved scope (`arnazon.com`,
-    /// `amaz0n.com`, `аmazon.com` with a Cyrillic first letter).
+    /// The host, or a name in it, collapses to the same visual skeleton as a saved scope or its name and is spelled
+    /// otherwise (`arnazon.com`, `www.amaz0n.net`, `аmazon.com` with a Cyrillic first letter).
     case confusableWithSavedScope(String)
     /// The host mixes characters from more than one script, which no legitimate registrable
     /// domain needs to do and which is the substrate for homograph attacks.
@@ -85,20 +85,115 @@ public enum PhishingDetector {
         return mapped
     }
 
+    /// Words that say what a host does and not whose it is, by skeleton. A site with such a name is looked for in other
+    /// hosts by its registrable domain: `mail.ru.evil.example` holds `mail.ru`, `mail.school.example` does not. Anything
+    /// that is chiefly some site's name stays out (`live`, `office`). An unlisted word warns on the hosts that hold it.
+    static let commonWords = Set(
+        """
+        account accounts admin apps assets auth bank beta billing blog blogs calendar card cards careers chat checkout
+        client clients cloud club community connect console contact content customer customers dashboard data demo
+        developer developers digital direct docs download downloads email event events file files forum forums gateway
+        global group health help home host hosting identity image images info internal intranet jobs learn link links
+        login logon mail manage market media member members mobile money news online order orders page pages partner
+        partners pass payment payments payroll play portal profile register remote sales school search secure security
+        server service services shop signin signon signup site sites staging static status store stores student support
+        system systems team teams test ticket tickets track tracking travel update updates user users verify video
+        videos webmail website wiki work
+        """.split(whereSeparator: \.isWhitespace).map { skeleton(String($0)) })
+
+    /// Words that registries register names under, as written. Many countries' are not in `PublicSuffix`, whose short
+    /// list takes the word for the site's name (`co` in `shop.co.id`): one saved `c0.example` would speak against the
+    /// country. These are the second levels ten or more countries have in the Public Suffix List, and other words for a
+    /// government or a network.
+    static let registryWords: Set<String> = [
+        "ac", "asso", "biz", "co", "com", "edu", "go", "gob", "gouv", "gov", "govt", "gub", "gv", "info", "int", "me",
+        "mil", "name", "ne", "net", "nom", "or", "org", "pro", "sch", "tm", "tv", "web",
+    ]
+
+    /// The most parts, between dots and hyphens, of a name looked for in other hosts.
+    static let maximumParts = 8
+
+    /// How many labels at the end of a host are its public suffix, leaving at least one before it.
+    private static func suffixLength(of labels: [String]) -> Int {
+        stride(from: min(3, labels.count - 1), to: 0, by: -1)
+            .first { PublicSuffix.isPublicSuffix(labels.suffix($0).joined(separator: ".")) } ?? 0
+    }
+
     /// The label a person would recognise as the name of the site: the label immediately to the
     /// left of the public suffix (`amazon` in `amazon.co.uk`).
     static func distinctiveLabel(of host: String) -> String? {
         let labels = host.split(separator: ".").map(String.init)
-        guard labels.count >= 2 else { return labels.first }
-        // Walk in from the right past the public suffix.
-        for suffixLength in stride(from: min(3, labels.count - 1), through: 1, by: -1) {
-            let suffix = labels.suffix(suffixLength).joined(separator: ".")
-            if PublicSuffix.isPublicSuffix(suffix) {
-                let remainder = labels.dropLast(suffixLength)
-                return remainder.last
+        return labels.dropLast(suffixLength(of: labels)).last
+    }
+
+    /// A saved name as it is looked for anywhere in another host.
+    struct SoughtName: Sendable {
+        let text: String
+        let skeleton: String
+        /// For a common name, whose `text` is its domain: that with hyphens for dots, and its skeleton (`login-gov`).
+        let hyphenated: (text: String, skeleton: String)?
+        let parts: Int
+
+        /// `nil` for a name that is no one's in particular: under four characters, as written or folded (`corn` folds
+        /// to `com`), or over `maximumParts`.
+        init?(of host: String) {
+            let labels = host.split(separator: ".").map(String.init)
+            let suffix = PhishingDetector.suffixLength(of: labels)
+            guard let name = labels.dropLast(suffix).last else { return nil }
+            let folded = PhishingDetector.skeleton(name)
+            guard min(name.count, folded.count) >= 4 else { return nil }
+            let isCommon = PhishingDetector.commonWords.contains(folded)
+            text = isCommon ? labels.suffix(suffix + 1).joined(separator: ".") : name
+            skeleton = isCommon ? PhishingDetector.skeleton(text) : folded
+            hyphenated =
+                isCommon
+                ? (text.replacingOccurrences(of: ".", with: "-"), skeleton.replacingOccurrences(of: ".", with: "-"))
+                : nil
+            parts = text.split(omittingEmptySubsequences: false) { $0 == "." || $0 == "-" }.count
+            guard parts <= PhishingDetector.maximumParts else { return nil }
+        }
+    }
+
+    /// What stands in a host between two boundaries (its ends, dots and hyphens).
+    struct Spelling: Hashable, Sendable {
+        let text: String
+        /// It begins in the public suffix: whom the host is with (`github` in `someone.github.io`), not whose it is.
+        let isOperators: Bool
+        /// It runs to the end of the host, as only the domain of a common name can.
+        let isLast: Bool
+        /// Digits alone are nobody's spelling of a word (`5347` is a number, not `seat`), nor is a registry's word.
+        var isNoName: Bool { !text.contains(where: \.isLetter) || PhishingDetector.registryWords.contains(text) }
+    }
+
+    /// Every run of up to `length` neighbouring parts of a host, by skeleton. Not one that begins in the top-level
+    /// domain, which would be a name of every host under it (`info`, `shop`).
+    static func spellings(in host: NormalizedHost, upTo length: Int) -> [String: Set<Spelling>] {
+        let labels = host.labels
+        let suffixStart = labels.count - suffixLength(of: labels)
+        let parts = labels.enumerated().flatMap { index, label in
+            label.split(separator: "-", omittingEmptySubsequences: false).enumerated().map { position, part in
+                (text: String(part), skeleton: skeleton(String(part)), label: index, opensLabel: position == 0)
             }
         }
-        return labels.dropLast().last
+        var found: [String: Set<Spelling>] = [:]
+        for start in parts.indices where !parts[start].text.isEmpty && parts[start].label < labels.count - 1 {
+            var text = ""
+            var folded = ""
+            for (index, part) in zip(parts.indices[start...], parts[start...]).prefix(length) {
+                if !text.isEmpty {
+                    let separator = part.opensLabel ? "." : "-"
+                    text += separator
+                    folded += separator
+                }
+                text += part.text
+                folded += part.skeleton
+                guard !part.text.isEmpty else { continue }
+                found[folded, default: []].insert(
+                    Spelling(
+                        text: text, isOperators: parts[start].label >= suffixStart, isLast: index == parts.count - 1))
+            }
+        }
+        return found
     }
 
     public static func assess(host: NormalizedHost, against scopes: [ServiceScope]) -> PhishingAssessment {
@@ -113,30 +208,67 @@ public enum PhishingDetector {
         struct Entry: Sendable {
             let scope: ServiceScope
             let skeleton: String
-            /// The recognisable name of the skeleton, and its length in characters.
+            /// The recognisable name of the host as stored.
+            let plainName: String?
+            /// That name's skeleton, and its length in characters.
             let name: String?
             let nameLength: Int
-            /// The recognisable name of the host as stored, when it is long enough to look for in another host.
-            let plainName: String?
+            let sought: SoughtName?
+            /// The scope is a member's word: it is in a vault other accounts write.
+            let isShared: Bool
+
+            /// Where this site's name stands in a host out of position, spelled as saved or otherwise.
+            ///
+            /// A member's scope counts for less, or one would speak against a whole class of hosts: every tenant of an
+            /// operator, and, for a common name, every site whose name ends in it (`t-online.de` beside `online.de`).
+            /// The hyphenated domain (`login-gov.com` beside `login.gov`) is the person's own alone for the same
+            /// reason: `contact.us` would speak against every `contact-us.` host.
+            func spellings(in host: [String: Set<Spelling>]) -> (asSaved: Bool, otherwise: Bool) {
+                guard let sought else { return (false, false) }
+                var found = (asSaved: false, otherwise: false)
+                func look(for text: String, _ skeleton: String) {
+                    for spelling in host[skeleton] ?? []
+                    where !(isShared && (spelling.isOperators || spelling.isLast)) {
+                        if spelling.text == text {
+                            found.asSaved = true
+                        } else if !spelling.isNoName {
+                            found.otherwise = true
+                        }
+                    }
+                }
+                look(for: sought.text, sought.skeleton)
+                if !isShared, let hyphenated = sought.hyphenated {
+                    look(for: hyphenated.text, hyphenated.skeleton)
+                }
+                return found
+            }
         }
 
         let entries: [Entry]
+        /// The parts of the longest name any entry looks for: no longer run of a host's parts is worth building.
+        private let longestSought: Int
 
         init(entries: [Entry]) {
             self.entries = entries
+            longestSought = entries.reduce(0) { max($0, $1.sought?.parts ?? 0) }
         }
 
         public init(_ scopes: [ServiceScope]) {
+            self.init(scopes, inSharedVault: false)
+        }
+
+        init(_ scopes: [ServiceScope], inSharedVault: Bool) {
             PhishingDetector.PreparationMeter.note(scopes.count)
-            entries = scopes.compactMap { scope in
+            let entries = scopes.compactMap { scope -> Entry? in
                 guard !scope.host.isEmpty else { return nil }
-                let skeleton = PhishingDetector.skeleton(scope.host)
-                let name = PhishingDetector.distinctiveLabel(of: skeleton)
                 let plain = PhishingDetector.distinctiveLabel(of: scope.host)
+                // The name is found before it is folded: folding first can change where the public suffix begins.
+                let name = plain.map(PhishingDetector.skeleton)
                 return Entry(
-                    scope: scope, skeleton: skeleton, name: name, nameLength: name?.count ?? 0,
-                    plainName: plain.flatMap { $0.count >= 4 ? $0 : nil })
+                    scope: scope, skeleton: PhishingDetector.skeleton(scope.host), plainName: plain, name: name,
+                    nameLength: name?.count ?? 0, sought: SoughtName(of: scope.host), isShared: inSharedVault)
             }
+            self.init(entries: entries)
         }
 
         /// How many saved scopes a host is compared with: the unit of an import preview's work budget.
@@ -156,9 +288,11 @@ public enum PhishingDetector {
 
             let hostValue = host.value
             let hostSkeleton = PhishingDetector.skeleton(hostValue)
-            let hostLabels = Set(host.labels.flatMap { $0.split(separator: "-").map(String.init) })
-            let hostName = PhishingDetector.distinctiveLabel(of: hostSkeleton)
+            let hostSpellings = PhishingDetector.spellings(in: host, upTo: longestSought)
+            let hostPlainName = PhishingDetector.distinctiveLabel(of: hostValue)
+            let hostName = hostPlainName.map(PhishingDetector.skeleton)
             let hostNameLength = hostName?.count ?? 0
+            let isRegistryWord = hostPlainName.map(PhishingDetector.registryWords.contains) ?? false
 
             if !host.isASCII && PhishingDetector.isMixedScript(hostValue) {
                 signals.insert(.mixedScript)
@@ -176,6 +310,16 @@ public enum PhishingDetector {
                 if ownSite.contains(scopeHost) { continue }
 
                 if hostSkeleton == entry.skeleton {
+                    signals.insert(.confusableWithSavedScope(scopeHost))
+                    impersonating.insert(scopeHost)
+                    continue
+                }
+
+                // The saved name spelled otherwise, wherever it stands: `www.amaz0n.com`, `amaz0n.net`,
+                // `amaz0n-login.example`, `amaz0n.com.evil.example`.
+                let spellings = entry.spellings(in: hostSpellings)
+                let isHostName = !isRegistryWord && hostName == entry.name && hostPlainName != entry.plainName
+                if isHostName || spellings.otherwise {
                     signals.insert(.confusableWithSavedScope(scopeHost))
                     impersonating.insert(scopeHost)
                     continue
@@ -205,8 +349,8 @@ public enum PhishingDetector {
 
                 // The saved site's name appears in a label where it carries no authority:
                 // `amazon.com.evil.example`, `secure-amazon.example`.
-                if let plainScopeName = entry.plainName, hostLabels.contains(plainScopeName) {
-                    signals.insert(.savedNameOutOfPosition(savedScope: scopeHost, label: plainScopeName))
+                if let sought = entry.sought, spellings.asSaved {
+                    signals.insert(.savedNameOutOfPosition(savedScope: scopeHost, label: sought.text))
                     impersonating.insert(scopeHost)
                 }
             }
@@ -258,7 +402,7 @@ public enum PhishingDetector {
             }
             let own = ScopeIndex(ownScopes)
             let order = sharedScopes.keys.sorted { $0.uuidString < $1.uuidString }
-            let shared = order.map { ScopeIndex(sharedScopes[$0] ?? []) }
+            let shared = order.map { ScopeIndex(sharedScopes[$0] ?? [], inSharedVault: true) }
             self.own = own
             self.shared = shared
             sharedIDs = order

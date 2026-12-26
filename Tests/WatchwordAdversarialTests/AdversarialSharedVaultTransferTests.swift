@@ -40,7 +40,7 @@ extension AdversarialSharedVaultTests {
                     Field(kind: .username, label: "Username", value: "alice@x"),
                     Field(kind: .password, label: "Password", value: "member-password"),
                 ]),
-            confirmingHosts: [lookAlike])
+            confirmingHosts: [lookAlike, "login.bank.example"])
         let plain = try await member.session.save(
             Item(
                 vaultID: home.vaultID, title: "Streaming", scopes: [ServiceScope(host: "streaming.example")],
@@ -62,8 +62,9 @@ extension AdversarialSharedVaultTests {
             }
             #expect(concern.hidden.map(\.itemID) == [own.id])
             #expect(concern.hidden.first?.host == "login.bank.example")
-            #expect(concern.lookAlikeHosts.map(\.host) == [lookAlike])
-            #expect(concern.lookAlikeHosts.first?.resembles == ["bank.example"])
+            // The login host resembles the look-alike beside it.
+            #expect(concern.lookAlikeHosts.map(\.host) == ["login.bank.example", lookAlike])
+            #expect(concern.lookAlikeHosts.last?.resembles == ["bank.example", "login.bank.example"])
             // Nothing was written: the original is where it was, and Personal holds only the person's own item.
             #expect(try await victim.session.items(in: personal).items.map(\.id) == [own.id])
             #expect(try await victim.session.item(id: planted.id).isTrashed == false)

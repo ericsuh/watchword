@@ -242,7 +242,7 @@ struct AdversarialAutoFillRequestTests {
             Issue.record("a look-alike host was not warned about")
             return
         }
-        #expect(warning.impersonating == ["amazon.com"])
+        #expect(warning.impersonating == Fixtures.amazonHosts)
         let choice = PasswordChoice(itemID: Fixtures.amazonRetail.id, userName: Fixtures.email)
         for _ in 0..<3 {
             #expect(await harness.model.password(for: choice, identifiers: lookAlike).refusal?.isGateRefusal == true)

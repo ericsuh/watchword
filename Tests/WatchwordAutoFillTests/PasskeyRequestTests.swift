@@ -433,7 +433,7 @@ struct PasskeyRequestTests {
         let options = try await harness.model.passkeyRegistrationOptions(for: Self.registrationRequest("amaz0n.com"))
             .value
         #expect(options.existingItems.isEmpty)
-        #expect(options.newItem.warning?.impersonating == ["amazon.com"])
+        #expect(options.newItem.warning?.impersonating == Fixtures.amazonHosts)
         // A relying party of a saved site carries none.
         let genuine = try await harness.model.passkeyRegistrationOptions(for: Self.registrationRequest("amazon.com"))
             .value

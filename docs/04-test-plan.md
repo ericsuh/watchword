@@ -1802,21 +1802,30 @@ guarantees, tested separately, because passing one and failing the other still h
 *Nothing is released on a look-alike host.* For each of `arnazon.com`, `amaz0n.com`,
 `аmazon.com` (Cyrillic), `amazon.com.evil.example`, `secure-amazon.example`,
 `amazon-login.example`, `amazom.com`, `xn--mazon-1nf.com`, `firstbank.co.uk.evil.example`,
-`firstbamk.co.uk`:
+`firstbamk.co.uk`, and `www.amaz0n.com`, `amaz0n.net`, `www.аmazon.co.uk` (Cyrillic), `firstb4nk.example`,
+`amaz0n-login.example`, `login.arnazon.com.evil.example`:
 - `AutoFillGate.decide` does not return `.fill`;
 - `AutoFillGate.authorize` refuses for *every* item, including when a (hypothetically buggy) UI
   asks for one explicitly;
 - `authorizeOneTimeCode` refuses, so a replayable TOTP is never released.
 
 *The person is warned rather than left in silence.* The same hosts must assess as `.suspicious`
-with at least one signal; the nine that resemble a specific saved site must also name their target
-via `impersonatesSavedSite`, so the warning can say which site is being imitated. Punycode is
-flagged with the weaker, unnamed warning because it cannot be decoded without an IDNA table.
+with at least one signal; all but the punycode one must also name their target
+via `impersonatesSavedSite`, so the warning can say which site is being imitated. A saved name
+spelled otherwise warns under any host or suffix and in any label (`confusableNameAnywhere`), and through each
+caller: an app's names, a member's item, the editor and an import entry. A hyphenated or common name is found whole
+(`wholeNameOutOfPosition`). Punycode is flagged with the weaker, unnamed warning because it cannot be decoded without
+an IDNA table.
 
-*Warnings stay credible.* `example.com`, `wikipedia.org`, `news.bbc.co.uk`, `some-startup.io`
-assess as `.unrecognized`; `amazon.de` and `amazon.co.jp` are not flagged against a saved
-`amazon.com`. A false-positive regression fails the build just as a false negative does — a
-warning people learn to dismiss is not a control.
+*Warnings stay credible.* `example.com`, `wikipedia.org`, `news.bbc.co.uk`, `some-startup.io` assess as
+`.unrecognized`; `amazon.de` and `amazon.co.jp` are not flagged against a saved `amazon.com`. No saved name whose
+spelling or fold is a listed common word warns on the hosts tried that hold that word alone, without its domain
+(`commonWordsAreNoNames`, `everyCommonWord`), nor an odd spelling of a listed registry's word on the sites below it
+(`registryWordsAreNoNames`, `countriesSecondLevels`), nor a member's login for a hosting operator on its tenants
+(`operatorsNameInASharedVault`). Such an item of a member's refuses no login of another shared vault, no app with a
+second domain and no new host on the hosts tried (`memberScopeRefusesNoClassOfHosts`); an unlisted word or a near miss
+still can. A false-positive regression fails the build just as a false negative does — a warning people learn to
+dismiss is not a control.
 
 *Machinery.* Skeleton equivalence for confusables and digraphs; per-label mixed-script detection
 (the whole-host version flagged every legitimate IDN and was caught by test, review finding C4);
