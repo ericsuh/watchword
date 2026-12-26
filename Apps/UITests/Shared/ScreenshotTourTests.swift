@@ -431,7 +431,7 @@ final class ScreenshotTourTests: XCTestCase {
         Screens.capture(
             "import-merge", in: app,
             showing: "A merge naming the website and sign-in details it would add, none accepted, the password hidden")
-        host.toggleOn()
+        host.toggleOn(in: app)
         app.tapWhenEnabled(AccessibilityID.Import.commit, at: .below)
         app.waitForText("merged", in: AccessibilityID.Import.summary)
         Screens.capture("import-done", in: app, showing: "What the import did")

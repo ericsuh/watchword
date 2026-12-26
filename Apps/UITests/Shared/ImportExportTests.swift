@@ -63,7 +63,7 @@ final class ImportExportTests: XCTestCase {
         app.tap(AccessibilityID.Import.uiTestSample, at: .either)
         app.tap(AccessibilityID.Import.choice("Library") + ".merge", at: .either)
         app.reveal(AccessibilityID.Import.host("www.citylibrary.org"), at: .either)
-        app.switches[AccessibilityID.Import.host("www.citylibrary.org")].firstMatch.toggleOn()
+        app.switches[AccessibilityID.Import.host("www.citylibrary.org")].firstMatch.toggleOn(in: app)
         app.tapWhenEnabled(AccessibilityID.Import.commit, at: .below)
         app.waitForText("1 added, 1 merged", in: AccessibilityID.Import.summary)
         app.tap(AccessibilityID.Import.done, at: .top)

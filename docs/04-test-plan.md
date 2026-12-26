@@ -168,10 +168,10 @@ with password re-entry, import of 1PUX/CSV fixtures.
   found and dismissed (a dozen queries each time). A stalled query is also an error of its own: after three
   30-second attempts XCUITest records "Failed to get matching snapshots: Timed out while evaluating UI query." as a
   failure of the test (the tour failed that way looking for a Settings row, the app idle, nothing it checks wrong).
-  Four rules keep a slow simulator from turning that into a hang (iOS legs killed at their 600 s allowance, the
-  single tour test that once ran under 1800 s included, and the runner restarted, losing the report;
-  `ios-sim-ui-query-stall-hang`), and a fifth, last, keeps
-  each test independent of the ones before it, but for one exception it names:
+  The rules below keep a slow simulator from turning that into a hang or a false failure (iOS legs killed at their
+  600 s allowance, the single tour test that once ran under 1800 s included, and the runner restarted, losing the
+  report; `ios-sim-ui-query-stall-hang`), and the last keeps each test independent of the ones before it, but for one
+  exception it names:
   - **A lookup names the element type it expects.** A query for any element (`descendants(matching: .any)`) took
     three times a typed one on CI simulators (median 1.5 s against 0.5 s over 24 passing iOS legs), drew most of the
     "Timed out while evaluating UI query" stalls, and a tap on an element found that way makes a second, typed lookup
@@ -222,6 +222,19 @@ with password re-entry, import of 1PUX/CSV fixtures.
     lines. So every test takes the step through `confirmEmergencyKit`, which reveals the switch and then Continue, and
     scrolls whichever key it gets. A repeated run is too short to show the fix by not failing; its log shows it: on an
     iPhone 17, a swipe between finding `kit.secretKey` and every tap on `kit.continue`.
+  - **A switch is turned on by one touch, and never touched again** (`toggleOn`). A touch the app has not acted on yet
+    looks like one it dropped, so a second touch may undo the first. The helper used to tap, wait two seconds and tap
+    again, up to three times. Run 51904447451 took all three and the switch was off at the end; reading
+    its value there took about 1 to 11 s, and the log cannot say which taps were dropped and which came late. So on iOS
+    it waits until the switch and the keyboard stand still, holds one press for 0.3 s, waits up to ten seconds for the
+    value and looks once more; on macOS it is one click. If the switch is still off, the test fails with the element
+    tree.
+    Why held: issue #34 measured the first touch on the Emergency Kit's switch. 9 taps in 66 were dropped (they began
+    and ended on the switch and nothing acted on them), and no press of 0.3 s or longer in 74. The import's switches
+    are the same kind of control and were not measured.
+    **What this hides:** in those runs 3 presses in 26 of about 0.11 s, as short as some people's taps, were dropped
+    too (none in 16 at 0.15 s), and a held press cannot show that. Whether a finger on a device meets it is not known:
+    issue #34 stays open for it, as a possible defect of the app.
   - **A stalled query is reported once, where it happens.** XCUITest has already tried three times, 30 s each,
     before it records the timeout; the helpers no longer take that failure as expected and ask again (they did,
     through `UIQuery.tolerating`, up to nine 30-second attempts for one read, which ran tests into their allowance

@@ -119,29 +119,75 @@ extension XCUIElement {
         enterText(text)
     }
 
-    /// Turns a SwiftUI `Toggle` on. In an iOS `Form` the switch element spans the whole row and a tap on its centre
-    /// does nothing, so the tap goes to the knob at the trailing edge.
+    /// Turns a SwiftUI `Toggle` on, with one touch, and waits until it reads on. A switch already on is left alone.
     ///
-    /// A coordinate tap is not retried by XCUITest the way an element tap is, and one made while the screen is still
-    /// settling (the keyboard leaving after onboarding) can land beside the knob: the screenshot tour saw the switch
-    /// stay off. So the tap is repeated, up to three times, but only once the switch has stayed off for two seconds,
-    /// so a slow first tap is never undone by a second.
-    func toggleOn() {
+    /// On iOS the element spans the whole form row and a touch on its centre does nothing: the control is the switch
+    /// inside it, at the trailing edge. It is touched once it and the keyboard are at rest, by a press held for
+    /// `switchPress`, never a tap: iOS has been seen to drop a tap on a switch (issue #34; docs/04-test-plan.md §5).
+    ///
+    /// There is no second touch. A touch the app has not acted on yet looks the same as one it dropped, so a second
+    /// could turn off what the first is turning on. CI run 51904447451 sent three taps on a slow simulator and the
+    /// switch ended off; its log cannot say which of them were dropped and which came late.
+    ///
+    /// A switch that does not turn on fails the test with the element tree (`attachTree`).
+    func toggleOn(in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
         // iOS reports a switch's value as the string "1"; macOS reports a checkbox's as the number 1.
         let isOn = NSPredicate { element, _ in
             (element as? XCUIElement)?.value.map { "\($0)" } == "1"
         }
-        for _ in 0..<3 {
-            #if os(macOS)
-                click()
-            #else
-                coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
-            #endif
-            let turnedOn = XCTNSPredicateExpectation(predicate: isOn, object: self)
-            if XCTWaiter().wait(for: [turnedOn], timeout: 2) == .completed { return }
+        if isOn.evaluate(with: self) { return }
+        #if os(macOS)
+            click()
+        #else
+            // The switch inside the row, touched in the half it is on in, clear of its edges. Where a row lists none,
+            // the row itself, where the switch is drawn.
+            let control = switches.firstMatch
+            let hasControl = control.isPresent
+            let touched = hasControl ? control : self
+            guard touched.comesToRest(in: app) else {
+                app.attachTree("turn on \(identifier)", target: identifier)
+                XCTFail("\(identifier) or the keyboard was still moving after ten looks", file: file, line: line)
+                return
+            }
+            touched.coordinate(withNormalizedOffset: CGVector(dx: hasControl ? 0.85 : 0.93, dy: 0.5))
+                .press(forDuration: Self.switchPress)
+        #endif
+        let turnedOn = XCTNSPredicateExpectation(predicate: isOn, object: self)
+        if XCTWaiter().wait(for: [turnedOn], timeout: 10) == .completed { return }
+        // One more look, and no touch: on a slow simulator reading the value has taken 11 s, longer than the wait, so
+        // the wait can end on a look that began before the switch turned.
+        if isOn.evaluate(with: self) {
+            print("UI-test note: \(identifier) read on only after the ten-second wait")
+            return
         }
-        XCTAssertEqual(value.map { "\($0)" }, "1", "toggle did not turn on")
+        app.attachTree("turn on \(identifier)", target: identifier)
+        XCTFail("\(identifier) did not turn on", file: file, line: line)
     }
+
+    #if os(iOS)
+        /// How long `toggleOn` holds a switch. Measured on the Emergency Kit's switch, not derived from a known cause
+        /// (issue #34): of first touches, presses of 0.3 s and longer all took (74 of 74), and taps of 0.06 to 0.07 s
+        /// missed 9 times in 66.
+        private static let switchPress: TimeInterval = 0.3
+
+        /// Whether the element and the keyboard are where they were at the look before, within ten looks. A touch made
+        /// while the onboarding's keyboard was leaving has left a switch off (CI runs 43866587923, 44653388266).
+        private func comesToRest(in app: XCUIApplication) -> Bool {
+            func look() -> [CGRect] {
+                let keyboard = app.keyboards.firstMatch
+                // A snapshot, which may fail: a keyboard on its way out can go between the two reads.
+                let keyboardFrame = keyboard.isPresent ? (try? keyboard.snapshot())?.frame : nil
+                return [frameNow] + (keyboardFrame.map { [$0] } ?? [])
+            }
+            var last = look()
+            for _ in 0..<10 {
+                let now = look()
+                if now == last { return true }
+                last = now
+            }
+            return false
+        }
+    #endif
 
     #if os(iOS)
         /// A tap, under the name macOS gives a click. A lookup that stalls before the touch is sent fails the test
