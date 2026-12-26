@@ -473,7 +473,7 @@ extension VersionedHousehold {
     func deleteScan(_ itemID: UUID) async throws {
         let key = RecordKey(recordID: itemID, kind: .scanStatus)
         let row = try #require(try await later.sessionStore.record(key))
-        try await later.sessionStore.commit(StoreChange(conditionalDeletions: [key: row.version]))
+        try await later.sessionStore.commit(StoreChange(conditionalDeletions: [row]))
     }
 }
 

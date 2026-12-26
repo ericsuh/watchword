@@ -19,8 +19,8 @@ public enum RecordStoreError: Error, Equatable, Sendable {
     /// A write that would lower or repeat a record's version. Versions only move forward (SEC2); the sync layer's
     /// monotonic check (milestone 3) builds on the same rule.
     case versionRegression(recordID: UUID, stored: UInt64, attempted: UInt64)
-    /// A conditional deletion found a different version (or no record) from the one the caller read: someone changed
-    /// it in between, and deleting it now would silently undo that change.
+    /// A change found a different row (or none) from the one the caller read: someone changed it in between, and
+    /// replacing or deleting it now would silently undo that change.
     case versionConflict(recordID: UUID)
     /// A row whose columns cannot be what this code wrote (wrong UUID length, unknown kind). Reported, never repaired.
     case malformedRow(String)
@@ -59,15 +59,29 @@ public enum MigrationWrite: Sendable, Hashable {
 }
 
 /// What a writer read, and so what the store must still hold for its change to apply.
+///
+/// A row is named by itself, its envelope included, never by its version number (docs/02-architecture.md §7.6). Two
+/// devices can write the same number, one device can merge different edits under one number, and a shared vault's
+/// take-out can put such a row in another's place without a higher number (§8.10). The writer holds the row it read and
+/// a store reads the whole row to check it, so naming it by its bytes costs a comparison and no hash.
 public enum RecordExpectation: Sendable, Hashable {
     /// No record under the key.
     case absent
-    /// A record at exactly this version.
-    case version(UInt64)
-    /// The record the device `by` wrote at this version. Two devices can write the same version of a record, and a shared
-    /// vault's take-out can put the one in the other's place without a higher number (docs/02-architecture.md §8.10),
-    /// so a change that must apply to one row and no other names its writer too.
-    case written(version: UInt64, by: UUID)
+    /// Exactly this row.
+    case row(StoredRecord)
+
+    /// What was read: the row, or that there was none.
+    public static func asRead(_ row: StoredRecord?) -> RecordExpectation {
+        row.map { .row($0) } ?? .absent
+    }
+
+    /// Whether `found`, what the store holds under the key now, is what was read.
+    public func isMet(by found: StoredRecord?) -> Bool {
+        switch self {
+        case .absent: found == nil
+        case .row(let expected): found == expected
+        }
+    }
 }
 
 /// One atomic change to the store.
@@ -78,8 +92,9 @@ public struct StoreChange: Sendable, Hashable {
     public var migration: MigrationWrite
     public var upserts: [StoredRecord]
     public var deletions: [RecordKey]
-    /// Deletions that apply only if the record is still at the given version.
-    public var conditionalDeletions: [RecordKey: UInt64]
+    /// Deletions that apply only if the store still holds exactly these rows; any other row, or none, fails the whole
+    /// change with `versionConflict`.
+    public var conditionalDeletions: [StoredRecord]
     /// Preconditions on records, checked before anything is written; any mismatch fails the whole change with
     /// `versionConflict`. A writer that read a record before an `await` names what it read, so a change that landed in
     /// between (the person saving the same item while sync merges it) is not silently overwritten by a version that
@@ -92,7 +107,7 @@ public struct StoreChange: Sendable, Hashable {
 
     public init(
         account: AccountWrite? = nil, migration: MigrationWrite = .keep, upserts: [StoredRecord] = [],
-        deletions: [RecordKey] = [], conditionalDeletions: [RecordKey: UInt64] = [:],
+        deletions: [RecordKey] = [], conditionalDeletions: [StoredRecord] = [],
         expectations: [RecordKey: RecordExpectation] = [:], expectedDeviceID: UUID? = nil
     ) {
         self.account = account
@@ -106,7 +121,7 @@ public struct StoreChange: Sendable, Hashable {
 
     /// Every key this change deletes.
     var allDeletions: [RecordKey] {
-        deletions + conditionalDeletions.keys
+        deletions + conditionalDeletions.map(\.key)
     }
 }
 
@@ -144,18 +159,11 @@ extension StoreChange {
         if let expectedDeviceID, currentAccount?.deviceID != expectedDeviceID {
             throw RecordStoreError.accountVersionConflict
         }
-        for (key, expected) in conditionalDeletions where try existing(key)?.version != expected {
-            throw RecordStoreError.versionConflict(recordID: key.recordID)
+        for row in conditionalDeletions where try existing(row.key) != row {
+            throw RecordStoreError.versionConflict(recordID: row.recordID)
         }
-        for (key, expectation) in expectations {
-            let found = try existing(key)
-            let holds: Bool
-            switch expectation {
-            case .absent: holds = found == nil
-            case .version(let expected): holds = found?.version == expected
-            case .written(let version, let device): holds = found?.version == version && found?.deviceID == device
-            }
-            guard holds else { throw RecordStoreError.versionConflict(recordID: key.recordID) }
+        for (key, expectation) in expectations where !expectation.isMet(by: try existing(key)) {
+            throw RecordStoreError.versionConflict(recordID: key.recordID)
         }
         for record in upserts {
             if let stored = try existing(record.key)?.version, record.version <= stored {

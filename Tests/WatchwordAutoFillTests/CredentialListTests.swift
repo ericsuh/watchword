@@ -450,7 +450,7 @@ struct CredentialListTests {
             func confirmUnlocked() async throws { throw CredentialVaultError.noAccount }
             func isBackedUp() async throws -> Bool { throw CredentialVaultError.noAccount }
             func saveCredentialItem(
-                _ item: Item, replacingVersion: UInt64?, confirmingHosts: Set<String>
+                _ item: Item, replacing old: Item?, confirmingHosts: Set<String>
             ) async throws -> Item {
                 throw CredentialVaultError.noAccount
             }

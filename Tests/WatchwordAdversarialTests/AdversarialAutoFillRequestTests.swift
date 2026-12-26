@@ -652,7 +652,7 @@ struct AdversarialAutoFillRequestTests {
         func confirmUnlocked() async throws {}
         func isBackedUp() async throws -> Bool { true }
         func saveCredentialItem(
-            _ item: Item, replacingVersion: UInt64?, confirmingHosts: Set<String>
+            _ item: Item, replacing old: Item?, confirmingHosts: Set<String>
         ) async throws -> Item {
             throw CredentialVaultError.failed("read-only")
         }

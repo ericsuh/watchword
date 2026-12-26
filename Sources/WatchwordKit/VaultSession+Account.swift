@@ -987,7 +987,7 @@ extension VaultSession {
                 unpublished, keys: try requireKeys(since: epoch), as: updated, reattributing: reattributing)
             {
                 change.upserts.append(row.row)
-                change.expectations[row.row.key] = .version(row.replacing)
+                change.expectations[row.row.key] = .row(row.replacing)
             }
         }
         try await store.commit(change)
@@ -1041,9 +1041,9 @@ extension VaultSession {
     /// (`ItemMerge.reattributed`, Z191), and what it published is known only once a sync has pulled the vault's log
     /// (review of round 13, M2). The backup's own record of that can be older than the old ID's last publish.
     func carriedOver(_ rows: [UnpublishedRow], keys: UnlockedKeys, as updated: AccountRecord, reattributing: Bool)
-        throws -> [(row: StoredRecord, replacing: UInt64)]
+        throws -> [(row: StoredRecord, replacing: StoredRecord)]
     {
-        var result: [(row: StoredRecord, replacing: UInt64)] = []
+        var result: [(row: StoredRecord, replacing: StoredRecord)] = []
         for (row, _) in rows {
             guard let vaultKey = currentVaultKey(row.vaultID, keys: keys, account: updated) else { continue }
             if row.kind == .item, reattributing,
@@ -1057,12 +1057,12 @@ extension VaultSession {
             case .item:
                 guard let item = try? openItem(row, keys: keys) else { continue }
                 let written = ItemMerge.written(item, as: revision)
-                result.append((try sealItem(written, vaultKey: vaultKey, account: updated), row.version))
+                result.append((try sealItem(written, vaultKey: vaultKey, account: updated), row))
             case .vaultMetadata:
                 guard var metadata = try? openMetadata(row, keys: keys) else { continue }
                 metadata.writtenBy = metadata.writtenBy ?? Self.origin(row)
                 metadata.version = revision.version
-                result.append((try sealMetadata(metadata, vaultKey: vaultKey, account: updated), row.version))
+                result.append((try sealMetadata(metadata, vaultKey: vaultKey, account: updated), row))
             default:
                 continue
             }
@@ -2232,7 +2232,7 @@ extension VaultSession {
                 wrap.version = local.version + 1
             }
             change.upserts.append(wrap)
-            change.expectations[wrap.key] = local.map { .version($0.version) } ?? .absent
+            change.expectations[wrap.key] = .asRead(local)
             report.vaultKeysFetched += 1
             if indexed.insert(wrap.vaultID).inserted,
                 !fetched.deletions.contains(where: { $0.recordID == wrap.vaultID })
@@ -2255,7 +2255,7 @@ extension VaultSession {
             if let existing = try await store.record(marker.key) {
                 guard existing.version < UInt64.max else { continue }
                 marker.version = existing.version + 1
-                change.expectations[marker.key] = .version(existing.version)
+                change.expectations[marker.key] = .row(existing)
             } else {
                 change.expectations[marker.key] = .absent
             }

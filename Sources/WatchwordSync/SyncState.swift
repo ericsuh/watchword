@@ -472,6 +472,12 @@ public actor InMemorySyncStateStore: SyncStateStore {
 /// everywhere while its items stayed on every other device (review finding Z28). A lock while the tombstones are
 /// being made now fails the deletion before anything changes; one after the commit changes nothing, because
 /// recording a tombstone already made needs no key.
+///
+/// **It signs for the row the caller names and for no other** (docs/02-architecture.md §7.6; review finding Z283). A
+/// tombstone's erasure summary is made from a row, and tells every device what its author had seen. A conditional
+/// deletion's is made from the caller's own row, never from one read here, and the commit is conditional on that row:
+/// one put in its place meanwhile is neither deleted nor signed for. A deletion that names only a key (an item's scan
+/// results, which nobody is shown) is signed for the row found.
 public struct DeletionRecordingStore: RecordStore {
     public let base: any RecordStore
     public let syncState: any SyncStateStore
@@ -497,15 +503,22 @@ public struct DeletionRecordingStore: RecordStore {
 
     public func commit(_ change: StoreChange) async throws {
         var tombstones: [PendingDeletion] = []
-        for key in change.deletions + Array(change.conditionalDeletions.keys) {
-            guard let row = try await base.record(key), row.version < UInt64.max else { continue }
-            tombstones.append(
-                try await syncState.prepared(
-                    PendingDeletion(
-                        stamp: RecordStamp(version: row.version + 1, device: deviceID, deleted: true), record: row)))
+        for row in change.conditionalDeletions {
+            if let tombstone = try await tombstone(for: row) { tombstones.append(tombstone) }
+        }
+        for key in change.deletions {
+            guard let row = try await base.record(key), let tombstone = try await tombstone(for: row) else { continue }
+            tombstones.append(tombstone)
         }
         try await base.commit(change)
         for tombstone in tombstones { try await syncState.addPendingDeletion(tombstone) }
+    }
+
+    private func tombstone(for row: StoredRecord) async throws -> PendingDeletion? {
+        guard row.version < UInt64.max else { return nil }
+        return try await syncState.prepared(
+            PendingDeletion(
+                stamp: RecordStamp(version: row.version + 1, device: deviceID, deleted: true), record: row))
     }
 
     public func eraseAll() async throws {

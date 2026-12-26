@@ -188,6 +188,11 @@ extension VaultSession {
         try await deletePermanently(id: id, expecting: ShownItemVersion(try await item(id: id)))
     }
 
+    /// Moves an item to the trash as it is now, for the same tests.
+    public func trash(id: UUID) async throws {
+        try await trash(id: id, expecting: ShownItemVersion(try await item(id: id)))
+    }
+
     /// Restores an item as it is now, for the same tests.
     public func restore(id: UUID) async throws {
         try await restore(id: id, expecting: ShownItemVersion(try await item(id: id)))

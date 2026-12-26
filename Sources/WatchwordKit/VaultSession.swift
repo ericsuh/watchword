@@ -1596,9 +1596,10 @@ public actor VaultSession: SharesExecutor {
     /// `keptAfterDeletion`; whatever the caller put there is replaced. Scopes are checked against the scope policy here, the one place
     /// they can enter the vault from the UI (PRD F11.2).
     ///
-    /// An update must be made from the stored version: a draft whose `version` is not the stored item's (a sync
-    /// merged another device's edit while the editor was open) is refused with `versionConflict`, and the editor
-    /// reopens the item (Y29).
+    /// An update must be made from the item as it is stored: a draft whose `version` or `clock` is not the stored
+    /// item's (a sync merged another device's edit while the editor was open, or a shared vault's take-out put another
+    /// row of the same number in its place) is refused with `versionConflict`, and the editor reopens the item (Y29,
+    /// Z285). The draft's clock is compared and nothing more: the item's own is what is stamped.
     ///
     /// **A look-alike host is added only by name (PRD F11.7; review finding Z61).** Every host the draft adds to the
     /// item's scopes (all of them, for a new item) is judged against what is saved, as the gate would judge a page
@@ -1611,13 +1612,13 @@ public actor VaultSession: SharesExecutor {
     public func save(_ draft: Item, confirmingHosts: Set<String> = []) async throws -> Item {
         // A draft made from an earlier version than the stored one would be stamped as an edit that had seen
         // everything since, and replace it (Y29): refused, for the editor to reopen the item.
-        try await save(draft, expecting: .versionIfPresent(draft.version), confirmed: .hosts(confirmingHosts))
+        try await save(draft, expecting: .shownIfPresent(ShownItemVersion(draft)), confirmed: .hosts(confirmingHosts))
     }
 
     /// Who answers for the hosts a save adds.
     enum AddedHosts {
         /// The person confirmed these by name; any other look-alike refuses the save. The AutoFill model names the
-        /// host its sheet warned about (`saveCredentialItem(_:replacingVersion:confirmingHosts:)`); no caller answers
+        /// host its sheet warned about (`saveCredentialItem(_:replacing:confirmingHosts:)`); no caller answers
         /// for every host (review finding Z78).
         case hosts(Set<String>)
     }
@@ -1686,10 +1687,14 @@ public actor VaultSession: SharesExecutor {
         }
     }
 
-    /// Moves an item to the trash, the person's choice (confirmed in the UI) that starts the 30-day purge. An item
-    /// sync kept in the trash becomes the person's from now.
-    public func trash(id: UUID) async throws {
-        try await write(id: id) { item, _, now in
+    /// Moves an item to the trash, the person's choice (confirmed in the UI) that starts the 30-day purge. One kept
+    /// there after a deletion elsewhere becomes the person's from now. One already there with something in it that its
+    /// trash had not seen stays as it is, and is not purged.
+    ///
+    /// Of the version they were shown, or not at all (`versionConflict`): the purge asks nobody, and deletes on every
+    /// device all that this write knew of (`Item.isTrashedByPerson`), so an edit they had not seen must not be in it.
+    public func trash(id: UUID, expecting shown: ShownItemVersion) async throws {
+        try await write(id: id, expecting: .shown(shown)) { item, _, now in
             if item.trashedAt == nil || item.keptAfterDeletion { item.trashedAt = now }
             item.keptAfterDeletion = false
         }
@@ -1704,6 +1709,8 @@ public actor VaultSession: SharesExecutor {
         }
     }
 
+    /// Applies to the item as it is, whatever the person was shown: nothing is discarded by it, now or later, and it is
+    /// undone the same way.
     public func setArchived(_ archived: Bool, id: UUID) async throws {
         try await write(id: id) { item, _, _ in item.archived = archived }
     }
@@ -1726,9 +1733,9 @@ public actor VaultSession: SharesExecutor {
     /// **What is deleted is what was shown, or nothing** (PRD F7.7). A deletion covers everything its author had seen
     /// (`ItemErasure`), on every device and for good, so it must not find something newer than the person did: an item
     /// that is not `shown` any more, because a sync merged another device's edit while the question was on screen, is
-    /// refused with `versionConflict`. The row that was compared is the one the commit names, by version and writer, so
-    /// one that lands after the comparison fails the commit (`RecordStoreError.versionConflict`). There is no form of
-    /// this call without `shown`.
+    /// refused with `versionConflict`. The row that was compared is the one the commit names and the tombstone is made
+    /// from (`DeletionRecordingStore`), so one that takes its place after the comparison is neither deleted nor signed
+    /// for (`RecordStoreError.versionConflict`). There is no form of this call without `shown`.
     ///
     /// A deletion is a write: in a shared vault it needs `writePermission` like any other (F4.5), and in one with no
     /// ledger on this device it is refused (review findings Z41, Z44). A deletion made while this account may not
@@ -1745,36 +1752,36 @@ public actor VaultSession: SharesExecutor {
         try await writer(for: record).commit(
             StoreChange(
                 deletions: try await scanStatusKeys(of: [id]),
-                conditionalDeletions: [row.key: row.version],
-                expectations: [row.key: .written(version: row.version, by: row.deviceID)]))
+                conditionalDeletions: [row]))
     }
 
     /// Deletes items that have been in the trash for 30 days (PRD F1.5). Run after every password unlock. Not a
-    /// discard without consent (F7.7): only an item the person moved to the trash, confirmed in the UI, knowing
-    /// everything in it, is purged. Trash that sync left there (`Item.isTrashedByPerson`) stays until the person
-    /// restores, trashes or deletes it.
+    /// discard without consent (F7.7): only an item the person moved to the trash, confirmed in the UI, with
+    /// everything in it on their screen (`trash(id:expecting:)`), is purged. Trash that sync left there (`Item.isTrashedByPerson`) stays until the person
+    /// restores, trashes or deletes it. What is purged is the row that was opened to decide it (Z284): one put in its
+    /// place meanwhile, which may never have been trashed, fails the purge, and the next unlock asks again.
     public func purgeExpiredTrash() async throws {
         let now = await clock.now()
-        let expired = try await items().items.filter {
-            guard let trashedAt = $0.trashedAt, $0.isTrashedByPerson else { return false }
+        _ = try requireKeys()
+        guard let record = try await loadAccount() else { throw VaultError.noAccount }
+        let expired = try await openedItems(inVaults: Array(try await vaultDirectory(record).keys)).opened.filter {
+            guard let trashedAt = $0.item.trashedAt, $0.item.isTrashedByPerson else { return false }
             return now.timeIntervalSince(trashedAt) >= VaultConfiguration.trashRetention
         }
-        guard !expired.isEmpty, let record = try await loadAccount() else { return }
+        guard !expired.isEmpty else { return }
         // Not in a shared vault this account may not write to now (read-only, a removal owed, a later format, no
         // ledger on this device): the purge is a deletion like any other (Z44), and there the trash is other
         // members' to empty.
         var writable: [UUID: Bool] = [:]
-        for vaultID in Set(expired.map(\.vaultID)) {
+        for vaultID in Set(expired.map(\.row.vaultID)) {
             writable[vaultID] = (try? await checkSharedWrite(vaultID, account: record)) != nil
         }
-        let purged = expired.filter { writable[$0.vaultID] == true }
+        let purged = expired.map(\.row).filter { writable[$0.vaultID] == true }
         guard !purged.isEmpty else { return }
         _ = try requireKeys()
         try await writer(for: record).commit(
             StoreChange(
-                deletions: try await scanStatusKeys(of: purged.map(\.id)),
-                conditionalDeletions: Dictionary(
-                    uniqueKeysWithValues: purged.map { (RecordKey(recordID: $0.id, kind: .item), $0.version) })))
+                deletions: try await scanStatusKeys(of: purged.map(\.recordID)), conditionalDeletions: purged))
     }
 
     /// Read-modify-write of one item: the version moves forward and the record is sealed under the vault's current
@@ -1796,12 +1803,10 @@ public actor VaultSession: SharesExecutor {
         let now = await clock.now()
         let existingRow = try await store.record(RecordKey(recordID: id, kind: .item))
         let keys = try requireKeys(since: epoch)
-        // Checked against the row this write replaces, and the commit is conditional on that row: together, a
-        // compare-and-swap.
-        try expectation?.check(existingRow, id: id)
-
         let existing = try existingRow.map { try openItem($0, keys: keys) }
-        try expectation?.check(existing)
+        // Checked against the item this write replaces, and the commit is conditional on the row it came from:
+        // together, a compare-and-swap.
+        try expectation?.check(existing, id: id)
         guard var item = existing ?? draft else { throw VaultError.itemNotFound(id) }
         let targetVault = vaultID ?? item.vaultID
         if let existing, existing.vaultID != targetVault { throw VaultError.vaultChangeNotSupported }
@@ -1834,14 +1839,14 @@ public actor VaultSession: SharesExecutor {
     }
 
     /// Seals `item` as a row written by this device and commits it, conditional on the row it replaces still being
-    /// the one read (`StoreChange.expectations`): the actor is re-entrant, and a sync merge may have stored a newer
-    /// version while this write was waiting.
+    /// the one read, bytes included (`RecordExpectation.row`): the actor is re-entrant, and a sync may have stored
+    /// another version while this write was waiting.
     func commitItem(_ item: Item, replacing existing: StoredRecord?, vaultKey: VaultKey, account: AccountRecord)
         async throws
     {
         let sealed = try sealItem(item, vaultKey: vaultKey, account: account)
         var change = StoreChange(upserts: [sealed])
-        change.expectations[sealed.key] = existing.map { .version($0.version) } ?? .absent
+        change.expectations[sealed.key] = .asRead(existing)
         try await writer(for: account).commit(change)
         highestVersionSeen[item.vaultID] = max(highestVersionSeen[item.vaultID] ?? 0, item.version)
         await noteHygieneWrite(item)

@@ -241,6 +241,6 @@ extension VaultSession {
         record.version = revision.version
         let row = try sealScanStatus(record, vaultKey: vaultKey, account: account)
         try await writer(for: account).commit(
-            StoreChange(upserts: [row], expectations: [row.key: existing.map { .version($0.version) } ?? .absent]))
+            StoreChange(upserts: [row], expectations: [row.key: .asRead(existing)]))
     }
 }

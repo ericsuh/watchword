@@ -170,7 +170,7 @@ public actor SteppedAutoFillVault: AutoFillUnlocking, CredentialVault {
     public func isBackedUp() async throws -> Bool { false }
 
     /// The extension writes nothing: a save is a mistake the test should hear of.
-    public func saveCredentialItem(_ item: Item, replacingVersion: UInt64?, confirmingHosts: Set<String>) async throws
+    public func saveCredentialItem(_ item: Item, replacing old: Item?, confirmingHosts: Set<String>) async throws
         -> Item
     {
         throw CredentialVaultError.failed("the AutoFill extension saved an item")

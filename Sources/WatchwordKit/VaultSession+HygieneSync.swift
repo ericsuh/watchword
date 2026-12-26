@@ -133,7 +133,7 @@ extension VaultSession {
             record.version = revision.version
             let row = try sealScanStatus(record, vaultKey: vaultKey, account: account)
             var change = StoreChange(upserts: [row])
-            change.expectations[row.key] = existing.map { .version($0.version) } ?? .absent
+            change.expectations[row.key] = .asRead(existing)
             try await writer(for: account).commit(change)
             if epoch == lockEpoch, let known = hygieneRuntime?.known[item.id] {
                 hygieneRuntime?.known[item.id]?.scanVersion = known.version == item.version ? row.version : nil

@@ -135,30 +135,38 @@ struct RecordStoreContractTests {
         }
     }
 
-    /// Two devices can write the same version of a record: a change that must apply to one row and no other names its
-    /// writer too, on a deletion as on a write, and a mismatch changes nothing.
-    @Test("an expectation of one device's version refuses another's", arguments: StoreKind.allCases)
-    func expectationOfTheWriter(_ kind: StoreKind) async throws {
+    /// A version number names no row (docs/02-architecture.md §7.6): two devices can write the same one, and one device
+    /// can merge different edits under one. A change, a deletion or a write, that was decided on one row applies to no
+    /// other, whatever they have in common, and a mismatch changes nothing.
+    @Test(
+        "a change decided on one row refuses every other, down to a byte of the envelope", arguments: StoreKind.allCases
+    )
+    func changeOfOneRow(_ kind: StoreKind) async throws {
         let store = try kind.make()
         let row = StoreFixtures.record(version: 3)
         try await store.commit(StoreChange(upserts: [row]))
-        for (version, device) in [(UInt64(3), StoreFixtures.vaultB), (2, row.deviceID), (4, row.deviceID)] {
-            await #expect(throws: RecordStoreError.versionConflict(recordID: row.recordID)) {
-                try await store.commit(
-                    StoreChange(
-                        conditionalDeletions: [row.key: 3],
-                        expectations: [row.key: .written(version: version, by: device)]))
+        let conflict = RecordStoreError.versionConflict(recordID: row.recordID)
+        var (writer, vault, key, envelope, version) = (row, row, row, row, row)
+        writer.deviceID = StoreFixtures.vaultB
+        vault.vaultID = UUID()
+        key.keyID = UUID()
+        envelope.envelope[envelope.envelope.count - 1] ^= 1
+        version.version = 2
+        var next = row
+        next.version = 4
+        for other in [writer, vault, key, envelope, version] {
+            await #expect(throws: conflict) { try await store.commit(StoreChange(conditionalDeletions: [other])) }
+            await #expect(throws: conflict) {
+                try await store.commit(StoreChange(upserts: [next], expectations: [row.key: .row(other)]))
             }
             #expect(try await store.record(row.key) == row)
         }
-        try await store.commit(
-            StoreChange(
-                conditionalDeletions: [row.key: 3],
-                expectations: [row.key: .written(version: 3, by: row.deviceID)]))
+        try await store.commit(StoreChange(upserts: [next], expectations: [row.key: .row(row)]))
+        try await store.commit(StoreChange(conditionalDeletions: [next]))
         #expect(try await store.record(row.key) == nil)
-        await #expect(throws: RecordStoreError.versionConflict(recordID: row.recordID)) {
-            try await store.commit(StoreChange(expectations: [row.key: .written(version: 3, by: row.deviceID)]))
-        }
+        await #expect(throws: conflict) { try await store.commit(StoreChange(conditionalDeletions: [next])) }
+        await #expect(throws: conflict) { try await store.commit(StoreChange(expectations: [row.key: .row(next)])) }
+        #expect(RecordExpectation.asRead(nil) == .absent && RecordExpectation.asRead(row) == .row(row))
     }
 
     @Test("creating an account never overwrites an existing one", arguments: StoreKind.allCases)
@@ -298,24 +306,27 @@ struct RecordStoreContractTests {
         let store = try kind.make()
         let id = UUID()
         let key = RecordKey(recordID: id, kind: .item)
-        try await store.commit(
-            StoreChange(upserts: [StoreFixtures.record(id, version: 1)], expectations: [key: .absent]))
+        let first = StoreFixtures.record(id, version: 1)
+        try await store.commit(StoreChange(upserts: [first], expectations: [key: .absent]))
         await #expect(throws: RecordStoreError.versionConflict(recordID: id)) {
             try await store.commit(
                 StoreChange(upserts: [StoreFixtures.record(id, version: 9)], expectations: [key: .absent]))
         }
         await #expect(throws: RecordStoreError.versionConflict(recordID: id)) {
             try await store.commit(
-                StoreChange(upserts: [StoreFixtures.record(id, version: 9)], expectations: [key: .version(2)]))
+                StoreChange(
+                    upserts: [StoreFixtures.record(id, version: 9)],
+                    expectations: [key: .row(StoreFixtures.record(id, version: 2))]))
         }
         let other = UUID()
         await #expect(throws: RecordStoreError.versionConflict(recordID: other)) {
             try await store.commit(
-                StoreChange(expectations: [RecordKey(recordID: other, kind: .item): .version(1)]))
+                StoreChange(
+                    expectations: [RecordKey(recordID: other, kind: .item): .row(StoreFixtures.record(other))]))
         }
         #expect(try await store.record(key)?.version == 1)
         try await store.commit(
-            StoreChange(upserts: [StoreFixtures.record(id, version: 2)], expectations: [key: .version(1)]))
+            StoreChange(upserts: [StoreFixtures.record(id, version: 2)], expectations: [key: .row(first)]))
         #expect(try await store.record(key)?.version == 2)
     }
 

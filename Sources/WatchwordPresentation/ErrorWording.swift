@@ -36,18 +36,27 @@ public enum ErrorWording {
         case let error as SyncTransportError where error.stopsSync:
             return "Sync storage could not be reached. Nothing was sent."
         case RecordStoreError.versionConflict:
-            return "This item changed while you were editing it. Review it and try again."
+            return "This item changed since it was shown. Review it and try again."
         case is VaultStillOpening:
             return "Watchword is still opening your vault. If it does not appear within a minute, quit Watchword and "
                 + "open it again."
+        case is ReadAgainFailed:
+            return "That was done, but Watchword could not read your vault again, so what is on screen may be out of "
+                + "date. To see your vault as it is now, lock Watchword and unlock it again, or quit it and open it "
+                + "again."
         case is AccountMadeAndLocked:
             return "Your account was created, and Watchword locked. Unlock it to see your Emergency Kit."
         case RecordStoreError.readOnly, is AutoFillRefusal:
             return openWatchword
         default:
-            return "Something went wrong. Your vault is unchanged."
+            return unknown
         }
     }
+
+    /// For an error with no sentence of its own. It does not say that the vault is unchanged: a sync may have merged
+    /// before it failed, and a call of several steps may have done the first (docs/02-architecture.md §7.6).
+    static let unknown =
+        "Something went wrong, and this could not be finished. Check what is on screen before you try again."
 
     /// For what the AutoFill extension cannot do and the app can: the extension has no such screen of its own.
     static let openWatchword = "Open Watchword to do that."
@@ -86,7 +95,7 @@ public enum ErrorWording {
         case .conflictValueNotHeld:
             return "That choice is no longer available. Review the item and try again."
         case .versionConflict:
-            return "This item changed while you were editing it. Review it and try again."
+            return "This item changed since it was shown. Review it and try again."
         case .passwordChangedOnAnotherDevice:
             return "Your account password was changed on another device. Enter the new password."
         case .passwordSuperseded:
@@ -160,7 +169,7 @@ public enum ErrorWording {
         case .notAvailableInAutoFill:
             return openWatchword
         default:
-            return "Something went wrong. Your vault is unchanged."
+            return unknown
         }
     }
 

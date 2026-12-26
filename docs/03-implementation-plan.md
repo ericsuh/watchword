@@ -299,6 +299,11 @@ half delivered** on a Mac; the transports are open.
   and `ItemEditorForm`; the session's deletion and restore take the version shown.
   XCUITests: `TrashTests`, `SecretKeyEntryTests`. Open: a way to take an item out of a deleted vault (it can only be
   deleted), and the restored-device case on two devices (`manual-tests/keychain-and-device-binding.md`).
+  Open too, for the full item editor: **going on from a refused draft**. Today an editor whose item changed elsewhere can
+  save nothing, and the person copies what they typed and edits again. The editor is to offer to continue over the item as
+  it is now. Its rule (architecture §7.6): it reads the item again, puts on it only the values the person changed, shows
+  what each of them would replace, and saves a draft made from *that* item. It never gives the old draft the new version
+  number or clock: that would say the person had seen what they had not (Z285).
 - **Starting again after a reset** (owner decision, 2026-11-17: re-upload, "but ask the user first"; architecture
   §7.10). Portable, run on Linux:
   - *Engine.* `SyncEngine.sync(handingOn:)`: one snapshot of everything the device holds, written only on that

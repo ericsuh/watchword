@@ -67,6 +67,8 @@ struct InviteView: View {
                 await model.refresh()
             }
         }
+        // Inviting syncs.
+        .onDisappear { Task { try? await app.reload() } }
     }
 
     // MARK: The vault sharing code
@@ -447,7 +449,8 @@ struct AcceptInvitationView: View {
                 await model.refresh()
             }
         }
-        .onDisappear { Task { try? await app.reloadVaults() } }
+        // Joining syncs.
+        .onDisappear { Task { try? await app.reload() } }
     }
 
     private var enterNumber: some View {

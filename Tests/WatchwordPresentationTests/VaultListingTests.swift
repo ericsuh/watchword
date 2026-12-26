@@ -2,8 +2,10 @@ import Foundation
 import Testing
 import WatchwordKit
 import WatchwordModel
-import WatchwordPresentation
+import WatchwordSync
 import WatchwordTestSupport
+
+@testable import WatchwordPresentation
 
 /// What the app's own list is given (`VaultListing`): decrypted items and vault names, never across a lock (Z188).
 @Suite("Screen models: the vault's list")
@@ -55,5 +57,66 @@ struct VaultListingTests {
         #expect(across == nil)
         #expect(try await locks.unlessLocked(session) { true } == true)
         locks.stop()
+    }
+
+    /// A sync that throws may have merged another device's change first (Z282): what the list shows, and the next
+    /// decision is about, is read again either way, and the person hears of the failure.
+    @Test("a sync that failed after it merged leaves the merged items on screen, and its error")
+    func readAgainAfterAFailure() async throws {
+        struct Failed: Error, Equatable {}
+        let transport = InMemorySyncTransport()
+        let a = TestVault(sync: SyncSettings(state: InMemorySyncStateStore(), transport: transport))
+        try await a.createAccount()
+        let b = try await a.enrolledDevice(over: transport)
+        try await b.session.unlock(password: TestVault.password)
+        let personal = try #require(await a.session.personalVaultID)
+        try await b.session.save(Item(vaultID: personal, title: "Library", scopes: [], fields: []))
+        try await b.session.sync()
+
+        let session = a.session
+        var shown: [String] = []
+        await #expect(throws: Failed()) {
+            try await doing {
+                try await session.sync()
+                throw Failed()
+            } thenReading: {
+                shown = try await session.items().items.map(\.title)
+            }
+        }
+        #expect(shown == ["Library"])
+
+        // Done, it is read again too; a read that fails then is said to be that, and beside a failure only a lock is.
+        shown = []
+        try await doing {
+        } thenReading: {
+            shown = ["read"]
+        }
+        #expect(shown == ["read"])
+        await #expect(throws: ReadAgainFailed()) {
+            try await doing {
+            } thenReading: {
+                throw Failed()
+            }
+        }
+        await #expect(throws: VaultError.locked) {
+            try await doing {
+            } thenReading: {
+                throw VaultError.locked
+            }
+        }
+        await #expect(throws: Failed()) {
+            try await doing {
+                throw Failed()
+            } thenReading: {
+                throw VaultError.noAccount
+            }
+        }
+        await #expect(throws: VaultError.locked) {
+            try await doing {
+                throw Failed()
+            } thenReading: {
+                throw VaultError.locked
+            }
+        }
     }
 }

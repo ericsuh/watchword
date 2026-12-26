@@ -348,7 +348,7 @@ extension AdversarialUnlockTests {
         let personal = try await opened.credentialSnapshot().defaultVaultID
         await #expect(throws: (any Error).self) {
             try await opened.saveCredentialItem(
-                Item(vaultID: personal, title: "New", scopes: [], fields: []), replacingVersion: nil)
+                Item(vaultID: personal, title: "New", scopes: [], fields: []), replacing: nil)
         }
         let session = try #require(opened as? VaultSession)
         await #expect(throws: (any Error).self) {

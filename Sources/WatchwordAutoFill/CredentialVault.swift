@@ -94,8 +94,9 @@ public protocol CredentialVault: Sendable {
 
     /// Creates or replaces an item, as a compare-and-swap.
     ///
-    /// With `replacingVersion == nil` the item must not exist yet. Otherwise the stored item's `version` must equal
-    /// `replacingVersion`, or the call throws `versionConflict` and writes nothing. The vault owns `version`,
+    /// With `old == nil` the item must not exist yet. Otherwise the stored item must still be `old`, the item this
+    /// vault returned and the caller decided on: same ID, `version` and `clock` (the version number alone does not say
+    /// it, review finding Z285), or the call throws `versionConflict` and writes nothing. The vault owns `version`,
     /// `createdAt`, `modifiedAt`, `history`, the trash state and all sync metadata, whatever the caller put there,
     /// and it runs every scope through `ScopePolicy`. Returns the item as stored.
     ///
@@ -103,15 +104,15 @@ public protocol CredentialVault: Sendable {
     /// (`hostsNeedConfirmation`) unless `confirmingHosts` names it (PRD F11.7; review finding Z78): the model names
     /// only a host whose warning its sheet showed the person (`NewItemProposal.warning`), never one it saves unasked.
     @discardableResult
-    func saveCredentialItem(_ item: Item, replacingVersion: UInt64?, confirmingHosts: Set<String>) async throws -> Item
+    func saveCredentialItem(_ item: Item, replacing old: Item?, confirmingHosts: Set<String>) async throws -> Item
 }
 
 extension CredentialVault {
     /// A save that names no host as confirmed: an update, which never adds a scope, or a new item on a host that
     /// needs no confirmation.
     @discardableResult
-    public func saveCredentialItem(_ item: Item, replacingVersion: UInt64?) async throws -> Item {
-        try await saveCredentialItem(item, replacingVersion: replacingVersion, confirmingHosts: [])
+    public func saveCredentialItem(_ item: Item, replacing old: Item?) async throws -> Item {
+        try await saveCredentialItem(item, replacing: old, confirmingHosts: [])
     }
 }
 

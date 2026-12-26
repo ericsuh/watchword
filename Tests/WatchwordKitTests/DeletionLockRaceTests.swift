@@ -89,7 +89,7 @@ struct DeletionLockRaceTests {
         let row = try #require(try await pair.a.store.record(RecordKey(recordID: item.id, kind: .item)))
         await pair.a.session.lock()
         await #expect(throws: SyncKeyringError.locked) {
-            try await writer.commit(StoreChange(conditionalDeletions: [row.key: row.version]))
+            try await writer.commit(StoreChange(conditionalDeletions: [row]))
         }
         #expect(try await pair.a.store.record(row.key) == row, "no deletion without its tombstone")
         let base = try #require(pair.a.sync?.state)

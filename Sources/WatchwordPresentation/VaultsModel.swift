@@ -264,7 +264,7 @@ public final class VaultsModel {
         var created: UUID?
         await perform {
             created = try await context.session.createVault(name: name).id
-            try await reloadRows()
+            try await readingAgain { try await reloadRows() }
         }
         return created
     }
@@ -272,7 +272,7 @@ public final class VaultsModel {
     public func rename(_ id: UUID, to name: String) async -> Bool {
         await perform {
             try await context.session.renameVault(id: id, to: name)
-            try await reloadRows()
+            try await readingAgain { try await reloadRows() }
         }
     }
 

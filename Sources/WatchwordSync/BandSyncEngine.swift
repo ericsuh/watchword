@@ -506,7 +506,7 @@ public actor BandSyncEngine {
             state.dirtyBands.insert(band)
             try await self.stateStore.saveBandState(state)
             do {
-                try await self.store.commit(StoreChange(conditionalDeletions: [key: row.version]))
+                try await self.store.commit(StoreChange(conditionalDeletions: [row]))
             } catch RecordStoreError.versionConflict(let recordID) {
                 // The person saved meanwhile: nothing was deleted, so nothing is recorded.
                 state.erasures[key] = previous
@@ -553,7 +553,7 @@ public actor BandSyncEngine {
                 row.version == pending.rowVersion
             {
                 do {
-                    try await stored { try await store.commit(StoreChange(conditionalDeletions: [key: row.version])) }
+                    try await stored { try await store.commit(StoreChange(conditionalDeletions: [row])) }
                 } catch RecordStoreError.versionConflict {
                     // Saved over between the read and the commit: as a save after the deletion, the erasure stays.
                 }
@@ -2321,7 +2321,7 @@ public actor BandSyncEngine {
         for key in working.changed {
             let original = working.original[key] ?? nil
             let result = working.rows[key] ?? nil
-            change.expectations[key] = original.map { .version($0.version) } ?? .absent
+            change.expectations[key] = .asRead(original)
             if let result {
                 if result != original { change.upserts.append(result) }
             } else if original != nil {

@@ -243,7 +243,7 @@ extension VaultSession {
                         _ = try requireKeys(since: epoch)
                         try requireEntitlement(writes)
                         try await store.commit(
-                            StoreChange(upserts: [sealed], expectations: [key: .version(row.version)]))
+                            StoreChange(upserts: [sealed], expectations: [key: .row(row)]))
                         highestVersionSeen[vaultID] = max(highestVersionSeen[vaultID] ?? 0, revision.version)
                     } catch {
                         keep = true

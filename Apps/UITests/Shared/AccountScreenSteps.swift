@@ -965,6 +965,13 @@ extension XCUIApplication {
     /// Opens the item called `title` and moves it to the trash, confirming.
     func moveToTrash(_ title: String) {
         itemRow(title).firstMatch.click()
+        confirmMoveToTrash()
+        XCTAssertTrue(itemRow(title).disappears(within: 10), "the trashed item is still listed")
+        backToList()
+    }
+
+    /// Move to Trash on the item shown, and the confirmation, whatever comes of it.
+    func confirmMoveToTrash() {
         let trash = buttons["detail.trash"].firstMatch
         XCTAssertTrue(trash.appears(within: 10), debugDescription)
         trash.click()
@@ -974,8 +981,6 @@ extension XCUIApplication {
         ).firstMatch
         XCTAssertTrue(confirmTrash.appears(within: 10), debugDescription)
         confirmTrash.click()
-        XCTAssertTrue(itemRow(title).disappears(within: 10), "the trashed item is still listed")
-        backToList()
     }
 
     /// Leaves the device as a restore onto other hardware does, with an empty Keychain, then locks and enters

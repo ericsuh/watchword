@@ -105,20 +105,21 @@ extension VaultSession: CredentialVault {
         return isSyncConfigured
     }
 
-    /// A compare-and-swap inside the session's own write: the stored item must be absent (`replacingVersion == nil`)
-    /// or at `replacingVersion`, checked against the row the write read and committed conditionally on it, so a save
-    /// or a sync merge landing in between is refused with `versionConflict`, never merged over. The session owns the
+    /// A compare-and-swap inside the session's own write: the stored item must be absent (`old == nil`) or `old` as
+    /// this session gave it, by version and clock (`ShownItemVersion`), checked against the item the write read and
+    /// committed conditionally on its row, so a save or a sync merge landing in between is refused with
+    /// `versionConflict`, never merged over. The session owns the
     /// version, dates, history, trash state and sync metadata, stamps the edit through `ItemMerge.stamped`, and runs
     /// every scope through `ScopePolicy`, as `save` does, and judges every host it adds as `save` does (F11.7):
     /// only the hosts in `confirmingHosts` may need a confirmation (review finding Z78; there is no caller that
     /// answers for every host).
     @discardableResult
     public func saveCredentialItem(
-        _ item: Item, replacingVersion: UInt64?, confirmingHosts: Set<String>
+        _ item: Item, replacing old: Item?, confirmingHosts: Set<String>
     ) async throws -> Item {
         try await translatingForAutoFill {
             try await save(
-                item, expecting: replacingVersion.map(WriteExpectation.version) ?? .absent,
+                item, expecting: old.map { .shown(ShownItemVersion($0)) } ?? .absent,
                 confirmed: .hosts(confirmingHosts))
         }
     }

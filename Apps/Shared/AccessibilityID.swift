@@ -196,6 +196,13 @@ enum AccessibilityID {
         static let archived = "detail.archived"
     }
 
+    /// The item editor once the item changed under it: nothing in it can be saved any more.
+    enum Edit {
+        static let outdated = "edit.outdated"
+        static let showPassword = "edit.outdated.show"
+        static let copyPassword = "edit.outdated.copy"
+    }
+
     enum Import {
         static let vault = "import.vault"
         static let format = "import.format"
@@ -281,6 +288,8 @@ enum AccessibilityID {
         static let householdAccept = "debug.householdAccept"
         /// Empties the launch's in-memory Keychain, as a restore onto other hardware leaves the real one.
         static let forgetKeychain = "debug.forgetKeychain"
+        /// Has every item change before the next decision or save (`AppModel.uiTestChangeItemsBehindNextAnswer`).
+        static let changeBehind = "debug.changeBehind"
         /// Stand-ins for the other person at a vault sharing code session (`UITestPeer`): they type what this screen
         /// shows, read out what theirs shows, scan this screen, or are scanned. Each is a hook (`HookReport`).
         static let memberJoins = "debug.memberJoins"

@@ -249,6 +249,12 @@ struct SyncNoticeActionButton: View {
                     .disabled(model.isWorking)
                     .accessibilityIdentifier(AccessibilityID.Debug.forgetKeychain)
                     .accessibilityValue("\(model.uiTestHookRuns)")
+                Button("Change every item before the next decision or save") {
+                    Task { await model.uiTestChangeItemsBehindNextAnswer() }
+                }
+                .disabled(model.isWorking)
+                .accessibilityIdentifier(AccessibilityID.Debug.changeBehind)
+                .accessibilityValue("\(model.uiTestHookRuns)")
                 UITestHookStatus()
             }
         }

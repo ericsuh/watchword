@@ -28,6 +28,45 @@ public struct VaultListing: Sendable {
     }
 }
 
+/// Runs `action`, then `read` whether or not it was done, so that what is on screen, and what the next decision is
+/// about, is what is held (docs/02-architecture.md §7.6; review finding Z282). A sync that threw may have merged other
+/// devices' changes first, and an answer refused with `versionConflict` was about something that is gone: both leave a
+/// screen that must be read again. The action's error is the one thrown, unless the vault was found locked. A read that
+/// fails after the action was done says nothing against the action (`readingAgain`).
+@MainActor
+public func doing(_ action: () async throws -> Void, thenReading read: () async throws -> Void) async throws {
+    do {
+        try await action()
+    } catch {
+        do {
+            try await read()
+        } catch VaultError.locked {
+            throw VaultError.locked
+        } catch {}
+        throw error
+    }
+    try await readingAgain(read)
+}
+
+/// Runs `read` after something was done, and throws `ReadAgainFailed` where it fails, never its own error: what a
+/// screen says must not be that this could not be finished, when it was (docs/02-architecture.md §7.6).
+/// `VaultError.locked` is thrown on as it is, for the caller to go to the unlock screen.
+@MainActor
+public func readingAgain(_ read: () async throws -> Void) async throws {
+    do {
+        try await read()
+    } catch VaultError.locked {
+        throw VaultError.locked
+    } catch {
+        throw ReadAgainFailed()
+    }
+}
+
+/// What the person asked for was done, and the vault could not be read again to show it.
+public struct ReadAgainFailed: Error, Equatable {
+    public init() {}
+}
+
 extension LockSignal {
     /// Runs `read` and returns what it read, or `nil` when a lock came meanwhile and the vault was opened again since;
     /// throws `VaultError.locked` when it was not.

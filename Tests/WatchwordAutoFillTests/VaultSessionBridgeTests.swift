@@ -186,7 +186,7 @@ struct VaultSessionBridgeTests {
 
         // A write prepared against a version that has since moved is refused, not merged over.
         await #expect(throws: CredentialVaultError.versionConflict(google.id)) {
-            try await relaunched.session.saveCredentialItem(stored, replacingVersion: stored.version)
+            try await relaunched.session.saveCredentialItem(stored, replacing: stored)
         }
         #expect(try await relaunched.session.item(id: google.id) == after)
     }

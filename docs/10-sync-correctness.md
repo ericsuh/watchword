@@ -179,7 +179,7 @@ An update is *inflationary* if its result contains the state it was made on: `me
 | Update | Code | Why it contains its predecessor |
 | --- | --- | --- |
 | An edit: fields, attributes, notes, trash, restore | `ItemMerge.stamped` | Each changed group's register becomes one value whose stamp is the copy's clock plus the new revision. The clock covers every stamp the copy holds (an invariant `ItemState.init` maintains) and the revision is new (C2), so the new stamp strictly covers, hence supersedes, every value it replaces. Superseded conflicting values move to the retained set (a union). Notes: lines are added or marked removed by the edit's revision, never dropped. History is the union with the predecessor's, an entry it did not hold recorded by the edit's revision (one it held keeps its writers; the caller's are not read); `createdAt` the earlier, `modifiedAt` the later. Unchanged components are unchanged. |
-| Resolving a conflict | `ItemMerge.resolve` | As an edit of the one group, with the value chosen. A discard naming the resolution and the clock the person had before them is added to the group's, and covers every retained value removed: the clock covers every stamp's `seen`, and every stamp is read with its own revision in `seen` (§6), so it contains the value's revision. |
+| Resolving a conflict | `ItemMerge.resolve` | As an edit of the one group, with the value chosen (for the Trash, with the date of the choice: which value is written is the edit's to say, and no law depends on it). A discard naming the resolution and the clock the person had before them is added to the group's, and covers every retained value removed: the clock covers every stamp's `seen`, and every stamp is read with its own revision in `seen` (§6), so it contains the value's revision. |
 | Storing a merge result | `ItemMerge.written` | The state is unchanged. |
 | A deletion that did not cover the item | `ItemMerge.settle` | A join with a constant (§5). |
 
@@ -262,9 +262,11 @@ alone: a deletion whose summary names a row above it is not believed and has see
 is written above that stamp and the row, at a version of the keeping device's own. Only that version number differs
 between devices; the item, sealed through `ItemMerge.written`, is the same.
 
-The 30-day purge (F1.5) is a permanent deletion and follows the same rules. It removes only `Item.isTrashedByPerson`:
-a trash written knowing every edit the item holds, with no other value of `trashedAt` beside it, and not a version kept
-after a deletion.
+The 30-day purge (F1.5) is a permanent deletion and follows the same rules. It removes only `Item.isTrashedByPerson`: a
+trash written knowing every edit the item holds, with no other value of `trashedAt` beside it, and not a version kept
+after a deletion. A conflict between two values of `trashedAt` ends in a new write, dated at the choice if it is the
+trash, so the 30 days run from the last time the person chose the trash knowing everything the item held (review finding
+Z288).
 
 ## 6. Hostile metadata
 
@@ -439,8 +441,8 @@ failed each time.
   deletion makes is then at a lower revision than its tombstone, which raises nothing and is the same on every device.
 - **Saving a draft made from an older version** (Y29, fixed). `ItemMerge.stamped` treats every difference between the
   draft and the stored version as the person's edit, so a draft opened before a sync merged another device's edit
-  would silently undo that edit. `VaultSession.save` now refuses a draft whose version is not the stored one
-  (`versionConflict`), and the editor reopens the item.
+  would silently undo that edit. `VaultSession.save` now refuses a draft whose version or clock is not the stored
+  one's (`versionConflict`; the clock because a number names no version, Z285), and the editor reopens the item.
 - **Items were shown as stored** (Y30, fixed). A record adopted when the device held no version of the item is stored
   as written; `VaultSession` now reads every item through `ItemMerge.canonical`, so what a person sees is what every
   merge and save makes of it.

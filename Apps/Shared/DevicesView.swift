@@ -92,6 +92,8 @@ struct DevicesView: View {
         .closesSheet()
         .overlay { if model.isWorking { ProgressView() } }
         .task { await model.load() }
+        // A sync from here may have changed the items.
+        .onDisappear { Task { try? await app.reload() } }
         .sheet(item: $revoking) { device in
             RevokeDeviceView(device: device, model: model, close: { revoking = nil })
                 .onDisappear { model.revocation = RevocationForm() }

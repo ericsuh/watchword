@@ -25,10 +25,27 @@ actor HookStore: RecordStore {
         if key == armedKey, let session {
             armedKey = nil
             if let row = await base.record(key) {
-                try await session.commit(StoreChange(conditionalDeletions: [key: row.version]))
+                try await session.commit(StoreChange(conditionalDeletions: [row]))
             }
         }
         return await base.record(key)
+    }
+    func records(in vaultID: UUID, kind: EnvelopeKind) async throws -> [StoredRecord] {
+        await base.records(in: vaultID, kind: kind)
+    }
+    func commit(_ change: StoreChange) async throws { try await base.commit(change) }
+    func eraseAll() async throws { await base.eraseAll() }
+}
+
+/// A store whose reads find another row of the same number than its commits check.
+struct MisreadingStore: RecordStore {
+    let base: InMemoryRecordStore
+
+    func loadAccount() async throws -> AccountRecord? { await base.loadAccount() }
+    func record(_ key: RecordKey) async throws -> StoredRecord? {
+        guard var row = await base.record(key) else { return nil }
+        row.envelope.reverse()
+        return row
     }
     func records(in vaultID: UUID, kind: EnvelopeKind) async throws -> [StoredRecord] {
         await base.records(in: vaultID, kind: kind)
@@ -102,6 +119,28 @@ struct SyncReviewRegressionTests {
             vaultID: vault, deviceID: b, store: hook, syncState: state, transport: transport, keyring: keyring,
             merger: FakeItemMerger(keyring: keyring), configuration: SyncTestClient.configuration)
         return (engine, base, hook)
+    }
+
+    /// Z283: the store reads another row of the item for one moment, and the right one before and after: the tombstone's
+    /// erasure summary is of the row the caller named, never of what a read in between found.
+    @Test("Z283: a deletion is signed for the row its caller names, whatever a read finds meanwhile")
+    func tombstoneOfTheNamedRow() async throws {
+        let base = InMemoryRecordStore()
+        let state = InMemorySyncStateStore()
+        let row = StoredRecord(
+            recordID: UUID(), kind: .item, vaultID: Self.vault, keyID: UUID(), version: 3, deviceID: Self.a,
+            envelope: [1, 2, 3])
+        try await base.commit(StoreChange(upserts: [row]))
+        let session = DeletionRecordingStore(base: MisreadingStore(base: base), syncState: state, deviceID: Self.a)
+        var other = row
+        other.envelope = [9, 9, 9]
+        await #expect(throws: RecordStoreError.versionConflict(recordID: row.recordID)) {
+            try await session.commit(StoreChange(conditionalDeletions: [other]))
+        }
+        #expect(await state.pendingDeletions(vaultID: Self.vault).isEmpty)
+        try await session.commit(StoreChange(conditionalDeletions: [row]))
+        #expect(await state.pendingDeletions(vaultID: Self.vault)[row.key]?.record == row)
+        #expect(await base.record(row.key) == nil)
     }
 
     @Test(

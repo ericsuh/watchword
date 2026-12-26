@@ -3,6 +3,7 @@ import Observation
 import WatchwordKit
 import WatchwordMatching
 import WatchwordModel
+import WatchwordStore
 
 /// What the editor asks before it adds one host that resembles a saved site, or that cannot be verified by eye
 /// (PRD F11.7; docs/05-anti-phishing.md §3): the site as it resolves, what it resembles, and the item it would be
@@ -47,6 +48,14 @@ public final class ItemEditorModel {
     public private(set) var prompts: [HostConfirmationPrompt] = []
     public private(set) var isWorking = false
     public var errorMessage: String?
+    /// The item is no longer the one this editor was opened on, so nothing made here can be saved over it (Y29, Z285):
+    /// a draft says it knew what the item was then. What was typed stays, to be copied from.
+    public private(set) var isOutdated = false
+
+    /// What the editor says then. The item changed, or the vault's members did; either way there is no saving from here.
+    public static let outdatedMessage =
+        "Your changes were not saved. This item was changed somewhere else after you opened it here, so this editor "
+        + "cannot save them any more. Copy what you need from it, close it with Cancel, and edit the item again."
 
     private let context: ScreenContext
     private var awaiting: Item?
@@ -112,6 +121,7 @@ public final class ItemEditorModel {
     }
 
     private func write(_ draft: Item, confirming hosts: Set<String>) async -> Item? {
+        guard !isOutdated else { return nil }
         isWorking = true
         defer { isWorking = false }
         context.recordActivity()
@@ -134,7 +144,13 @@ public final class ItemEditorModel {
             if case VaultError.locked = error { await context.foundLocked() }
             prompts = []
             awaiting = nil
-            errorMessage = ErrorWording.message(for: error)
+            switch error {
+            case VaultError.versionConflict, RecordStoreError.versionConflict:
+                isOutdated = true
+                errorMessage = Self.outdatedMessage
+            default:
+                errorMessage = ErrorWording.message(for: error)
+            }
             return nil
         }
     }
