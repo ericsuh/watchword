@@ -10,8 +10,8 @@ import XCTest
 /// numeric; `app:screenshots` orders the parts by the number in their indexes, whatever order they ran in): the item
 /// flows, the lock and the conflict; the quarantine; vaults, sharing and the invitation; the full codes; joining the
 /// other person's vault; the security report; import; export, backup and restore; a password changed elsewhere and the
-/// device removed for it; and the AutoFill extension's screen. One test once went through all but the last in one
-/// launch, and on the iOS legs it took 43 to 79 % of its 1800-second allowance (and the sharing test, the same flows in
+/// device removed for it; the AutoFill extension's screen; and the Trash and a restored device's unlock. One test once
+/// went through all but the last two in one launch, and on the iOS legs it took 43 to 79 % of its 1800-second allowance (and the sharing test, the same flows in
 /// small, ran past its 600 s): a test that long keeps no margin (docs/04-test-plan.md §5.2). A part sets up what its flow needs itself, as the other UI tests
 /// do (an account, an item, a first sync), so that what each one pictures and asserts does not depend on another part
 /// having run.
@@ -29,7 +29,7 @@ import XCTest
 final class ScreenshotTourTests: XCTestCase {
     /// How many parts the tour has: each part's index says it is one of these, and `app:screenshots` holds the set
     /// incomplete until every one of them has listed its screens.
-    static let parts = 10
+    static let parts = 11
 
     override func setUp() {
         continueAfterFailure = false
@@ -86,8 +86,7 @@ final class ScreenshotTourTests: XCTestCase {
         secretKey.click()
         Screens.capture(
             "emergency-kit", in: app, showing: "The Emergency Kit: the test account's Secret Key, before confirming")
-        app.switches["kit.confirmSaved"].toggleOn()
-        app.buttons["kit.continue"].click()
+        app.confirmEmergencyKit()
 
         // The vault, empty.
         let add = app.buttons["items.add"]
@@ -560,6 +559,29 @@ final class ScreenshotTourTests: XCTestCase {
             "autofill-look-alike", in: app, showing: "A look-alike page: both addresses, and only the way back")
         app.tap(AccessibilityID.AutoFill.close, at: .outsideForm)
         app.closeScreen()
+        Screens.attachIndex()
+    }
+
+    /// The Trash with an item in it (PRD F1.5), and the unlock screen of a device restored from a backup, which has no
+    /// Secret Key (PRD F5.2).
+    @MainActor
+    func testTour11TrashAndRestoredDevice() throws {
+        let app = launchedPart(11)
+        app.addItem(title: "Garden club")
+        app.moveToTrash("Garden club")
+        step("the trash")
+        app.openSettings()
+        app.openScreen(AccessibilityID.Settings.trash)
+        XCTAssertTrue(app.element(AccessibilityID.Trash.fate("Garden club")).appears(within: 15), app.debugDescription)
+        Screens.capture("trash", in: app, showing: "The Trash: the day the item goes, Restore, and Delete Permanently")
+        app.closeScreen()
+        app.closeSettings()
+
+        step("a device without its Secret Key")
+        app.loseKeychainAndLock(password: OnboardingAndUnlockTests.password)
+        app.secureTextFields[AccessibilityID.Unlock.secretKey].click()
+        Screens.capture(
+            "unlock-secret-key", in: app, showing: "A restored device asking for the Secret Key from the Emergency Kit")
         Screens.attachIndex()
     }
 }

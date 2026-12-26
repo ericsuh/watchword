@@ -224,7 +224,7 @@ public final class SQLiteRecordStore: RecordStore {
             // Validated inside the transaction (BEGIN IMMEDIATE holds the write lock), so no other connection
             // to the file can change what was checked before it is written.
             let current = try loadAccount()
-            try change.validate(currentAccount: current) { try record($0)?.version }
+            try change.validate(currentAccount: current) { try record($0) }
             if let account = change.accountToStore(currentAccount: current) {
                 try connection.query(
                     """

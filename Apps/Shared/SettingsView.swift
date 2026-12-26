@@ -3,7 +3,7 @@ import WatchwordKit
 import WatchwordPresentation
 
 /// Settings, and the way to every screen about the account rather than one item: vaults and sharing, devices, the
-/// quarantine, the security report, import, export and restore.
+/// trash, the quarantine, the security report, import, export and restore.
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
@@ -14,7 +14,7 @@ struct SettingsView: View {
 
     /// The screens about the account rather than one item, each opened in a sheet of its own.
     enum AccountScreen: String, Identifiable {
-        case vaults, devices, quarantine, hygiene, importItems, export, restore
+        case vaults, devices, trash, quarantine, hygiene, importItems, export, restore
         #if DEBUG
             case autoFill
         #endif
@@ -76,6 +76,7 @@ struct SettingsView: View {
                     Section("Your account") {
                         screenButton("Vaults", .vaults, AccessibilityID.Settings.vaults)
                         screenButton("Devices", .devices, AccessibilityID.Settings.devices)
+                        screenButton("Trash", .trash, AccessibilityID.Settings.trash)
                         screenButton("Held-Aside Changes", .quarantine, AccessibilityID.Settings.quarantine)
                         screenButton("Security Report", .hygiene, AccessibilityID.Settings.hygiene)
                     }
@@ -153,6 +154,7 @@ struct SettingsView: View {
         switch screen {
         case .vaults: VaultsView(context: context)
         case .devices: DevicesView(context: context)
+        case .trash: TrashView(context: context)
         case .quarantine: QuarantineView(context: context)
         case .hygiene: HygieneReportView(context: context, breachChecksAvailable: model.breachChecksAvailable)
         case .importItems: ImportView(context: context, restoring: false)
@@ -243,6 +245,10 @@ struct SyncNoticeActionButton: View {
                 .disabled(model.isWorking || model.uiTestInvitation == nil)
                 .accessibilityIdentifier(AccessibilityID.Debug.householdAccept)
                 .accessibilityValue("\(model.uiTestHookRuns)")
+                Button("Forget this device's Keychain") { Task { await model.uiTestForgetKeychain() } }
+                    .disabled(model.isWorking)
+                    .accessibilityIdentifier(AccessibilityID.Debug.forgetKeychain)
+                    .accessibilityValue("\(model.uiTestHookRuns)")
                 UITestHookStatus()
             }
         }

@@ -24,7 +24,7 @@ public actor InMemoryRecordStore: RecordStore {
     }
 
     public func commit(_ change: StoreChange) throws {
-        try change.validate(currentAccount: account) { rows[$0]?.version }
+        try change.validate(currentAccount: account) { rows[$0] }
         if let newAccount = change.accountToStore(currentAccount: account) {
             account = newAccount
         }

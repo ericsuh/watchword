@@ -22,6 +22,24 @@ Steps:
 3. Choose "Use biometrics" and let the device recognise you.
 4. **Expected**: the system's Face ID or Touch ID prompt appears, and then the item list.
 
+### The prompt does not end the unlock, and leaving the app does
+
+The app takes the prompt for no event at all, which rests on the system making it inactive and not sending it to the
+background (`docs/02-architecture.md` §10, "Lock wins").
+
+Steps:
+1. Lock Watchword. Choose "Use biometrics", let the prompt wait for half a minute, then let the device recognise you.
+   On an iPhone also do it once with the first try failing. On a Mac also do it once with a paired Apple Watch, if you
+   have one.
+2. **Expected**: the vault opens each time and stays open. If the screen says "Watchword locked. Unlock it and try
+   again.", the system counted the prompt as leaving the app: record it in `docs/06-adversarial-review.md` Z280.
+3. Lock. Choose "Use biometrics" and, with the prompt up, lock the device's screen. Unlock the device and open
+   Watchword.
+4. **Expected**: Watchword is locked.
+5. On an iPhone, type the account password, choose "Unlock" and go to the Home Screen at once. Come back.
+6. **Expected**: Watchword is locked, or was open before you left and has locked since. The item list never appears
+   without another unlock.
+
 ### A face or finger that is not recognised does not unlock, and three failures require the password
 
 Steps:

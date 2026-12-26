@@ -39,9 +39,9 @@ final class OnboardingAndUnlockTests: XCTestCase {
         XCTAssertTrue(secretKey.appears(within: 30))
         let shown = secretKey.displayedText
         XCTAssertTrue(shown.hasPrefix("WW-"), "unexpected Secret Key format: \(shown)")
-        XCTAssertFalse(app.buttons["kit.continue"].isEnabled)
-        app.switches["kit.confirmSaved"].toggleOn()
-        app.buttons["kit.continue"].click()
+        let next = app.reveal("kit.continue", as: .button, at: .below, onShownScreen: true, mayBeDisabled: true)
+        XCTAssertFalse(next.isEnabled, "Continue is enabled before the kit is confirmed")
+        app.confirmEmergencyKit()
 
         // Create an item.
         XCTAssertTrue(app.buttons["items.add"].appears(within: 10), app.debugDescription)

@@ -57,20 +57,37 @@ public final class ItemEditorModel {
 
     public var isAwaitingConfirmation: Bool { !prompts.isEmpty }
 
-    /// The scopes the Websites text stands for. A host the item already has keeps its scope as it is (reach and
-    /// exclusions included); a new host is a new scope with the default reach, which the confirmation and the detail
-    /// view both state. Order follows the text; a host named twice counts once.
+    /// The scopes the Websites text stands for. A host the item already has keeps the scopes it has for it, reach and
+    /// exclusions included, as many as the text names it: an item can hold a host twice, with different reach, and the
+    /// text then names it twice. One of the two taken out is one scope fewer; the text does not tell them apart, so the
+    /// one that matches most goes (`narrowest`). A new host is a new scope with the default reach, which the
+    /// confirmation and the detail view both state, however often it is named. Order follows the text.
     public nonisolated static func scopes(from text: String, keeping existing: [ServiceScope]) -> [ServiceScope] {
-        let held = Dictionary(existing.map { ($0.host, $0) }, uniquingKeysWith: { first, _ in first })
+        let held = Dictionary(grouping: existing, by: \.host)
+        let hosts = text.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        let named = Dictionary(grouping: hosts, by: ServiceScope.canonicalHost)
         var seen = Set<String>()
         var scopes: [ServiceScope] = []
-        for part in text.split(separator: ",") {
-            let host = part.trimmingCharacters(in: .whitespaces)
-            guard !host.isEmpty else { continue }
-            let scope = held[ServiceScope.canonicalHost(host)] ?? ScopePolicy.newScope(forHost: host)
-            if seen.insert(scope.host).inserted { scopes.append(scope) }
+        for host in hosts {
+            let canonical = ServiceScope.canonicalHost(host)
+            guard seen.insert(canonical).inserted else { continue }
+            scopes +=
+                held[canonical].map { narrowest(named[canonical]?.count ?? 1, of: $0) }
+                ?? [ScopePolicy.newScope(forHost: host)]
         }
         return scopes
+    }
+
+    /// `count` of one host's scopes, in their order, without those that match most: a website taken out never leaves the
+    /// wider reach behind. A scope without subdomains matches least, then the one that excludes more.
+    private nonisolated static func narrowest(_ count: Int, of scopes: [ServiceScope]) -> [ServiceScope] {
+        let kept = scopes.indices.sorted {
+            let (a, b) = (scopes[$0], scopes[$1])
+            if a.includeSubdomains != b.includeSubdomains { return !a.includeSubdomains }
+            return (b.excludedHosts.count, $0) < (a.excludedHosts.count, $1)
+        }
+        .prefix(count)
+        return kept.sorted().map { scopes[$0] }
     }
 
     /// Saves `draft`. Returns the stored item, or `nil` when the save was refused: with `errorMessage` set, or,
@@ -114,7 +131,7 @@ public final class ItemEditorModel {
             errorMessage = nil
             return nil
         } catch {
-            if case VaultError.locked = error { context.didLock() }
+            if case VaultError.locked = error { await context.foundLocked() }
             prompts = []
             awaiting = nil
             errorMessage = ErrorWording.message(for: error)

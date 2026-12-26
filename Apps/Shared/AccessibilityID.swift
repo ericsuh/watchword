@@ -17,6 +17,7 @@ enum AccessibilityID {
         static let devices = "settings.devices"
         static let quarantine = "settings.quarantine"
         static let hygiene = "settings.hygiene"
+        static let trash = "settings.trash"
         static let importItems = "settings.import"
         static let export = "settings.export"
         static let restore = "settings.restore"
@@ -166,6 +167,18 @@ enum AccessibilityID {
         static let discardConfirm = "quarantine.discardConfirm"
     }
 
+    enum Trash {
+        static let list = "trash.list"
+        static let empty = "trash.empty"
+        static let unreadable = "trash.unreadable"
+        /// Each by the item's title, as the vault list names its rows.
+        static func row(_ title: String) -> String { "trash.row.\(title)" }
+        static func fate(_ title: String) -> String { "trash.fate.\(title)" }
+        static func restore(_ title: String) -> String { "trash.restore.\(title)" }
+        static func delete(_ title: String) -> String { "trash.delete.\(title)" }
+        static let deleteConfirm = "trash.deleteConfirm"
+    }
+
     enum Hygiene {
         static let list = "hygiene.list"
         static let checkNow = "hygiene.checkNow"
@@ -227,6 +240,12 @@ enum AccessibilityID {
     enum Unlock {
         static let passwordChanged = "unlock.passwordChanged"
         static let ignoreChange = "unlock.ignoreChange"
+        /// The Secret Key from the Emergency Kit, on a device that has none, and why it is asked for.
+        static let secretKey = "unlock.secretKey"
+        static let showSecretKey = "unlock.showSecretKey"
+        /// The typed key as text, under its field, while Show has it on screen.
+        static let shownSecretKey = "unlock.shownSecretKey"
+        static let secretKeyReason = "unlock.secretKeyReason"
     }
 
     /// The AutoFill extension's screen (`AutoFillRequestView`), and the buttons of the Debug-only view that asks for it.
@@ -260,6 +279,8 @@ enum AccessibilityID {
         static let peerPassword = "debug.peerPassword"
         static let peerImplausible = "debug.peerImplausible"
         static let householdAccept = "debug.householdAccept"
+        /// Empties the launch's in-memory Keychain, as a restore onto other hardware leaves the real one.
+        static let forgetKeychain = "debug.forgetKeychain"
         /// Stand-ins for the other person at a vault sharing code session (`UITestPeer`): they type what this screen
         /// shows, read out what theirs shows, scan this screen, or are scanned. Each is a hook (`HookReport`).
         static let memberJoins = "debug.memberJoins"

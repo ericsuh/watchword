@@ -25,6 +25,15 @@ public struct ScreenContext: Sendable {
         self.didLock = didLock
         self.locks = locks
     }
+
+    /// For a call that ended in `VaultError.locked`. It can have begun before a lock and end after the vault was opened
+    /// again, and then it says nothing of the vault that is open: the app has dropped what it showed when that lock
+    /// came. So one lock never costs more than one unlock, however many calls it ended (review finding Z281).
+    @MainActor
+    public func foundLocked() async {
+        guard await !session.lockStanding.isOpen else { return }
+        didLock()
+    }
 }
 
 /// A model that holds what must not outlive the vault's keys: decrypted values, typed passwords, an export's bytes.
@@ -53,6 +62,11 @@ public final class LockSignal {
     /// it left it); `nil` for a fire of the app's own. A model that goes on with something tells by it a lock heard of
     /// late, from before the vault was opened again; one that drops what it holds need not ask.
     public private(set) var sessionLock: UInt64?
+
+    /// The fires that were the app's own, and the latest of the session's locks heard of: what tells a lock heard of late,
+    /// from before a call began, from one that came during it (`unlessLocked`).
+    private(set) var ownFires = 0
+    private(set) var latestHeard: UInt64 = 0
 
     public init() {}
 
@@ -83,6 +97,7 @@ public final class LockSignal {
     /// Drops what every registered model holds. The app also calls it on its own lock paths; twice is harmless.
     public func fire(sessionLock lock: UInt64? = nil) {
         generation &+= 1
+        if let lock { latestHeard = max(latestHeard, lock) } else { ownFires &+= 1 }
         sessionLock = lock
         defer { sessionLock = nil }
         entries.removeAll { $0.model == nil }
@@ -100,13 +115,14 @@ public final class LockSignal {
     /// signal's watch found the generation unchanged).
     public struct Mark: Hashable, Sendable {
         let fires: Int
+        let ownFires: Int
         let sessionLocks: UInt64
     }
 
     /// The locks so far, to compare with `unchanged(since:in:)` once the work is done.
     public func mark(_ session: VaultSession) async -> Mark {
         let sessionLocks = await session.lockCount
-        return Mark(fires: generation, sessionLocks: sessionLocks)
+        return Mark(fires: generation, ownFires: ownFires, sessionLocks: sessionLocks)
     }
 
     /// Whether neither the signal nor the session has seen a lock since `mark`. Store what must go with the keys only
@@ -132,7 +148,7 @@ struct ScreenOperation {
             try await body()
             return nil
         } catch {
-            if case VaultError.locked = error { context.didLock() }
+            if case VaultError.locked = error { await context.foundLocked() }
             return ErrorWording.message(for: error)
         }
     }

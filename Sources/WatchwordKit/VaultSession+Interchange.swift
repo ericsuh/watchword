@@ -264,6 +264,8 @@ enum AwayWork: Sendable, Hashable {
     /// A candidate account header's derivation under its own KDF parameters (up to the ceiling, its author's
     /// choice), at the lock screen or in `followPasswordChange` (Z14).
     case candidateDerivation
+    /// The derivation an unlock with the account password makes under this device's own header (§10, "Lock wins").
+    case unlockDerivation
     /// Every date an import keeps bounded by the clock (Z85), over up to 200,000 drafts (review finding Z132).
     case importDates
 }

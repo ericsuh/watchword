@@ -1715,6 +1715,20 @@ extension VaultSession {
         }
     }
 
+    /// Why nothing the person does here may change an item of `vaultID` now (save, trash, restore, delete), or `nil`:
+    /// what `checkSharedWrite` would throw, for a screen to say before it offers. A deleted vault answers too: what its
+    /// deletion left there can still be deleted, and that is a write like any other. Every write asks again.
+    public func writeRefusal(inVault vaultID: UUID) async throws -> SharedVaultError? {
+        _ = try requireKeys()
+        guard let account = try await loadAccount() else { throw VaultError.noAccount }
+        do {
+            try await checkSharedWrite(vaultID, account: account)
+            return nil
+        } catch let refusal as SharedVaultError {
+            return refusal
+        }
+    }
+
     /// Whether this account may rename `vaultID` now: any vault that is not shared, and a shared one as its owner or
     /// an administrator on the head this device knows, while it may write at all (docs/02-architecture.md §8.7).
     func mayRenameSharedVault(_ vault: SharedVault, account: UUID) -> Bool {

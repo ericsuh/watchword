@@ -1,16 +1,46 @@
 import SwiftUI
+import WatchwordPresentation
 
+/// The locked app: the account password, biometrics where they are allowed, and the Secret Key from the Emergency Kit
+/// on a device that has none. What is typed, what is asked for and what is said are `UnlockModel`'s.
 struct UnlockView: View {
     @Environment(AppModel.self) private var model
-    @State private var password = ""
-    @FocusState private var focused: Bool
 
     var body: some View {
+        if let unlocking = model.unlocking { UnlockFields(unlocking: unlocking) }
+    }
+}
+
+private struct UnlockFields: View {
+    @Environment(AppModel.self) private var model
+    @Bindable var unlocking: UnlockModel
+    @FocusState private var focus: Entry?
+
+    private enum Entry: Hashable { case password, secretKey }
+
+    var body: some View {
+        // Centred, and scrolled where a phone's screen above the keyboard is too short for all of it.
+        GeometryReader { screen in
+            ScrollView {
+                fields.frame(maxWidth: .infinity, minHeight: screen.size.height)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+        }
+        .onAppear { focus = .password }
+        .onChange(of: unlocking.needsSecretKey) { _, needed in
+            if needed { focus = .secretKey }
+        }
+        // The model is the app's, one for every window: the vault is locked or open for all of them, and what is typed
+        // is in one place for everything that drops it. So a window that closes also drops what another was given.
+        .onDisappear { unlocking.close() }
+    }
+
+    private var fields: some View {
         VStack(spacing: 16) {
             Image(systemName: "lock.fill").font(.system(size: 44)).foregroundStyle(.secondary)
                 .accessibilityHidden(true)
             Text("Watchword is locked").font(.title2.bold())
-            if model.passwordChangedElsewhere {
+            if unlocking.offersThisDevicesPassword {
                 // Above the field, clear of the keyboard. For the person who did not make the change
                 // (docs/02-architecture.md §7.8): the password this device still has opens it, so they can remove the
                 // device that changed it and choose their own.
@@ -26,40 +56,72 @@ struct UnlockView: View {
                     .foregroundStyle(.secondary)
                     .accessibilityIdentifier(AccessibilityID.Unlock.passwordChanged)
                     Button("Unlock with This Device’s Password") {
-                        let entered = password
-                        password = ""
-                        Task { await model.unlockIgnoringPasswordChange(password: entered) }
+                        Task { await model.unlock(ignoringPasswordChange: true) }
                     }
-                    .disabled(password.isEmpty || model.isWorking)
+                    .disabled(!unlocking.canUnlock)
                     .accessibilityIdentifier(AccessibilityID.Unlock.ignoreChange)
                 }
                 .frame(maxWidth: 420)
             }
-            SecureField("Account password", text: $password)
+            if unlocking.needsSecretKey {
+                VStack(spacing: 8) {
+                    Text(UnlockModel.secretKeyReason)
+                        .accessibilityIdentifier(AccessibilityID.Unlock.secretKeyReason)
+                    HStack {
+                        // Always this field, whose text no other keyboard than the system's is given
+                        // (docs/02-architecture.md §10): shown, the key stands below it.
+                        SecureField("Secret Key", text: $unlocking.secretKey)
+                            .focused($focus, equals: .secretKey)
+                            .onSubmit(unlock)
+                            .textFieldStyle(.roundedBorder)
+                            .accessibilityIdentifier(AccessibilityID.Unlock.secretKey)
+                        Button(unlocking.showsSecretKey ? "Hide" : "Show") {
+                            unlocking.toggleSecretKey()
+                        }
+                        .buttonStyle(.borderless)
+                        .disabled(!unlocking.mayShowSecretKey)
+                        .accessibilityLabel(unlocking.showsSecretKey ? "Hide Secret Key" : "Show Secret Key")
+                        .accessibilityIdentifier(AccessibilityID.Unlock.showSecretKey)
+                    }
+                    .frame(maxWidth: 360)
+                    if let shown = unlocking.shownSecretKey {
+                        // Read, and never selected or copied from here: a clipboard is one more place it would stay.
+                        Text(shown)
+                            .font(.system(.body, design: .monospaced))
+                            .foregroundStyle(.primary)
+                            .textSelection(.disabled)
+                            .accessibilityIdentifier(AccessibilityID.Unlock.shownSecretKey)
+                    }
+                    Text(UnlockModel.secretKeyInstructions)
+                }
+                .font(.footnote)
+                .multilineTextAlignment(.center)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: 420)
+            }
+            SecureField("Account password", text: $unlocking.password)
                 .textContentType(.password)
-                .focused($focused)
+                .focused($focus, equals: .password)
                 .onSubmit(unlock)
                 .frame(maxWidth: 360)
                 .textFieldStyle(.roundedBorder)
                 .accessibilityIdentifier("unlock.password")
             Button("Unlock", action: unlock)
                 .keyboardShortcut(.defaultAction)
-                .disabled(password.isEmpty || model.isWorking)
+                .disabled(!unlocking.canUnlock)
                 .accessibilityIdentifier("unlock.submit")
             if model.quickUnlockAllowed {
                 Button("Use biometrics") { Task { await model.quickUnlock() } }
+                    .disabled(model.isWorking || unlocking.isWorking)
                     .accessibilityIdentifier("unlock.quick")
             }
             ErrorText(message: model.errorMessage)
             if model.isWorking { ProgressView() }
         }
         .padding()
-        .onAppear { focused = true }
     }
 
     private func unlock() {
-        let entered = password
-        password = ""
-        Task { await model.unlock(password: entered) }
+        Task { await model.unlock() }
     }
 }

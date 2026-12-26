@@ -88,6 +88,8 @@ public actor FakeKeychain: KeychainStore {
     private var releaseHook: (@Sendable () async -> Void)?
     private var storeHook: (@Sendable (KeychainItem) async -> Void)?
     private var refusedWhileLocked: Set<KeychainItem> = []
+    private var refusedStores: Set<KeychainItem> = []
+    private var hasNoPasscode = false
     private var heldPrompts: [AsyncStream<Void>.Continuation] = []
     private var heldWaiters: [CheckedContinuation<Void, Never>] = []
     /// Prompts that went up and never ended (`BiometricOutcome.neverReturns`), counted from the start.
@@ -95,14 +97,16 @@ public actor FakeKeychain: KeychainStore {
 
     public init() {}
 
-    public func store(_ value: SecureBytes, for item: KeychainItem) async {
+    public func store(_ value: SecureBytes, for item: KeychainItem) async throws {
         if let storeHook { await storeHook(item) }
+        if hasNoPasscode || refusedStores.contains(item) { throw KeychainError.unexpectedStatus(-1) }
         changes.append(.store(item))
         items[item] = value.unprotectedCopy()
     }
 
-    public func replace(_ value: SecureBytes, for item: KeychainItem) async -> Bool {
+    public func replace(_ value: SecureBytes, for item: KeychainItem) async throws -> Bool {
         if let storeHook { await storeHook(item) }
+        if refusedStores.contains(item) { throw KeychainError.unexpectedStatus(-1) }
         changes.append(.replace(item))
         guard items[item] != nil else { return false }
         items[item] = value.unprotectedCopy()
@@ -180,6 +184,20 @@ public actor FakeKeychain: KeychainStore {
     /// the device does. Stores are unaffected.
     public func refuseWhileLocked(_ items: Set<KeychainItem>) {
         refusedWhileLocked = items
+    }
+
+    /// Makes every store and replace of `items` throw, until told otherwise. The status is this fake's own.
+    public func refuseStores(of items: Set<KeychainItem>) {
+        refusedStores = items
+    }
+
+    /// Turns the device's passcode off or on again. Off, every item goes and nothing can be stored: the items are
+    /// `WhenPasscodeSetThisDeviceOnly`, a class a device without a passcode does not have
+    /// (developer.apple.com/documentation/security/ksecattraccessiblewhenpasscodesetthisdeviceonly). The status is
+    /// this fake's own; nothing may depend on which it is.
+    public func setPasscode(_ isSet: Bool) {
+        hasNoPasscode = !isSet
+        if !isSet { items = [:] }
     }
 
     /// As `onRead`, at the start of every `store` and `replace`, before the item is written or looked for.

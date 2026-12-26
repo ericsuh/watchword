@@ -331,7 +331,10 @@ class ResolvedPackagesTests(AppTaskTestCase):
         self.assertEqual(sorted(pins), ["swift-asn1", "swift-crypto"])
 
 
-MARKERS = ["--uitest", "WATCHWORD_UITEST_PASSWORD", "UI test: another device", "Lock now (UI test)"]
+MARKERS = [
+    "--uitest", "WATCHWORD_UITEST_PASSWORD", "UI test: another device", "Lock now (UI test)",
+    "Fill a password (UI test)", "Forget this device's Keychain",
+]
 MACOS_APP = "Release/Watchword.app/Contents/MacOS/Watchword"
 MACOS_EXTENSION = "Release/Watchword.app/Contents/PlugIns/AutoFillExtension-macOS.appex/Contents/MacOS/AutoFillExtension-macOS"
 IOS_APP = "Release-iphonesimulator/Watchword.app/Watchword"
@@ -372,7 +375,7 @@ class ReleaseBuildTests(AppTaskTestCase):
         self.assertEqual(build[build.index("-configuration") + 1], "Release")
         self.assertEqual(build[build.index("-derivedDataPath") + 1], "derived/macos")
         self.assertEqual(build[build.index("-scheme") + 1], "Watchword-macOS")
-        self.assertIn("Release build of macOS: none of the 5 Debug-only markers", result.stdout)
+        self.assertIn("Release build of macOS: none of the 6 Debug-only markers", result.stdout)
 
     def test_both_apps_are_built_and_read(self):
         result = self.release(platform="all")
@@ -405,7 +408,7 @@ class ReleaseBuildTests(AppTaskTestCase):
         result = self.release(products=self.products(macos={MACOS_APP: BARE}))
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn(f'::error::The Release build of macOS does not contain "{CONTROL}"', result.stdout)
-        self.assertNotIn("none of the 5 Debug-only markers", result.stdout)
+        self.assertNotIn("none of the 6 Debug-only markers", result.stdout)
         # The control is the app's, not the extension's: finding it only there is not finding it in the app.
         result = self.release(products=self.products(macos={MACOS_APP: BARE, MACOS_EXTENSION: CLEAN}))
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
@@ -559,7 +562,7 @@ class ReleaseBuildTests(AppTaskTestCase):
                 result = self.release(products=products)
                 self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
                 self.assertIn("::error::", result.stdout)
-                self.assertNotIn("none of the 5 Debug-only markers", result.stdout)
+                self.assertNotIn("none of the 6 Debug-only markers", result.stdout)
 
     def test_an_earlier_product_is_not_what_is_read(self):
         stale = self.path("derived", "macos", "Build", "Products", "Release", "Watchword.app", "Contents", "MacOS")

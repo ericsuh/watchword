@@ -83,7 +83,7 @@ struct ItemDetailView: View {
             Button("Cancel", role: .cancel) {}
                 .accessibilityIdentifier("detail.trash.cancel")
         } message: {
-            Text("After 30 days in the Trash it is deleted permanently.")
+            Text("You can restore it from Trash in Settings. After 30 days there it is deleted permanently.")
         }
     }
 

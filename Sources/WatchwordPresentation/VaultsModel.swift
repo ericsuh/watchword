@@ -69,6 +69,11 @@ public struct VaultRow: Hashable, Sendable, Identifiable {
     /// finding Z59): held closed on all of them, with or without a ledger here.
     public let isOwnerDisputed: Bool
 
+    /// Why the session would refuse a change here now, worded (`VaultSession.writeRefusal(inVault:)`); `nil` while
+    /// it would not: the whole answer, for the refusals nothing above knows of (a device that may not take part in
+    /// shared vaults, a device key that cannot be read just now).
+    let writeRefusal: String?
+
     /// Shared and unavailable on this device.
     public var awaitingOwnerCheck: Bool { unavailability != nil }
 
@@ -82,7 +87,9 @@ public struct VaultRow: Hashable, Sendable, Identifiable {
     /// Why nothing can be written to this vault from this device now, worded; `nil` while it can.
     public var readOnlyReason: String? {
         if isOwnerDisputed { return Self.ownerDisputedReason }
-        guard let unavailability else { return sharing?.readOnlyReason }
+        guard let unavailability else {
+            return sharing?.readOnlyReason ?? writeRefusal
+        }
         if case .notSetUp = unavailability { return Self.notSetUpReason }
         return ErrorWording.unavailable(unavailability)
     }
@@ -105,7 +112,7 @@ public struct VaultRow: Hashable, Sendable, Identifiable {
     /// Why this account cannot rename the vault, worded; `nil` while it can.
     public var renameRefusal: String? {
         if isOwnerDisputed { return Self.ownerDisputedReason }
-        return unavailability.map(ErrorWording.unavailable) ?? sharing?.renameRefusal
+        return unavailability.map(ErrorWording.unavailable) ?? sharing?.renameRefusal ?? writeRefusal
     }
 
     /// Whose vault this is and this account's part in it, from the session's facts rather than the name: an
@@ -147,7 +154,11 @@ public struct VaultRow: Hashable, Sendable, Identifiable {
         return "Shared, \(members). You: \(sharing.roleName)"
     }
 
-    public init(_ info: VaultInfo, sharing: VaultSharing?, unavailability: SharedVaultUnavailability? = nil) {
+    public init(
+        _ info: VaultInfo, sharing: VaultSharing?, unavailability: SharedVaultUnavailability? = nil,
+        writeRefusal: SharedVaultError? = nil
+    ) {
+        self.writeRefusal = writeRefusal.map { ErrorWording.message(for: $0) }
         id = info.id
         name = info.name.isEmpty ? "Unnamed vault" : info.name
         isPersonal = info.isPersonal
@@ -172,7 +183,22 @@ extension VaultRow {
             if let status = try? await session.sharedVaultStatus(id) { shared[id] = VaultSharing(status) }
         }
         let unavailable = (try? await session.unavailableSharedVaults()) ?? [:]
-        return vaults.map { VaultRow($0, sharing: shared[$0.id], unavailability: unavailable[$0.id]) }
+        return try await rows(vaults, shared: shared, unavailable: unavailable, session: session)
+    }
+
+    /// The rows for `vaults`, each with the session's answer on whether it may be changed from here.
+    static func rows(
+        _ vaults: [VaultInfo], shared: [UUID: VaultSharing], unavailable: [UUID: SharedVaultUnavailability],
+        session: VaultSession
+    ) async throws -> [VaultRow] {
+        var rows: [VaultRow] = []
+        for info in vaults {
+            rows.append(
+                VaultRow(
+                    info, sharing: shared[info.id], unavailability: unavailable[info.id],
+                    writeRefusal: try await session.writeRefusal(inVault: info.id)))
+        }
+        return rows
     }
 }
 
@@ -214,7 +240,7 @@ public final class VaultsModel {
             } catch is SharedVaultError {
                 sharingAvailable = false
             }
-            rows = vaults.map { VaultRow($0, sharing: shared[$0.id], unavailability: unavailable[$0.id]) }
+            rows = try await VaultRow.rows(vaults, shared: shared, unavailable: unavailable, session: session)
         }
     }
 
@@ -261,7 +287,7 @@ public final class VaultsModel {
             }
             unavailable = (try? await session.unavailableSharedVaults()) ?? [:]
         }
-        rows = vaults.map { VaultRow($0, sharing: shared[$0.id], unavailability: unavailable[$0.id]) }
+        rows = try await VaultRow.rows(vaults, shared: shared, unavailable: unavailable, session: session)
     }
 
     @discardableResult

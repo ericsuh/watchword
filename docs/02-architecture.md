@@ -585,7 +585,8 @@ validly signed segment), and acknowledgement and coverage values must be plausib
 - The 30-day purge (F1.5) removes only what the person who trashed an item had seen, as a deletion does, and never
   splits an item: it skips one kept after a deletion, one whose `trashedAt` group holds a conflicting restore, and one
   whose version vector holds an edit the trash's `GroupStamp.seen` does not (`Item.isTrashedByPerson`, F7.7). Those
-  stay in the trash until the person restores or deletes them; moving one to the trash again makes it theirs.
+  stay in the trash until the person restores or deletes them; moving one to the trash again makes it theirs. The
+  Trash screen (§15) names a date for the purge's items alone.
 - Versions above 2^62, or more than 2^20 above the vault's highest, are quarantined rather than merged (review
   finding U5) — and kept in the sync state store until the person discards them (F7.7). The jump is measured against
   what the pass has merged, not against where the device stood when it met the version: what a pass refuses as out
@@ -887,6 +888,19 @@ sync metadata the caller passed, and is committed conditionally on the row it re
 the actor is re-entrant, so a merge can store a newer version while a save waits, and the save then fails with
 `versionConflict` instead of overwriting it. With sync configured, the session's own deletions go through
 `DeletionRecordingStore`; the engine writes to the base store, so the deletions it applies are not published again.
+
+> A permanent deletion that a person confirms, and a restore, are of the version they were shown, or do nothing.
+
+A tombstone covers everything its author had seen, for good and everywhere, so the session must not see more than the
+person did: an edit merged between the list and the confirmation would be erased unread on every device (F7.7).
+`deletePermanently(id:expecting:)` and `restore(id:expecting:)` therefore take a `ShownItemVersion`, and there is no
+form without it. It holds the version number *and* the item's clock, because two devices can write the same number and a
+shared vault's take-out can put one in the other's place (§8.10). The session compares it with the item it opens, and
+the commit names that row by version and writer (`RecordExpectation.written`), so a row that lands in between fails the
+commit and no tombstone is recorded. The deletions nobody is shown a version for decide on what they read themselves:
+the purge on items it opened in the same call, a vault's deletion on the rows whose count was confirmed, a move on the
+copy it has just written.
+
 `resolveConflict` accepts only a value the item holds for that group, shown or conflicting
 (`conflictValueNotHeld` otherwise), and checks a chosen scope with `ScopePolicy` like any save.
 
@@ -1051,7 +1065,8 @@ account password and the Secret Key (typed, or the Emergency Kit's setup code, w
 6. Commit the account, pin the registry in the Keychain, and leave the vault unlocked. The first sync publishes
    the registration, and the others accept the device's writes from then on.
 
-**A store restored onto other hardware** arrives without its device key (Keychain items never leave a device), so
+**A store restored onto other hardware** arrives without its Secret Key, which the unlock screen asks for (§10), and
+without its device key (Keychain items never leave a device), so
 at its first unlock the installation registers as a new device under a new ID. The engine publishes only its own
 device's rows, so what the old ID wrote and never published would otherwise stay on this device alone (F7.7): in
 the commit that registers it, every row of the old ID that the restored sync state does not record as published is
@@ -1283,7 +1298,8 @@ them as they like, so the order of generations and IDs, both a change's author's
 branches off *before* the credentials this device follows (two devices changed the password at once, or someone
 used a password since retired) is not tried from the lock screen at all, or a retired password would open a
 device that has moved on. If the change was not the person's, they unlock a device they still hold with the
-password it has (`unlock(password:ignoringPasswordChange:)`, which reads no candidate), revoke the device that made
+password it has (`unlock(password:ignoringPasswordChange:)`, which reads no candidate; the same with an entered Secret
+Key, which changes where the key comes from and not what the two must open: this device's own header, §10), revoke the device that made
 it and set a password of their own. From an unlocked session `pendingPasswordChanges` lists **every** device that
 made a change this device does not follow, sealed ones first, with what following each would revoke worked out for
 the first sixteen and for any other the person selects (`describePasswordChange`, Z13); and
@@ -2878,7 +2894,9 @@ out of is written to as well: the original is trashed, then deleted), and throug
 deletion and the 30-day purge, which skips a vault this account may not write to (review finding Z44: those three
 once asked nothing, so a read-only member's device deleted locally and queued signed tombstones that went out the day
 the member was allowed to write). The same check covers a removal that is owed, a chain stopped at a later format, and
-a vault with no ledger here. A rename also needs the owner's or an administrator's role (`checkSharedRename`,
+a vault with no ledger here. The screens ask the same question before they offer anything
+(`writeRefusal(inVault:)`, which returns what `checkSharedWrite` would throw; `VaultRow.readOnlyReason` words it), so
+none offers a change that every write would be refused for. A rename also needs the owner's or an administrator's role (`checkSharedRename`,
 `SharedVaultError.renameRefused`; §8.7), asked before anything is sealed; vaults that are not shared, and the Personal
 vault, are renamed as before. Deleting a shared vault is the owner's and also proposes `deleteVault`; a member leaves
 instead.
@@ -3839,6 +3857,51 @@ failedAttempts, appVersion, enrolmentChanged, settings) → `.allowed | .require
 which makes F5.4 unit-testable. The extension uses the same policy but for the comparison of the
 biometric domain state, which it cannot make ("The extension's session", below).
 
+**A device without its Secret Key** (`UnlockModel`, `WatchwordPresentation`). The key's Keychain class exists only
+on a device with a passcode: its items are missing after a backup is restored to a new device, and turning the
+passcode off deletes them
+([Apple](https://developer.apple.com/documentation/security/ksecattraccessiblewhenpasscodesetthisdeviceonly)). The
+vault is then on the device and the password alone cannot open it.
+
+> Such a device can always be opened from the unlock screen with the account password and the Emergency Kit's key.
+> What is typed there is dropped once the vault is open, at every lock, when the screen goes, when the device's
+> screen locks or the system sleeps, and once the idle timeout has passed since the last keystroke or try. The screen
+> says no more about a refusal than the session did.
+
+The session learns that the key is missing at the first password tried, before any derivation, so the screen asks for
+the key then and keeps the password. It takes the key as printed or as the kit's setup code. The field is a secure one
+and stays one: Show puts what was typed below it, as text that cannot be selected, under the rules of every revealed
+secret (`ScreenPrivacy`, F5.7): hidden again when the app is no longer in front, when the screen is captured, and
+whenever the text is dropped. On iOS a keyboard the person installed may type into any text field but a secure one, where
+the system puts its own in its place
+([Apple](https://developer.apple.com/library/archive/documentation/General/Conceptual/ExtensibilityPG/CustomKeyboard.html)).
+So no view of the apps binds a password, a passphrase or the Secret Key to a plain text field
+(`Tests/ScriptTests/test_secret_fields.py`).
+
+Leaving the app drops nothing by itself, since that is how a person fetches the setup code; leaving it while an unlock
+runs ends that unlock ("Lock wins", below), and then the texts are gone. Whether iOS tells an app
+in the background that the screen locked before it suspends it is unverified; if not, the idle timeout is checked when
+the app returns. The screen says to copy
+something else after pasting one: Watchword does not clear a clipboard it did not fill. One model serves every window,
+as one session does: the vault is locked or open for all of them, and one place holds the text for everything that
+drops it.
+
+| What happens | What the screen does |
+| --- | --- |
+| Not a complete key (`SecretKeyError`) | Says so; both texts stay |
+| A setup code of another account (`secretKeyForAnotherAccount`) | Says so; both texts stay. A bare key names no account, so another account's is the next row |
+| The two do not open the keyset (`authenticationFailed`) | Says that the password and the key do not open it together, never which was wrong. The password is dropped, the key stays |
+| They do, and the Keychain cannot store the key | Stays locked, and says that the device needs a passcode |
+| A lock during the unlock | The lock wins, and both texts are gone. With a key typed, the key is no longer asked for until the next try finds it missing: it may have been saved |
+| The password was changed on another device (`passwordChangedOnAnotherDevice`) | Says so and offers this device's own password (§7.8). The key stays typed, and is used with it: the two open this device's own header or nothing |
+| The field left empty | An unlock with this device's own key, so a key that was saved after all (the save comes before the last check for a lock) is never asked for again |
+
+After that unlock the password alone is enough. The device registers under a new ID and pins the registry again
+(§7.7); biometric unlock is off until it is turned on in Settings, as the screen says; breach checks start with an
+empty ledger, since the old one was sealed with a secret that did not come along (§13.8). Until it, the AutoFill
+extension refuses and says to open Watchword. A key found missing while the vault is open (the Emergency Kit asked for
+after the passcode was turned off) is worded as: lock, then unlock with the key.
+
 As built in milestone 2 (`WatchwordKit.VaultSession`):
 
 - **No boolean anywhere.** `BiometricGate` reports only enrolment; it cannot authorise. The
@@ -3891,6 +3954,29 @@ As built in milestone 2 (`WatchwordKit.VaultSession`):
   with a zeroised key. What an unlock does after installing its keys (re-enrolling quick unlock,
   copying the signing key to the Keychain, reconciling the account's objects) checks again before
   each read of them, since reading a zeroised key traps (W22, Z4).
+- **What would lock an open vault locks one that is being opened** (Z280; `VaultSession.beginOpening`, `handle`).
+  From the first line of a call that will install keys (either unlock, creating the account, enrolling) to its last,
+  the auto-lock policy is asked as if the vault were open, and an event that would lock it calls `lock()`: the call
+  ends in `lockedDuringUnlock`, also where the lock came after the keys were installed, or in the cancellation of a
+  prompt that was up, and the screen says that Watchword locked and keeps nothing typed. A lock that came before the
+  prompt shows none and counts no attempt, except in the few milliseconds in which the attempt is being written: that one
+  stays counted, because a count taken back could take another attempt's with it (Z7). An unlock that another one beat,
+  with no lock between, is told `alreadyUnlocked`, and shows nothing: the vault is the other's to show (§15).
+
+  | While a vault is being opened | |
+  | --- | --- |
+  | The screen locks or the device sleeps | Locks, unless the setting for sleep is off |
+  | The app goes to the background with no grace period (the default) | Locks |
+  | It goes there with one | Remembered through the unlock: the return after the grace period locks, before or after the vault opened |
+  | The app is inactive, and active again | Nothing. The system's biometric prompt does this, and must not end the unlock it belongs to |
+  | Time passes | Nothing: the person is at it, and a prompt can be up for minutes. The idle time of a vault opened by quick unlock counts from after the prompt |
+
+  An unlock's derivation runs off the actor (`AwayWork.unlockDerivation`), so the lock takes effect during it. Creating
+  the account and enrolling still derive on it: no key is resident then, and the lock takes effect after it. A
+  prompt that is up when the vault locks stays up: what it releases opens nothing. An account that was being created
+  exists and is locked; the unlock screen says so, and the first unlock shows its Emergency Kit. That iOS and macOS make an app inactive for
+  this prompt, and never send it to the background, is what developers report and not what Apple's documentation was
+  found to say: `docs/manual-tests/quick-unlock.md` checks it.
 - **Auto-lock** (`AutoLockPolicy`, F5.5) is likewise pure: idle timeout, background grace (default
   zero: backgrounding locks at once), screen lock/sleep, and a clock that moved backwards locks.
 
@@ -5062,8 +5148,9 @@ Package.swift (SwiftPM, tools 6.2, Swift 6 language mode)
                                 AutoSyncDriver                                      [milestone 3; not run on a Mac]
                                 URLSessionHTTPClient, FileDeviceLocalStore          [milestone 6]
   Sources/WatchwordPresentation the apps' screen models over VaultSession: vaults,
-                                sharing, devices, quarantine, security report,
-                                import, export, wording; BreachCheckDriver;
+                                sharing, devices, trash, quarantine, security
+                                report, import, export, unlock, the item editor,
+                                wording; BreachCheckDriver;
                                 the AutoFill extension's screen (§9.3) (portable)   [milestones 3-7]
   Sources/WatchwordTestSupport  seeded/broken generators (milestone 1); fakes for every port and
                                 scenario builders as the ports arrive
@@ -5092,7 +5179,75 @@ lint and `swift test` cover them; `Apps/` holds only UI and OS glue. The screens
 `WatchwordPresentation` holds a main-actor, `@Observable` model per account screen, over `VaultSession` and portable
 modules only, so `swift test` runs it on Linux against real sessions; the SwiftUI views in `Apps/Shared` lay a model
 out and pass taps on. A model decides nothing about security: every refusal is the session's, and the model words it
-(`ErrorWording`, `SyncSummary`). Fakes live in
+(`ErrorWording`, `SyncSummary`).
+
+Three of them hold a rule of their own:
+
+- **The Trash screen** (`TrashModel`, PRD F1.5) lists every trashed item this device can read, with no field's value.
+  It gives a date only to an item the purge will take (`Item.isTrashedByPerson`, in a vault that may be changed from
+  here, `writeRefusal(inVault:)`) and says why any other stays: kept after a deletion, changed elsewhere, its vault
+  deleted (it can then be deleted and not restored), or a vault nothing may be changed in. An item leaves by Restore or
+  a confirmed Delete Permanently, each of the version shown (§7.5): one that changed since is listed again. Items that
+  could not be read are counted, and the trash is then not called empty.
+- **The item editor** (`ItemEditorForm`) writes each value back to the field it was read from, by position, and changes
+  nothing else, so an item opened and saved unchanged is the same item. The login shown is the first user name that
+  holds something, or else the first such email, and the password is the first one; a new field is made only where there was none to show
+  and something was typed. The websites are read back only when their text was edited, because the text says less than
+  the scopes do; a host still named then keeps every scope the item had for it.
+- **The app's screens** (`AppScreenModel`): which one is shown, and what the app keeps of the vault to show it (the
+  Emergency Kit still to be saved, the items, the vaults, which one is Personal). All of it is read together and stored in
+  one place, and only if no lock came since the call that opened or read the vault began (Z188), whatever the caller does
+  with an error; otherwise the app is at the unlock screen and holds none of it. Whether a lock came and whether the
+  vault is open are one question to the session (`lockStanding`), so no lock falls between two. The app's model reads
+  nothing of the vault by another way, so no way in can leave out what another brings. The list alone is `VaultListing`.
+- **The unlock screen stands over a locked vault only** (Z281), once no call of the app's that may show the vault is
+  under way; and nothing typed or touched there is taken as right unless the session checked it. An open session looks
+  at nothing it is given: `alreadyUnlocked` can be its first answer. Two layers, each enough alone:
+  - *State.* `AppScreenModel` counts its calls that may bring the vault onto the screen: a window's start, creating the
+    account, an unlock with its reads. The last one to end locks a vault that is open with nothing of it shown
+    (`settle`). One that fails while another still reads takes nothing from it; the other shows the vault or is the
+    last.
+  - *Meaning.* From the unlock screen, only a call the session told that it opened the vault shows it (`open`). One told
+    `alreadyUnlocked` shows nothing: while another call still reads the vault it says so, and if none does, the vault is
+    locked and the screen asks for the unlock again. A new window reads an open vault only where nothing was decided yet
+    or the vault is shown already; from the unlock screen it leaves it alone, and one whose start fails there leaves the
+    unlock screen on.
+
+  | What ends at the unlock screen | The vault then |
+  | --- | --- |
+  | A window starts on a locked vault | Locked |
+  | A window starts at the unlock screen over an open vault | Left to the call that opened it; locked if there is none |
+  | An unlock is refused, or a lock overtakes it | Locked |
+  | An unlock, a window's start or a new account's kit is read, and the read fails, or counts for nothing because of a lock | Locked by the last call to end |
+  | The same read finds the vault locked by now | Locked; where it was opened again since, it is left to the call that opened it |
+  | A reload finds the vault locked, or any call of the app's ends in `locked` | Locked. Where it was opened again since, the call says nothing about it, and what is shown stays (`ScreenContext.foundLocked`) |
+  | An auto-lock or the Lock button | Locked; see below for the one case in which it was opened again since |
+
+  *One lock costs one unlock, or two at the very most.* The app hears of a lock in three ways. The answer of the call
+  that locked (`handle`, `lock`) drops what is shown and settles. It comes once per lock, and it finds the vault open
+  again only if a whole unlock, derivation included, fits between the session's answer and the main actor taking it
+  up; that vault is then locked, and the person unlocks once more. An old call that ends in `locked` asks first
+  whether the vault is locked now. And the session's announcement (`LockSignal`) counts by the lock's own number, so
+  one heard of late discards nothing read since it. So the lock that `settle` makes is heard of by nothing that would
+  lock again, and it cannot repeat.
+
+  *A call that never ends*, because the store or the Keychain never answers one read while it answers others, keeps the
+  last call from ending. The vault then stays open behind the unlock screen until auto-lock or the end of the process.
+  Nothing of it is shown, by a new window or for anything typed; the right password is answered with a sentence that
+  names the way out, quitting Watchword and opening it again. Auto-lock is the idle timeout, sleep, or leaving the app
+  for longer than the grace period. The idle time runs from the last try at the unlock screen, so each try, whoever
+  makes it, postpones that lock; and it bounds this only because the app has no "Never" (5 minutes on iOS, 10 on a
+  Mac): a setting that adds one must first bound this in another way. After that lock the next unlock shows the vault,
+  and the old read, should it be answered, is discarded; but while a password's unlock itself never ends, no other
+  password is looked at (the Unlock button is off, and Return is answered with that sentence), and then only quitting
+  helps, or biometrics. The state layer stays off until the process ends, since the count never comes back to nothing;
+  the other layer does not depend on it.
+
+  A start that fails never stays on the loading screen, which says nothing and has no way out. Where the session cannot
+  say whether there is an account, the app says that the vault is unavailable: it may offer neither a new account nor
+  an unlock. Any later failure is of reading a vault that exists, and ends at the unlock screen with the message.
+
+Fakes live in
 `WatchwordTestSupport` (`FakeKeychain`, `FakeBiometricGate`, `FakeClock`, `TestVault`). Milestone 5 adds
 `CredentialVault`, `CredentialIdentityPublisher` and `AutoFillClock` in `WatchwordAutoFill`, with `FakeCredentialVault`
 and `FakeCredentialIdentityPublisher` beside them.
