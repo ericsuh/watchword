@@ -184,6 +184,41 @@ struct ExportReportTests {
         }
     }
 
+    /// The report is what a person deletes this app's copy on: a question typed here is in no file.
+    @Test("What a field records beside its value is named where it is left out, a value kept in conflict too")
+    func detailsLeftOut() {
+        let answer = Field(
+            kind: .securityQuestion, label: "Pet", value: "Rex", meta: [Field.questionKey: "First pet?"])
+        var kept = answer
+        kept.meta[Field.questionKey] = "First dog?"
+        var item = Item(
+            vaultID: Fixtures.vaultID, title: "Bank", scopes: [],
+            fields: [
+                answer, Field(kind: .securityQuestion, label: "None asked", value: "x", meta: [Field.questionKey: ""]),
+                Field(kind: .password, label: "Password", value: "pw", meta: ["autofill.reportedUnused": "1"]),
+            ])
+        func details(_ item: Item) -> [[ExportWarning]] {
+            exports(item).map { export in
+                export.warnings.filter { if case .fieldDetailOmitted = $0 { true } else { false } }
+            }
+        }
+        func omitted(_ label: String, _ detail: ExportedDetail) -> ExportWarning {
+            .fieldDetailOmitted(itemID: item.id, label: label, detail: detail)
+        }
+        let own = [omitted("Pet", .securityQuestion), omitted("Password", .other)]
+        #expect(details(item) == [own, own, own])
+        let stamp = GroupStamp(revision: Revision(version: 1, device: UUID()), seen: VersionVector([:]))
+        // Named once, however many of the values kept say it.
+        item.conflicts = [
+            .field(answer.id): [
+                ConflictingValue(stamp: stamp, value: .field(kept)),
+                ConflictingValue(stamp: stamp, value: .field(kept)),
+            ]
+        ]
+        let both = own + [omitted("Pet (unresolved value)", .securityQuestion)]
+        #expect(details(item) == [both, both, both])
+    }
+
     @Test("History, the archived mark, tags and recovery-code marks are reported where a format leaves them out")
     func whatFormatsCannotHold() {
         var codes = Field(kind: .recoveryCodes, label: "Recovery codes", value: "aaaa\nbbbb")
@@ -203,7 +238,8 @@ struct ExportReportTests {
                 ]),
             ])
         let all = exports(item)
-        let codeMarks = ExportWarning.fieldDetailOmitted(itemID: item.id, label: "Recovery codes")
+        let codeMarks = ExportWarning.fieldDetailOmitted(
+            itemID: item.id, label: "Recovery codes", detail: .usedRecoveryCodes)
         // 1PUX has an archived state, tags and earlier passwords; the earlier PIN has nowhere to go.
         #expect(all[0].warnings == [codeMarks, .historyOmitted(itemID: item.id, entries: 1)])
         #expect(all[0].text.contains(#""state":"archived""#))

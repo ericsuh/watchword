@@ -53,6 +53,9 @@ public enum VaultError: Error, Equatable, Sendable {
     /// The item holds values sync kept for the person to choose between (PRD F7.6). Moving it would discard them;
     /// resolve the conflicts first.
     case itemHasUnresolvedValues(UUID)
+    /// The list of recovery codes was changed on two devices at the same time and the person has not chosen (PRD F7.6):
+    /// a mark is an edit, which would choose for them. Nothing was written.
+    case recoveryCodesInConflict(itemID: UUID)
     /// The item is in the trash; restore it before moving it.
     case itemIsTrashed(UUID)
     /// A scope that spans unrelated owners (PRD F11.2).

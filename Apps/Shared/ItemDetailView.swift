@@ -7,7 +7,7 @@ struct ItemDetailView: View {
     let item: Item
     let onEdit: () -> Void
     /// Hidden again whenever the app resigns active or the screen is captured (`ScreenPrivacy`, F5.7, Z95).
-    @State private var revealed = RevealedSecrets<UUID>()
+    @State private var revealed = RevealedSecrets<SecretPart>()
     /// The item the question is about, as it was on screen when it was asked: a sync that ends meanwhile must not put
     /// another version in its place.
     @State private var trashing: Item?
@@ -54,9 +54,11 @@ struct ItemDetailView: View {
                     .accessibilityIdentifier(AccessibilityID.Detail.archived)
                 }
             }
-            Section("Fields") {
-                ForEach(item.fields) { field in
-                    row(field)
+            ItemFieldsSection(item: item, isReadOnly: isReadOnly, revealed: $revealed)
+            if !item.tags.isEmpty {
+                Section("Tags") {
+                    Text(verbatim: item.tags.sorted().map(FieldWording.line).joined(separator: ", "))
+                        .accessibilityIdentifier(AccessibilityID.Detail.tags)
                 }
             }
             if !item.notes.isEmpty {
@@ -105,38 +107,5 @@ struct ItemDetailView: View {
     /// refuse one anyway.
     private var isReadOnly: Bool {
         model.readOnlyReason(item.vaultID) != nil
-    }
-
-    @ViewBuilder private func row(_ field: Field) -> some View {
-        HStack {
-            VStack(alignment: .leading) {
-                Text(field.label).font(.caption).foregroundStyle(.secondary)
-                if field.kind.isSecret && !revealed.isRevealed(field.id, under: model.privacy) {
-                    Text("••••••••").accessibilityLabel("Hidden")
-                } else {
-                    // Secrets are not selectable: a system Copy would bypass the expiring, local-only clipboard (F5.6).
-                    if field.kind.isSecret {
-                        Text(field.value).font(.system(.body, design: .monospaced)).textSelection(.disabled)
-                    } else {
-                        Text(field.value).textSelection(.enabled)
-                    }
-                }
-            }
-            Spacer()
-            if field.kind.isSecret {
-                Button(revealed.isRevealed(field.id, under: model.privacy) ? "Hide" : "Show") {
-                    model.recordActivity()
-                    revealed.toggle(field.id, under: model.privacy)
-                }
-                .buttonStyle(.borderless)
-                .disabled(!model.privacy.mayReveal)
-            }
-            Button("Copy") {
-                model.recordActivity()
-                Clipboard.copy(field.value)
-            }
-            .buttonStyle(.borderless)
-            .accessibilityIdentifier("detail.copy.\(field.label)")
-        }
     }
 }

@@ -185,8 +185,8 @@ struct AutoFillScenarioTests {
                 == .success("1111-2222"))
         let before = try #require(await harness.vault.item(google.id))
         #expect(
-            await harness.model.markRecoveryCode(FieldChoice(itemID: google.id, fieldID: codes.id), index: 0)
-                == .success(true))
+            await harness.model.markRecoveryCode(
+                FieldChoice(itemID: google.id, fieldID: codes.id), index: 0, code: "1111-2222") == .success(true))
         let after = try #require(await harness.vault.item(google.id))
         #expect(after.version == before.version + 1)
         #expect(after.fields.first { $0.id == codes.id }?.usedRecoveryCodeIndices == [0])

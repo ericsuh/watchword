@@ -1,11 +1,11 @@
 import SwiftUI
 import WatchwordModel
 import WatchwordPresentation
-import WatchwordSync
 
 /// Values written on different devices at the same time, kept side by side until the person chooses (PRD F7.6). The
 /// value the item shows is choice 0; each conflicting value follows. Choosing one discards the others (F7.7), so each
-/// choice is an explicit button, and secrets stay hidden until shown.
+/// choice is an explicit button, and secrets stay hidden until shown. What each says, and what tells two apart, is
+/// `ConflictDisplay`'s.
 struct ConflictSection: View {
     @Environment(AppModel.self) private var model
     let item: Item
@@ -13,51 +13,10 @@ struct ConflictSection: View {
     @State private var revealed = RevealedSecrets<ItemGroup>()
 
     var body: some View {
-        let conflicts = ItemMerge.conflicts(of: item).sorted { $0.key < $1.key }
+        let conflicts = ConflictDisplay.all(in: item)
         if !conflicts.isEmpty {
             Section {
-                ForEach(conflicts, id: \.key) { group, values in
-                    let name = Self.name(of: group, in: item, conflicts: values)
-                    let choices = [ItemMerge.currentValue(of: group, in: item)].compactMap { $0 } + values.map(\.value)
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            Text(name).font(.headline)
-                            Spacer()
-                            if choices.contains(where: Self.isSecret) {
-                                Button(revealed.isRevealed(group, under: model.privacy) ? "Hide" : "Show") {
-                                    model.recordActivity()
-                                    revealed.toggle(group, under: model.privacy)
-                                }
-                                .buttonStyle(.borderless)
-                                .disabled(!model.privacy.mayReveal)
-                            }
-                        }
-                        ForEach(Array(choices.enumerated()), id: \.offset) { index, value in
-                            HStack {
-                                Text(Self.describe(value, revealed: revealed.isRevealed(group, under: model.privacy)))
-                                    .textSelection(.disabled)
-                                    .accessibilityIdentifier("conflict.\(name).\(index).value")
-                                Spacer()
-                                Button(index == 0 ? "Keep shown" : "Keep this") {
-                                    Task {
-                                        await model.decide {
-                                            try await $0.resolveConflict(item, group: group, choosing: value)
-                                        }
-                                    }
-                                }
-                                .buttonStyle(.borderless)
-                                .disabled(
-                                    model.isWorking || !model.mayDecide(on: item)
-                                        || model.readOnlyReason(item.vaultID) != nil
-                                )
-                                .accessibilityIdentifier("conflict.\(name).\(index)")
-                            }
-                        }
-                        if group == .trashedAt {
-                            Text(TrashChoice.explanation(at: Date())).font(.footnote).foregroundStyle(.secondary)
-                        }
-                    }
-                }
+                ForEach(conflicts) { conflict($0) }
             } header: {
                 Label("Changed on more than one device", systemImage: "arrow.triangle.branch")
                     .accessibilityIdentifier("detail.conflicts")
@@ -67,47 +26,67 @@ struct ConflictSection: View {
         }
     }
 
-    static func name(of group: ItemGroup, in item: Item, conflicts: [ConflictingValue]) -> String {
-        if let id = group.fieldID {
-            let fields =
-                item.fields
-                + conflicts.compactMap { conflict -> Field? in
-                    if case .field(let field?) = conflict.value { return field }
-                    return nil
+    private func conflict(_ conflict: ConflictDisplay) -> some View {
+        let isShown = revealed.isRevealed(conflict.group, under: model.privacy)
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(verbatim: conflict.name).font(.headline)
+                Spacer()
+                if conflict.hasSecret {
+                    Button(isShown ? "Hide" : "Show") {
+                        model.recordActivity()
+                        revealed.toggle(conflict.group, under: model.privacy)
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(!model.privacy.mayReveal)
+                    .accessibilityLabel("\(isShown ? "Hide" : "Show") \(conflict.name)")
                 }
-            return fields.first { $0.id == id }?.label ?? "Field"
-        }
-        switch group {
-        case .title: return "Title"
-        case .scopes: return "Websites"
-        case .tags: return "Tags"
-        case .archived: return "Archive"
-        case .trashedAt: return "Trash"
-        case .keptAfterDeletion: return "Kept after deletion"
-        case .excludedFromSuggestions: return "AutoFill suggestions"
-        case .fieldOrder: return "Field order"
-        default: return group.rawValue
+            }
+            ForEach(conflict.choices) {
+                ConflictChoiceRow(item: item, conflict: conflict, choice: $0, isShown: isShown)
+            }
+            if conflict.group == .trashedAt {
+                Text(TrashChoice.explanation(at: Date())).font(.footnote).foregroundStyle(.secondary)
+            }
         }
     }
+}
 
-    static func isSecret(_ value: ItemGroupValue) -> Bool {
-        if case .field(let field?) = value { return field.kind.isSecret }
-        return false
-    }
+private struct ConflictChoiceRow: View {
+    @Environment(AppModel.self) private var model
+    let item: Item
+    let conflict: ConflictDisplay
+    let choice: ConflictDisplay.Choice
+    let isShown: Bool
 
-    static func describe(_ value: ItemGroupValue, revealed: Bool) -> String {
-        switch value {
-        case .title(let title): return title.isEmpty ? "Untitled" : title
-        case .scopes(let scopes): return scopes.isEmpty ? "No websites" : scopes.map(\.host).joined(separator: ", ")
-        case .tags(let tags): return tags.isEmpty ? "No tags" : tags.sorted().joined(separator: ", ")
-        case .archived(let archived): return archived ? "Archived" : "Not archived"
-        case .trashedAt(let date): return TrashChoice.describe(date)
-        case .keptAfterDeletion(let kept): return kept ? "Kept after a deletion elsewhere" : "Not kept"
-        case .excludedFromSuggestions(let excluded): return excluded ? "Hidden from suggestions" : "Suggested"
-        case .fieldOrder: return "A different field order"
-        case .field(nil): return "Removed"
-        case .field(let field?):
-            return field.kind.isSecret && !revealed ? "••••••••" : field.value
+    var body: some View {
+        let identifier = "conflict.\(conflict.name).\(choice.id)"
+        FieldControls {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: choice.text(revealed: isShown))
+                    .textSelection(.disabled)
+                    .accessibilityIdentifier("\(identifier).value")
+                if let code = choice.oneTimeCode, code.problem == nil {
+                    LiveCodeText(code: code, isShown: isShown, identifier: "\(identifier).code")
+                }
+                ForEach(Array(choice.details.enumerated()), id: \.offset) { _, detail in
+                    Text(verbatim: detail).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Button(choice.id == 0 ? "Keep shown" : "Keep this") {
+                Task {
+                    await model.decide {
+                        try await $0.resolveConflict(item, group: conflict.group, choosing: choice.value)
+                    }
+                }
+            }
+            .buttonStyle(.borderless)
+            .disabled(
+                model.isWorking || !model.mayDecide(on: item) || model.readOnlyReason(item.vaultID) != nil
+            )
+            .accessibilityLabel("\(choice.id == 0 ? "Keep shown" : "Keep this"), \(conflict.name)")
+            .accessibilityIdentifier(identifier)
         }
     }
 }

@@ -295,11 +295,30 @@ half delivered** on a Mac; the transports are open.
 - **The trash, the Secret Key at unlock, and the editor's fields** (architecture §10, §15; the views and UI tests are
   written, not yet built on a Mac): a **Trash** screen in Settings (what becomes of each item, Restore, Delete
   Permanently, each of the version shown); the unlock screen asks a device that has no Secret Key for the one on the
-  Emergency Kit; and the item editor writes a value back to the field it showed. Logic in `TrashModel`, `UnlockModel`
+  Emergency Kit; and the item editor, for every kind of field but a passkey (below). Logic in `TrashModel`, `UnlockModel`
   and `ItemEditorForm`; the session's deletion and restore take the version shown.
   XCUITests: `TrashTests`, `SecretKeyEntryTests`. Open: a way to take an item out of a deleted vault (it can only be
   deleted), and the restored-device case on two devices (`manual-tests/keychain-and-device-binding.md`).
-  Open too, for the full item editor: **going on from a refused draft**. Today an editor whose item changed elsewhere can
+- **The full item editor** (PRD F1.2; architecture §15): fields of every kind but passkeys, added, renamed, moved and
+  taken out one by one; one-time codes from a setup link or key, with the live code on the item's screen; security
+  questions; recovery codes, marked used one by one; tags. Logic in `ItemEditorForm`, `ItemEdits`, `ItemEditorModel`,
+  `FieldDisplay` and `ConflictDisplay`, tested on Linux; the views and UI tests (`ItemEditorTests`) build and run
+  only on a Mac. Open: scanning a setup key's QR code; a screen for the values an edit put aside
+  (`Item.retainedValues`); one for an item's history; the generator's options in the editor.
+  Open too: a password the person saves from AutoFill over one in conflict (`updateLogin`) settles the conflict for the
+  password just used, and the value kept beside it goes to `Item.retainedValues`; the extension would have to say so
+  first.
+  Open too, on the screens as they were before the editor and are still: Generate replaces a password that is there
+  without asking (Cancel brings it back); Save is not offered to an item without a title and does not say why; hidden
+  values to choose between read alike to VoiceOver; the question about a website speaks of the item's password where it
+  has none; and an iPhone's secure field may clear an old password at the first letter (`manual-tests/item-editor.md`).
+  Open too: **the size of an Apple Passwords export**. The CSV has a row for each website of an item and repeats its
+  notes in every row (`PasswordCSV`), so an item that another member of a shared vault makes writes a file that grows
+  with the one times the other. Measured on Linux: 250 websites and 50 kB of notes (68 kB stored) give 12.5 MB, 500 and
+  100 kB (136 kB) give 50 MB, and 1,000 and 200 kB (272 kB) give 200 MB in 2.5 s: four times as much for an item twice
+  as large, or about 3 GB for one of 1 MiB. It is written off the session's actor, so `lock()` does not wait for it. The
+  fix changes the format: one row that has the notes, or a bound on what is written, reported.
+  Open too: **going on from a refused draft**. Today an editor whose item changed elsewhere can
   save nothing, and the person copies what they typed and edits again. The editor is to offer to continue over the item as
   it is now. Its rule (architecture §7.6): it reads the item again, puts on it only the values the person changed, shows
   what each of them would replace, and saves a draft made from *that* item. It never gives the old draft the new version

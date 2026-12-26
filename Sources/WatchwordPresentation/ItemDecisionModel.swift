@@ -2,12 +2,12 @@ import Foundation
 import Observation
 import WatchwordKit
 import WatchwordModel
-import WatchwordSync
 
-/// What a person decides on an item's own screen: the Trash, the Archive, and which of several conflicting values to
-/// keep. Each answer is about the item as that screen showed it (docs/02-architecture.md §7.6), one at a time, and the
-/// next only once the item was read again. What needs saying of one, that it was refused or that the item could not be
-/// read again after it, is said beside the item, and in the list for a person who left the item before it came.
+/// What a person decides on an item's own screen: the Trash, the Archive, which of several conflicting values to keep,
+/// and that a recovery code was used. Each answer is about the item as that screen showed it
+/// (docs/02-architecture.md §7.6), one at a time, and the next only once the item was read again. What needs saying of
+/// one, that it was refused or that the item could not be read again after it, is said beside the item, and in the list
+/// for a person who left the item before it came.
 @MainActor
 @Observable
 public final class ItemDecisionModel: LockSensitive {
@@ -83,6 +83,30 @@ public final class ItemDecisionModel: LockSensitive {
             try await $0.resolveConflict(
                 itemID: item.id, group: group, choosing: value, expecting: ShownItemVersion(item))
         }
+    }
+
+    /// The person used a recovery code, or takes that back (PRD F1.2, scenario S2). Of the list as it was shown: the
+    /// code is named by its place, which in a list edited since can be another code's. Not while the list is in
+    /// conflict (`mayMarkCodes`), which the session refuses too.
+    public func markRecoveryCode(_ index: Int, of fieldID: UUID, in item: Item, used: Bool) async throws {
+        guard Self.mayMarkCodes(of: fieldID, in: item) else { return }
+        try await decide(on: item) {
+            try await $0.markRecoveryCode(
+                itemID: item.id, fieldID: fieldID, index: index, used: used, expecting: ShownItemVersion(item))
+        }
+    }
+
+    /// Whether the list of codes can be marked. One changed on two devices is chosen first, on the same screen: a mark
+    /// is an edit of the field, which would settle the conflict for the list shown and put the other where no screen
+    /// shows it (`Item.retainedValues`).
+    public nonisolated static func mayMarkCodes(of fieldID: UUID, in item: Item) -> Bool {
+        !fieldsInConflict(of: item).contains(fieldID)
+    }
+
+    /// The fields two devices changed at the same time. Reads the whole item: asked once for a screen, not for each
+    /// row.
+    public nonisolated static func fieldsInConflict(of item: Item) -> Set<UUID> {
+        Set(item.groupsInConflict.compactMap(\.fieldID))
     }
 
     /// Throws `VaultError.locked` and nothing else: there is no item on screen then to say it beside. For the same

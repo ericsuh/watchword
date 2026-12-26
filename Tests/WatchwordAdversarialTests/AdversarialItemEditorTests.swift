@@ -73,11 +73,14 @@ extension AdversarialAccountScreenTests {
 
         // Declined: still nothing written, and the question is gone.
         editor.cancelConfirmation()
+        editor.acceptHosts()
         #expect(await editor.confirmAndSave() == nil)
         #expect(try await vault.session.item(id: saved.id).scopes == saved.scopes)
 
         // Confirmed by name: the person's decision, recorded as a scope like any other.
         #expect(await editor.save(draft) == nil)
+        #expect(await editor.confirmAndSave() == nil, "saved without an answer")
+        editor.acceptHosts()
         let stored = try #require(await editor.confirmAndSave())
         #expect(stored.scopes.map(\.host) == ["amazon.com", added.host])
         #expect(!editor.isAwaitingConfirmation)

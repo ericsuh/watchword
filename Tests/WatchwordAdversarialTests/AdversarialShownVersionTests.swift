@@ -244,6 +244,7 @@ extension AdversarialAccountScreenTests {
                     // Nothing saves from that editor any more, whatever is given to it, and it goes on saying so.
                     let current = try await session.item(id: draft.id)
                     #expect(await editor.save(current) == nil)
+                    editor.acceptHosts()
                     #expect(await editor.confirmAndSave() == nil)
                     #expect(editor.errorMessage == ItemEditorModel.outdatedMessage)
                 }

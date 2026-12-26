@@ -70,6 +70,7 @@ struct CopiesNobodyReceivedReportTests {
             deviceID: UUID(uuidString: "D1740000-0000-4000-8000-000000000174")!, over: household.transport,
             directory: household.directory)
         var bank = AutoFillFixtures.bank
+        bank.version = 0
         bank.id = UUID()
         bank.vaultID = vaultID
         _ = try await owner.session.save(bank)

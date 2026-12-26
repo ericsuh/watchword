@@ -43,6 +43,19 @@ struct CredentialReportTests {
         #expect(await harness.vault.saves.count == 1)
     }
 
+    /// The item can hold others, and a fill returns the first.
+    @Test("an unused-password report flags the password a fill would return, and no other of the item")
+    func unusedPasswordOfSeveral() async throws {
+        var item = Fixtures.amazonRetail
+        item.fields.append(Field(kind: .password, label: "Old", value: "old-password"))
+        let harness = AutoFillHarness(items: [item])
+        let result = try await harness.model.handle(.unusedPassword(domain: "amazon.com", userName: Fixtures.email))
+            .value
+        #expect(result.changes.map(\.fieldID) == [Fixtures.id(102)])
+        let stored = try #require(await harness.vault.item(item.id))
+        #expect(stored.fields.filter { $0.reportedUnusedAt != nil }.map(\.id) == [Fixtures.id(102)])
+    }
+
     @Test("a report reaches only what its sender could be given: other users, other sites and look-alikes get nothing")
     func unusedPasswordIsGated() async throws {
         let harness = AutoFillHarness(items: Fixtures.all)

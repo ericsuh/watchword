@@ -103,7 +103,11 @@ public enum InterchangeWording {
             return item(id) + ": \(count) URL(s) were written as fields, not websites."
         case .archivedStateOmitted(let id): return item(id) + " is archived; the file marks it as active."
         case .tagsOmitted(let id): return item(id) + ": its tags were left out."
-        case .fieldDetailOmitted(let id, let label): return item(id) + ": part of \(label) was left out."
+        case .fieldDetailOmitted(let id, let label, .securityQuestion):
+            return item(id) + ": the question of \(label) was left out; the file holds the answer alone."
+        case .fieldDetailOmitted(let id, let label, .usedRecoveryCodes):
+            return item(id) + ": which of \(label) are used was left out; the file lists them all alike."
+        case .fieldDetailOmitted(let id, let label, .other): return item(id) + ": part of \(label) was left out."
         }
     }
 

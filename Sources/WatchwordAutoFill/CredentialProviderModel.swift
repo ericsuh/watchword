@@ -369,13 +369,22 @@ public actor CredentialProviderModel {
     }
 
     /// Marks one recovery code spent (or unspent) after the person used it (scenario S2). Releases nothing.
-    public func markRecoveryCode(_ choice: FieldChoice, index: Int, used: Bool = true) async -> Outcome<Bool> {
+    ///
+    /// `code` is the code as it was given to them (`textToInsert(for:)`), at that index: the items are read again here,
+    /// and where the list changed since, the index can name another code, which must not be marked used in its place.
+    /// Refused then, as a stale choice is. So is a list in conflict: a mark is an edit of the field, which would settle
+    /// the conflict for the list given and put the other where no screen shows it (review finding Z296).
+    public func markRecoveryCode(
+        _ choice: FieldChoice, index: Int, code: String, used: Bool = true
+    ) async -> Outcome<Bool> {
         func run() async throws -> Bool {
             let snapshot = try await self.load()
             let item = try Self.unwrap(snapshot.itemInUse(choice.itemID))
             guard
                 let position = item.fields.firstIndex(where: { $0.id == choice.fieldID && $0.kind == .recoveryCodes }),
-                item.fields[position].recoveryCodes.indices.contains(index)
+                item.fields[position].recoveryCodes.indices.contains(index),
+                item.fields[position].recoveryCodes[index].utf8.elementsEqual(code.utf8),
+                !item.groupsInConflict.contains(.field(choice.fieldID))
             else { throw Blocked.refused(.unknownRecord) }
             var updated = item
             updated.fields[position].markRecoveryCode(at: index, used: used)
@@ -610,7 +619,7 @@ public actor CredentialProviderModel {
         let fields = item.fields.filter { isIncluded($0.kind) && !$0.value.isEmpty }.map { field in
             InsertableField(
                 fieldID: field.id, kind: field.kind, label: field.label,
-                question: field.kind == .securityQuestion ? field.meta["question"] : nil,
+                question: field.question,
                 preview: field.kind.isSecret ? nil : field.value,
                 recoveryCodeCount: field.recoveryCodes.count, usedRecoveryCodes: field.usedRecoveryCodeIndices)
         }

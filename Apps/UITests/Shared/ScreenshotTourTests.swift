@@ -104,8 +104,13 @@ final class ScreenshotTourTests: XCTestCase {
         app.textFields["edit.host"].enterText("citylibrary.org")
         app.textFields["edit.username"].click()
         app.textFields["edit.username"].enterText("pat")
-        app.buttons["edit.generate"].click()
+        app.tap("edit.generate", at: .either)
         Screens.capture("item-edit", in: app, showing: "A new item, its password filled in by the generator")
+        app.addField("One-time code", as: "totp")
+        app.enter("JBSWY3DPEHPK3PXP", into: AccessibilityID.Edit.value("totp.0"), as: .secureTextField, at: .below)
+        app.addField("Recovery codes", as: "recoveryCodes")
+        app.typeLines("harbour-41\nlantern-07", into: AccessibilityID.Edit.value("recoveryCodes.0"))
+        Screens.capture("item-edit-fields", in: app, showing: "The same item with a one-time code and recovery codes")
         app.buttons["edit.save"].click()
         XCTAssertTrue(app.itemRow("Library").appears(within: 10), app.debugDescription)
         XCTAssertTrue(title.disappears(within: 10), "the editor is still open")
@@ -125,12 +130,19 @@ final class ScreenshotTourTests: XCTestCase {
         // An item, with its password hidden and then shown.
         app.itemRow("Library").firstMatch.click()
         XCTAssertTrue(app.staticTexts["detail.title"].appears(within: 10), app.debugDescription)
-        let show = app.buttons["Show"].firstMatch
+        let show = app.buttons["detail.copy.Password.show"].firstMatch
         XCTAssertTrue(show.appears(within: 10), app.debugDescription)
         Screens.capture("item-detail", in: app, showing: "An item, its password hidden")
         show.click()
-        XCTAssertTrue(app.buttons["Hide"].firstMatch.appears(within: 10), app.debugDescription)
+        XCTAssertTrue(
+            app.buttons.matching(NSPredicate(format: "label == %@", "Hide Password")).firstMatch.appears(within: 10),
+            app.debugDescription)
         Screens.capture("item-detail-revealed", in: app, showing: "The same item with its generated password shown")
+        app.tap(AccessibilityID.Detail.showOneTimeCode, at: .either)
+        app.tapWhenEnabled(AccessibilityID.Detail.markCode(0), at: .below)
+        app.waitForText("1 of 2", in: AccessibilityID.Detail.unusedCodes, as: .staticText)
+        XCTAssertTrue(app.element(AccessibilityID.Detail.oneTimeCode).appears(within: 10), app.debugDescription)
+        Screens.capture("item-detail-codes", in: app, showing: "Its one-time code, and a recovery code marked used")
 
         // Moving the other item to the trash asks first (PRD F1.5, F7.7).
         app.backToList()

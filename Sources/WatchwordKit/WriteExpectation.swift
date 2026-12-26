@@ -9,15 +9,18 @@ enum WriteExpectation: Sendable, Hashable {
     case absent
     /// The item exists and is as the person was shown it.
     case shown(ShownItemVersion)
-    /// If the item exists, it is as the draft's editor was given it: what `save` asks (Y29, Z285). A draft of an item
-    /// that is no longer stored replaces nothing, and is saved as it always was.
-    case shownIfPresent(ShownItemVersion)
+    /// The item is as the draft's editor was given it: what `save` asks (Y29, Z285). A draft that was never stored
+    /// (version 0) makes a new item. One of an item that is stored no more, deleted or moved to another vault since, is
+    /// refused (`itemNotFound`): saved, it would bring back what the person, or someone they share with, deleted.
+    case draft(ShownItemVersion)
 
     func check(_ stored: Item?, id: UUID) throws {
         switch (self, stored) {
-        case (.absent, nil), (.shownIfPresent, nil): return
+        case (.absent, nil): return
+        case (.draft(let expected), nil):
+            guard expected.isUnsaved else { throw VaultError.itemNotFound(id) }
         case (.absent, .some), (.shown, nil): throw VaultError.versionConflict(id)
-        case (.shown(let expected), .some(let item)), (.shownIfPresent(let expected), .some(let item)):
+        case (.shown(let expected), .some(let item)), (.draft(let expected), .some(let item)):
             try expected.check(item)
         }
     }
@@ -25,7 +28,8 @@ enum WriteExpectation: Sendable, Hashable {
 
 /// The version of an item a screen showed the person, whose answer is about that version and no other (PRD F7.7;
 /// docs/02-architecture.md §7.6): what `deletePermanently(id:expecting:)`, `trash(id:expecting:)`,
-/// `restore(id:expecting:)` and `resolveConflict(itemID:group:choosing:expecting:)` ask for, and what `save` and `saveCredentialItem` make of the
+/// `restore(id:expecting:)`, `markRecoveryCode(itemID:fieldID:index:used:expecting:)` and
+/// `resolveConflict(itemID:group:choosing:expecting:)` ask for, and what `save` and `saveCredentialItem` make of the
 /// item their draft was made from.
 ///
 /// The version number alone does not say it. Two devices can write the same number, and in a shared vault a change of
@@ -43,6 +47,9 @@ public struct ShownItemVersion: Sendable, Hashable {
         version = item.version
         edits = item.clock
     }
+
+    /// Whether this is a draft's of an item no vault holds yet: the vault gives every item it stores a version.
+    var isUnsaved: Bool { version == 0 }
 
     func check(_ item: Item) throws {
         guard ShownItemVersion(item) == self else { throw VaultError.versionConflict(item.id) }

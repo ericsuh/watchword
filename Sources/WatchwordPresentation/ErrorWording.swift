@@ -2,6 +2,7 @@ import Foundation
 import WatchwordCrypto
 import WatchwordInterchange
 import WatchwordKit
+import WatchwordMatching
 import WatchwordSharing
 import WatchwordStore
 import WatchwordSync
@@ -35,6 +36,9 @@ public enum ErrorWording {
             return "A sync is already running."
         case let error as SyncTransportError where error.stopsSync:
             return "Sync storage could not be reached. Nothing was sent."
+        case ItemCodecError.payloadTooLarge:
+            return "This item is full: with its history, it cannot hold more. Nothing was saved. Put what is new in "
+                + "another item."
         case RecordStoreError.versionConflict:
             return "This item changed since it was shown. Review it and try again."
         case is VaultStillOpening:
@@ -76,8 +80,8 @@ public enum ErrorWording {
                 + "Key from your Emergency Kit."
         case .secretKeyForAnotherAccount:
             return "That Secret Key belongs to another account."
-        case .scopeRejected:
-            return "That website address is too broad. Enter the site's own domain, such as example.com."
+        case .scopeRejected(let error):
+            return website(error) + " Enter the site's own domain, such as example.com."
         case .hostsNeedConfirmation(let hosts):
             return "Check " + hosts.map { HostText.ascii($0.host) }.joined(separator: ", ")
                 + " before adding it: it is not a site this item is saved for."
@@ -143,6 +147,8 @@ public enum ErrorWording {
             return "Something arrived in the vault since you were asked. Review it and try again."
         case .itemHasUnresolvedValues:
             return "Choose between the item's conflicting values before moving it."
+        case .recoveryCodesInConflict:
+            return "These codes were changed on two devices at the same time. Choose which to keep, then mark the code."
         case .itemIsTrashed:
             return "Restore the item from the Trash first."
         case .syncNotConfigured:
@@ -170,6 +176,21 @@ public enum ErrorWording {
             return openWatchword
         default:
             return unknown
+        }
+    }
+
+    /// The website a save was refused for, by name: an item can hold one from an import or an older version, and the
+    /// person has to know which of several to correct. In ASCII, so that it is what resolves, and cut to a line.
+    private static func website(_ error: ScopeValidationError) -> String {
+        func named(_ host: String) -> String {
+            let ascii = FieldWording.line(HostText.ascii(host))
+            return "“\(ascii.prefix(80))\(ascii.count > 80 ? "…" : "")”"
+        }
+        switch error {
+        case .empty: return "One of the websites is empty."
+        case .publicSuffix(let host), .singleLabel(let host):
+            return "The website \(named(host)) is too broad to be one site."
+        case .notAHostname(let host): return "The website \(named(host)) is not a website address."
         }
     }
 

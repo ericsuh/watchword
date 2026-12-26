@@ -15,6 +15,7 @@ import WatchwordTestSupport
 struct AdversarialSharedVaultTests {
     static func bank(in vaultID: UUID) -> Item {
         var item = AutoFillFixtures.bank
+        item.version = 0
         item.id = UUID()
         item.vaultID = vaultID
         return item

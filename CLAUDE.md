@@ -305,9 +305,11 @@ Fifteen shipped modules, dependency-ordered, plus test support:
   take), `ItemDecisionModel` (trash, archive and a conflict's choice, one at a time, and what needs saying of one, on
   that item's screen or, once the person left it, in the list), `UnlockModel` (the password, and the Secret Key where
   the device has none; what is typed goes at success, at any lock, at sleep, after the idle timeout and with the screen,
-  never merely for leaving the app, §10), `ItemEditorForm` (each value back to the field it was read from, an unchanged
-  item saved equal, §15) and `AppScreenModel` (which screen the app shows and all it keeps of the vault, stored in one
-  place and never across a lock, over `VaultListing`; add nothing of the vault to `AppModel` itself; the unlock screen
+  never merely for leaving the app, §10), `ItemEditorForm` (what the person changed, to the place it was read
+  from, as `ItemEdits` applied to the item opened and by no other way out; a part in conflict is not edited, §15),
+  `FieldDisplay` and `ConflictDisplay` (the one place that says what a screen shows or copies of a field: never read
+  `Field.value` in a view, a passkey's is its private key, Z291) and `AppScreenModel` (which screen the app shows and
+  all it keeps of the vault, stored in one place and never across a lock, over `VaultListing`; add nothing of the vault to `AppModel` itself; the unlock screen
   over a locked vault only, Z281: a new call that may bring the vault onto the screen runs in `underWay`, a new way to
   open it goes through `open`, from the unlock screen nothing else shows it, a new window's `start` included, and
   `alreadyUnlocked` never counts as an unlock; a caught `locked` goes to `ScreenContext.foundLocked`, never straight to
@@ -940,13 +942,14 @@ An import file is hostile (adversary A7); `docs/02-architecture.md` §14 is the 
   Entries are opened and decoded one at a time; only `Item.isTrashedByPerson` comes back as trash. The apps
   export its type (`.watchwordbackup`, `ExportKind.archiveTypeIdentifier`) and open no documents: never add
   `CFBundleDocumentTypes`, so a backup reaches the parser only through the restore screen's picker.
-- `lock()` never queues behind interchange work: a plaintext file's parse, an archive's parse, derivation and
-  decoding, the bounding of an import's dates (Z132), and an export's password and archive derivations run off the actor (`awayFromSession`, named by
-  `AwayWork`) on copied inputs, touching no session state, and the epoch is checked on return (`requireKeys(since:)`).
-  IDs drawn there come from a `ForkedGenerator`, never a copy of `random`; key material, salts and nonces only from
-  `random`, on the actor. A new long step goes there too, with a test that holds it (`awayWorkHook`) and locks. So do
-  a candidate header's derivation (Z14) and another member's registry replays (Z10), which may run while locked
-  (`awayFromSession(_:unlessLockedSince:)`, which drops the result after a `lock()`).
+- `lock()` never queues behind interchange work: a plaintext file's parse, its writing on export, an archive's parse,
+  derivation and decoding, the bounding of an import's dates (Z132), and an export's password and archive derivations
+  run off the actor (`awayFromSession`, named by `AwayWork`) on copied inputs, touching no session state, and the
+  epoch is checked on return (`requireKeys(since:)`). IDs drawn there come from a `ForkedGenerator`, never a copy of
+  `random`; key material, salts and nonces only from `random`, on the actor. A new long step goes there too, with a
+  test that holds it (`awayWorkHook`) and locks. So do a candidate header's derivation (Z14) and another member's
+  registry replays (Z10), which may run while locked (`awayFromSession(_:unlessLockedSince:)`, which drops the result
+  after a `lock()`).
 - A vault's description is a last-writer-wins register on **the stamp of the write that chose it**
   (`VaultMetadata.descriptionStamp`: `writtenBy`, or the row's own), never on the stamp of the row that carries it
   (`VaultMetadataMerger`, §7.7; review finding S54). Every path that stores a description again (the merger's
@@ -1364,7 +1367,8 @@ An import file is hostile (adversary A7); `docs/02-architecture.md` §14 is the 
   the gate would release to the reporter, at most once per field per `reportInterval` (history is never pruned).
   **Every write the model makes for a remote party** (a report, a largeBlob write, a conditional upgrade) is refused
   if it would take the item past `remoteWriteItemBudget` (`admitsRemoteWrite`: the item as written plus one history
-  entry, Z71). A new such write asks it too.
+  entry, Z71). A new such write asks it too, and `Item.groupsInConflict` first: no write but the person's own save of a
+  password is made to a field in conflict, which any edit would settle unasked (Z296).
 - Locked is a state the model reports (`vaultLocked`, `requiresInteraction(.vaultLocked)`). Each request reads the
   items once; writes are compare-and-swap on the item read (`saveCredentialItem(_:replacing:confirmingHosts:)`,
   which names only a host the person was warned about and confirmed); and every

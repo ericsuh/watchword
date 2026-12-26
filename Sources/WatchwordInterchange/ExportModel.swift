@@ -42,8 +42,18 @@ public enum ExportWarning: Hashable, Sendable {
     case archivedStateOmitted(itemID: UUID)
     /// The format has no place for tags (CSV); the item was written without them.
     case tagsOmitted(itemID: UUID)
-    /// Something the field records beside its value was left out: which recovery codes are spent, for one.
-    case fieldDetailOmitted(itemID: UUID, label: String)
+    /// Something the field records beside its value was left out, named (`ExportedDetail`).
+    case fieldDetailOmitted(itemID: UUID, label: String, detail: ExportedDetail)
+}
+
+/// What a field records beside its value that no format here has a place for.
+public enum ExportedDetail: Hashable, Sendable {
+    /// The question a security answer answers: the file holds the answer alone.
+    case securityQuestion
+    /// Which recovery codes are used: the file lists them all alike.
+    case usedRecoveryCodes
+    /// Anything else, such as what a site reported of the field.
+    case other
 }
 
 public struct ExportReport: Hashable, Sendable {
@@ -191,9 +201,46 @@ enum ExportSupport {
                         itemID: item.id, host: scope.host, hostExcluded: !ScopeMatcher.coversItsOwnHost(scope)))
             }
         }
-        for field in item.fields where field.meta.keys.contains(where: { !InterchangeMeta.all.contains($0) }) {
-            report.warnings.append(.fieldDetailOmitted(itemID: item.id, label: field.label))
+        let details = item.fields.flatMap { field in
+            omittedDetails(of: field).map {
+                ExportWarning.fieldDetailOmitted(itemID: item.id, label: field.label, detail: $0)
+            }
         }
+        report.warnings += details
+        // And of the values sync is keeping beside those shown (`unresolvedValues`), where they say something else.
+        // Each shown field is read once and each warning looked up, not searched for: another member of a shared vault
+        // can make both lists long.
+        let kept = item.conflicts.keys.sorted().flatMap { item.conflicts[$0] ?? [] } + item.retainedValues
+        let shown = Dictionary(item.fields.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var shownMarks: [UUID: Set<Int>] = [:]
+        var warned = Set(details)
+        for case .field(let field?) in kept.map(\.value) {
+            if shownMarks[field.id] == nil { shownMarks[field.id] = shown[field.id]?.usedRecoveryCodeIndices }
+            guard field.question != shown[field.id]?.question || field.usedRecoveryCodeIndices != shownMarks[field.id]
+            else { continue }
+            let name = field.label.isEmpty ? field.kind.rawValue : field.label
+            for detail in omittedDetails(of: field) where detail != .other {
+                let warning = ExportWarning.fieldDetailOmitted(
+                    itemID: item.id, label: "\(name) (unresolved value)", detail: detail)
+                if warned.insert(warning).inserted { report.warnings.append(warning) }
+            }
+        }
+    }
+
+    /// What a file says nothing of: the exports write a field's label and value.
+    private static func omittedDetails(of field: Field) -> [ExportedDetail] {
+        var details: [ExportedDetail] = []
+        var known = InterchangeMeta.all
+        if let question = field.question {
+            known.insert(Field.questionKey)
+            if !question.isEmpty { details.append(.securityQuestion) }
+        }
+        if field.kind == .recoveryCodes {
+            known.insert(Field.usedCodesKey)
+            if !field.usedRecoveryCodeIndices.isEmpty { details.append(.usedRecoveryCodes) }
+        }
+        if field.meta.keys.contains(where: { !known.contains($0) }) { details.append(.other) }
+        return details
     }
 }
 

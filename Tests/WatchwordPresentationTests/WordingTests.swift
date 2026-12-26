@@ -544,6 +544,12 @@ struct WordingTests {
         #expect(ErrorWording.message(for: VaultError.deviceRegistryUnavailable).contains("Sync in Watchword"))
     }
 
+    @Test("a mark on a list of codes in conflict is refused with what to do first")
+    func codesInConflict() {
+        let text = ErrorWording.message(for: VaultError.recoveryCodesInConflict(itemID: UUID()))
+        #expect(text.contains("Choose which to keep"))
+    }
+
     @Test("a cancelled biometric prompt or task says nothing")
     func cancelled() {
         #expect(ErrorWording.message(for: KeychainError.userCancelled).isEmpty)

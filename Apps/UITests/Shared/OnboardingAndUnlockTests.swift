@@ -54,7 +54,7 @@ final class OnboardingAndUnlockTests: XCTestCase {
         app.textFields["edit.host"].enterText("citylibrary.org")
         app.textFields["edit.username"].click()
         app.textFields["edit.username"].enterText("pat")
-        app.buttons["edit.generate"].click()
+        app.tap("edit.generate", at: .either)
         app.buttons["edit.save"].click()
         XCTAssertTrue(app.element("items.row.Library").appears(within: 10))
 

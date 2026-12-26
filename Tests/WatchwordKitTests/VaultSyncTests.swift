@@ -109,6 +109,44 @@ struct VaultSyncTests {
         #expect(.title(settled.title) == other)
     }
 
+    /// Whatever the screen asked first: a mark is an edit, and would settle the conflict for the list shown.
+    @Test("no code is marked in a list two devices changed at the same time, until the person has chosen the list")
+    func markedCodeInConflict() async throws {
+        let pair = try await SyncPair.make()
+        let codes = Field(kind: .recoveryCodes, label: "Codes", value: "a\nb")
+        let spare = Field(kind: .recoveryCodes, label: "Spare", value: "x\ny")
+        let item = try await pair.a.session.save(
+            Item(vaultID: pair.vaultID, title: "Library", scopes: [], fields: [codes, spare]))
+        try await pair.exchange()
+        for (session, value) in [(pair.a.session, "c\nd"), (pair.b.session, "e\nf")] {
+            var edited = try await session.item(id: item.id)
+            edited.fields[0].value = value
+            try await session.save(edited)
+        }
+        try await pair.exchange()
+
+        let session = pair.a.session
+        let shown = try await session.item(id: item.id)
+        #expect(shown.groupsInConflict == [.field(codes.id)])
+        await #expect(throws: VaultError.recoveryCodesInConflict(itemID: item.id)) {
+            try await session.markRecoveryCode(
+                itemID: item.id, fieldID: codes.id, index: 0, used: true, expecting: ShownItemVersion(shown))
+        }
+        #expect(try await session.item(id: item.id) == shown)
+        // Another list of the same item is nobody's question.
+        try await session.markRecoveryCode(
+            itemID: item.id, fieldID: spare.id, index: 1, used: true, expecting: ShownItemVersion(shown))
+        let marked = try await session.item(id: item.id)
+        #expect(marked.fields[1].usedRecoveryCodeIndices == [1] && marked.groupsInConflict == [.field(codes.id)])
+
+        let other = try #require(marked.conflicts[.field(codes.id)]?.first?.value)
+        let chosen = try await session.resolveConflict(
+            itemID: item.id, group: .field(codes.id), choosing: other, expecting: ShownItemVersion(marked))
+        try await session.markRecoveryCode(
+            itemID: item.id, fieldID: codes.id, index: 0, used: true, expecting: ShownItemVersion(chosen))
+        #expect(try await session.item(id: item.id).fields[0].usedRecoveryCodeIndices == [0])
+    }
+
     @Test("a conflict can only be resolved to a value the item holds")
     func resolveOnlyHeldValues() async throws {
         let pair = try await SyncPair.make()

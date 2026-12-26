@@ -190,8 +190,9 @@ public enum ItemMerge {
     public static func conflicts(of item: Item) -> [ItemGroup: [ConflictingValue]] {
         var work = MergeWork()
         var result: [ItemGroup: [ConflictingValue]] = [:]
+        let current = item.conflicts.isEmpty ? [:] : item.values(of: item.conflicts.keys)
         for (group, values) in item.conflicts where group.isKnown && group != .fieldOrder {
-            guard let shown = item.value(of: group) else { continue }
+            guard let shown = current[group] else { continue }
             var distinct: [ItemGroupValue: ConflictingValue] = [:]
             // In order, so the stamp kept for a value written more than once is the latest.
             for value in sortedCanonically(values, work: &work) where value.value != shown {

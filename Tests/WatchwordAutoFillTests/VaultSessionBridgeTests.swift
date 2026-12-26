@@ -177,7 +177,8 @@ struct VaultSessionBridgeTests {
         // A used backup code is marked through the model: a new version, the old one in the vault's history.
         let codes = try #require(stored.fields.first { $0.kind == .recoveryCodes })
         #expect(
-            await extensionModel.markRecoveryCode(FieldChoice(itemID: google.id, fieldID: codes.id), index: 2)
+            await extensionModel.markRecoveryCode(
+                FieldChoice(itemID: google.id, fieldID: codes.id), index: 2, code: codes.recoveryCodes[2])
                 == .success(true))
         let after = try await relaunched.session.item(id: google.id)
         #expect(after.version == stored.version + 1)

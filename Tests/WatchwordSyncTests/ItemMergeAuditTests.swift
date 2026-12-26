@@ -42,6 +42,28 @@ struct ItemMergeAuditTests {
         #expect(ItemMerge.conflicts(of: left)[.title]?.map(\.value) == [.title("Same")])
     }
 
+    @Test("an item is in conflict over what the person can choose: not an order, and not a group nobody here can read")
+    func whatIsInConflict() {
+        var item = F.edit(F.base(), by: F.a, at: 2) { $0.title = "Shown" }
+        let (field, stamp) = (item.fields[0], GroupStamp(revision: Revision(version: 2, device: F.b), seen: item.clock))
+        func write(_ value: ItemGroupValue) -> [ConflictingValue] { [ConflictingValue(stamp: stamp, value: value)] }
+        var other = field
+        other.value += "2"
+        let group = ItemGroup.field(field.id)
+        item.conflicts = [
+            .title: write(.title("Shown")), group: write(.field(field)), .fieldOrder: write(.fieldOrder([])),
+            ItemGroup(rawValue: "later"): write(.title("Other")),
+            ItemGroup(rawValue: "field." + field.id.uuidString.lowercased()): write(.field(other)),
+        ]
+        #expect(
+            item.conflicts.keys.filter { $0.fieldID == field.id }.count == 2, "a second spelling of the field's group")
+        #expect(!item.hasConflicts && item.groupsInConflict.isEmpty && ItemMerge.conflicts(of: item).isEmpty)
+        item.conflicts[.title]? += write(.title("Other"))
+        item.conflicts[group]? += write(.field(nil))
+        #expect(item.hasConflicts && item.groupsInConflict == [.title, group])
+        #expect(Set(ItemMerge.conflicts(of: item).keys) == [.title, group])
+    }
+
     /// Y19. Resolving a conflict discarded the values retained for the group — on the resolving device only. Merging
     /// any other copy brought them back, so the discard was undone by the next sync, and the resolved version did not
     /// contain the version it was made on.

@@ -12,6 +12,11 @@ enum AccessibilityID {
     /// The Done button on every screen opened from Settings' account section; it closes that screen's sheet.
     static let screenDone = "screen.done"
 
+    /// `identifier` for the first of several that would share it, and one of its own for each after it.
+    static func numbered(_ identifier: String, _ place: Int) -> String {
+        place == 0 ? identifier : "\(identifier).\(place)"
+    }
+
     enum Settings {
         static let vaults = "settings.vaults"
         static let devices = "settings.devices"
@@ -194,13 +199,54 @@ enum AccessibilityID {
         /// Archives the item, or brings it back into use.
         static let archive = "detail.archive"
         static let archived = "detail.archived"
+        static let tags = "detail.tags"
+        /// A one-time code: the code shown now, and its controls. The code's Copy is the field's, `detail.copy.…`.
+        /// Those of a second code, and of a second list of recovery codes, are `numbered`.
+        static let oneTimeCode = "detail.oneTimeCode"
+        static let showOneTimeCode = "detail.oneTimeCode.show"
+        static let showSetupKey = "detail.setupKey.show"
+        static let copySetupKey = "detail.setupKey.copy"
+        /// Recovery codes, by their place in the list from 0.
+        static let unusedCodes = "detail.codes.unused"
+        static let showCodes = "detail.codes.show"
+        static func copyCode(_ index: Int) -> String { "detail.codes.copy.\(index)" }
+        static func markCode(_ index: Int) -> String { "detail.codes.mark.\(index)" }
     }
 
-    /// The item editor once the item changed under it: nothing in it can be saved any more.
+    /// The item editor. A row is named by its kind and its place among those of that kind, from 0: `totp.0`. The first
+    /// user name (or, with none, the first email) and the first password are `edit.username` and `edit.password`.
     enum Edit {
+        /// Why the last save wrote nothing, in the line that is always in view.
+        static let notice = "edit.notice"
+        static let cancel = "edit.cancel"
+        static let addField = "edit.addField"
+        static func add(_ kind: String) -> String { "edit.add.\(kind)" }
+        static func value(_ row: String) -> String { "edit.value.\(row)" }
+        static func label(_ row: String) -> String { "edit.label.\(row)" }
+        static func question(_ row: String) -> String { "edit.question.\(row)" }
+        static func show(_ row: String) -> String { "edit.show.\(row)" }
+        static func copy(_ row: String) -> String { "edit.copy.\(row)" }
+        static func generate(_ row: String) -> String { "edit.generate.\(row)" }
+        static func more(_ row: String) -> String { "edit.more.\(row)" }
+        static func rename(_ row: String) -> String { "edit.rename.\(row)" }
+        static func moveUp(_ row: String) -> String { "edit.moveUp.\(row)" }
+        static func moveDown(_ row: String) -> String { "edit.moveDown.\(row)" }
+        static func remove(_ row: String) -> String { "edit.remove.\(row)" }
+        static let confirmRemoval = "edit.remove.confirm"
+        static func refusal(_ row: String) -> String { "edit.refusal.\(row)" }
+        static func conflict(_ part: String) -> String { "edit.conflict.\(part)" }
+        static let newTag = "edit.tag.new"
+        static let addTag = "edit.tag.add"
+        static func removeTag(_ tag: String) -> String { "edit.tag.remove.\(tag)" }
+        static let notes = "edit.notes"
+
+        /// Once the item changed or went: nothing in the editor can be saved any more.
         static let outdated = "edit.outdated"
-        static let showPassword = "edit.outdated.show"
-        static let copyPassword = "edit.outdated.copy"
+        static let showPassword = showTyped(0)
+        static let copyPassword = copyTyped(0)
+        /// What was typed, the first secret first.
+        static func showTyped(_ index: Int) -> String { numbered("edit.outdated.show", index) }
+        static func copyTyped(_ index: Int) -> String { numbered("edit.outdated.copy", index) }
     }
 
     enum Import {

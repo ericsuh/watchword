@@ -78,7 +78,8 @@ struct VaultScenarioTests {
                         meta: ["rpID": "google.com", "credentialID": "abc", "prf": "true"]),
                     codesField,
                 ]))
-        try await vault.session.markRecoveryCode(itemID: google.id, fieldID: codesField.id, index: 1, used: true)
+        try await vault.session.markRecoveryCode(
+            itemID: google.id, fieldID: codesField.id, index: 1, used: true, expecting: ShownItemVersion(google))
         let after = try await vault.session.item(id: google.id)
         #expect(after.version == google.version + 1)
         let codes = try #require(after.fields.first { $0.id == codesField.id })

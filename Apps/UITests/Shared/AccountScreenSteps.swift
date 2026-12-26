@@ -934,10 +934,9 @@ extension XCUIApplication {
         textFields["edit.username"].click()
         textFields["edit.username"].enterText(username)
         if let password {
-            secureTextFields["edit.password"].click()
-            secureTextFields["edit.password"].enterText(password)
+            enter(password, into: "edit.password", as: .secureTextField, at: .either)
         } else {
-            buttons["edit.generate"].click()
+            tap("edit.generate", at: .either)
         }
         buttons["edit.save"].click()
         XCTAssertTrue(itemRow(title).appears(within: 10), debugDescription)

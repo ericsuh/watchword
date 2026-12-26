@@ -103,7 +103,7 @@ struct ItemListView: View {
         .onChange(of: model.vaultFilter) { model.recordActivity() }
         .onChange(of: editing) { model.recordActivity() }
         .sheet(item: $editing) { item in
-            ItemEditView(item: item)
+            if let context = model.screenContext { ItemEditView(item: item, context: context) }
         }
         .sheet(isPresented: $showingSettings) {
             SettingsView()
