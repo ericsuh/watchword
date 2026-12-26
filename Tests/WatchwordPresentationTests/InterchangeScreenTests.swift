@@ -204,6 +204,20 @@ struct InterchangeScreenTests {
         #expect(model.file == nil)
     }
 
+    @Test("the export's report tells a scope the file widens from one it leaves out")
+    func restrictedScopeWording() {
+        let id = UUID()
+        func text(hostExcluded: Bool) -> String {
+            InterchangeWording.text(
+                for: ExportWarning.scopeRestrictionOmitted(
+                    itemID: id, host: "www.bank.example", hostExcluded: hostExcluded), titles: [id: "Bank"])
+        }
+        #expect(text(hostExcluded: false).hasSuffix("excludes subdomains; it will be offered on them."))
+        #expect(
+            text(hostExcluded: true).hasSuffix(
+                "www.bank.example was left out: it excludes www.bank.example, so it offers the item nowhere."))
+    }
+
     @Test("an archive is exported under a passphrase and restored with its date shown")
     func archiveRoundTrip() async throws {
         let (vault, _) = try await vaultWithLibrary()

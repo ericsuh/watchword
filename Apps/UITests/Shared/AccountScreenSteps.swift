@@ -553,7 +553,8 @@ extension XCUIApplication {
     /// was found by the first kind of key and not by the second (mac-run 51799424516; docs/04-test-plan.md §5).
     func confirmEmergencyKit(file: StaticString = #filePath, line: UInt = #line) {
         // `.either`: the caller may have scrolled to Continue already.
-        reveal("kit.confirmSaved", as: .switch, at: .either, onShownScreen: true, file: file, line: line).toggleOn()
+        reveal("kit.confirmSaved", as: .switch, at: .either, onShownScreen: true, file: file, line: line)
+            .toggleOn(in: self, file: file, line: line)
         tapWhenEnabled("kit.continue", at: .below, onShownScreen: true, file: file, line: line)
     }
 

@@ -22,9 +22,11 @@ public struct AutoFillHarness: Sendable {
             vaultID: AutoFillFixtures.vaultID, clock: clock, backedUp: backedUp, items: items,
             sharedVaults: sharedVaults)
         self.publisher = publisher
+        // Added to the nightly seed, not replaced by it, as in `TestVault`: two harnesses with one seed would generate
+        // the same credential ID.
         model = CredentialProviderModel(
             vault: vault, clock: clock, publisher: publisher,
-            random: SeededGenerator(seed: TestEnvironment.seed(fallback: seed)))
+            random: SeededGenerator(seed: TestEnvironment.seed(fallback: 0) &+ seed))
     }
 }
 

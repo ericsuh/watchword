@@ -232,7 +232,7 @@ class AdversarialSuitesTests(support.ScriptTestCase):
             with self.subTest(line=line):
                 result = self.skipped_tests([line])
                 self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-                self.assertIn("::error::An adversarial test was skipped", result.stdout)
+                self.assertIn("::error::A test was skipped; ", result.stdout)
                 self.assertIn("forged", result.stdout)
 
     def test_a_test_that_is_about_skipping_is_not_a_skipped_test(self):

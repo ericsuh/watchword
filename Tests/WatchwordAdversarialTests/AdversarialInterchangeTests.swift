@@ -1081,8 +1081,9 @@ struct AdversarialInterchangeTests {
         #expect(widened.scopes.map(\.host) == ["bank.example"] + (accepted ? ["evil.example"] : []))
         for urls in try signInURLs(of: [widened]).values {
             for url in urls {
-                let hosts = try #require(ScopeDerivation.websiteHosts(of: url), "\(url) was written as a sign-in URL")
-                #expect(hosts.contains { widened.scopes.map(\.host).contains($0) }, "\(url)")
+                let hosts = try #require(
+                    ScopeDerivation.websiteHosts(of: url, among: widened.scopes), "\(url) was written as a sign-in URL")
+                #expect(!hosts.isEmpty, "\(url)")
             }
         }
     }
@@ -1162,6 +1163,243 @@ struct AdversarialInterchangeTests {
         let written = try signInURLs(of: [many])
         #expect(written["CXF"] == (0..<32).map { "https://bank.example/page\($0)" })
         #expect(exportWarnings(of: [many]).contains(.websiteNotScoped(itemID: many.id, count: 8)))
+    }
+
+    /// A `www` URL stands for the scope an import added on its apex, but only while the item is offered on the `www`
+    /// host. A person who keeps an item to exactly `bank.example`, or takes `www.bank.example` out of its scope, still
+    /// has the URL it was imported with as a field: written as a sign-in URL, that would name a host they took away.
+    /// The same URL accepted in a merge stays a link.
+    @Test(
+        "A www URL stands for its apex only where the apex's scope covers the www host",
+        arguments: [
+            ServiceScope(host: "bank.example", includeSubdomains: false),
+            ServiceScope(host: "bank.example", excludedHosts: ["www.bank.example"]),
+        ])
+    func websiteOfAnUncoveredWWWHost(_ narrowed: ServiceScope) throws {
+        let login = "https://www.bank.example/login"
+        let result = try importCSV(Array("Title,URL,Username,Password\nBank,\(login),pat,pw\n".utf8))
+        var item = try #require(result.entries.first?.item)
+        #expect(item.scopes.map(\.host) == ["www.bank.example", "bank.example"])
+        item.scopes = [ServiceScope(host: "bank.example")]
+        #expect(try signInURLs(of: [item])["CXF"] == [login])
+        item.scopes = [narrowed]
+        #expect(
+            try signInURLs(of: [item]) == [
+                "1PUX": ["https://bank.example/", "https://bank.example/"], "CXF": ["https://bank.example/"],
+                "CSV": ["https://bank.example/"],
+            ])
+        #expect(exportWarnings(of: [item]).filter { $0 == .websiteNotScoped(itemID: item.id, count: 1) }.count == 3)
+
+        var existing = Self.bank
+        existing.scopes = [narrowed]
+        let link = try #require(result.entries.first?.item.fields.first { $0.kind == .url })
+        let choices = MergeChoices(fieldIDs: [link.id])
+        let imported = try #require(result.entries.first?.item)
+        let merged = DuplicateDetector.merged(imported, into: existing, accepting: choices)
+        #expect(merged.fields.last?.value == login)
+        #expect(merged.fields.last?.meta[InterchangeMeta.sourceType] == nil)
+        existing.scopes = [ServiceScope(host: "bank.example")]
+        let covered = DuplicateDetector.merged(imported, into: existing, accepting: choices)
+        #expect(covered.fields.last?.meta[InterchangeMeta.sourceType] == InterchangeMeta.websiteType)
+    }
+
+    /// The same for a scope on the `www` host itself: one that excludes it, or its whole site, matches nothing, so the
+    /// sign-in page imported with it is an ordinary field in an export, and reported.
+    @Test(
+        "A URL does not stand for a scope that excludes its host",
+        arguments: ["www.bank.example", "bank.example"])
+    func websiteOfAScopeThatExcludesIt(_ excluded: String) throws {
+        let login = "https://www.bank.example/login"
+        let result = try importCSV(Array("Title,URL,Username,Password\nBank,\(login),pat,pw\n".utf8))
+        var item = try #require(result.entries.first?.item)
+        item.scopes = [ServiceScope(host: "www.bank.example")]
+        #expect(try signInURLs(of: [item])["CXF"] == [login])
+        item.scopes = [ServiceScope(host: "www.bank.example", excludedHosts: [excluded])]
+        #expect(try signInURLs(of: [item]) == ["1PUX": [], "CXF": [], "CSV": []])
+        #expect(exportWarnings(of: [item]).filter { $0 == .websiteNotScoped(itemID: item.id, count: 1) }.count == 3)
+    }
+
+    /// A scope that excludes its own host, or a parent of it, matches nothing: the person, or a member of a shared
+    /// vault, said the item is offered nowhere there. No format can say so, and a URL for it would have whatever reads
+    /// the file offer the password on the host, and beside a `www` one on its apex too (PRD SEC6, F11.2). So it gets no
+    /// URL, whether or not the item holds a sign-in page for it, and its one line in the report says that.
+    @Test(
+        "A scope that excludes its own host is in no export, and no import of one offers the item there",
+        arguments: [
+            ServiceScope(host: "www.bank.example", excludedHosts: ["www.bank.example"]),
+            ServiceScope(host: "www.bank.example", excludedHosts: ["bank.example"]),
+            ServiceScope(host: "bank.example", excludedHosts: ["bank.example"]),
+            ServiceScope(host: "bank.example", includeSubdomains: false, excludedHosts: ["bank.example"]),
+        ], [true, false])
+    func scopeThatExcludesItsHost(_ scope: ServiceScope, holdsAPage: Bool) throws {
+        var item = Self.bank
+        item.scopes = [scope]
+        if holdsAPage {
+            item.fields.append(
+                Field(
+                    kind: .url, label: "Website", value: "https://\(scope.host)/login",
+                    meta: [InterchangeMeta.sourceType: InterchangeMeta.websiteType]))
+        }
+        #expect(try signInURLs(of: [item]) == ["1PUX": [], "CXF": [], "CSV": []])
+        let line = ExportWarning.scopeRestrictionOmitted(itemID: item.id, host: scope.host, hostExcluded: true)
+        let warnings = exportWarnings(of: [item])
+        #expect(warnings.filter { $0 == line }.count == 3)
+        // The page's text is a field of its own, with the lines any website no scope covers has.
+        let page: Set<ExportWarning> = [
+            .websiteNotScoped(itemID: item.id, count: 1), .fieldsMovedToNotes(itemID: item.id, count: 1),
+        ]
+        #expect(Set(warnings) == (holdsAPage ? page.union([line]) : [line]))
+
+        for (format, second) in try exportedAndImportedAgain([item]) {
+            #expect(second.count == 1 && hosts(of: second) == [], "by \(format)")
+            #expect(second.first?.field(.password)?.value == Self.realPassword, "by \(format)")
+            for (next, third) in try exportedAndImportedAgain(second) {
+                #expect(third.count == 1 && hosts(of: third) == [], "by \(format) and \(next)")
+                for (last, fourth) in try exportedAndImportedAgain(third) {
+                    #expect(hosts(of: fourth) == [], "by \(format), \(next) and \(last)")
+                }
+            }
+        }
+    }
+
+    /// The other scopes of such an item, and a scope that excludes only hosts below its own, are written as ever. The
+    /// last host is one the normaliser refuses when it reads it a second time.
+    @Test(
+        "A scope that covers its own host is exported, whatever it excludes or stands beside",
+        arguments: ["www.bank.example", "bank.example", "xn--coma.-.example"])
+    func scopeThatCoversItsHost(_ host: String) throws {
+        var item = Self.bank
+        item.scopes = [ServiceScope(host: host, excludedHosts: ["evil.\(host)"])]
+        let url = ["https://\(host)/"]
+        #expect(try signInURLs(of: [item]) == ["1PUX": url + url, "CXF": url, "CSV": url])
+        let line = ExportWarning.scopeRestrictionOmitted(itemID: item.id, host: host, hostExcluded: false)
+        #expect(exportWarnings(of: [item]) == [line, line, line])
+
+        item.scopes = [ServiceScope(host: host, excludedHosts: [host]), ServiceScope(host: host)]
+        #expect(try signInURLs(of: [item]) == ["1PUX": url + url, "CXF": url, "CSV": url])
+    }
+
+    /// The scopes every one of `items` has, together.
+    private func hosts(of items: [Item]) -> Set<String> {
+        Set(items.flatMap(\.scopes).map(\.host))
+    }
+
+    /// The hosts of `later` that no scope of `items` covers.
+    private func uncovered(_ later: [Item], by items: [Item]) throws -> [String] {
+        let scopes = items.flatMap(\.scopes)
+        return try hosts(of: later).filter { name in
+            let host = try HostNormalizer.normalize(ServiceIdentifier(name, kind: .domain))
+            return !scopes.contains { ScopeMatcher.match($0, host: host) != nil }
+        }.sorted()
+    }
+
+    /// `items` exported in each format and imported again, with the option that adds an apex on, as it is unless the
+    /// person turns it off.
+    private func exportedAndImportedAgain(_ items: [Item]) throws -> [String: [Item]] {
+        var generator = SeededGenerator(seed: 13)
+        return [
+            "1PUX": try OnePUX.importDocument(
+                OnePUX.exportDocument(items, options: Self.onePUXExport).document, into: Self.vaultID,
+                using: &generator),
+            "CXF": try CredentialExchange.importDocument(
+                CredentialExchange.exportDocument(items, options: Self.cxfExport).bytes, into: Self.vaultID,
+                using: &generator),
+            "CSV": try PasswordCSV.importFile(
+                PasswordCSV.exportApplePasswords(items).bytes, into: Self.vaultID, using: &generator),
+        ].mapValues { $0.entries.map(\.item) }
+    }
+
+    /// A7 names `www.www.www.bank.example`, a host it may well control, in one entry. Were the apex an import adds
+    /// beside a `www` host itself stripped at the next import, each export and import of the person's own items would
+    /// take one more label off, until the password was offered on `bank.example`, which nobody saved (PRD SEC6,
+    /// F11.2). In no format: a CSV row is an entry of its own, so nothing in the file says that its host was added.
+    /// Found by the `password-csv` and `1pux` fuzz targets.
+    ///
+    /// The last entry's `www` URL is one more than an import considers. It is kept as text and stands for the apex's
+    /// scope, so the next import adds the `www` host, which that scope covered.
+    @Test(
+        "Exporting and importing again, in any format, adds no host that no scope covered",
+        arguments: [
+            ["https://www.www.bank.example/"], ["https://www.www.www.bank.example/login"],
+            ["https://www.bank.example/", "https://www.www.bank.example/"], ["www.www.com.login"],
+            ["https://www.www.co.uk/", "https://www.www.www.co.uk/"], ["https://www.bank.example/login"],
+            ["https://bank.example/"] + (1..<32).map { "https://h\($0).example/" } + ["https://www.bank.example/"],
+        ])
+    func importingAnExportAddsNoHost(_ urls: [String]) throws {
+        try checkImportingExports(ofEntryWith: urls)
+    }
+
+    /// An item kept to its `www` host alone (saved so, or imported with the option off) gains the apex once, as an
+    /// import of that URL from anywhere would add it, and then nothing, however often it goes round.
+    @Test("An item scoped to a www host alone gains its apex once", arguments: [true, false])
+    func apexOfAWWWOnlyItem(_ keepsItsURL: Bool) throws {
+        var item = Self.bank
+        item.scopes = [ServiceScope(host: "www.bank.example")]
+        item.fields +=
+            keepsItsURL
+            ? [
+                Field(
+                    kind: .url, label: "Website", value: "https://www.bank.example/login",
+                    meta: [InterchangeMeta.sourceType: InterchangeMeta.websiteType])
+            ] : []
+        for (format, second) in try exportedAndImportedAgain([item]) {
+            #expect(hosts(of: second) == ["www.bank.example", "bank.example"], "by \(format)")
+            for (next, third) in try exportedAndImportedAgain(second) {
+                #expect(hosts(of: third) == hosts(of: second), "by \(format) and \(next)")
+            }
+        }
+    }
+
+    @Test("Exporting and importing again adds no host that no scope covered, whatever URLs an entry lists")
+    func importingAnyExportAddsNoHost() throws {
+        var generator = SeededGenerator(seed: TestEnvironment.seed(fallback: 0x3AFE))
+        let schemes = ["https://", "http://", ""]
+        let labels = ["www.", "www.", "www.", "WWW.", "w\u{FF57}w.", "shop.", "wwwx.", ""]
+        let sites = [
+            "bank.example", "bank.co.uk", "www", "com", "co.uk", "wordpress.com", "1.2.3.4", "\u{43F}.example",
+        ]
+        for _ in 0..<TestEnvironment.iterations(standard: 300, long: 4_000) {
+            // One entry in eight is long enough for its last URLs to be more than an import considers.
+            let others = Int.random(in: 0..<8, using: &generator) == 0 ? Int.random(in: 28...32, using: &generator) : 0
+            let urls =
+                (0..<others).map { "https://h\($0).example/" }
+                + (0..<Int.random(in: 1...4, using: &generator)).map { _ in
+                    schemes.randomElement(using: &generator)!
+                        + (0..<Int.random(in: 0...4, using: &generator)).map { _ in
+                            labels.randomElement(using: &generator)!
+                        }.joined() + sites.randomElement(using: &generator)!
+                        + ["", "/", "/login"].randomElement(using: &generator)!
+                }
+            try checkImportingExports(ofEntryWith: urls)
+        }
+    }
+
+    private func checkImportingExports(ofEntryWith urls: [String]) throws {
+        let listed = urls.map { #"{"url":"\#($0)"}"# }.joined(separator: ",")
+        let first = try importDocument(
+            items(#"{"uuid":"w","categoryUuid":"001","overview":{"title":"W","urls":[\#(listed)]},"details":{}}"#)
+        )
+        .entries.map(\.item)
+        for (format, second) in try exportedAndImportedAgain(first) {
+            // And once more, from any format through any other.
+            let rounds = try exportedAndImportedAgain(second).map { ("\(format) and \($0)", $1) } + [(format, second)]
+            for (path, again) in rounds {
+                #expect(try uncovered(again, by: first) == [], "\(urls), by \(path)")
+                // An entry whose every URL is considered has a scope for each already, and keeps them.
+                if urls.count <= 16 { #expect(hosts(of: again) == hosts(of: first), "\(urls), by \(path)") }
+            }
+        }
+    }
+
+    /// Each URL considered gives at most two scopes, a `www` host and its apex, so a hostile entry's scopes stay
+    /// bounded: the preview compares every one with the others (Z74).
+    @Test("An entry has at most two scopes for each URL considered")
+    func scopesPerEntry() throws {
+        let urls = (0..<999).map { #"{"url":"https://www.h\#($0).example"}"# }.joined(separator: ",")
+        let result = try importDocument(
+            items(#"{"uuid":"w","categoryUuid":"001","overview":{"title":"W","urls":[\#(urls)]},"details":{}}"#))
+        #expect(
+            result.entries.first?.item.scopes.count == 2 * InterchangeLimits.standard.maximumURLsPerItem)
     }
 
     /// A7 makes the notes of an entry the worst case of a string search (a long run of one letter, then another),

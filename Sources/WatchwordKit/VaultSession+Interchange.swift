@@ -726,10 +726,10 @@ extension VaultSession {
     ///
     /// A host is judged against what is saved, and compared with the entry's other scopes for resemblance only
     /// (`standing(ofNewHost:resemblingOnly:)`): those are the file's too and vouch for nothing, but `amaz0n.com`
-    /// beside `amazon.com` in one entry is a look-alike of it (review finding Z74). An entry holds at most
-    /// `maximumURLsPerItem` (32) scopes, so that is at most 32 × 31 comparisons an entry, linear in the file, and
-    /// they are charged to the budget with the rest. An entry the source had in its trash is reviewed like any other
-    /// (Z73): a restore from the trash asks nothing.
+    /// beside `amazon.com` in one entry is a look-alike of it (review finding Z74). An entry holds at most two scopes
+    /// for each of its `maximumURLsPerItem` (32) URLs, a `www` host and its apex, so that is at most 64 × 63
+    /// comparisons an entry, linear in the file, and they are charged to the budget with the rest. An entry the source
+    /// had in its trash is reviewed like any other (Z73): a restore from the trash asks nothing.
     nonisolated static func importConcerns(
         _ entries: [DraftScopes], among sites: SavedSites, vaultID: UUID, isOwnVault: Bool,
         budget comparisons: Int = maximumImportHostComparisons

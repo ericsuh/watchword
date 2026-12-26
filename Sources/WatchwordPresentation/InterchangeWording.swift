@@ -94,7 +94,10 @@ public enum InterchangeWording {
             return item(id) + ": \(count) unresolved value(s) were left out; only the one shown was written."
         case .historyOmitted(let id, let entries):
             return item(id) + ": \(entries) earlier version(s) were left out."
-        case .scopeRestrictionOmitted(let id, let host):
+        case .scopeRestrictionOmitted(let id, let host, hostExcluded: true):
+            return item(id)
+                + ": its setting for \(host) was left out: it excludes \(host), so it offers the item nowhere."
+        case .scopeRestrictionOmitted(let id, let host, hostExcluded: false):
             return item(id) + ": the file cannot say that \(host) excludes subdomains; it will be offered on them."
         case .websiteNotScoped(let id, let count):
             return item(id) + ": \(count) URL(s) were written as fields, not websites."

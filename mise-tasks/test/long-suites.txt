@@ -1,0 +1,14 @@
+# The LongRunning suites, one per line: `<half> <test target>.<type> <its @Suite display name>`. `test:long` fails
+# unless the half it runs shows each suite assigned to it as run, by name (the half without WatchwordSync's also runs
+# the adversarial suites, which adversarial-suites.txt names), so a renamed, deleted or unselected suite is a failure
+# and not fewer tests. `sync` is `--only-sync`, `rest` is `--without-sync`. Tests/ScriptTests/test_package_retries.py
+# holds the list to the suites in Tests/, and each line to the half whose filter selects it. (Data, not a task: mise
+# runs only executable files.)
+sync WatchwordSyncTests.LongRunningItemMergeLawTests Item merge laws under random histories
+sync WatchwordSyncTests.LongRunningItemMergeExhaustiveTests Item merge, every small history
+sync WatchwordSyncTests.LongRunningLateWriteSimulationTests Late writes held aside, under random histories
+sync WatchwordSyncTests.LongRunningSyncSimulationTests Multi-device sync simulation
+sync WatchwordSyncTests.LongRunningBandSyncSimulationTests Band sync delivery model
+sync WatchwordSyncTests.LongRunningBandSizeTests Band size measurement
+rest WatchwordKitTests.LongRunningVaultSimulationTests Multi-device vault simulation
+rest WatchwordSharingTests.LongRunningMembershipForkTests Membership ledger: convergence over random forked histories

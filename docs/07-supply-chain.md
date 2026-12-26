@@ -609,7 +609,8 @@ at run time, so that download is trusted the way the runner image is (§3.3).
   be one, but `mise.toml`, `mise.lock` and `mise-tasks/`. `install-mise.sh` writes mise's CI settings to `$GITHUB_ENV`,
   so every job gets them from one place. Auto-install is off (`MISE_TASK_RUN_AUTO_INSTALL=0`), so a job downloads no
   tool it does not name; only the jobs that build the apps (XcodeGen: `app-tests`, `mac-run.yml`, `screenshots.yml` and
-  `release.yml`'s build jobs), and `linux` and the nightly's `fuzz-linux` (Swift and SQLite) install one. The residual
+  `release.yml`'s build jobs), and `linux` and the nightly's `fuzz-linux` and `long-sync` (Swift and SQLite) install
+  one. The residual
   is the one above: mise as its maintainers built it, with `contents: read` and no secrets in reach. The task scripts
   are repository files, reviewed like the workflow steps they replaced.
 - **The runner image itself** is a large trust base (Xcode, Homebrew, preinstalled tooling) that we

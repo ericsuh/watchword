@@ -81,10 +81,12 @@ struct ImportMappingTests {
         #expect(ScopeDerivation.apexScope(beside: ServiceScope(host: "wwwexample.com")) == nil)
         #expect(ScopeDerivation.apexScope(beside: ServiceScope(host: "shop.www.example.com")) == nil)
         #expect(ScopeDerivation.apexScope(beside: ServiceScope(host: "example.com")) == nil)
-        // Exactly one label: `www.www.example.com` gives `www.example.com`, which is not stripped again.
-        #expect(
-            ScopeDerivation.apexScope(beside: ServiceScope(host: "www.www.example.com"))
-                == ServiceScope(host: "www.example.com"))
+        // One label, and an apex has no apex: nothing for a host whose apex would be a `www` host itself.
+        #expect(ScopeDerivation.apexScope(beside: ServiceScope(host: "www.www.example.com")) == nil)
+        // Bytes, not characters: a dot with a combining mark on it is still the end of a label.
+        #expect(ScopeDerivation.apexHost(of: "www.\u{301}a.example") == "\u{301}a.example")
+        #expect(ScopeDerivation.apexHost(of: "www.www.\u{301}a.example") == nil)
+        #expect(ScopeDerivation.apexHost(of: "www.") == nil)
     }
 
     @Test("An imported www host keeps its scope and gains the apex, and the report says so")
@@ -98,7 +100,7 @@ struct ImportMappingTests {
         #expect(item.values(.url) == ["https://www.example.com/login"])
     }
 
-    @Test("Nothing is added for www.co.uk, for an apex the entry already lists, or past one www label")
+    @Test("Nothing is added for www.co.uk, for an apex the entry already lists, or for www.www.example.com")
     func apexNotAdded() throws {
         let suffix = try importURLs(["https://www.co.uk/"])
         #expect(suffix.entries.first?.item.scopes.map(\.host) == ["www.co.uk"])
@@ -115,11 +117,8 @@ struct ImportMappingTests {
         #expect(listed.report.warnings.isEmpty)
 
         let twice = try importURLs(["https://www.www.example.com/"])
-        #expect(twice.entries.first?.item.scopes.map(\.host) == ["www.www.example.com", "www.example.com"])
-        #expect(
-            twice.report.warnings.map(\.warning) == [
-                .apexScopeAdded(wwwHost: "www.www.example.com", apex: "www.example.com")
-            ])
+        #expect(twice.entries.first?.item.scopes.map(\.host) == ["www.www.example.com"])
+        #expect(twice.report.warnings.isEmpty)
     }
 
     @Test("Opting out keeps exactly the host the file recorded")

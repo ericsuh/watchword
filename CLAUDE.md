@@ -41,7 +41,8 @@ mise run test --coverage                               # also writes an llvm-cov
                                                        # a failed test is re-run once, alone, and reported; its pass counts only if
                                                        # mise-tasks/test/known-flakes.txt lists it, for 14 days (never an adversarial test); --no-retry
 mise run test:adversarial                              # security suite only (a CI step of its own on Linux; on macOS `test` covers it)
-mise run test:long --seed 1234                         # the nightly long randomised run; replay a nightly's seed
+mise run test:long --seed 1234                         # the nightly long randomised run; replay a nightly's seed (on its commit)
+                                                       # --only-sync (its Linux job, built with -O) / --without-sync (its macOS job)
 mise run test:scripts                                  # the repository's own scripts (workflow steps, app tasks, audits, cloud-setup.sh), against stand-in tools
                                                        # --without-compiler/--only-compiler: all but, or only, the module that compiles Swift
 mise run test:mutate mutants.json                      # each mutant in a warm copy of HEAD in the user's cache, after its filter's
@@ -490,7 +491,11 @@ An import file is hostile (adversary A7); `docs/02-architecture.md` §14 is the 
   `MergeChoices.confirmedHosts`, checked by the session (`checkMergedHosts`, Z75), never by the screen alone.
   Don't add an "accept all", and don't make `merged` add any of them by default.
 - An export never widens either: `ExportSupport.websites` is the one place that decides what a format writes as a
-  sign-in URL, and it writes none for a host the item is not scoped to (reported as `websiteNotScoped`). Don't let an
+  sign-in URL, and it writes none for a host that none of the item's scopes covers: no website field (reported as
+  `websiteNotScoped`), and no URL for a scope that excludes its own host (`scopeRestrictionOmitted`). A URL stands for a
+  scope on its own host or its apex only where that scope covers the URL's host
+  (`ScopeDerivation.websiteHosts(of:among:)`). Over any number of exports, imports and merges an item gains no host that
+  none of its scopes covered, but a `www` host's apex, once, and what the person accepts in a merge. Don't let an
   exporter put some other `url` field where a format keeps an entry's sites.
 - Every format hands its entries to `ImportAssembler`, the one place drafts are made: IDs from the injected generator
   and the vault ID from the caller, never from the file; a URL becomes a scope only through `ScopeDerivation`
@@ -499,7 +504,8 @@ An import file is hostile (adversary A7); `docs/02-architecture.md` §14 is the 
   `OTPParameters`, passkeys through `PasskeyCredential`. Don't build an `Item` in a format's parser. The one scope
   an import adds that no URL named is the apex beside a `www` host (`ScopeDerivation.apexScope(beside:)`, one label,
   through `ScopePolicy`, reported as `apexScopeAdded`, opt-out with `ImportOptions.matchApexOfWWWHosts`); don't
-  strip further, and it reaches an existing item only through `MergeChoices` like any other.
+  strip further, and it reaches an existing item only through `MergeChoices` like any other. An apex is never itself a
+  `www` host: an export names it, and an apex of an apex would add a host nobody saved at each export and import.
 - The ZIP reader validates every member and decompresses only the one asked for. Nothing is extracted to disk, nested
   archives are never opened, and anything with two readings is refused. Don't add leniency to "support" a real-world
   archive without an adversarial test for what the leniency admits.
@@ -1652,12 +1658,15 @@ skipped this step kept adding bugs to the mechanisms they introduced; rounds tha
   tool's own clock wired to the watchdog, which an injected clock replaces; it asserts no duration. The fallback's
   other time rules are tested on a fake `RunClock` (`Fuzz/Sources/WatchwordFuzz/Mutate.swift`). Add no other.
 - `WATCHWORD_LONG_TESTS=1` and `WATCHWORD_TEST_SEED` are the nightly workflow's knobs for extended
-  randomised runs; new long-running tests should honour them via `TestEnvironment`. `test:long` runs the
+  randomised runs; new long-running tests should honour them via `TestEnvironment`. `test:long` runs, in two
+  halves (`--only-sync`: `WatchwordSyncTests`, optimised, the nightly's Linux job; `--without-sync`: its macOS job), the
   adversarial target plus any test whose identifier contains `LongRunning` (the sync simulations are
   `LongRunningSyncSimulationTests`, over fakes, and `LongRunningVaultSimulationTests`, real sessions with vaults,
   enrolment and a revocation; the membership ledger's convergence property is `LongRunningMembershipForkTests`; the
   merge's laws are `LongRunningItemMergeLawTests` and `LongRunningItemMergeExhaustiveTests`), so name a new
-  randomised suite that way to have the nightly widen it.
+  randomised suite that way to have the nightly widen it, make it a Swift Testing suite, and give it a line in
+  `mise-tasks/test/long-suites.txt`: each half fails unless every suite the list assigns to it ran, and if any test was
+  skipped. A seed replays on the commit of the night it comes from, since how a test draws from it is code.
 - `TestVault` adds `WATCHWORD_TEST_SEED` to every seed, so device, vault and record IDs change every night. A test that
   needs an order between them builds it: it compares the IDs it got and gives the roles to suit what it tests (the
   owner is the device that sorts first in `lateRenameLaunderedThroughAMember`, the one that sorts later in
@@ -1780,8 +1789,9 @@ finds (`docs/08-repository-hardening.md` §5). A job or matrix leg added, rename
 Everything Xcode-, AppKit- or screen-dependent runs on `xcode-27`, and since the Xcode 16.4 / macOS 15 floor leg was
 dropped (2026-12-10) so does every other macOS job: none uses `macos-15`. Each step after checkout and Xcode selection
 is `mise run <task>`; put new CI logic in a task, not inline in a workflow.
-`security-nightly.yml` — long randomised runs, the libFuzzer harness in `Fuzz/` (`mise run fuzz`, on macOS, and on Linux
-with `--require`, where the toolchain always has libFuzzer), and the audit that
+`security-nightly.yml` — long randomised runs (two jobs with one seed: on macOS what uses the shipped cryptography and
+SQLite, on Linux `WatchwordSyncTests`' long suites, which use neither), the libFuzzer harness in `Fuzz/`
+(`mise run fuzz`, on macOS, and on Linux with `--require`, where the toolchain always has libFuzzer), and the audit that
 every `uses:` is a 40-hex commit SHA, which also gates pull requests in `scripts`. `mac-run.yml` — dispatch-only, one
 gate on one branch on a macOS runner (`mise run ci:gate`), so a cloud session can run Mac-only gates before opening a
 pull request; it gates nothing. A dispatch runs the workflow and `ci:gate` as they are on that branch (one cut before

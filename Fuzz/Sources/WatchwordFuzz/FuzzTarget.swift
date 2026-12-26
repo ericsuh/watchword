@@ -67,13 +67,12 @@ enum FuzzTarget: String, CaseIterable, Sendable {
                     bytes, into: FuzzTarget.vaultID, limits: limits, using: &generator)
             else { return }
             check(result)
-            let exported = PasswordCSV.exportApplePasswords(result.entries.map(\.item))
             // An export may be larger than a file an import accepts (fields moved into the notes); one that reads
             // back must not have widened.
-            if let reread = try? PasswordCSV.importFile(
-                exported.bytes, into: FuzzTarget.vaultID, limits: .standard, using: &generator)
-            {
-                requireNoNewHosts(in: reread, beyond: result)
+            requireNoNewHosts(exporting: result) { items in
+                try? PasswordCSV.importFile(
+                    PasswordCSV.exportApplePasswords(items).bytes, into: FuzzTarget.vaultID, limits: .standard,
+                    using: &generator)
             }
         case .inflate:
             guard let output = try? Inflater.inflate(bytes, limits: limits) else { return }
@@ -102,11 +101,13 @@ enum FuzzTarget: String, CaseIterable, Sendable {
             check(result)
             let options = OnePUX.ExportOptions(
                 accountID: FuzzTarget.vaultID, vaultID: FuzzTarget.vaultID, createdAt: Date(timeIntervalSince1970: 1))
-            let exported = OnePUX.exportDocument(result.entries.map(\.item), options: options)
-            let reread = try? OnePUX.importDocument(
-                exported.document, into: FuzzTarget.vaultID, limits: .standard, using: &generator)
-            require(reread != nil, "a 1PUX export does not read back")
-            if let reread { requireNoNewHosts(in: reread, beyond: result) }
+            requireNoNewHosts(exporting: result) { items in
+                let reread = try? OnePUX.importDocument(
+                    OnePUX.exportDocument(items, options: options).document, into: FuzzTarget.vaultID,
+                    limits: .standard, using: &generator)
+                require(reread != nil, "a 1PUX export does not read back")
+                return reread
+            }
         case .onePUXArchive:
             guard
                 let result = try? OnePUX.importArchive(
@@ -122,11 +123,13 @@ enum FuzzTarget: String, CaseIterable, Sendable {
             let options = CredentialExchange.ExportOptions(
                 exporterRelyingPartyID: "fuzz.example", accountID: FuzzTarget.vaultID,
                 timestamp: Date(timeIntervalSince1970: 1))
-            let exported = CredentialExchange.exportDocument(result.entries.map(\.item), options: options)
-            let reread = try? CredentialExchange.importDocument(
-                exported.bytes, into: FuzzTarget.vaultID, limits: .standard, using: &generator)
-            require(reread != nil, "a CXF export does not read back")
-            if let reread { requireNoNewHosts(in: reread, beyond: result) }
+            requireNoNewHosts(exporting: result) { items in
+                let reread = try? CredentialExchange.importDocument(
+                    CredentialExchange.exportDocument(items, options: options).bytes, into: FuzzTarget.vaultID,
+                    limits: .standard, using: &generator)
+                require(reread != nil, "a CXF export does not read back")
+                return reread
+            }
         case .amplify:
             amplify(bytes, using: &generator)
         case .envelope:
@@ -280,20 +283,63 @@ enum FuzzTarget: String, CaseIterable, Sendable {
         check(result, limits: limits)
     }
 
-    /// An export never widens (PRD SEC6, F11.2): read back, a file names no host that none of the exported items
-    /// was scoped to. An exporter writes an item's scopes and the URLs that stand for them, and no other URL an item
-    /// happens to hold where the next reader would take it for a sign-in URL.
-    private func requireNoNewHosts(in reread: ImportResult, beyond result: ImportResult) {
-        var hosts = Set<String>()
-        for entry in result.entries {
-            for scope in entry.item.scopes {
-                hosts.insert(scope.host)
-            }
+    /// An export never widens (PRD SEC6, F11.2): read back, a file names no host that no scope of the exported items
+    /// covered. A host that one of them did cover may appear beside it: a `www` URL kept as text stands for the scope
+    /// on its apex.
+    ///
+    /// An import makes few scopes for exactly one host and none that excludes one, so the items are exported again as a
+    /// person might have narrowed them: without their `www` scopes and the rest exact, or with every `www` host
+    /// excluded, from its own scope too, which then covers nothing.
+    private func requireNoNewHosts(exporting result: ImportResult, readBack: ([Item]) -> ImportResult?) {
+        let items = result.entries.map(\.item)
+        requireNoNewHosts(in: readBack(items), beyond: items, "an export named a host no scope of the items covered")
+        guard items.contains(where: { $0.scopes.contains { $0.host.hasPrefix("www.") } }) else { return }
+        let exact = narrowed(items) { scope in
+            scope.host.hasPrefix("www.") ? nil : ServiceScope(host: scope.host, includeSubdomains: false)
         }
-        for entry in reread.entries {
-            for scope in entry.item.scopes {
-                require(hosts.contains(scope.host), "an export named a host no item was scoped to")
+        requireNoNewHosts(in: readBack(exact), beyond: exact, "an export named a host only a wider scope would cover")
+        let excluding = narrowed(items) { scope in
+            ServiceScope(
+                host: scope.host, includeSubdomains: scope.includeSubdomains,
+                excludedHosts: [scope.host.hasPrefix("www.") ? scope.host : "www." + scope.host])
+        }
+        requireNoNewHosts(in: readBack(excluding), beyond: excluding, "an export named a host the items exclude")
+    }
+
+    /// `items` with each scope replaced by `narrow` of it, or removed.
+    private func narrowed(_ items: [Item], by narrow: (ServiceScope) -> ServiceScope?) -> [Item] {
+        items.map { item in
+            var item = item
+            item.scopes = item.scopes.compactMap(narrow)
+            return item
+        }
+    }
+
+    private func requireNoNewHosts(in reread: ImportResult?, beyond items: [Item], _ message: String) {
+        var scopes: [String: [ServiceScope]] = [:]
+        for scope in items.flatMap(\.scopes) {
+            scopes[scope.host, default: []].append(scope)
+        }
+        for host in Set((reread?.entries ?? []).flatMap(\.item.scopes).map(\.host)) {
+            require(isCovered(host, by: scopes), message)
+        }
+    }
+
+    /// Whether one of `scopes`, by host, covers `host`: `ScopeMatcher`'s rule, on hosts an import has normalised
+    /// already. They are compared as they are, because a few punycode hosts (`xn--coma.-.example`) are refused when
+    /// read a second time. Only a scope on the host or a parent of it can cover it, so those are the ones asked:
+    /// hundreds of items with dozens of scopes each are too many to ask about every host.
+    private func isCovered(_ host: String, by scopes: [String: [ServiceScope]]) -> Bool {
+        let isName = !host.contains(":")
+        var name = Substring(host)
+        while true {
+            let covers = scopes[String(name)]?.contains { scope in
+                (scope.host == host || (scope.includeSubdomains && isName))
+                    && !scope.excludedHosts.contains { host == $0 || host.hasSuffix("." + $0) }
             }
+            if covers == true { return true }
+            guard let dot = name.utf8.firstIndex(of: UInt8(ascii: ".")) else { return false }
+            name = name[name.utf8.index(after: dot)...]
         }
     }
 
@@ -306,7 +352,12 @@ enum FuzzTarget: String, CaseIterable, Sendable {
         for entry in result.entries {
             let item = entry.item
             parts += item.fields.count + item.tags.count + item.history.count
-            require(item.scopes.count <= limits.maximumURLsPerItem, "more scopes than URLs considered")
+            // Each URL considered gives a scope, and a `www` host's its apex beside it.
+            require(item.scopes.count <= 2 * limits.maximumURLsPerItem, "more scopes than URLs considered can give")
+            let hosts = Set(item.scopes.map(\.host))
+            require(
+                hosts.count(where: { !hosts.contains("www." + $0) }) <= limits.maximumURLsPerItem,
+                "more scopes than URLs considered, added apexes aside")
             let size = StoredItemSize.estimate(item)
             require(size <= limits.maximumStoredItemBytes, "a draft the vault could not store")
             stored += size
