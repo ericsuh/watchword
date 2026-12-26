@@ -210,7 +210,7 @@ public final class DevicesModel: LockSensitive {
         let generation = lockGeneration
         await perform {
             let report = try await context.session.syncAll()
-            try await reload()
+            try await readingAgain { try await reload() }
             let summary = await SyncSummary.loading(report, deviceNames: names, from: context.session)
             let unlocked = await context.session.lockCount == sessionLocks
             guard unlocked, generation == lockGeneration else { return }
@@ -251,7 +251,7 @@ public final class DevicesModel: LockSensitive {
         await perform {
             do {
                 let report = try await context.session.reuploadAfterStoreReset(confirming: question.plan)
-                try await reload()
+                try await readingAgain { try await reload() }
                 let summary = await SyncSummary.loading(report, deviceNames: names, from: context.session)
                 guard generation == lockGeneration else { return }
                 sync = summary
@@ -293,7 +293,7 @@ public final class DevicesModel: LockSensitive {
             try await context.session.revokeDevice(device.id, password: choice)
             // Other devices learn of it at their next sync; this one tells them now where it can.
             if isSyncConfigured { _ = try? await context.session.syncAll() }
-            try await reload()
+            try await readingAgain { try await reload() }
             notice =
                 form.changesPassword
                 ? "“\(device.name)” was removed and your account password changed. Use the new password from now on."
@@ -312,7 +312,7 @@ public final class DevicesModel: LockSensitive {
         await perform {
             try await context.session.followPasswordChange(by: change.id, current: current, password: password)
             if isSyncConfigured { _ = try? await context.session.syncAll() }
-            try await reload()
+            try await readingAgain { try await reload() }
             notice = "This device now uses the password set on \(change.deviceName)."
             done = true
         }

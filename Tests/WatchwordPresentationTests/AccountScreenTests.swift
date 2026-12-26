@@ -431,7 +431,8 @@ struct QuarantineAfterSharingTests {
         try await app.session.sync()
         let conflicted = try await app.session.item(id: there.id)
         if let other = conflicted.conflicts[.title]?.first {
-            try await app.session.resolveConflict(itemID: there.id, group: .title, choosing: other.value)
+            try await app.session.resolveConflict(
+                itemID: there.id, group: .title, choosing: other.value, expecting: ShownItemVersion(conflicted))
         }
         try await app.session.sync()
 

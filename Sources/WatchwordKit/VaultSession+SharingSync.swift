@@ -1690,7 +1690,7 @@ extension VaultSession {
                 }
                 try await syncSettings.state.quarantine(SyncEntry(row), vaultID: vaultID)
                 // The engine's store, not the session's writer: this is not a deletion to publish.
-                try await store.commit(StoreChange(conditionalDeletions: [row.key: row.version]))
+                try await store.commit(StoreChange(conditionalDeletions: [row]))
                 // Not deleted, to be rebuilt by the replay: the hygiene engine keeps what it knows of it (S47).
                 if kind == .item { hygieneRuntime?.takenOut.insert(row.recordID) }
             }

@@ -1933,12 +1933,12 @@ public actor SyncEngine {
                 erasure, Erasure(stamp: entry.stamp, summary: entry.erasure), kind: entry.kind)
             switch try await resolve(erasure, of: local) {
             case .erase:
-                try await store.commit(StoreChange(conditionalDeletions: [key: local.version]))
+                try await store.commit(StoreChange(conditionalDeletions: [local]))
             case .keep:
                 return false
             case .replace(let kept):
                 try validateKept(kept, above: max(local.version, entry.version), key: key)
-                try await store.commit(StoreChange(upserts: [kept], expectations: [key: .version(local.version)]))
+                try await store.commit(StoreChange(upserts: [kept], expectations: [key: .row(local)]))
             }
             return true
         }
@@ -1977,12 +1977,12 @@ public actor SyncEngine {
             return false
         case .adoptRemote:
             guard remote.version > local.version else { throw Rejection(reason: .invalidMergeResult(entry.recordID)) }
-            try await store.commit(StoreChange(upserts: [remote], expectations: [key: .version(local.version)]))
+            try await store.commit(StoreChange(upserts: [remote], expectations: [key: .row(local)]))
         case .replace(let merged):
             guard merged.key == key, merged.vaultID == vaultID, merged.deviceID == deviceID,
                 merged.version > max(local.version, remote.version), merged.version <= configuration.maximumVersion
             else { throw Rejection(reason: .invalidMergeResult(entry.recordID)) }
-            try await store.commit(StoreChange(upserts: [merged], expectations: [key: .version(local.version)]))
+            try await store.commit(StoreChange(upserts: [merged], expectations: [key: .row(local)]))
         }
         return true
     }
@@ -2250,12 +2250,12 @@ public actor SyncEngine {
             }
             switch decision {
             case .erase:
-                try await store.commit(StoreChange(conditionalDeletions: [key: row.version]))
+                try await store.commit(StoreChange(conditionalDeletions: [row]))
             case .keep:
                 break
             case .replace(let kept):
                 try validateKept(kept, above: max(row.version, deletion.stamp.version), key: key)
-                try await store.commit(StoreChange(upserts: [kept], expectations: [key: .version(row.version)]))
+                try await store.commit(StoreChange(upserts: [kept], expectations: [key: .row(row)]))
             }
         }
     }

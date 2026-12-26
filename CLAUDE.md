@@ -302,24 +302,25 @@ Fifteen shipped modules, dependency-ordered, plus test support:
 - **`WatchwordPresentation`** — the apps' screen models: one main-actor `@Observable` model per account screen
   (`VaultsModel`, `SharedVaultModel`, `InvitationModel`, `AcceptInvitationModel`, `DevicesModel`, `QuarantineModel`,
   `HygieneModel`, `ImportModel`, `ExportModel`, `EmergencyKitModel`, `TrashModel`, which dates only what the purge will
-  take), `UnlockModel` (the password, and the Secret Key where the device has none; what is typed goes at success, at
-  any lock, at sleep, after the idle timeout and with the screen, never merely for leaving the app, §10),
-  `ItemEditorForm` (each value back to the field it was read from, an unchanged item saved equal, §15) and
-  `AppScreenModel` (which screen the app shows and all it keeps of the vault, stored in one place and never across a
-  lock, over `VaultListing`; add nothing of the vault to `AppModel` itself; the unlock screen over a locked vault only,
-  Z281: a new call that may bring the vault onto the screen runs in `underWay`, a new way to open it goes through `open`,
-  from the unlock screen nothing else shows it, a new window's `start` included, and `alreadyUnlocked` never counts as an
-  unlock; a caught `locked` goes to `ScreenContext.foundLocked`, never straight to `didLock`), over a `ScreenContext`
-  (the session, and the app's activity and lock hooks), `AutoFillRequestModel` (the AutoFill extension's screen and the life of a request,
-  §9.3, over `AutoFillVault`), `StagingFolder` and `StagingSweeper` (the one folder files are written into for the
-  file mover, Z80), `BreachCheckDriver` over `BreachCheckState` (runs the breach scan while unlocked, §13.8),
-  `ScreenPrivacy` and `RevealedSecrets` (when revealed secrets are hidden again, F5.7, Z95), and the wording
-  (`ErrorWording`, `SyncSummary`, `InterchangeWording`, `SharingCodes`). Depends on `WatchwordKit` and the modules whose
-  types it shows; `WatchwordPresentationTests` drives it over real sessions on Linux. It decides nothing about security:
-  every refusal stays in `VaultSession`, and the model words it. What must go with the keys and is stored after an await
-  (a sync's summary) is stored only if no lock came between, by the session's own count (`VaultSession.lockCount`, moved
-  in `lock()` itself; `LockSignal.mark`, `unchanged(since:in:)`), never by the signal's generation alone, which moves
-  only when its watch runs (Z188).
+  take), `ItemDecisionModel` (trash, archive and a conflict's choice, one at a time, and what needs saying of one, on
+  that item's screen or, once the person left it, in the list), `UnlockModel` (the password, and the Secret Key where
+  the device has none; what is typed goes at success, at any lock, at sleep, after the idle timeout and with the screen,
+  never merely for leaving the app, §10), `ItemEditorForm` (each value back to the field it was read from, an unchanged
+  item saved equal, §15) and `AppScreenModel` (which screen the app shows and all it keeps of the vault, stored in one
+  place and never across a lock, over `VaultListing`; add nothing of the vault to `AppModel` itself; the unlock screen
+  over a locked vault only, Z281: a new call that may bring the vault onto the screen runs in `underWay`, a new way to
+  open it goes through `open`, from the unlock screen nothing else shows it, a new window's `start` included, and
+  `alreadyUnlocked` never counts as an unlock; a caught `locked` goes to `ScreenContext.foundLocked`, never straight to
+  `didLock`), over a `ScreenContext` (the session, and the app's activity and lock hooks), `AutoFillRequestModel` (the
+  AutoFill extension's screen and the life of a request, §9.3, over `AutoFillVault`), `StagingFolder` and
+  `StagingSweeper` (the one folder files are written into for the file mover, Z80), `BreachCheckDriver` over
+  `BreachCheckState` (runs the breach scan while unlocked, §13.8), `ScreenPrivacy` and `RevealedSecrets` (when revealed
+  secrets are hidden again, F5.7, Z95), and the wording (`ErrorWording`, `SyncSummary`, `InterchangeWording`,
+  `SharingCodes`). Depends on `WatchwordKit` and the modules whose types it shows; `WatchwordPresentationTests` drives
+  it over real sessions on Linux. It decides nothing about security: every refusal stays in `VaultSession`, and the
+  model words it. What must go with the keys and is stored after an await (a sync's summary) is stored only if no lock
+  came between, by the session's own count (`VaultSession.lockCount`, moved in `lock()` itself; `LockSignal.mark`,
+  `unchanged(since:in:)`), never by the signal's generation alone, which moves only when its watch runs (Z188).
 - **`WatchwordTestSupport`** — `SeededGenerator`, `RepeatingGenerator`, hex helpers, the nightly knobs, and the
   fakes (`FakeKeychain`, `FakeBiometricGate`, `FakeClock`, `FakeDeviceKeyStore`, `TestVault`, whose
   `enrolledDevice` enrols a real second device over the transport; `RegistryFixture` for hand-built registry
@@ -671,7 +672,9 @@ An import file is hostile (adversary A7); `docs/02-architecture.md` §14 is the 
   never let one reject the object being merged or downloaded (Z39, Z142).
 - A record ID that a record of another vault holds on this device costs that entry alone (`SyncReport.collided`,
   kept in the quarantine): never reject an object, or stop a stream, for it (Z22).
-- Store writes name the version they read (`StoreChange.expectations`), because the merger awaits.
+- Store writes and deletions name the row they read, bytes included (`RecordExpectation.row`,
+  `StoreChange.conditionalDeletions`), because the merger awaits. A version number names no row: never add an
+  expectation of one.
 - Every object carries two signatures over `name ‖ 0x00 ‖ envelope` under `SignatureDomain.logSegment`: the
   account key's and the writing device's own (`DualSignature`). `verify` accepts only a device the registry holds
   as registered and not revoked; while locked it uses the Keychain's `accountSigningKey` copy and registry anchor,
@@ -883,13 +886,23 @@ An import file is hostile (adversary A7); `docs/02-architecture.md` §14 is the 
   through `writer(for:)` (`DeletionRecordingStore` when sync is configured); the engine writes to `store` directly.
 - The sync adapter holds the session, never a key; every key operation re-enters the actor and throws
   `SyncKeyringError.locked` after `lock()`.
-- A save is a compare-and-swap: `write(expecting:)` checks the row it read and commits conditionally on it. `save`
-  refuses a draft whose `version` is not the stored item's (`versionConflict`, Y29); `saveCredentialItem` requires
-  absent or the version the model read. Never let a stale editor's draft through `ItemMerge.stamped`.
-- **A person's permanent deletion or restore is of the version they were shown, or nothing** (F7.7, §7.5): both take a
-  `ShownItemVersion` (version *and* clock, since a shared vault can hold another row under the same number), and the
-  deletion's commit names the row compared, by version and writer. Never add a form without it to `Sources/`
-  (`WatchwordTestSupport` has one for tests), and never read the item again between the comparison and the commit.
+- A save is a compare-and-swap: `write(expecting:)` checks the item it opened and commits conditionally on its row.
+  `save` refuses a draft whose `version` or `clock` is not the stored item's (`versionConflict`, Y29, Z285);
+  `saveCredentialItem` requires absent or the item the model read. Never let a stale editor's draft through
+  `ItemMerge.stamped`.
+- **A decision applies to what the person was shown, and a commit to the row it was decided on** (F7.7, §7.6 and its
+  table; Z282 to Z285, Z287). A call that carries out an answer about an item and discards something, then or later
+  (`deletePermanently`, `trash`, whose stamp the purge acts on, `restore`, `resolveConflict`), takes a
+  `ShownItemVersion` (version *and* clock, since a shared vault can hold another row under the same number). Never add a
+  form without it to `Sources/` (`WatchwordTestSupport` has one of `trash`, `restore` and `deletePermanently` for
+  tests), and never read the item again between the comparison and the commit, which names the row.
+  `DeletionRecordingStore` signs for the row it is given and never for one it reads. A new path that deletes or discards
+  gets a line in the table. A screen reads again after a decision or a sync that threw as after one that did not
+  (`doing(_:thenReading:)`), a read that fails after something was done is `ReadAgainFailed` (`readingAgain`), no error
+  without a sentence of its own says that the vault is unchanged, and a refusal is said where the decision was made
+  (`ItemDecisionModel`). The Trash chosen in a conflict is dated now (Z288): the purge's 30 days start at a choice,
+  never at an earlier date it carries. An editor whose draft was refused never saves again: don't refresh a draft's
+  version or clock to let it through.
 - A screen's "may this vault be changed" is `writeRefusal(inVault:)`, the answer `checkSharedWrite` throws: don't
   derive another from roles or ledgers.
 - Every read goes through `openItem`, which returns `ItemMerge.canonical` of the decrypted item (Y30): the UI and
@@ -1353,7 +1366,7 @@ An import file is hostile (adversary A7); `docs/02-architecture.md` §14 is the 
   if it would take the item past `remoteWriteItemBudget` (`admitsRemoteWrite`: the item as written plus one history
   entry, Z71). A new such write asks it too.
 - Locked is a state the model reports (`vaultLocked`, `requiresInteraction(.vaultLocked)`). Each request reads the
-  items once; writes are compare-and-swap on the version read (`saveCredentialItem(_:replacingVersion:confirmingHosts:)`,
+  items once; writes are compare-and-swap on the item read (`saveCredentialItem(_:replacing:confirmingHosts:)`,
   which names only a host the person was warned about and confirmed); and every
   request that hands a secret back does so through `releasing(_:)`, which calls `CredentialVault.confirmUnlocked()`
   as the last suspension, so a lock that lands after the read wins.

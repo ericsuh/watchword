@@ -127,7 +127,7 @@ public actor BandTestClient {
             observations.sorted(), recordID: recordID, kind: .scanStatus, schemaVersion: 1, vaultID: vaultID,
             version: max(highest, existing?.version ?? 0) + 1)
         var change = StoreChange(upserts: [row])
-        change.expectations[key] = existing.map { .version($0.version) } ?? .absent
+        change.expectations[key] = .asRead(existing)
         try await store.commit(change)
         return observations
     }
@@ -206,7 +206,7 @@ public actor BandTestClient {
             revision: Revision(version: item.version, device: deviceID), using: &generator)
         let row = try await keyring.sealItem(item)
         var change = StoreChange(upserts: [row])
-        change.expectations[row.key] = existingRow.map { .version($0.version) } ?? .absent
+        change.expectations[row.key] = .asRead(existingRow)
         try await store.commit(change)
         return item
     }

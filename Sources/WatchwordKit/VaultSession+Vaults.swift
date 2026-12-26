@@ -205,7 +205,7 @@ extension VaultSession {
                 deletion: SignedObject(signature: signature, envelope: Self.deletionMarker))
             own.version = row.version + 1
             change.upserts.append(own)
-            change.expectations[own.key] = .version(row.version)
+            change.expectations[own.key] = .row(row)
         }
         guard !change.upserts.isEmpty else { return }
         _ = try requireKeys(since: epoch)
@@ -455,7 +455,7 @@ extension VaultSession {
             modifiedAt: max(now, previous?.modifiedAt ?? now), version: revision.version)
         let row = try sealMetadata(metadata, vaultKey: vaultKey, account: account)
         var change = StoreChange(upserts: [row])
-        change.expectations[row.key] = existing.map { .version($0.version) } ?? .absent
+        change.expectations[row.key] = .asRead(existing)
         try await store.commit(change)
         return VaultInfo(
             id: id, name: name, createdAt: metadata.createdAt, isPersonal: id == account.personalVaultID,
@@ -504,13 +504,13 @@ extension VaultSession {
             vaultID: id, accountID: account.accountID, deviceID: account.deviceID,
             deletion: SignedObject(signature: signature, envelope: Self.deletionMarker))
         tombstone.version = max(tombstone.version, try Self.version(replacing: existing))
-        // Conditional on every version just counted, so an edit that lands in between fails the whole deletion.
+        // Conditional on every row just counted, so an edit that lands in between fails the whole deletion.
         // The items' synced scan results go with them (§13.9).
         let scanStatus = try await store.records(in: id, kind: .scanStatus).map(\.key)
         try await writer(for: account).commit(
             StoreChange(
                 upserts: [tombstone], deletions: scanStatus,
-                conditionalDeletions: Dictionary(uniqueKeysWithValues: rows.map { ($0.key, $0.version) })))
+                conditionalDeletions: rows))
     }
 
     /// An item as the person sees it. Whatever a vault's deletion left in it — an item, or an edit, its author had
@@ -534,6 +534,19 @@ extension VaultSession {
     }
 
     func items(inVaults vaultIDs: [UUID]) async throws -> ItemListing {
+        let (opened, unreadable) = try await openedItems(inVaults: vaultIDs)
+        let items = opened.map(\.item).sorted {
+            let order = $0.title.localizedStandardCompare($1.title)
+            return order == .orderedSame ? $0.id.uuidString < $1.id.uuidString : order == .orderedAscending
+        }
+        return ItemListing(items: items, unreadable: unreadable)
+    }
+
+    /// Every item of these vaults as the person sees it, each with the row it was opened from, and the IDs of those
+    /// that could not be opened.
+    func openedItems(inVaults vaultIDs: [UUID]) async throws
+        -> (opened: [(item: Item, row: StoredRecord)], unreadable: [UUID])
+    {
         let epoch = lockEpoch
         _ = try requireKeys()
         guard let account = try await loadAccount() else { throw VaultError.noAccount }
@@ -543,20 +556,17 @@ extension VaultSession {
             rows += try await store.records(in: vaultID, kind: .item)
         }
         let keys = try requireKeys(since: epoch)
-        var listing = ItemListing(items: [], unreadable: [])
+        var opened: [(item: Item, row: StoredRecord)] = []
+        var unreadable: [UUID] = []
         for row in rows {
             do {
-                listing.items.append(
-                    Self.presented(try openItem(row, keys: keys), inDeletedVault: deleted.contains(row.vaultID)))
+                let item = try openItem(row, keys: keys)
+                opened.append((Self.presented(item, inDeletedVault: deleted.contains(row.vaultID)), row))
             } catch {
-                listing.unreadable.append(row.recordID)
+                unreadable.append(row.recordID)
             }
         }
-        listing.items.sort {
-            let order = $0.title.localizedStandardCompare($1.title)
-            return order == .orderedSame ? $0.id.uuidString < $1.id.uuidString : order == .orderedAscending
-        }
-        return listing
+        return (opened, unreadable)
     }
 
     /// Copies an item into another vault of the account, as a new item with its own ID. The original is untouched.
@@ -707,7 +717,7 @@ extension VaultSession {
                 trashed, previous: original, previousOrigin: Self.origin(originalRow), revision: revision)
             let row = try sealItem(trashed, vaultKey: originalKey, account: account)
             change.upserts.append(row)
-            change.expectations[row.key] = .version(originalRow.version)
+            change.expectations[row.key] = .row(originalRow)
             trashedRow = row
         }
         try await writer(for: account).commit(change)
@@ -718,7 +728,7 @@ extension VaultSession {
             // The move is done and committed. This completes it; if it fails, the original is in the trash.
             let scanStatus = (try? await scanStatusKeys(of: [trashedRow.recordID])) ?? []
             try? await writer(for: account).commit(
-                StoreChange(deletions: scanStatus, conditionalDeletions: [trashedRow.key: trashedRow.version]))
+                StoreChange(deletions: scanStatus, conditionalDeletions: [trashedRow]))
         }
         return created
     }

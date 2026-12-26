@@ -939,7 +939,7 @@ extension VaultSession {
         metadata.writtenBy = writtenBy
         let row = try sealMetadata(metadata, vaultKey: vaultKey, account: account)
         try await store.commit(
-            StoreChange(upserts: [row], expectations: [key: existing.map { .version($0.version) } ?? .absent]))
+            StoreChange(upserts: [row], expectations: [key: .asRead(existing)]))
     }
 
     func maximumVersionJumpForTest() -> UInt64? {

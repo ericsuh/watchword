@@ -37,14 +37,16 @@ struct TwoDevices {
 
     static let secondID = UUID(uuid: (0xD0, 0, 0, 0, 0, 0, 0x40, 0, 0x80, 0, 0, 0, 0, 0, 0, 0xB2))
 
-    static func make(firstConfiguration: SyncConfiguration? = nil) async throws -> TwoDevices {
+    static func make(
+        firstConfiguration: SyncConfiguration? = nil, store: any RecordStore = InMemoryRecordStore()
+    ) async throws -> TwoDevices {
         let transport = InMemorySyncTransport()
         let settings =
             firstConfiguration.map {
                 SyncSettings(state: InMemorySyncStateStore(), transport: transport, configuration: $0)
             }
             ?? SyncSettings(state: InMemorySyncStateStore(), transport: transport)
-        let first = TestVault(sync: settings, seed: 71, deviceName: "Pat's Mac")
+        let first = TestVault(store: store, sync: settings, seed: 71, deviceName: "Pat's Mac")
         try await first.createAccount()
         let second = try await first.enrolledDevice(deviceID: secondID, over: transport, name: "Pat's iPad")
         try await second.session.unlock(password: TestVault.password)
@@ -110,7 +112,7 @@ actor ConflictingStore: RecordStore {
     }
 
     func commit(_ change: StoreChange) async throws {
-        if refuses, let key = change.conditionalDeletions.keys.first {
+        if refuses, let key = change.conditionalDeletions.first?.key {
             refuses = false
             throw RecordStoreError.versionConflict(recordID: key.recordID)
         }

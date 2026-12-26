@@ -10,41 +10,70 @@ import WatchwordTestSupport
 @testable import WatchwordKit
 @testable import WatchwordPresentation
 
-/// Runs a hook before the nth read of one item's row, counted from `arm`: what an actor's other work can do while one
-/// of its calls waits for the store.
+/// Runs a hook before the nth read of one record's row, an item's unless told otherwise, counted from `arm`: what an
+/// actor's other work can do while one of its calls waits for the store.
 actor ItemReadHookStore: RecordStore {
-    let base = InMemoryRecordStore()
+    /// The `n`th read of the row since it was armed, whatever call of the store comes next after that read, or the
+    /// commit that writes or deletes the row.
+    enum Moment: Sendable, Equatable {
+        case read(Int)
+        case after(Int)
+        case commit
+    }
+
+    let base: InMemoryRecordStore
     private(set) var reads = 0
-    private var target: UUID?
-    private var hook: (read: Int, run: @Sendable () async throws -> Void)?
+    private var target: RecordKey?
+    private var hook: (moment: Moment, run: @Sendable () async throws -> Void)?
     /// What the hook threw: a hook that failed changed nothing, and the test would pass for the wrong reason.
     private(set) var failure: (any Error)?
     private(set) var ran = false
 
-    func arm(_ id: UUID, atRead read: Int? = nil, _ run: @escaping @Sendable () async throws -> Void = {}) {
-        (target, reads, ran, failure) = (id, 0, false, nil)
-        hook = read.map { ($0, run) }
+    init(base: InMemoryRecordStore = InMemoryRecordStore()) {
+        self.base = base
     }
 
-    func loadAccount() async throws -> AccountRecord? { await base.loadAccount() }
+    func arm(
+        _ id: UUID, kind: EnvelopeKind = .item, at moment: Moment? = nil,
+        _ run: @escaping @Sendable () async throws -> Void = {}
+    ) {
+        (target, reads, ran, failure) = (RecordKey(recordID: id, kind: kind), 0, false, nil)
+        hook = moment.map { ($0, run) }
+    }
+
+    private func reach(_ moment: Moment) async {
+        guard let due = hook, due.moment == moment else { return }
+        hook = nil
+        ran = true
+        do { try await due.run() } catch { failure = error }
+    }
+
+    func loadAccount() async throws -> AccountRecord? {
+        await reach(.after(reads))
+        return await base.loadAccount()
+    }
 
     func record(_ key: RecordKey) async throws -> StoredRecord? {
-        if key.kind == .item, key.recordID == target {
+        await reach(.after(reads))
+        if key == target {
             reads += 1
-            if let due = hook, due.read == reads {
-                hook = nil
-                ran = true
-                do { try await due.run() } catch { failure = error }
-            }
+            await reach(.read(reads))
         }
         return await base.record(key)
     }
 
     func records(in vaultID: UUID, kind: EnvelopeKind) async throws -> [StoredRecord] {
-        await base.records(in: vaultID, kind: kind)
+        await reach(.after(reads))
+        return await base.records(in: vaultID, kind: kind)
     }
 
-    func commit(_ change: StoreChange) async throws { try await base.commit(change) }
+    func commit(_ change: StoreChange) async throws {
+        await reach(.after(reads))
+        let written = change.upserts.map(\.key) + change.conditionalDeletions.map(\.key)
+        if let target, written.contains(target) { await reach(.commit) }
+        try await base.commit(change)
+    }
+
     func eraseAll() async throws { await base.eraseAll() }
 
     /// Puts `row` in the place of the one held, whatever their versions, as a shared vault's take-out and the replay
@@ -103,21 +132,21 @@ extension AdversarialAccountScreenTests {
         await plain.trash.deletePermanently(try #require(plain.trash.rows.first))
         #expect(plain.trash.errorMessage == nil && plain.trash.rows.isEmpty)
         let reads = await plain.store.reads
-        #expect(reads >= 2, "the comparison, and the deletion's own record of what it covers")
+        #expect(reads == 1, "the comparison, on the row the deletion then names")
 
-        for read in 1...reads {
+        for moment in (1...reads).map(ItemReadHookStore.Moment.read) + [.commit] {
             let f = try await Unseen.make()
             let session = f.a.session
-            await f.store.arm(f.itemID, atRead: read) { _ = try await session.sync() }
+            await f.store.arm(f.itemID, at: moment) { _ = try await session.sync() }
             await f.trash.deletePermanently(try #require(f.trash.rows.first))
             #expect(await f.store.ran)
             #expect(await f.store.failure == nil)
-            #expect(f.trash.errorMessage == TrashModel.changedMessage, "at read \(read)")
+            #expect(f.trash.errorMessage == TrashModel.changedMessage, "at \(moment)")
             #expect(f.trash.rows.map(\.fate) == [.changedElsewhere], "listed again, as it is now")
             for session in [f.a.session, f.b.session, f.a.session] { try await session.sync() }
             for device in [f.a, f.b] {
                 let kept = try await device.session.item(id: f.itemID)
-                #expect(kept.notes == Unseen.note, "the edit was erased with the item, at read \(read)")
+                #expect(kept.notes == Unseen.note, "the edit was erased with the item, at \(moment)")
             }
 
             // The next answer is about what the person sees now, and counts everywhere.
@@ -135,7 +164,7 @@ extension AdversarialAccountScreenTests {
     /// the commit names is the row that was compared.
     @Test("another device's version with the same number is not the one that was shown")
     func sameNumberOtherVersion() async throws {
-        for read in 0...2 {
+        for moment in [nil, .read(1), .commit] as [ItemReadHookStore.Moment?] {
             let f = try await Unseen.make()
             // Both write twice from what both hold, so both arrive at the same number.
             for session in [f.a.session, f.b.session, f.a.session] { try await session.sync() }
@@ -154,14 +183,14 @@ extension AdversarialAccountScreenTests {
             try #require(own.version == other.version && own.deviceID != other.deviceID)
 
             let store = f.store
-            if read == 0 {
-                try await store.replace(with: other)
+            if let moment {
+                await store.arm(f.itemID, at: moment) { try await store.replace(with: other) }
             } else {
-                await store.arm(f.itemID, atRead: read) { try await store.replace(with: other) }
+                try await store.replace(with: other)
             }
             let row = try #require(f.trash.rows.first)
             await f.trash.deletePermanently(row)
-            #expect(f.trash.errorMessage == TrashModel.changedMessage, "at read \(read)")
+            #expect(f.trash.errorMessage == TrashModel.changedMessage, "at \(String(describing: moment))")
             #expect(try await f.a.session.item(id: f.itemID).notes == "written there, and not seen here")
             await f.trash.restore(row)
             #expect(f.trash.errorMessage == TrashModel.changedMessage)

@@ -595,7 +595,8 @@ struct VaultsSyncTests {
         #expect(try await a.item(id: item.id).hasConflicts)
         // Once the person has chosen, it moves.
         let other = try #require(conflicted.conflicts[.title]?.first?.value)
-        try await a.resolveConflict(itemID: item.id, group: .title, choosing: other)
+        try await a.resolveConflict(
+            itemID: item.id, group: .title, choosing: other, expecting: ShownItemVersion(conflicted))
         let moved = try await a.move(itemID: item.id, to: work.id)
         #expect(.title(moved.title) == other)
     }

@@ -100,7 +100,8 @@ struct VaultSyncTests {
         #expect(held == ["Public Library", "City Library"])
 
         let other = try #require(a.conflicts[.title]?.first?.value)
-        let resolved = try await pair.a.session.resolveConflict(itemID: item.id, group: .title, choosing: other)
+        let resolved = try await pair.a.session.resolveConflict(
+            itemID: item.id, group: .title, choosing: other, expecting: ShownItemVersion(a))
         #expect(!resolved.hasConflicts)
         try await pair.exchange()
         let settled = try await pair.b.session.item(id: item.id)
@@ -113,7 +114,8 @@ struct VaultSyncTests {
         let pair = try await SyncPair.make()
         let item = try await pair.a.session.save(login(pair.vaultID, title: "Library"))
         await #expect(throws: VaultError.conflictValueNotHeld) {
-            try await pair.a.session.resolveConflict(itemID: item.id, group: .title, choosing: .title("Elsewhere"))
+            try await pair.a.session.resolveConflict(
+                itemID: item.id, group: .title, choosing: .title("Elsewhere"), expecting: ShownItemVersion(item))
         }
     }
 

@@ -22,7 +22,7 @@ extension AdversarialSharedVaultTests {
         await Self.eraseSharingState(owner.state, vaultID: vaultID)
         for row in try await owner.vault.store.records(in: owner.accountID, kind: .vaultDirectory)
         where row.envelope.first == VaultSession.sharedMarkerTag {
-            try await owner.vault.store.commit(StoreChange(conditionalDeletions: [row.key: row.version]))
+            try await owner.vault.store.commit(StoreChange(conditionalDeletions: [row]))
         }
         let view = WithholdingTransport(base: household.transport)
         let markers = AccountObjectLocation.vaultsPrefix(owner.accountID) + "\(vaultID.uuidString)/shared/"

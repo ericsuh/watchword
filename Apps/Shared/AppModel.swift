@@ -37,6 +37,8 @@ final class AppModel {
     private(set) var lastSync: SyncSummary?
     /// The unlock screen's fields and what it says; `nil` only where there is no session.
     private(set) var unlocking: UnlockModel?
+    /// Trashing, archiving and choosing between conflicting values, and what the item's screen says when one is refused.
+    private(set) var decisions: ItemDecisionModel?
     /// Runs the breach scan between an unlock and the next lock (docs/02-architecture.md §13.8); `nil` where the
     /// session has no hygiene settings.
     let breachChecks: BreachCheckDriver?
@@ -77,6 +79,8 @@ final class AppModel {
         private(set) var uiTestAutoFill: UITestAutoFill?
         /// The last invitation the app issued, for the hook that has the other person accept it.
         var uiTestInvitation: Invitation?
+        /// Whether every item is to change before the next decision or save (`uiTestChangeItemsBehindNextAnswer`).
+        private var uiTestChangesItems = false
         /// The last archive the app exported, for the restore screen's UI-test source.
         var uiTestArchive: [UInt8]?
     #endif
@@ -110,6 +114,7 @@ final class AppModel {
         // round 11, Z188).
         lockSignal.register(self)
         unlocking = screenContext.map { UnlockModel(context: $0, privacy: privacy) }
+        decisions = screenContext.map { ItemDecisionModel(context: $0) { [weak self] in try await self?.reload() } }
     }
 
     private var monitoring = false
@@ -225,7 +230,7 @@ final class AppModel {
         guard let session else { return }
         await perform {
             try await session.confirmEmergencyKitSaved()
-            try await self.reload()
+            try await readingAgain { try await self.reload() }
         }
     }
 
@@ -344,32 +349,37 @@ final class AppModel {
 
     /// Saves through the editor's model, which turns the session's refusal of a look-alike host into the questions
     /// the editor shows (PRD F11.7; `ItemEditorModel`). `false` when nothing was written: an error is in
-    /// `errorMessage`, or `editor.prompts` is waiting for the person.
+    /// `editor.errorMessage`, or `editor.prompts` is waiting for the person.
     func save(_ item: Item, with editor: ItemEditorModel, confirmed: Bool = false) async -> Bool {
         isWorking = true
         defer { isWorking = false }
+        #if DEBUG
+            await uiTestChangeItemsIfAsked()
+        #endif
         let stored = confirmed ? await editor.confirmAndSave() : await editor.save(item)
-        errorMessage = editor.errorMessage
-        guard stored != nil else { return false }
-        await perform { try await self.reload() }
+        errorMessage = nil
+        guard stored != nil else {
+            // Refused, perhaps because the item changed: the list, and the editor when it is opened again, show it as
+            // it is now. The editor says why itself: said here, it would turn up on the next screen that has an error.
+            if editor.errorMessage != nil { try? await reload() }
+            return false
+        }
+        decisions?.left(item.id)
+        await perform { try await readingAgain { try await self.reload() } }
         return true
     }
 
-    func trash(_ item: Item) async {
-        guard let session else { return }
-        await perform {
-            try await session.trash(id: item.id)
-            try await self.reload()
-        }
+    /// What the person decides on an item's screen, and what is said of it there (`ItemDecisionModel.notice(about:)`).
+    func decide(_ decision: @MainActor (ItemDecisionModel) async throws -> Void) async {
+        guard let decisions else { return }
+        #if DEBUG
+            await uiTestChangeItemsIfAsked()
+        #endif
+        await perform { try await decision(decisions) }
     }
 
-    /// PRD F1.5. An archived item stays in the list, marked, and out of AutoFill and the security report.
-    func setArchived(_ archived: Bool, _ item: Item) async {
-        guard let session else { return }
-        await perform {
-            try await session.setArchived(archived, id: item.id)
-            try await self.reload()
-        }
+    func mayDecide(on item: Item) -> Bool {
+        decisions?.mayDecide(on: item) ?? false
     }
 
     // MARK: Sync (PRD F7)
@@ -390,14 +400,18 @@ final class AppModel {
         // With the session's own count, which moves in `lock()` itself (review of round 11, Z188).
         let mark = await lockSignal.mark(session)
         await perform {
-            let report = try await session.syncAll()
-            let devices = (try? await session.devices()) ?? []
-            let names = Dictionary(
-                devices.map { ($0.id, DeviceRow.reference($0)) }, uniquingKeysWith: { first, _ in first })
-            let summary = await SyncSummary.loading(report, deviceNames: names, from: session)
-            guard await self.lockSignal.unchanged(since: mark, in: session) else { return }
-            self.lastSync = summary
-            if self.phase == .unlocked { try await self.reload() }
+            // A sync that threw may have merged first: the items are read again either way (Z282).
+            try await doing {
+                let report = try await session.syncAll()
+                let devices = (try? await session.devices()) ?? []
+                let names = Dictionary(
+                    devices.map { ($0.id, DeviceRow.reference($0)) }, uniquingKeysWith: { first, _ in first })
+                let summary = await SyncSummary.loading(report, deviceNames: names, from: session)
+                guard await self.lockSignal.unchanged(since: mark, in: session) else { return }
+                self.lastSync = summary
+            } thenReading: {
+                if self.phase == .unlocked { try await self.reload() }
+            }
         }
     }
 
@@ -407,15 +421,6 @@ final class AppModel {
         guard let session, let summary = lastSync else { return }
         await perform { try await summary.perform(action, using: session) }
         await syncNow()
-    }
-
-    /// The person's choice between conflicting values (PRD F7.6); the values not chosen are discarded.
-    func resolveConflict(_ item: Item, group: ItemGroup, choosing value: ItemGroupValue) async {
-        guard let session else { return }
-        await perform {
-            try await session.resolveConflict(itemID: item.id, group: group, choosing: value)
-            try await self.reload()
-        }
     }
 
     #if DEBUG
@@ -448,6 +453,28 @@ final class AppModel {
             let done = "The other device made an implausible edit."
             await onOtherDevice(AccessibilityID.Debug.peerImplausible, done) { peer, kit in
                 try await peer.makeImplausibleEdit(kit: kit)
+            }
+        }
+
+        /// Has every item change behind the screen that asks for the next decision or save, as a sync that ended
+        /// meanwhile would: the screen's next answer is then about a version that is gone.
+        func uiTestChangeItemsBehindNextAnswer() async {
+            let done = "Every item changes before the next decision or save."
+            await runHook(AccessibilityID.Debug.changeBehind, done: done) { _ in
+                self.uiTestChangesItems = true
+            }
+        }
+
+        private func uiTestChangeItemsIfAsked() async {
+            guard uiTestChangesItems, let session else { return }
+            uiTestChangesItems = false
+            do {
+                for var item in try await session.items().items where !item.isTrashed {
+                    item.notes += "changed meanwhile"
+                    try await session.save(item)
+                }
+            } catch {
+                assertionFailure("the items did not change: \(error)")
             }
         }
 

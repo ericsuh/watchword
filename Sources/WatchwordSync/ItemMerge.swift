@@ -148,10 +148,10 @@ public enum ItemMerge {
     }
 
     /// Resolves a conflict by the person's explicit choice: `group` takes `value` (the one shown or one of the
-    /// conflicting ones), written by `revision` — the result is that version, ready to seal — superseding every value
-    /// the item holds for the group. The person chose, so the values not chosen are discarded (PRD F7.7), as are any
-    /// earlier ones retained for the group; `Item.discards` records what the person had before them, so the discard
-    /// holds when a copy that still has those values is merged in.
+    /// conflicting ones; for the Trash, the date of the choice, Z288), written by `revision` — the result is that
+    /// version, ready to seal — superseding every value the item holds for the group. The person chose, so the values
+    /// not chosen are discarded (PRD F7.7), as are any earlier ones retained for the group; `Item.discards` records
+    /// what the person had before them, so the discard holds when a copy that still has those values is merged in.
     ///
     /// A `value` that does not belong to `group` changes nothing but the version.
     public static func resolve(

@@ -80,7 +80,7 @@ public actor FakeCredentialVault: CredentialVault {
 
     @discardableResult
     public func saveCredentialItem(
-        _ item: Item, replacingVersion: UInt64?, confirmingHosts: Set<String>
+        _ item: Item, replacing old: Item?, confirmingHosts: Set<String>
     ) async throws -> Item {
         try requireUnlocked()
         if let error = nextSaveError {
@@ -97,7 +97,9 @@ public actor FakeCredentialVault: CredentialVault {
         let now = await clock.now()
         try requireUnlocked()
         let existing = stored[item.id]
-        guard existing?.version == replacingVersion else { throw CredentialVaultError.versionConflict(item.id) }
+        guard existing?.id == old?.id, existing?.version == old?.version, existing?.clock == old?.clock else {
+            throw CredentialVaultError.versionConflict(item.id)
+        }
         var saved = item
         saved.modifiedAt = now
         if let existing {
