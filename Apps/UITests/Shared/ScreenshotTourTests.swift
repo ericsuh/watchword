@@ -8,7 +8,7 @@ import XCTest
 /// The tour is one test per flow, its parts, each from a launch of its own, in the order the screens are numbered
 /// (XCTest runs a class's tests in the order of their names, and each part's two-digit number keeps that order
 /// numeric; `app:screenshots` orders the parts by the number in their indexes, whatever order they ran in): the item
-/// flows, the lock and the conflict; the quarantine; vaults, sharing and the invitation; the full codes; joining the
+/// flows and the lock; the conflict and the quarantine; vaults, sharing and the invitation; the full codes; joining the
 /// other person's vault; the security report; import; export, backup and restore; a password changed elsewhere and the
 /// device removed for it; the AutoFill extension's screen; and the Trash and a restored device's unlock. One test once
 /// went through all but the last two in one launch, and on the iOS legs it took 43 to 79 % of its 1800-second allowance (and the sharing test, the same flows in
@@ -57,10 +57,10 @@ final class ScreenshotTourTests: XCTestCase {
         return app
     }
 
-    /// Onboarding, the Emergency Kit, two items, the trash, a lock with a wrong password, Settings, and an item renamed
-    /// on two devices with both names offered (PRD F1, F7.6).
+    /// Onboarding, the Emergency Kit, two items, the trash, a lock with a wrong password, and Settings
+    /// (PRD F1).
     @MainActor
-    func testTour01ItemsLockAndConflict() throws {
+    func testTour01ItemsAndLock() throws {
         Screens.begin(part: 1, of: Self.parts)
         let password = OnboardingAndUnlockTests.password
         let app = XCUIApplication()
@@ -175,24 +175,49 @@ final class ScreenshotTourTests: XCTestCase {
         unlock.enterText(password + "\n")
         XCTAssertTrue(app.itemRow("Library").appears(within: 15), app.debugDescription)
 
-        step("settings and the conflict")
+        step("settings")
         // Settings. A --uitest launch adds the section that drives the other device; a release build has none.
         app.openSettings()
         Screens.capture("settings", in: app, showing: "Settings, with the UI-test section that drives the other device")
 
+        Screens.attachIndex()
+    }
+
+    /// What the other device wrote meanwhile: an item that changed while it was edited here, one renamed on both devices
+    /// with both names offered, and a version far above anything seen, held aside and listed (PRD F7.6, F7.7; U5).
+    @MainActor
+    func testTour02ConflictAndQuarantine() throws {
+        let app = launchedPart(2)
+        app.startNewItem(title: "Library")
+        app.tapWhenEnabled("edit.generate", at: .either)
+        app.saveItem("Library")
+
+        step("the conflict")
         // The item is published, renamed on the other device, and renamed here before this device has seen that.
+        app.openSettings()
         app.syncNow()
         // The launch's first peer hook also enrols the other device and syncs it twice: 30 s, as SyncConflictTests'
         // first (review of PR #32, round 8).
         app.runPeerHook(AccessibilityID.Debug.peerRename, expecting: "Renamed", finishWithin: 30)
+        app.runHook(AccessibilityID.Debug.changeBehind, at: .either, expecting: "Every item changes before")
         app.closeSettings()
         app.itemRow("Library").firstMatch.click()
+        let title = app.textFields["edit.title"]
         let edit = app.buttons["detail.edit"].firstMatch
         XCTAssertTrue(edit.appears(within: 10), app.debugDescription)
         edit.click()
         XCTAssertTrue(title.appears(within: 10), app.debugDescription)
-        title.click()
+        // Before the name is typed: on an iPhone the keyboard then covers the button.
+        app.tapWhenEnabled("edit.generate", at: .either)
+        app.reveal("edit.title", as: .textField, at: .top).click()
         title.clearAndType("Library here")
+        app.buttons["edit.save"].click()
+        // Changed meanwhile, its password too: the name is in the form, and the password is asked about (PRD F7.7).
+        app.reveal(AccessibilityID.Edit.reopened, at: .top)
+        XCTAssertTrue(
+            app.buttons[AccessibilityID.Edit.unapplied("use", 0)].firstMatch.appears(within: 10), app.debugDescription)
+        Screens.capture("item-edit-reopened", in: app, showing: "An item that changed while it was edited")
+        app.tapWhenEnabled(AccessibilityID.Edit.unapplied("use", 0), at: .top)
         app.buttons["edit.save"].click()
         XCTAssertTrue(title.disappears(within: 10), "the editor is still open")
 
@@ -217,20 +242,11 @@ final class ScreenshotTourTests: XCTestCase {
             app.element("detail.conflicts").disappears(within: 10),
             "the conflict is still shown")
 
-        Screens.attachIndex()
-    }
-
-    /// A version the other device wrote far above anything seen, held aside and listed (PRD F7.7; U5): the other
-    /// device writes into the Personal vault, as in `QuarantineTests`.
-    @MainActor
-    func testTour02Quarantine() throws {
-        let app = launchedPart(2)
-        app.addItem(title: "Library")
-        app.openSettings()
-        app.syncNow()
+        // Last: whatever the other device writes after it is held aside too.
         step("the quarantine")
-        // The launch's first peer hook, so it also enrols the other device: 30 s, as part 1's.
-        app.runPeerHook(AccessibilityID.Debug.peerImplausible, expecting: "implausible edit", finishWithin: 30)
+        app.backToList()
+        app.openSettings()
+        app.runPeerHook(AccessibilityID.Debug.peerImplausible, expecting: "implausible edit")
         app.syncNow(expecting: "held for review")
         app.openScreen(AccessibilityID.Settings.quarantine)
         XCTAssertTrue(
@@ -505,7 +521,7 @@ final class ScreenshotTourTests: XCTestCase {
         app.openSettings()
         app.syncNow(expecting: ".")
         step("the password changed elsewhere")
-        // The launch's first peer hook, so it also enrols the other device: 30 s, as part 1's.
+        // The launch's first peer hook, so it also enrols the other device: 30 s, as part 2's.
         app.runPeerHook(AccessibilityID.Debug.peerPassword, expecting: "password was changed", finishWithin: 30)
         app.syncNow(expecting: "new account password")
         app.waitForText("changed on another device", in: AccessibilityID.Settings.syncNotice)

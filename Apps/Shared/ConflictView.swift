@@ -52,6 +52,33 @@ struct ConflictSection: View {
     }
 }
 
+/// One of several values of the same part, and what tells it from the others.
+struct ChoiceText: View {
+    let choice: ConflictDisplay.Choice
+    let isShown: Bool
+    let identifier: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            if choice.isHidden(revealed: isShown) {
+                Text(ConflictDisplay.hidden).accessibilityLabel("Hidden")
+                    .accessibilityIdentifier("\(identifier).value")
+            } else {
+                Text(verbatim: choice.text(revealed: isShown))
+                    .textSelection(.disabled)
+                    .accessibilityIdentifier("\(identifier).value")
+            }
+            if let code = choice.oneTimeCode, code.problem == nil {
+                LiveCodeText(code: code, isShown: isShown, identifier: "\(identifier).code")
+            }
+            ForEach(Array(choice.details.enumerated()), id: \.offset) { _, detail in
+                Text(verbatim: detail).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
 private struct ConflictChoiceRow: View {
     @Environment(AppModel.self) private var model
     let item: Item
@@ -62,18 +89,7 @@ private struct ConflictChoiceRow: View {
     var body: some View {
         let identifier = "conflict.\(conflict.name).\(choice.id)"
         FieldControls {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(verbatim: choice.text(revealed: isShown))
-                    .textSelection(.disabled)
-                    .accessibilityIdentifier("\(identifier).value")
-                if let code = choice.oneTimeCode, code.problem == nil {
-                    LiveCodeText(code: code, isShown: isShown, identifier: "\(identifier).code")
-                }
-                ForEach(Array(choice.details.enumerated()), id: \.offset) { _, detail in
-                    Text(verbatim: detail).font(.caption).foregroundStyle(.secondary)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            ChoiceText(choice: choice, isShown: isShown, identifier: identifier)
             Button(choice.id == 0 ? "Keep shown" : "Keep this") {
                 Task {
                     await model.decide {

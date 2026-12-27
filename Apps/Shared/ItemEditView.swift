@@ -21,11 +21,15 @@ struct ItemEditView: View {
                 // Nothing once the vault locked: the draft went with the keys.
                 if let form = editor.form { sections(form) }
             }
+            // Opened again on another version, it is another form: nothing shown, named or in focus stays, and it
+            // starts at its top, where it says why.
+            .id(editor.form?.opening)
             .disabled(!editor.mayEdit)
             .modifier(FieldRemovalDialog(editor: editor))
             .formStyle(.grouped)
             .safeAreaInset(edge: .bottom) { EditorNotice(text: editor.notice) }
             .modifier(DiscardQuestion(editor: editor) { dismiss() })
+            .modifier(LeaveOutQuestion(editor: editor) { Task { await save(leavingOut: true) } })
             .navigationTitle(title)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -34,7 +38,7 @@ struct ItemEditView: View {
                         .accessibilityIdentifier(AccessibilityID.Edit.cancel)
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") { Task { await save(confirmed: false) } }
+                    Button("Save") { Task { await save() } }
                         .disabled(!editor.maySave || model.isWorking)
                         .accessibilityIdentifier("edit.save")
                 }
@@ -68,7 +72,11 @@ struct ItemEditView: View {
     }
 
     @ViewBuilder private func sections(_ form: ItemEditorForm) -> some View {
-        if let ending = editor.ending { EndedEditorSection(ending: ending, typed: form.typed) }
+        if let ending = editor.ending {
+            EndedEditorSection(ending: ending, typed: form.typed)
+        } else if let message = form.reopenedMessage {
+            ReopenedEditorSection(editor: editor, message: message, changes: form.unappliedDisplays)
+        }
         Section {
             EditorVaultLabel(vaultID: form.vaultID)
             EditorTitleField(editor: editor, form: form)
@@ -84,30 +92,34 @@ struct ItemEditView: View {
         return Binding(get: { editor.isAwaitingConfirmation }, set: { if !$0 { editor.cancelConfirmation() } })
     }
 
-    private func save(confirmed: Bool) async {
-        if await model.save(with: editor, confirmed: confirmed) {
+    private func save(confirmed: Bool = false, leavingOut: Bool = false) async {
+        if await model.save(with: editor, confirmed: confirmed, leavingOut: leavingOut) {
             dismiss()
-        } else if let notice = editor.notice {
+        } else if !editor.isAskingToLeaveOut, let notice = editor.notice {
+            // The line under the form, to someone who does not see it: the focus stays on Save, and nothing else would
+            // say that it did nothing.
             announce(notice)
         }
     }
+}
 
-    /// The line under the form, to someone who does not see it: the focus stays on Save, and nothing else would say
-    /// that it did nothing. Before anything else that is to be read, such as Save being offered again.
-    private func announce(_ notice: String) {
-        var said = AttributedString(notice)
-        said.accessibilitySpeechAnnouncementPriority = .high
-        AccessibilityNotification.Announcement(said).post()
-    }
+/// Said before anything else that is to be read, such as Save being offered again.
+@MainActor
+private func announce(_ notice: String) {
+    var said = AttributedString(notice)
+    said.accessibilitySpeechAnnouncementPriority = .high
+    AccessibilityNotification.Announcement(said).post()
 }
 
 extension ItemEditorModel {
     /// A part of the form, for a control. The form is gone after a lock, and a control still on its way out then reads
-    /// `fallback` and writes nothing.
+    /// `fallback` and writes nothing. Nor does one of a form that was opened again since (`change`).
     func binding<Value: Sendable>(
         _ part: WritableKeyPath<ItemEditorForm, Value> & Sendable, or fallback: Value
     ) -> Binding<Value> {
-        Binding(get: { self.form?[keyPath: part] ?? fallback }, set: { self.form?[keyPath: part] = $0 })
+        let opening = form?.opening
+        return Binding(
+            get: { self.form?[keyPath: part] ?? fallback }, set: { self.change(part, to: $0, inForm: opening) })
     }
 
     /// A text of one row.
@@ -170,6 +182,33 @@ private struct DiscardQuestion: ViewModifier {
     private var isPresented: Binding<Bool> {
         let editor = editor
         return Binding(get: { editor.isAskingToDiscard }, set: { if !$0 { editor.keepEditing() } })
+    }
+}
+
+/// Asked before the item is saved without what it could not take. The save starts once this is no longer asked, which
+/// SwiftUI says by its binding, set when a button is pressed
+/// (https://developer.apple.com/documentation/swiftui/view/alert(_:ispresented:actions:message:)): the save can ask
+/// about a website, and the two are never asked at once. Whether this one has left the screen by then is not
+/// documented; the UI test of a refused edit answers both in turn.
+private struct LeaveOutQuestion: ViewModifier {
+    let editor: ItemEditorModel
+    let save: () -> Void
+
+    func body(content: Content) -> some View {
+        content.alert(editor.leaveOutTitle, isPresented: isPresented) {
+            Button(editor.leaveOutButton, role: .destructive) { editor.acceptLeavingOut() }
+            Button("Keep Editing", role: .cancel) {}
+        } message: {
+            Text(ItemEditorModel.leaveOutMessage)
+        }
+        .onChange(of: editor.mayLeaveOut) { _, mayLeaveOut in
+            if mayLeaveOut { save() }
+        }
+    }
+
+    private var isPresented: Binding<Bool> {
+        let editor = editor
+        return Binding(get: { editor.isAskingToLeaveOut }, set: { if !$0 { editor.keepEditing() } })
     }
 }
 
@@ -289,6 +328,91 @@ private struct EditorNotesSection: View {
                 .disabled(form.isInConflict(.excludedFromSuggestions))
             if form.isInConflict(.excludedFromSuggestions) {
                 ConflictNotice(identifier: AccessibilityID.Edit.conflict("suggestions"))
+            }
+        }
+    }
+}
+
+/// The item was changed elsewhere, and the form shows it as it is now: it says so first, and lists what the person
+/// changed that it could not take, beside what the item has there. What each says and offers is `UnappliedDisplay`'s.
+private struct ReopenedEditorSection: View {
+    @Environment(AppModel.self) private var model
+    let editor: ItemEditorModel
+    let message: String
+    let changes: [UnappliedDisplay]
+    @State private var revealed = RevealedSecrets<UnappliedDisplay.ID>()
+    /// The long ones shown whole.
+    @State private var whole: Set<UnappliedDisplay.ID> = []
+
+    var body: some View {
+        Section {
+            Banner(text: message, systemImage: "arrow.triangle.branch")
+                .accessibilityIdentifier(AccessibilityID.Edit.reopened)
+            ForEach(Array(changes.enumerated()), id: \.element.id) { row($0.element, number: $0.offset) }
+        }
+    }
+
+    private func row(_ change: UnappliedDisplay, number: Int) -> some View {
+        let isShown = revealed.isRevealed(change.id, under: model.privacy)
+        let isLong = change.isLong(revealed: isShown)
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(verbatim: change.name).font(.headline)
+                Spacer()
+                if change.hasSecret {
+                    Button(isShown ? "Hide" : "Show") {
+                        model.recordActivity()
+                        revealed.toggle(change.id, under: model.privacy)
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(!model.privacy.mayReveal)
+                    .accessibilityLabel("\(isShown ? "Hide" : "Show") what is hidden, \(change.name)")
+                    .accessibilityIdentifier(AccessibilityID.Edit.unapplied("show", number))
+                }
+            }
+            Group {
+                value("Yours", change.yours, isShown: isShown, AccessibilityID.Edit.unapplied("yours", number))
+                value("In the item now", change.now, isShown: isShown, AccessibilityID.Edit.unapplied("now", number))
+            }
+            .lineLimit(isLong && !whole.contains(change.id) ? 6 : nil)
+            if isLong {
+                let isWhole = whole.contains(change.id)
+                Button(isWhole ? "Less" : "More") {
+                    if isWhole { whole.remove(change.id) } else { whole.insert(change.id) }
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("\(isWhole ? "Less" : "More") of \(change.name)")
+                .accessibilityIdentifier(AccessibilityID.Edit.unapplied("more", number))
+            }
+            if let note = change.note { Text(note).font(.footnote).foregroundStyle(.secondary) }
+            FieldControls(isStacked: change.actions.count + change.copies.count > 3) {
+                ForEach(change.actions, id: \.self) { action in
+                    Button(action.rawValue) {
+                        if let done = editor.apply(action, to: change.id) { announce(done) }
+                    }
+                    .accessibilityLabel("\(action.rawValue), \(change.name)")
+                    .accessibilityIdentifier(AccessibilityID.Edit.unapplied("\(action)", number))
+                }
+                ForEach(change.copies) { copy in
+                    Button(copy.id.rawValue) {
+                        model.recordActivity()
+                        Clipboard.copy(copy.text)
+                    }
+                    .accessibilityLabel("\(copy.id.rawValue), \(change.name)")
+                    .accessibilityIdentifier(AccessibilityID.Edit.unapplied("copy.\(copy.id)", number))
+                }
+            }
+            .buttonStyle(.borderless)
+        }
+    }
+
+    @ViewBuilder private func value(
+        _ whose: String, _ choice: ConflictDisplay.Choice?, isShown: Bool, _ identifier: String
+    ) -> some View {
+        if let choice {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(whose).font(.caption).foregroundStyle(.secondary)
+                ChoiceText(choice: choice, isShown: isShown, identifier: identifier)
             }
         }
     }

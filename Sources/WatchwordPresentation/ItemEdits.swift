@@ -29,10 +29,28 @@ public struct ItemEdits: Sendable, RedactedInLogs {
         case added(UUID)
     }
 
+    /// The Websites text as it was typed. What it stands for depends on the scopes the item has.
+    public struct Websites: Sendable, RedactedInLogs {
+        public var text: String
+        /// The scopes the person was shown before for hosts the item may have lost since. Named again, such a host
+        /// comes back with the reach it had, and not with the wider one of a new host.
+        var shown: [ServiceScope] = []
+
+        func scopes(over current: [ServiceScope]) -> [ServiceScope] {
+            ItemEditorModel.scopes(from: text, keeping: Self.adding(shown, to: current))
+        }
+
+        /// `scopes`, and those of `others` for hosts it does not have.
+        static func adding(_ others: [ServiceScope], to scopes: [ServiceScope]) -> [ServiceScope] {
+            let hosts = Set(scopes.map(\.host))
+            return scopes + others.filter { !hosts.contains($0.host) }
+        }
+    }
+
     public var title: String?
     public var notes: String?
     public var excludedFromSuggestions: Bool?
-    public var scopes: [ServiceScope]?
+    public var websites: Websites?
     public var addedTags: [String] = []
     public var removedTags: [String] = []
     public var fields: [FieldReference: FieldEdit] = [:]
@@ -44,7 +62,7 @@ public struct ItemEdits: Sendable, RedactedInLogs {
     public init() {}
 
     public var isEmpty: Bool {
-        title == nil && notes == nil && excludedFromSuggestions == nil && scopes == nil && addedTags.isEmpty
+        title == nil && notes == nil && excludedFromSuggestions == nil && websites == nil && addedTags.isEmpty
             && removedTags.isEmpty && fields.isEmpty && removedFields.isEmpty && addedFields.isEmpty && order == nil
     }
 
@@ -64,7 +82,7 @@ public struct ItemEdits: Sendable, RedactedInLogs {
         if let title { item.title = title }
         if let notes { item.notes = notes }
         if let excludedFromSuggestions { item.excludedFromSuggestions = excludedFromSuggestions }
-        if let scopes { item.scopes = scopes }
+        if let websites { item.scopes = websites.scopes(over: item.scopes) }
         for tag in removedTags { item.tags.remove(tag) }
         for tag in addedTags { item.tags.insert(tag) }
 
@@ -74,18 +92,21 @@ public struct ItemEdits: Sendable, RedactedInLogs {
             placed.append((.existing(reference), fields[reference].map { Self.apply($0, to: field) } ?? field))
         }
         placed += addedFields.map { (.added($0.id), $0) }
-        if let order {
-            let rank = Dictionary(order.enumerated().map { ($0.element, $0.offset) }, uniquingKeysWith: min)
-            // A field the order does not name comes last, where it was among such fields.
-            placed = placed.enumerated().sorted {
-                (rank[$0.element.place] ?? order.count, $0.offset) < (rank[$1.element.place] ?? order.count, $1.offset)
-            }.map(\.element)
-        }
+        if let order { placed = Self.arranged(placed, by: order) { $0.place } }
         item.fields = placed.map(\.field)
         return item
     }
 
-    private static func apply(_ edit: FieldEdit, to field: Field) -> Field {
+    /// `elements` in `order`. One it does not name comes last, where it was among such.
+    static func arranged<Element>(
+        _ elements: [Element], by order: [Place], place: (Element) -> Place
+    ) -> [Element] {
+        let rank = Dictionary(order.enumerated().map { ($0.element, $0.offset) }, uniquingKeysWith: min)
+        return elements.enumerated().map { (rank[place($0.element)] ?? order.count, $0.offset, $0.element) }
+            .sorted { ($0.0, $0.1) < ($1.0, $1.1) }.map(\.2)
+    }
+
+    static func apply(_ edit: FieldEdit, to field: Field) -> Field {
         var field = field
         if let label = edit.label { field.label = label }
         if let question = edit.question { field.meta[Field.questionKey] = question.isEmpty ? nil : question }

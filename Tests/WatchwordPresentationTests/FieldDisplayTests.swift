@@ -178,6 +178,8 @@ struct FieldDisplayTests {
         let password = Field(kind: .password, label: "Password", value: "secret")
         let choices = Self.conflict(password) { $0.value = "" }
         #expect(choices.map { $0.text(revealed: false) } == [ConflictDisplay.hidden, "Empty"])
+        #expect(choices.map { $0.isHidden(revealed: false) } == [true, false])
+        #expect(choices.map { $0.isHidden(revealed: true) } == [false, false])
         #expect(choices[0].text(revealed: true) == "secret")
         let display = ConflictDisplay(group: .field(password.id), values: [.field(password), .field(nil)])
         #expect(display.hasSecret && display.name == "Password")

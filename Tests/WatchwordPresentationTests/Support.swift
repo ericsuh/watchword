@@ -57,6 +57,38 @@ struct TwoDevices {
     }
 }
 
+/// A record store that has something happen just before each of the next commits: another writer, for the draft that is
+/// being saved, or a lock. Otherwise an `InMemoryRecordStore`.
+actor ChangingStore: RecordStore {
+    let base = InMemoryRecordStore()
+    private var changes: [@Sendable () async throws -> Void] = []
+    /// What a change threw: one that failed changed nothing, and the test would pass for the wrong reason.
+    private(set) var failure: (any Error)?
+    var isDone: Bool { changes.isEmpty && failure == nil }
+
+    func beforeCommits(_ changes: [@Sendable () async throws -> Void]) { self.changes = changes }
+
+    func loadAccount() async throws -> AccountRecord? { await base.loadAccount() }
+    func record(_ key: RecordKey) async throws -> StoredRecord? { await base.record(key) }
+    func records(in vaultID: UUID, kind: EnvelopeKind) async throws -> [StoredRecord] {
+        await base.records(in: vaultID, kind: kind)
+    }
+
+    func commit(_ change: StoreChange) async throws {
+        if !changes.isEmpty {
+            // Taken out first: what it does commits here too.
+            let next = changes.removeFirst()
+            let rest = changes
+            changes = []
+            do { try await next() } catch { failure = error }
+            changes = rest
+        }
+        try await base.commit(change)
+    }
+
+    func eraseAll() async throws { await base.eraseAll() }
+}
+
 /// Counts the locks a `LockSignal` reported to it.
 @MainActor
 final class LockProbe: LockSensitive {

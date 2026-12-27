@@ -92,14 +92,16 @@ private struct CopyButton: View {
 }
 
 /// A line of controls, one under another where the text is so large that beside each other they would leave the first
-/// no room. One layout that changes, so that nothing in it is made anew.
+/// no room, or where there are too many for a phone's width (`isStacked`). One layout that changes, so that nothing in
+/// it is made anew.
 struct FieldControls<Content: View>: View {
     @Environment(\.dynamicTypeSize) private var size
+    var isStacked = false
     @ViewBuilder let content: () -> Content
 
     var body: some View {
         let layout =
-            size.isAccessibilitySize
+            isStacked || size.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(spacing: 12))
         layout { content() }
     }

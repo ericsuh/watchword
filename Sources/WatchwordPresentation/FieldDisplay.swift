@@ -62,6 +62,13 @@ public enum FieldWording {
         return EnteredText.trimmed(lines.joined(separator: "\n"))
     }
 
+    /// `name` without what shows nothing at its end, so that what follows it is read right behind it.
+    static func withoutBlankEnd(_ name: String) -> String {
+        let scalars = name.unicodeScalars
+        let end = scalars.lastIndex { !isBlank($0) && !isUnseen($0) }.map(scalars.index(after:))
+        return String(scalars[..<(end ?? scalars.startIndex)])
+    }
+
     /// Whether `scalar` is drawn as an empty place. Beside white space: the Hangul fillers (which Unicode also calls
     /// ignorable), the Braille pattern without dots, two blank hieroglyphs and the musical notehead that is none.
     private static func isBlank(_ scalar: Unicode.Scalar) -> Bool {
@@ -91,6 +98,32 @@ public enum FieldWording {
     static func quoted(_ name: String) -> String {
         let scalars = name.unicodeScalars
         return scalars.count > 60 ? "“\(String(scalars.prefix(60)))…”" : "“\(name)”"
+    }
+}
+
+/// Names for fields listed together, no two of which read the same (`FieldWording.asRead`): the first of a name has it
+/// plain, and each other a number after it.
+struct FieldNames: Sendable, RedactedInLogs {
+    private var given: Set<String> = []
+    private var counts: [String: Int] = [:]
+
+    /// The names for `names`, which come after all those given before. A number that would make one of them read as
+    /// another is passed over: a field can be called "PIN 2".
+    mutating func add(_ names: [String]) -> [String] {
+        ListMeter.note(names.count)
+        let read = names.map(FieldWording.asRead)
+        let own = Set(read)
+        return zip(names, read).map { name, read in
+            if given.insert(read).inserted { return name }
+            while true {
+                counts[read, default: 1] += 1
+                let number = counts[read, default: 1]
+                let numbered = read.isEmpty ? "\(number)" : "\(read) \(number)"
+                if !own.contains(numbered), given.insert(numbered).inserted {
+                    return "\(FieldWording.withoutBlankEnd(name)) \(number)"
+                }
+            }
+        }
     }
 }
 

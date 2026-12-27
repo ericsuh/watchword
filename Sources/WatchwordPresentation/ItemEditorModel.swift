@@ -49,16 +49,19 @@ public struct HostConfirmationPrompt: Hashable, Sendable, Identifiable {
 public final class ItemEditorModel: LockSensitive {
     /// Why nothing made here can be saved any more. What was typed stays, to be copied from (`ItemEditorForm.typed`).
     public enum Ending: Hashable, Sendable {
-        /// The item is not the one this editor was opened on (Y29, Z285): a draft says it knew what the item was then.
+        /// The item is not the one this editor was opened on (Y29, Z285), and could not be read again to go on from.
         case outdated
         /// The item is not stored any more: deleted, or moved to another vault, which deletes it here. Saved, it would
         /// come back.
         case gone
+        /// The item is in the trash. Nothing is saved into it: an edit there would go with the item.
+        case trashed
 
         public var message: String {
             switch self {
             case .outdated: return ItemEditorModel.outdatedMessage
             case .gone: return ItemEditorModel.goneMessage
+            case .trashed: return ItemEditorModel.trashedMessage
             }
         }
 
@@ -69,6 +72,8 @@ public final class ItemEditorModel: LockSensitive {
                 return "Not saved: this item was changed somewhere else. The top of this screen says what to do."
             case .gone:
                 return "Not saved: this item was deleted or moved. The top of this screen says what to do."
+            case .trashed:
+                return "Not saved: this item is in the trash. The top of this screen says what to do."
             }
         }
     }
@@ -85,6 +90,15 @@ public final class ItemEditorModel: LockSensitive {
         }
     }
     private var held: ItemEditorForm?
+
+    /// Changes a part of form number `opening`, and of no other. A control of the form before can still have text to
+    /// hand over once the editor was opened again: in the new form it would replace what another device wrote.
+    public func change<Value>(
+        _ part: WritableKeyPath<ItemEditorForm, Value>, to value: Value, inForm opening: Int?
+    ) {
+        guard form?.opening == opening else { return }
+        form?[keyPath: part] = value
+    }
     /// The questions waiting for the person, with the draft they are about. Empty when nothing is waiting.
     public private(set) var prompts: [HostConfirmationPrompt] = []
     public private(set) var isWorking = false
@@ -93,7 +107,9 @@ public final class ItemEditorModel: LockSensitive {
     public var errorMessage: String?
     public private(set) var ending: Ending?
     /// Whether the rows say why they cannot be saved: from the first save they stopped, not while a key is being typed.
-    public private(set) var showsRefusals = false
+    public var showsRefusals: Bool { form.map { $0.opening == refusedOpening } ?? false }
+    /// Which form was stopped: another one starts without.
+    private var refusedOpening: Int?
 
     public var isOutdated: Bool { ending == .outdated }
 
@@ -104,6 +120,12 @@ public final class ItemEditorModel: LockSensitive {
     public nonisolated static let goneMessage =
         "Your changes were not saved. This item was deleted, or moved to another vault, after you opened it here, so "
         + "this editor cannot save them any more. Copy what you need from it, and close it with Cancel."
+    public nonisolated static let trashedMessage =
+        "Your changes were not saved. This item was moved to the trash after you opened it here. Copy what you need "
+        + "from this editor and close it with Cancel. To change the item, restore it from the trash first."
+    /// Said below the form once it was opened again on the item as it is now (`ItemEditorForm.reopened`).
+    nonisolated static let reopenedLine =
+        "Not saved yet: this item was changed somewhere else. The top of this screen says what to do."
 
     /// A field the person asked to take out: which, and what the question says. Never its value.
     public struct FieldRemoval: Hashable, Sendable {
@@ -117,6 +139,10 @@ public final class ItemEditorModel: LockSensitive {
     public private(set) var isAskingToRemove = false
     /// Whether the person is asked to give up what they changed.
     public private(set) var isAskingToDiscard = false
+    /// Whether the person is asked to save without the changes the item could not take.
+    public private(set) var isAskingToLeaveOut = false
+    /// The person's yes to that, until the save it is for.
+    private var acceptedLeavingOut = false
 
     private let context: ScreenContext
     private let noSignal = LockSignal()
@@ -137,10 +163,12 @@ public final class ItemEditorModel: LockSensitive {
         settle()
         ending = nil
         isSaved = false
-        showsRefusals = false
+        refusedOpening = nil
         removal = nil
         isAskingToRemove = false
         isAskingToDiscard = false
+        isAskingToLeaveOut = false
+        acceptedLeavingOut = false
     }
 
     /// Why the last save wrote nothing, in one line for where it is always in view: the form is longer than a screen,
@@ -177,7 +205,10 @@ public final class ItemEditorModel: LockSensitive {
         return false
     }
 
-    public func keepEditing() { isAskingToDiscard = false }
+    public func keepEditing() {
+        isAskingToDiscard = false
+        isAskingToLeaveOut = false
+    }
 
     // MARK: Taking a field out
 
@@ -189,7 +220,7 @@ public final class ItemEditorModel: LockSensitive {
             return
         }
         removal = FieldRemoval(
-            row: id, title: "Remove \(FieldWording.quoted(row.name))?",
+            row: id, title: "Remove \(FieldWording.quoted(form?.rowNames[id] ?? row.name))?",
             message: row.isNew ? "What you typed in it was never saved." : "It is removed when you save.")
         isAskingToRemove = true
     }
@@ -201,6 +232,39 @@ public final class ItemEditorModel: LockSensitive {
 
     public func cancelRemoval() { isAskingToRemove = false }
 
+    // MARK: What the item could not take
+
+    /// Does it, and says that it was done, for someone who does not see the entry go: the form is further down. `nil`
+    /// where it was not offered any more.
+    @discardableResult
+    public func apply(_ action: UnappliedDisplay.Action, to id: UnappliedDisplay.ID) -> String? {
+        guard mayEdit, let entry = form?.unappliedDisplays.first(where: { $0.id == id }),
+            entry.actions.contains(action)
+        else { return nil }
+        form?.apply(action, to: id)
+        switch action {
+        case .use: return "Your change to \(entry.name) is in the form now."
+        case .addBelow: return "Your lines are below the notes in the form now."
+        case .remove: return "\(entry.name) is out of the form now."
+        }
+    }
+
+    /// The question before a save that leaves changes out, by how many there are.
+    public var leaveOutTitle: String {
+        let count = form?.unapplied.count ?? 0
+        return count == 1 ? "Save without one of your changes?" : "Save without \(count) of your changes?"
+    }
+    public var leaveOutButton: String { form?.unapplied.count == 1 ? "Save Without It" : "Save Without Them" }
+    public nonisolated static let leaveOutMessage =
+        "What is listed at the top of this screen is gone once this is saved."
+
+    /// The person answered yes, in the button itself. It stands however soon the question closes.
+    public func acceptLeavingOut() { acceptedLeavingOut = true }
+
+    /// Whether they did and the question is no longer asked, which is when to save: the save can have a question of its
+    /// own, about a website, and the two are never asked at once.
+    public var mayLeaveOut: Bool { acceptedLeavingOut && !isAskingToLeaveOut }
+
     // MARK: Saving
 
     public var isAwaitingConfirmation: Bool { !prompts.isEmpty }
@@ -211,15 +275,21 @@ public final class ItemEditorModel: LockSensitive {
     /// Saves what the form says. Returns the stored item, or `nil` when nothing was written: a row says why, or
     /// `errorMessage`, `ending` or `prompts` does. With nothing changed there is nothing to write, and the item is
     /// returned as it was opened.
+    ///
+    /// Changes the item could not take are asked about first (`isAskingToLeaveOut`), unless `leavingOut` says that the
+    /// person answered: they go with the editor.
     @discardableResult
-    public func save() async -> Item? {
+    public func save(leavingOut: Bool = false) async -> Item? {
+        acceptedLeavingOut = false
         guard let form, ending == nil, mayEdit else { return nil }
         context.recordActivity()
         guard let edits = form.edits else {
-            showsRefusals = true
+            refusedOpening = form.opening
             errorMessage = nil
             return nil
         }
+        isAskingToLeaveOut = !leavingOut && !form.unapplied.isEmpty
+        if isAskingToLeaveOut { return nil }
         guard form.isNewItem || !edits.isEmpty else {
             // The screen closes on it like on any other, once the vault was read again.
             isSaved = true
@@ -298,37 +368,90 @@ public final class ItemEditorModel: LockSensitive {
         context.recordActivity()
         let locks = context.locks ?? noSignal
         let mark = await locks.mark(context.session)
-        do {
-            let stored = try await context.session.save(draft, confirmingHosts: hosts)
-            settle()
-            // A lock meanwhile took the draft, and closes the screen itself.
-            isSaved = form != nil
-            return stored
-        } catch {
-            if case VaultError.locked = error { await context.foundLocked() }
-            // What follows names the item and holds the draft: nothing of it is kept if a lock came between, though the
-            // vault be open again (Z188).
-            guard await locks.unchanged(since: mark, in: context.session) else { return nil }
-            settle()
-            switch error {
-            case VaultError.hostsNeedConfirmation(let needed):
-                let scopes = Dictionary(draft.scopes.map { ($0.host, $0) }, uniquingKeysWith: { first, _ in first })
-                prompts = needed.map {
-                    HostConfirmationPrompt(
-                        $0, scope: scopes[$0.host] ?? ScopePolicy.newScope(forHost: $0.host), itemTitle: draft.title)
+        var draft = draft
+        var mayRepeat = true
+        while true {
+            do {
+                let stored = try await context.session.save(draft, confirmingHosts: hosts)
+                settle()
+                // A lock meanwhile took the draft, and closes the screen itself.
+                isSaved = form != nil
+                return stored
+            } catch {
+                var error = error
+                var current: Item?
+                if Self.isVersionConflict(error), form != nil {
+                    do {
+                        current = try await context.session.item(id: draft.id)
+                    } catch let unread {
+                        // Anything but "not there" leaves what is known: the item changed.
+                        switch unread {
+                        case VaultError.itemNotFound, VaultError.locked: error = unread
+                        default: break
+                        }
+                    }
                 }
-                awaiting = draft
-            case VaultError.versionConflict, RecordStoreError.versionConflict:
-                ending = .outdated
-                errorMessage = Self.outdatedMessage
-            case VaultError.itemNotFound:
-                ending = .gone
-                errorMessage = Self.goneMessage
-            default:
-                errorMessage = ErrorWording.message(for: error)
+                if case VaultError.locked = error { await context.foundLocked() }
+                // What follows names the item and holds the draft: nothing of it is kept if a lock came between,
+                // though the vault be open again (Z188).
+                guard await locks.unchanged(since: mark, in: context.session) else { return nil }
+                settle()
+                guard let current else {
+                    refuse(draft, error)
+                    return nil
+                }
+                guard let again = goOn(from: current, mayRepeat: mayRepeat) else { return nil }
+                (draft, mayRepeat) = (again, false)
             }
+        }
+    }
+
+    private static func isVersionConflict(_ error: any Error) -> Bool {
+        switch error {
+        case VaultError.versionConflict, RecordStoreError.versionConflict: return true
+        default: return false
+        }
+    }
+
+    /// The item is another version by now: the form goes on from it as it is (`ItemEditorForm.reopened`). Returns the
+    /// draft to save at once where a person could see no difference between the two, as after a merge or a vault sealed
+    /// again: there is nothing to ask. Once for each Save, so that no other device can keep this one busy.
+    private func goOn(from item: Item, mayRepeat: Bool) -> Item? {
+        guard !item.isTrashed else {
+            end(.trashed)
             return nil
         }
+        // What the form says, and no more: what is listed beside it the person said to leave out. The form stays as it
+        // is: opened on either version, it reads the same.
+        if mayRepeat, let form, form.reads(as: item), let draft = form.edits?.applied(to: item) { return draft }
+        guard let form, let next = form.reopened(on: item, opening: form.opening + 1) else {
+            end(.outdated)
+            return nil
+        }
+        held = next
+        errorMessage = Self.reopenedLine
+        return nil
+    }
+
+    private func refuse(_ draft: Item, _ error: any Error) {
+        switch error {
+        case VaultError.hostsNeedConfirmation(let needed):
+            let scopes = Dictionary(draft.scopes.map { ($0.host, $0) }, uniquingKeysWith: { first, _ in first })
+            prompts = needed.map {
+                HostConfirmationPrompt(
+                    $0, scope: scopes[$0.host] ?? ScopePolicy.newScope(forHost: $0.host), itemTitle: draft.title)
+            }
+            awaiting = draft
+        case VaultError.itemNotFound:
+            end(.gone)
+        default:
+            if Self.isVersionConflict(error) { end(.outdated) } else { errorMessage = ErrorWording.message(for: error) }
+        }
+    }
+
+    private func end(_ ending: Ending) {
+        self.ending = ending
+        errorMessage = ending.message
     }
 
     private func settle() {
