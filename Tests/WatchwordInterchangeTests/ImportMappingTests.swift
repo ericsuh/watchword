@@ -240,20 +240,21 @@ struct ImportMappingTests {
         let canonical =
             "otpauth://totp/Example:wendy?secret=\(Fixtures.totpSecret)&issuer=Example&algorithm=SHA1&digits=6&period=30"
         #expect(
-            try ImportAssembler.canonicalOneTimePasswordURI(
-                "OTPAUTH://totp/Example:wendy?issuer=Example&secret=gezdgnbvgy3tqojqgezdgnbvgy3tqojq") == canonical)
-        #expect(try ImportAssembler.canonicalOneTimePasswordURI("  \(canonical)\n") == canonical)
+            try OTPParameters.canonicalURI(
+                from:
+                    "OTPAUTH://totp/Example:wendy?issuer=Example&secret=gezdgnbvgy3tqojqgezdgnbvgy3tqojq") == canonical)
+        #expect(try OTPParameters.canonicalURI(from: "  \(canonical)\n") == canonical)
         #expect(
-            try ImportAssembler.canonicalOneTimePasswordURI("gezd gnbv gy3t qojq")
+            try OTPParameters.canonicalURI(from: "gezd gnbv gy3t qojq")
                 == "otpauth://totp/?secret=GEZDGNBVGY3TQOJQ&algorithm=SHA1&digits=6&period=30")
-        #expect(throws: OTPAuthError.malformedSecret) { try ImportAssembler.canonicalOneTimePasswordURI("hunter2!") }
-        #expect(throws: OTPAuthError.missingSecret) { try ImportAssembler.canonicalOneTimePasswordURI(" - ") }
-        #expect(throws: OTPAuthError.secretLength(5)) { try ImportAssembler.canonicalOneTimePasswordURI("GEZDGNBV") }
+        #expect(throws: OTPAuthError.malformedSecret) { try OTPParameters.canonicalURI(from: "hunter2!") }
+        #expect(throws: OTPAuthError.missingSecret) { try OTPParameters.canonicalURI(from: " - ") }
+        #expect(throws: OTPAuthError.secretLength(5)) { try OTPParameters.canonicalURI(from: "GEZDGNBV") }
         #expect(throws: OTPAuthError.unsupportedType("hotp")) {
-            try ImportAssembler.canonicalOneTimePasswordURI("otpauth://hotp/x?secret=GEZDGNBVGY3TQOJQ")
+            try OTPParameters.canonicalURI(from: "otpauth://hotp/x?secret=GEZDGNBVGY3TQOJQ")
         }
         #expect(throws: OTPAuthError.tooLong) {
-            try ImportAssembler.canonicalOneTimePasswordURI(String(repeating: "A", count: 5_000))
+            try OTPParameters.canonicalURI(from: String(repeating: "A", count: 5_000))
         }
     }
 

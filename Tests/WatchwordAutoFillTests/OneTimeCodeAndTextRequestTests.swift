@@ -369,17 +369,21 @@ struct OneTimeCodeAndTextRequestTests {
     func markRecoveryCode() async throws {
         let harness = AutoFillHarness(items: Fixtures.all)
         let choice = FieldChoice(itemID: Fixtures.google.id, fieldID: Fixtures.id(303))
-        #expect(await harness.model.markRecoveryCode(choice, index: 1) == .success(true))
+        let codes = try #require(Fixtures.google.fields.first { $0.id == Fixtures.id(303) }).recoveryCodes
+        // Another code at that place than the one the person was given: refused, and neither is marked.
+        #expect(await harness.model.markRecoveryCode(choice, index: 1, code: codes[0]) == .refused(.unknownRecord))
+        #expect(await harness.vault.saves.isEmpty)
+        #expect(await harness.model.markRecoveryCode(choice, index: 1, code: codes[1]) == .success(true))
         let item = try #require(await harness.vault.item(Fixtures.google.id))
         #expect(item.version == 2)
         #expect(item.fields.first { $0.id == Fixtures.id(303) }?.usedRecoveryCodeIndices == [1])
         #expect(item.history.first?.fields.first { $0.id == Fixtures.id(303) }?.usedRecoveryCodeIndices == [])
         // Again changes nothing; out of range and other fields are refused.
-        #expect(await harness.model.markRecoveryCode(choice, index: 1) == .success(false))
-        #expect(await harness.model.markRecoveryCode(choice, index: 9) == .refused(.unknownRecord))
+        #expect(await harness.model.markRecoveryCode(choice, index: 1, code: codes[1]) == .success(false))
+        #expect(await harness.model.markRecoveryCode(choice, index: 9, code: codes[1]) == .refused(.unknownRecord))
         #expect(
             await harness.model.markRecoveryCode(
-                FieldChoice(itemID: Fixtures.google.id, fieldID: Fixtures.id(301)), index: 0)
+                FieldChoice(itemID: Fixtures.google.id, fieldID: Fixtures.id(301)), index: 0, code: "")
                 == .refused(.unknownRecord))
         #expect(await harness.vault.saves.count == 1)
         let list = try Self.list(await harness.model.textInsertionList(for: [Fixtures.domain("google.com")]))

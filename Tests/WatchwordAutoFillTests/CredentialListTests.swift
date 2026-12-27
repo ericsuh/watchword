@@ -426,7 +426,8 @@ struct CredentialListTests {
                     recordIdentifier: RecordIdentifier(itemID: sensitive.id, fieldID: Fixtures.id(404))
                 ).handedBack) == .refused(.itemNotInUse))
         #expect(
-            await harness.model.markRecoveryCode(FieldChoice(itemID: sensitive.id, fieldID: Fixtures.id(405)), index: 0)
+            await harness.model.markRecoveryCode(
+                FieldChoice(itemID: sensitive.id, fieldID: Fixtures.id(405)), index: 0, code: "Rex")
                 == .refused(.itemNotInUse))
         #expect(try await harness.publishedIdentities().isEmpty)
 

@@ -12,6 +12,8 @@ import WatchwordModel
 /// pruned (F1.4), a field accepts at most one report-made change per `reportInterval`, and no report is applied that
 /// would take the item past `remoteWriteItemBudget` (review finding Z71: a day apart, alternating names, reports grew
 /// an item holding a large blob past its payload limit), so a site cannot grow an item until it no longer saves.
+/// Nor is one applied to a field two devices changed at the same time, until the person has chosen: the edit would
+/// choose for them (Z296).
 extension CredentialProviderModel {
     /// How often a report may change one field.
     public static let reportInterval: TimeInterval = 24 * 60 * 60
@@ -30,12 +32,15 @@ extension CredentialProviderModel {
                     throw Blocked.refused(
                         .gate(.unusableIdentifier((error as? HostNormalizationError) ?? .invalidHost(domain))))
                 }
-                return try await self.apply(to: identifier) { item, field in
+                return try await self.apply(to: identifier) { item in
                     // The item's first password, the one a fill would return, for that login.
-                    guard field.kind == .password, field.id == item.field(.password)?.id,
-                        item.loginNames.contains(userName), field.reportedUnusedAt == nil
-                    else { return nil }
-                    return (.flaggedUnusedPassword, { $0.setTimestamp($1, for: Field.reportedUnusedKey) })
+                    let first = item.loginNames.contains(userName) ? item.field(.password)?.id : nil
+                    return { field in
+                        guard field.kind == .password, field.id == first, field.reportedUnusedAt == nil else {
+                            return nil
+                        }
+                        return (.flaggedUnusedPassword, { $0.setTimestamp($1, for: Field.reportedUnusedKey) })
+                    }
                 }
 
             case .passkeyRenamed(let relyingPartyID, let userHandle, let newName):
@@ -46,10 +51,8 @@ extension CredentialProviderModel {
                 guard !newName.isEmpty, Self.isDisplayable(newName) else {
                     throw Blocked.refused(.invalidRequest("newName"))
                 }
-                return try await self.apply(to: relyingParty.serviceIdentifier) { _, field in
-                    guard let credential = Self.credential(in: field, of: relyingParty),
-                        credential.userHandle == userHandle, credential.userName != newName
-                    else { return nil }
+                return try await self.apply(toPasskeysOf: relyingParty) { _, credential in
+                    guard credential.userHandle == userHandle, credential.userName != newName else { return nil }
                     var renamed = credential
                     renamed.userName = newName
                     guard let value = try? renamed.fieldValue() else { return nil }
@@ -59,10 +62,8 @@ extension CredentialProviderModel {
             case .unknownPasskey(let relyingPartyID, let credentialID):
                 let relyingParty = try Self.relyingParty(relyingPartyID)
                 try Self.checkCredentialList([credentialID])
-                return try await self.apply(to: relyingParty.serviceIdentifier) { _, field in
-                    guard let credential = Self.credential(in: field, of: relyingParty),
-                        credential.credentialID == credentialID, field.reportedUnknownAt == nil
-                    else { return nil }
+                return try await self.apply(toPasskeysOf: relyingParty) { field, credential in
+                    guard credential.credentialID == credentialID, field.reportedUnknownAt == nil else { return nil }
                     return (.flaggedUnknownPasskey, { $0.setTimestamp($1, for: Field.reportedUnknownKey) })
                 }
 
@@ -73,10 +74,8 @@ extension CredentialProviderModel {
                 }
                 try Self.checkCredentialList(acceptedCredentialIDs)
                 let accepted = Set(acceptedCredentialIDs)
-                return try await self.apply(to: relyingParty.serviceIdentifier) { _, field in
-                    guard let credential = Self.credential(in: field, of: relyingParty),
-                        credential.userHandle == userHandle
-                    else { return nil }
+                return try await self.apply(toPasskeysOf: relyingParty) { field, credential in
+                    guard credential.userHandle == userHandle else { return nil }
                     switch (accepted.contains(credential.credentialID), field.reportedUnknownAt != nil) {
                     case (false, false):
                         return (.flaggedUnknownPasskey, { $0.setTimestamp($1, for: Field.reportedUnknownKey) })
@@ -110,10 +109,22 @@ extension CredentialProviderModel {
     /// time of the report.
     private typealias FieldEdit = (kind: ReportChange.Kind, edit: (inout Field, Date) -> Void)
 
+    /// `apply(to:_:)` to every passkey of `relyingParty`.
+    private func apply(
+        toPasskeysOf relyingParty: RelyingPartyID, _ decide: @escaping (Field, PasskeyCredential) -> FieldEdit?
+    ) async throws -> ReportResult {
+        try await apply(to: relyingParty.serviceIdentifier) { _ in
+            { field in Self.credential(in: field, of: relyingParty).flatMap { decide(field, $0) } }
+        }
+    }
+
     /// Applies `decide` to every field of every item in use that the gate authorises for `identifier`, at most one
     /// report-made change per field per `reportInterval`, one save per item, none past `remoteWriteItemBudget`.
+    ///
+    /// `decide` is asked once for an item and what it returns once for each field: what is looked up in the whole item
+    /// is looked up in the first, since a member of a shared vault can give an item very many fields (Z295).
     private func apply(
-        to identifier: ServiceIdentifier, _ decide: (Item, Field) -> FieldEdit?
+        to identifier: ServiceIdentifier, _ decide: (Item) -> (Field) -> FieldEdit?
     ) async throws -> ReportResult {
         let snapshot = try await load()
         let now = await clock.now()
@@ -121,8 +132,11 @@ extension CredentialProviderModel {
         for item in ReleaseGate.authorizedItems(for: identifier, in: snapshot).map(\.item) {
             var updated = item
             var changes: [ReportChange] = []
+            let (inConflict, wanted) = (item.groupsInConflict, decide(item))
             for position in item.fields.indices {
-                guard let (kind, edit) = decide(item, item.fields[position]) else { continue }
+                guard !inConflict.contains(.field(item.fields[position].id)),
+                    let (kind, edit) = wanted(item.fields[position])
+                else { continue }
                 if let last = item.fields[position].lastReportAt, now.timeIntervalSince(last) < Self.reportInterval {
                     result.rateLimited += 1
                     continue

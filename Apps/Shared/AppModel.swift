@@ -349,22 +349,22 @@ final class AppModel {
 
     /// Saves through the editor's model, which turns the session's refusal of a look-alike host into the questions
     /// the editor shows (PRD F11.7; `ItemEditorModel`). `false` when nothing was written: an error is in
-    /// `editor.errorMessage`, or `editor.prompts` is waiting for the person.
-    func save(_ item: Item, with editor: ItemEditorModel, confirmed: Bool = false) async -> Bool {
+    /// `editor.errorMessage`, or beside the rows it is about, or `editor.prompts` is waiting for the person.
+    func save(with editor: ItemEditorModel, confirmed: Bool = false) async -> Bool {
         isWorking = true
         defer { isWorking = false }
         #if DEBUG
             await uiTestChangeItemsIfAsked()
         #endif
-        let stored = confirmed ? await editor.confirmAndSave() : await editor.save(item)
+        let stored = confirmed ? await editor.confirmAndSave() : await editor.save()
         errorMessage = nil
-        guard stored != nil else {
+        guard let stored else {
             // Refused, perhaps because the item changed: the list, and the editor when it is opened again, show it as
             // it is now. The editor says why itself: said here, it would turn up on the next screen that has an error.
             if editor.errorMessage != nil { try? await reload() }
             return false
         }
-        decisions?.left(item.id)
+        decisions?.left(stored.id)
         await perform { try await readingAgain { try await self.reload() } }
         return true
     }

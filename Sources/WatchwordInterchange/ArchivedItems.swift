@@ -221,7 +221,7 @@ extension ImportAssembler {
             switch field.kind {
             case .totp:
                 do {
-                    let uri = try ImportAssembler.canonicalOneTimePasswordURI(field.value)
+                    let uri = try OTPParameters.canonicalURI(from: field.value)
                     fields.append(
                         Field(
                             id: id, kind: .totp, label: field.label, value: uri,

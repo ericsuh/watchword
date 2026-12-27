@@ -270,8 +270,7 @@ struct ImportAssembler {
         for index in mark.entries..<entries.count {
             guard let identifier = entries[index].reference.sourceID, let names = tags[identifier] else { continue }
             for name in names where name.utf8.count <= limits.maximumFieldBytes {
-                let trimmed = UTF8Text.trimmed(name)
-                guard !trimmed.isEmpty, entries[index].item.tags.insert(trimmed).inserted else { continue }
+                guard let tag = EnteredText.tag(name), entries[index].item.tags.insert(tag).inserted else { continue }
                 totalFields += 1
                 guard totalFields <= limits.maximumTotalFields else { throw limits.exceeded(.totalFields) }
             }
@@ -385,7 +384,7 @@ struct ImportAssembler {
                 fields.append(Field(id: id, kind: kind, label: source.label, value: source.value, meta: source.meta))
             case .oneTimePassword:
                 do {
-                    let uri = try ImportAssembler.canonicalOneTimePasswordURI(source.value)
+                    let uri = try OTPParameters.canonicalURI(from: source.value)
                     fields.append(Field(id: id, kind: .totp, label: source.label, value: uri, meta: source.meta))
                 } catch {
                     let reason = (error as? OTPAuthError) ?? .notAnOTPAuthURI
@@ -404,7 +403,7 @@ struct ImportAssembler {
             }
         }
 
-        var tags = Set(record.tags.map { UTF8Text.trimmed($0) }.filter { !$0.isEmpty })
+        var tags = Set(record.tags.compactMap(EnteredText.tag))
         if record.favorite, let favoriteTag = options.favoriteTag, !favoriteTag.isEmpty {
             tags.insert(favoriteTag)
         }
@@ -491,30 +490,6 @@ struct ImportAssembler {
         }
         guard total <= limits.maximumEntryBytes else { return .tooLarge(.entryBytes, limit: limits.maximumEntryBytes) }
         return nil
-    }
-
-    /// The canonical `otpauth://totp/` URI for a one-time-password value from a file: either a URI, validated through
-    /// `OTPParameters`, or a bare Base32 secret with the default parameters. Throws `OTPAuthError` for anything a
-    /// code could not be computed from.
-    static func canonicalOneTimePasswordURI(_ value: String) throws -> String {
-        let trimmed = UTF8Text.trimmed(value)
-        let parameters: OTPParameters
-        let isURI = trimmed.lowercased().hasPrefix("otpauth:")
-        if isURI {
-            parameters = try OTPParameters(uri: trimmed)
-        } else {
-            guard trimmed.utf8.count <= OTPParameters.maximumURILength else { throw OTPAuthError.tooLong }
-            let compact = trimmed.filter { $0 != " " && $0 != "-" }
-            guard !compact.isEmpty else { throw OTPAuthError.missingSecret }
-            guard let secret = Base32.decode(compact) else { throw OTPAuthError.malformedSecret }
-            parameters = try OTPParameters(secret: secret)
-        }
-        // Stored in canonical form when that reads back as the same parameters; otherwise as it was written, which
-        // has just been shown to parse.
-        let canonical = parameters.uri
-        if (try? OTPParameters(uri: canonical)) == parameters { return canonical }
-        guard isURI else { throw OTPAuthError.malformedSecret }
-        return trimmed
     }
 
     /// Kept, concealed, so the person still has the value; not a `totp` field, so nothing tries to compute a code.

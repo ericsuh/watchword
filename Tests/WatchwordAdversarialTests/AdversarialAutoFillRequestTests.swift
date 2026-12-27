@@ -708,7 +708,8 @@ struct AdversarialAutoFillRequestTests {
                     for: TextChoice(itemID: Fixtures.bank.id, fieldID: Fixtures.id(402)))
                     == .refused(.duplicateRecord))
             #expect(
-                await model.markRecoveryCode(FieldChoice(itemID: Fixtures.bank.id, fieldID: Fixtures.id(405)), index: 0)
+                await model.markRecoveryCode(
+                    FieldChoice(itemID: Fixtures.bank.id, fieldID: Fixtures.id(405)), index: 0, code: "Rex")
                     == .refused(.duplicateRecord))
             #expect(
                 await model.savePassword(
@@ -1135,10 +1136,51 @@ struct AdversarialAutoFillRequestTests {
             await harness.model.handle(.unusedPassword(domain: "amazon.com", userName: Fixtures.email)) == .vaultLocked)
         #expect(
             await harness.model.markRecoveryCode(
-                FieldChoice(itemID: Fixtures.google.id, fieldID: Fixtures.id(303)), index: 0) == .vaultLocked)
+                FieldChoice(itemID: Fixtures.google.id, fieldID: Fixtures.id(303)), index: 0, code: "") == .vaultLocked)
         #expect(await harness.model.publishAllIdentities() == .vaultLocked)
         #expect(await harness.vault.saves.isEmpty)
         #expect(await harness.publisher.published.isEmpty)
+    }
+
+    /// Threat: none is needed for the conflict; A6 chooses the moment of its report. A field was changed on two devices
+    /// at the same time and the person has not chosen. Marking a code used, a site's report and a site's largeBlob each
+    /// wrote the field, which settled the conflict for the value the device showed and put the other where no screen
+    /// shows it (review finding Z296). None is written before the choice; the assertion a largeBlob came with is good.
+    /// The same value written on both devices is no conflict, and is asked about nowhere, so it stops nothing.
+    @Test("nothing AutoFill writes settles a field two devices changed at the same time", arguments: [true, false])
+    func conflictIsNotSettled(differs: Bool) async throws {
+        let stamp = GroupStamp(revision: Revision(version: 1, device: UUID()), seen: VersionVector([:]))
+        func inConflict(_ item: Item, _ ids: [Int]) -> Item {
+            var item = item
+            for field in item.fields where ids.map(Fixtures.id).contains(field.id) {
+                var other = field
+                if differs { other.label = "From the other device" }
+                item.conflicts[.field(field.id)] = [ConflictingValue(stamp: stamp, value: .field(other))]
+            }
+            return item
+        }
+        let harness = AutoFillHarness(items: [
+            inConflict(Fixtures.google, [302, 303]), inConflict(Fixtures.amazonRetail, [102]),
+        ])
+        let codes = try #require(Fixtures.google.fields.first { $0.id == Fixtures.id(303) }).recoveryCodes
+        #expect(
+            await harness.model.markRecoveryCode(
+                FieldChoice(itemID: Fixtures.google.id, fieldID: Fixtures.id(303)), index: 0, code: codes[0])
+                == (differs ? .refused(.unknownRecord) : .success(true)))
+
+        let report = try await harness.model.handle(.unusedPassword(domain: "amazon.com", userName: Fixtures.email))
+            .value
+        #expect(report.changes.count == (differs ? 0 : 1) && report.conflicts == 0 && report.rateLimited == 0)
+
+        let assertion = try await harness.model.passkeyAssertion(
+            for: FieldChoice(itemID: Fixtures.google.id, fieldID: Fixtures.id(302)),
+            request: PasskeyAssertionRequest(
+                relyingPartyID: "google.com", clientDataHash: Fixtures.clientDataHash(),
+                extensions: PasskeyAssertionExtensions(largeBlob: .write(Data("blob".utf8)))),
+            presence: .verified
+        ).value
+        #expect(assertion.largeBlob == .write(didWrite: !differs))
+        #expect(await harness.vault.saves.count == (differs ? 0 : 3))
     }
 
     /// A3 again, with timing: the auto-lock fires while a request is in flight, after the items were read and before

@@ -178,9 +178,12 @@ extension CredentialProviderModel {
     /// Whether a relying party's write of `blob` into the passkey `fieldID` of `item` may be made. Every write keeps
     /// the field's earlier value in the item's history, which is never pruned (F1.4), so the number of writes is
     /// bounded in time (one per `largeBlobInterval`) and in effect (none that would take the item, with that history
-    /// entry, past `largeBlobItemBudget`). A refused write is reported as not written; the assertion stands.
+    /// entry, past `largeBlobItemBudget`), and none is made to a passkey in conflict, which it would settle unasked
+    /// (Z296). A refused write is reported as not written; the assertion stands.
     static func admitsLargeBlobWrite(_ blob: Data, fieldID: UUID, in item: Item, now: Date) -> Bool {
-        guard let field = item.fields.first(where: { $0.id == fieldID }) else { return false }
+        guard let field = item.fields.first(where: { $0.id == fieldID }),
+            !item.groupsInConflict.contains(.field(fieldID))
+        else { return false }
         if let last = field.lastLargeBlobWriteAt, now.timeIntervalSince(last) < largeBlobInterval { return false }
         // The write adds a history entry holding every field as it is now, and the blob, as base64url, to the field:
         // counted on top of the old blob, so never less than `admitsRemoteWrite` would find.

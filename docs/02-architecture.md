@@ -911,14 +911,14 @@ higher number, so nothing is refused there that was not before.
 | `deletePermanently`, `restore` | the item | version and clock | |
 | `trash` | the item | version and clock: the purge deletes, 30 days on and with nobody asked again, all that this write had seen (`Item.isTrashedByPerson`) | |
 | `resolveConflict` | the values to choose from | version and clock | the Trash, chosen, is dated now and not when the item was first put there: its 30 days start at this choice (F1.5) |
-| `save`, `saveCredentialItem` | the item the draft was made from | version and clock, from the draft or the item the request read | a draft of an item no longer stored is saved as new |
+| `save`, `saveCredentialItem` | the item the draft was made from | version and clock, from the draft or the item the request read; a draft that has a version is of an item somebody stored, and with that item gone, deleted or moved to another vault, it is refused (`itemNotFound`) | only a draft of version 0 makes an item |
 | `purgeExpiredTrash` | nothing now: 30 days ago or more they trashed the item they were shown | the row opened to find it expired | an item holding an edit its trash had not seen is not purged |
 | `deleteVault`, `removeLocalCopies` | how many items, or how much unshared work, there is | the count; then the rows counted | an edit merged before the count is in the count, not shown |
 | `move`, `copy` | what the move would hide or resemble (`TransferConcern`) | the concern; then, for a move, the row copied and the trashed row just written | |
 | an import's merge | the additions, one by one | nothing: it adds to the item as it is, and removes nothing | |
 | `discardQuarantined` | the versions themselves | the versions, whole | |
 | `setArchived` | the item | nothing: it applies to the item as it is | it sets one attribute, nothing reads its stamp later as leave to discard the rest, and the same button undoes it. A conflict about the attribute is kept in `retainedValues`. An item trashed elsewhere meanwhile is then not purged |
-| a recovery code's mark (`markRecoveryCode`) | the code | its place in the list, as the list is now | a list changed elsewhere meanwhile can have another code in that place, which is marked instead; no code is removed, and a mark can be taken back. No screen calls it yet |
+| a recovery code's mark (`markRecoveryCode`) | the list the code is in | version and clock: a place in a list edited since can be another code's; and that the list is not in conflict (`recoveryCodesInConflict`, Z296) | AutoFill's own mark names the code's text as well as its place, and compares that with the item its request reads |
 | `renameVault` | the vault's name | nothing; then the description's row as it was read | the last name wins, on every device (§7.7), and an earlier one is in no history: the person types the whole name, and none is a secret |
 | `stopWaitingForRestoredWork` | that what this device changed in one vault before a restore waits to be sent | nothing: it gives up sending whatever waits there then | nothing is deleted here: the rows stay on this device, and are never sent (§8.10). |
 | an item's scan results, deleted with it | nothing | nothing: they are derived from the item | |
@@ -3786,6 +3786,11 @@ What holds across all of them:
   party has: a report (counted in `ReportResult.overBudget`), a largeBlob write, a conditional
   upgrade (review finding Z71: a report a day, alternating a passkey's name, grew an item holding a
   large blob past its payload limit in about three weeks).
+- **A field in conflict is not written** (`Item.groupsInConflict`; F7.6, review finding Z296): not by a report or a
+  largeBlob write, and not by the mark of a used recovery code. Any edit of the field settles the conflict for the value
+  this device shows, and puts the other where no screen shows it. The report changes nothing, the blob is reported as
+  not written, the mark is refused as a stale choice is. A value written alike on two devices is no conflict. The one
+  exception, a password the person saves over one in conflict, is open (docs/03, "The full item editor").
 - **Locked is a state.** `vaultLocked`, or `requiresInteraction(.vaultLocked)` for a request made
   without UI. Each request reads the items once; each step of an interactive flow reads them
   again; writes are compare-and-swap. A lock that lands mid-request wins: a write fails in the
@@ -4936,7 +4941,8 @@ fields, each exporter reports a scope limited to its host or with exclusions (no
 format can say so, and whatever imports the file will offer the item on subdomains), history a format
 cannot hold (all of it in CXF and CSV, everything but earlier passwords in 1PUX), the archived mark (CXF,
 CSV), tags (CSV), a website written as an ordinary field because the item is not scoped to its host, and
-anything a field records beside its value (which recovery codes are spent). Field
+anything a field records beside its value: a security question's text and which recovery codes are used are each
+named (`ExportedDetail`), since a person can type them here and would look for them in the file. Field
 values that sync is keeping for the person to choose between (`Item.conflicts`, `Item.retainedValues`, §7.5)
 are *written*, as concealed fields labelled "(unresolved value)" under "Unresolved values" (lines of the
 notes in CSV), and reported; unresolved values of anything else (a title, the scopes, a passkey) are
@@ -4987,22 +4993,26 @@ item as the write reads it, so nothing written since the preview is undone, with
 one write (Z73). One item fails alone (`ImportOutcome.failed`); a `lock()` during a commit stops it
 (`importInterrupted(saved:)`) and the preview is gone with the lock.
 
-**`lock()` never waits for interchange work.** Every step whose cost the file or the account's parameters set runs
-off the session's actor (`awayFromSession`, each step named by `AwayWork`): a plaintext file's parse into drafts
-(bounded by `InterchangeLimits`, but a 100 MB file is still seconds), an archive's parse (up to 256 MiB, with
-SHA-256 over it), its key derivation at the iteration count in its cleartext header (up to the 25M ceiling,
-seconds on a phone, before anything in the file is authenticated), its decryption and the assembly of its entries,
-and an export's account-password derivation and new archive's derivation, both under this account's parameters
-with every key resident. On the actor each would hold `lock()`, auto-lock and sync behind it with the vault keys
-resident. Each runs on inputs copied for it and touches none of the session's state: the file's bytes, the
-password or passphrase, a Secret Key read for the call (zeroised by the caller when the step returns, whatever it
-returns), the stored header; what it derives or unwraps is zeroised inside it. A parse draws its item and field IDs
-from a `ForkedGenerator` (HMAC-SHA-256 in counter mode, keyed by four words drawn from the session's generator on
-the actor), because the session's generator cannot cross threads and a copy of a seeded one would replay the IDs
-the session draws next; an archive's salt, keys and nonces still come from the session's own generator, on the
-actor, with only the derivation away (`AccountArchive.seal(…wrappingKey:salt:…)`). The lock epoch is checked when
-each step returns: a lock meanwhile takes effect at once, and the call throws `locked` with nothing staged. (An
-unlock's derivation runs on the actor, but under the account's own parameters and with no keys resident.)
+**`lock()` never waits for interchange work.** Every step whose cost the file or the account's parameters set runs off
+the session's actor (`awayFromSession`, each step named by `AwayWork`): a plaintext file's parse into drafts (bounded
+by `InterchangeLimits`, but a 100 MB file is still seconds), an archive's parse (up to 256 MiB, with SHA-256 over it),
+a plaintext export's file (every item written out, a shared vault's as its members made them), an archive's key
+derivation at the iteration count in its cleartext header (up to the 25M ceiling, seconds on a phone, before anything
+in the file is authenticated), its decryption and the assembly of its entries, and an export's account-password
+derivation and new archive's derivation, both under this account's parameters with every key resident. On the actor
+each would hold `lock()`, auto-lock and sync behind it with the vault keys resident. Each runs on inputs copied for it
+and touches none of the session's state: the file's bytes, the password or passphrase, a Secret Key read for the call
+(zeroised by the caller when the step returns, whatever it returns), the stored header, an export's decoded items;
+what it derives or unwraps is zeroised inside it, and a plaintext file is in wiped memory before its step returns, so
+one that a lock made unwanted is wiped as it is dropped. The exception is what needs the keys or the session's
+generator: reading the vaults' items for an export, and sealing them into an archive. Both are on the actor, and a
+lock can wait for them; their cost is linear in what the vaults hold. A parse draws its item and field IDs from a
+`ForkedGenerator` (HMAC-SHA-256 in counter mode, keyed by four words drawn from the session's generator on the actor),
+because the session's generator cannot cross threads and a copy of a seeded one would replay the IDs the session draws
+next; an archive's salt, keys and nonces still come from the session's own generator, on the actor, with only the
+derivation away (`AccountArchive.seal(…wrappingKey:salt:…)`). The lock epoch is checked when each step returns: a lock
+meanwhile takes effect at once, and the call throws `locked` with nothing staged. (An unlock's derivation runs on the
+actor, but under the account's own parameters and with no keys resident.)
 
 **Plaintext export needs the account password, in the same call.** `exportPlaintext(_:vaults:password:)`
 re-derives the Account Unlock Key from the password under the stored header's own KDF parameters and opens the
@@ -5243,13 +5253,112 @@ Three of them hold a rule of their own:
   deleted (it can then be deleted and not restored), or a vault nothing may be changed in. An item leaves by Restore or
   a confirmed Delete Permanently, each of the version shown (§7.6): one that changed since is listed again. Items that
   could not be read are counted, and the trash is then not called empty.
-- **The item editor** (`ItemEditorForm`) writes each value back to the field it was read from, by position, and changes
-  nothing else, so an item opened and saved unchanged is the same item. Once the session refuses its draft because the item
-  changed (§7.6), it can save nothing more (`ItemEditorModel.isOutdated`): it says so, that nothing was saved and what to
-  do, and shows and copies the password typed in it, which its own field hides. The login shown is the first user name that
-  holds something, or else the first such email, and the password is the first one; a new field is made only where there was none to show
-  and something was typed. The websites are read back only when their text was edited, because the text says less than
-  the scopes do; a host still named then keeps every scope the item had for it.
+- **The item editor** (`ItemEditorForm`, `ItemEditorModel`; PRD F1.2).
+
+  > It writes what the person changed, to the place it was read from, over the item they were shown, and nothing else.
+
+  *One way out.* A form is rows, each holding the place its field was read from, so what was edited is said without
+  asking whether a field ID is unique (a vault reads no item with one twice, `ItemMerge.canonical`). What the person
+  changed is `ItemEdits`, by field ID and kind, and the item saved is that applied to the item opened. Nothing unchanged
+  is trimmed, sorted or encoded again; with nothing changed, nothing is written. The websites are read back only when
+  their text was edited, because the text says less than the scopes do; a host still named then keeps every scope the
+  item had for it. A `url` field never becomes a website.
+
+  *A field's life.* Its kind is chosen when it is added and never after. It leaves by one act that names it; emptying
+  its value leaves it. The person is asked first, by its name (`ItemEditorModel.remove`), but for a new row left empty.
+  A row added and left alone adds nothing, and one that has a name or a question and no value is refused, beside the
+  row, not dropped. A new item starts with an empty user name and password; so does one with no field at all. With
+  several passwords the first says that AutoFill uses it, and a first one that is empty that AutoFill fills none
+  (`ReleaseGate`); neither is said of an item AutoFill never offers.
+
+  *A part in conflict* (F7.6) is shown and not changed: the title, the websites, the tags, the AutoFill switch, a field.
+  An edit of it would settle the conflict for the value on screen and move the other to `Item.retainedValues`, which no
+  screen shows. The row says so, and the choice is on the item's screen, where a list of recovery codes
+  in conflict is not marked either before it is made (`ItemDecisionModel.mayMarkCodes`; the session refuses it too).
+
+  *What a kind asks for.* A one-time code is typed as a setup link or a key and stored as the link
+  (`OTPParameters.canonicalURI(from:)`, which an import uses too); what is refused is said in fixed sentences, since the
+  text can be the key. One stored that makes no code is kept until it is changed. A security answer has its question
+  (`Field.questionKey`). In a list of recovery codes the marks follow their codes, compared by bytes
+  (`Field.replaceRecoveryCodes(with:)`): a code taken out takes its mark with it, and a new one is unused. A changed
+  password loses a site's report that the old one was no longer used, and keeps when that site last reported (§9.2).
+  A tag is trimmed as an import trims one, and added once whatever its capitals (`EnteredText.tag`).
+
+  *Bounds* are on what is typed here: 16 KiB a value, 1 KiB a name, a question or a tag, 100 fields and 100 tags. What
+  was longer already is kept, or shortened, and never cut. An item that is full, history included, says so.
+
+  *Secrets.* A secret is typed in a secure field unless it is revealed (`RevealedSecrets`), and one with a line break is
+  in a control of several lines and there only while revealed, since no secure control has more than one line. Copy
+  beside it goes through the app's clipboard (F5.6). **Residual:** while a secret is revealed its text can be selected,
+  and the system's own Copy puts it on the clipboard with no expiry and for the person's other devices too; we know of
+  no SwiftUI setting that takes that Copy away from a field that can be typed in. Writing Tools are off for everything
+  typed here on iOS 18 and macOS 15 and later; the setting does not exist before them.
+
+  *Typed exactly* (`EditorRow.isTypedExactly`). What a machine compares, and every secret, is stored as it was typed,
+  character for character: user names, emails, passwords, setup keys, recovery codes, security answers, PINs, API keys,
+  phone and account numbers, web addresses, hidden text and the item's websites. Autocorrection is off for all that is
+  typed but the title; smart punctuation is another setting, which makes `--` a dash and straight quotes curly ones,
+  and a site then refuses the password. SwiftUI has no control for it.
+  - On iOS these fields ask for the keyboard for an email address: Apple documents that smart dashes and quotes, where
+    an app sets nothing, are "disabled for email address and password keyboards", and that the smart insertion and
+    deletion of spaces is off for the same two
+    ([dashes](https://developer.apple.com/documentation/uikit/uitextsmartdashestype/default),
+    [quotes](https://developer.apple.com/documentation/uikit/uitextsmartquotestype/default),
+    [spaces](https://developer.apple.com/documentation/uikit/uitextsmartinsertdeletetype/default)). Nothing of the kind
+    is documented of the keyboards for ASCII or for a web address, which we therefore do not rely on. A keyboard type is
+    no filter: a letter this keyboard does not offer can be pasted. Whether an iPhone lets the person switch from it to
+    a keyboard for another script is not documented where we looked, and is tried by hand
+    (`manual-tests/item-editor.md`).
+  - On macOS a box of several lines is AppKit's own text view with each substitution off (`SeveralLinesField`). A field
+    of one line has no setting in SwiftUI, and we know of no document that says whether it substitutes:
+    `ItemEditorTests` types two hyphens and both kinds of quote into a shown password and into recovery codes, on both
+    platforms, and reads them back.
+  - Notes, names, tags, questions, dates and plain text are for people to read, and keep what their keyboard does.
+
+  *Saying why nothing was saved.* One line under the form, always in view, names the first row to put right, or says that
+  the item changed or is gone (`ItemEditorModel.notice`); it is computed from the form, so it goes once the row is right.
+  What to do stands beside the row, or at the top. It is announced each time a save was refused: to someone who does not
+  see it, Save would seem to have done nothing. A box is named, for someone who hears it alone, by its row's kind and
+  number (`ItemEditorForm.spokenName`).
+
+  *Where the person types next.* A box that appears because the person asked for it takes the focus: the name on Rename,
+  and on Add Field the value, or the question of a security question. The box asks for it itself, once it is on the
+  screen.
+
+  *A yes outlives its question.* A dialog closes once its button's action has run, and the view may tell its model so
+  before a task that action started has begun; SwiftUI promises no order. So the answer about a look-alike host is taken
+  in the button, before anything is awaited (`acceptHosts`: the draft asked about and the hosts named), and the closing
+  question takes back no yes. It is good for one save, and a lock or another save drops it (Z294).
+
+  *Closing.* Cancel closes at once when nothing was changed, or once the editor can save nothing more and has said so;
+  otherwise it asks (`mayClose`). A swipe down does not close the editor while something was changed: SwiftUI lets a
+  sheet refuse the swipe and does not say that one was tried, so it cannot be what asks. From Save on neither closes it
+  until the save was refused (`mayCancel`): what they closed would be saved all the same. Nor does the form take a
+  change meanwhile (`mayEdit`, asked by `ItemEditorModel.form` itself, so by no control on its own): the save has its
+  draft, the screen closes on it, and what was typed since would be gone without a word.
+
+  *When it can save nothing more* (`ItemEditorModel.Ending`): the item changed, or is gone (§7.6). It says which, that
+  nothing was saved and what to do, and gives back everything typed, secrets hidden until asked for, and never a
+  passkey. A lock drops the draft, and what a save found is not kept if a lock came between (Z188). Every change of the
+  form is activity for auto-lock (§5). On iOS leaving the app locks it, so the one-time code's row says to copy the
+  key first.
+- **What a screen shows of a field** is one function of its kind (`FieldDisplay`), which the item's screen, the editor
+  and the choice between conflicting values (`ConflictDisplay`) all ask, and the import's merge screen for a passkey. A
+  passkey is its site, its user name and its date, and its stored value, the private key, is never shown or copied. A
+  one-time code is its code, hidden until asked for, computed from the date the view passes by the same `TOTP` that
+  AutoFill uses, and copied as it is at the tap; its key is behind a control of its own. Names are shown on one line and
+  without the marks that turn the direction of text, and so is a question. Two choices that differ in something beside
+  their value (a name, a question, which codes are used, how far a website reaches, wherever in the list it stands) say
+  what. Where a screen has no words for the difference, or nobody can see it, they say that there is one: marks that are
+  not drawn, white space at the end of a line, and one kind of space for another, a character that only looks empty (a
+  Hangul filler, the Braille pattern without dots) counting as a space (`FieldWording.asRead`). Two one-time codes are
+  told apart by the codes they make, not by whom the key names.
+
+  *Cost.* An item can come from another member, with any of its lists as long as 1 MiB allows, and a screen reads it at
+  every drawing. What a drawing, a save, a site's report or an export does with a list is in proportion to its length:
+  no row, tag, mark or value looks through the list it is in, and what is in conflict is worked out once for an item
+  (`Item.groupsInConflict`; Z295, `ListMeter` counts it in the tests). That is the work on a list, not the size of what
+  is written: Apple's CSV has a row for each website and repeats the notes in every one (open, docs/03).
 - **The app's screens** (`AppScreenModel`): which one is shown, and what the app keeps of the vault to show it (the
   Emergency Kit still to be saved, the items, the vaults, which one is Personal). All of it is read together and stored in
   one place, and only if no lock came since the call that opened or read the vault began (Z188), whatever the caller does

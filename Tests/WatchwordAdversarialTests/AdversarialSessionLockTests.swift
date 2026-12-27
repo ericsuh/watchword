@@ -76,19 +76,22 @@ extension AdversarialSessionInterchangeTests {
         }
     }
 
-    @Test("a lock while an export checks the account password, or derives the archive's key, takes effect at once")
+    @Test("a lock while an export checks the password, writes its file or derives a key takes effect at once")
     func lockWinsDuringExport() async throws {
         let (vault, personal) = try await Self.vault()
         try await vault.session.save(Self.bank(personal))
-        try await Self.lockWins(at: .passwordCheck, in: vault) {
-            try await vault.session.exportPlaintext(.onePUX, vaults: [personal], password: TestVault.password)
+        for step in [AwayWork.passwordCheck, .plaintextExport] {
+            try await Self.lockWins(at: step, in: vault) {
+                try await vault.session.exportPlaintext(.onePUX, vaults: [personal], password: TestVault.password)
+            }
+            try await vault.session.unlock(password: TestVault.password)
         }
         for step in [AwayWork.passwordCheck, .archiveKeyDerivation, .archiveRestoreCheck] {
-            try await vault.session.unlock(password: TestVault.password)
             try await Self.lockWins(at: step, in: vault) {
                 try await vault.session.exportArchive(
                     vaults: [personal], passphrase: Self.passphrase, password: TestVault.password)
             }
+            try await vault.session.unlock(password: TestVault.password)
         }
     }
 }

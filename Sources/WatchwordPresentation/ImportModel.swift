@@ -128,9 +128,12 @@ public struct MergeReview: Hashable, Sendable {
                 mergingInto: (existing.id, existing.vaultID))
         }
         func row(_ field: Field) -> AdditionField {
-            AdditionField(
-                id: field.id, label: field.label.isEmpty ? field.kind.rawValue : field.label, value: field.value,
-                isSecret: field.kind.isSecret)
+            let label = field.label.isEmpty ? field.kind.rawValue : field.label
+            // Never the passkey's stored value, its private key (`FieldDisplay`).
+            if case .passkey(let passkey) = FieldDisplay(field).content {
+                return AdditionField(id: field.id, label: label, value: passkey.text, isSecret: false)
+            }
+            return AdditionField(id: field.id, label: label, value: field.value, isSecret: field.kind.isSecret)
         }
         signInFields = additions.signInFields.map(row)
         urlFields = additions.urlFields.map(row)

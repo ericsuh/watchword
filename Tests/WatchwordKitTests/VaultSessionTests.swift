@@ -250,7 +250,6 @@ struct VaultSessionItemTests {
     func crud() async throws {
         let (vault, vaultID) = try await Self.unlocked()
         var draft = login(vaultID)
-        draft.version = 999
         draft.createdAt = .distantPast
         let created = try await vault.session.save(draft)
         #expect(created.version == 1)
@@ -266,6 +265,82 @@ struct VaultSessionItemTests {
         #expect(updated.modifiedAt == created.modifiedAt.addingTimeInterval(60))
         #expect(updated.history.isEmpty, "a title change does not touch field history")
         #expect(try await vault.session.item(id: created.id) == updated)
+    }
+
+    /// Only a draft that was never stored makes an item (docs/02-architecture.md §7.6): one with a version is of an
+    /// item somebody has since deleted, or moved, and saving it would bring that back.
+    @Test("a draft of an item that is stored no more is refused, and makes none")
+    func goneItem() async throws {
+        let (vault, vaultID) = try await Self.unlocked()
+        let other = try await vault.session.createVault(name: "Household").id
+        for moves in [false, true] {
+            let stored = try await vault.session.save(login(vaultID))
+            var draft = stored
+            draft.title = "edited"
+            var expected: [UUID] = []
+            if moves {
+                expected = [try await vault.session.move(itemID: stored.id, to: other).id]
+            } else {
+                try await vault.session.trash(id: stored.id, expecting: ShownItemVersion(stored))
+                let trashed = try await vault.session.item(id: stored.id)
+                await #expect(throws: VaultError.versionConflict(stored.id)) { try await vault.session.save(draft) }
+                try await vault.session.deletePermanently(id: stored.id, expecting: ShownItemVersion(trashed))
+            }
+            await #expect(throws: VaultError.itemNotFound(stored.id)) { try await vault.session.save(draft) }
+            // Said before anything is asked about its websites, all of which would count as added.
+            for host in ["com", "examp1e.org"] {
+                var broad = draft
+                broad.scopes = [ServiceScope(host: "example.org"), ServiceScope(host: host)]
+                await #expect(throws: VaultError.itemNotFound(stored.id)) { try await vault.session.save(broad) }
+            }
+            #expect(try await vault.session.items().items.map(\.id) == expected)
+        }
+        // A new item under a new ID, holding what the other held, is the person's to make.
+        var copy = login(vaultID)
+        copy.version = 0
+        #expect(try await vault.session.save(copy).id == copy.id)
+    }
+
+    @Test("an item deleted for good while a draft of it is being saved is not made again")
+    func goneDuringTheSave() async throws {
+        let store = InterleavingRecordStore()
+        let vault = TestVault(store: store)
+        try await vault.createAccount()
+        let session = vault.session
+        let stored = try await session.save(login(try #require(await session.personalVaultID)))
+        // After the first read of the row, which finds it, and before the write's own.
+        await store.arm(RecordKey(recordID: stored.id, kind: .item)) {
+            do {
+                try await session.trash(id: stored.id, expecting: ShownItemVersion(stored))
+                let trashed = try await session.item(id: stored.id)
+                try await session.deletePermanently(id: stored.id, expecting: ShownItemVersion(trashed))
+            } catch {
+                Issue.record(error)
+            }
+        }
+        var draft = stored
+        draft.title = "edited"
+        await #expect(throws: VaultError.itemNotFound(stored.id)) { try await session.save(draft) }
+        #expect(try await session.items().items.isEmpty)
+    }
+
+    @Test("a recovery code is marked in the version shown; in another, the place can be another code's, and is refused")
+    func markedCodeOfAnotherVersion() async throws {
+        let (vault, vaultID) = try await Self.unlocked()
+        let codes = Field(kind: .recoveryCodes, label: "Codes", value: "a\nb")
+        let shown = try await vault.session.save(
+            Item(vaultID: vaultID, title: "Mail", scopes: [], fields: [codes]))
+        var edited = shown
+        edited.fields[0].value = "new\na\nb"
+        let stored = try await vault.session.save(edited)
+        await #expect(throws: VaultError.versionConflict(shown.id)) {
+            try await vault.session.markRecoveryCode(
+                itemID: shown.id, fieldID: codes.id, index: 0, used: true, expecting: ShownItemVersion(shown))
+        }
+        #expect(try await vault.session.item(id: shown.id) == stored)
+        try await vault.session.markRecoveryCode(
+            itemID: shown.id, fieldID: codes.id, index: 1, used: true, expecting: ShownItemVersion(stored))
+        #expect(try await vault.session.item(id: shown.id).fields[0].usedRecoveryCodeIndices == [1])
     }
 
     @Test("field changes are kept in history for good, however old or many (F1.4: a full audit trail)")

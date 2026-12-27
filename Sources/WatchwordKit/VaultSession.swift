@@ -1599,7 +1599,9 @@ public actor VaultSession: SharesExecutor {
     /// An update must be made from the item as it is stored: a draft whose `version` or `clock` is not the stored
     /// item's (a sync merged another device's edit while the editor was open, or a shared vault's take-out put another
     /// row of the same number in its place) is refused with `versionConflict`, and the editor reopens the item (Y29,
-    /// Z285). The draft's clock is compared and nothing more: the item's own is what is stamped.
+    /// Z285). The draft's clock is compared and nothing more: the item's own is what is stamped. A draft that has a
+    /// version and whose item is stored no more, deleted or moved to another vault while the editor was open, is
+    /// refused with `itemNotFound`: only a draft of version 0, one that was never stored, makes a new item.
     ///
     /// **A look-alike host is added only by name (PRD F11.7; review finding Z61).** Every host the draft adds to the
     /// item's scopes (all of them, for a new item) is judged against what is saved, as the gate would judge a page
@@ -1612,7 +1614,7 @@ public actor VaultSession: SharesExecutor {
     public func save(_ draft: Item, confirmingHosts: Set<String> = []) async throws -> Item {
         // A draft made from an earlier version than the stored one would be stamped as an edit that had seen
         // everything since, and replace it (Y29): refused, for the editor to reopen the item.
-        try await save(draft, expecting: .shownIfPresent(ShownItemVersion(draft)), confirmed: .hosts(confirmingHosts))
+        try await save(draft, expecting: .draft(ShownItemVersion(draft)), confirmed: .hosts(confirmingHosts))
     }
 
     /// Who answers for the hosts a save adds.
@@ -1652,6 +1654,14 @@ public actor VaultSession: SharesExecutor {
     func save(
         _ draft: Item, expecting expectation: WriteExpectation, confirmed: AddedHosts = .hosts([])
     ) async throws -> Item {
+        // An item that is gone is said to be before anything is asked about its websites: with nothing stored to
+        // compare with, every one of them would count as added. The write itself decides.
+        if case .draft(let edited) = expectation, !edited.isUnsaved {
+            _ = try requireKeys()
+            guard try await store.record(RecordKey(recordID: draft.id, kind: .item)) != nil else {
+                throw VaultError.itemNotFound(draft.id)
+            }
+        }
         for scope in draft.scopes {
             do {
                 try ScopePolicy.validate(scope)
@@ -1715,10 +1725,24 @@ public actor VaultSession: SharesExecutor {
         try await write(id: id) { item, _, _ in item.archived = archived }
     }
 
-    /// Marks a 2FA recovery code as spent (scenario S2). A new item version, so the change is in the history.
-    public func markRecoveryCode(itemID: UUID, fieldID: UUID, index: Int, used: Bool) async throws {
-        try await write(id: itemID) { item, existing, now in
+    /// Marks a 2FA recovery code as spent, or as not (scenario S2). A new item version, so the change is in the
+    /// history.
+    ///
+    /// Of the version the person was shown, or not at all (`versionConflict`): a code is named by its place in the
+    /// list, and in a list edited elsewhere since, that place can be another code's, which would then be passed over
+    /// when it is needed while the one that was used is offered again.
+    ///
+    /// Nor of a list two devices changed at the same time, before the person chose (`recoveryCodesInConflict`): a mark
+    /// is an edit of the field, which would settle the conflict for the list shown and put the other where no screen
+    /// shows it (`Item.retainedValues`; review finding Z296).
+    public func markRecoveryCode(
+        itemID: UUID, fieldID: UUID, index: Int, used: Bool, expecting shown: ShownItemVersion
+    ) async throws {
+        try await write(id: itemID, expecting: .shown(shown)) { item, existing, now in
             guard let position = item.fields.firstIndex(where: { $0.id == fieldID }) else { return }
+            guard !item.groupsInConflict.contains(.field(fieldID)) else {
+                throw VaultError.recoveryCodesInConflict(itemID: itemID)
+            }
             item.fields[position].markRecoveryCode(at: index, used: used)
             if let existing, existing.fields != item.fields {
                 item.history.insert(
@@ -1795,7 +1819,7 @@ public actor VaultSession: SharesExecutor {
         creating draft: Item? = nil,
         allowingDeletedVault: Bool = false,
         expecting expectation: WriteExpectation? = nil,
-        _ mutate: (inout Item, Item?, Date) -> Void
+        _ mutate: (inout Item, Item?, Date) throws -> Void
     ) async throws -> Item {
         let epoch = lockEpoch
         _ = try requireKeys()
@@ -1816,7 +1840,7 @@ public actor VaultSession: SharesExecutor {
             targetVault, keys: keys, account: record, allowingDeleted: allowingDeletedVault)
         _ = try requireKeys(since: epoch)
 
-        mutate(&item, existing, now)
+        try mutate(&item, existing, now)
         item.id = id
         item.vaultID = targetVault
         item.modifiedAt = now

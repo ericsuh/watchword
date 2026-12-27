@@ -145,7 +145,8 @@ public struct Item: Hashable, Codable, Sendable, Identifiable {
 
     /// The first field of a given kind, if any.
     public func field(_ kind: FieldKind) -> Field? {
-        fields.first { $0.kind == kind }
+        ListMeter.note(fields.count)
+        return fields.first { $0.kind == kind }
     }
 
     /// Usernames and emails, in field order, for identity publishing.
@@ -177,17 +178,27 @@ public struct Item: Hashable, Codable, Sendable, Identifiable {
 
     /// Whether any group holds a value written concurrently with the one shown and different from it (PRD F7.6).
     /// Devices that concurrently wrote the same value are not in conflict, though each write is kept.
-    public var hasConflicts: Bool {
-        conflicts.contains { group, values in
-            guard group.isKnown, group != .fieldOrder, let shown = value(of: group) else { return false }
-            return values.contains { $0.value != shown }
-        }
+    public var hasConflicts: Bool { !groupsInConflict.isEmpty }
+
+    /// The groups `hasConflicts` is about. Reads the whole item once: asked once for an item, not for each of its
+    /// fields.
+    public var groupsInConflict: Set<ItemGroup> {
+        guard !conflicts.isEmpty else { return [] }
+        let shown = values(of: conflicts.keys)
+        return Set(
+            conflicts.filter { group, values in
+                guard group.isKnown, group != .fieldOrder, let shown = shown[group] else { return false }
+                return values.contains { $0.value != shown }
+            }.keys)
     }
 
     /// The value the item shows for `group`; `nil` for a group this client does not know. A field that is not
     /// present reads as `.field(nil)`.
     public func value(of group: ItemGroup) -> ItemGroupValue? {
-        if let id = group.fieldID { return .field(fields.first { $0.id == id }) }
+        if let id = group.fieldID {
+            ListMeter.note(fields.count)
+            return .field(fields.first { $0.id == id })
+        }
         switch group {
         case .title: return .title(title)
         case .scopes: return .scopes(scopes)
@@ -199,6 +210,15 @@ public struct Item: Hashable, Codable, Sendable, Identifiable {
         case .fieldOrder: return .fieldOrder(fieldOrder ?? fields.map(\.id))
         default: return nil
         }
+    }
+
+    /// `value(of:)` for each of `groups`, reading the fields once: a hostile item can have as many conflicts as fields.
+    public func values(of groups: some Sequence<ItemGroup>) -> [ItemGroup: ItemGroupValue] {
+        ListMeter.note(fields.count)
+        let held = Dictionary(fields.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var values: [ItemGroup: ItemGroupValue] = [:]
+        for group in groups { values[group] = group.fieldID.map { .field(held[$0]) } ?? value(of: group) }
+        return values
     }
 }
 

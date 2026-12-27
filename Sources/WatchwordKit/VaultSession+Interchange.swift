@@ -251,6 +251,8 @@ enum AwayWork: Sendable, Hashable {
     case archiveDerivation
     /// The account password's derivation before an export.
     case passwordCheck
+    /// A plaintext export's file: every item written out, shared vaults' included, whose size other members chose.
+    case plaintextExport
     /// A new archive's key derivation, under this account's parameters.
     case archiveKeyDerivation
     /// A new archive's items run through the restore's assembler, to report what it would not bring back (Z82).
@@ -488,30 +490,40 @@ extension VaultSession {
         let chosen = try await exportedItems(vaults, account: record, since: epoch)
         let now = await clock.now()
         _ = try requireKeys(since: epoch)
-        var result: ExportResult
+        let accountID = record.accountID
+        // Off the actor, on the decoded items and no key. The file is in wiped memory before the step returns, so one a
+        // lock makes unwanted is wiped as it is dropped.
+        return try await awayFromSession(.plaintextExport, since: epoch) {
+            var result = try Self.exported(chosen, as: format, accountID: accountID, at: now)
+            // Moved out of the result first, so the array is the buffer's only reference and the wipe reaches it rather
+            // than a copy-on-write duplicate (Z83).
+            var bytes = result.bytes
+            result.bytes = []
+            let contents = SecureBytes(wiping: &bytes)
+            return PlaintextExport(bytes: contents, report: result.report, unreadable: chosen.unreadable)
+        }
+    }
+
+    private nonisolated static func exported(
+        _ chosen: (vaults: [VaultInfo], items: [Item], unreadable: [UUID]), as format: PlaintextExportFormat,
+        accountID: UUID, at now: Date
+    ) throws -> ExportResult {
         switch format {
         case .applePasswordsCSV:
-            result = PasswordCSV.exportApplePasswords(chosen.items)
+            return PasswordCSV.exportApplePasswords(chosen.items)
         case .onePUX:
             let vaultName = chosen.vaults.count == 1 ? chosen.vaults[0].name : "Watchword"
-            result = try OnePUX.exportArchive(
+            return try OnePUX.exportArchive(
                 chosen.items,
                 options: OnePUX.ExportOptions(
-                    accountID: record.accountID, vaultName: vaultName.isEmpty ? "Watchword" : vaultName,
+                    accountID: accountID, vaultName: vaultName.isEmpty ? "Watchword" : vaultName,
                     vaultID: chosen.vaults[0].id, createdAt: now))
         case .credentialExchange(let relyingPartyID):
-            result = CredentialExchange.exportDocument(
+            return CredentialExchange.exportDocument(
                 chosen.items,
                 options: CredentialExchange.ExportOptions(
-                    exporterRelyingPartyID: relyingPartyID, accountID: record.accountID, timestamp: now))
+                    exporterRelyingPartyID: relyingPartyID, accountID: accountID, timestamp: now))
         }
-        _ = try requireKeys(since: epoch)
-        // Moved out of the result first, so the array is the buffer's only reference and the wipe reaches it rather
-        // than a copy-on-write duplicate (Z83).
-        var bytes = result.bytes
-        result.bytes = []
-        let contents = SecureBytes(wiping: &bytes)
-        return PlaintextExport(bytes: contents, report: result.report, unreadable: chosen.unreadable)
     }
 
     /// An encrypted Watchword archive of the items of `vaults` (PRD F8.4; docs/02-architecture.md §14.1): every item

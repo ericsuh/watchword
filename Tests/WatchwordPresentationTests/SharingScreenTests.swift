@@ -954,6 +954,7 @@ extension SharingScreenTests {
         let home = try await household.household(roles: [.readWrite], seed: 580)
         let member = home.members[0]
         var item = AutoFillFixtures.bank
+        item.version = 0
         item.id = UUID()
         item.vaultID = home.vaultID
         _ = try await home.owner.session.save(item)
@@ -993,6 +994,7 @@ extension SharingScreenTests {
         let home = try await household.household(roles: [.readWrite], seed: 585)
         let member = home.members[0]
         var item = AutoFillFixtures.bank
+        item.version = 0
         item.id = UUID()
         item.vaultID = home.vaultID
         _ = try await member.session.save(item)
