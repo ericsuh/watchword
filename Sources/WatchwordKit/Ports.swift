@@ -65,7 +65,7 @@ public enum KeychainError: Error, Equatable, Sendable {
     case unexpectedStatus(Int32)
 }
 
-/// Keychain port (docs/02-architecture.md §15). Production: `WatchwordPlatform.SystemKeychainStore`.
+/// Keychain port (docs/02-architecture.md §15). Production: `WatchwordAppleServices.SystemKeychainStore`.
 ///
 /// Reading `.quickUnlockKey` is the biometric check. There is deliberately no separate "did biometrics succeed"
 /// boolean anywhere in the unlock path (§1 principle 4): the only thing that unlocks is key material the OS released.
@@ -93,7 +93,7 @@ public enum BiometricEnrolment: Sendable, Hashable {
     case unavailable
 }
 
-/// Biometric capability port. Production: `WatchwordPlatform.LocalAuthenticationGate`.
+/// Biometric capability port. Production: `WatchwordAppleServices.LocalAuthenticationGate`.
 ///
 /// It reports enrolment only; it cannot authorise anything. Authentication happens inside the Keychain read of the
 /// Local Unlock Key, which is what makes the "boolean bypass" impossible to express (docs/04-test-plan.md §6.2).

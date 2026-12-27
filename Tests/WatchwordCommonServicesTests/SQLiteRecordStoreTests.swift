@@ -2,8 +2,20 @@ import Foundation
 import SecureMemory
 import Testing
 import WatchwordEnvelope
+import WatchwordStore
+import WatchwordTestSupport
 
-@testable import WatchwordStore
+@testable import WatchwordCommonServices
+
+extension StoreFixtures {
+    /// A fresh path with no symlink in it, for opening a raw `SQLiteConnection` (which uses `SQLITE_OPEN_NOFOLLOW`).
+    static func physicalTemporaryPath() throws -> String {
+        let url = temporaryDatabaseURL()
+        try FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        return try SQLiteRecordStore.resolvingSymlinks(url.path)
+    }
+}
 
 @Suite("SQLite record store")
 struct SQLiteRecordStoreTests {

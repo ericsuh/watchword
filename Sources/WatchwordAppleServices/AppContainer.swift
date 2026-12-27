@@ -1,5 +1,6 @@
 #if canImport(Darwin)
     import Foundation
+    import WatchwordCommonServices
 
     /// Where the ciphertext store lives (docs/02-architecture.md §3, §6): the App Group container shared by the app and
     /// the AutoFill extension.

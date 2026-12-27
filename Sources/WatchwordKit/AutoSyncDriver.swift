@@ -1,5 +1,4 @@
 import Foundation
-import WatchwordKit
 import WatchwordSync
 
 /// How a sync the driver started ended, as `AutoSyncPolicy` needs to know it.

@@ -33,7 +33,7 @@ Two consequences for how this repository is organised, both of which already poi
 - The four milestone-0 modules import nothing but `Foundation`, `Testing` and `XCTest`, which is exactly
   why they build on Linux. Milestone 2 keeps the ports and policies portable too (`RecordStore`,
   `InMemoryRecordStore`, `UnlockPolicy`, `AutoLockPolicy`, `ItemCodec`), and the SQLite stores build there against a
-  pinned library (ADR 0012). `WatchwordPlatform`'s Apple adapters compile out, so their suites are absent rather than
+  pinned library (ADR 0012). `WatchwordAppleServices`' adapters compile out, so their suites are absent rather than
   red on Linux: the lists in `mise-tasks/test/` name them and require them on macOS. `WatchwordCrypto` and
   `VaultSession` build there against swift-crypto (ADR 0006). Milestone 3's `WatchwordSync` is portable in full — keys
   reach it through ports with fakes — so the sync engine, its N-device simulation and the adversarial suite "sync log"

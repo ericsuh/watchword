@@ -8,7 +8,7 @@ import WatchwordStore
 
 /// What the session needs to check passwords against Pwned Passwords and keep the hygiene report
 /// (docs/02-architecture.md §13.8). The network is the `HTTPClient` port, injected here; the URLSession adapter is
-/// `WatchwordPlatform`'s. `localStore` holds this device's sealed scan ledger and prefix cache.
+/// `WatchwordAppleServices`'s. `localStore` holds this device's sealed scan ledger and prefix cache.
 public struct HygieneSettings: Sendable {
     public var http: any HTTPClient
     public var userAgent: HygieneUserAgent

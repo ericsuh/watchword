@@ -225,7 +225,14 @@ check_pins Package.resolved "it must be committed so the pinned commits are the 
 #   data-race checking that mode turns into errors;
 # - nothing else in a target or the package that `unknown` does not name: a resource, an excluded file, a package-wide
 #   pkgConfig, a trait, or whatever a later SwiftPM adds is refused until it has its rule here;
-# - WatchwordTestSupport (seeded and deliberately broken RNGs) linked only into test targets.
+# - the layers of ADR 0012 (D1): a core module depends on core modules, SecureMemory and swift-crypto alone;
+#   WatchwordCommonServices on the core and SecureMemory; WatchwordAppleServices and WatchwordLinuxServices on those and
+#   the common services, never on each other. A regular target in no list below is refused until it is put in one;
+# - the four test-only targets (seeded and deliberately broken RNGs, fakes, the Linux stand-ins) linked into test
+#   targets alone: no product holds one or a test target, no other regular target depends on one, and among the four
+#   only the edges `may_depend_on` names exist. WatchwordLinuxServices and WatchwordCommonServicesTestSupport are named
+#   here before they are built (ADR 0012, slice 4b). A test target may depend on any of them. The Xcode project's half
+#   is in yaml-audit.py.
 #
 # What a dumped manifest holds beyond the keys the checks below read, for both manifests. An empty value holds nothing.
 unknown='
@@ -265,7 +272,30 @@ for package in manifest["dependencies"]:
 if len(manifest["dependencies"]) > 1:
     problems.append("only one package dependency is allowed (ADR 0006)")
 sqlite, sqlite_user, on_linux = "CSQLite", "SecureMemory", {"platformNames": ["linux"]}
+# The layers: what each regular target may depend on, by name, whether or not it is there yet. This reads what a target
+# declares; an import it does not declare can still build where the module was built first; slice 4d refuses that.
+core = {"WatchwordModel", "WatchwordMatching", "WatchwordGenerator", "WatchwordEnvelope", "WatchwordCrypto", "WatchwordStore",
+        "WatchwordSync", "WatchwordSharing", "WatchwordHygiene", "WatchwordInterchange", "WatchwordAutoFill", "WatchwordKit",
+        "WatchwordPresentation"}
+common, apple, linux = "WatchwordCommonServices", "WatchwordAppleServices", "WatchwordLinuxServices"
+support, common_support, apple_support = "WatchwordTestSupport", "WatchwordCommonServicesTestSupport", "WatchwordAppleServicesTestSupport"
+test_only = {support, linux, common_support, apple_support}
+base = core | {"SecureMemory"}
+may_depend_on = {name: base for name in core}
+may_depend_on.update({
+    "SecureMemory": {sqlite},
+    common: base,
+    apple: base | {common},
+    linux: base | {common},
+    support: base | {linux},
+    common_support: base | {support, common},
+    apple_support: base | {common_support, support, apple},
+})
+may_use_crypto = base | {support}
+tests = {target["name"] for target in manifest["targets"] if target["type"] == "test"}
 for product in manifest.get("products", []):
+    for name in sorted((test_only | tests) & set(product["targets"])):
+        problems.append("product " + product["name"] + f" offers {name}, which is for test targets only (ADR 0012, D1)")
     if sqlite in product["targets"]:
         problems.append("product " + product["name"] + f" offers {sqlite}: only {sqlite_user} may use it (ADR 0012)")
 for target in manifest["targets"]:
@@ -279,6 +309,8 @@ for target in manifest["targets"]:
             problems.append(f"{name}: a system library depends on nothing")
     elif kind not in ("regular", "test"):
         problems.append(f"{name}: target type {kind} is not permitted")
+    if kind == "regular" and name not in may_depend_on:
+        problems.append(f"{name}: no layer of ADR 0012 (D1) names it: put it in one in assert-no-dependencies.sh")
     for dependency in target["dependencies"]:
         names = [v[0] for v in dependency.values() if isinstance(v, list) and v]
         if sqlite in names and (name != sqlite_user or list(dependency.values())[0][-1] != on_linux):
@@ -289,8 +321,18 @@ for target in manifest["targets"]:
                 problems.append(f"{name}: product {product} of {package} is not allowed (ADR 0006)")
             if product in linux_only_products and (condition or {}).get("platformNames") != ["linux"]:
                 problems.append(f"{name}: {product} compiles BoringSSL and must be linked on Linux only (ADR 0006)")
-        if kind != "test" and "WatchwordTestSupport" in names:
-            problems.append(f"{name}: production target depends on WatchwordTestSupport")
+            if package is not None and kind == "regular" and name not in may_use_crypto:
+                problems.append(f"{name}: only the core, SecureMemory and {support} may use {product} (ADR 0012, D1)")
+            if package is not None:
+                continue
+        if kind == "test":
+            continue
+        # A dependency in a form this cannot read a name from is not one the layers allow.
+        for other in names or ["something this cannot name"]:
+            if other in test_only and name not in test_only:
+                problems.append(f"{name}: production target depends on {other}, which is for test targets only (ADR 0012, D1)")
+            elif other not in may_depend_on.get(name, ()):
+                problems.append(f"{name}: may not depend on {other} (the layers of ADR 0012, D1)")
 for problem in problems:
     print("::error file=Package.swift::" + problem)
 sys.exit(1 if problems else 0)

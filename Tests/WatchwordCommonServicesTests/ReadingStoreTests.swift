@@ -1,9 +1,10 @@
 import Foundation
 import SecureMemory
 import Testing
+import WatchwordCommonServices
 import WatchwordEnvelope
-
-@testable import WatchwordStore
+import WatchwordStore
+import WatchwordTestSupport
 
 /// The store as the AutoFill extension opens it (docs/02-architecture.md §10): it reads what the app made, creates and
 /// migrates nothing, takes no write lock, and refuses every write.
@@ -165,8 +166,23 @@ struct ReadingStoreTests {
         withExtendedLifetime(app) {}
     }
 
-    @Test("the read-only wrapper passes reads through and refuses both writes", arguments: StoreKind.allCases)
-    func wrapper(_ kind: StoreKind) async throws {
+    /// The stores the wrapper is put around.
+    enum Wrapped: String, CaseIterable, CustomTestStringConvertible, Sendable {
+        case inMemory
+        case sqlite
+
+        var testDescription: String { rawValue }
+
+        func make() throws -> any RecordStore {
+            switch self {
+            case .inMemory: InMemoryRecordStore()
+            case .sqlite: try SQLiteRecordStore(url: StoreFixtures.temporaryDatabaseURL())
+            }
+        }
+    }
+
+    @Test("the read-only wrapper passes reads through and refuses both writes", arguments: Wrapped.allCases)
+    func wrapper(_ kind: Wrapped) async throws {
         let base = try kind.make()
         let record = StoreFixtures.record()
         try await base.commit(StoreChange(account: .create(StoreFixtures.account()), upserts: [record]))

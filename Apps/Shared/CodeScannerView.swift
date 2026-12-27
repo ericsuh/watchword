@@ -17,8 +17,7 @@ import WatchwordSharing
     /// library or the pasteboard, because a code that arrived in a message names an account and proves nothing (review
     /// of the account screens, finding 2). The view decides nothing: it hands the text over once, bounded, to the screen
     /// model's `cameraScanned`, where the portable parsers (`ScannedSharingCode`, `FingerprintCode`) and the session
-    /// check it. Drafted and not yet built on a Mac; the camera cannot be exercised by CI
-    /// (docs/manual-tests/camera-scanning.md).
+    /// check it. CI builds it and cannot exercise the camera (docs/manual-tests/camera-scanning.md).
     struct CodeScannerView: View {
         let onScan: @MainActor (String) -> Void
         @Environment(\.dismiss) private var dismiss

@@ -44,7 +44,9 @@ targetTemplates:
       - package: Watchword
         product: WatchwordKit
       - package: Watchword
-        product: WatchwordPlatform
+        product: WatchwordAppleServices
+      - package: Watchword
+        product: WatchwordCommonServices
       - package: Watchword
         product: WatchwordStore
       - package: Watchword
@@ -183,7 +185,7 @@ targets:
       - package: Watchword
         product: WatchwordMatching
       - package: Watchword
-        product: WatchwordPlatform
+        product: WatchwordAppleServices
       - package: Watchword
         product: WatchwordPresentation
     info:
@@ -228,7 +230,7 @@ targets:
       - package: Watchword
         product: WatchwordMatching
       - package: Watchword
-        product: WatchwordPlatform
+        product: WatchwordAppleServices
       - package: Watchword
         product: WatchwordPresentation
     info:
@@ -318,13 +320,13 @@ targets:
     type: bundle.unit-test
     platform: macOS
     sources:
-      - path: ../Tests/WatchwordPlatformTests/SystemKeychainStoreTests.swift
+      - path: ../Tests/WatchwordAppleServicesTests/SystemKeychainStoreTests.swift
     dependencies:
       - target: WatchwordKeychainHost
       - package: Watchword
         product: WatchwordKit
       - package: Watchword
-        product: WatchwordPlatform
+        product: WatchwordAppleServices
       - package: Watchword
         product: SecureMemory
     settings:

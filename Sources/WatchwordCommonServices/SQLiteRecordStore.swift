@@ -1,6 +1,7 @@
 import Foundation
 import SecureMemory
 import WatchwordEnvelope
+import WatchwordStore
 
 /// The App Group ciphertext database (docs/02-architecture.md §6).
 ///

@@ -2,7 +2,7 @@
     import Foundation
     import Security
     import Testing
-    import WatchwordPlatform
+    import WatchwordAppleServices
 
     @testable import WatchwordHygiene
 

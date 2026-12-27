@@ -1,5 +1,5 @@
 import Testing
-import WatchwordPlatform
+import WatchwordAppleServices
 
 /// What the app and the AutoFill extension must agree on (docs/02-architecture.md §10).
 @Suite("App build")

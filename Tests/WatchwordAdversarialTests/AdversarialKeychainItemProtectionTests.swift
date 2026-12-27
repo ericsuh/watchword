@@ -5,7 +5,7 @@
     import Testing
     import WatchwordKit
 
-    @testable import WatchwordPlatform
+    @testable import WatchwordAppleServices
 
     /// Adversarial obligations for the Keychain adapter (docs/03-implementation-plan.md, working agreements).
     ///

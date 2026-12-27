@@ -6,28 +6,6 @@ import WatchwordTestSupport
 
 @testable import WatchwordSync
 
-enum SyncFixtures {
-    static let vault = UUID(uuidString: "0A0A0A0A-0000-4000-8000-00000000000A")!
-    static let otherVault = UUID(uuidString: "0B0B0B0B-0000-4000-8000-00000000000B")!
-    static let deviceA = UUID(uuidString: "D0000000-0000-4000-8000-0000000000A0")!
-    static let deviceB = UUID(uuidString: "D0000000-0000-4000-8000-0000000000B0")!
-    static let deviceC = UUID(uuidString: "D0000000-0000-4000-8000-0000000000C0")!
-
-    static func entry(_ n: UInt8, version: UInt64 = 1, device: UUID = deviceA, deleted: Bool = false) -> SyncEntry {
-        SyncEntry(
-            recordID: UUID(uuid: (n, 0, 0, 0, 0, 0, 0x40, 0, 0x80, 0, 0, 0, 0, 0, 0, n)), kind: .item,
-            keyID: deleted
-                ? SyncPayload.zeroUUID : UUID(uuid: (0xEE, 0, 0, 0, 0, 0, 0x40, 0, 0x80, 0, 0, 0, 0, 0, 0, 1)),
-            version: version, device: device, envelope: deleted ? nil : Array(repeating: n, count: Int(n) + 1))
-    }
-
-    static func payload(entries: [SyncEntry] = [entry(1), entry(2), entry(3, deleted: true)]) -> SyncPayload {
-        SyncPayload(
-            kind: .segment, vaultID: vault, author: deviceA, number: 7, vector: [deviceA: 6, deviceB: 3],
-            entries: entries)
-    }
-}
-
 @Suite("Sync object names")
 struct SyncObjectLocationTests {
     @Test("segment and snapshot names round-trip and sort numerically")

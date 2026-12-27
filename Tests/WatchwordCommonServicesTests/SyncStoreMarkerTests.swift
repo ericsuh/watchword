@@ -1,6 +1,7 @@
 import Foundation
 import Testing
-import WatchwordPlatform
+import WatchwordCommonServices
+import WatchwordSync
 
 /// The memory of which remote stores this device has seen exist (docs/02-architecture.md §7.2), which keeps a store the
 /// person deleted from being recreated. Portable.

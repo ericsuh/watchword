@@ -2,6 +2,7 @@ import Foundation
 import SecureMemory
 import WatchwordEnvelope
 import WatchwordStore
+import WatchwordSync
 
 /// The persistent `SyncStateStore`: a database of its own beside the record store in the App Group container
 /// (docs/02-architecture.md §6), opened with the same hardening (`SQLiteConnection`, no symlinks, `STRICT`

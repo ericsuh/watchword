@@ -6,8 +6,9 @@
 # whole-file `#if` in Tests/ needs a line here; Tests/ScriptTests fails without it.
 # (Data, not a task: mise runs only executable files.)
 linux: SecureMemoryTests.SQLiteVersionTests
-darwin, may skip realCloudKit(): WatchwordPlatformTests.CloudKitTransportTests
-darwin: WatchwordPlatformTests.CoordinatedFileSyncTransportTests
-darwin: WatchwordPlatformTests.EmergencyKitDocumentTests
-darwin, may skip entitled() protectionRenewed() replaceNeverAdds() replacedInPlace() roundTrip(): WatchwordPlatformTests.SystemKeychainStoreTests
-darwin: WatchwordPlatformTests.URLSessionHTTPClientTests
+darwin: WatchwordAppleServicesTests.AppContainerTests
+darwin, may skip realCloudKit(): WatchwordAppleServicesTests.CloudKitTransportTests
+darwin: WatchwordAppleServicesTests.CoordinatedFileSyncTransportTests
+darwin: WatchwordAppleServicesTests.EmergencyKitDocumentTests
+darwin, may skip entitled() protectionRenewed() replaceNeverAdds() replacedInPlace() roundTrip(): WatchwordAppleServicesTests.SystemKeychainStoreTests
+darwin: WatchwordAppleServicesTests.URLSessionHTTPClientTests

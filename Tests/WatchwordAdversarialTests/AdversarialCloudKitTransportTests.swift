@@ -2,8 +2,9 @@
     import CloudKit
     import Foundation
     import Testing
+    import WatchwordAppleServices
+    import WatchwordAppleServicesTestSupport
     import WatchwordModel
-    import WatchwordPlatform
     import WatchwordSync
     import WatchwordTestSupport
 
@@ -16,7 +17,14 @@
     /// reader's limit, in one reading, and turn the rest into a typed refusal; how long a stated wait lasts is bounded
     /// by `AutoSyncPolicy`. Runs on a Mac only; required there through its `darwin:` line in `adversarial-suites.txt`.
     @Suite("Adversarial: Apple adapters: CloudKit transport", .tags(.adversarial))
-    struct AdversarialCloudKitTransportTests {
+    final class AdversarialCloudKitTransportTests {
+        private let databases = FakeCloudKitDatabases()
+
+        /// After each test, the contract's run included: the transport asked no query the fake does not understand.
+        deinit {
+            #expect(databases.unrecognisedQueries == [])
+        }
+
         typealias Transport = CloudKitTransport<FakeCloudKitDatabase>
 
         static let name = SyncObjectLocation.segment(vaultID: UUID(), author: UUID(), sequence: 1).name
@@ -33,7 +41,7 @@
         /// none is listed, and the mislabelled one is refused when fetched.
         @Test("records that are not what their name says are neither listed nor read")
         func mislabelled() async throws {
-            let database = FakeCloudKitDatabase()
+            let database = databases.make()
             let transport = Transport(database: database, marker: InMemorySyncStoreMarker())
             let recordName = try Transport.recordName(for: Self.name)
             let other = Self.prefix + "log/" + UUID().uuidString + "/2"
@@ -50,7 +58,7 @@
         /// the plain field is never read as the object, two readings are refused, and the size is enforced.
         @Test("payloads in a plain field, two payloads, or oversized ones are refused")
         func payloads() async throws {
-            let database = FakeCloudKitDatabase()
+            let database = databases.make()
             let transport = Transport(database: database, marker: InMemorySyncStoreMarker())
             let recordName = try Transport.recordName(for: Self.name)
             database.plant(
@@ -85,7 +93,7 @@
         /// A1 answers a listing with more records than any vault could hold: refused at the cap, not accumulated.
         @Test("a listing larger than the cap is refused")
         func listingCap() async throws {
-            let database = FakeCloudKitDatabase(pageLimit: 5)
+            let database = databases.make(pageLimit: 5)
             let transport = Transport(database: database, marker: InMemorySyncStoreMarker(), maximumListedObjects: 8)
             for sequence in 1...12 {
                 let name = Self.prefix + "log/" + UUID().uuidString + "/\(sequence)"
@@ -102,7 +110,7 @@
         @Test("endless cursors of duplicate or invalid records end at the caps")
         func endlessCursor() async throws {
             for invalid in [false, true] {
-                let database = FakeCloudKitDatabase(pageLimit: 4)
+                let database = databases.make(pageLimit: 4)
                 database.endless = true
                 let transport = Transport(
                     database: database, marker: InMemorySyncStoreMarker(), maximumListedObjects: 50, pageSize: 4)
@@ -123,7 +131,7 @@
         /// waits, and this device publishes.
         @Test("one record with a missing asset is refused alone; the device still publishes")
         func brokenRecord() async throws {
-            let database = FakeCloudKitDatabase()
+            let database = databases.make()
             let transport = Transport(database: database, marker: InMemorySyncStoreMarker())
             let keys = FakeAccountKeys(seed: 21)
             let vault = UUID()
@@ -170,7 +178,7 @@
         /// exists and never retries with an overwriting policy.
         @Test("a refused create is objectExists, and no save ever overwrites")
         func refusedCreate() async throws {
-            let database = FakeCloudKitDatabase()
+            let database = databases.make()
             let transport = Transport(database: database, marker: InMemorySyncStoreMarker())
             try await transport.create(Self.name, contents: [1])
             database.injectFailure(
@@ -194,7 +202,7 @@
         /// (docs/02-architecture.md §7.10).
         @Test("a faked reset recreates nothing however often it is answered; only startStoreAgain does")
         func fakedReset() async throws {
-            let database = FakeCloudKitDatabase()
+            let database = databases.make()
             let transport = Transport(database: database, marker: InMemorySyncStoreMarker())
             try await transport.create(Self.name, contents: [1])
             database.purgeZone("Watchword")
@@ -222,7 +230,7 @@
         /// it finds present it leaves alone.
         @Test("startStoreAgain never deletes a zone that answers, whatever was said before")
         func startingAgainDeletesNothingThatAnswers() async throws {
-            let database = FakeCloudKitDatabase()
+            let database = databases.make()
             let transport = Transport(database: database, marker: InMemorySyncStoreMarker())
             try await transport.create(Self.name, contents: [7])
             database.injectFailure(CKError(.zoneNotFound))
@@ -239,7 +247,7 @@
         /// zone that reads by then. Here A acts between B's two looks.
         @Test("a zone another device started again between the two looks is not deleted")
         func concurrentStartAgain() async throws {
-            let database = FakeCloudKitDatabase()
+            let database = databases.make()
             let transport = Transport(database: database, marker: InMemorySyncStoreMarker())
             try await transport.create(Self.name, contents: [1])
             database.resetEncryptionKey(of: "Watchword")
@@ -261,7 +269,7 @@
         /// reads normally: a flag that cleared. The zone is not deleted on one answer the second look contradicts.
         @Test("a reset answered once and contradicted by the second look deletes nothing")
         func spuriousResetFlag() async throws {
-            let database = FakeCloudKitDatabase()
+            let database = databases.make()
             let transport = Transport(database: database, marker: InMemorySyncStoreMarker())
             try await transport.create(Self.name, contents: [7])
             database.injectFailure(FakeCloudKitDatabase.resetError, on: .query)
@@ -275,7 +283,7 @@
         /// is reported.
         @Test("a reset reported record by record stops the listing as a reset")
         func resetPerRecord() async throws {
-            let database = FakeCloudKitDatabase()
+            let database = databases.make()
             database.resetReporting = .perRecord
             let transport = Transport(database: database, marker: InMemorySyncStoreMarker())
             try await transport.create(Self.name, contents: [1])

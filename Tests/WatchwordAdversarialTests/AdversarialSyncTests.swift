@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import WatchwordCommonServices
 import WatchwordEnvelope
 import WatchwordModel
 import WatchwordStore

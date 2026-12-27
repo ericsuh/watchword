@@ -3,7 +3,7 @@ import WatchwordSync
 
 /// The `SyncTransport` contract (docs/02-architecture.md §7), as checks any test target can run against any transport:
 /// immutable objects in a flat namespace, listed by prefix, fetched within a limit, created once, deleted by name.
-/// `WatchwordSyncTests` runs it against the portable transports; `WatchwordPlatformTests` against the coordinated
+/// `WatchwordSyncTests` runs it against the portable transports; `WatchwordAppleServicesTests` against the coordinated
 /// iCloud Drive transport and `CloudKitTransport` over its fake database. Each check returns what it found wrong, so a
 /// suite asserts the list is empty and the message names the transport.
 public enum SyncTransportContract {

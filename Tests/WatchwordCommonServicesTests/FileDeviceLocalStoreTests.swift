@@ -1,7 +1,7 @@
 import Foundation
 import Testing
+import WatchwordCommonServices
 import WatchwordKit
-import WatchwordPlatform
 
 /// The file adapter of the `DeviceLocalStore` port (docs/02-architecture.md §13.8), against the same expectations the
 /// session has of `InMemoryDeviceLocalStore`. Portable: runs on Linux and on a Mac, where the backup flag is checked too.
@@ -127,22 +127,6 @@ struct FileDeviceLocalStoreTests {
             try await store.write([1], as: name)
             let attributes = try FileManager.default.attributesOfItem(atPath: store.fileURL(for: name).path)
             #expect(attributes[.protectionKey] as? FileProtectionType == .completeUntilFirstUserAuthentication)
-        }
-    #endif
-
-    #if canImport(Darwin)
-        /// iOS gives no container without the entitlement; macOS names one regardless. Either way the store, when
-        /// there is one, is beside the database and never in it.
-        @Test("the App Group path puts the store beside the database")
-        func containerPath() throws {
-            let group = "group.invalid.watchword.tests"
-            let database = AppContainer.databaseURL(appGroup: group)
-            let local = AppContainer.deviceLocalStoreURL(appGroup: group)
-            #expect((database == nil) == (local == nil))
-            if let database, let local {
-                #expect(local.deletingLastPathComponent() == database.deletingLastPathComponent())
-                #expect(local.lastPathComponent == "DeviceLocal")
-            }
         }
     #endif
 }

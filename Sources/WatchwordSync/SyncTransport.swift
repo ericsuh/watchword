@@ -62,10 +62,11 @@ public enum SyncTransportError: Error, Equatable, Sendable {
 /// `SignedObject` around a sealed envelope; a transport never sees a key, a title or a field value, and nothing it
 /// returns is trusted until the engine has checked the signature, the envelope context and the payload.
 ///
-/// Implementations: `InMemorySyncTransport` (tests, simulations, previews), `FileSyncTransport` (a directory), and in
-/// `WatchwordPlatform` its coordinated wrapper for iCloud Drive (`CoordinatedFileSyncTransport`) and
-/// `CloudKitTransport` (milestone 3's Mac half). Adapters stay thin: every check that decides what to trust is the
-/// engine's, so each transport only maps names to storage and the provider's failures to `SyncTransportError`.
+/// Implementations: `InMemorySyncTransport` (tests, simulations, previews), `FileSyncTransport` in
+/// `WatchwordCommonServices` (a directory), and in `WatchwordAppleServices` its coordinated wrapper for iCloud Drive
+/// (`CoordinatedFileSyncTransport`) and `CloudKitTransport` (milestone 3's Mac half). Adapters stay thin:
+/// every check that decides what to trust is the engine's, so each transport only maps names to storage and the
+/// provider's failures to `SyncTransportError`.
 ///
 /// There is deliberately no "update": an object, once created, is never modified, only deleted by its author.
 ///

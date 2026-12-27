@@ -6,7 +6,7 @@
     ///
     /// `SecItemCopyMatching` returns its result through an `UnsafeMutablePointer<CFTypeRef?>` out-parameter, so under
     /// ADR 0001 the call lives here. Everything else about the Keychain — query construction, access-control flags,
-    /// accessibility classes, error mapping — is ordinary safe code in `WatchwordPlatform.SystemKeychainStore`.
+    /// accessibility classes, error mapping — is ordinary safe code in `WatchwordAppleServices.SystemKeychainStore`.
     ///
     /// Secret data comes back already in `SecureBytes`, so the only unprotected copy on our side of the call is the
     /// `CFData` the Security framework itself allocated, which is released as soon as this function returns.

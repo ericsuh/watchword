@@ -1,5 +1,6 @@
 import Foundation
 import SecureMemory
+import WatchwordKit
 import WatchwordSharing
 import WatchwordStore
 

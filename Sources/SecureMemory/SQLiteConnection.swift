@@ -19,7 +19,7 @@ public enum SQLiteValue: Sendable, Hashable {
 ///
 /// It lives in `SecureMemory` only because every SQLite C call passes an `OpaquePointer` or a raw buffer, and ADR 0001
 /// (amended for milestone 2) confines unsafe constructs to this module. It stores ciphertext, not key material, and
-/// knows nothing about the schema: `WatchwordStore.SQLiteRecordStore` owns that.
+/// knows nothing about the schema: `WatchwordCommonServices.SQLiteRecordStore` owns that.
 ///
 /// The surface is deliberately small and closes off the usual ways an SQLite wrapper goes wrong:
 ///

@@ -367,7 +367,7 @@ class PlatformOnlySuiteTests(PackageRetryTestCase):
     the SQLite its tests ran over (ADR 0012, D2 and D3)."""
 
     VERSION = "SecureMemoryTests.SQLiteVersionTests"
-    KEYCHAIN = "WatchwordPlatformTests.SystemKeychainStoreTests"
+    KEYCHAIN = "WatchwordAppleServicesTests.SystemKeychainStoreTests"
 
     def passing(self, cases, suites=None):
         return {"output": XCTEST_RAN + run_started("", tests=11)
@@ -443,8 +443,8 @@ class PlatformOnlySuiteTests(PackageRetryTestCase):
         self.assert_not_run(self.on_a_mac(skips, but=(self.KEYCHAIN,)), self.KEYCHAIN, "ran no test")
 
     def test_only_a_named_test_may_skip(self):
-        cloud = "WatchwordPlatformTests.CloudKitTransportTests"
-        other = "WatchwordPlatformTests.CoordinatedFileSyncTransportTests"
+        cloud = "WatchwordAppleServicesTests.CloudKitTransportTests"
+        other = "WatchwordAppleServicesTests.CoordinatedFileSyncTransportTests"
         for suite, name in ((self.KEYCHAIN, "query()"), (cloud, "roundTrip()"), (other, "realCloudKit()")):
             with self.subTest(suite=suite, name=name):
                 result = self.on_a_mac((suite, name, "skipped"), (self.KEYCHAIN, "entitled()", "skipped"))
@@ -742,7 +742,7 @@ class SkippedAdversarialTestTests(PackageRetryTestCase):
     def test_a_skipped_test_of_another_target_is_no_failure(self):
         """The Keychain round trip is skipped wherever the test process is not signed, CI's runners included; a target
         whose name merely starts as the security suite's does is another target."""
-        others = (("WatchwordPlatformTests.SystemKeychainStoreTests", "roundTrip()", "skipped"),
+        others = (("WatchwordAppleServicesTests.SystemKeychainStoreTests", "roundTrip()", "skipped"),
                   ("WatchwordAdversarialTestsSupport.Helpers", "roundTrip()", "skipped"))
         result = self.task(TEST_TASK, [self.passing_run(TRUNCATED + ("passed",), *others)])
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

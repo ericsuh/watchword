@@ -18,7 +18,7 @@ public protocol DeviceLocalStore: Sendable {
 }
 
 /// A `DeviceLocalStore` in memory: what tests and UI-test launches use. The apps use
-/// `WatchwordPlatform`'s `FileDeviceLocalStore`.
+/// `WatchwordCommonServices`' `FileDeviceLocalStore`.
 public actor InMemoryDeviceLocalStore: DeviceLocalStore {
     private var records: [UUID: [UInt8]] = [:]
 

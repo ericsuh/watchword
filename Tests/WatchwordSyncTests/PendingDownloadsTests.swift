@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-import WatchwordPlatform
+import WatchwordSync
 
 /// `PendingDownloads` (review finding R20): what the iCloud Drive transport asks iCloud for is asked for once while it
 /// waits, and never more than the capacity at once, however many unread versions a listing names at every sync.
