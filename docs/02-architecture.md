@@ -911,7 +911,7 @@ higher number, so nothing is refused there that was not before.
 | `deletePermanently`, `restore` | the item | version and clock | |
 | `trash` | the item | version and clock: the purge deletes, 30 days on and with nobody asked again, all that this write had seen (`Item.isTrashedByPerson`) | |
 | `resolveConflict` | the values to choose from | version and clock | the Trash, chosen, is dated now and not when the item was first put there: its 30 days start at this choice (F1.5) |
-| `save`, `saveCredentialItem` | the item the draft was made from | version and clock, from the draft or the item the request read; a draft that has a version is of an item somebody stored, and with that item gone, deleted or moved to another vault, it is refused (`itemNotFound`) | only a draft of version 0 makes an item |
+| `save`, `saveCredentialItem` | the item the draft was made from | version and clock, from the draft or the item the request read; a draft that has a version is of an item somebody stored, and with that item gone, deleted or moved to another vault, it is refused (`itemNotFound`) | only a draft of version 0 makes an item. The editor then goes on from the item as it is now, with another draft made from that one (§15); the refused draft is never given its version or clock |
 | `purgeExpiredTrash` | nothing now: 30 days ago or more they trashed the item they were shown | the row opened to find it expired | an item holding an edit its trash had not seen is not purged |
 | `deleteVault`, `removeLocalCopies` | how many items, or how much unshared work, there is | the count; then the rows counted | an edit merged before the count is in the count, not shown |
 | `move`, `copy` | what the move would hide or resemble (`TransferConcern`) | the concern; then, for a move, the row copied and the trashed row just written | |
@@ -5319,7 +5319,8 @@ Three of them hold a rule of their own:
   the item changed or is gone (`ItemEditorModel.notice`); it is computed from the form, so it goes once the row is right.
   What to do stands beside the row, or at the top. It is announced each time a save was refused: to someone who does not
   see it, Save would seem to have done nothing. A box is named, for someone who hears it alone, by its row's kind and
-  number (`ItemEditorForm.spokenName`).
+  number (`ItemEditorForm.spokenName`). Where two rows have one name, the second has a number after it
+  (`ItemEditorForm.rowNames`), in its caption, its buttons, the question before it is taken out and this line.
 
   *Where the person types next.* A box that appears because the person asked for it takes the focus: the name on Rename,
   and on Add Field the value, or the question of a security question. The box asks for it itself, once it is on the
@@ -5337,11 +5338,54 @@ Three of them hold a rule of their own:
   change meanwhile (`mayEdit`, asked by `ItemEditorModel.form` itself, so by no control on its own): the save has its
   draft, the screen closes on it, and what was typed since would be gone without a word.
 
-  *When it can save nothing more* (`ItemEditorModel.Ending`): the item changed, or is gone (§7.6). It says which, that
-  nothing was saved and what to do, and gives back everything typed, secrets hidden until asked for, and never a
-  passkey. A lock drops the draft, and what a save found is not kept if a lock came between (Z188). Every change of the
-  form is activity for auto-lock (§5). On iOS leaving the app locks it, so the one-time code's row says to copy the
-  key first.
+  *When the item changed elsewhere* the save is refused (§7.6), and the editor reads the item and goes on from it
+  (`ItemEditorForm.reopened(on:opening:)`).
+
+  > A change made over an item that has changed since reaches it only where nobody else touched that part, or where the
+  > person says so having been shown what it replaces. Of what they made of one part, the newest is what they mean: an
+  > earlier change never goes in by itself over a newer one. What they said to leave out is not saved by that press of
+  > Save, whatever path the save takes. What is saved is a draft made from the item as it is now.
+
+  - *Nothing a person could see is different* (a merge, a vault sealed again, a flag of AutoFill's own): what the form
+    says is put on that version and saved, once for each Save. What is listed beside the form is not judged again there,
+    although it may fit by now: the person has said to leave it out. If that save is refused too, the editor opens
+    again.
+  - *Otherwise it opens again on the item as it is now*, says so at its top, and saves nothing until the person presses
+    Save. A change that fits is in the form as if typed there. It fits where the part is as the person saw it: the
+    title, the notes, the websites with their reach and exclusions, or all that is shown of a field, which is found by
+    its ID and kind. A tag, the AutoFill switch and an added field always fit, the added ones in the order the person
+    gave them, and an order of the item's fields does where those are the same ones in the same order. What the item
+    holds already is done, and not mentioned. It is kept, though: a later version of the item may be without it.
+  - *What does not fit is listed at the top* (`UnappliedChange`, `UnappliedDisplay`): what the part would be with the
+    person's change, what the item has now, both as anything of the item is shown, and a button for each thing they
+    typed that gives it back whole and is named for what it gives: Copy Mine for a value, Copy My Key for a one-time
+    code, which is shown as its code, Copy My Question and Copy My Name. A passkey gives its name only. A field has the
+    name and number its row has below. **Use Mine** puts in the parts they changed and no others; for a field that is
+    gone it adds a new one, with a new ID. **Remove It** takes out a field that changed since they removed it. **Add
+    Mine Below** adds to the notes the lines they added or changed. Each says that it was done, since what it changed is
+    further down. None is offered once they changed that part again, in this form or an earlier one (the entry is then
+    what they made before, to copy; moving only the fields they added is a change of the order too), for a part in
+    conflict, for a passkey that is gone, for an order of fields that are not the same ones any more, for a field that
+    is gone and had no value, or where there is no room; the entry says why. In a conflict the item's screen offers the
+    person's own value only where another device wrote the same, so the entry says to copy it first.
+  - *It stays listed* until it is used, is made true by hand, or the editor closes. If the item changes again, every
+    change is judged against what the person saw when they made it, the newest of each part first, those the item held
+    included. So an item that changes twice ends as had it changed once, and none is lost or listed twice. Save asks
+    before it leaves any out, and Cancel counts them as changes. The yes is taken in the button, and the save starts
+    once that question is no longer asked (`mayLeaveOut`): it can have one of its own, about a look-alike website, and
+    SwiftUI does not say what becomes of a question asked while another is.
+  - *A form opened again is another form* (`opening`). Its number is in the ID of every row and entry, because the same
+    place can now hold another field: a secret shown before shows no other one after, and a question asked about a row
+    is about that row or none. The parts that are no row, such as the notes, are written under the same number
+    (`ItemEditorModel.change`): a box of the form before can still hand over its text.
+  - The work is linear in the fields, the tags and the lines, but for the lines two notes have in common, which has the
+    bound a merge has (`NoteText`): past it, all between the start and the end they share is taken as added.
+
+  *When it can save nothing more* (`ItemEditorModel.Ending`): the item is gone, is in the trash, or changed and cannot
+  be read. It says which, that nothing was saved and what to do, and gives back everything typed, secrets hidden until
+  asked for, and never a passkey. A lock drops the draft, and what a save found is not kept if a lock came between
+  (Z188). Every change of the form is activity for auto-lock (§5). On iOS leaving the app locks it, so the one-time
+  code's row says to copy the key first.
 - **What a screen shows of a field** is one function of its kind (`FieldDisplay`), which the item's screen, the editor
   and the choice between conflicting values (`ConflictDisplay`) all ask, and the import's merge screen for a passkey. A
   passkey is its site, its user name and its date, and its stored value, the private key, is never shown or copied. A

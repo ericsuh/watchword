@@ -350,17 +350,17 @@ final class AppModel {
     /// Saves through the editor's model, which turns the session's refusal of a look-alike host into the questions
     /// the editor shows (PRD F11.7; `ItemEditorModel`). `false` when nothing was written: an error is in
     /// `editor.errorMessage`, or beside the rows it is about, or `editor.prompts` is waiting for the person.
-    func save(with editor: ItemEditorModel, confirmed: Bool = false) async -> Bool {
+    func save(with editor: ItemEditorModel, confirmed: Bool = false, leavingOut: Bool = false) async -> Bool {
         isWorking = true
         defer { isWorking = false }
         #if DEBUG
             await uiTestChangeItemsIfAsked()
         #endif
-        let stored = confirmed ? await editor.confirmAndSave() : await editor.save()
+        let stored = confirmed ? await editor.confirmAndSave() : await editor.save(leavingOut: leavingOut)
         errorMessage = nil
         guard let stored else {
-            // Refused, perhaps because the item changed: the list, and the editor when it is opened again, show it as
-            // it is now. The editor says why itself: said here, it would turn up on the next screen that has an error.
+            // Refused, perhaps because the item changed: the list shows it as it is now, as the editor does. The editor
+            // says why itself: said here, it would turn up on the next screen that has an error.
             if editor.errorMessage != nil { try? await reload() }
             return false
         }
@@ -457,7 +457,8 @@ final class AppModel {
         }
 
         /// Has every item change behind the screen that asks for the next decision or save, as a sync that ended
-        /// meanwhile would: the screen's next answer is then about a version that is gone.
+        /// meanwhile would: the screen's next answer is then about a version that is gone. The notes change, and the
+        /// passwords.
         func uiTestChangeItemsBehindNextAnswer() async {
             let done = "Every item changes before the next decision or save."
             await runHook(AccessibilityID.Debug.changeBehind, done: done) { _ in
@@ -471,6 +472,9 @@ final class AppModel {
             do {
                 for var item in try await session.items().items where !item.isTrashed {
                     item.notes += "changed meanwhile"
+                    for index in item.fields.indices where item.fields[index].kind == .password {
+                        item.fields[index].value += "-theirs"
+                    }
                     try await session.save(item)
                 }
             } catch {

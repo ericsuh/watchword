@@ -99,3 +99,23 @@ Steps:
    answer, and the question has the focus. Add Recovery codes: the box of several lines has it.
 4. With VoiceOver on, press Save with a one-time code whose key is `hunter2`. **Expected**: the line under the form is
    read out, and again when Save is pressed again.
+
+### Going on where the item changed elsewhere
+
+Steps:
+1. On two devices, open the same item. On one, change its password, a tag and the notes, save and sync. On the other,
+   already editing, change the title, the password and the notes. Let it sync, and press Save.
+2. **Expected**: the editor scrolls to its top and says that the item was changed somewhere else; VoiceOver reads the
+   line under the form. The title typed is in the form, the other device's tag too, and the password and the notes are
+   listed with what each device has.
+3. With VoiceOver on, go through an entry. **Expected**: every button says what of ("Use Mine, Password"), and no
+   hidden value is read out, only that it is hidden. After Use Mine it says that your change is in the form.
+4. Before Save on a second try, press Show on a password row of the form. Change the item on the other device again,
+   sync, and press Save. **Expected**: no password is shown in the form that opens.
+5. Press Use Mine for the password and Add Mine Below for the notes, and Save. **Expected**: both devices have your
+   password after a sync, and the notes have the other device's lines and then yours.
+6. On an iPhone with the largest text, do step 1 again, with notes of 60 lines on both. **Expected**: both values and
+   every button can be read, and More shows the notes whole.
+7. Do step 1 again on an iPhone and add a website that resembles a saved one (`cityl1brary.org` beside
+   `citylibrary.org`) before the second Save. **Expected**: Save Without Them is followed by the question about the
+   website, and Add Anyway saves.

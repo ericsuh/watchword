@@ -1,8 +1,8 @@
 import XCTest
 
 /// An answer about an item that changed since it was shown, run on iOS and macOS (docs/04-test-plan.md §5; PRD F7.7):
-/// a decision is refused on the item's own screen, and an edit can no longer be saved but can be copied. The change
-/// comes from a hook that saves every item once more just before the next answer (`AccessibilityID.Debug.changeBehind`).
+/// a decision is refused on the item's own screen, and the editor goes on from the item as it is now. The change comes
+/// from a hook that saves every item once more just before the next answer (`AccessibilityID.Debug.changeBehind`).
 final class ChangedMeanwhileTests: XCTestCase {
     override func setUp() {
         continueAfterFailure = false
@@ -33,11 +33,12 @@ final class ChangedMeanwhileTests: XCTestCase {
     }
 
     @MainActor
-    func testAnOutdatedEditorSavesNothingAndGivesBackWhatWasTyped() throws {
-        let typed = "Old-Harbour-92"
+    func testAnEditorGoesOnFromTheItemAsItIsNow() throws {
         step("launch")
         let app = XCUIApplication.launchedWithAccount()
-        app.addItem(title: "Library")
+        app.startNewItem(title: "Library")
+        app.tapWhenEnabled("edit.generate", at: .either)
+        app.saveItem("Library")
         app.changeItemsBehindTheNextAnswer()
 
         step("edit")
@@ -45,26 +46,39 @@ final class ChangedMeanwhileTests: XCTestCase {
         let edit = app.buttons["detail.edit"].firstMatch
         XCTAssertTrue(edit.appears(within: 10), app.debugDescription)
         edit.click()
-        let password = app.secureTextFields["edit.password"]
-        XCTAssertTrue(password.appears(within: 10), app.debugDescription)
-        password.click()
-        password.enterText(typed)
+        let title = app.textFields["edit.title"].firstMatch
+        XCTAssertTrue(title.appears(within: 10), app.debugDescription)
+        // Before the title is typed: on an iPhone the keyboard then covers the button.
+        app.tapWhenEnabled("edit.generate", at: .either)
+        app.reveal("edit.title", as: .textField, at: .top).click()
+        title.clearAndType("Library card")
         app.buttons["edit.save"].click()
 
-        step("outdated")
-        // The section it is in is the form's first, and on a phone the keyboard had scrolled the form on.
-        app.reveal(AccessibilityID.Edit.outdated, at: .top)
-        XCTAssertFalse(app.buttons["edit.save"].isEnabled, "an outdated edit can still be saved")
-        let shown = app.staticTexts.matching(NSPredicate(format: "label == %@ OR value == %@", typed, typed)).firstMatch
-        XCTAssertFalse(shown.isPresent, "the password is shown unasked")
-        app.tapWhenEnabled(AccessibilityID.Edit.showPassword, at: .top)
-        XCTAssertTrue(shown.appears(within: 10), app.debugDescription)
-        app.tapWhenEnabled(AccessibilityID.Edit.copyPassword, at: .top)
+        step("opened again")
+        app.reveal(AccessibilityID.Edit.reopened, at: .top)
+        XCTAssertEqual(
+            app.reveal("edit.title", as: .textField, at: .either).value as? String, "Library card",
+            "what fits is not in the form")
+        let theirs = app.staticTexts.matching(
+            NSPredicate(format: "label ENDSWITH %@ OR value ENDSWITH %@", "-theirs", "-theirs")
+        ).firstMatch
+        XCTAssertFalse(theirs.isPresent, "the password is shown unasked")
+        app.tapWhenEnabled(AccessibilityID.Edit.unapplied("show", 0), at: .top)
+        XCTAssertTrue(theirs.appears(within: 10), app.debugDescription)
 
-        step("cancel")
-        app.confirm("Cancel")
-        XCTAssertTrue(app.buttons["edit.save"].disappears(within: 10), "the editor is still open")
-        XCTAssertTrue(edit.appears(within: 10), app.debugDescription)
+        // One question after the other: about the password left out, then about a website that looks like the other.
+        step("saved without it, and with a look-alike website")
+        app.enter("citylibrary.org, cityl1brary.org", into: "edit.host", at: .either)
+        let save = app.buttons["edit.save"].firstMatch
+        save.click()
+        app.confirm("Save Without It")
+        app.confirm("Add Anyway")
+        XCTAssertTrue(save.disappears(within: 10), "the editor is still open after the answers")
+
+        step("saved")
+        app.waitForText("Library card", in: "detail.title", as: .staticText)
+        app.tapWhenEnabled("detail.copy.Password.show", at: .either)
+        XCTAssertTrue(theirs.appears(within: 10), "the other password is not there: \(app.debugDescription)")
     }
 }
 

@@ -395,3 +395,25 @@ struct ItemMergeTests {
         }
     }
 }
+
+@Suite("Notes: the lines a person added")
+struct NoteLinesAddedTests {
+    @Test("lines added or changed are given in their order, by their bytes; lines kept, taken out or moved up are not")
+    func added() {
+        #expect(NoteText.linesAdded(to: "one\ntwo", in: "zero\none\ntwo\nthree") == ["zero", "three"])
+        #expect(NoteText.linesAdded(to: "one\ntwo", in: "one\ntwo!") == ["two!"])
+        #expect(NoteText.linesAdded(to: "one\ntwo", in: "two").isEmpty)
+        #expect(NoteText.linesAdded(to: "one", in: "one\none") == ["one"])
+        #expect(NoteText.linesAdded(to: "caf\u{E9}", in: "cafe\u{301}").count == 1)
+        #expect(NoteText.linesAdded(to: "", in: "").isEmpty && NoteText.linesAdded(to: "", in: "a") == ["a"])
+    }
+
+    /// Over four million pairs of lines nothing is compared but the start and the end: more is given back, never less.
+    @Test("very long notes give back everything between the start and the end they share")
+    func bounded() {
+        let old = ["start"] + (0..<2_100).map { "old \($0)" } + ["shared", "end"]
+        let new = ["start", "shared"] + (0..<2_100).map { "new \($0)" } + ["end"]
+        let added = NoteText.linesAdded(to: old.joined(separator: "\n"), in: new.joined(separator: "\n"))
+        #expect(added == Array(new.dropFirst().dropLast()))
+    }
+}

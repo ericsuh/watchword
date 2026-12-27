@@ -17,10 +17,12 @@ struct EditorFieldsSection: View {
     @State private var wanted: EditorBox?
 
     var body: some View {
+        let names = form.rowNames
         Section("Fields") {
             ForEach(form.rows) { row in
                 EditorRowView(
-                    editor: editor, form: form, row: row, revealed: $revealed, naming: $naming, focus: $focus,
+                    editor: editor, form: form, row: row, called: names[row.id] ?? row.name, revealed: $revealed,
+                    naming: $naming, focus: $focus,
                     wanted: $wanted)
             }
             if form.mayAddField {
@@ -108,6 +110,8 @@ private struct EditorRowView: View {
     let editor: ItemEditorModel
     let form: ItemEditorForm
     let row: EditorRow
+    /// Its name, and a number where another row has the same (`ItemEditorForm.rowNames`).
+    let called: String
     @Binding var revealed: RevealedSecrets<EditorRow.ID>
     @Binding var naming: Set<EditorRow.ID>
     let focus: FocusState<EditorBox?>.Binding
@@ -121,7 +125,8 @@ private struct EditorRowView: View {
                 name
                 Spacer()
                 EditorRowMenu(
-                    editor: editor, form: form, row: row, suffix: suffix, naming: $naming, wanted: $wanted)
+                    editor: editor, form: form, row: row, called: called, suffix: suffix, naming: $naming,
+                    wanted: $wanted)
             }
             if row.kind == .securityQuestion, !row.isInConflict {
                 // A prompt, since a form on macOS shows no label in a field, and these are two boxes.
@@ -140,7 +145,8 @@ private struct EditorRowView: View {
                 Text(verbatim: passkey.text).font(.callout).foregroundStyle(.secondary)
             } else {
                 EditorValueField(
-                    editor: editor, form: form, row: row, suffix: suffix, revealed: $revealed, focus: focus,
+                    editor: editor, form: form, row: row, called: called, suffix: suffix, revealed: $revealed,
+                    focus: focus,
                     wanted: $wanted)
             }
             EditorRowNotes(editor: editor, form: form, row: row, suffix: suffix)
@@ -158,7 +164,7 @@ private struct EditorRowView: View {
             .modifier(TakesFocus(box: .name(row.id), focus: focus, wanted: $wanted))
             .accessibilityIdentifier(AccessibilityID.Edit.label(suffix))
         } else {
-            Text(verbatim: row.name).font(.caption).foregroundStyle(.secondary)
+            Text(verbatim: called).font(.caption).foregroundStyle(.secondary)
         }
     }
 }
@@ -200,6 +206,7 @@ private struct EditorRowMenu: View {
     let editor: ItemEditorModel
     let form: ItemEditorForm
     let row: EditorRow
+    let called: String
     let suffix: String
     @Binding var naming: Set<EditorRow.ID>
     @Binding var wanted: EditorBox?
@@ -229,7 +236,7 @@ private struct EditorRowMenu: View {
         .menuTargetKeepsRowHeight(10)
         .fixedSize()
         .font(.caption)
-        .accessibilityLabel("More for \(row.name)")
+        .accessibilityLabel("More for \(called)")
         .accessibilityIdentifier(AccessibilityID.Edit.more(suffix))
     }
 }
@@ -241,6 +248,7 @@ private struct EditorValueField: View {
     let editor: ItemEditorModel
     let form: ItemEditorForm
     let row: EditorRow
+    let called: String
     let suffix: String
     @Binding var revealed: RevealedSecrets<EditorRow.ID>
     let focus: FocusState<EditorBox?>.Binding
@@ -259,7 +267,9 @@ private struct EditorValueField: View {
         control.modifier(TakesFocus(box: .value(row.id), focus: focus, wanted: $wanted))
         // Below the value, which would have little room beside them.
         if row.kind.isSecret {
-            SecretRowButtons(editor: editor, form: form, row: row, suffix: suffix, isShown: isShown) { toggle() }
+            SecretRowButtons(
+                editor: editor, form: form, row: row, called: called, suffix: suffix, isShown: isShown
+            ) { toggle() }
         }
     }
 
@@ -271,7 +281,7 @@ private struct EditorValueField: View {
     private var prompt: Text { Text(verbatim: row.valueName) }
 
     private var spokenName: String {
-        row.kind == .securityQuestion ? form.spokenName(of: .answer, in: row.id) : row.name
+        row.kind == .securityQuestion ? form.spokenName(of: .answer, in: row.id) : called
     }
 
     @ViewBuilder private var control: some View {
@@ -304,6 +314,7 @@ private struct SecretRowButtons: View {
     let editor: ItemEditorModel
     let form: ItemEditorForm
     let row: EditorRow
+    let called: String
     let suffix: String
     let isShown: Bool
     let toggle: () -> Void
@@ -312,13 +323,13 @@ private struct SecretRowButtons: View {
         FieldControls {
             if row.kind == .password {
                 Button("Generate") { generate() }
-                    .accessibilityLabel("Generate \(row.name)")
+                    .accessibilityLabel("Generate \(called)")
                     .accessibilityIdentifier(
                         form.ordinal(of: row.id) == 0 ? "edit.generate" : AccessibilityID.Edit.generate(suffix))
             }
             Button(isShown ? "Hide" : "Show", action: toggle)
                 .disabled(!model.privacy.mayReveal)
-                .accessibilityLabel("\(isShown ? "Hide" : "Show") \(row.name)")
+                .accessibilityLabel("\(isShown ? "Hide" : "Show") \(called)")
                 .accessibilityIdentifier(AccessibilityID.Edit.show(suffix))
             // The system's own Copy in a field that is shown has no expiry and leaves the device (F5.6).
             Button("Copy") {
@@ -326,7 +337,7 @@ private struct SecretRowButtons: View {
                 if let secret = row.copied { Clipboard.copy(secret) }
             }
             .disabled(row.copied == nil)
-            .accessibilityLabel("Copy \(row.name)")
+            .accessibilityLabel("Copy \(called)")
             .accessibilityIdentifier(AccessibilityID.Edit.copy(suffix))
         }
         .buttonStyle(.borderless)

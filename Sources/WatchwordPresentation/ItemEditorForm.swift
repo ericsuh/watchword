@@ -50,9 +50,13 @@ public struct EditorRow: Identifiable, Sendable, RedactedInLogs {
     /// A row's own identity: the place a field was read from, or the ID of the field being added. The place says which
     /// field was edited whatever the item holds: a vault reads no item with one field ID twice (`ItemMerge.canonical`),
     /// but nothing in `Item` rules it out.
+    ///
+    /// With it goes the form's own number (`ItemEditorForm.opening`): in a form opened again on the item as it is now,
+    /// the same place can hold another field, and nothing kept by ID of a row before, such as that its secret is shown,
+    /// may be taken for that one's.
     public enum ID: Hashable, Sendable {
-        case stored(Int)
-        case added(UUID)
+        case stored(Int, opening: Int = 0)
+        case added(UUID, opening: Int = 0)
     }
 
     public let id: ID
@@ -81,40 +85,46 @@ public struct EditorRow: Identifiable, Sendable, RedactedInLogs {
     /// opened. A one-line control would drop the breaks, and a secure one shows none.
     public private(set) var isMultiline: Bool
 
-    /// The field as it was read.
-    let stored: Field?
+    /// The field as it was read; for one being added, what its row began with.
+    let origin: Field
 
-    init(stored field: Field, at index: Int, isInConflict: Bool) {
-        id = .stored(index)
+    init(stored field: Field, at index: Int, isInConflict: Bool, opening: Int = 0) {
+        id = .stored(index, opening: opening)
         kind = field.kind
         self.isInConflict = isInConflict
         label = field.label
         value = field.kind == .passkey ? "" : field.value
         question = field.question ?? ""
         isMultiline = Self.isList(field.kind) || field.value.contains(where: \.isNewline)
-        stored = field
+        origin = field
     }
 
-    init(adding kind: FieldKind, id: UUID) {
-        self.id = .added(id)
-        self.kind = kind
+    /// An empty row for a new field.
+    init(adding kind: FieldKind, id: UUID, opening: Int = 0) {
+        self.init(adding: Field(id: id, kind: kind, label: FieldWording.name(kind), value: ""), opening: opening)
+    }
+
+    /// A row for a new field that is filled in already.
+    init(adding field: Field, opening: Int) {
+        id = .added(field.id, opening: opening)
+        kind = field.kind
         isInConflict = false
-        label = FieldWording.name(kind)
-        value = ""
-        question = ""
-        isMultiline = Self.isList(kind)
-        stored = nil
+        label = field.label
+        value = field.value
+        question = field.question ?? ""
+        isMultiline = Self.isList(field.kind) || field.value.contains(where: \.isNewline)
+        origin = field
     }
 
     private static func isList(_ kind: FieldKind) -> Bool { kind == .recoveryCodes }
 
-    public var isNew: Bool { stored == nil }
+    public var isNew: Bool {
+        if case .added = id { true } else { false }
+    }
     public var mayEditValue: Bool { !isInConflict && kind != .passkey }
     /// Passkeys are listed, and never as their key.
     public var passkey: PasskeyDisplay? {
-        guard kind == .passkey, case .passkey(let display)? = stored.map({ FieldDisplay($0).content }) else {
-            return nil
-        }
+        guard kind == .passkey, case .passkey(let display) = FieldDisplay(origin).content else { return nil }
         return display
     }
 
@@ -148,10 +158,8 @@ public struct EditorRow: Identifiable, Sendable, RedactedInLogs {
     /// Whether a one-time code as it was stored makes no code (and is kept until it is changed), where a key can be
     /// typed in its place.
     public var isUnusable: Bool {
-        guard kind == .totp, mayEditValue, let stored, !stored.value.isEmpty, sameText(value, stored.value) else {
-            return false
-        }
-        return OneTimeCodeDisplay(stored).problem != nil
+        guard kind == .totp, mayEditValue, !origin.value.isEmpty, sameText(value, origin.value) else { return false }
+        return OneTimeCodeDisplay(origin).problem != nil
     }
 
     /// A row added and left as it was: it adds nothing.
@@ -160,10 +168,16 @@ public struct EditorRow: Identifiable, Sendable, RedactedInLogs {
         return label.isEmpty || sameText(label, FieldWording.name(kind))
     }
 
+    /// Whether nothing was typed here: the row says what it began with.
+    var isAsRead: Bool {
+        sameText(label, origin.label) && sameText(question, origin.question ?? "")
+            && (kind == .passkey || sameText(value, origin.value))
+    }
+
     /// The value as it would be stored, or why it cannot be.
     func storedValue() -> Result<String, EditorRefusalError> {
-        if let stored, sameText(value, stored.value) { return .success(value) }
-        guard ItemEditorForm.isWithin(ItemEditorForm.maximumValueBytes, value, was: stored?.value) else {
+        if sameText(value, origin.value) { return .success(value) }
+        guard ItemEditorForm.isWithin(ItemEditorForm.maximumValueBytes, value, was: origin.value) else {
             return .failure(EditorRefusalError(refusal: .valueTooLong))
         }
         guard kind == .totp, !value.isEmpty else { return .success(value) }
@@ -178,8 +192,8 @@ public struct EditorRow: Identifiable, Sendable, RedactedInLogs {
     public var refusal: EditorRefusal? {
         if isInConflict || isUntouched { return nil }
         let limit = ItemEditorForm.maximumNameBytes
-        if !ItemEditorForm.isWithin(limit, label, was: stored?.label) { return .labelTooLong }
-        if !ItemEditorForm.isWithin(limit, question, was: stored?.question) { return .questionTooLong }
+        if !ItemEditorForm.isWithin(limit, label, was: origin.label) { return .labelTooLong }
+        if !ItemEditorForm.isWithin(limit, question, was: origin.question) { return .questionTooLong }
         if isNew, value.isEmpty { return .noValue }
         guard mayEditValue, case .failure(let error) = storedValue() else { return nil }
         return error.refusal
@@ -244,7 +258,7 @@ public struct ItemEditorForm: Sendable, RedactedInLogs {
     }
 
     /// The item's tags, those it had as they are stored.
-    public private(set) var tags: [String]
+    public internal(set) var tags: [String]
     /// What is typed where a tag is added. It counts as added when the item is saved: typed text is never dropped.
     public var newTag = "" {
         didSet { if isInConflict(.tags) { newTag = oldValue } }
@@ -254,13 +268,33 @@ public struct ItemEditorForm: Sendable, RedactedInLogs {
     /// The item is made here: no vault holds it yet.
     public var isNewItem: Bool { opened.version == 0 }
 
+    /// What the person changed before this form was opened on the item as it is now: what it could not take, because
+    /// the same part was changed elsewhere, and what it had or took.
+    var changes: [UnappliedChange] = []
+    var nextSerial = 0
+    /// See `ItemEdits.Websites.shown`.
+    var shownScopes: [ServiceScope] = []
+
     let opened: Item
-    private let openedWebsites: String
-    private let conflicts: Set<ItemGroup>
+    let openedWebsites: String
+    let conflicts: Set<ItemGroup>
+    /// Which form of the editor's this is, from 0: another each time it was opened again on the item as it is now
+    /// (`reopened`). What a screen keeps of a form it keeps under this number, or under a row's ID, which holds it.
+    public let opening: Int
+    /// The item's fields, each as an edit names it, and where each stands.
+    let references: [ItemEdits.FieldReference]
+    let indices: [ItemEdits.FieldReference: Int]
+    /// Where the first field of each ID stands, whatever its kind.
+    let indicesByID: [UUID: Int]
 
     /// `item` as the person was shown it. One with no field at all, as a new one is, starts with a row for a user name
     /// and one for a password; left empty, they add nothing.
-    public init(_ item: Item, newID: () -> UUID = { UUID() }) {
+    public init(_ item: Item, opening: Int = 0, newID: () -> UUID = { UUID() }) {
+        self.opening = opening
+        references = ItemEdits.references(to: item.fields)
+        indices = Dictionary(uniqueKeysWithValues: references.enumerated().map { ($0.element, $0.offset) })
+        indicesByID = Dictionary(
+            item.fields.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })
         let conflicts = Set(ItemMerge.conflicts(of: item).keys)
         self.conflicts = conflicts
         opened = item
@@ -271,10 +305,10 @@ public struct ItemEditorForm: Sendable, RedactedInLogs {
         websites = openedWebsites
         tags = item.tags.sorted { $0.utf8.lexicographicallyPrecedes($1.utf8) }
         list = item.fields.enumerated().map { index, field in
-            EditorRow(stored: field, at: index, isInConflict: conflicts.contains(.field(field.id)))
+            EditorRow(stored: field, at: index, isInConflict: conflicts.contains(.field(field.id)), opening: opening)
         }
         if list.isEmpty {
-            list = [.username, .password].map { EditorRow(adding: $0, id: newID()) }
+            list = [.username, .password].map { EditorRow(adding: $0, id: newID(), opening: opening) }
         }
         place()
     }
@@ -305,6 +339,16 @@ public struct ItemEditorForm: Sendable, RedactedInLogs {
 
     // MARK: Rows
 
+    /// What each row is called on the screen, no two alike. Asked for once for all rows: it reads them all.
+    public var rowNames: [EditorRow.ID: String] {
+        var names = FieldNames()
+        return rowNames(&names)
+    }
+
+    func rowNames(_ names: inout FieldNames) -> [EditorRow.ID: String] {
+        Dictionary(uniqueKeysWithValues: zip(list.map(\.id), names.add(list.map(\.name))))
+    }
+
     public subscript(_ id: EditorRow.ID) -> EditorRow? {
         get { places[id].map { list[$0.index] } }
         set {
@@ -317,10 +361,23 @@ public struct ItemEditorForm: Sendable, RedactedInLogs {
     @discardableResult
     public mutating func add(_ kind: FieldKind, id: UUID = UUID()) -> EditorRow.ID? {
         guard mayAddField, Self.addableKinds.contains(kind) else { return nil }
-        let row = EditorRow(adding: kind, id: id)
+        let row = EditorRow(adding: kind, id: id, opening: opening)
         list.append(row)
         place()
         return row.id
+    }
+
+    /// Adds a row that is filled in already, at the end.
+    mutating func add(_ field: Field) {
+        guard mayAddField, Self.addableKinds.contains(field.kind) else { return }
+        list.append(EditorRow(adding: field, opening: opening))
+        place()
+    }
+
+    /// Takes out the rows that were added and left as they were.
+    mutating func removeUntouchedRows() {
+        list.removeAll(where: \.isUntouched)
+        place()
     }
 
     public var mayAddField: Bool { list.count < Self.maximumFields }
@@ -340,6 +397,20 @@ public struct ItemEditorForm: Sendable, RedactedInLogs {
     public mutating func move(_ id: EditorRow.ID, by step: Int) {
         guard mayMove(id, by: step), let index = places[id]?.index else { return }
         list.insert(list.remove(at: index), at: index + step)
+        place()
+    }
+
+    /// The row as an edit names it.
+    func name(of row: EditorRow) -> ItemEdits.Place {
+        switch row.id {
+        case .stored(let index, _): return .existing(references[index])
+        case .added(let id, _): return .added(id)
+        }
+    }
+
+    /// Puts the rows in `order`. One it does not name comes last, where it was among such rows.
+    mutating func arrange(_ order: [ItemEdits.Place]) {
+        list = ItemEdits.arranged(list, by: order) { name(of: $0) }
         place()
     }
 
@@ -393,10 +464,15 @@ public struct ItemEditorForm: Sendable, RedactedInLogs {
     }
 
     private var tagsToSave: [String] {
-        guard let tag = EnteredText.tag(newTag), !tags.contains(where: { $0.lowercased() == tag.lowercased() }) else {
-            return tags
-        }
+        guard let tag = EnteredText.tag(newTag), !hasTag(tag) else { return tags }
         return tags + [tag]
+    }
+
+    /// Whether the item has `tag`, whatever its capitals.
+    func hasTag(_ tag: String) -> Bool {
+        let tag = tag.lowercased()
+        ListMeter.note(tags.count)
+        return tags.contains { $0.lowercased() == tag }
     }
 
     /// Why the tags cannot be saved as they are.
@@ -419,11 +495,13 @@ public struct ItemEditorForm: Sendable, RedactedInLogs {
     public var isRefused: Bool { tagRefusal != nil || rows.contains { $0.refusal != nil } }
 
     /// Whether closing the editor now would lose something: what was typed and cannot be saved as it is counts.
-    public var hasChanges: Bool { edits?.isEmpty != true }
+    public var hasChanges: Bool { edits?.isEmpty != true || !unapplied.isEmpty }
 
     /// The first thing that cannot be saved as it is, by name, from the top of the screen.
     var refusedPart: String? {
-        if let row = rows.first(where: { $0.refusal != nil }) { return FieldWording.quoted(row.name) }
+        if let row = rows.first(where: { $0.refusal != nil }) {
+            return FieldWording.quoted(rowNames[row.id] ?? row.name)
+        }
         return tagRefusal == nil ? nil : "the tags"
     }
 
@@ -442,30 +520,25 @@ public struct ItemEditorForm: Sendable, RedactedInLogs {
         // The text says less than the scopes do (a host held twice, one with a comma in it), so it is read only when it
         // was edited.
         if !sameText(websites, openedWebsites) {
-            edits.scopes = ItemEditorModel.scopes(from: websites, keeping: opened.scopes)
+            edits.websites = ItemEdits.Websites(text: websites, shown: shownScopes)
         }
         let tags = tagsToSave
         edits.addedTags = Self.tags(tags, notIn: opened.tags)
         edits.removedTags = Self.tags(opened.tags, notIn: tags)
 
-        let references = ItemEdits.references(to: opened.fields)
         var order: [ItemEdits.Place] = []
         var kept = Set<ItemEdits.FieldReference>()
         for row in rows {
-            switch row.id {
-            case .stored(let index):
-                let reference = references[index]
+            let (place, edit) = (name(of: row), Self.edit(of: row))
+            switch place {
+            case .existing(let reference):
                 kept.insert(reference)
-                order.append(.existing(reference))
-                let edit = Self.edit(of: row, from: opened.fields[index])
                 if !edit.isEmpty { edits.fields[reference] = edit }
-            case .added(let id):
-                guard !row.isUntouched, case .success(let value) = row.storedValue() else { continue }
-                var field = Field(id: id, kind: row.kind, label: row.label, value: value)
-                if !row.question.isEmpty { field.meta[Field.questionKey] = row.question }
-                edits.addedFields.append(field)
-                order.append(.added(id))
+            case .added:
+                guard !row.isUntouched else { continue }
+                edits.addedFields.append(ItemEdits.apply(edit, to: row.origin))
             }
+            order.append(place)
         }
         edits.removedFields = Set(references).subtracting(kept)
         let unmoved =
@@ -476,13 +549,14 @@ public struct ItemEditorForm: Sendable, RedactedInLogs {
     }
 
     /// By their bytes, and looked up: an item can hold very many.
-    private static func tags(_ tags: some Collection<String>, notIn others: some Collection<String>) -> [String] {
+    static func tags(_ tags: some Collection<String>, notIn others: some Collection<String>) -> [String] {
         ListMeter.note(tags.count + others.count)
         let others = Set(others.map { Array($0.utf8) })
         return tags.filter { !others.contains(Array($0.utf8)) }
     }
 
-    private static func edit(of row: EditorRow, from field: Field) -> ItemEdits.FieldEdit {
+    private static func edit(of row: EditorRow) -> ItemEdits.FieldEdit {
+        let field = row.origin
         var edit = ItemEdits.FieldEdit()
         if !sameText(row.label, field.label) { edit.label = row.label }
         if !sameText(row.question, field.question ?? "") { edit.question = row.question }
@@ -507,6 +581,7 @@ public struct ItemEditorForm: Sendable, RedactedInLogs {
             case title, websites, notes
             case value(EditorRow.ID), question(EditorRow.ID), label(EditorRow.ID)
             case tag(String)
+            case unapplied(UnappliedDisplay.ID, Int)
         }
 
         public let id: ID
@@ -515,7 +590,8 @@ public struct ItemEditorForm: Sendable, RedactedInLogs {
         public let isSecret: Bool
     }
 
-    /// Everything typed or changed here since the item was opened: never a passkey, and nothing that was only read.
+    /// Everything typed or changed here since the item was opened, what the item could not take included: never a
+    /// passkey, and nothing that was only read.
     public var typed: [Typed] {
         var typed: [Typed] = []
         func add(_ id: Typed.ID, _ name: String, _ value: String, was stored: String?, isSecret: Bool = false) {
@@ -526,13 +602,19 @@ public struct ItemEditorForm: Sendable, RedactedInLogs {
         add(.websites, "Websites", websites, was: openedWebsites)
         for row in rows {
             let kind = FieldWording.name(row.kind)
-            add(.value(row.id), row.name, row.value, was: row.stored?.value, isSecret: row.kind.isSecret)
-            add(.question(row.id), "Question of \(row.name)", row.question, was: row.stored?.question)
-            add(.label(row.id), "\(kind), name", row.label, was: row.stored?.label ?? kind)
+            let stored = row.isNew ? nil : row.origin
+            add(.value(row.id), row.name, row.value, was: stored?.value, isSecret: row.kind.isSecret)
+            add(.question(row.id), "Question of \(row.name)", row.question, was: stored?.question)
+            add(.label(row.id), "\(kind), name", row.label, was: stored?.label ?? kind)
         }
         add(.notes, "Notes", notes, was: opened.notes)
         for tag in Self.tags(tagsToSave, notIn: opened.tags) {
             add(.tag(tag), "Tag", tag, was: nil)
+        }
+        for change in unapplied {
+            for (index, part) in change.typed.enumerated() {
+                add(.unapplied(change.id, index), part.name, part.value, was: nil, isSecret: part.isSecret)
+            }
         }
         return typed
     }

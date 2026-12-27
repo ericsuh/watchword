@@ -121,7 +121,7 @@ struct ItemEditorFormTests {
                     let kind = ItemEditorForm.addableKinds.randomElement(using: &generator) ?? .text
                     let idAdded = form.add(kind)
                     let id = try #require(idAdded)
-                    guard case .added(let field) = id else { continue }
+                    guard case .added(let field, _) = id else { continue }
                     form[id]?.label = text
                     form[id]?.value = kind == .totp ? key : text
                     form[id]?.question = text
@@ -144,7 +144,7 @@ struct ItemEditorFormTests {
                 case 1:
                     form[id]?.value = field.kind == .totp ? key : text
                     guard !isLocked, field.kind != .passkey else { break }
-                    if field.kind == .recoveryCodes, case .stored(let place) = id {
+                    if field.kind == .recoveryCodes, case .stored(let place, _) = id {
                         // The marks are those of the list that was opened, whatever was typed on the way.
                         let opened = item.fields[place]
                         expected[index].1.value = opened.value

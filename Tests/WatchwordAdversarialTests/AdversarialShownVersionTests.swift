@@ -184,7 +184,7 @@ extension AdversarialAccountScreenTests {
     }
 
     /// Two devices hold one item; each edited it once from the same state, so both hold a row of the same number.
-    private struct TwoEdits {
+    struct TwoEdits {
         static let there = "written there, and not seen here"
         let f: Unseen
         let own: Item

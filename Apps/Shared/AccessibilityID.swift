@@ -240,10 +240,14 @@ enum AccessibilityID {
         static func removeTag(_ tag: String) -> String { "edit.tag.remove.\(tag)" }
         static let notes = "edit.notes"
 
-        /// Once the item changed or went: nothing in the editor can be saved any more.
+        /// Once the item changed elsewhere, and the editor shows it as it is now.
+        static let reopened = "edit.reopened"
+        /// A change of the person's that is not in it: `part` is what is shown of it, or done with it
+        /// (`UnappliedDisplay.Action`), counted from the top.
+        static func unapplied(_ part: String, _ index: Int) -> String { "edit.unapplied.\(part).\(index)" }
+
+        /// Once the item went: nothing in the editor can be saved any more.
         static let outdated = "edit.outdated"
-        static let showPassword = showTyped(0)
-        static let copyPassword = copyTyped(0)
         /// What was typed, the first secret first.
         static func showTyped(_ index: Int) -> String { numbered("edit.outdated.show", index) }
         static func copyTyped(_ index: Int) -> String { numbered("edit.outdated.copy", index) }

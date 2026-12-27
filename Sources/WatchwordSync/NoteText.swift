@@ -321,6 +321,18 @@ public enum NoteText {
         return pairs
     }
 
+    /// The lines of `new` that `old` does not have, in their order: what a person who made the one of the other added
+    /// or changed. Bounded as a merge is (`commonLines`).
+    package static func linesAdded(to old: String, in new: String) -> [String] {
+        var work = MergeWork()
+        let lines = Self.lines(of: new)
+        let kept = Set(
+            commonLines(
+                Self.lines(of: old).map { Array($0.utf8) }, lines.map { Array($0.utf8) }, work: &work
+            ).map(\.1))
+        return lines.enumerated().filter { !kept.contains($0.offset) }.map(\.element)
+    }
+
     static func longestCommonSubsequence(_ a: [[UInt8]], _ b: [[UInt8]]) -> [(Int, Int)] {
         let width = b.count + 1
         var table = [Int32](repeating: 0, count: (a.count + 1) * width)

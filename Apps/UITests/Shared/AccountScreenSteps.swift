@@ -661,7 +661,7 @@ extension XCUIApplication {
     /// The waits (10 s to start; `finishWithin`, 20 s unless the caller names more, to end) are hang guards, not
     /// estimates: every slower answer is named by its phase. A caller whose hook does more than one step's work names
     /// its own: a launch's first peer hook that edits also enrols the other device and syncs it twice, and takes 30 s
-    /// (`SyncConflictTests`' first rename kept the 30 s it had; `QuarantineTests` and the tour's parts 1, 2 and 9 do
+    /// (`SyncConflictTests`' first rename kept the 30 s it had; `QuarantineTests` and the tour's parts 2 and 9 do
     /// the same). Nothing is tapped twice.
     func runHook(
         _ identifier: String, at position: FormPosition, onShownScreen: Bool = false, expecting text: String,

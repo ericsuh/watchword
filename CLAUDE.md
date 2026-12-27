@@ -903,8 +903,10 @@ An import file is hostile (adversary A7); `docs/02-architecture.md` §14 is the 
   (`doing(_:thenReading:)`), a read that fails after something was done is `ReadAgainFailed` (`readingAgain`), no error
   without a sentence of its own says that the vault is unchanged, and a refusal is said where the decision was made
   (`ItemDecisionModel`). The Trash chosen in a conflict is dated now (Z288): the purge's 30 days start at a choice,
-  never at an earlier date it carries. An editor whose draft was refused never saves again: don't refresh a draft's
-  version or clock to let it through.
+  never at an earlier date it carries. A refused draft is never saved again: don't refresh its version or clock to let
+  it through. The editor goes on by `ItemEditorForm.reopened`, a form made from the item as it is now (architecture §15):
+  what was changed elsewhere too is listed, and goes in only by the person's Use Mine. Keep nothing of a form, a reveal
+  least of all, but under its `opening` or an ID that has it.
 - A screen's "may this vault be changed" is `writeRefusal(inVault:)`, the answer `checkSharedWrite` throws: don't
   derive another from roles or ledgers.
 - Every read goes through `openItem`, which returns `ItemMerge.canonical` of the decrypted item (Y30): the UI and

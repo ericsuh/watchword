@@ -12,7 +12,7 @@ import WatchwordTestSupport
 /// (docs/02-architecture.md §7.6; docs/04-test-plan.md, F1.2).
 @Suite("Screen models: the item editor") @MainActor
 struct ItemEditorModelTests {
-    @MainActor private final class Setting {
+    @MainActor final class Setting {
         let vault: TestVault
         let locks = LockSignal()
         private(set) var activity = 0
@@ -120,25 +120,6 @@ struct ItemEditorModelTests {
         #expect(await editor.save() == nil && editor.ending == .gone)
         editor.form = ItemEditorForm(trashed)
         #expect(await editor.save() == nil && editor.ending == .gone)
-    }
-
-    @Test("an item changed while it was edited, after a question about a website too, ends the editor")
-    func outdatedAfterTheQuestion() async throws {
-        let s = try await Setting()
-        let editor = s.editor()
-        editor.form?.websites = "citylibrary.org, cityl1brary.org"
-        #expect(await editor.save() == nil)
-        #expect(editor.isAwaitingConfirmation && editor.ending == nil)
-        var other = try await s.stored()
-        other.notes = "changed"
-        try await s.session.save(other)
-        editor.acceptHosts()
-        #expect(await editor.confirmAndSave() == nil)
-        #expect(editor.isOutdated && !editor.isAwaitingConfirmation)
-        #expect(editor.notice?.hasPrefix("Not saved: this item was changed somewhere else.") == true)
-        #expect(editor.errorMessage == ItemEditorModel.outdatedMessage)
-        #expect(editor.form?.typed.map(\.value) == ["citylibrary.org, cityl1brary.org"])
-        #expect(try await s.stored().notes == "changed")
     }
 
     @Test("a website that blocks the save is named, and so is an item that is full")
@@ -276,13 +257,11 @@ struct ItemEditorModelTests {
         #expect(new.mayClose())
         new.form?.title = "Bank"
         #expect(!new.mayClose())
-        let outdated = s.editor()
-        outdated.form?.notes = "typed"
-        var other = try await s.stored()
-        other.notes = "changed"
-        try await s.session.save(other)
-        #expect(await outdated.save() == nil)
-        #expect(outdated.isOutdated && outdated.holdsChanges && outdated.mayClose())
+        let ended = s.editor()
+        ended.form?.notes = "typed"
+        try await s.session.trash(id: s.item.id, expecting: ShownItemVersion(try await s.stored()))
+        #expect(await ended.save() == nil)
+        #expect(ended.ending == .trashed && ended.holdsChanges && ended.mayClose())
     }
 
     /// "What you changed here was not saved" would be untrue then, and Discard would discard nothing.
@@ -360,6 +339,17 @@ struct ItemEditorModelTests {
         editor.remove(.stored(1))
         editor.confirmRemoval()
         #expect(!editor.isAskingToRemove && editor.form?.rows.map(\.kind) == [.email])
+
+        // Of two with one name, the question and the line under the form say which, as the rows do.
+        let twins = s.editor()
+        let codes = try [0, 1].map { _ in
+            let added = twins.form?.add(.totp)
+            return try #require(added)
+        }
+        twins.form?[codes[1]]?.value = "not a key"
+        #expect(await twins.save() == nil && twins.notice?.contains("“One-time code 2”") == true)
+        twins.remove(codes[1])
+        #expect(twins.removal?.title == "Remove “One-time code 2”?")
 
         let emptyAdded = editor.form?.add(.pin)
         editor.remove(try #require(emptyAdded))

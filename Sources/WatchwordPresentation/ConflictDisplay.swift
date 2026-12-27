@@ -21,6 +21,9 @@ public struct ConflictDisplay: Sendable, Identifiable, RedactedInLogs {
             open ?? (isRevealed ? revealed : ConflictDisplay.hidden)
         }
 
+        /// Whether bullets stand for the value.
+        public func isHidden(revealed isRevealed: Bool) -> Bool { open == nil && !isRevealed }
+
         /// What a person who asked for everything shown has read. Two choices with the same are not told apart.
         var reading: Reading {
             Reading(
