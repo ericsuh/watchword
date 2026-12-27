@@ -12,6 +12,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import support  # noqa: E402
 
 WRAPPER = os.path.join("mise-tasks", "swift.sh")
+PINNED = "--only-use-versions-from-resolved-file"
 FAKE_SWIFT = r'''#!/bin/sh
 { echo "$PKG_CONFIG_PATH"; for word; do echo "$word"; done; } > "$STUB_HOME/swift.log"
 exit "${STUB_STATUS:-0}"
@@ -75,7 +76,8 @@ class SwiftWrapperTests(support.ScriptTestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         directory, arguments = self.called()
         self.assertTrue(directory.startswith(os.path.realpath(self.path("checkout", ".build")) + "/sqlite-"), directory)
-        self.assertEqual(arguments, ["build", "--build-tests", "-j", "2", "-Xlinker", f"-rpath={directory}/lib"])
+        self.assertEqual(arguments, ["build", PINNED, "--build-tests", "-j", "2", "-Xlinker",
+                                     f"-rpath={directory}/lib"])
         held = sorted(os.path.relpath(os.path.join(where, name), directory)
                       for where, _, names in os.walk(directory) for name in names)
         self.assertEqual(held, ["include/sqlite3.h", "lib/libsqlite3.so", "lib/libsqlite3.so.0",
@@ -93,7 +95,7 @@ class SwiftWrapperTests(support.ScriptTestCase):
         stamp = os.stat(os.path.join(first, "sqlite3.pc")).st_mtime_ns
         self.swift("test", "--filter", "A b")
         second, arguments = self.called()
-        self.assertEqual((second, arguments[:3]), (first, ["test", "--filter", "A b"]))
+        self.assertEqual((second, arguments[:4]), (first, ["test", PINNED, "--filter", "A b"]))
         self.assertEqual(os.stat(os.path.join(first, "sqlite3.pc")).st_mtime_ns, stamp)
         self.write("installed/lib/libsqlite3.so.3.55.0", "another library\n")
         self.swift("build")
@@ -208,12 +210,12 @@ class SwiftWrapperTests(support.ScriptTestCase):
         self.assertEqual(os.listdir(os.path.dirname(directory)), [os.path.basename(directory)])
 
     def test_a_mac_s_build_is_left_as_it_is(self):
-        """The SDK's SQLite and no flag of ours. SwiftPM still reads the sqlite3.pc of a target no Apple platform uses;
+        """The SDK's SQLite and no flag for it. SwiftPM still reads the sqlite3.pc of a target no Apple platform uses;
         the one it finds names a library that does not exist, so one that did reach the linker would not link."""
         result = self.swift("test", "--parallel", system="Darwin")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         directory, arguments = self.called()
-        self.assertEqual(arguments, ["test", "--parallel"])
+        self.assertEqual(arguments, ["test", PINNED, "--parallel"])
         self.assertEqual(os.listdir(directory), ["sqlite3.pc"])
         with open(os.path.join(directory, "sqlite3.pc"), encoding="utf-8") as handle:
             text = handle.read()

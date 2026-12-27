@@ -108,6 +108,15 @@ swift-crypto 5.x declares tools 6.2, which the project's toolchain floor (Xcode 
 stays at 4.5.2 until a bump is made on its own merits, reviewed as any change to the one third-party dependency is
 (`07-supply-chain.md` §2), with the pinned commits and `Package.resolved` updated together.
 
+A build never changes a version: `mise-tasks/swift.sh` stops where `Package.resolved` does not fit the manifest. To bump
+swift-crypto, edit its `exact:` in `Package.swift`, then run `swift package resolve` and
+`swift package --package-path Fuzz resolve`. For swift-asn1 alone, run `swift package resolve`, then
+`swift package resolve swift-asn1 --version <version>`, and both again with `--package-path Fuzz`. Name the version:
+the one Xcode took, where its choice is why the app jobs failed. `swift package update swift-asn1` takes the newest,
+which Xcode need not have taken. Then, in `.github/scripts/assert-no-dependencies.sh`, put the new commits in
+`ALLOWED_PINS` and swift-crypto's version in `ALLOWED_PACKAGE_VERSION`, which `Tests/ScriptTests/test_dependency_tripwire.py`
+repeats. Both `Package.resolved` files must name those commits.
+
 ## Checks to repeat on a bump
 
 `mise run test`, `build:strict`, `lint` and `audit`, with negative checks (linking `CryptoExtras` unconditionally,

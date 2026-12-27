@@ -138,7 +138,8 @@ class CloudSetupTests(support.ScriptTestCase):
         self.assertEqual(self.note(), "")
         log = self.read("stub.log")
         self.assertNotIn("curl", log, "the pinned mise was there")
-        self.assertRegex(log, r"swift build --build-tests -Xlinker -rpath=\S*/watchword/\.build/sqlite-\w+/lib\n",
+        self.assertRegex(log, r"swift build --only-use-versions-from-resolved-file --build-tests "
+                              r"-Xlinker -rpath=\S*/watchword/\.build/sqlite-\w+/lib\n",
                          "with other flags than the tasks', nothing it built would be used again")
         self.assertLess(log.index("] trust"), log.index("] install swift"))
         self.assertLess(log.index("] install swift"), log.index("] install conda:libsqlite"), "SQLite cannot cost Swift")

@@ -9,6 +9,12 @@
 # Each run compares it with the library, file for file. The compiler is the one mise.lock names too. Without either
 # this stops: the machine's own SQLite, or another Swift on PATH, is never a substitute.
 #
+# The packages are the ones Package.resolved names, or the build stops. Without that flag SwiftPM believes the file only
+# while its originHash is Package.swift's, which any edit of the manifest ends. From then on, wherever the build
+# directory holds no versions yet, it settles them itself: it asks GitHub even when a cached copy has the pinned
+# commits, so an outage there fails a build that needs nothing from it, and it can write Package.resolved anew. How a
+# version is changed: ADR 0006's guide, "Version".
+#
 # macOS: the SDK's SQLite, as in the apps. SwiftPM still looks sqlite3.pc up for `CSQLite`, a target no Apple platform
 # depends on, and Homebrew's might answer. The one it is shown here names a library that does not exist, so a build in
 # which that target's flags reached the linker fails.
@@ -19,6 +25,8 @@ case "${1:-}" in
   build | test) ;;
   *) echo "usage: bash mise-tasks/swift.sh build|test <arguments>" >&2; exit 2 ;;
 esac
+command=("$1" --only-use-versions-from-resolved-file)
+shift
 
 pc_file() { # pc_file <directory> <library>
   printf 'Name: sqlite3\nDescription: %s\nVersion: 3\nLibs: -L%s/lib -l%s\nCflags: -I%s/include\n' \
@@ -79,7 +87,7 @@ case "$(uname -s)" in
     fi
     is_whole "$installed" "$sqlite" >&2 || fail "$sqlite is not the installed library. Run: mise run clean"
     export PKG_CONFIG_PATH="$sqlite"
-    exec "$swift" "$@" -Xlinker "-rpath=$sqlite/lib"
+    exec "$swift" "${command[@]}" "$@" -Xlinker "-rpath=$sqlite/lib"
     ;;
   Darwin)
     mkdir -p "$root/.build/no-csqlite"
@@ -88,7 +96,7 @@ case "$(uname -s)" in
     pc_file /watchword-csqlite-is-for-linux watchword-csqlite-is-for-linux > "$new"
     mv -f "$new" "$root/.build/no-csqlite/sqlite3.pc"
     export PKG_CONFIG_PATH="$root/.build/no-csqlite"
-    exec swift "$@"
+    exec swift "${command[@]}" "$@"
     ;;
   *)
     fail "No SQLite is chosen for $(uname -s) (mise-tasks/swift.sh)"
