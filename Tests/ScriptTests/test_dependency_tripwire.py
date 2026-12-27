@@ -288,7 +288,7 @@ class AppSpecTests(TripwireTestCase):
         self.assert_passes()
 
     def test_a_value_taken_from_the_environment_is_refused(self):
-        self.spec("  bundleIdPrefix: com.ericsuh\n", "  bundleIdPrefix: ${BUNDLE_PREFIX}\n")
+        self.spec("  bundleIdPrefix: com.benchside\n", "  bundleIdPrefix: ${BUNDLE_PREFIX}\n")
         self.assert_refused("expanded from the environment when the project is generated")
 
     def test_outgoing_connections_are_the_mac_app_s_alone(self):

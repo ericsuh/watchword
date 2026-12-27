@@ -45,8 +45,8 @@ resolve_packages
 xcodebuild archive -project Apps/Watchword.xcodeproj -scheme "Watchword-$name" \
   -destination "generic/platform=$name" -configuration Release -archivePath "$archive" "${package_arguments[@]}" \
   CODE_SIGNING_ALLOWED=NO "MARKETING_VERSION=$usage_version" "CURRENT_PROJECT_VERSION=$usage_build" \
-  "WATCHWORD_APP_GROUP_MACOS=$usage_team.com.ericsuh.Watchword" \
-  "WATCHWORD_KEYCHAIN_GROUP=$usage_team.com.ericsuh.Watchword.shared"
+  "WATCHWORD_APP_GROUP_MACOS=$usage_team.com.benchside.Watchword" \
+  "WATCHWORD_KEYCHAIN_GROUP=$usage_team.com.benchside.Watchword.shared"
 check_resolved_packages "After building"
 if [ ! -d "$app" ]; then
   echo "::error::xcodebuild archive left no $app"

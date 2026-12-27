@@ -403,7 +403,7 @@ class ShapeTests(unittest.TestCase):
                          {"sign-macos": "release", "upload-ios": "release"})
 
     def test_each_secret_reaches_the_one_step_that_uses_it(self):
-        connect = {"ASC_KEY_P8", "ASC_KEY_ID", "ASC_ISSUER_ID"}
+        connect, public = {"ASC_KEY_P8"}, {"ASC_KEY_ID", "ASC_ISSUER_ID"}
         expected = {
             ("sign-macos", "Sign, notarise and staple"): connect | {
                 "DEVELOPER_ID_P12", "DEVELOPER_ID_P12_PASSWORD", "MAC_APP_PROFILE", "MAC_AUTOFILL_PROFILE"},
@@ -418,9 +418,17 @@ class ShapeTests(unittest.TestCase):
                     found[name, step["name"]] = names
                     self.assertEqual({key: value for key, value in step["env"].items() if "secrets" in value},
                                      {key: f"${{{{ secrets.{key} }}}}" for key in names})
+                    self.assertEqual({key: value for key, value in step["env"].items() if key in public},
+                                     {key: f"${{{{ vars.{key} }}}}" for key in public})
                     self.assertTrue(step["run"].startswith("python3 -I -B mise-tasks/app/distribute.py "), step["run"])
         self.assertEqual(found, expected)
-        self.assertEqual(len(re.findall(r"\bsecrets\b *[.\[]", re.sub(r"(?m)^\s*#.*$", "", self.text))), 14)
+        # The team ID is the repository's: three of the five jobs that read it are outside the environment.
+        self.assertEqual({name: step["env"]["TEAM"] for name, job in self.jobs.items() for step in job["steps"]
+                          if "TEAM" in step.get("env", {})},
+                         dict.fromkeys(("check", "build-macos", "build-ios", "sign-macos", "upload-ios"),
+                                       "${{ vars.APPLE_TEAM_ID }}"))
+        self.assertEqual(set(re.findall(r"\bvars\.([A-Za-z0-9_]+)", self.text)), public | {"APPLE_TEAM_ID"})
+        self.assertEqual(len(re.findall(r"\bsecrets\b *[.\[]", re.sub(r"(?m)^\s*#.*$", "", self.text))), 10)
 
     def test_a_job_with_a_secret_builds_nothing_and_cleans_up_however_it_ends(self):
         for name in ("sign-macos", "upload-ios"):

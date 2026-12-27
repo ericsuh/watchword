@@ -701,6 +701,7 @@ gh api repos/ericsuh/watchword/environments/release \
 gh api repos/ericsuh/watchword/environments/release/deployment-branch-policies \
   --jq '[.branch_policies[] | {name, type}]'
 gh api repos/ericsuh/watchword/environments/release/secrets --jq '[.secrets[].name]'
+gh api repos/ericsuh/watchword/environments/release/variables --jq '[.variables[].name]'
 gh api repos/ericsuh/watchword/actions/variables --jq '[.variables[].name]'
 gh api repos/ericsuh/watchword/immutable-releases --jq .enabled
 
@@ -728,10 +729,10 @@ policies `main` and `refs/pull/*/merge`, one environment secret (`CLAUDE_CODE_OA
 and an empty list of repository secrets. A 404 on the first command means the environment was never created with
 rules: GitHub makes an unprotected one the first time a workflow names it.
 
-For `release`: `reviewers: ["ericsuh"]`, the one policy `v*` of type `tag`, the eleven secrets of step 10.5 and the
-repository variable `APPLE_TEAM_ID`, and `true` for immutable releases (a 404 means they are off). `can_admins_bypass`
-must not be `true`. It is not in GitHub's published schema, so `null` means only that GitHub did not say: look at the
-page. Of the tag rulesets, the one with `creation` has you as its only `bypass_actors` and says `"you": "always"`; the
+For `release`: `reviewers: ["ericsuh"]`, the one policy `v*` of type `tag`, the nine secrets and two
+variables of step 10.5, the repository variable `APPLE_TEAM_ID`, and `true` for immutable releases (a 404 means they
+are off). `can_admins_bypass` must not be `true`. It is not in GitHub's published schema, so `null` means only that
+GitHub did not say: look at the page. Of the tag rulesets, the one with `creation` has you as its only `bypass_actors` and says `"you": "always"`; the
 one with `update`, `deletion` and `non_fast_forward` has none and says `never`. GitHub shows `bypass_actors` only to an
 account that can change the ruleset.
 
@@ -751,9 +752,9 @@ chat, a commit or a command's arguments: the commands below read each from a fil
 
 In [Certificates, Identifiers & Profiles](https://developer.apple.com/account/resources), under Identifiers:
 
-1. An App Group `group.com.ericsuh.Watchword`. (The Mac app's group begins with the team ID and is not registered.)
-2. An App ID `com.ericsuh.Watchword` and an App ID `com.ericsuh.Watchword.AutoFill`, explicit, both with **App Groups**
-   (the group above) and **AutoFill Credential Provider**.
+1. An App Group `group.com.benchside.Watchword`. (The Mac app's group begins with the team ID and is not registered.)
+2. An App ID `com.benchside.Watchword` and an App ID `com.benchside.Watchword.AutoFill`, explicit, both with **App
+   Groups** (the group above) and **AutoFill Credential Provider**.
 
 Apple lists all of these for Developer ID as well as for the App Store
 ([capabilities on macOS](https://developer.apple.com/help/account/reference/supported-capabilities-macos/)).
@@ -777,10 +778,10 @@ Under Profiles, all under Distribution, each naming the certificate from 10.2:
 
 | Secret | Kind | App ID |
 | --- | --- | --- |
-| `IOS_APP_PROFILE` | App Store Connect ([steps](https://developer.apple.com/help/account/provisioning-profiles/create-an-app-store-provisioning-profile)) | `com.ericsuh.Watchword` |
-| `IOS_AUTOFILL_PROFILE` | App Store Connect | `com.ericsuh.Watchword.AutoFill` |
-| `MAC_APP_PROFILE` | Developer ID | `com.ericsuh.Watchword` |
-| `MAC_AUTOFILL_PROFILE` | Developer ID | `com.ericsuh.Watchword.AutoFill` |
+| `IOS_APP_PROFILE` | App Store Connect ([steps](https://developer.apple.com/help/account/provisioning-profiles/create-an-app-store-provisioning-profile)) | `com.benchside.Watchword` |
+| `IOS_AUTOFILL_PROFILE` | App Store Connect | `com.benchside.Watchword.AutoFill` |
+| `MAC_APP_PROFILE` | Developer ID | `com.benchside.Watchword` |
+| `MAC_AUTOFILL_PROFILE` | Developer ID | `com.benchside.Watchword.AutoFill` |
 
 A new certificate, or a capability changed on an App ID, needs new profiles.
 
@@ -788,7 +789,7 @@ A new certificate, or a capability changed on an App ID, needs new profiles.
 
 1. In App Store Connect, [add the
    app](https://developer.apple.com/help/app-store-connect/create-an-app-record/add-a-new-app) with the bundle ID
-   `com.ericsuh.Watchword`, for iOS.
+   `com.benchside.Watchword`, for iOS.
 2. Under Users and Access, Integrations, App Store Connect API, make a **team** key: an individual key cannot be used to
    notarise
    ([Apple](https://developer.apple.com/documentation/appstoreconnectapi/creating-api-keys-for-app-store-connect-api)).
@@ -840,12 +841,17 @@ base64 < MacApp.provisionprofile       | in_release MAC_APP_PROFILE
 base64 < MacAutoFill.provisionprofile  | in_release MAC_AUTOFILL_PROFILE
 in_release ASC_KEY_P8 < AuthKey_XXXXXXXXXX.p8     # the file as it is, not base64
 
-# These four ask for the value.
-for name in DEVELOPER_ID_P12_PASSWORD DISTRIBUTION_P12_PASSWORD ASC_KEY_ID ASC_ISSUER_ID; do
+# These two ask for the value.
+for name in DEVELOPER_ID_P12_PASSWORD DISTRIBUTION_P12_PASSWORD; do
   gh secret set "$name" --repo ericsuh/watchword --env release
 done
 
-# Not a secret, and a variable of the repository, because the jobs that build need it too: the ten-character team ID.
+# Not secrets: variables of the environment.
+gh variable set ASC_KEY_ID --repo ericsuh/watchword --env release --body XXXXXXXXXX
+gh variable set ASC_ISSUER_ID --repo ericsuh/watchword --env release --body XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX
+
+# Not a secret either, and a variable of the repository, not of the environment: the jobs that check and build need the
+# ten-character team ID too, and they run outside the environment, before the approval.
 gh variable set APPLE_TEAM_ID --repo ericsuh/watchword --body XXXXXXXXXX
 ```
 
@@ -971,7 +977,7 @@ A failed job's last lines say why. Nothing is published by halves: a release app
 | `Check the commit`: a release whose tag is not a version | Somebody who can write made it. Find out who, delete that release, then re-run the failed job. |
 | `Check the commit`: anything else | Do what it says. A tag on the wrong commit cannot be moved (step 7): use the next number. |
 | A build job | Re-run it if a runner or the network failed. Otherwise fix it on `main` and tag the next number. |
-| `Sign and notarise`: a secret, certificate or profile | Correct the secret it names (10.5), then re-run the failed jobs. |
+| `Sign and notarise`: a secret, variable, certificate or profile | Correct what it names (10.5), then re-run the failed jobs. |
 | `Sign and notarise`: not accepted | The notary's own log is printed above the error. A fix to the app needs a new tag. |
 | `Upload the iOS app`: not listed, or still processing | Re-run that job. It uploads nothing App Store Connect already has. |
 | `Upload the iOS app`: `INVALID` or `FAILED` | Apple's reason comes by e-mail. Fix what it names and tag the next number, also if only a new build number is needed: a published version is not built twice. |
@@ -983,7 +989,7 @@ that, re-run all jobs, or tag the next number if the Mac app is already out.
 
 **If a key may have leaked**: revoke the App Store Connect key first (Users and Access, Integrations), since that costs
 nothing but a new key. Revoke the certificate next, knowing what 10.2 says about installed copies. Then replace the
-secrets.
+secrets, and with a new key also the variable `ASC_KEY_ID`: a new key has a new ID.
 
 ## Optional: Dependabot for action pins
 

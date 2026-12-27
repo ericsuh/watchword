@@ -300,8 +300,8 @@ jobs:
           MAC_APP_PROFILE: ${{ secrets.MAC_APP_PROFILE }}
           MAC_AUTOFILL_PROFILE: ${{ secrets.MAC_AUTOFILL_PROFILE }}
           ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
-          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
-          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_ID: ${{ vars.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ vars.ASC_ISSUER_ID }}
         run: >-
           python3 -I -B mise-tasks/app/distribute.py macos --archive unsigned/Watchword-macos-unsigned.zip
           "--sha256=$SHA256" "--output=Watchword-$VERSION.zip" "--version=$VERSION" "--build=$BUILD" "--team=$TEAM"
@@ -354,8 +354,8 @@ jobs:
           IOS_APP_PROFILE: ${{ secrets.IOS_APP_PROFILE }}
           IOS_AUTOFILL_PROFILE: ${{ secrets.IOS_AUTOFILL_PROFILE }}
           ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
-          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
-          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_ID: ${{ vars.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ vars.ASC_ISSUER_ID }}
         run: >-
           python3 -I -B mise-tasks/app/distribute.py ios --archive unsigned/Watchword-ios-unsigned.zip
           "--sha256=$SHA256" "--version=$VERSION" "--build=$BUILD" "--team=$TEAM"
