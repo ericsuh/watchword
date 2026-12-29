@@ -161,7 +161,17 @@ if [ "$platform" = ios ] || [ "$platform" = all ]; then
   if xcodebuild build-for-testing -project Apps/Watchword.xcodeproj -scheme Watchword-iOS \
     -destination "$destination" "${package_arguments[@]}" "${ios_signing[@]}"; then
     xcrun simctl bootstatus "$udid" -b
+    bash mise-tasks/app/stall-sampler.sh "$results/iOS.log" "$results/sampler" &
+    sampler=$!
     run_tests test-without-building Watchword-iOS "$destination" iOS "${ios_signing[@]}" || failed="$failed iOS"
+    kill "$sampler" || true
+    grep "PROBE " "$results/iOS.log" || true
+    echo "PROBELOAD"; head -700 "$results/sampler/load.txt"
+    echo "PROBETOTALS (processor time used since the Mac started, by name)"; cat "$results/sampler/totals.txt" || true
+    for file in "$results"/sampler/sample-*.txt; do
+      [ -f "$file" ] || continue
+      echo "PROBESAMPLE $file"; sed '/^Binary Images:/,$d' "$file" | head -500
+    done
   else
     failed="$failed iOS(build)"
   fi
