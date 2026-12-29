@@ -3,8 +3,8 @@
 # ADR 0006 pins swift-crypto by commit: the root Package.resolved is committed and `audit:dependencies` compares it with
 # the commits it names. That covers `swift build` and `swift test`, where this package is the root. An app is built by
 # xcodebuild from the generated project, which refers to the package by path, and Xcode resolves a local package's
-# dependencies for itself: by the version in Package.swift (a tag, which can be moved) and, for swift-asn1, by whatever
-# is newest in swift-crypto's range. So the pin says nothing about an app unless what Xcode fetched is read.
+# dependencies for itself: by the version in Package.swift (a tag, which can be moved) and, for swift-asn1, by a version
+# of its own choosing in swift-crypto's range. So the pin says nothing about an app unless what Xcode fetched is read.
 #
 # The first version of this read the Package.resolved Xcode was expected to write inside the generated project. The
 # first Mac run (Xcode 27) showed that it writes none there for this project, a local package whose dependencies are
@@ -18,8 +18,8 @@
 # edit. No checkouts is not a pass. A call without `package_arguments` would compile from Xcode's own DerivedData,
 # which nothing reads: Tests/ScriptTests fails a task that makes one.
 #
-# Unproven until a Mac run passes (docs/06-adversarial-review.md Z102): that Xcode puts the checkouts there and leaves
-# them as clean working copies is its documented behaviour, not something seen. A failure prints what it found.
+# That Xcode puts the checkouts there and leaves them as clean working copies is its documented behaviour, and the Mac
+# runs show it (docs/07-supply-chain.md §2, docs/06-adversarial-review.md Z102). A failure prints what it found.
 # shellcheck shell=bash disable=SC2034
 source_packages="$PWD/.build/app-source-packages"
 package_arguments=(-clonedSourcePackagesDirPath "$source_packages")

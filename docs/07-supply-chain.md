@@ -53,11 +53,15 @@ to it in full and each bump is reviewed accordingly. `CryptoExtras`, which compi
   (Z111), and the order of a `Set` is one that needs no word. **[open]** The check that does not
   depend on a list is to dump the manifest on Linux and on macOS, under more than one
   environment, and compare. Until that exists, §2.1's review of `Package.swift` is the control.
+- **[enforced]** A build takes the versions `Package.resolved` names or stops. Every script builds
+  through `mise-tasks/swift.sh`, which passes `--only-use-versions-from-resolved-file`: a copy of a
+  dependency on the machine that has the named commit is used without asking GitHub, one that lacks
+  it is fetched, and no build writes `Package.resolved` (`test_swift_sqlite.py`).
 - **[enforced]** The pin reaches the apps only through a second check. The
   committed `Package.resolved` governs `swift build` and `swift test`, where this package is the
   root. The apps are built by xcodebuild from a generated project that names the package by path,
   and Xcode resolves a local package's dependencies for itself: by the `4.5.2` tag, which can be
-  moved, and for swift-asn1 by the newest release in swift-crypto's range. It records the result
+  moved, and for swift-asn1 by a release of its own choosing in swift-crypto's range. It records the result
   in no file this repository can read: the first Mac run showed that Xcode writes no
   `Package.resolved` inside the generated project for a local package whose dependencies are
   remote, and the first version of this check, which read that file, failed closed on every app
@@ -78,14 +82,13 @@ to it in full and each bump is reviewed accordingly. `CryptoExtras`, which compi
   That Xcode puts clean working copies in that directory is its documented behaviour, and what the
   Mac jobs show: in run 50994663445 (Xcode 27.0) the app-test and Release jobs each found
   swift-crypto and swift-asn1 there, clean, at the named commits.
-  Resolving live and judging the result has a consequence worth knowing before it happens. On a
-  fresh runner Xcode takes the newest swift-asn1 in swift-crypto's range, so the day upstream
-  releases one, `app-tests` turns red on every pull request whose run has it, and stays red
-  until `ALLOWED_PINS` and the root `Package.resolved` are bumped to it. That is fail-closed, on a
-  day upstream chooses; it is the expected trigger for the bump (read the diff between the two
-  commits, as for an action pin), not a fault to route round. **[open]** Handing Xcode the
-  committed pins, so that it resolves to them rather than to the newest, is to be tried once a
-  Mac run shows what it accepts.
+  Which swift-asn1 Xcode takes is its own choice, and this check judges it. It does not simply take
+  the newest in swift-crypto's range: on 2026-12-27, eleven days after 1.8.1 came out, fresh
+  runners checked out the pinned 1.7.3 (Mac runs 52056300127 and 52056301974). Why is not known,
+  so nothing relies on it. Should Xcode take another version one day, the app jobs turn red until
+  `ALLOWED_PINS` and both `Package.resolved` files are bumped to it: that is fail-closed, and
+  the bump (read the diff between the two commits, as for an action pin) is the answer, not a way
+  round the check.
 - **[enforced]** `Apps/project.yml` can add everything the manifest is forbidden: a remote
   package, shell at generation or build time, prebuilt frameworks, native sources, settings that
   switch off what the compiler enforces. `assert-no-dependencies.sh` hands it to

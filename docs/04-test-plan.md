@@ -2422,7 +2422,8 @@ last scheduled or dispatched run of `main` to have passed. Every Sunday a schedu
   of its own (`mutant-<n>-<name>.*`, n its place in the file), and names equal ignoring case refused); and
   `cloud-setup.sh` with stand-ins for `curl`, `mise` and the toolchain (every install is locked; a Swift that is refused
   leaves none on `PATH`, tries nothing else and is reported to the session, and so is a SQLite that is refused). Which
-  SQLite a build uses is held in `test_swift_sqlite.py`: `mise-tasks/swift.sh` with a stand-in `swift`, on Linux (the
+  SQLite a build uses, and that it takes no package version but `Package.resolved`'s, is held in
+  `test_swift_sqlite.py`: `mise-tasks/swift.sh` with a stand-in `swift`, on Linux (the
   isolated directory, its flags, a missing or changed library) and on a Mac (the trap `sqlite3.pc`), and every script of
   the repository, none of which may run `swift build`, `swift test` or `swift run` itself; and in the audits' own tests,
   which fail if their one exception for `CSQLite` widens (another system library, another dependent, no Linux condition,

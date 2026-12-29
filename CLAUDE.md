@@ -82,8 +82,10 @@ The root `Package.resolved` does not govern an Xcode build, and Xcode writes non
 build unless the git checkouts under that directory are exactly the packages and commits `assert-no-dependencies.sh`
 names, unchanged (`--checkouts`); a failure prints what Xcode left there. A new task that runs `xcodebuild` sources
 `packages.sh`, calls `resolve_packages` and `check_resolved_packages`, and passes the arguments on every call;
-`test:scripts` fails one that does not. Xcode resolves live, so a new swift-asn1 release turns the app jobs red until
-`ALLOWED_PINS` and `Package.resolved` are bumped: that is the bump's trigger, not a flake.
+`test:scripts` fails one that does not. Xcode chooses the swift-asn1 version itself (so far the pinned one, docs/07 §2):
+should it take another, the app jobs are red until `ALLOWED_PINS` and both `Package.resolved` files are bumped, which is
+the bump's trigger and no flake. `swift build` and `swift test` never choose: `mise-tasks/swift.sh` holds them to
+`Package.resolved`, and ADR 0006's guide says how a version is changed.
 
 UI tests launch the app with `--uitest`, which (Debug builds only) swaps in in-memory ports and the KDF floor, and syncs
 over an in-memory transport with `UITestPeer`, the rest of a household the test drives from a Debug-only Settings
