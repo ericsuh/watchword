@@ -161,10 +161,17 @@ if [ "$platform" = ios ] || [ "$platform" = all ]; then
   if xcodebuild build-for-testing -project Apps/Watchword.xcodeproj -scheme Watchword-iOS \
     -destination "$destination" "${package_arguments[@]}" "${ios_signing[@]}"; then
     xcrun simctl bootstatus "$udid" -b
+    show_log_services() { ps -Ao pid,ppid,time,command | grep "[d]iagnosticd" | awk '{print $1, $2, $3, substr($4, length($4) - 60)}' | sed "s/^/PROBELOG $1: /" || true; }
+    show_log_services before
+    xcrun simctl spawn "$udid" launchctl print system 2>/dev/null | grep -i "diagnosticd" | head -5 | sed 's/^/PROBELOG services: /' || true
+    xcrun simctl spawn "$udid" launchctl disable system/com.apple.diagnosticd 2>&1 | sed 's/^/PROBELOG disable: /' || true
+    xcrun simctl spawn "$udid" launchctl bootout system/com.apple.diagnosticd 2>&1 | sed 's/^/PROBELOG bootout: /' || true
+    show_log_services after
     bash mise-tasks/app/stall-sampler.sh "$results/iOS.log" "$results/sampler" &
     sampler=$!
     run_tests test-without-building Watchword-iOS "$destination" iOS "${ios_signing[@]}" || failed="$failed iOS"
     kill "$sampler" || true
+    show_log_services "after the tests"
     grep "PROBE " "$results/iOS.log" || true
     echo "PROBELOAD"; head -700 "$results/sampler/load.txt"
     echo "PROBETOTALS (processor time used since the Mac started, by name)"; cat "$results/sampler/totals.txt" || true
