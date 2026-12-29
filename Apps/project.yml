@@ -5,7 +5,7 @@
 # targets here are UI and OS glue only.
 name: Watchword
 options:
-  bundleIdPrefix: com.ericsuh
+  bundleIdPrefix: com.benchside
   deploymentTarget:
     iOS: "17.0"
     macOS: "14.0"
@@ -26,9 +26,9 @@ settings:
     SWIFT_TREAT_WARNINGS_AS_ERRORS: YES
     DEAD_CODE_STRIPPING: YES
     # Identifiers the app reads at run time from its Info.plist (AppEnvironment.swift).
-    WATCHWORD_APP_GROUP_IOS: group.com.ericsuh.Watchword
-    WATCHWORD_APP_GROUP_MACOS: $(TeamIdentifierPrefix)com.ericsuh.Watchword
-    WATCHWORD_KEYCHAIN_GROUP: $(AppIdentifierPrefix)com.ericsuh.Watchword.shared
+    WATCHWORD_APP_GROUP_IOS: group.com.benchside.Watchword
+    WATCHWORD_APP_GROUP_MACOS: $(TeamIdentifierPrefix)com.benchside.Watchword
+    WATCHWORD_KEYCHAIN_GROUP: $(AppIdentifierPrefix)com.benchside.Watchword.shared
 packages:
   Watchword:
     path: ..
@@ -68,7 +68,7 @@ targetTemplates:
     settings:
       base:
         PRODUCT_NAME: Watchword
-        PRODUCT_BUNDLE_IDENTIFIER: com.ericsuh.Watchword
+        PRODUCT_BUNDLE_IDENTIFIER: com.benchside.Watchword
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_CFBundleDisplayName: Watchword
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.productivity
@@ -95,7 +95,7 @@ targets:
         # never handled: there is deliberately no CFBundleDocumentTypes entry, so nothing outside the app can hand it
         # a file to open (owner decision, 2026-11-17). Identifier and extension are ExportKind's constants.
         UTExportedTypeDeclarations:
-          - UTTypeIdentifier: com.ericsuh.watchword.backup
+          - UTTypeIdentifier: com.benchside.watchword.backup
             UTTypeDescription: Watchword Backup
             UTTypeConformsTo: [public.data]
             UTTypeTagSpecification:
@@ -143,7 +143,7 @@ targets:
         # never handled: there is deliberately no CFBundleDocumentTypes entry, so nothing outside the app can hand it
         # a file to open (owner decision, 2026-11-17). Identifier and extension are ExportKind's constants.
         UTExportedTypeDeclarations:
-          - UTTypeIdentifier: com.ericsuh.watchword.backup
+          - UTTypeIdentifier: com.benchside.watchword.backup
             UTTypeDescription: Watchword Backup
             UTTypeConformsTo: [public.data]
             UTTypeTagSpecification:
@@ -210,7 +210,7 @@ targets:
         com.apple.developer.authentication-services.autofill-credential-provider: true
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.ericsuh.Watchword.AutoFill
+        PRODUCT_BUNDLE_IDENTIFIER: com.benchside.Watchword.AutoFill
         GENERATE_INFOPLIST_FILE: YES
         TARGETED_DEVICE_FAMILY: "1,2"
 
@@ -254,7 +254,7 @@ targets:
         com.apple.developer.authentication-services.autofill-credential-provider: true
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.ericsuh.Watchword.AutoFill
+        PRODUCT_BUNDLE_IDENTIFIER: com.benchside.Watchword.AutoFill
         GENERATE_INFOPLIST_FILE: YES
         ENABLE_HARDENED_RUNTIME: YES
 
@@ -275,7 +275,7 @@ targets:
       base:
         TEST_TARGET_NAME: Watchword-iOS
         GENERATE_INFOPLIST_FILE: YES
-        PRODUCT_BUNDLE_IDENTIFIER: com.ericsuh.WatchwordUITests
+        PRODUCT_BUNDLE_IDENTIFIER: com.benchside.WatchwordUITests
 
   WatchwordMacUITests:
     type: bundle.ui-testing
@@ -291,7 +291,7 @@ targets:
       base:
         TEST_TARGET_NAME: Watchword-macOS
         GENERATE_INFOPLIST_FILE: YES
-        PRODUCT_BUNDLE_IDENTIFIER: com.ericsuh.WatchwordMacUITests
+        PRODUCT_BUNDLE_IDENTIFIER: com.benchside.WatchwordMacUITests
 
   # App-hosted Keychain tests (docs/04-test-plan.md §6.2). The data-protection Keychain needs a signed process with a
   # keychain-access-groups entitlement, which `swift test` cannot have, so SystemKeychainStoreTests.swift is compiled a
@@ -311,7 +311,7 @@ targets:
         keychain-access-groups: [$(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)]
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.ericsuh.WatchwordKeychainHost
+        PRODUCT_BUNDLE_IDENTIFIER: com.benchside.WatchwordKeychainHost
         GENERATE_INFOPLIST_FILE: YES
 
   WatchwordKeychainTests:
@@ -332,7 +332,7 @@ targets:
         TEST_HOST: $(BUILT_PRODUCTS_DIR)/WatchwordKeychainHost.app/Contents/MacOS/WatchwordKeychainHost
         BUNDLE_LOADER: $(TEST_HOST)
         GENERATE_INFOPLIST_FILE: YES
-        PRODUCT_BUNDLE_IDENTIFIER: com.ericsuh.WatchwordKeychainHostTests
+        PRODUCT_BUNDLE_IDENTIFIER: com.benchside.WatchwordKeychainHostTests
 
 schemes:
   Watchword-iOS:

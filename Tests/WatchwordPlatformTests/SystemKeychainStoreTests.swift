@@ -13,7 +13,7 @@
     @Suite("System Keychain store")
     struct SystemKeychainStoreTests {
         static let store = SystemKeychainStore(
-            service: "com.ericsuh.Watchword.tests.\(UUID().uuidString)", accessGroup: nil)
+            service: "com.benchside.Watchword.tests.\(UUID().uuidString)", accessGroup: nil)
 
         /// Set by `app:test-keychain` (as `TEST_RUNNER_WATCHWORD_REQUIRE_KEYCHAIN`), so a signing mistake that drops
         /// the entitlement fails the signed run instead of quietly skipping the round trip.

@@ -40,7 +40,7 @@ import time
 import urllib.parse
 import zipfile
 
-BUNDLE = "com.ericsuh.Watchword"
+BUNDLE = "com.benchside.Watchword"
 AUTOFILL = "com.apple.developer.authentication-services.autofill-credential-provider"
 SANDBOX = "com.apple.security.app-sandbox"
 FILES = "com.apple.security.files.user-selected.read-write"
@@ -49,6 +49,8 @@ GROUPS = "com.apple.security.application-groups"
 KEYCHAIN = "keychain-access-groups"
 TEAM = "com.apple.developer.team-identifier"
 
+# The key itself, its ID and its issuer. The last two are no secrets but variables of the environment, which GitHub
+# prints with the step; what the tools print is cleaned of all three.
 API_SECRETS = ("ASC_KEY_P8", "ASC_KEY_ID", "ASC_ISSUER_ID")
 SECRETS = {
     "macos": ("DEVELOPER_ID_P12", "DEVELOPER_ID_P12_PASSWORD", "MAC_APP_PROFILE", "MAC_AUTOFILL_PROFILE") + API_SECRETS,
@@ -225,7 +227,8 @@ class Workshop:
             self.hidden += [value] + value.split("\n")
         missing = [name for name, value in wanted.items() if not value.strip()]
         if missing:
-            raise Failure("these secrets of the environment `release` are missing or empty: " + ", ".join(missing))
+            raise Failure("these secrets or variables of the environment `release` are missing or empty: "
+                          + ", ".join(missing))
         return wanted
 
     def open(self):
@@ -470,9 +473,9 @@ def api_key(shop, secret):
     """The App Store Connect key's file, its ID and its issuer, for notarytool, altool and the API."""
     identifier, issuer = secret["ASC_KEY_ID"].strip(), secret["ASC_ISSUER_ID"].strip()
     if not re.fullmatch(r"[A-Z0-9]{6,20}", identifier):
-        raise Failure("the secret ASC_KEY_ID is not in the form of a key ID")
+        raise Failure("the variable ASC_KEY_ID is not in the form of a key ID")
     if not re.fullmatch(r"[0-9a-fA-F-]{36}", issuer):
-        raise Failure("the secret ASC_ISSUER_ID is not in the form of an issuer ID")
+        raise Failure("the variable ASC_ISSUER_ID is not in the form of an issuer ID")
     if "-----BEGIN PRIVATE KEY-----" not in secret["ASC_KEY_P8"]:
         raise Failure("the secret ASC_KEY_P8 is not the text of a .p8 file")
     # altool looks for this name in $API_PRIVATE_KEYS_DIR.

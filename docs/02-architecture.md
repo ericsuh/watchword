@@ -5099,7 +5099,7 @@ AWK   = HKDF-SHA256(ikm: Kp ‖ Ks, salt: archiveID ‖ accountID, info: "WW-arc
 ```
 
 **The file.** A backup is saved as `Watchword Backup <date>.watchwordbackup`. Both apps declare the type
-(`com.ericsuh.watchword.backup`, conforming to `public.data`; `UTExportedTypeDeclarations` in `Apps/project.yml`,
+(`com.benchside.watchword.backup`, conforming to `public.data`; `UTExportedTypeDeclarations` in `Apps/project.yml`,
 the identifier and extension being `ExportKind`'s constants, which a test holds to the spec), so the system names
 the file a "Watchword Backup" and the restore screen's picker offers backups only. The type is exported and never
 handled: the apps register no document type (`CFBundleDocumentTypes`), so opening a backup from Files, Finder or a

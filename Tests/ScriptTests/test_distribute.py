@@ -37,7 +37,7 @@ import test_required_checks  # noqa: E402
 SCRIPT = os.path.join(support.ROOT, "mise-tasks", "app", "distribute.py")
 TEAM = "ABCDE12345"
 VERSION, BUILD = "1.2.3", "41.2"
-BUNDLE = "com.ericsuh.Watchword"
+BUNDLE = "com.benchside.Watchword"
 ENCRYPTION = "ITSAppUsesNonExemptEncryption"
 AUTOFILL = "com.apple.developer.authentication-services.autofill-credential-provider"
 CERTIFICATE = {"macos": b"the Developer ID certificate", "ios": b"the Apple Distribution certificate"}
@@ -459,6 +459,12 @@ class SigningTests(DistributeTestCase):
                              spec["targets"][target]["entitlements"]["properties"].items()}
                     expected = {key: value for key, value in claims(platform, extension).items() if key not in added}
                     self.assertEqual(given, expected)
+                    # The apps have theirs from their template.
+                    sources = [spec["targets"][target]] + [
+                        spec["targetTemplates"][one] for one in spec["targets"][target].get("templates", [])]
+                    self.assertEqual([source["settings"]["base"]["PRODUCT_BUNDLE_IDENTIFIER"] for source in sources
+                                      if "PRODUCT_BUNDLE_IDENTIFIER" in source.get("settings", {}).get("base", {})],
+                                     [BUNDLE + (".AutoFill" if extension else "")])
                     self.assertEqual(spec["targets"][target]["info"]["properties"]["CFBundleVersion"],
                                      "$(CURRENT_PROJECT_VERSION)")
                     self.assertEqual(spec["targets"][target]["info"]["properties"]["CFBundleShortVersionString"],
