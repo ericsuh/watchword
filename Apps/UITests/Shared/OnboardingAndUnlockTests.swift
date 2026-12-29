@@ -15,8 +15,7 @@ final class OnboardingAndUnlockTests: XCTestCase {
 
     @MainActor
     func testOnboardingCreateItemLockAndUnlock() throws {
-        let app = XCUIApplication()
-        app.launchArguments = ["--uitest"]
+        let app = XCUIApplication.underTest()
         app.launch()
 
         // Onboarding: a too-short password is refused, then the account is created.

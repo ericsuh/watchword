@@ -164,3 +164,19 @@ extension XCTestCase {
     /// app:test's `-maximum-test-execution-time-allowance` (`mise-tasks/app/test`), the most any test can have.
     static var maximumAllowance: TimeInterval { 600 }
 }
+
+extension XCUIApplication {
+    /// The app as every UI test launches it. Nothing else makes one (`test:scripts` checks the sources).
+    ///
+    /// `OS_ACTIVITY_DT_MODE=NO` keeps the app from copying the system log to its standard error, as it otherwise does
+    /// when xcodebuild launches it. While a test reads the screen, XCTest logs about every element it visits from
+    /// inside the app: five million lines in one screenshot tour. The app then waits for whatever reads its standard
+    /// error, and on a loaded CI runner it was found waiting there when a query had timed out (docs/04-test-plan.md §5,
+    /// "the app does not copy the system log"). Add to `launchEnvironment` by key; never replace it.
+    static func underTest(arguments: [String] = ["--uitest"]) -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments = arguments
+        app.launchEnvironment["OS_ACTIVITY_DT_MODE"] = "NO"
+        return app
+    }
+}

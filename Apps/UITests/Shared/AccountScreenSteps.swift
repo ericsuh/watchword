@@ -995,8 +995,7 @@ extension XCUIApplication {
 
     /// Launches a `--uitest` app for the account-screen tests and creates the account.
     static func launchedWithAccount(arguments: [String] = ["--uitest"]) -> XCUIApplication {
-        let app = XCUIApplication()
-        app.launchArguments = arguments
+        let app = XCUIApplication.underTest(arguments: arguments)
         app.launchEnvironment["WATCHWORD_UITEST_PASSWORD"] = OnboardingAndUnlockTests.password
         app.launch()
         app.createAccount(password: OnboardingAndUnlockTests.password)
