@@ -108,9 +108,9 @@ header += struct.pack("<IiiHHIIiiII", 40, width, height, 1, 24, 0, len(pixels), 
 open(target, "wb").write(header + pixels)
 '''
 
-# `gh api [--paginate] [--method M] <path> [-F body=@file] [-f key=value]... [--jq expression]`: answers from
-# $GH_STUB/responses.json (path -> JSON, or a list of pages), applies --jq with the real jq, and records every call in
-# $GH_STUB/calls.jsonl. As in gh, a field without `--method` makes the request a POST, and `-f` fields of a GET are its
+# `gh api [--paginate [--slurp]] [--method M] <path> [-F body=@file] [-f key=value]... [--jq expression]`: answers from
+# $GH_STUB/responses.json (path -> JSON, or a list of pages, which --slurp prints as one array), applies --jq with the
+# real jq, and records every call in $GH_STUB/calls.jsonl. As in gh, a field without `--method` makes the request a POST, and `-f` fields of a GET are its
 # query string (form-encoded, in the order given), which is how the path is looked up and recorded.
 FAKE_GH = r'''#!/usr/bin/env python3
 import json, os, subprocess, sys, urllib.parse
@@ -121,12 +121,14 @@ if arguments[:2] == ["release", "create"]:
         log.write(json.dumps({"method": "RELEASE", "path": arguments[2], "body": arguments[3:], "paginate": False}) + "\n")
     sys.exit(int(os.environ.get("GH_RELEASE_EXIT", "0")))
 assert arguments[0] == "api", arguments
-method, path, expression, body, paginate, rest = None, None, None, None, False, arguments[1:]
+method, path, expression, body, paginate, slurp, rest = None, None, None, None, False, False, arguments[1:]
 fields = []
 while rest:
     word = rest.pop(0)
     if word == "--paginate":
         paginate = True
+    elif word == "--slurp":
+        slurp = True
     elif word == "--method":
         method = rest.pop(0)
     elif word == "-f":
@@ -142,6 +144,7 @@ while rest:
     else:
         assert path is None and not word.startswith("-"), arguments
         path = word
+assert not slurp or (paginate and expression is None), "gh takes --slurp only with --paginate and without --jq"
 if method is None:
     method = "POST" if fields or body is not None else "GET"
 if fields and method == "GET":
@@ -156,7 +159,7 @@ elif path not in responses:
     sys.exit(1)
 else:
     answer = responses[path] if isinstance(responses[path], list) and paginate else [responses[path]]
-text = "".join(json.dumps(page) for page in answer)
+text = json.dumps(answer) if slurp else "".join(json.dumps(page) for page in answer)
 if expression is None:
     sys.stdout.write(text)
 else:

@@ -69,7 +69,7 @@ class PlanTestCase(support.ScriptTestCase):
 
     @staticmethod
     def jobs_path(run):
-        return f"repos/{REPO}/actions/runs/{run}/jobs?filter=all&per_page=100"
+        return f"repos/{REPO}/actions/runs/{run}/jobs?filter=all&per_page=30"
 
     @staticmethod
     def run_of(run, event, commit, branch="main"):
@@ -100,7 +100,7 @@ class PlanTestCase(support.ScriptTestCase):
         attempts = sorted({job["run_attempt"] for job in jobs} or {1}, key=str)
         others = [self.gate_job(name=name, attempt=attempt) for attempt in attempts
                   for name in ("Plan", "Package tests (Linux)")]
-        every = [*others, *beside, *jobs]
+        every = [{**job, "id": place} for place, job in enumerate([*others, *beside, *jobs], 1)]
         return {"total_count": len(every), "jobs": every}
 
     def says(self, run, *jobs, beside=()):
@@ -379,6 +379,43 @@ class MergedTreeTests(PlanTestCase):
                 with self.subTest(run=run, case=label):
                     self.assert_runs(f"the listing of run {run}'s jobs is not whole", {self.jobs_path(run): answer})
 
+    @staticmethod
+    def pages(listing, size=2):
+        return [{**listing, "jobs": listing["jobs"][start:start + size]}
+                for start in range(0, len(listing["jobs"]), size)]
+
+    def test_a_listing_of_jobs_in_pages_is_read_whole(self):
+        """A run waiting for a Mac for hours has an attempt for each time it was queued again, and more jobs than GitHub
+        lists in one answer. What counts can be on any page."""
+        waited = [self.gate_job(conclusion="failure", attempt=attempt) for attempt in (1, 2, 3)]
+        legs = [self.gate_job(conclusion="cancelled", name="App tests (macOS)", attempt=attempt, ran=False)
+                for attempt in (1, 2, 3)]
+        for run in (TESTED, PARENT, WEEKLY):
+            with self.subTest(run=run):
+                passed = self.pages(self.listing(*waited, self.gate_job(attempt=4), beside=legs))
+                self.assertGreater(len(passed), 3)
+                self.assertEqual(self.decide({**self.merged(), self.jobs_path(run): passed}, self.PUSH)[0], "none")
+                self.assertTrue(all(call["paginate"] for call in self.calls() if "/jobs?" in call["path"]))
+                failed = self.pages(self.listing(*waited, self.gate_job(conclusion="failure", attempt=4), beside=[
+                    *legs, self.gate_job(conclusion="failure", name="App tests (macOS)", attempt=4)]))
+                self.assertEqual(self.decide({**self.merged(), self.jobs_path(run): failed}, self.PUSH)[0], "full")
+
+    def test_pages_that_do_not_make_one_listing(self):
+        """Another attempt can begin between two pages, or a job move from one to the other."""
+        pages = self.pages(self.listing(self.gate_job(), beside=[self.gate_job(name="App tests (macOS)")]))
+        first, last = pages
+        for label, answer in (("a page is missing", [first]), ("a page came twice", [first, first]),
+                              ("a page counts more", [first, {**last, "total_count": 5}]),
+                              ("the first counts fewer", [{**first, "total_count": 3}, last]),
+                              ("a page has no jobs", [first, {"total_count": 4}]), ("no page", []),
+                              ("no jobs, counted right", [{"total_count": 0}]),
+                              ("null for jobs", [{"total_count": 0, "jobs": None}]),
+                              ("all listed, and a page of null", [{**first, "total_count": 2},
+                                                                  {"total_count": 2, "jobs": None}])):
+            for run in (TESTED, PARENT, WEEKLY):
+                with self.subTest(run=run, case=label):
+                    self.assert_runs(f"the listing of run {run}'s jobs is not whole", {self.jobs_path(run): answer})
+
     def test_a_run_that_cannot_be_read(self):
         path = f"repos/{REPO}/actions/runs/{RUN_ID}"
         for run in ({"workflow_id": None}, {"workflow_id": ""}, {"workflow_id": "ci.yml"}, {"workflow_id": "1/2"},
@@ -529,7 +566,8 @@ class MainTests(PlanTestCase):
                 self.assert_both("full", changes, why)
 
     def test_a_parent_whose_run_is_from_before_the_plan_job_counts_as_it_is(self):
-        old = {"total_count": 2, "jobs": [self.gate_job(name="App tests (macOS)"), self.gate_job()]}
+        old = {"total_count": 2, "jobs": [{**self.gate_job(name="App tests (macOS)"), "id": 1},
+                                          {**self.gate_job(), "id": 2}]}
         self.assert_both("none", {self.jobs_path(PARENT): old})
 
     def test_a_weekly_run_that_fails_before_the_merge(self):
