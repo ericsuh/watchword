@@ -13,8 +13,7 @@ final class SyncConflictTests: XCTestCase {
 
     @MainActor
     func testConcurrentRenamesConflictUntilThePersonChooses() throws {
-        let app = XCUIApplication()
-        app.launchArguments = ["--uitest"]
+        let app = XCUIApplication.underTest()
         app.launchEnvironment["WATCHWORD_UITEST_PASSWORD"] = OnboardingAndUnlockTests.password
         app.launch()
         app.createAccount(password: OnboardingAndUnlockTests.password)
