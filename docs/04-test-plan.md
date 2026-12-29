@@ -251,6 +251,18 @@ with password re-entry, import of 1PUX/CSV fixtures.
     **What this hides:** in those runs 3 presses in 26 of about 0.11 s, as short as some people's taps, were dropped
     too (none in 16 at 0.15 s), and a held press cannot show that. Whether a finger on a device meets it is not known:
     issue #34 stays open for it, as a possible defect of the app.
+  - **The app does not copy the system log to its standard error.** Launched by xcodebuild, it otherwise does, which
+    is what the environment variable `OS_ACTIVITY_DT_MODE` turns on, and for every element a query visits XCTest logs
+    several lines from inside the app. That came to 5,058,381 lines in one run of the tour (CI run 52505801919,
+    attempt 5, one part of it run twice). When nothing takes the lines in fast enough, the app waits in the middle of
+    the query: in that run's spindump its main thread is in `writev` to a character device in all 238 samples, and
+    `testTour07Import` failed. The spindumps of two earlier stalls, which `app:diagnose` cut short, show the same write
+    in 70 of the first 77 samples and in 18 of the first 39. So every launch goes through `XCUIApplication.underTest`
+    (`UIQuery.swift`), which sets the variable to `NO`; `test:scripts` lets nothing else make the app or replace its
+    whole environment. The variable is not documented for this. Measured on Xcode 27, on the iOS simulator (mac-run
+    52546283071): one short test wrote 65,910 and 65,897 lines as it was, and no line of the log with `NO`, with an
+    empty value or with `OS_ACTIVITY_MODE=disable`. A later Xcode that stops honouring it shows only in a failed run,
+    where `app:diagnose` prints how many lines the app wrote: hundreds of thousands mean that the copy is back.
   - **A stalled query is reported once, where it happens.** XCUITest has already tried three times, 30 s each,
     before it records the timeout; the helpers no longer take that failure as expected and ask again (they did,
     through `UIQuery.tolerating`, up to nine 30-second attempts for one read, which ran tests into their allowance

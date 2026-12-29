@@ -14,8 +14,7 @@ final class SecretKeyEntryTests: XCTestCase {
     func testARestoredDeviceTakesTheSecretKeyFromTheKit() throws {
         step("launch")
         let password = OnboardingAndUnlockTests.password
-        let app = XCUIApplication()
-        app.launchArguments = ["--uitest"]
+        let app = XCUIApplication.underTest()
         app.launchEnvironment["WATCHWORD_UITEST_PASSWORD"] = password
         app.launch()
         let secretKey = app.createAccount(password: password)

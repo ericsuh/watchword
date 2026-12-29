@@ -10,6 +10,7 @@ compiler would accept either way:
   across the tour, which `Screens.capture` checks only within a part and app:screenshots only after a capture (I2);
 - an allowance is set only through `allowance(_:)`, which refuses one above app:test's 600 s ceiling or not a whole
   number of minutes, and every call names its number as an integer literal (M1);
+- the app under test is made in one place, which keeps it from copying the system log to its standard error;
 - the app-tests job prints its diagnosis when a leg is cancelled, as one that runs into its timeout is (L3)."""
 
 import json
@@ -145,6 +146,33 @@ class AllowanceTests(unittest.TestCase):
             source,
             r"guard seconds >= 60, seconds <= Self\.maximumAllowance, "
             r"seconds\.truncatingRemainder\(dividingBy: 60\) == 0 else \{\s*XCTFail",
+        )
+
+
+class LaunchTests(unittest.TestCase):
+    MADE = re.compile(r"\bXCUIApplication\s*(?:\(|\.\s*init\b)|:\s*XCUIApplication\s*=\s*\.init\s*\(")
+    REPLACED = re.compile(r"\blaunchEnvironment\s*(?:=[^=]|\.\s*(?:removeAll|removeValue|merge)\b)|\"OS_ACTIVITY_")
+
+    def test_every_launch_goes_through_the_one_that_silences_the_copied_log(self):
+        """An app made any other way copies XCTest's log to its standard error and stalls on a loaded runner
+        (docs/04-test-plan.md §5)."""
+        made, replaced = [], []
+        for path in swift_files():
+            for line in read(path).splitlines():
+                code = line.split("//", 1)[0]
+                if self.MADE.search(code):
+                    made.append(os.path.relpath(path, support.ROOT))
+                if self.REPLACED.search(code):
+                    replaced.append(code.strip())
+        self.assertEqual(made, [os.path.relpath(UIQUERY, support.ROOT)])
+        self.assertEqual(replaced, ['app.launchEnvironment["OS_ACTIVITY_DT_MODE"] = "NO"'], "add to it by key")
+        self.assertRegex(
+            read(UIQUERY),
+            r"static func underTest\(arguments: \[String\] = \[\"--uitest\"\]\) -> XCUIApplication \{\n"
+            r" +let app = XCUIApplication\(\)\n"
+            r" +app\.launchArguments = arguments\n"
+            r" +app\.launchEnvironment\[\"OS_ACTIVITY_DT_MODE\"\] = \"NO\"\n"
+            r" +return app\n",
         )
 
 

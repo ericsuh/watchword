@@ -63,8 +63,7 @@ final class ScreenshotTourTests: XCTestCase {
     func testTour01ItemsAndLock() throws {
         Screens.begin(part: 1, of: Self.parts)
         let password = OnboardingAndUnlockTests.password
-        let app = XCUIApplication()
-        app.launchArguments = Screens.launchArguments
+        let app = XCUIApplication.underTest(arguments: Screens.launchArguments)
         app.launchEnvironment["WATCHWORD_UITEST_PASSWORD"] = password
         step("launch")
         app.launch()
