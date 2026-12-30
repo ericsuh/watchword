@@ -15,6 +15,7 @@ struct VaultsView: View {
     }
 
     var body: some View {
+        let _ = Self._printChanges()
         List {
             Section {
                 ForEach(model.rows) { row in
@@ -109,6 +110,7 @@ struct VaultDetailView: View {
     private var row: VaultRow? { vaults.row(model.vaultID) }
 
     var body: some View {
+        let _ = Self._printChanges()
         Form {
             Section {
                 Text(row?.name ?? "Vault").font(.title2.bold()).accessibilityIdentifier(AccessibilityID.Vault.name)

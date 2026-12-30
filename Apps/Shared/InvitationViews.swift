@@ -17,6 +17,7 @@ struct InviteView: View {
     }
 
     var body: some View {
+        let _ = Self._printChanges()
         Form {
             switch model.step {
             case .start:

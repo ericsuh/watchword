@@ -105,6 +105,13 @@ static void everyStack(void) {
 
 static void answer(void *number) { atomic_store(&answered, (uint64_t)(uintptr_t)number); }
 
+// SwiftUI's `_printChanges()` writes to standard output, which goes to a file of its own; a TICK a second dates it.
+static void tick(double waited) {
+    char time[16];
+    printf("TICK %s pid %d waited %.1f\n", utc(time, sizeof time), getpid(), waited);
+    fflush(stdout);
+}
+
 static void *watch(void *unused) {
     (void)unused;
     pthread_setname_np("probe.watchdog");
@@ -115,10 +122,12 @@ static void *watch(void *unused) {
         double asked = now();
         dispatch_async_f(dispatch_get_main_queue(), (void *)(uintptr_t)number, answer);
         int taken = 0;
-        double next = 3;
+        double next = 3, ticked = 0;
+        tick(0);
         while (atomic_load(&answered) != number) {
             usleep(20000);
             double waited = now() - asked;
+            if (waited - ticked >= 1) tick(ticked = waited);
             if (waited < next || taken == 12) continue;
             say("WATCHDOG %s pid %d no answer for %.1f s\n", utc(time, sizeof time), getpid(), waited);
             stack(mainThread);
@@ -145,6 +154,7 @@ __attribute__((constructor)) static void start(int count, const char **arguments
     if (!wanted) return;
     out = open("/tmp/watchword-watchdog.txt", O_WRONLY | O_CREAT | O_APPEND, 0644);
     if (out < 0) return;
+    if (freopen("/tmp/watchword-changes.txt", "a", stdout)) setvbuf(stdout, NULL, _IOLBF, 0);
     mainThread = mach_thread_self();
     pthread_t thread;
     pthread_create(&thread, NULL, watch, NULL);

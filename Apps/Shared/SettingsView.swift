@@ -22,6 +22,7 @@ struct SettingsView: View {
     }
 
     var body: some View {
+        let _ = Self._printChanges()
         NavigationStack {
             Form {
                 Section("Quick unlock") {
