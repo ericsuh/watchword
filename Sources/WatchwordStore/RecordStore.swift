@@ -120,7 +120,7 @@ public struct StoreChange: Sendable, Hashable {
     }
 
     /// Every key this change deletes.
-    var allDeletions: [RecordKey] {
+    package var allDeletions: [RecordKey] {
         deletions + conditionalDeletions.map(\.key)
     }
 }
@@ -142,7 +142,7 @@ public protocol RecordStore: Sendable {
 
 extension StoreChange {
     /// Checks shared by every implementation, run against the current state before anything is written.
-    func validate(
+    package func validate(
         currentAccount: AccountRecord?,
         existing: (RecordKey) throws -> StoredRecord?
     ) throws {
@@ -176,7 +176,7 @@ extension StoreChange {
     /// The account record to store once `validate` has passed, `currentAccount` being what the store holds: the one
     /// this change writes, or the current one where only its migration changes, with the migration `migration` says;
     /// `nil` where the account row is left as it is.
-    func accountToStore(currentAccount: AccountRecord?) -> AccountRecord? {
+    package func accountToStore(currentAccount: AccountRecord?) -> AccountRecord? {
         var record: AccountRecord
         switch account {
         case .create(let written): record = written

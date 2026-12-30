@@ -1,10 +1,10 @@
 #if DEBUG
     import SwiftUI
+    import WatchwordAppleServices
     import WatchwordAutoFill
     import WatchwordKit
     import WatchwordMatching
     import WatchwordModel
-    import WatchwordPlatform
     import WatchwordPresentation
     import WatchwordStore
 

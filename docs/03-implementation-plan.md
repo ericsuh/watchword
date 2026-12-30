@@ -24,11 +24,11 @@ Apple SDK boundary described in `09-cloud-sessions.md` §1.
 | 0 — repository, toolchain, CI (done) | Yes; this is why cloud sessions work on this package at all | — |
 | 1 — cryptographic core (done) | Yes since ADR 0006: every crypto suite runs, against swift-crypto's BoringSSL | The implementation that ships (CryptoKit, CommonCrypto), Security.framework |
 | 2 — local vault and unlock (done) | No | Keychain, LocalAuthentication, App Group container, PDF generation, the `Apps/` project, XCUITest, on-device QuickType |
-| 3 — sync (portable half and vault side done) | The change log, Lamport merge and multi-client simulation — done, with signing and encryption behind a port; multiple vaults, the device registry, enrolment over the transport and the automatic sync policy — done, portable, against swift-crypto; the account screens' models (`WatchwordPresentation`) | done: the production keyring in `VaultSession`, SQLite sync state, the conflict UI and its XCUITest; drafted, not yet compiled on a Mac: `CloudKitTransport`, the coordinated iCloud Drive transport, the sync driver, and the vault, device and quarantine screens with their XCUITests; open: a macOS run of those and of everything the sync-core work added, `CKSyncEngine`, sync in production builds, the manual CloudKit workflow, the Secure Enclave device-key adapter |
-| 4 — sharing (protocol core done) | The protocol core — membership chain, verified contacts, invitations, key grants, rotation plans — with real Ed25519 and HPKE through swift-crypto (ADR 0006), and its adversarial suite | the implementation that ships (CryptoKit); wiring into `VaultSession` and sync; `CKShare`, `UICloudSharingController`/`NSSharingService`, the folder-share flow; a macOS build of the sharing UI (written) |
+| 3 — sync (portable half and vault side done) | The change log, Lamport merge and multi-client simulation — done, with signing and encryption behind a port; multiple vaults, the device registry, enrolment over the transport and the automatic sync policy — done, portable, against swift-crypto; the account screens' models (`WatchwordPresentation`) | done: the production keyring in `VaultSession`, SQLite sync state, the conflict UI and its XCUITest, and the vault, device and quarantine screens with theirs; tested on a Mac over fakes and local folders: `CloudKitTransport`, the coordinated iCloud Drive transport and the sync driver; open: a run of the transports against CloudKit and in a real iCloud Drive container, `CKSyncEngine`, sync in production builds, the manual CloudKit workflow, the Secure Enclave device-key adapter |
+| 4 — sharing (protocol core done) | The protocol core — membership chain, verified contacts, invitations, key grants, rotation plans — with real Ed25519 and HPKE through swift-crypto (ADR 0006), and its adversarial suite | the implementation that ships (CryptoKit); wiring into `VaultSession` and sync; `CKShare`, `UICloudSharingController`/`NSSharingService`, the folder-share flow; UI tests of leaving, removing, roles and rotation |
 | 5 — AutoFill (portable core done) | The request model, TOTP, the passkey authenticator, identity planning, `VaultSession`'s conformance and the extension's screen model — done | the extension's password adapter and views compile, and their screen tests pass over a stand-in for the system's request; not run in a signed app on a device; open: every other request, identity publishing, device QA |
 | 6 — hygiene (portable core done) | HIBP clients, scheduling, strength estimator, reuse/age/2FA checks, the report and `HygieneEngine` — done; the device-local file store, tested here too | done: the `URLSession` adapter and the report UI, built and tested on macOS in CI, and the driver that runs checks in the apps; open: a run of the production wiring against the live service, a setting to turn the checks off, background-task glue, the report's snapshot tests |
-| 7 — interchange (parsers, exporters, fuzz targets, session wiring and the encrypted archive done) | Parsers, adversarial parser tests, and the fuzz targets — a better host for them; the session wiring and the encrypted archive, portable through swift-crypto; done | open: Credential Exchange on iOS 26/macOS 26, a macOS build of the screens (written) and a device check of their file protection, and a macOS run of the archive against CryptoKit and CommonCrypto |
+| 7 — interchange (parsers, exporters, fuzz targets, session wiring and the encrypted archive done) | Parsers, adversarial parser tests, and the fuzz targets — a better host for them; the session wiring and the encrypted archive, portable through swift-crypto; done | the screens, built and UI-tested; the archive's suites pass on a Mac, over CryptoKit and CommonCrypto; open: Credential Exchange on iOS 26/macOS 26 and a device check of the screens' file protection |
 | 8 — hardening and release | Reading the source for external review | performance and accessibility passes, TestFlight |
 
 Four rules this split implies, all of which outlive the milestones they came from:
@@ -110,7 +110,9 @@ Status: delivered, with these scoping notes.
   (`VaultSession`, `UnlockPolicy`, `AutoLockPolicy`, `ItemCodec`, `EmergencyKit`, the ports) and a
   new `WatchwordPlatform` (Keychain and LocalAuthentication adapters, Emergency Kit PDF). The
   adapters are in the package rather than `Apps/` so every CI gate covers them; the four
-  pointer-typed system calls they need live in `SecureMemory` (ADR 0001, milestone 2 amendment).
+  pointer-typed system calls they need live in `SecureMemory` (ADR 0001, milestone 2 amendment). (ADR 0012 has since
+  renamed `WatchwordPlatform` to `WatchwordAppleServices` and moved `SQLiteRecordStore`, with every other service that
+  needs no Apple framework, to `WatchwordCommonServices`.)
 - `Apps/project.yml` exists, so the `app-tests` job is live: iOS and macOS apps, AutoFill extension
   *shells* (they cancel every request; answering arrives with milestone 5), and one XCUITest smoke
   test of onboarding, the Emergency Kit confirmation, item creation, lock and unlock, run on both
@@ -127,7 +129,7 @@ Status: delivered, with these scoping notes.
   (Emergency Kit entry works now: `unlock(password:secretKey:)`), and the F11.7 add-a-mismatched-host
   confirmation UI to milestone 5, where the mismatch is first observable. That confirmation is now built below
   the view (review finding Z61): `VaultSession.save(_:confirmingHosts:)` refuses a look-alike host the caller
-  has not named, and `ItemEditorModel` asks; the editor's dialog is written but not yet compiled on a Mac. The
+  has not named, and `ItemEditorModel` asks; the editor's dialog is built and UI-tested. The
   assessment banner on revealing a secret (`05-anti-phishing.md` L6) is not built and stays open.
 - Real Keychain round trips need an entitled, signed process; `swift test` and CI skip them
   (`errSecMissingEntitlement`) and check the query attributes instead. On a Mac,
@@ -223,14 +225,14 @@ half delivered** on a Mac; the transports are open.
     password changes", "Multi-device vault simulation" (`LongRunningVaultSimulationTests`: real sessions,
     several vaults, moves, enrolment and a revocation mid-run; converges and loses nothing); the adversarial area
     "account enrolment and device registry", and more threats in "sync with real keys".
-  - **Not verified on a Mac.** Everything above built and ran on Linux only; `SystemKeychainStore` gained two
-    Keychain item names without being compiled, and `SQLiteSyncStateStore`/`SQLiteRecordStore` are unchanged but
-    now hold new record kinds. Dispatch `mac-run.yml` before relying on it.
+  - The package tests above run on Linux and on a Mac; the real Keychain needs a signed process.
   - **`Apps/`:** `UITestPeer` now joins as any new device does, `VaultSession.enrol` with the Emergency Kit's setup
     code over the shared in-memory transport, after the app's session has synced once (`SyncConflictTests` does).
     The screens for vaults, devices, a changed password and revocation are below ("The account screens").
-- **Transports and the sync driver, drafted (remote session; `WatchwordPlatform`, architecture §7.2, §7.3, §7.9).**
-  Written on Linux, where only the portable parts compile: **none of the Apple code has been compiled or run yet.**
+- **Transports and the sync driver, drafted (remote session; now in
+  `WatchwordAppleServices`, the driver in `WatchwordKit`; architecture §7.2, §7.3, §7.9).**
+  Written on Linux, where only the portable parts compile. **The Apple code compiles and its tests pass on a Mac, over
+  fakes and local folders; none of it has run against CloudKit or a real iCloud Drive container.**
   - Portable, run on Linux: `SyncTransportError` gained `rateLimited(retryAfter:)`, `quotaExceeded`,
     `notAuthenticated`, `storeReset` and `conflictingVersions`, and `stopsSync`; the engine and the session stop a sync
     on each stopping error as they always did on `unavailable`, and the reports carry the reason
@@ -269,16 +271,15 @@ half delivered** on a Mac; the transports are open.
     the count examined is remembered (`SyncState.examinedCopies`); staged copies are stored together
     (`StagedObject.storageBytes`). Tests: "Conflict copies: transports", "… what is staged and remembered", "… the
     engine", six in "sync log" and two in "sync with real keys", and the long simulation plants junk and forked
-    copies. Mac only, **drafted and not compiled**: `CoordinatedFileSyncTransport.listWithCopies`/`fetchCopies`
+    copies. Mac only, tested there with renamed copies in a local folder: `CoordinatedFileSyncTransport.listWithCopies`/`fetchCopies`
     (conflict versions and renamed copies under coordination; `fetch` no longer refuses a conflict; `delete` removes
     the versions with the object), `SQLiteSyncStateStore`'s staged rows through `storageBytes`, and their tests
     ("renamed duplicates…", "an engine reads the genuine object…", "planted renamed copies…"). `NSFileVersion`
     conflict versions themselves exist only in a real ubiquity container: no test creates one.
-  - **Before relying on any of it:** dispatch `mac-run.yml` (package tests, adversarial, strict) on the branch, then
-    run the CloudKit test from a signed host against a development container (its schema needs `WWObject.name`
-    queryable) and the coordinated transport in a real ubiquity container (downloads and evictions by iCloud itself
-    are not exercised by any test).
-- **The account screens, written (not yet built on a Mac):** the remaining UI of this milestone and of milestones 4,
+  - **Before relying on any of it:** run the CloudKit test from a signed host against a development container (its
+    schema needs `WWObject.name` queryable) and the coordinated transport in a real ubiquity container (downloads and
+    evictions by iCloud itself are not exercised by any test).
+- **The account screens, built (CI's `app-tests` runs them on macOS and an iOS simulator):** the remaining UI of this milestone and of milestones 4,
   6 and 7, over portable view models in a new target, `WatchwordPresentation` (`02-architecture.md` §15), whose
   logic `WatchwordPresentationTests` runs on Linux against real sessions. Settings opens each screen in a sheet of
   its own: **Vaults** (list, create, rename, offered for a shared vault only to its owner and administrators, a vault
@@ -292,8 +293,8 @@ half delivered** on a Mac; the transports are open.
   first, as review finding S49 requires), discarded only through a confirmation. XCUITests: `DeviceRevocationTests`
   and `QuarantineTests` (`04-test-plan.md` §5), with `UITestPeer` able to join, change the password and write a
   version past the UI-test launch's version-jump ceiling of 16.
-- **The trash, the Secret Key at unlock, and the editor's fields** (architecture §10, §15; the views and UI tests are
-  written, not yet built on a Mac): a **Trash** screen in Settings (what becomes of each item, Restore, Delete
+- **The trash, the Secret Key at unlock, and the editor's fields** (architecture §10, §15; built and
+  UI-tested): a **Trash** screen in Settings (what becomes of each item, Restore, Delete
   Permanently, each of the version shown); the unlock screen asks a device that has no Secret Key for the one on the
   Emergency Kit; and the item editor, for every kind of field but a passkey (below). Logic in `TrashModel`, `UnlockModel`
   and `ItemEditorForm`; the session's deletion and restore take the version shown.
@@ -338,7 +339,7 @@ half delivered** on a Mac; the transports are open.
     `ReuploadQuestion` (the wording); `DevicesModel.askToUploadAgain`, `confirmUpload`, `declineUpload`.
   - *Test support.* `ResettableSyncTransport` (a store that says it was reset, and records every create);
     `InMemorySyncTransport.removeEverything` and `SimulatedServer.removeEverything` (an emptied folder).
-  - *Drafted, not compiled (Mac only):* `CloudKitTransport.startStoreAgain` and `CloudKitDatabase.deleteZone`, with
+  - *Mac only:* `CloudKitTransport.startStoreAgain` and `CloudKitDatabase.deleteZone`, with
     tests against the fake database ("CloudKit transport" and its adversarial suite); the alert and button in
     `Apps/Shared/DevicesView.swift`.
   - Tests: "Store reset: the engine", "Store reset: the session", "Screen models: after the sync storage was
@@ -352,56 +353,53 @@ half delivered** on a Mac; the transports are open.
     64 MiB envelope limit cannot be uploaded again in one snapshot.
 - **Still open (Mac):** sync in production builds (choosing a transport, enrolment and settings; until then the app is
   built without `SyncSettings`), with the app creating an `AutoSyncDriver` and registering for CloudKit pushes;
-  `CKSyncEngine`, if its scheduling is wanted over the driver; a Mac build of `CloudKitTransport.startStoreAgain` and
-  a run against CloudKit of a deleted zone and a reset key (§7.10: Apple's prescription is followed, unverified);
-  uploading a shared vault again after a reset (refused: §7.10); a Mac build of the conflict-copy adapter and a run
+  `CKSyncEngine`, if its scheduling is wanted over the driver; a run of `CloudKitTransport.startStoreAgain` against
+  CloudKit, of a deleted zone and a reset key (§7.10: Apple's prescription is followed, unverified);
+  uploading a shared vault again after a reset (refused: §7.10); a run of the conflict-copy adapter
   in a real ubiquity container, where alone an
   `NSFileVersion` conflict exists; merging a forked position in a shared vault (refused: `02-architecture.md` §7.5);
-  the manual CloudKit workflow; the Secure Enclave `DeviceKeyStore` adapter; a macOS build and run of the account screens and
-  their XCUITests; and item history in records of its own, so the never-pruned history (F1.4) no longer counts
-  against an item's 1 MiB payload.
+  the manual CloudKit workflow; the Secure Enclave `DeviceKeyStore` adapter; and item history in records of its own, so
+  the never-pruned history (F1.4) no longer counts against an item's 1 MiB payload.
 - **Still open (design):** an account re-key — new keyset and Secret Key, vault keys rotated — which is what ends a
   revoked device's reading if it held the keyset (architecture §7.8, §16); it belongs with vault-key rotation in
   milestone 4. It is also the only cure for what a revoked device that kept the account key can still do to the
   other members of a shared vault: keep that member's devices in question (review finding Z6, architecture §8.10).
   Collecting a deleted vault's objects from the transport.
-- **Still open, from the audit of 2026-11-17 (`06-adversarial-review.md` §Z, Z20 to Z29):** a Mac run of
-  `SQLiteSyncStateStore` at schema version 3 (the indexed quarantine and its migration, Z27) and of the signed state
-  row over real files (Z20); keying the record store by (vault, record, kind), with its migration, so that a record
-  ID in one vault cannot collide with another's (Z22; the engine now confines a collision to the one entry); a skip
-  the author signs and readers honour, for an unsigned object squatting at a device's next sequence number (Z24);
-  refusing at download a segment that an ended account's cut cannot admit (Z27); an intent row in the record store's
-  own transaction, for a crash between a deletion and its tombstone (Z28). From the review of those fixes (Z30 to
-  Z39): a Mac run of `SQLiteSyncStateStore`'s paged migration, clamped sizes and capped digest rows, and of
-  `SQLiteConnection.Failure` as a `StorageFailure` (Z39); signing the quarantine's rows and taking out a kept version
-  once a version that supersedes it is merged (Z37), which want a column and an index in that schema; charging a
-  snapshot's entries to the snapshot's author rather than to the device each names (Z38), which wants a column too;
-  and, for a device that has never published in a vault, an unfetchable name in its stream still holds its publishing
-  there (Z31). From the review of the second round (Z135 to Z143): a keyed or cryptographic digest for the
-  quarantine's index, a schema version 4 migration (Z141); a rule for a restored device whose collected floor is older
-  than its stream, which would let the anchor survive a store that withholds a device's head and re-lists an older
-  object of its own (Z135; the floor itself is in the signed state since Z149); coverage recorded per signer, so that
-  a claim an honest device carried on can be traced to an insider (Z139); and a Mac run of the comment changed in
-  `SQLiteSyncStateStore`. From the review of the third round (Z144 to Z149): handing on, in a shared vault, what only a
-  revoked device's own versions carried, which a device joining after the revocation never receives (there is no
-  snapshot to carry it, Z144); keeping the report of another account's segment in a device's own stream beyond the
-  sync that met it (Z146); and the owner's choice for a crowded digest, between withholding snapshots until the person
-  discards entries (built) and counting the drop without remembering it (Z147). From the review of the fourth round
-  (Z150 to Z156): a replay when a registry changes which accounts list a device, without a revocation (Z153); Z150's
-  planted listing and Z152's promotion window and rotation are gone with Z157. From the review of the fifth round (Z157
-  to Z161): reading a revoked device's segments for the index alone, up to its account's cut, so that a device that
-  built its index after the revocation of a device of an account that may no longer write judges as the others do
-  (Z158); and an author-signed skip that readers honour, so that an object at a device's next number (junk, or since
-  Z157 another member's signed object) stops nothing (Z24, Z157's owner decision). From the review of the sixth round
-  (Z162 to Z166): re-enrolling a device of an account from before IDs committed as a new device from inside the app
-  (today: erase and enrol again), and finding, at `shareVault`, values stamped by such a device, which members hold
-  aside (Z162); the signed skip of Z24 (Z164); a bound on what a removed member's own streams add to the index
-  (Z166). From the review of the seventh round (Z167 to Z169): the in-app re-enrolment must park the old ID's pending
-  deletions while a shared vault holds an edit of the old ID that nobody received, as a restore onto other hardware
-  does (`vaultsHoldingEditsNobodyReceived`, `releaseParkedDeletions`, Z167, Z170), and a Mac run of all three. From
-  the review of the eighth round (Z170 to Z172): the Devices screen and Settings show the copies that hold deletions
-  back (`SyncNotice.copiesReachedNobody`) as text only; a button that moves each out of its vault, and a way out for a
-  copy this device may not move or delete (read-only, no key here), are open (an owner decision, Z170).
+- **Still open, from the audit of 2026-11-17 (`06-adversarial-review.md` §Z, Z20 to Z29):** keying the record store by
+  (vault, record, kind), with its migration, so that a record ID in one vault cannot collide with another's (Z22; the
+  engine now confines a collision to the one entry); a skip the author signs and readers honour, for an unsigned object
+  squatting at a device's next sequence number (Z24); refusing at download a segment that an ended account's cut cannot
+  admit (Z27); an intent row in the record store's own transaction, for a crash between a deletion and its tombstone
+  (Z28). From the review of those fixes (Z30 to Z39): tests of `SQLiteSyncStateStore`'s migration past one page of 16
+  rows, of its clamped sizes and of its cap on the rows of one digest, which no test of that store reaches (Z39);
+  signing the quarantine's rows and taking out a kept version once a version that supersedes it is merged (Z37), which
+  want a column and an index in that schema; charging a snapshot's entries to the snapshot's author rather than to the
+  device each names (Z38), which wants a column too; and, for a device that has never published in a vault, an
+  unfetchable name in its stream still holds its publishing there (Z31). From the review of the second round (Z135 to
+  Z143): a keyed or cryptographic digest for the quarantine's index, a schema version 4 migration (Z141); a rule for a
+  restored device whose collected floor is older than its stream, which would let the anchor survive a store that
+  withholds a device's head and re-lists an older object of its own (Z135; the floor itself is in the signed state since
+  Z149); and coverage recorded per signer, so that a claim an honest device carried on can be traced to an insider
+  (Z139). From the review of the third round (Z144 to Z149): handing on, in a shared vault, what only a revoked device's
+  own versions carried, which a device joining after the revocation never receives (there is no snapshot to carry it,
+  Z144); keeping the report of another account's segment in a device's own stream beyond the sync that met it (Z146);
+  and the owner's choice for a crowded digest, between withholding snapshots until the person discards entries (built)
+  and counting the drop without remembering it (Z147). From the review of the fourth round (Z150 to Z156): a replay when
+  a registry changes which accounts list a device, without a revocation (Z153); Z150's planted listing and Z152's
+  promotion window and rotation are gone with Z157. From the review of the fifth round (Z157 to Z161): reading a revoked
+  device's segments for the index alone, up to its account's cut, so that a device that built its index after the
+  revocation of a device of an account that may no longer write judges as the others do (Z158); and an author-signed
+  skip that readers honour, so that an object at a device's next number (junk, or since Z157 another member's signed
+  object) stops nothing (Z24, Z157's owner decision). From the review of the sixth round (Z162 to Z166): re-enrolling a
+  device of an account from before IDs committed as a new device from inside the app (today: erase and enrol again), and
+  finding, at `shareVault`, values stamped by such a device, which members hold aside (Z162); the signed skip of Z24
+  (Z164); a bound on what a removed member's own streams add to the index (Z166). From the review of the seventh round
+  (Z167 to Z169): the in-app re-enrolment must park the old ID's pending deletions while a shared vault holds an edit of
+  the old ID that nobody received, as a restore onto other hardware does (`vaultsHoldingEditsNobodyReceived`,
+  `releaseParkedDeletions`, Z167, Z170). From the review of the eighth round (Z170 to Z172): the Devices screen and
+  Settings show the copies that hold deletions back (`SyncNotice.copiesReachedNobody`) as text only; a button that moves
+  each out of its vault, and a way out for a copy this device may not move or delete (read-only, no key here), are open
+  (an owner decision, Z170).
 - **Still open (views, after the audit of 2026-11-17):** choosing between pending password changes on the Devices
   screen (`DevicesModel.passwordChanges`, `describe` and `follow`, over `pendingPasswordChanges`,
   `describePasswordChange` and `followPasswordChange`, which takes the current password as well as the change's,
@@ -493,7 +491,7 @@ lock checked before anything reaches the board, the pins it makes, "keys changed
 and the invitation through it (`VaultSession+SharingCode.swift`); the screen models (`InvitationModel`,
 `AcceptInvitationModel`, `MemberVerificationModel`), with the full code as the fallback and "I compared them myself"
 removed (G3); a fuzz target (`sharing-code`); and the SwiftUI screens, a VisionKit scanner on iPhone and iPad, and
-XCUITests over a Debug-only stand-in for the other person and the camera, written and not yet built on a Mac. Tests:
+XCUITests over a Debug-only stand-in for the other person and the camera, run by CI's `app-tests`. Tests:
 "Vault sharing codes" (`WatchwordSharingTests`, known answers from Python `hashlib`), "Vault sharing codes through
 VaultSession", the screen models in "Screen models: sharing", and the adversarial areas "sharing and membership"
 (`AdversarialSharingCodeTests.swift`) and "shared vaults through the session"
@@ -540,7 +538,8 @@ VaultSession", the screen models in "Screen models: sharing", and the adversaria
 - The transports' own sharing: `CKShare` with `UICloudSharingController`/`NSSharingService`, the folder-share flow
   for the file transport (the `ShareAccessControl` port is the seam), and the key directory's adapter (the account
   record; `KeyBundleDirectory` is the port, `VaultSession.publicKeyBundle` what it publishes).
-- The sharing UI is **written, not yet built on a Mac** (milestone 3's account screens above): share a vault,
+- The sharing UI is **built** (milestone 3's account screens above); UI tests cover sharing, inviting and joining, and
+  leaving, removing a member, changing a role and rotating have model tests only. It does this: share a vault,
   invite by vault sharing code (show the number and its QR code, type or scan their code, show this device's, choose
   a role, the invitation sent inside the session) or by the full code (name the account by ID or fingerprint code,
   type their sixty digits, send the invitation as text), accept (type or scan their number, the codes both ways, join
@@ -654,7 +653,7 @@ VaultSession", the screen models in "Screen models: sharing", and the adversaria
 
 **Open:**
 
-- `URLSessionHTTPClient` in `WatchwordPlatform` is **done** (Darwin only; `02-architecture.md` §13.8): ephemeral,
+- `URLSessionHTTPClient` in `WatchwordAppleServices` is **done** (Darwin only; `02-architecture.md` §13.8): ephemeral,
   nothing stored, redirects refused, the decoded body cut at the limit, idle, resource and overall time limits, each
   clamped, `User-Agent: Watchword` by default and a fixed `Accept-Language`. Tests through a real `URLSession` with a
   URL-loading stub: "URLSession HTTP client" and the adversarial suite "Apple adapters: HTTP client" (oversized, stalled
@@ -749,9 +748,9 @@ VaultSession", the screen models in "Screen models: sharing", and the adversaria
   from an independent Python implementation, the "encrypted Watchword archive" and "interchange through the
   session" adversarial areas, and an `archive` fuzz target with that archive as its seed. Every long step runs off
   the session's actor (`awayFromSession`), so a lock never waits for one: a plaintext file's parse, an archive's
-  parse, derivation and decoding, and an export's password check and archive derivation. Not run on a Mac yet:
-  the archive's PBKDF2 there is CommonCrypto's and its AES-GCM CryptoKit's.
-- The import, export and restore screens are **written, not yet built on a Mac** (milestone 3's account screens):
+  parse, derivation and decoding, and an export's password check and archive derivation. On a Mac the
+  archive's PBKDF2 is CommonCrypto's and its AES-GCM CryptoKit's; the suites pass there too.
+- The import, export and restore screens are **built and UI-tested** (milestone 3's account screens):
   import as choose, review, commit, with a duplicate screen that needs a choice for every duplicate and, for a
   merge, names each host it would add (`DuplicateMatch.newHosts`) and shows each sign-in field (secrets hidden until
   shown) and URL with its own switch, all off (`MergeAdditions`, `MergeChoices`); export with the standing warning on

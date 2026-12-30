@@ -171,7 +171,7 @@ public struct SyncPayload: Sendable, Hashable {
     public static let schemaVersion: UInt64 = 1
     static let magic: [UInt8] = Array("WWSP".utf8)
     static let formatVersion: UInt8 = 1
-    static let zeroUUID = UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
+    package static let zeroUUID = UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
     /// The smallest an entry can encode to, used to bound declared counts.
     static let minimumEntryLength = 16 + 1 + 16 + 8 + 16 + 1 + 4
     /// One record envelope; an item is at most 1 MiB of plaintext (`ItemCodec`), so this is generous.

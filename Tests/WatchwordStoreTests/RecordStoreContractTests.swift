@@ -1,6 +1,8 @@
 import Foundation
 import Testing
+import WatchwordCommonServices
 import WatchwordEnvelope
+import WatchwordTestSupport
 
 @testable import WatchwordStore
 
@@ -19,52 +21,6 @@ enum StoreKind: String, CaseIterable, CustomTestStringConvertible, Sendable {
         case .sqlite:
             return try SQLiteRecordStore(url: StoreFixtures.temporaryDatabaseURL())
         }
-    }
-}
-
-enum StoreFixtures {
-    static let vaultA = UUID(uuidString: "0A0A0A0A-0000-4000-8000-00000000000A")!
-    static let vaultB = UUID(uuidString: "0B0B0B0B-0000-4000-8000-00000000000B")!
-    static let device = UUID(uuidString: "D0D0D0D0-0000-4000-8000-0000000000D0")!
-
-    static func temporaryDatabaseURL() -> URL {
-        FileManager.default.temporaryDirectory
-            .appendingPathComponent("watchword-store-tests-\(UUID().uuidString)", isDirectory: true)
-            .appendingPathComponent("Watchword.sqlite")
-    }
-
-    /// A fresh path with no symlink in it, for opening a raw `SQLiteConnection` (which uses `SQLITE_OPEN_NOFOLLOW`).
-    static func physicalTemporaryPath() throws -> String {
-        let url = temporaryDatabaseURL()
-        try FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        return try SQLiteRecordStore.resolvingSymlinks(url.path)
-    }
-
-    static func account(keysetVersion: UInt64 = 0, confirmed: Date? = nil) -> AccountRecord {
-        AccountRecord(
-            accountID: UUID(uuidString: "ACC00000-0000-4000-8000-000000000001")!,
-            deviceID: device,
-            personalVaultID: vaultA,
-            personalVaultKeyID: UUID(uuidString: "4E400000-0000-4000-8000-000000000001")!,
-            kdf: .baseline,
-            salt: Array(repeating: 0x5A, count: 32),
-            unlockKeyID: UUID(uuidString: "A0C00000-0000-4000-8000-000000000001")!,
-            wrappedKeyset: Array(0..<120),
-            keysetVersion: keysetVersion,
-            credentialGeneration: 3,
-            createdAt: Date(timeIntervalSince1970: 1_800_000_000.5),
-            emergencyKitConfirmedAt: confirmed
-        )
-    }
-
-    static func record(
-        _ id: UUID = UUID(), vault: UUID = vaultA, kind: EnvelopeKind = .item, version: UInt64 = 1,
-        envelope: [UInt8] = [1, 2, 3]
-    ) -> StoredRecord {
-        StoredRecord(
-            recordID: id, kind: kind, vaultID: vault, keyID: UUID(), version: version, deviceID: device,
-            envelope: envelope)
     }
 }
 

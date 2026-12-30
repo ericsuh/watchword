@@ -295,10 +295,9 @@ public struct StagedObject: Sendable, Hashable {
 
 /// Persistence for `SyncState`, staged downloads and pending deletions (docs/02-architecture.md §6).
 ///
-/// Implementations: `InMemorySyncStateStore` here; the App Group database's `sync_state` and `changelog` tables
-/// belong to milestone 3's Mac half (the SQLite store does not build on Linux, so it cannot be verified here). The
-/// contents are untrusted on read like the rest of the file: staged objects are re-verified before merging, and the
-/// state can be rebuilt with a reconciling sync.
+/// Implementations: `InMemorySyncStateStore` here, and `SQLiteSyncStateStore` in `WatchwordCommonServices`
+/// (`sync.sqlite`, beside the record store). The contents are untrusted on read like the rest of the file: staged
+/// objects are re-verified before merging, and the state can be rebuilt with a reconciling sync.
 public protocol SyncStateStore: Sendable {
     /// The state this device saved for the vault, or `nil`: none yet, or (in production) a row this device's session
     /// did not sign, which is no state. The engine then starts from nothing and replays the log.

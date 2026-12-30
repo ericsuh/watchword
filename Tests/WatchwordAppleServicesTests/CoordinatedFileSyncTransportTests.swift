@@ -1,8 +1,9 @@
 #if canImport(Darwin)
     import Foundation
     import Testing
+    import WatchwordAppleServices
+    import WatchwordCommonServices
     import WatchwordModel
-    import WatchwordPlatform
     import WatchwordSync
     import WatchwordTestSupport
 

@@ -3,10 +3,10 @@ import WatchwordEnvelope
 import WatchwordStore
 
 /// `SyncState` as JSON. Dictionary keys are UUID strings and record keys are spelled out, so the encoding does not
-/// depend on how Foundation encodes a dictionary with non-string keys. Portable (only `SQLiteSyncStateStore` uses it,
-/// on Apple platforms), so its round trip is tested on Linux too. The stash is not here: it has a row of its own
+/// depend on how Foundation encodes a dictionary with non-string keys. `package` for `SQLiteSyncStateStore`
+/// in `WatchwordCommonServices`, which alone stores it. The stash is not here: it has a row of its own
 /// (`SyncStash`), so the state saved with every merged segment stays small.
-struct EncodedState: Codable {
+package struct EncodedState: Codable {
     struct Stamp: Codable {
         var record: UUID
         var kind: UInt8
@@ -66,7 +66,7 @@ struct EncodedState: Codable {
     /// Absent in a row written before the state was signed (review finding Z20): such a row does not verify.
     var authenticator: Data?
 
-    init(_ state: SyncState) {
+    package init(_ state: SyncState) {
         func stamps(_ map: [RecordKey: RecordStamp]) -> [Stamp] {
             map.map { Stamp(key: $0.key, stamp: $0.value) }.sorted {
                 ($0.record.uuidString, $0.kind) < ($1.record.uuidString, $1.kind)
@@ -112,7 +112,7 @@ struct EncodedState: Codable {
     }
 
     /// The state, or `nil` if anything in it is not what `init(_:)` writes.
-    var state: SyncState? {
+    package var state: SyncState? {
         var state = SyncState(vaultID: vaultID)
         state.nextSequence = nextSequence
         state.lastPublishedSequence = lastPublishedSequence

@@ -22,7 +22,7 @@ CONTROLLER = os.path.join("AutoFill", "CredentialProviderViewController.swift")
 IDENTIFIERS = os.path.join("Shared", "AccessibilityID.swift")
 IMPORTS = {
     "AppKit", "AuthenticationServices", "SwiftUI", "UIKit",
-    "WatchwordAutoFill", "WatchwordMatching", "WatchwordPlatform", "WatchwordPresentation",
+    "WatchwordAppleServices", "WatchwordAutoFill", "WatchwordMatching", "WatchwordPresentation",
 }
 # A file the apps and the UI tests compile too, which needs nothing else.
 IMPORTS_OF = {IDENTIFIERS: {"Foundation"}}
@@ -151,7 +151,7 @@ class ExtensionSourceTests(unittest.TestCase):
     def test_the_check_sees_what_it_is_for(self):
         for line, expected in (
             ("import WatchwordKit", "import: import WatchwordKit"),
-            ("    @testable import WatchwordPlatform", "import: @testable import WatchwordPlatform"),
+            ("    @testable import WatchwordAppleServices", "import: @testable import WatchwordAppleServices"),
             ("import class Foundation.URLSession", "import: import class Foundation.URLSession"),
             ("let session = VaultSession(store: store)", "name: VaultSession"),
             ("print(credential.password)", "name: print"),

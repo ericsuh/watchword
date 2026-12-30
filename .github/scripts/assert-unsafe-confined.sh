@@ -30,7 +30,7 @@
 #    permitted attribute is `@_cdecl("LLVMFuzzerTestOneInput")`, and nothing in Fuzz/ may bind a foreign symbol.
 #
 # 6. Test hooks stay in tests (review of round 7, Z168; round 8, Z172): `package` members that exist so a test can play
-#    an adversary or leave a check out are visible to every target of the package, WatchwordPlatform and
+#    an adversary or leave a check out are visible to every target of the package, WatchwordAppleServices and
 #    WatchwordPresentation included, so the compiler would let a shipped target call one. Each may be named in code
 #    only on the lines below that define or apply it, matched whole (leading white space aside) and counted (a line
 #    listed once may appear once in its file, so a copy of an allowed line elsewhere in that file is refused; one

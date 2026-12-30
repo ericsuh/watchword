@@ -8,9 +8,9 @@ Watchword is a native iOS/iPadOS/macOS password manager for a household, end-to-
 synced through the user's own iCloud (or any file-based cloud). The repository is in the **design
 phase**: `docs/` is the primary deliverable, and `Sources/` holds the milestone-0 pure modules, the
 milestone-1 cryptographic core, milestone 2's local vault (`WatchwordStore`, `WatchwordKit`,
-`WatchwordPlatform`), milestone 3's sync (`WatchwordSync`, and in `VaultSession` the production keyring, multiple
-vaults, the device registry and enrolment over the transport), whose CloudKit and iCloud Drive transports and sync driver
-are drafted in `WatchwordPlatform` but not yet compiled on a Mac nor wired into the app,
+`WatchwordCommonServices`, `WatchwordAppleServices`), milestone 3's sync (`WatchwordSync`, and in `VaultSession` the
+production keyring, multiple vaults, the device registry and enrolment over the transport), whose CloudKit and iCloud
+Drive transports (`WatchwordAppleServices`) and sync driver (`WatchwordKit`) are not yet wired into the app,
 milestone 4's sharing protocol core (`WatchwordSharing`) and its wiring into `VaultSession` and `SyncEngine`, milestone 5's portable AutoFill core
 (`WatchwordAutoFill`) and an extension that fills a password over it (it compiles, its screen tests pass over a stand-in for the system's request, and it has not run in a signed app on a device), milestone 6's hygiene core (`WatchwordHygiene`), driven by the session, with its
 device-local file store and `URLSession` adapter, configured in the apps and run there by `BreachCheckDriver`, short of
@@ -185,20 +185,19 @@ If an agent needs the real toolchain, the answer is Remote Control on a Mac (`cl
 --remote-control`), not a cloud session — that is the only arrangement with `xcodebuild`, a
 simulator and the Xcode MCP server.
 
-`WatchwordModel`, `WatchwordMatching`, `WatchwordGenerator`, `WatchwordEnvelope`, `WatchwordSync` and
-`WatchwordInterchange` import only `Foundation`, `Testing` and `XCTest`, which is the sole reason they are testable on Linux. Treat that portability as a
-property to keep: `WatchwordSync` reaches keys only through its `SyncKeyring` and `RecordMerger` ports, and the day it
-imports CryptoKit, milestone 3 becomes Mac-only. `WatchwordStore`'s port, `InMemoryRecordStore` and `WatchwordKit`'s
-policies and ports are portable too, and so are `WatchwordCrypto`, `WatchwordSharing`, `VaultSession` and `WatchwordAutoFill` through
-swift-crypto (ADR 0006), and the SQLite stores through `CSQLite` (ADR 0012), so nothing that names a store needs a
-guard. `WatchwordPlatform` is not, except `FileDeviceLocalStore` (its backup flag and protection class aside),
-`AutoSyncDriver` and `PendingDownloads` (the iCloud adapter's record of version downloads asked for), which build and
-test on Linux; every other file there is guarded (`#if canImport(Darwin)`,
-`canImport(CloudKit)`, ...), so on Linux its suites are absent, not green; a list requires each on macOS ("Tests").
-Nor is `Apps/` (SwiftUI) portable, so keep views thin and put screen logic in
-`WatchwordPresentation`, which is portable like `WatchwordKit`. `WatchwordHygiene` is wholly portable: it imports `Foundation`, `Crypto`, `SecureMemory`
-and `WatchwordModel`, and its only way to the network is the `HTTPClient` port, so the day it imports `URLSession`
-its tests stop being able to say what leaves the device.
+`WatchwordModel`, `WatchwordMatching`, `WatchwordGenerator`, `WatchwordEnvelope`, `WatchwordStore`, `WatchwordSync` and
+`WatchwordInterchange` import only `Foundation`, `Testing` and `XCTest`, which is the sole reason they are testable on
+Linux. Treat that portability as a property to keep: `WatchwordSync` reaches keys only through its `SyncKeyring` and
+`RecordMerger` ports, and the day it imports CryptoKit, milestone 3 becomes Mac-only. `WatchwordKit`'s policies and
+ports are portable too, and so are `WatchwordCrypto`, `WatchwordSharing`, `VaultSession` and `WatchwordAutoFill` through
+swift-crypto (ADR 0006), and `WatchwordCommonServices`, its SQLite stores through `CSQLite` (ADR 0012), so nothing that
+names a store needs a guard. (On Apple platforms its files also take a protection class and a backup flag, which Linux
+does not test.) `WatchwordAppleServices` and its test support are not: every file there but `AppBuild` is guarded
+(`#if canImport(Darwin)`, `canImport(CloudKit)`, ...), so on Linux its suites are absent, not green; a list requires each on
+macOS ("Tests"). Nor is `Apps/` (SwiftUI) portable, so keep views thin and put screen logic in `WatchwordPresentation`,
+which is portable like `WatchwordKit`. `WatchwordHygiene` is wholly portable: it imports `Foundation`, `Crypto`,
+`SecureMemory` and `WatchwordModel`, and its only way to the network is the `HTTPClient` port, so the day it imports
+`URLSession` its tests stop being able to say what leaves the device.
 
 ## Architecture
 
@@ -206,18 +205,20 @@ Read `docs/02-architecture.md` before changing anything security-relevant; its s
 cited throughout the code. `docs/01-prd.md` requirement IDs (`F6.6`, `SEC6`, …) are the other half of
 that vocabulary and appear in doc comments.
 
-Fifteen shipped modules, dependency-ordered, plus test support:
+Sixteen shipped modules, plus test support. What each may depend on is ADR 0012's layers (below), checked in the
+manifest by `assert-no-dependencies.sh`:
 
 - **`WatchwordModel`** — pure data types (`Item`, `Field`, `ServiceScope`). No dependencies.
 - **`WatchwordMatching`** — the AutoFill security boundary. Depends on `WatchwordModel`.
 - **`WatchwordGenerator`** — password/passphrase/PIN generation, generic over `RandomNumberGenerator`.
 - **`WatchwordEnvelope`** — envelope format, canonical CBOR, `EnvelopeContext` (the AAD), every check that
   can run before decryption, and KDF parameter validation. Does no cryptography itself.
-- **`SecureMemory`** — `SecureBytes` (zeroising, page-locked key buffers), `ConstantTime`, the
-  CommonCrypto PBKDF2 call, and the four system bindings with pointer-typed signatures (SQLite,
-  `SecItemCopyMatching`, `LAContext.canEvaluatePolicy`, the PDF `CGContext`), and `SharesExecutor`, for actors that
-  run on one serial executor (the session and its hygiene engine). The only module allowed unsafe code (ADR 0001 and
-  its amendments).
+- **`SecureMemory`** — `SecureBytes` (zeroising, page-locked key buffers), `ConstantTime`, the CommonCrypto PBKDF2 call,
+  and the four system bindings with pointer-typed signatures (SQLite, `SecItemCopyMatching`,
+  `LAContext.canEvaluatePolicy`, the PDF `CGContext`), `SharesExecutor`, for actors that run on one serial executor (the
+  session and its hygiene engine), and `LockedValue`, a `Sendable` value behind a lock, for state a `Sendable` class
+  must change where `Mutex` is not available (macOS 14, iOS 17). The only module allowed unsafe code (ADR 0001 and its
+  amendments).
 - **`WatchwordCrypto`** — Secret Key, 2SKD, KDF calibration, keyset, vault keys, HPKE grants, signatures,
   fingerprints, record sealing; device keys and signatures (`DevicePublicKey`, `DeviceSignatures`,
   `SoftwareDeviceKey`, `EnrolmentKey`), device IDs that commit to their account (`DeviceIdentifier`), the device
@@ -227,21 +228,19 @@ Fifteen shipped modules, dependency-ordered, plus test support:
   results, from a vault key), and the encrypted Watchword archive (`AccountArchive`,
   `ArchiveKeyDerivation`; ADR 0008), and `ForkedGenerator` (IDs for work off an actor). Depends on `SecureMemory` and
   `WatchwordEnvelope`.
-- **`WatchwordStore`** — the `RecordStore` port, `InMemoryRecordStore`, `SQLiteRecordStore` (the App Group
-  ciphertext database; `readingExisting:` for the extension) and `ReadOnlyRecordStore`. Envelopes plus storage
-  locations only; never keys.
+- **`WatchwordStore`** — the `RecordStore` port, `InMemoryRecordStore` and `ReadOnlyRecordStore`. Envelopes plus storage
+  locations only; never keys. The database is `WatchwordCommonServices`'.
 - **`WatchwordSync`** — milestone 3's portable half: object layout, the `SyncTransport` port with
-  `InMemorySyncTransport` and `FileSyncTransport`, signed sealed segments and snapshots (`SyncPayload`,
-  `SignedObject`), the `SyncKeyring`/`RecordMerger`/`SyncStateStore` ports, conflict-keeping `ItemMerge` over
-  `ItemState` (the item as a state-based CRDT, `docs/10-sync-correctness.md`) and line-level `NoteText`,
-  `ItemRecordMerger` (the one item merger, over an `ItemSealer`), `KindRoutingMerger`, `SyncEngine`, the `WriteJudge`
-  port a shared vault's engine asks before it applies anything,
-  `DeletionRecordingStore`, `AccountObjectLocation` (names of the account's own objects), `AutoSyncPolicy` (when to
-  sync, pure), and `SQLiteSyncStateStore` (`sync.sqlite`, beside the record store). Beside `SyncEngine`, the band
-  sync prototype (ADR 0011 phase 1, not used by `VaultSession`): `BandSyncEngine`, `BandPayload`, `BandTransport`,
-  and the `BandKeyring`/`BandRecordMerger` ports, for which `ItemSealer` also answers `admissionEpoch` and
-  `admitItem`. Depends on `WatchwordModel`, `WatchwordEnvelope`, `WatchwordStore`, and `SecureMemory` for
-  `SQLiteConnection` only; no CryptoKit.
+  `InMemorySyncTransport`, the `SyncStoreMarker` port (which remote stores this device has seen, §7.2) with
+  `InMemorySyncStoreMarker`, `PendingDownloads` (the version downloads the iCloud adapter has asked for), signed sealed
+  segments and snapshots (`SyncPayload`, `SignedObject`), the `SyncKeyring`/`RecordMerger`/`SyncStateStore` ports,
+  conflict-keeping `ItemMerge` over `ItemState` (the item as a state-based CRDT, `docs/10-sync-correctness.md`) and
+  line-level `NoteText`, `ItemRecordMerger` (the one item merger, over an `ItemSealer`), `KindRoutingMerger`,
+  `SyncEngine`, the `WriteJudge` port a shared vault's engine asks before it applies anything, `DeletionRecordingStore`,
+  `AccountObjectLocation` (names of the account's own objects), and `AutoSyncPolicy` (when to sync, pure). Beside
+  `SyncEngine`, the band sync prototype (ADR 0011 phase 1, not used by `VaultSession`): `BandSyncEngine`, `BandPayload`,
+  `BandTransport`, and the `BandKeyring`/`BandRecordMerger` ports, for which `ItemSealer` also answers `admissionEpoch`
+  and `admitItem`. Depends on `WatchwordModel`, `WatchwordEnvelope` and `WatchwordStore`; no CryptoKit.
 - **`WatchwordSharing`** — milestone 4's protocol core for shared vaults: the signed membership chain
   (`MembershipRecord`, `MembershipRules`, `MembershipLedger`, `writePermission`, `writeStanding` and the
   `WriteCut`, `administratorStanding` for the vault's name, `status(of:)`), fingerprint
@@ -279,8 +278,9 @@ Fifteen shipped modules, dependency-ordered, plus test support:
   shared vaults in `VaultSession+Sharing.swift` (the API a UI calls: verify, share,
   invite, accept, leave, change role, remove, rotate, status) and `VaultSession+SharingSync.swift` (the sync pass of
   §8.8, `sharedVerify`, and the `WriteJudge` that applies write cuts), over the `SharingStateStore` port
-  (`InMemorySharingStateStore`, `SQLiteSharingStore`) and `ShareAccessControl`; `SharedStreamIndex` and
-  `SyncWriteCut` are the cut's bytes (`SharedVaultState.swift`). Depends on `WatchwordAutoFill`,
+  (`InMemorySharingStateStore`; the database is `WatchwordCommonServices`') and `ShareAccessControl`;
+  `SharedStreamIndex` and `SyncWriteCut` are the cut's bytes (`SharedVaultState.swift`); and `AutoSyncDriver` (the timer
+  for `AutoSyncPolicy`, §7.9). Depends on `WatchwordAutoFill`,
   `WatchwordHygiene` and `WatchwordSharing`, never the reverse.
 - **`WatchwordAutoFill`** — the credential provider extension's portable core (milestone 5): `CredentialProviderModel`
   (one method per request the OS makes: credential list, passwords, one-time codes, text to insert, passkey
@@ -289,13 +289,18 @@ Fifteen shipped modules, dependency-ordered, plus test support:
   ports `CredentialVault`, `CredentialIdentityPublisher` and `AutoFillClock`. Depends on `WatchwordModel`,
   `WatchwordMatching`, `WatchwordGenerator`, `SecureMemory` and `Crypto`; not on `WatchwordKit` (`VaultSession`
   conforms to its port) and never on AuthenticationServices.
-- **`WatchwordPlatform`** — Apple adapters: `SystemKeychainStore`, `LocalAuthenticationGate`, the Emergency Kit
-  PDF, the App Group paths; `FileDeviceLocalStore` (the `DeviceLocalStore` port's files, §13.8); `URLSessionHTTPClient`
+- **`WatchwordCommonServices`** — the services that are the same on every platform: `SQLiteRecordStore` (the App Group
+  ciphertext database; `readingExisting:` for the extension), `SQLiteSyncStateStore` (`sync.sqlite`, beside it) and
+  `SQLiteSharingStore`; `FileSyncTransport` (a directory, §7.3); `FileDeviceLocalStore` (the `DeviceLocalStore` port's
+  files, §13.8) and `FileSyncStoreMarker` over it. Depends on the core modules whose ports it implements and on
+  `SecureMemory` (`SQLiteConnection`); no core module depends on it, and it depends on no other service module.
+- **`WatchwordAppleServices`** — Apple adapters: `SystemKeychainStore`, `LocalAuthenticationGate`, the Emergency Kit
+  PDF, the App Group paths; `URLSessionHTTPClient`
   (hygiene's `HTTPClient`); `CoordinatedFileSyncTransport` with `SyncFolderPresenter` (iCloud Drive, §7.3) and
   `CloudKitTransport` over the `CloudKitDatabase` seam (`SystemCloudKitDatabase` forwards to `CKDatabase`; §7.2);
-  `AutoSyncDriver` (the timer for `AutoSyncPolicy`, §7.9); `AutoFillServices` (the extension's vault) and `AppBuild`
+  `AutoFillServices` (the extension's vault) and `AppBuild`
   (the Keychain service name and version string the app and the extension share). In the package rather than `Apps/` so every CI gate covers
-  them. Depends on `WatchwordKit`, `WatchwordStore`, `WatchwordSync`, `WatchwordHygiene` and `SecureMemory`.
+  them. Depends on `WatchwordCommonServices`, `WatchwordKit`, `WatchwordSync`, `WatchwordHygiene` and `SecureMemory`.
 - **`WatchwordInterchange`** — import and export of other password managers' formats (milestone 7): `CSVReader`/
   `CSVWriter` and `PasswordCSV` (1Password and Apple Passwords CSV), `OnePUX`, `CredentialExchange` (CXF 1.0), the
   `ZIPArchive` reader and `Inflater` they need, `ImportAssembler`, `ArchivedItems` (an archive's decrypted items into
@@ -338,8 +343,12 @@ Fifteen shipped modules, dependency-ordered, plus test support:
   on); for sharing, with real keys, `HostileSharingStore`,
   `SimulatedMember` (the reference for the integration's sync pass, §8.8), `SharingHousehold` and `ForgedRecord`, an
   encoder of its own for records the module would never sign; for imports `ZIPFixture` and `DeflateFixture`, which
-  build the archives and streams no real writer produces). Test targets only; not a product, and no production target
-  may depend on it.
+  build the archives and streams no real writer produces); and the store, sync and transport fixtures that the core's
+  suites share with `WatchwordCommonServicesTests` (`StoreFixtures`, `SyncFixtures`, ...). Test targets only; not a
+  product, and no production target may depend on it. It names no service module.
+- **`WatchwordAppleServicesTestSupport`** — the fakes of what `WatchwordAppleServices` talks to, for the two test
+  targets that run it: `FakeCloudKitDatabase`, made only through `FakeCloudKitDatabases`, whose `unrecognisedQueries`
+  every suite that uses it asserts is empty after each test (its `deinit`). As test-only as `WatchwordTestSupport`.
 
 `docs/02-architecture.md` §15 maps each module to its milestone; §14 describes import and export as built; §7.5
 describes sync as built, §7.6 the vault side (keyring, saves, state, conflict UI), §7.7 vaults, the account's objects
@@ -356,12 +365,20 @@ protection and the screens, Credential Exchange, restoring an archive's vaults a
 ### The core and platform services (ADR 0012)
 
 `docs/adr/0012-platform-ports-and-linux-ci.md` is the decision and its `-guide.md` the exact rules (D1 to D8). The
-Linux CI jobs ("CI", below) and SQLite on Linux (D3) are built; the modules it adds and renames and the checks that
-enforce it are **not built yet**, and the pull request that builds each updates this file. These rules bind new code
+Linux CI jobs ("CI", below), SQLite on Linux (D3), and the service modules with the check of what may depend on what
+(D1, slice 4a) are built; the Linux stand-ins, the ports the services still lack, their contracts and the check of the
+core's sources are **not built yet**, and the pull request that builds each updates this file. These rules bind new code
 now, and a change may not move old code away from them:
 
-- **The core** is every module but `WatchwordPlatform`, `SecureMemory` and `WatchwordTestSupport`. It carries no
-  platform conditional: no `#if` but `#if DEBUG` around a test seam, and no `#available`.
+- **The core** is every module but the services (`WatchwordCommonServices`, `WatchwordAppleServices`), `SecureMemory`
+  and the test support. It carries no platform conditional: no `#if` but `#if DEBUG` around a test seam, and no
+  `#available`.
+- **The layers**, held in the manifest by `assert-no-dependencies.sh`: a core module depends on core modules,
+  `SecureMemory` and swift-crypto alone; `WatchwordCommonServices` on the core and `SecureMemory`;
+  `WatchwordAppleServices` on those three; a new regular target is refused until it is put in a layer there. Four
+  targets are for tests alone, `WatchwordTestSupport`, `WatchwordAppleServicesTestSupport`, and two that are named
+  before they exist (`WatchwordLinuxServices`, `WatchwordCommonServicesTestSupport`): no product offers one, no other
+  regular target depends on one, and `yaml-audit.py` refuses each as a product an app links.
 - **Effects only through ports**, passed as parameters or constructor arguments: no container, singleton or global. A
   default argument may supply a system clock, random source or identifier, never a platform service.
 - **Decisions live in the core**: vault reads and writes, sync, sharing, auto-lock, hygiene. Services and `Apps/`
@@ -1482,15 +1499,16 @@ directions are tested; keep both when adjusting constants.
 - **Errors, not optionals, for security decisions.** Typed error enums (`HostNormalizationError`,
   `FillRefusal`, `KDFValidationError`, `EnvelopeError`) name the reason so tests assert on it.
 - **No third-party dependencies, ever, without an ADR.** The one exception is swift-crypto (ADR 0006).
-  `.github/scripts/assert-no-dependencies.sh` fails CI on any other package or product, a version or
-  `Package.resolved` commit other than the ones it names, `CryptoExtras` linked on a non-Linux platform,
-  a system-library target but `CSQLite` (which only `SecureMemory` may depend on, and only on Linux), `.binaryTarget`,
-  `.plugin(` or `unsafeFlags`, a build setting of any tool, anything else in a target or package of either manifest that
-  the script does not name, a manifest with a block comment, an `import` line other than
-  `import PackageDescription`, or one of a list of names that tell machines apart (`#if`, `Context`, `ProcessInfo`,
-  `getenv`, `#file`, `random`, `hashValue`, `MemoryLayout`, `FileManager`, ...: it must evaluate to the same package
-  everywhere, and the list is a tripwire that cannot be complete), and a language mode
-  other than Swift 6. Shipped crypto comes only from CryptoKit, Security.framework and CommonCrypto.
+  `.github/scripts/assert-no-dependencies.sh` fails CI on any other package or product, a version or `Package.resolved`
+  commit other than the ones it names, `CryptoExtras` linked on a non-Linux platform, a system-library target but
+  `CSQLite` (which only `SecureMemory` may depend on, and only on Linux), a target dependency outside ADR 0012's layers
+  ("The core and platform services"), a product that offers a test-only target, `.binaryTarget`, `.plugin(` or
+  `unsafeFlags`, a build setting of any tool, anything else in a target or package of either manifest that the script
+  does not name, a manifest with a block comment, an `import` line other than `import PackageDescription`, or one of a
+  list of names that tell machines apart (`#if`, `Context`, `ProcessInfo`, `getenv`, `#file`, `random`, `hashValue`,
+  `MemoryLayout`, `FileManager`, ...: it must evaluate to the same package everywhere, and the list is a tripwire that
+  cannot be complete), and a language mode other than Swift 6. Shipped crypto comes only from CryptoKit,
+  Security.framework and CommonCrypto.
 - **`Apps/project.yml` is held to an allowlist** (`.github/scripts/yaml-audit.py`, run by the same script): every key,
   target type, dependency kind and build setting the spec may hold is named there, source paths stay inside `Apps/`,
   and the strict-memory-safety, warnings-as-errors, script-sandboxing and Swift 6 settings must be present. A new
@@ -1518,7 +1536,7 @@ directions are tested; keep both when adjusting constants.
   its place. `test_secret_fields.py` reads the views for it.
 - `WatchwordMatching` deliberately does not import AuthenticationServices; it mirrors
   `ASCredentialServiceIdentifier` with its own `ServiceIdentifier` so the logic is testable under
-  plain `swift test`. Keep core modules platform-independent (ADR 0012); adapters belong in `WatchwordPlatform`, and
+  plain `swift test`. Keep core modules platform-independent (ADR 0012); adapters belong in a service module, and
   only UI and OS glue in `Apps/`.
 - Doc comments cite the requirement or architecture section that motivates the code. Follow that —
   the "why" is load-bearing here, and `docs/` is updated in the same PR as the behaviour it describes.

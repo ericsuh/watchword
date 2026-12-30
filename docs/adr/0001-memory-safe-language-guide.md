@@ -46,7 +46,8 @@ function (`OpaquePointer`, raw buffers), `SecItemCopyMatching` (an `UnsafeMutabl
 Decision: these calls live in `SecureMemory` too, each in one small file (`SQLiteConnection.swift`,
 `KeychainBridge.swift`, `LocalAuthenticationBridge.swift`, `CoreGraphicsBridge.swift`) that exposes a safe API and
 contains nothing else. Everything that *uses* them — the store schema, Keychain queries and access-control flags,
-biometric policy, the Emergency Kit layout — is ordinary safe code in `WatchwordStore` and `WatchwordPlatform`. PRD P1
+biometric policy, the Emergency Kit layout — is ordinary safe code in `WatchwordCommonServices` and
+`WatchwordAppleServices`. PRD P1
 ("unsafe only in `SecureMemory`") therefore holds literally, and there is still exactly one directory to audit for
 pointer code.
 
@@ -57,7 +58,7 @@ Alternatives rejected:
   alternatives are platform-specific and no safer.
 - *Putting the adapters in `Apps/`.* That would be a second place to audit. The strict build covers only the
   package; the app targets have the same setting (`Apps/project.yml`, required by `yaml-audit.py`), and
-  `assert-unsafe-confined.sh` scans `Apps/` as well. The adapters live in the package (`WatchwordPlatform`).
+  `assert-unsafe-confined.sh` scans `Apps/` as well. The adapters live in the package (`WatchwordAppleServices`).
 
 `SecureMemory` is therefore "the module where pointer-typed system calls are allowed", not only "the module that holds
 key material". Its review standard is unchanged; a new binding needs the same justification as any other unsafe

@@ -1,5 +1,6 @@
 #if canImport(Darwin)
     import Foundation
+    import WatchwordCommonServices
     import WatchwordSync
     import os
 
@@ -26,8 +27,7 @@
     ///   how many copies; `fetchCopies` reads them all under one coordinated read, the file first, each within the
     ///   reader's limit. The transport cannot know which copy is genuine and does not try: it never marks a conflict
     ///   resolved, never replaces the file with a version, and `fetch` reads the current file as it always did. Only
-    ///   `delete` removes the copies, with the object, when its author collects it. Drafted and not yet built or run
-    ///   on a Mac, like the rest of this file.
+    ///   `delete` removes the copies, with the object, when its author collects it.
     /// - **Downloads.** A file that is not on this device yet — a placeholder, or a dataless file whose
     ///   `ubiquitousItemDownloadingStatus` is `notDownloaded`, which is also what an evicted file becomes — is fetched as
     ///   absent (`nil`) after asking iCloud to download it (`startDownloadingUbiquitousItem`). The engine already treats

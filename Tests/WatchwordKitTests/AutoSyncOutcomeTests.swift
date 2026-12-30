@@ -1,7 +1,6 @@
 import Foundation
 import Testing
 import WatchwordKit
-import WatchwordPlatform
 import WatchwordSync
 import WatchwordTestSupport
 

@@ -1,7 +1,7 @@
 #if canImport(Security) && canImport(LocalAuthentication)
     import Foundation
+    import WatchwordCommonServices
     import WatchwordKit
-    import WatchwordStore
 
     /// The AutoFill extension's way to the vault the app keeps (docs/02-architecture.md §10).
     public enum AutoFillServices {

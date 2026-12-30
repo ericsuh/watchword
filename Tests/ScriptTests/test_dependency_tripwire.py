@@ -178,7 +178,7 @@ class AppSpecTests(TripwireTestCase):
 
     def test_the_one_file_from_outside_apps_is_named_exactly(self):
         self.spec(
-            "../Tests/WatchwordPlatformTests/SystemKeychainStoreTests.swift", "../Tests/WatchwordPlatformTests"
+            "../Tests/WatchwordAppleServicesTests/SystemKeychainStoreTests.swift", "../Tests/WatchwordAppleServicesTests"
         )
         self.assert_refused("must be a path inside Apps/")
 
@@ -265,6 +265,9 @@ class AppSpecTests(TripwireTestCase):
             "      - bundle: Evil.bundle\n",
             "      - package: Evil\n        product: Evil\n",
             "      - package: Watchword\n        product: WatchwordTestSupport\n",
+            "      - package: Watchword\n        product: WatchwordLinuxServices\n",
+            "      - package: Watchword\n        product: WatchwordCommonServicesTestSupport\n",
+            "      - package: Watchword\n        product: WatchwordAppleServicesTestSupport\n",
             # Found by the review of this change: any name passed, swift-crypto's own products among them, and
             # CryptoExtras compiles BoringSSL into whatever links it.
             "      - package: Watchword\n        product: CryptoExtras\n",
@@ -721,6 +724,98 @@ class SystemLibraryTests(TripwireTestCase):
         products = [{"name": "Database", "targets": ["SecureMemory", "CSQLite"], "type": {"library": ["automatic"]}}]
         self.package(products=products)
         self.assert_refused("product Database offers CSQLite")
+
+
+class LayerTests(TripwireTestCase):
+    """The layers of ADR 0012 (D1), held in the manifest: which target may depend on which, and that what is for tests
+    alone reaches no product. Two of the four test-only targets are named before they are built (slice 4b). That the
+    lists name every target the package has is `mise run audit:dependencies`, on the manifest itself."""
+
+    CORE = ("WatchwordModel", "WatchwordMatching", "WatchwordGenerator", "WatchwordEnvelope", "WatchwordCrypto",
+            "WatchwordStore", "WatchwordSync", "WatchwordSharing", "WatchwordHygiene", "WatchwordInterchange",
+            "WatchwordAutoFill", "WatchwordKit", "WatchwordPresentation")
+    COMMON, APPLE, LINUX = "WatchwordCommonServices", "WatchwordAppleServices", "WatchwordLinuxServices"
+    SUPPORT, COMMON_SUPPORT, APPLE_SUPPORT = (
+        "WatchwordTestSupport", "WatchwordCommonServicesTestSupport", "WatchwordAppleServicesTestSupport")
+    TEST_ONLY = (SUPPORT, LINUX, COMMON_SUPPORT, APPLE_SUPPORT)
+    # Beside the core and SecureMemory, which each of these may use.
+    SERVICE_EDGES = {
+        (APPLE, COMMON), (LINUX, COMMON), (SUPPORT, LINUX), (COMMON_SUPPORT, SUPPORT), (COMMON_SUPPORT, COMMON),
+        (APPLE_SUPPORT, COMMON_SUPPORT), (APPLE_SUPPORT, SUPPORT), (APPLE_SUPPORT, APPLE),
+    }
+    CRYPTO = {"product": ["Crypto", "swift-crypto", None, None]}
+
+    def package(self, name, *dependencies, kind="regular", **changes):
+        target = {"name": name, "type": kind, "dependencies": list(dependencies), "settings": []}
+        self.dump(manifest(targets=[target], **changes))
+
+    def test_every_edge_between_the_modules_is_allowed_or_refused_as_the_layers_say(self):
+        services = (self.COMMON, self.APPLE, *self.TEST_ONLY)
+        regular = (*self.CORE, "SecureMemory", *services)
+        for name in regular:
+            allowed, refused = [], []
+            for other in regular:
+                if name == other:
+                    continue
+                to_base = other in self.CORE or other == "SecureMemory"
+                fine = to_base and name != "SecureMemory" or (name, other) in self.SERVICE_EDGES
+                (allowed if fine else refused).append(other)
+            with self.subTest(target=name):
+                self.package(name, *({"byName": [other, None]} for other in allowed))
+                self.assert_passes()
+                self.package(name, *({"byName": [other, None]} for other in refused))
+                result = self.run_script()
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                for other in refused:
+                    message = (f"{name}: production target depends on {other}, which is for test targets only"
+                               if other in self.TEST_ONLY and name not in self.TEST_ONLY
+                               else f"{name}: may not depend on {other} (the layers")
+                    self.assertIn(message, result.stdout)
+
+    def test_an_edge_is_read_in_every_form(self):
+        for dependency in ({"byName": [self.APPLE, None]}, {"target": [self.APPLE, None]},
+                           {"target": [self.APPLE, {"platformNames": ["macos"]}]},
+                           {"product": [self.APPLE, None, None, None]}):
+            with self.subTest(dependency=dependency):
+                self.package("WatchwordKit", dependency)
+                self.assert_refused(f"WatchwordKit: may not depend on {self.APPLE}")
+        self.package("WatchwordKit", {"aLaterSwiftPMs": {}})
+        self.assert_refused("WatchwordKit: may not depend on something this cannot name")
+
+    def test_a_regular_target_in_no_list_is_refused_until_it_is_put_in_one(self):
+        self.package("WatchwordDatabase", {"byName": ["SecureMemory", None]})
+        self.assert_refused("WatchwordDatabase: no layer of ADR 0012 (D1) names it",
+                            "WatchwordDatabase: may not depend on SecureMemory")
+        self.package("WatchwordDatabase")
+        self.assert_refused("WatchwordDatabase: no layer of ADR 0012 (D1) names it")
+
+    def test_a_test_target_may_depend_on_any_of_them(self):
+        self.package("WatchwordAnythingTests", self.CRYPTO,
+                     *({"byName": [name, None]} for name in (*self.CORE, self.COMMON, self.APPLE, *self.TEST_ONLY)),
+                     kind="test")
+        self.assert_passes()
+
+    def test_swift_crypto_is_the_core_s(self):
+        for name in (*self.CORE, "SecureMemory", self.SUPPORT):
+            with self.subTest(target=name):
+                self.package(name, self.CRYPTO)
+                self.assert_passes()
+        for name in (self.COMMON, self.APPLE, self.LINUX, self.COMMON_SUPPORT, self.APPLE_SUPPORT):
+            with self.subTest(target=name):
+                self.package(name, self.CRYPTO)
+                self.assert_refused(f"{name}: only the core, SecureMemory and WatchwordTestSupport may use Crypto")
+
+    def test_no_product_offers_what_is_for_tests_alone(self):
+        for name in self.TEST_ONLY:
+            with self.subTest(target=name):
+                self.package(name, products=[
+                    {"name": "WatchwordKit", "targets": ["WatchwordKit", name], "type": {"library": ["automatic"]}}])
+                self.assert_refused(f"product WatchwordKit offers {name}, which is for test targets only")
+
+    def test_no_product_offers_a_test_target(self):
+        self.package("WatchwordKitTests", kind="test", products=[
+            {"name": "Tests", "targets": ["WatchwordKitTests"], "type": {"library": ["automatic"]}}])
+        self.assert_refused("product Tests offers WatchwordKitTests, which is for test targets only")
 
 
 class CheckoutsOptionTests(TripwireTestCase):

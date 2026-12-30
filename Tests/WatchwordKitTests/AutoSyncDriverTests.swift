@@ -1,7 +1,6 @@
 import Foundation
 import Testing
 import WatchwordKit
-import WatchwordPlatform
 import WatchwordSync
 
 /// A clock the test moves by hand, and a `sleep` that returns when the clock reaches the date asked for: the driver's

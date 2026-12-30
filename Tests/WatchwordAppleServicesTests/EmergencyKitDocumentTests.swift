@@ -3,8 +3,8 @@
     import Foundation
     import PDFKit
     import Testing
+    import WatchwordAppleServices
     import WatchwordKit
-    import WatchwordPlatform
 
     @Suite("Emergency Kit PDF")
     struct EmergencyKitDocumentTests {

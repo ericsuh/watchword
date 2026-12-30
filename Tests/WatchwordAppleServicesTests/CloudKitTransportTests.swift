@@ -2,7 +2,8 @@
     import CloudKit
     import Foundation
     import Testing
-    import WatchwordPlatform
+    import WatchwordAppleServices
+    import WatchwordAppleServicesTestSupport
     import WatchwordSync
     import WatchwordTestSupport
 
@@ -12,18 +13,25 @@
     /// layout, create-only saves, paging, assets, the zone, and what each CloudKit error means. The real database is
     /// the integration test below, which needs the iCloud entitlement and runs only when asked.
     @Suite("CloudKit transport")
-    struct CloudKitTransportTests {
+    final class CloudKitTransportTests {
+        private let databases = FakeCloudKitDatabases()
+
+        /// After each test, the contract's run included: the transport asked no query the fake does not understand.
+        deinit {
+            #expect(databases.unrecognisedQueries == [])
+        }
+
         @Test("keeps the sync transport contract over the fake database")
         func contract() async throws {
             let violations = try await SyncTransportContract.violations {
-                FakeCloudKitTransport(database: FakeCloudKitDatabase(), marker: InMemorySyncStoreMarker())
+                FakeCloudKitTransport(database: databases.make(), marker: InMemorySyncStoreMarker())
             }
             #expect(violations == [])
         }
 
         @Test("every save is of a new record with ifServerRecordUnchanged: created once, never modified")
         func createOnly() async throws {
-            let database = FakeCloudKitDatabase()
+            let database = databases.make()
             let transport = FakeCloudKitTransport(database: database, marker: InMemorySyncStoreMarker())
             let name = SyncTransportContract.name
             try await transport.create(name, contents: [1])
@@ -40,7 +48,7 @@
 
         @Test("a record holds the name in plain and the bytes encrypted; the record name is the name with dots")
         func layout() async throws {
-            let database = FakeCloudKitDatabase()
+            let database = databases.make()
             let transport = FakeCloudKitTransport(database: database, marker: InMemorySyncStoreMarker())
             let name = SyncTransportContract.name
             try await transport.create(name, contents: [9, 8, 7])
@@ -70,7 +78,7 @@
 
         @Test("a listing follows every page and asks for the name field only")
         func paging() async throws {
-            let database = FakeCloudKitDatabase(pageLimit: 2)
+            let database = databases.make(pageLimit: 2)
             let transport = FakeCloudKitTransport(database: database, marker: InMemorySyncStoreMarker())
             let names = (1...7).map {
                 SyncObjectLocation.segment(
@@ -85,7 +93,7 @@
 
         @Test("an object over the inline limit is an asset, and round-trips within the reader's limit")
         func asset() async throws {
-            let database = FakeCloudKitDatabase()
+            let database = databases.make()
             let transport = FakeCloudKitTransport(database: database, marker: InMemorySyncStoreMarker())
             let name = SyncTransportContract.name
             let contents = (0..<(FakeCloudKitTransport.inlineLimit + 1)).map { UInt8(truncatingIfNeeded: $0) }
@@ -101,7 +109,7 @@
 
         @Test("reads in a zone never created are empty and create nothing; the first create makes the zone")
         func zone() async throws {
-            let database = FakeCloudKitDatabase()
+            let database = databases.make()
             let transport = FakeCloudKitTransport(database: database, marker: InMemorySyncStoreMarker())
             #expect(try await transport.list(prefix: "vault/").isEmpty)
             #expect(try await transport.fetch(SyncTransportContract.name, maximumLength: 10) == nil)
@@ -124,7 +132,7 @@
         /// saw it while listing, must read that as a reset: never recreate it and never list it as empty.
         @Test("a zone this device has seen and then finds missing is a reset; it is never recreated")
         func deletedByThePerson() async throws {
-            let database = FakeCloudKitDatabase()
+            let database = databases.make()
             let creator = FakeCloudKitTransport(database: database, marker: InMemorySyncStoreMarker())
             let reader = FakeCloudKitTransport(database: database, marker: InMemorySyncStoreMarker())
             let name = SyncTransportContract.name
@@ -157,7 +165,7 @@
         /// second deletion is a reset again.
         @Test("startStoreAgain recreates a zone that was deleted, uploads nothing, and keeps the marker")
         func startingAgain() async throws {
-            let database = FakeCloudKitDatabase()
+            let database = databases.make()
             let marker = InMemorySyncStoreMarker()
             let transport = FakeCloudKitTransport(database: database, marker: marker)
             let name = SyncTransportContract.name
@@ -179,7 +187,7 @@
         /// Another device started the store again first, or the zone was never gone: nothing in it is touched.
         @Test("startStoreAgain leaves a zone that exists, and every record in it, as it is")
         func startingAgainOverAnExistingZone() async throws {
-            let database = FakeCloudKitDatabase()
+            let database = databases.make()
             let transport = FakeCloudKitTransport(database: database, marker: InMemorySyncStoreMarker())
             let name = SyncTransportContract.name
             try await transport.create(name, contents: [1])
@@ -210,7 +218,7 @@
             "a zone whose encryption key was reset is deleted and saved again by startStoreAgain alone",
             arguments: FakeCloudKitDatabase.ResetReporting.allCases)
         func startingAgainAfterAKeyReset(_ reporting: FakeCloudKitDatabase.ResetReporting) async throws {
-            let database = FakeCloudKitDatabase()
+            let database = databases.make()
             database.resetReporting = reporting
             let transport = FakeCloudKitTransport(database: database, marker: InMemorySyncStoreMarker())
             try await transport.create(SyncTransportContract.name, contents: [1])
@@ -240,7 +248,7 @@
             "a key reset whose zone is already gone when deleted is still started again",
             arguments: [CKError.Code.zoneNotFound, .userDeletedZone, .unknownItem])
         func startingAgainAfterAKeyResetWithTheZoneGone(_ answer: CKError.Code) async throws {
-            let database = FakeCloudKitDatabase()
+            let database = databases.make()
             let transport = FakeCloudKitTransport(database: database, marker: InMemorySyncStoreMarker())
             try await transport.create(SyncTransportContract.name, contents: [1])
             database.purgeZone("Watchword")
@@ -259,7 +267,7 @@
             "a probe query that fails after the zone fetched decides nothing and deletes nothing",
             arguments: [false, true])
         func probeQueryFailsAfterTheZoneFetched(_ keyWasReset: Bool) async throws {
-            let database = FakeCloudKitDatabase()
+            let database = databases.make()
             let transport = FakeCloudKitTransport(database: database, marker: InMemorySyncStoreMarker())
             try await transport.create(SyncTransportContract.name, contents: [1])
             if keyWasReset { database.resetEncryptionKey(of: "Watchword") }
@@ -278,7 +286,7 @@
         /// It is left as it is, never deleted.
         @Test("an empty zone is left as it is")
         func startingAgainOverAnEmptyZone() async throws {
-            let database = FakeCloudKitDatabase()
+            let database = databases.make()
             let transport = FakeCloudKitTransport(database: database, marker: InMemorySyncStoreMarker())
             try await transport.create(SyncTransportContract.name, contents: [1])
             try await transport.delete(SyncTransportContract.name)
@@ -291,7 +299,7 @@
 
         @Test("startStoreAgain that cannot reach CloudKit throws the typed error and creates nothing")
         func startingAgainOffline() async throws {
-            let database = FakeCloudKitDatabase()
+            let database = databases.make()
             let transport = FakeCloudKitTransport(database: database, marker: InMemorySyncStoreMarker())
             try await transport.create(SyncTransportContract.name, contents: [1])
             database.purgeZone("Watchword")
@@ -303,7 +311,7 @@
 
         @Test("a marker that cannot be read counts as seen: a missing zone is a reset, and nothing is created")
         func unreadableMarker() async throws {
-            let database = FakeCloudKitDatabase()
+            let database = databases.make()
             let transport = FakeCloudKitTransport(database: database, marker: BrokenMarker())
             await #expect(throws: SyncTransportError.storeReset) { try await transport.list(prefix: "vault/") }
             await #expect(throws: SyncTransportError.storeReset) {
@@ -314,7 +322,7 @@
 
         @Test("an asset that is missing is that object's failure alone")
         func missingAsset() async throws {
-            let database = FakeCloudKitDatabase()
+            let database = databases.make()
             let transport = FakeCloudKitTransport(database: database, marker: InMemorySyncStoreMarker())
             let name = SyncTransportContract.name
             try await transport.create(
@@ -367,7 +375,7 @@
 
         @Test("throttling and a missing account stop the sync; the engine reports why")
         func failuresReachTheReport() async throws {
-            let database = FakeCloudKitDatabase()
+            let database = databases.make()
             let transport = FakeCloudKitTransport(database: database, marker: InMemorySyncStoreMarker())
             let keys = FakeAccountKeys(seed: 13)
             let vault = SyncTransportContract.vault

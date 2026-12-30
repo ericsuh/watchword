@@ -955,8 +955,9 @@ When a release holds a newer version, the script says so at its end, with the co
 
    1. what builds it, 8,500 lines: `.github/`, `mise.toml`, `mise.lock`, `mise-tasks/app/`,
       `mise-tasks/system-sqlite.sh`, `Package.swift`, `Package.resolved`, `Sources/CSQLite` and `Apps/project.yml`;
-   2. what reaches the network, the Keychain or other apps, 15,500: `Sources/WatchwordHygiene/HTTPClient.swift`, which
-      names the hosts the app may ask, `Sources/WatchwordPlatform`, `WatchwordAutoFill` and `Apps/`;
+   2. what reaches the network, the Keychain, the disk or other apps, 20,000:
+      `Sources/WatchwordHygiene/HTTPClient.swift`, which names the hosts the app may ask,
+      `Sources/WatchwordAppleServices`, `WatchwordCommonServices`, `WatchwordAutoFill` and `Apps/`;
    3. what holds the keys and unlocks, 18,900: `Sources/SecureMemory`, `WatchwordCrypto`, and in `WatchwordKit` the
       files `VaultSession*.swift`.
 

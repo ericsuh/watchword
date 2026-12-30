@@ -113,7 +113,7 @@ public final class EmergencyKitModel: LockSensitive {
     }
 
     /// Writes the PDF into a folder of its own in `staging` with `render`, which the app gives (the PDF is drawn by
-    /// `WatchwordPlatform`) and which writes the file with `options`. Returns the file for the mover.
+    /// `WatchwordAppleServices`) and which writes the file with `options`. Returns the file for the mover.
     public func stagePDF(
         options: Data.WritingOptions, render: (EmergencyKit, URL, Data.WritingOptions) throws -> Void
     ) throws -> URL {

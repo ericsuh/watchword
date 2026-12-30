@@ -332,7 +332,7 @@ rule of its own. The store holds full item records only, and the extension's fir
     sync can check signatures on downloads while the vault is locked (§7.4). Not secret; in the Keychain
     rather than the database so that A8, who can edit the file, cannot substitute a key of their own.
   - All items: `kSecUseDataProtectionKeychain` (iOS semantics on macOS), non-synchronisable,
-    accessed through `WatchwordPlatform.SystemKeychainStore`.
+    accessed through `WatchwordAppleServices.SystemKeychainStore`.
   - **Replacing an item never deletes it first**, because another process may read it at any moment and an absent
     one can mean something (no registry anchor, quick unlock off). `SystemKeychainStore.store` updates the item
     (`SecItemUpdate`) and adds one only where there is none. An update keeps every attribute it does not name, so
@@ -393,22 +393,22 @@ do not travel in log segments: they are a signed chain of their own, beside the 
   person. As decided on 2026-11-17, every one of these prompts the person first (§7.10).
 - Observed cost: encrypted fields cannot be queried, which is fine because the change-log model
   only needs ordered fetches by zone.
-- **As built** (`WatchwordPlatform.CloudKitTransport`, milestone 3; not yet run against CloudKit, and not wired into
-  the app): one custom zone, `Watchword`, in the private database for the whole account. Each object is a `WWObject`
-  record whose record name is the object's name with `/` written `.` (an exact mapping both ways), with two fields: a
-  plain, queryable `name` — no more than the record name says — and the bytes in `encryptedValues["payload"]`, or in a
-  `CKAsset` (`payloadAsset`) above 512 KiB, since a record's own fields are capped near 1 MB. The `kind`, `lamport`
-  and `deviceID` fields above are not written: the name carries them and nothing queries them. A record is saved only
-  new, with `.ifServerRecordUnchanged`, so an existing one fails with `serverRecordChanged` (`objectExists`); nothing
-  fetched is saved back. A listing queries `name BEGINSWITH` the prefix, fetching the name only, and follows the cursor
-  for at most `maximumPages` pages, twice `maximumListedObjects` raw results and `maximumListedObjects` names, past
-  which it is `listingTooLarge` and the sync stops (a store answering without end must not keep one running); a record
-  counts only if its ID and `name` agree, and a read takes exactly one payload within the reader's limit, never a plain
-  field. A missing or unavailable asset is `objectUnreadable`: that object alone is refused and its stream waits at it,
-  so one record broken by A1 cannot keep this device from publishing. **The zone and the person's deletion:** the first
-  create makes the zone, never a read, and listing or creating it marks it seen in a `SyncStoreMarker` on this device.
-  A zone that is missing once seen was deleted (the person's "delete data" in iCloud settings purges it, and CloudKit
-  then says only `zoneNotFound`), so it is `SyncTransportError.storeReset` for every operation, as are
+- **As built** (`WatchwordAppleServices.CloudKitTransport`, milestone 3; not yet run against CloudKit, and not wired
+  into the app): one custom zone, `Watchword`, in the private database for the whole account. Each object is a
+  `WWObject` record whose record name is the object's name with `/` written `.` (an exact mapping both ways), with two
+  fields: a plain, queryable `name` — no more than the record name says — and the bytes in `encryptedValues["payload"]`,
+  or in a `CKAsset` (`payloadAsset`) above 512 KiB, since a record's own fields are capped near 1 MB. The `kind`,
+  `lamport` and `deviceID` fields above are not written: the name carries them and nothing queries them. A record is
+  saved only new, with `.ifServerRecordUnchanged`, so an existing one fails with `serverRecordChanged` (`objectExists`);
+  nothing fetched is saved back. A listing queries `name BEGINSWITH` the prefix, fetching the name only, and follows the
+  cursor for at most `maximumPages` pages, twice `maximumListedObjects` raw results and `maximumListedObjects` names,
+  past which it is `listingTooLarge` and the sync stops (a store answering without end must not keep one running); a
+  record counts only if its ID and `name` agree, and a read takes exactly one payload within the reader's limit, never a
+  plain field. A missing or unavailable asset is `objectUnreadable`: that object alone is refused and its stream waits
+  at it, so one record broken by A1 cannot keep this device from publishing. **The zone and the person's deletion:** the
+  first create makes the zone, never a read, and listing or creating it marks it seen in a `SyncStoreMarker` on this
+  device. A zone that is missing once seen was deleted (the person's "delete data" in iCloud settings purges it, and
+  CloudKit then says only `zoneNotFound`), so it is `SyncTransportError.storeReset` for every operation, as are
   `userDeletedZone` and a reset encryption key; it is never recreated or read as empty by a sync, and only the
   person's choice to start again (`startStoreAgain`, §7.10) recreates it. Errors map to the
   transport's typed errors (`CloudKitErrors`): throttling with CloudKit's `retryAfterSeconds` (`rateLimited`, which
@@ -437,7 +437,7 @@ do not travel in log segments: they are a signed chain of their own, beside the 
   is stored; polling on foreground and a `BGAppRefreshTask`/`NSBackgroundActivityScheduler` cadence.
 - Sharing uses the provider's shared folder; members exchange public keys through the same folder
   (`members/<accountID>.pub`, self-signed) and verify fingerprints out of band as in CloudKit.
-- **As built for iCloud Drive** (`WatchwordPlatform.CoordinatedFileSyncTransport`, milestone 3; not yet run in a
+- **As built for iCloud Drive** (`WatchwordAppleServices.CoordinatedFileSyncTransport`, milestone 3; not yet run in a
   ubiquity container, and not wired into the app): the portable `FileSyncTransport`, whose rules (names, no links,
   sizes, create-once by hard link) run inside `NSFileCoordinator` accessors through its synchronous forms. A listing is
   a metadata-only coordinated read of the directory it walks; a fetch a coordinated read without changes; a create a
@@ -965,8 +965,7 @@ earlier version cannot read (ADR 0009) is signed the same way (`SignatureDomain.
 device and the state's stash generation), because a kept deletion processed after an update would otherwise erase a
 record here and go out in this device's next snapshot; a row that does not verify is refused and the log replayed.
 The file is at schema version 3 (the stash's table from version 2, and the quarantine in a table with an indexed
-digest and a stored size from version 3, each migrated when the file is opened, the quarantine's rows carried over;
-version 3 has not yet been compiled or run on a Mac); an older app finds
+digest and a stored size from version 3, each migrated when the file is opened, the quarantine's rows carried over); an older app finds
 a later version, throws `unsupportedSchemaVersion` rather than misread it, deletes nothing and syncs nothing until it is
 updated again. Downgrading is not supported, and the file is never thrown away to allow it: it holds pending deletions
 and the quarantine, which no replay rebuilds. This holds per
@@ -1553,7 +1552,7 @@ a `.wait(until:)` names. The rules (defaults in `AutoSyncSettings`):
   failure's backoff at least the wait, never more than the backoff's cap: the store's word is a claim (A1), and a
   stated wait of years must not switch sync off.
 
-`WatchwordPlatform.AutoSyncDriver` is the timer: it records the app's events, asks the policy, starts the sync it
+`WatchwordKit.AutoSyncDriver` is the timer: it records the app's events, asks the policy, starts the sync it
 calls for, records the outcome (`AutoSyncOutcome`, from the report or the error), and arms one task for the next date.
 The outcome is read from every part of the account's report — its own objects, each vault's log, each shared vault's
 pass — so a throttled vault is a throttled sync, with the longest wait asked. Within one sync, the first failure that
@@ -1774,13 +1773,13 @@ listing to tell it how far its stream had gone, and can publish under numbers ot
 they read its later snapshots, not those segments (SR15). Each device asks its own person, and a refusal on one is not
 known to another (SR16).
 
-**Adapters.** `CloudKitTransport.startStoreAgain` is drafted with the rest of that transport (not compiled, not run
-against CloudKit; that a zone whose key was reset must be deleted before it is saved again follows Apple's
+**Adapters.** `CloudKitTransport.startStoreAgain` is tested on a Mac over a fake database and has not run against
+CloudKit (that a zone whose key was reset must be deleted before it is saved again follows Apple's
 documentation and is unverified, as are saving a zone again after `userDeletedZone` and a zone fetch succeeding
 after a key reset while its records answer the reset, SR26, and how a query reports the reset, SR29). `CoordinatedFileSyncTransport`
 needs nothing: its folder is created by the first write, and an emptied folder is the second signal. The Devices
 screen shows the notice, an "Upload Again…" button and the question as an alert (`DevicesModel.askToUploadAgain`,
-`confirmUpload`, `declineUpload`; the SwiftUI in `Apps/Shared/DevicesView.swift` is drafted, unbuilt). It says the
+`confirmUpload`, `declineUpload`; `Apps/Shared/DevicesView.swift`). It says the
 upload is done only when every vault the plan named ran and nothing is still asked for
 (`DevicesModel.uploadFinished`); a vault outside the plan, a shared one waiting for its key say, does not hold it back
 (SR28).
@@ -4028,9 +4027,9 @@ As built in milestone 2 (`WatchwordKit.VaultSession`):
   zero: backgrounding locks at once), screen lock/sleep, and a clock that moved backwards locks.
 
 **The extension's session** (`SessionRole.autoFillExtension` in `VaultConfiguration.role`; built and tested on
-Linux; the extension builds it through `VaultSession.autoFillVault` and `AutoFillServices`, not yet run on a Mac). The app and the extension share the database and the
-Keychain, a page can start the extension at will, and two processes that both keep that state would undo
-each other's steps. So:
+Linux; the extension builds it through `VaultSession.autoFillVault` and `AutoFillServices`, which CI builds and a signed
+app has not run). The app and the extension share the database and the Keychain, a page can start the extension at will,
+and two processes that both keep that state would undo each other's steps. So:
 
 > The extension changes nothing it shares with the app but the count of failed biometric attempts, deletes
 > nothing, and opens nothing the app would refuse.
@@ -4602,8 +4601,8 @@ wait is over or the vault has changed; it decides nothing about what is sent.**
 On macOS the app target, and it alone, has `com.apple.security.network.client`, without which the sandbox refuses the
 request. What it opens and what bounds it: `07-supply-chain.md` §2.3.
 
-**Adapters, as built** (`WatchwordPlatform`; their suites pass on macOS in CI; no run has yet asked the live service, or
-checked the iOS protection class on a device):
+**Adapters, as built** (the first in `WatchwordAppleServices`, the second in `WatchwordCommonServices`; their suites
+pass on macOS in CI; no run has yet asked the live service, or checked the iOS protection class on a device):
 
 - **`URLSessionHTTPClient`**: an ephemeral session with no cookie, credential or cache storage, cookies neither sent
   nor accepted, the system's TLS validation with TLS 1.2 at least; every redirect refused by the session's and the
@@ -5189,9 +5188,8 @@ Package.swift (SwiftPM, tools 6.2, Swift 6 language mode)
                                 encrypted Watchword archive (§14.1)                [milestone 7]
   Sources/SecureMemory          SecureBytes (only unsafe code)                      [milestone 1, done]
   Sources/CSQLite               module map over sqlite3.h, for Linux builds only    [ADR 0012; no code]
-  Sources/WatchwordStore        record-store port, in-memory and SQLite stores     [milestone 2, done]
-  Sources/WatchwordSync         change log, merge, SyncTransport protocol,
-                                SQLite sync state                                  [milestone 3; transports in Platform]
+  Sources/WatchwordStore        record-store port, in-memory store                 [milestone 2, done]
+  Sources/WatchwordSync         change log, merge, SyncTransport protocol          [milestone 3; its services below]
   Sources/WatchwordAutoFill     credential provider request model, TOTP, passkey
                                 authenticator, identity planner (§9.2)             [milestone 5]
   Sources/WatchwordSharing      membership chain, verified contacts, invitations,
@@ -5206,18 +5204,27 @@ Package.swift (SwiftPM, tools 6.2, Swift 6 language mode)
                                                                                     done (§14.1), apps open]
   Sources/WatchwordKit          VaultSession façade, UnlockPolicy, AutoLockPolicy,
                                 ports (KeychainStore, BiometricGate, WallClock)     [milestone 2, done]
-  Sources/WatchwordPlatform     Apple adapters: SystemKeychainStore,
-                                LocalAuthenticationGate, Emergency Kit PDF          [milestone 2, done]
-                                CloudKitTransport, CoordinatedFileSyncTransport,
-                                AutoSyncDriver                                      [milestone 3; not run on a Mac]
-                                URLSessionHTTPClient, FileDeviceLocalStore          [milestone 6]
+                                AutoSyncDriver                                      [milestone 3; not in the app]
   Sources/WatchwordPresentation the apps' screen models over VaultSession: vaults,
                                 sharing, devices, trash, quarantine, security
                                 report, import, export, unlock, the item editor,
                                 wording; BreachCheckDriver;
                                 the AutoFill extension's screen (§9.3) (portable)   [milestones 3-7]
+  Sources/WatchwordCommonServices
+                                the services every platform has: SQLiteRecordStore  [milestone 2, done]
+                                SQLiteSyncStateStore, FileSyncTransport,
+                                FileSyncStoreMarker                                 [milestone 3]
+                                SQLiteSharingStore                                  [milestone 4]
+                                FileDeviceLocalStore                                [milestone 6]
+  Sources/WatchwordAppleServices
+                                Apple adapters: SystemKeychainStore,
+                                LocalAuthenticationGate, Emergency Kit PDF          [milestone 2, done]
+                                CloudKitTransport, CoordinatedFileSyncTransport     [milestone 3; not in the app]
+                                URLSessionHTTPClient                                [milestone 6]
   Sources/WatchwordTestSupport  seeded/broken generators (milestone 1); fakes for every port and
                                 scenario builders as the ports arrive
+  Sources/WatchwordAppleServicesTestSupport
+                                the fake CloudKit database
 Apps/ (Xcode project generated with XcodeGen from project.yml)
   Watchword (iOS/iPadOS), Watchword (macOS), AutoFillExtension (iOS), AutoFillExtension (macOS)
   AutoFill                      the extension's adapter; AutoFillUI its views, compiled into the apps too
@@ -5226,19 +5233,22 @@ Fuzz/ (a package of its own, depending on this one by path; nothing in it reache
   Corpus/<target>               committed seed inputs
 ```
 
-The layout above is the tree as built. ADR 0012 (`adr/0012-platform-ports-and-linux-ci.md`) will move the SQLite and
-file adapters out of the core modules into service modules of their own, and test every implementation of a port against
-one shared contract.
+The layout above is the tree as built, in the layers of ADR 0012 (`adr/0012-platform-ports-and-linux-ci.md`): the core,
+from `WatchwordModel` to `WatchwordPresentation`, which depends on no service (the few effects it still performs without
+a port are the ADR guide's "Gaps in the tree today"); the two service modules over it, `WatchwordAppleServices` over
+`WatchwordCommonServices`; and `Apps/`. `SecureMemory` is under all of them, and the test support is in no product.
+`assert-no-dependencies.sh` holds the manifest to it (`07-supply-chain.md` §2). Still to come from that decision: Linux
+stand-ins for the platform's services, and one shared contract that every implementation of a port is tested against.
 
 Ports (protocols) injected into the core: milestone 2 has `RecordStore`, `KeychainStore`, `BiometricGate` and
 `WallClock`; randomness is an injected `RandomNumberGenerator`. The device registry adds
 `DeviceKeyStore` (this device's signing key:
 `KeychainDeviceKeyStore` in software, `FakeDeviceKeyStore` in tests, a Secure Enclave adapter to come). Milestone 3 adds `SyncTransport`, `SyncKeyring`, `RecordMerger` and `SyncStateStore`,
-with `InMemorySyncTransport`, `FileSyncTransport` and `InMemorySyncStateStore` in the module and the fakes
+with `InMemorySyncTransport` and `InMemorySyncStateStore` in the module and the fakes
 (`FakeSyncKeyring`, `FakeItemMerger`, `SyncTestClient`, `SimulatedServer`) in `WatchwordTestSupport`; the
 production keyring is `VaultSession` (an `ItemSealer` for the shared `ItemRecordMerger`) and the production state
-store `SQLiteSyncStateStore`. Production adapters live in the package (`WatchwordPlatform`,
-`SQLiteRecordStore`) rather than `Apps/`, so the strict build, the unsafe tripwire,
+store `SQLiteSyncStateStore`. Production adapters live in the package (`WatchwordCommonServices`,
+`WatchwordAppleServices`) rather than `Apps/`, so the strict build, the unsafe tripwire,
 lint and `swift test` cover them; `Apps/` holds only UI and OS glue. The screens' logic lives in the package too:
 `WatchwordPresentation` holds a main-actor, `@Observable` model per account screen, over `VaultSession` and portable
 modules only, so `swift test` runs it on Linux against real sessions; the SwiftUI views in `Apps/Shared` lay a model
@@ -5467,17 +5477,18 @@ Milestone 6 adds `HTTPClient`, `PwnedRangeCache` (with `InMemoryPwnedRangeCache`
 port of its own. The session adds `DeviceLocalStore` (§13.8), with `InMemoryDeviceLocalStore` in `WatchwordKit` and
 `HygieneSessionFixture` in `WatchwordTestSupport`.
 
-The Apple adapters of those ports are in `WatchwordPlatform`: `URLSessionHTTPClient` (`HTTPClient`),
-`FileDeviceLocalStore` (`DeviceLocalStore`), `CoordinatedFileSyncTransport` and `CloudKitTransport` (`SyncTransport`;
-the latter over its own `CloudKitDatabase` seam, faked in the tests), and `AutoSyncDriver`. The transport contract is
-`SyncTransportContract` in `WatchwordTestSupport`, run against every transport.
+The Apple adapters of those ports are in `WatchwordAppleServices`: `URLSessionHTTPClient` (`HTTPClient`),
+`CoordinatedFileSyncTransport` and `CloudKitTransport` (`SyncTransport`; the latter over its own `CloudKitDatabase`
+seam, faked in the tests). The portable ones are in `WatchwordCommonServices`: `FileDeviceLocalStore`
+(`DeviceLocalStore`), `FileSyncTransport` (`SyncTransport`) and `FileSyncStoreMarker` (`SyncStoreMarker`). The transport
+contract is `SyncTransportContract` in `WatchwordTestSupport`, run against every transport.
 
 Milestone 4 adds `KeyBundleDirectory` and `VerifiedContactStore` (§8.4), each with an in-memory implementation in
 `WatchwordSharing`, and in `WatchwordTestSupport` the hostile store and simulated members of the sharing tests
 (`HostileSharingStore`, `SimulatedMember`, `SharingHousehold`, `ForgedRecord`). Its integration (§8.10) adds
-`SharingStateStore` and `ShareAccessControl` in `WatchwordKit` (with `InMemorySharingStateStore` and
-`SQLiteSharingStore`) and `WriteJudge` in `WatchwordSync`; the fixtures are `SharingAccount`, `SharedVaultHousehold`,
-`WithholdingTransport` and `RecordingShareAccess`.
+`SharingStateStore` and `ShareAccessControl` in `WatchwordKit` (with `InMemorySharingStateStore`, and
+`SQLiteSharingStore` in `WatchwordCommonServices`) and `WriteJudge` in `WatchwordSync`; the fixtures are
+`SharingAccount`, `SharedVaultHousehold`, `WithholdingTransport` and `RecordingShareAccess`.
 
 ## 16. Open questions tracked as ADR candidates
 

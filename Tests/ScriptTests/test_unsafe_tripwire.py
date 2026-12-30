@@ -153,8 +153,8 @@ class TestHookTripwireTests(TripwireTestCase):
     def test_each_hook_in_a_shipped_target_is_refused(self):
         for name, call in CALLS.items():
             with self.subTest(hook=name):
-                target = self.write("Sources/WatchwordPlatform/Adapter.swift", self.caller(call))
-                self.assert_refused("Sources/WatchwordPlatform/Adapter.swift:2:")
+                target = self.write("Sources/WatchwordAppleServices/Adapter.swift", self.caller(call))
+                self.assert_refused("Sources/WatchwordAppleServices/Adapter.swift:2:")
                 os.remove(target)
 
     def test_a_hook_in_another_file_of_its_own_module_is_refused(self):

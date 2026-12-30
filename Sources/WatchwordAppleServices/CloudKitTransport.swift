@@ -1,6 +1,7 @@
 #if canImport(CloudKit)
     import CloudKit
     import Foundation
+    import WatchwordCommonServices
     import WatchwordSync
 
     /// The part of `CKDatabase` the CloudKit transport uses, and nothing more: the seam its tests replace with a fake,

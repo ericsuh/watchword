@@ -1,4 +1,5 @@
 import Foundation
+import WatchwordSync
 
 /// A transport over a directory: each object is one file, `<root>/<name>.wwe` (docs/02-architecture.md §7.3).
 ///
@@ -29,7 +30,7 @@ import Foundation
 /// nothing A1 could not do by withholding a real conflict version's contents.
 ///
 /// This is the portable core. On iCloud Drive every access also goes through `NSFileCoordinator`, with an
-/// `NSFilePresenter` for change notification: `WatchwordPlatform.CoordinatedFileSyncTransport`, which runs the
+/// `NSFilePresenter` for change notification: `WatchwordAppleServices.CoordinatedFileSyncTransport`, which runs the
 /// synchronous forms below (`listNow`, `fetchNow`, `createNow`, `deleteNow`) inside the coordinator's accessor, so
 /// every rule about names, links and sizes stays here, where Linux tests reach it. On other providers the root comes
 /// from a security-scoped bookmark (not built).

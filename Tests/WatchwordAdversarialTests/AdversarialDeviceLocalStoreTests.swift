@@ -1,7 +1,7 @@
 import Foundation
 import Testing
+import WatchwordCommonServices
 import WatchwordKit
-import WatchwordPlatform
 
 /// The device-local file store against someone who can write its directory (docs/02-architecture.md §13.8).
 ///

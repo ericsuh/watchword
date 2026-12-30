@@ -1,7 +1,8 @@
 import Foundation
+import WatchwordAppleServices
+import WatchwordCommonServices
 import WatchwordHygiene
 import WatchwordKit
-import WatchwordPlatform
 import WatchwordPresentation
 import WatchwordSharing
 import WatchwordStore

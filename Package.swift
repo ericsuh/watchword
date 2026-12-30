@@ -29,7 +29,8 @@ let package = Package(
         .library(name: "WatchwordSharing", targets: ["WatchwordSharing"]),
         .library(name: "WatchwordHygiene", targets: ["WatchwordHygiene"]),
         .library(name: "WatchwordKit", targets: ["WatchwordKit"]),
-        .library(name: "WatchwordPlatform", targets: ["WatchwordPlatform"]),
+        .library(name: "WatchwordCommonServices", targets: ["WatchwordCommonServices"]),
+        .library(name: "WatchwordAppleServices", targets: ["WatchwordAppleServices"]),
         .library(name: "WatchwordAutoFill", targets: ["WatchwordAutoFill"]),
         .library(name: "WatchwordInterchange", targets: ["WatchwordInterchange"]),
         .library(name: "WatchwordPresentation", targets: ["WatchwordPresentation"]),
@@ -62,17 +63,14 @@ let package = Package(
         // Secret Key, 2SKD, keyset, vault keys, HPKE grants, signatures, record sealing (§4, §5; milestone 1).
         .target(name: "WatchwordCrypto", dependencies: ["SecureMemory", "WatchwordEnvelope", crypto]),
 
-        // Local ciphertext store: the port, an in-memory implementation and the SQLite database (§6; milestone 2).
-        .target(name: "WatchwordStore", dependencies: ["SecureMemory", "WatchwordEnvelope"]),
+        // Local ciphertext store: the port and an in-memory implementation (§6; milestone 2). The database is in
+        // WatchwordCommonServices.
+        .target(name: "WatchwordStore", dependencies: ["WatchwordEnvelope"]),
 
         // Change-log segments, snapshots, field-level merge and the SyncTransport port (§7; milestone 3). Pure: segment
         // sealing, signing and item decryption reach it through ports, so nothing here imports CryptoKit and the whole
         // engine runs under `swift test` on Linux (docs/03-implementation-plan.md, "Where each milestone is built").
-        // SecureMemory only for `SQLiteConnection`, behind the SQLite sync-state store.
-        .target(
-            name: "WatchwordSync",
-            dependencies: ["WatchwordModel", "WatchwordEnvelope", "WatchwordStore", "SecureMemory"]
-        ),
+        .target(name: "WatchwordSync", dependencies: ["WatchwordModel", "WatchwordEnvelope", "WatchwordStore"]),
 
         // Shared vaults: the signed membership chain, fingerprint verification and pinned contacts, invitations, key
         // grants, and rotation on removal or departure (§8; milestone 4). Portable: real cryptography through
@@ -101,14 +99,27 @@ let package = Package(
             ]
         ),
 
-        // Apple-framework adapters for the ports: Keychain, LocalAuthentication, the App Group container and the
-        // Emergency Kit PDF (WatchwordKit); the device-local file store (§13.8); the URLSession client of hygiene's
-        // HTTPClient port; the coordinated iCloud Drive and CloudKit sync transports (§7.2, §7.3). In the package
-        // rather than Apps/ so the strict build (`build:strict`), the unsafe tripwire, lint and `swift test` cover
-        // them. Also what opens the AutoFill extension's vault over the shared container and Keychain (§10).
+        // The services that are the same on every platform (ADR 0012, D1): the SQLite record, sync-state and sharing
+        // stores (§6), the plain-directory sync transport (§7), and the device-local files (§13.8) with the sync-store
+        // marker (§7.2) over them. What performs an effect, so not core; never a sibling service module.
         .target(
-            name: "WatchwordPlatform",
-            dependencies: ["WatchwordKit", "WatchwordStore", "WatchwordSync", "WatchwordHygiene", "SecureMemory"]
+            name: "WatchwordCommonServices",
+            dependencies: [
+                "WatchwordKit", "WatchwordStore", "WatchwordSync", "WatchwordSharing", "WatchwordEnvelope",
+                "SecureMemory",
+            ]
+        ),
+
+        // The services only an Apple platform has: Keychain, LocalAuthentication, the App Group container and the
+        // Emergency Kit PDF (WatchwordKit); the URLSession client of hygiene's HTTPClient port; the coordinated iCloud
+        // Drive and CloudKit sync transports (§7.2, §7.3). In the package rather than Apps/ so the strict build
+        // (`build:strict`), the unsafe tripwire, lint and `swift test` cover them. Also what opens the AutoFill
+        // extension's vault over the shared container and Keychain (§10).
+        .target(
+            name: "WatchwordAppleServices",
+            dependencies: [
+                "WatchwordCommonServices", "WatchwordKit", "WatchwordSync", "WatchwordHygiene", "SecureMemory",
+            ]
         ),
 
         // The portable core of the credential provider extension: every decision and every byte it returns, behind a
@@ -149,6 +160,13 @@ let package = Package(
             ]
         ),
 
+        // The fakes of what WatchwordAppleServices talks to, for the test targets that run it (ADR 0012, D7): a target
+        // of its own because WatchwordTestSupport may not name a service module. As that one, never a product.
+        .target(
+            name: "WatchwordAppleServicesTestSupport",
+            dependencies: ["WatchwordAppleServices", "SecureMemory"]
+        ),
+
         // XCTest suite.
         .testTarget(name: "WatchwordMatchingTests", dependencies: ["WatchwordMatching", "WatchwordModel"]),
 
@@ -166,13 +184,15 @@ let package = Package(
 
         .testTarget(
             name: "WatchwordStoreTests",
-            dependencies: ["WatchwordStore", "WatchwordEnvelope", "SecureMemory", "WatchwordTestSupport"]
+            dependencies: [
+                "WatchwordStore", "WatchwordCommonServices", "WatchwordEnvelope", "WatchwordTestSupport",
+            ]
         ),
         .testTarget(
             name: "WatchwordSyncTests",
             dependencies: [
                 "WatchwordSync", "WatchwordModel", "WatchwordStore", "WatchwordEnvelope", "WatchwordKit",
-                "SecureMemory", "WatchwordTestSupport",
+                "WatchwordCommonServices", "SecureMemory", "WatchwordTestSupport",
             ]
         ),
         .testTarget(
@@ -181,6 +201,7 @@ let package = Package(
                 "WatchwordKit", "WatchwordModel", "WatchwordMatching", "WatchwordStore", "WatchwordCrypto",
                 "WatchwordEnvelope", "WatchwordSync", "WatchwordSharing", "SecureMemory", "WatchwordTestSupport",
                 "WatchwordAutoFill", "WatchwordHygiene", "WatchwordInterchange", "WatchwordPresentation",
+                "WatchwordCommonServices",
             ]
         ),
         .testTarget(
@@ -204,10 +225,18 @@ let package = Package(
             ]
         ),
         .testTarget(
-            name: "WatchwordPlatformTests",
+            name: "WatchwordCommonServicesTests",
             dependencies: [
-                "WatchwordPlatform", "WatchwordKit", "WatchwordSync", "WatchwordHygiene", "WatchwordModel",
+                "WatchwordCommonServices", "WatchwordStore", "WatchwordSync", "WatchwordEnvelope", "WatchwordKit",
                 "SecureMemory", "WatchwordTestSupport",
+            ]
+        ),
+        .testTarget(
+            name: "WatchwordAppleServicesTests",
+            dependencies: [
+                "WatchwordAppleServices", "WatchwordCommonServices", "WatchwordKit", "WatchwordSync",
+                "WatchwordHygiene", "WatchwordModel", "SecureMemory", "WatchwordTestSupport",
+                "WatchwordAppleServicesTestSupport",
             ]
         ),
 
@@ -232,8 +261,9 @@ let package = Package(
             dependencies: [
                 "WatchwordMatching", "WatchwordGenerator", "WatchwordEnvelope", "WatchwordModel", "WatchwordCrypto",
                 "SecureMemory", "WatchwordStore", "WatchwordSync", "WatchwordSharing", "WatchwordKit",
-                "WatchwordPlatform", "WatchwordAutoFill", "WatchwordHygiene", "WatchwordInterchange",
-                "WatchwordPresentation", "WatchwordTestSupport", crypto,
+                "WatchwordCommonServices", "WatchwordAppleServices", "WatchwordAutoFill", "WatchwordHygiene",
+                "WatchwordInterchange", "WatchwordPresentation", "WatchwordTestSupport",
+                "WatchwordAppleServicesTestSupport", crypto,
             ]
         ),
     ],

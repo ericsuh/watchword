@@ -368,7 +368,7 @@ TARGET_TYPES = {"application", "app-extension", "bundle.ui-testing", "bundle.uni
 PLATFORMS = {"iOS", "macOS"}
 # The one file compiled from outside Apps/: the Keychain adapter's tests, hosted by an entitled app (project.yml says
 # why). It is Swift under Tests/, which the other tripwires read.
-OUTSIDE_SOURCES = {"../Tests/WatchwordPlatformTests/SystemKeychainStoreTests.swift"}
+OUTSIDE_SOURCES = {"../Tests/WatchwordAppleServicesTests/SystemKeychainStoreTests.swift"}
 # Settings that are the project's alone, with the value each must have. A target may not set them at all, so none can
 # be relaxed for one target; and each must be present, because a setting that is merely absent is off.
 REQUIRED_PROJECT_SETTINGS = {
@@ -417,7 +417,7 @@ ENTITLEMENT_HOLDERS = {"com.apple.security.network.client": {"targets.Watchword-
 # products are linked whole, and these bring their own dependencies; what the sources name of them is held to a list of
 # imports by Tests/ScriptTests/test_autofill_extension.py.
 EXTENSION_SOURCES = {"AutoFill", "AutoFillUI", "Shared/AccessibilityID.swift"}
-EXTENSION_PRODUCTS = {"WatchwordAutoFill", "WatchwordMatching", "WatchwordPlatform", "WatchwordPresentation"}
+EXTENSION_PRODUCTS = {"WatchwordAutoFill", "WatchwordMatching", "WatchwordAppleServices", "WatchwordPresentation"}
 EXTENSION_POINT = {
     "NSExtensionPointIdentifier": "com.apple.authentication-services-credential-provider-ui",
     "NSExtensionPrincipalClass": "$(PRODUCT_MODULE_NAME).CredentialProviderViewController",
@@ -433,6 +433,12 @@ PATH = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_-][A-Za-z0-9_.-]*
 # The package's own modules. XcodeGen would accept any product name the package graph can supply, swift-crypto's
 # `Crypto` and `CryptoExtras` (BoringSSL) among them, so the name is held to the repository's.
 PRODUCT = re.compile(r"SecureMemory|Watchword[A-Za-z0-9]*")
+# The package's test-only targets (docs/adr/0012-platform-ports-and-linux-ci.md): fakes, seeded generators and the Linux
+# stand-ins. No product offers one (assert-no-dependencies.sh); XcodeGen would still take the name.
+TEST_ONLY = {
+    "WatchwordTestSupport", "WatchwordLinuxServices", "WatchwordCommonServicesTestSupport",
+    "WatchwordAppleServicesTestSupport",
+}
 
 
 def switched_on(value):
@@ -551,10 +557,11 @@ class SpecAudit:
                 product = dependency["product"]
                 if dependency["package"] != "Watchword":
                     self.problem(f"{here}.package: only the repository's own package, Watchword, may be linked")
-                if not isinstance(product, str) or not PRODUCT.fullmatch(product) or product == "WatchwordTestSupport":
+                if not isinstance(product, str) or not PRODUCT.fullmatch(product) or product in TEST_ONLY:
                     self.problem(
                         f"{here}.product `{product}` is not a product an app may link (SecureMemory or a Watchword "
-                        "module; never swift-crypto's own products, and never WatchwordTestSupport)"
+                        "module; never swift-crypto's own products, and never a test-only one: "
+                        f"{', '.join(sorted(TEST_ONLY))})"
                     )
             else:
                 self.problem(

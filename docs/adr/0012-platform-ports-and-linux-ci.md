@@ -1,8 +1,8 @@
 # ADR 0012: A portable core, with platform services behind shared tests
 
-Status: accepted, 2026-12-10. Steps 1 to 3 of the rollout are built. Amends ADR 0001 and ADR 0006. Building or
-reviewing a slice? The exact rules are in the [detailed guide](0012-platform-ports-and-linux-ci-guide.md) (sections D1
-to D8).
+Status: accepted, 2026-12-10. Steps 1 to 3 of the rollout and the first part of step 4 are built. Amends ADR 0001 and
+ADR 0006. Building or reviewing a slice? The exact rules are in the [detailed
+guide](0012-platform-ports-and-linux-ci-guide.md) (sections D1 to D8).
 
 ## Bottom line
 
@@ -30,9 +30,9 @@ work lands in five steps.
 | Layer | Holds | Used by |
 | --- | --- | --- |
 | Core (the 13 existing portable modules) | Every decision: vault reads and writes, sync, sharing, auto-lock, password health | everything |
-| `WatchwordCommonServices` (new) | Real services that run everywhere: SQLite stores, file sync, local files | apps, tests |
-| `WatchwordAppleServices` (`WatchwordPlatform`, renamed) | Keychain, Face ID and Touch ID, CloudKit, iCloud Drive, networking, the Emergency Kit PDF | apps |
-| `WatchwordLinuxServices` (new) | Stand-ins for Linux tests: an emulated Keychain, a test network transport | tests only |
+| `WatchwordCommonServices` | Real services that run everywhere: SQLite stores, file sync, local files | apps, tests |
+| `WatchwordAppleServices` (was `WatchwordPlatform`) | Keychain, Face ID and Touch ID, CloudKit, iCloud Drive, networking, the Emergency Kit PDF | apps |
+| `WatchwordLinuxServices` (not built yet) | Stand-ins for Linux tests: an emulated Keychain, a test network transport | tests only |
 
 **Rules for the core.**
 
@@ -87,8 +87,8 @@ Each step is its own pull request, built on the one before, except step 4, which
 1. This ADR and the guide (done).
 2. Linux CI jobs, and fewer Mac ones, with the code as it is (done).
 3. SQLite on Linux (done).
-4. The restructure, in four parts: move the modules; add the ports; move store decisions into the core; add the check
-   that enforces the core's rules.
+4. The restructure, in four parts: move the modules (done); add the ports; move store decisions into the core; add the
+   check that enforces the core's rules.
 5. The remaining contracts, the emulated Keychain, and the test of the app's assembly.
 
 ## Alternatives rejected

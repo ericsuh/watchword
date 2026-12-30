@@ -3,8 +3,8 @@
     import Security
     import SecureMemory
     import Testing
+    import WatchwordAppleServices
     import WatchwordKit
-    import WatchwordPlatform
 
     /// The real Keychain. The data-protection Keychain needs a signed process with a Keychain entitlement, which
     /// `swift test` does not have (`errSecMissingEntitlement`); there the round trip is skipped and only the query

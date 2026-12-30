@@ -1,7 +1,8 @@
 #if canImport(Darwin)
     import Foundation
     import Testing
-    import WatchwordPlatform
+    import WatchwordAppleServices
+    import WatchwordCommonServices
     import WatchwordSync
 
     /// The coordinated iCloud Drive transport against whoever else can write the folder (docs/02-architecture.md §7.3).

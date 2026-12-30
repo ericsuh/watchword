@@ -4,11 +4,11 @@ import Testing
 import WatchwordCrypto
 import WatchwordEnvelope
 import WatchwordModel
-import WatchwordPlatform
+import WatchwordStore
 import WatchwordTestSupport
 
+@testable import WatchwordCommonServices
 @testable import WatchwordKit
-@testable import WatchwordStore
 
 /// Milestone 2 adversarial obligations for the local store (docs/04-test-plan.md §6.1 applied to the store, §6.2).
 ///
