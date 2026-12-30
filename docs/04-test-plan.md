@@ -41,6 +41,10 @@ that a test target may contain both as long as a single test does not mix their 
   the fuzz fallback's watchdog end a genuinely hung input on the real clock, about one second, because it checks the
   one thing an injected clock replaces: the tool's own clock (monotonic time, a real thread sleep) driving the
   watchdog. It asserts no duration. Every other rule of the fallback is tested on a fake clock (§6.8).
+- **A test may run across midnight.** A script that a script test runs reads the date itself, minutes after the test
+  module noted its own. So a test that runs a script uses dates that mean the same a day on, and never expects the
+  script to print the test's date; a limit counted in days is tested to the day in the test's own process, with the
+  date passed in (`KnownFlakesListTests`, `Tests/ScriptTests/test_package_retries.py`).
 - **A test makes the state it needs.** It never relies on what the machine happens to do with an input: an error the
   code should survive is injected, not provoked by an input that raises it under one Python, stack size or compiler and
   not another (`test_an_unexpected_error_ends_in_a_warning_and_success`,
