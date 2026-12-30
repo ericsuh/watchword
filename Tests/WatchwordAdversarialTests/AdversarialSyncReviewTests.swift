@@ -157,6 +157,9 @@ actor InterceptingStateStore: SyncStateStore {
         if refused.contains(entry.key) { return false }
         return await base.quarantine(entry, vaultID: vaultID)
     }
+    func quarantineTakenOut(_ entry: SyncEntry, vaultID: UUID) async {
+        await base.quarantineTakenOut(entry, vaultID: vaultID)
+    }
     func quarantined(vaultID: UUID) async -> [SyncEntry] { await base.quarantined(vaultID: vaultID) }
     func discardQuarantined(_ entries: [SyncEntry], vaultID: UUID) async {
         await base.discardQuarantined(entries, vaultID: vaultID)

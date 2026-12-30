@@ -33,6 +33,9 @@ public struct QuarantineRow: Hashable, Sendable, Identifiable {
             return "Held aside in a shared vault: it carries changes that no longer count, such as one made after a "
                 + "member's access ended, or an edit made after merging one. The item shows the version before it. "
                 + "Nothing in it was applied."
+        case .heldAsideAndInVault:
+            return "Held aside while this device checked which changes in a shared vault still count. The vault still "
+                + "holds this same version, so discarding this copy changes nothing there."
         case .implausibleVersion:
             return "Held back because its version number jumped far beyond anything written in this vault. It may "
                 + "come from a damaged device or from tampering. Nothing in it was applied."
@@ -123,7 +126,8 @@ public final class QuarantineModel: LockSensitive {
             result.append(
                 QuarantineRow(
                     version: version, vaultName: vaultName,
-                    isSharedVault: shared.contains(version.vaultID) || version.reason == .heldAside,
+                    isSharedVault: shared.contains(version.vaultID)
+                        || [.heldAside, .heldAsideAndInVault].contains(version.reason),
                     subject: subject,
                     author: devices[entry.device] ?? "a device of another member (\(shortIdentifier(entry.device)))"))
         }

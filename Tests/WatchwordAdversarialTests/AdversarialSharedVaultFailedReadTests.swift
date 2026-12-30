@@ -165,6 +165,10 @@ actor LoadFailingSyncState: SyncStateStore {
     private var failing: (@Sendable () async -> Bool)?
     private var script: [ScriptedRead] = []
     private(set) var failed = 0
+    private var refusalsBefore: Int?
+    private var refusalStep: (@Sendable () async throws -> Void)?
+    private var listingStep: (@Sendable () async throws -> Void)?
+    private var takenOutStep: (@Sendable () async throws -> Void)?
 
     init(base: any SyncStateStore, vaultID: UUID) {
         self.base = base
@@ -184,6 +188,23 @@ actor LoadFailingSyncState: SyncStateStore {
     /// The next reads of the vault's state, one answer each, before anything else armed.
     func script(_ reads: [ScriptedRead]) {
         script = reads
+    }
+
+    /// Runs `step`, once, when the quarantine has answered `false` to its next `count` offers, before the last of those
+    /// answers is given.
+    func afterRefusals(_ count: Int, run step: @escaping @Sendable () async throws -> Void) {
+        refusalsBefore = count
+        refusalStep = step
+    }
+
+    /// Runs `step`, once, when the next version a take-out removes has been held aside, before its row goes.
+    func afterHoldingAside(run step: @escaping @Sendable () async throws -> Void) {
+        takenOutStep = step
+    }
+
+    /// Runs `step`, once, when the quarantine has next been listed, before the listing is given.
+    func afterListing(run step: @escaping @Sendable () async throws -> Void) {
+        listingStep = step
     }
 
     func loadState(vaultID: UUID) async throws -> SyncState? {
@@ -231,9 +252,31 @@ actor LoadFailingSyncState: SyncStateStore {
         try await base.removePendingDeletions(deletions, vaultID: vaultID)
     }
     func quarantine(_ entry: SyncEntry, vaultID: UUID) async throws -> Bool {
-        try await base.quarantine(entry, vaultID: vaultID)
+        if try await base.quarantine(entry, vaultID: vaultID) { return true }
+        if let refusalsBefore, let step = refusalStep {
+            self.refusalsBefore = refusalsBefore - 1
+            if refusalsBefore == 1 {
+                refusalStep = nil
+                try await step()
+            }
+        }
+        return false
     }
-    func quarantined(vaultID: UUID) async throws -> [SyncEntry] { try await base.quarantined(vaultID: vaultID) }
+    func quarantineTakenOut(_ entry: SyncEntry, vaultID: UUID) async throws {
+        try await base.quarantineTakenOut(entry, vaultID: vaultID)
+        if let step = takenOutStep {
+            takenOutStep = nil
+            try await step()
+        }
+    }
+    func quarantined(vaultID: UUID) async throws -> [SyncEntry] {
+        let entries = try await base.quarantined(vaultID: vaultID)
+        if let step = listingStep {
+            listingStep = nil
+            try await step()
+        }
+        return entries
+    }
     func discardQuarantined(_ entries: [SyncEntry], vaultID: UUID) async throws {
         try await base.discardQuarantined(entries, vaultID: vaultID)
     }

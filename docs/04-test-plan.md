@@ -1072,6 +1072,36 @@ migration to schema version 3 carries every rowid (`rowidsAtTheEnds`, Z298) and 
 digest: rows planted under it keep an entry out and the caller is told (`plantedDigest`), and entries really crafted to
 share one (`CrowdedDigestFixtures`), through the engine over the SQLite store, cost one version, counted, and no replay
 at every sync (`craftedDigestThroughTheEngine`, Z141, Z147).
+A shared vault's take-out over the SQLite store with a crowded digest
+(`AdversarialSharedVaultCrowdedTakeOutTests.swift` in "shared vaults through the session", Z299): this device's
+unpublished edit and a move's copy are held aside, the original's deletion waits until the person discards them, and a
+store that cannot write them leaves them in the vault (`unpublishedWorkUnderACrowdedDigest`); so is an unpublished edit
+whose version number this device published before (`reusedVersionNumberUnderACrowdedDigest`), and what the person's own
+revoked laptop published, while another member's revoked device's version is refused and counted, once
+(`revokedDeviceUnderACrowdedDigest`, two cases). Another member's late write goes out of the vault, is counted once
+though its replay is refused too, holds nothing of this device's back, and returns from the log once its author may
+write; it is held aside where no segment recorded here carried it, and not counted where the quarantine held it already
+(`lateWriteUnderACrowdedDigest`, three cases). Two such versions refused at both replays of one sync count as two, in
+the vault's report and the account's, and as none where the second replay found room for them or their author may write
+again (`refusedAtTwoReplays`, three cases). A process that ends between two rows of a take-out has saved the name of
+each row it removed, so both originals' deletions still wait after a relaunch (`interruptedTakeOutNamesWhatItRemoved`),
+and names that cannot be saved leave every row in the vault (`unsavedNamesLeaveTheRows`). A take-out that runs while
+the deletion gate lists the quarantine keeps the name it saved, and a name that nothing bears any more goes
+(`takeOutWhileTheGateReads`). A take-out during which another call takes in the record that lets the member write again
+stops there, reported: the unpublished edits stay, a queued deletion is not withdrawn, and the next sync finishes and
+sends both (`takeOutOvertakenByANewHead`, before the first row is held aside and while it is, where the version is in
+both places, the held-aside list says so, and it holds no deletion once it has gone out;
+`withdrawalOvertakenByANewHead`); so does one during which a device is revoked that the judgements waited for
+(`takeOutOvertakenByARevocation`, before the row is held aside and between the two checks; once that revocation stands,
+a take-out that relies on it finishes), and one whose row the person edits meanwhile, where the second sync holds the
+edit aside (`editBetweenJudgementAndRemoval`). A revocation no judgement rests on stops none
+(`takeOutDuringAnUnrelatedRevocation`). A version held aside stops holding the deletions only where the vault's row is
+it, nothing else is held aside under its number, and exactly it was published (`heldAsideIsReleasedOnlyOncePublished`,
+five cases). A person's rotation whose take-out is overtaken is reported as `.resealing`, and the next sync finishes it
+(`rotationOvertakenByANewHead`). A member's own late write that was published holds no deletion when it is taken out
+(`ownPublishedLateWriteIsNotNamed`), and a row vouches only for the versions it holds, not for a deletion, a later edit
+or another vault's record (`keptByTheRow`). Both stores keep what a take-out removes once, whatever its digest
+(`takenOutUnderACrowdedDigest`), and the engine names what it counts as not kept (`heldAsideSegmentsAreCapped`).
 The review of the fourth round (`06-adversarial-review.md` Z150 to Z156; `AdversarialSharedVaultEngineRound4Tests.swift`
 in "shared vaults through the session", the end of `AdversarialSyncEngineReviewTests.swift` in "sync log", and the
 stream index suite `SharedStreamIndexTests`). A read-only and a removed member each revoke a device ID of another

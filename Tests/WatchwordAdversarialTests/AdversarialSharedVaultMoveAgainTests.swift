@@ -113,6 +113,10 @@ actor MoveLockingSyncState: SyncStateStore {
         try await base.quarantine(entry, vaultID: vaultID)
     }
 
+    func quarantineTakenOut(_ entry: SyncEntry, vaultID: UUID) async throws {
+        try await base.quarantineTakenOut(entry, vaultID: vaultID)
+    }
+
     func quarantined(vaultID: UUID) async throws -> [SyncEntry] { try await base.quarantined(vaultID: vaultID) }
 
     func discardQuarantined(_ entries: [SyncEntry], vaultID: UUID) async throws {

@@ -209,8 +209,12 @@ public struct SyncReport: Sendable, Equatable {
     /// the person discards them (they are listed as held aside), or another device steps in.
     public var snapshotWithheldForQuarantine = false
     /// Versions that were to be kept aside and were not, the vault's quarantine being full (review finding Z27). The
-    /// same version offered again by a replay is counted again.
+    /// same version offered again by a replay is counted again, but in a shared vault's report from the session, which
+    /// counts the versions `notKept` names.
     public var quarantineFull = 0
+    /// Which versions the engine counted there, by record. For a shared vault the session adds what its take-out could
+    /// not keep, and leaves only what is kept nowhere as the sync reports (review finding Z299).
+    public var notKept: [RecordKey: Set<RecordStamp>] = [:]
     /// The stash was incomplete (entries of a kind this version carries dropped past the caps, or a stash not saved
     /// after a sync), or a shared vault holds kept entries this version can now read: the vault's log had to be
     /// replayed. The engine does it itself unless the vault has a judge, whose session replays it in the same sync.
@@ -2002,6 +2006,7 @@ public actor SyncEngine {
         guard fits(entry.storedLength, in: usage, for: entry.device) else {
             if !(try await syncState.holdsQuarantined(entry, vaultID: vaultID)) {
                 report.quarantineFull += 1
+                report.notKept[entry.key, default: []].insert(entry.stamp)
                 // Remembered, signed with the state: this device withholds its snapshots, and replays the log once
                 // there is room (review finding Z38).
                 state.quarantineDropped.insert(entry.device)
@@ -2018,6 +2023,7 @@ public actor SyncEngine {
             // its whole log at every change of head, remembering it would replay at every sync while the crowding
             // stands, for nothing a replay can bring back.
             report.quarantineFull += 1
+            report.notKept[entry.key, default: []].insert(entry.stamp)
             if configuration.maintainsLog {
                 state.quarantineDropped.insert(entry.device)
                 state.quarantineCrowded = max(state.quarantineCrowded ?? 0, UInt64(usage.entries))

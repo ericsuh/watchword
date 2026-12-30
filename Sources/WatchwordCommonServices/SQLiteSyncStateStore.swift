@@ -347,7 +347,10 @@ public final class SQLiteSyncStateStore: SyncStateStore {
     /// The most kept entries one digest may name (review finding Z39). FNV-1a is not keyed, so a writer can make
     /// entries that share one; each lookup then compares, and reads, every row under it. Sixty-four bits collide
     /// by chance with odds that never arise in a quarantine of thousands, so a digest named more often than this
-    /// is someone's doing: nothing more is kept under it, and a lookup reads no more than this many rows.
+    /// is someone's doing: nothing more is kept under it, and a lookup reads no more than this many rows beside those
+    /// `quarantineTakenOut` kept. Of those a member can have crafted only versions that no segment recorded on this
+    /// device carried, and whoever holds a device of this account unlocked its own, until it is revoked
+    /// (docs/02-architecture.md §8.10 says which, and what they cost).
     static let maximumEntriesPerDigest = 16
 
     /// Whether the digest of `entry` already names `maximumEntriesPerDigest` kept entries. Reads the index only.
@@ -371,14 +374,27 @@ public final class SQLiteSyncStateStore: SyncStateStore {
             // A crowded digest keeps nothing more. Answered as not added; the engine, finding it not held either,
             // counts it as not kept and remembers whose it was (review finding Z141).
             guard try !digestCrowded(entry, vaultID: vaultID) else { return false }
-            try connection.query(
-                Self.quarantineInsert,
-                [
-                    SQLiteRecordStore.value(vaultID), .integer(Int64(bitPattern: entry.quarantineDigest)),
-                    .integer(Int64(entry.storedLength)),
-                ] + Self.columns(entry))
+            try insertQuarantined(entry, vaultID: vaultID)
             return true
         }
+    }
+
+    /// Not subject to the cap on a digest: the entry is about to leave the record store, and nothing may offer it again
+    /// (review finding Z299).
+    public func quarantineTakenOut(_ entry: SyncEntry, vaultID: UUID) throws {
+        try connection.transaction {
+            guard try !holdsQuarantined(entry, vaultID: vaultID) else { return }
+            try insertQuarantined(entry, vaultID: vaultID)
+        }
+    }
+
+    private func insertQuarantined(_ entry: SyncEntry, vaultID: UUID) throws {
+        try connection.query(
+            Self.quarantineInsert,
+            [
+                SQLiteRecordStore.value(vaultID), .integer(Int64(bitPattern: entry.quarantineDigest)),
+                .integer(Int64(entry.storedLength)),
+            ] + Self.columns(entry))
     }
 
     public func holdsQuarantined(_ entry: SyncEntry, vaultID: UUID) throws -> Bool {

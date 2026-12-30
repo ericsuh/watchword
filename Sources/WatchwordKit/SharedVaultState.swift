@@ -11,6 +11,16 @@ struct VersionKey: Hashable, Sendable {
     var recordID: UUID
     var kind: UInt8
     var version: UInt64
+
+    init(recordID: UUID, kind: UInt8, version: UInt64) {
+        self.recordID = recordID
+        self.kind = kind
+        self.version = version
+    }
+
+    init(_ row: StoredRecord) {
+        self.init(recordID: row.recordID, kind: row.kind.rawValue, version: row.version)
+    }
 }
 
 /// What this device has seen of each device's stream in one shared vault: for every segment, the digest of the object

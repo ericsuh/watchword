@@ -36,13 +36,14 @@ public struct SharingAccount: Sendable {
         bundle.fingerprint.safetyNumber
     }
 
-    /// `store` is the device's record store (a test's hook over one); a fresh in-memory store by default.
+    /// `store` is the device's record store (a test's hook over one) and `syncState` its sync state store; fresh
+    /// in-memory ones by default.
     public static func make(
         over transport: any SyncTransport, directory: InMemoryKeyBundleDirectory, seed: UInt64,
         hygiene: HygieneSettings? = nil, configuration: SyncConfiguration? = nil, board: (any SharingBoard)? = nil,
-        store: (any RecordStore)? = nil
+        store: (any RecordStore)? = nil, syncState: (any SyncStateStore)? = nil
     ) async throws -> SharingAccount {
-        let syncState = InMemorySyncStateStore()
+        let syncState = syncState ?? InMemorySyncStateStore()
         let sync =
             configuration.map { SyncSettings(state: syncState, transport: transport, configuration: $0) }
             ?? SyncSettings(state: syncState, transport: transport)
@@ -131,11 +132,11 @@ public struct SharedVaultHousehold: Sendable {
 
     public func account(
         seed: UInt64, hygiene: HygieneSettings? = nil, configuration: SyncConfiguration? = nil,
-        store: (any RecordStore)? = nil
+        store: (any RecordStore)? = nil, syncState: (any SyncStateStore)? = nil
     ) async throws -> SharingAccount {
         try await SharingAccount.make(
             over: transport, directory: directory, seed: seed, hygiene: hygiene, configuration: configuration,
-            board: board, store: store)
+            board: board, store: store, syncState: syncState)
     }
 
     /// An owner with a new shared vault called `name`, and one member per role, each invited and joined.
