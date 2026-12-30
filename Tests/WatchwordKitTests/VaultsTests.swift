@@ -813,9 +813,13 @@ struct QuarantineIdentityTests {
             recordID: UUID(), kind: .item, keyID: UUID(), version: 2, device: UUID(), envelope: [2])
         try await state.quarantine(implausible, vaultID: work.id)
         try await state.quarantine(ordinary, vaultID: work.id)
+        let saved = try await a.session.save(login(work.id, title: "Payroll"))
+        let row = SyncEntry(try #require(try await a.store.record(RecordKey(recordID: saved.id, kind: .item))))
+        try await state.quarantine(row, vaultID: work.id)
         let kept = try await a.session.quarantine()
         #expect(kept.first { $0.entry == implausible }?.reason == .implausibleVersion)
         #expect(kept.first { $0.entry == ordinary }?.reason == .unmerged, "not shared, so not held aside by a judge")
+        #expect(kept.first { $0.entry == row }?.reason == .unmerged, "nor when the vault holds the same version")
     }
 
     @Test("every lock is signalled to those listening, whoever asked for it")

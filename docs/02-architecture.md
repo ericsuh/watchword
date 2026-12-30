@@ -625,6 +625,9 @@ validly signed segment), and acknowledgement and coverage values must be plausib
   migration to this table (schema version 3 of `sync.sqlite`) carries every row of the earlier one, whatever its rowid,
   a page at a time and in order, before that table is dropped (Z298), entries past the cap on one digest included: the
   cap is for what is added.
+- Every one of these caps is for what the log offers. A version that a shared vault's take-out removes from the record
+  store is under none but the store's on a digest, and not under that one if a device of this account wrote it or no
+  segment recorded here carried it (`SyncStateStore.quarantineTakenOut`; §8.10, Z299).
 - A version found in the log under this device's own name counts as published only if it is the row the device
   holds, and a deletion only if it is this device's own, pending or published at that stamp, never because no row is
   held (Z29, Z35, Z138); otherwise the row is published again.
@@ -2733,10 +2736,11 @@ written out against a hostile store. One sync pass, in this order:
    replay after it in the sync: a plan revokes and publishes, and waits at `.resealing` until a sync whose take-out
    finishes (V71). An owed removal never waits for such a plan (nothing is resealed while one is owed, so the plan
    completes first); a leave request does, and becomes a departure on this device only then (V75). A person's removal
-   or rotation (`removeMember`, `rotateVaultKey`) carries its plan out at once, reseal included, then syncs so what
-   it sealed again goes out and what its take-out took out is replayed; where an automatic sync began meanwhile, that
-   sync or the next does both, and the call reports the rotation rather than `syncInProgress`, which said it had failed
-   although it had gone through (V75).
+   or rotation (`removeMember`, `rotateVaultKey`) carries its plan out at once, reseal included, then syncs so what it
+   sealed again goes out and what its take-out took out is replayed; where an automatic sync began meanwhile, that sync
+   or the next does both, and the call reports the rotation rather than `syncInProgress`, which said it had failed
+   although it had gone through (V75). So does a reseal whose take-out stopped because what it judged against had moved
+   (§8.10): the plan stays at `.resealing` for the next sync, the call's own where it runs.
 
 Accepting an invitation passes the ledger the device already holds for that vault ID, if it ever held one
 (`continuing:`), and the owner it knows for it (`knownOwner:`).
@@ -3312,6 +3316,94 @@ sync, from the stream index and the vault's merged positions. The judge then giv
   what such a pass learns (a stream's account changing when an earlier segment arrives) can make a version stop
   counting that the pass's own take-out judged against the old index, and only a take-out removes it (Z120).
   An index refused on load is rebuilt by a replay before anything is taken out against it.
+- *Held aside before it is removed.* A take-out removes a row from the record store only if one of two things is so
+  (review finding Z299; PRD F7.6, F7.7). If a device of this account wrote the version, or no segment recorded here
+  carried it, the quarantine holds it. If another account's device wrote it and its stream carried it, the quarantine
+  holds it or this sync's report counts it as not kept. The first kind may be work nobody else has: this device's
+  unpublished edits and copies, or what an earlier ID of this installation wrote and never published, where the state
+  that named it is lost (§7.7). The quarantine's store refuses an entry whose digest names sixteen already (§7.5), and
+  `quarantine` answers `false` alike for a refusal and for an entry it holds already.
+  - *Why the account's own devices, whatever their streams carried.* The stream index names a version by its number, and
+    a device can use a number twice: a take-out puts a record back to a lower version, and after a relaunch the next
+    edits reach the published one's number again. So the index cannot say that the log holds the row. And no replay reads
+    a revoked device's stream, nor does a shared vault write a snapshot to hand its work on, so what the person's own
+    lost laptop published is offered again by nothing. The devices are those of this account's registry, revoked ones
+    and this installation's earlier IDs among them. With the registry or the sync state unreadable the take-out decides
+    nothing.
+  - *Held.* Kept through `quarantineTakenOut`, which has no cap to refuse by and returns with the entry held, or
+    throws. Then the row goes. For an item of this device's never published, `ownTakenOut` names the version. The
+    take-out judges every row first and saves all those names at once, before the first row goes, so that a process
+    that ends between two rows leaves none removed and not named. While the quarantine keeps the version, the deletions
+    wait for it (Z44, Z54, Z121), `removeLocalCopies` counts it (Z57) and the held-aside list shows it. That ends when
+    the person discards it.
+  - *A name whose row stays*, because the take-out stopped before it, holds nothing back by itself: the gate counts a
+    name only where the quarantine holds the version, and until then the row speaks for itself, and the take-out is
+    owed. The gate drops a name when neither a row nor an entry of the quarantine is its version, so one whose row
+    turned out to count goes once the row has moved on. It drops one more: a name whose version is the vault's row now,
+    where the row is the entry the quarantine holds, byte for byte and the only one of this device's under that name,
+    and where the signed sync state says that this device published exactly that stamp. The version was held aside just
+    before the take-out stopped, turned out to count and went out: everyone who reads the log has it, so a take-out
+    that removes the row while the gate reads loses nothing that is only here, as when it does not name a published
+    version itself. A later published stamp is no such sign: a number can be used twice. Only the name goes; the entry
+    stays until the person discards it. It reads the names, then the rows, then the quarantine, since a take-out (a
+    removal's or a rotation's) may run while it reads and holds a version aside before it removes the row; and it takes
+    names out of the set, never puts back the set it read.
+  - *Not held, because a store failed.* The take-out throws before the row goes. The version is still in the vault, the
+    take-out is owed, and the next sync runs it again (Z262).
+  - *Not removed, because what it was judged against has moved.* The rows are judged before the first goes, and another
+    call of the session (a removal, a rotation) can take in a membership record, or the person revoke a device,
+    meanwhile. A member whom that record lets write again would have lost every unpublished edit from the vault: held
+    aside and named, but brought back by no replay. So before each row is held aside, and again before it goes with
+    nothing suspended between the check and the start of the commit, the take-out compares the judged basis: the head,
+    and the revocations counting among the devices the judgements rest on (Z153; `requireJudgedStanding`). It asks
+    before it withdraws a pending deletion (Z57) too. If either moved it throws, as for a store that failed: the rows
+    left stay, the take-out is owed, the vault publishes nothing in that pass, and the next take-out judges every row
+    again. Only another such change stops that one, so it finishes. A rotation whose take-out stopped seals nothing
+    again until then (S59): its record is published and its plan kept, so it stands at `.resealing` and is not reported
+    as failing (V75). A row the person has edited since it was judged stops it in the same way, before the judged
+    version is held aside; the next one judges the edit. What was already under way is not called back: a commit that
+    has started removes its one row, which is then held aside whatever the new head says of it, as a row removed before
+    the change is. And a version held aside just before the change, whose row then stays, is in both places, and so is
+    one whose item the person edits, or a sync merges into, while it is being held aside. If it is this device's
+    unpublished work it holds the deletions until it has been published as it is (above), or the person discards it.
+    *Not covered:* where the item has been saved again before the gate next runs, by that edit or a later one, the row
+    is no longer the entry, and the deletions wait until the person discards it, although the later version, which
+    contains it, may have gone out. The held-aside list says of an entry that is the vault's row that the vault still
+    holds it (`QuarantineReason.heldAsideAndInVault`), and of one the row has moved on from what it says of any other.
+  - *Refused.* Only another account's version that its stream carried. The row goes all the same, and the take-out
+    notes it (`SharedVault.takenOutNotAdded`). As the sync reports, `SyncReport.quarantineFull` for a vault with a
+    judge is the number of versions so noted or named by the engine in any pass (`SyncReport.notKept`) that are kept
+    nowhere then (`versionsKeptNowhere`): not in the quarantine, not the vault's row, not an edit that row was made
+    knowing about. So each counts once, however many replays offer it and whether one does or not, and one refused and
+    then admitted does not count while its row is there: erased in the same sync, it does, as nothing is left to show
+    it. Two versions to which a device gave one number count as one, as they have one name. What cannot be read leaves
+    a version counted. Not every replay offers it: a revoked device's stream is not read, an account whose work cannot
+    count is passed over, and so is a segment under a key that only a losing branch named, and the log's objects may be
+    gone. The version is missing from the held-aside list here. Where a replay reads its stream, it is in the vault
+    again once its author may write. The note is in memory: a process that ends before the sync reports loses the
+    count, never what the first kind keeps.
+
+  Another member's revoked device is on the refused side, though no replay offers its versions again. A member can craft
+  any number of versions that share a digest, have each device merge them, revoke the device that wrote them and be
+  removed; with no cap each such device compares every one with every other. The refusal is reported, as every version
+  the caps leave out is.
+
+  *Cost.* What has no cap makes a lookup under its digest read one more row. This account's rows are sealed by its own
+  devices, so crafting them takes one of those, unlocked: a stolen one can, until it is revoked, and what it had
+  published by then has no cap either. The rows that no recorded segment carried are not all this account's: a member's
+  are among them once the index was rebuilt without a revoked device's stream (`forget(stream:)` for one listed twice
+  does the same), and so are those known only from a snapshot the owner wrote before the vault was shared. A member can
+  have crafted those. Rows crafted to share a digest cost the take-out the square of their number: about 1 second for
+  2,500 rows, 3 for 5,000 and 11 for 10,000 (a debug build on Linux). They leave the vault with it, so no later
+  take-out pays that again; but they stay in the quarantine until the person discards them, and each version offered
+  under that digest later, at each replay that offers it, is compared with all of them. That is accepted, since for
+  such a row nothing says that the log holds it, or, for this account's, nothing says so reliably.
+
+  The names cost one signature and one row in the sharing store, however many they are. For that every row is judged
+  before the first goes, which is what the checks above are for: they cost one read of the row, and no signature.
+  Leaving a refused row in the vault instead, with the take-out owed, was rejected: by crafting such versions a removed
+  member could keep late writes in every such vault, given to AutoFill, with the vault publishing nothing and the
+  device's deletions held (Z268, Z270) until the person had discarded entries sixteen at a time.
 
 **The vault's description** (§8.7, "Who may name the vault"). The judge asks more of a `vaultMetadata` version than of
 an item's, and the three properties above carry over:

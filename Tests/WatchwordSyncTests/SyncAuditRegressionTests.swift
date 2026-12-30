@@ -130,6 +130,7 @@ struct SyncAuditRegressionTests {
             configuration: shared, judge: judge)
         let report = try await engine.sync()
         #expect(report.heldAside.count == 200 && report.quarantineFull == 140)
+        #expect(report.notKept.values.reduce(0) { $0 + $1.count } == 140, "counted, and not named")
         let kept = await state.quarantined(vaultID: Household.vault)
         #expect(kept.count == 60)
         let replayed = try await engine.sync(reconcile: true)

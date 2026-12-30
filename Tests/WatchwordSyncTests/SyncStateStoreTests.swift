@@ -493,6 +493,27 @@ struct SyncStateStoreContractTests {
         #expect(try await store.quarantined(vaultID: SyncFixtures.vault) == Array(crafted[..<3]) + Array(crafted[4...]))
     }
 
+    /// Review finding Z299: what a take-out keeps is refused by no cap, the SQLite store's on a digest included, and is
+    /// kept once.
+    @Test("what a take-out removes is held, once, though its digest is crowded", arguments: StateStoreKind.allCases)
+    func takenOutUnderACrowdedDigest(_ kind: StateStoreKind) async throws {
+        let store = try kind.make()
+        let crafted = CrowdedDigestFixtures.entries(SyncFixtures.entry(4), count: 18)
+        try #require(Set(crafted).count == 18 && Set(crafted.map(\.quarantineDigest)).count == 1)
+        for entry in crafted.prefix(16) { try await store.quarantine(entry, vaultID: SyncFixtures.vault) }
+        for entry in crafted[16...] + [crafted[0], crafted[17]] {
+            try await store.quarantineTakenOut(entry, vaultID: SyncFixtures.vault)
+            #expect(try await store.holdsQuarantined(entry, vaultID: SyncFixtures.vault))
+        }
+        #expect(try await store.quarantined(vaultID: SyncFixtures.vault) == crafted)
+        let bytes = crafted.reduce(0) { $0 + $1.storedLength }
+        #expect(
+            try await store.quarantineUsage(vaultID: SyncFixtures.vault).devices
+                == [SyncFixtures.deviceA: .init(entries: 18, bytes: bytes)])
+        try await store.discardQuarantined([crafted[17]], vaultID: SyncFixtures.vault)
+        #expect(try await store.quarantined(vaultID: SyncFixtures.vault) == Array(crafted.prefix(17)))
+    }
+
     @Test("eraseAll removes everything", arguments: StateStoreKind.allCases)
     func erase(_ kind: StateStoreKind) async throws {
         let store = try kind.make()

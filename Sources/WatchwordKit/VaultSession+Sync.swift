@@ -448,6 +448,16 @@ extension VaultSession {
                 if held { report.publishingHeldForCarry.insert(vaultID) }
             }
         }
+        // In a shared vault, what the passes and the take-outs could not keep is counted by version, and only what is
+        // kept nowhere now (§8.10, Z299): each replay offers the whole log again.
+        for vaultID in Array(report.vaults.keys) {
+            guard let notAdded = sharing.vaults[vaultID]?.takenOutNotAdded else { continue }
+            sharing.vaults[vaultID]?.takenOutNotAdded = [:]
+            let named = (report.vaults[vaultID]?.notKept ?? [:]).merging(notAdded) { $0.union($1) }
+            let notKept = await versionsKeptNowhere(named, in: vaultID)
+            report.vaults[vaultID]?.notKept = notKept
+            report.vaults[vaultID]?.quarantineFull = notKept.values.reduce(0) { $0 + $1.count }
+        }
         report.sharing = sharingReports
         // What the merges changed is shown to the hygiene engine now, not only at its next query (§13.8).
         try? await reconcileHygiene()
@@ -601,6 +611,8 @@ extension VaultSession {
         } catch {
             return true
         }
+        // The names of what a take-out held aside, as they are before the rows and the quarantine are listed (below).
+        let named = sharing.vaults[vaultID]?.ownTakenOut ?? []
         // Rows that cannot be listed hold, as a state that cannot be read does (review of round 21, Z246): read as
         // none, an edit of this device's that no sync has sent (a move's copy among them) held nothing back.
         let rows: [StoredRecord]
@@ -647,16 +659,30 @@ extension VaultSession {
             sharing.vaults[vaultID]?.ownTakenOutComplete = true
             sharing.vaults[vaultID]?.indexChanged = true
         }
-        var kept: Set<VersionKey> = []
-        for entry in own {
-            let version = VersionKey(recordID: entry.recordID, kind: entry.kind.rawValue, version: entry.version)
-            if vault.ownTakenOut.contains(version) { kept.insert(version) }
+        // A name goes once nothing here is its version: no row, and then no entry of the quarantine. In that order, and
+        // the set read before both, because a take-out may run while either is listed (a person's removal or rotation)
+        // and holds a version aside before it removes the row (Z299). For the same reason the set is never assigned:
+        // what was named since stays, and holds.
+        let held = Dictionary(grouping: own) {
+            VersionKey(recordID: $0.recordID, kind: $0.kind.rawValue, version: $0.version)
         }
-        if kept != vault.ownTakenOut {
-            sharing.vaults[vaultID]?.ownTakenOut = kept
+        let absent = named.subtracting(held.keys)
+        // Nor does one hold whose version is the vault's row after all and has gone out: held aside just before the
+        // take-out stopped (`requireJudgedStanding`), it is in both places. Only where the row is every entry of this
+        // device's under the name, and the signed state says that exactly this stamp was published, never a later one:
+        // a device can use a number twice. A take-out that removes the row meanwhile takes out what everyone who reads
+        // the log has. The entry stays for the person (§8.10, Z299).
+        let sent = rows.filter { row in
+            named.contains(VersionKey(row)) && state?.published[row.key] == RecordStamp(row)
+                && held[VersionKey(row)]?.allSatisfy { $0 == SyncEntry(row) } ?? false
+        }.map(VersionKey.init)
+        let gone = absent.subtracting(rows.map(VersionKey.init)).union(sent)
+        if !gone.isEmpty {
+            sharing.vaults[vaultID]?.ownTakenOut.subtract(gone)
             sharing.vaults[vaultID]?.indexChanged = true
         }
-        return !kept.isEmpty
+        // A name whose row was still in the vault was judged with the rows above.
+        return !(sharing.vaults[vaultID]?.ownTakenOut ?? []).isSubset(of: absent)
     }
 
     /// Remembers what `report`'s download found a vault with a judge does not merge past for their copies
@@ -710,6 +736,7 @@ extension VaultSession {
         total.ownStreamSteppedOver = [total.ownStreamSteppedOver, first.ownStreamSteppedOver].compactMap { $0 }.min()
         total.ownStreamUnverified = total.ownStreamUnverified ?? first.ownStreamUnverified
         total.quarantineFull += first.quarantineFull
+        total.notKept.merge(first.notKept) { $0.union($1) }
         return total
     }
 
@@ -804,8 +831,12 @@ extension VaultSession {
                 var reason: QuarantineReason =
                     implausible ? .implausibleVersion : shared ? .heldAside : .unmerged
                 // Told from the store as it is now, like the others: the ID is another vault's record's (Z22).
-                if let holder = try await store.record(entry.key), holder.vaultID != vaultID {
-                    reason = .recordInAnotherVault
+                if let holder = try await store.record(entry.key) {
+                    if holder.vaultID != vaultID {
+                        reason = .recordInAnotherVault
+                    } else if reason == .heldAside, SyncEntry(holder) == entry {
+                        reason = .heldAsideAndInVault
+                    }
                 }
                 versions.append(QuarantinedVersion(vaultID: vaultID, entry: entry, reason: reason))
             }
@@ -1265,6 +1296,10 @@ struct AuthenticatedSyncState: SyncStateStore {
         try await base.quarantine(entry, vaultID: vaultID)
     }
 
+    func quarantineTakenOut(_ entry: SyncEntry, vaultID: UUID) async throws {
+        try await base.quarantineTakenOut(entry, vaultID: vaultID)
+    }
+
     func holdsQuarantined(_ entry: SyncEntry, vaultID: UUID) async throws -> Bool {
         try await base.holdsQuarantined(entry, vaultID: vaultID)
     }
@@ -1408,6 +1443,9 @@ public enum QuarantineReason: Sendable, Hashable {
     case implausibleVersion
     /// In a shared vault: held aside by the write judge, as carrying work that does not count (§8.7).
     case heldAside
+    /// Held aside in a shared vault, and the vault's row all the same: the take-out stopped before it removed the
+    /// version, or the version counts again since (§8.10, Z299).
+    case heldAsideAndInVault
     /// Its merge with the local version could not be sealed (Y37), or it is no longer implausible as the vault has
     /// caught up with it.
     case unmerged
@@ -1532,10 +1570,11 @@ public struct AccountSyncReport: Sendable, Equatable {
     /// it changes anything, Z274, so a sharing store that refuses writes fails it, closed): their replay waits, and no
     /// vault's deletions went out in this sync, after what the take-out may have put aside of this device's own
     /// (Z262). Not `deletionsHeldBack`, whose wording (something moved has not reached the other devices) would be
-    /// untrue here. Tried again at the next sync; nothing a member or the sync storage writes can make a take-out
-    /// throw. Those where nothing of this device's was published in this sync are also in
-    /// `takeOutUnfinishedSentNothing`; in the others, a first pass that was not owed may have published before the
-    /// replay's take-out failed (Z273, Z279).
+    /// untrue here. Tried again at the next sync. Also where another call of this session took in a membership record
+    /// or a revocation that changes what counts, or the person edited one of the rows, while the take-out ran (Z299):
+    /// nothing else that a member or the sync storage writes can stop one. Those where nothing of this device's was
+    /// published in this sync are also in `takeOutUnfinishedSentNothing`; in the others, a first pass that was not
+    /// owed may have published before the replay's take-out failed (Z273, Z279).
     public var takeOutUnfinished: Set<UUID> = []
     /// Of `takeOutUnfinished`, the vaults where no pass of this sync ran publishing, first pass or replay (an owed
     /// pass publishes nothing, Z270, Z276): nothing of this device's was published there in this sync, so its changes
@@ -1597,6 +1636,7 @@ public struct AccountSyncReport: Sendable, Equatable {
             total.ownStreamExhausted = total.ownStreamExhausted || report.ownStreamExhausted
             total.ownStreamUnverified = total.ownStreamUnverified ?? report.ownStreamUnverified
             total.quarantineFull += report.quarantineFull
+            total.notKept.merge(report.notKept) { $0.union($1) }
         }
         return total
     }

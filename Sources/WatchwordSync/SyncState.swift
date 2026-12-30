@@ -323,10 +323,16 @@ public protocol SyncStateStore: Sendable {
     /// held aside in a shared vault, or named like another vault's record (Z22). Never discarded by sync; only the
     /// person, explicitly, may discard them (PRD F7.7). Each entry is kept once: returns whether it was added, by a
     /// lookup that does not read what the quarantine already holds (review finding Z27). The engine holds the
-    /// quarantine to its caps before it calls this (`SyncConfiguration.maximumQuarantinedEntries`); the session's own
-    /// use, for a local version it takes out, is not capped.
+    /// quarantine to its caps before it calls this (`SyncConfiguration.maximumQuarantinedEntries`). A store may have a
+    /// cap of its own and refuse the entry (the SQLite store's on one digest, Z39): that is `false` too, and only
+    /// `holdsQuarantined` tells it from an entry held already (Z141). So never remove the last copy of a version on the
+    /// strength of this call.
     @discardableResult
     func quarantine(_ entry: SyncEntry, vaultID: UUID) async throws -> Bool
+    /// Keeps aside a version that a take-out is about to remove from the record store and that nothing may offer again
+    /// (docs/02-architecture.md §8.10, review finding Z299): under no cap, the store's own included. Returns with the
+    /// entry held, once, or throws.
+    func quarantineTakenOut(_ entry: SyncEntry, vaultID: UUID) async throws
     func quarantined(vaultID: UUID) async throws -> [SyncEntry]
     func discardQuarantined(_ entries: [SyncEntry], vaultID: UUID) async throws
     /// Whether the vault's quarantine holds exactly this entry, by the same lookup.
@@ -405,6 +411,11 @@ public actor InMemorySyncStateStore: SyncStateStore {
         guard quarantinedIndex[vaultID, default: []].insert(entry).inserted else { return false }
         quarantinedEntries[vaultID, default: []].append(entry)
         return true
+    }
+
+    /// This store refuses nothing, so what `quarantine` answers says only whether the entry was held already.
+    public func quarantineTakenOut(_ entry: SyncEntry, vaultID: UUID) {
+        quarantine(entry, vaultID: vaultID)
     }
 
     public func quarantined(vaultID: UUID) -> [SyncEntry] {

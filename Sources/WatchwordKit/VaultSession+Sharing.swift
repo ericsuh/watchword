@@ -39,6 +39,9 @@ struct SharedVault: Sendable {
     /// shows that nothing of this device's can be missing from it.
     var ownTakenOut: Set<VersionKey> = []
     var ownTakenOutComplete = true
+    /// The versions a take-out removed that the quarantine did not add, refused or held already, until a sync's report
+    /// has counted those kept nowhere (docs/02-architecture.md §8.10, review finding Z299). In memory.
+    var takenOutNotAdded: [RecordKey: Set<RecordStamp>] = [:]
 }
 
 /// An account's device registry as one vault's chain anchors it: the account, and the signing key that chain lists
@@ -1342,7 +1345,13 @@ extension VaultSession {
                 try await ingestMembership(vaultID)
                 guard try sharedVault(vaultID).ledger.status(of: plan.proposal) == .adopted else { break steps }
                 try await fetchCurrentKey(vaultID)
-                _ = try await resealSharedVault(vaultID)
+                do {
+                    _ = try await resealSharedVault(vaultID)
+                } catch is JudgedStandingMoved {
+                    // What the reseal's take-out (S59) judged against moved under it, so it stopped, owed, and nothing
+                    // was sealed again. The record is published and the plan saved: the rotation has not failed, and
+                    // the next sync goes on from `.resealing` (V75, Z299).
+                }
             }
         }
         try await ingestMembership(vaultID)

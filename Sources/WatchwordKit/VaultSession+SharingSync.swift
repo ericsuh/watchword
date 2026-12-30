@@ -1662,6 +1662,14 @@ extension VaultSession {
         // published it yet, and which the carry writes as this device's (review of round 13, M2). Taken out, it would
         // sit in the quarantine where nothing carries it.
         let restored = state?.restoredUnpublished ?? [:]
+        // Every device of this account, revoked ones and this installation's earlier IDs included: what they wrote is
+        // held aside whatever the index says of it (§8.10, Z299). A registry that cannot be read throws, as above.
+        guard let record = try await loadAccount() else { throw VaultError.noAccount }
+        let ownView = try await registry(record)
+        let ownDevices = Set(ownView.state.devices.keys).union(ownView.state.revoked.keys)
+        // What the rows are judged against, with `head`: a change of either since stops the take-out where it stands
+        // (`requireJudgedStanding`).
+        let revoked = revokedDevices(in: vaultID, ownView: ownView, account: record)
         // Unsettled, and saved so, before the first row is taken out (review of round 25, Z274): a take-out that throws
         // after that leaves rows out of the vault that only a replay rebuilds, and `takeOutsOwed`, which asks for one,
         // is in memory. With the judged head kept, a relaunch after the basis came back to it found nothing to take
@@ -1672,25 +1680,55 @@ extension VaultSession {
         // before the sync does: the sync's after-logs pass saves the vault too, so it is argued by reading.
         var unsettled = false
         for kind in [EnvelopeKind.item, .vaultMetadata, .scanStatus] {
+            var out: [StoredRecord] = []
             for row in try await store.records(in: vaultID, kind: kind) where restored[row.key]?.device != row.deviceID
             {
-                guard !(try await judgeAdmits(row)) else { continue }
-                // An item of this device's own that nobody else has is remembered as such, signed, in a row that
-                // outlives the index: a deletion in another vault may be waiting for it (Z44, Z54, Z121).
-                if kind == .item, row.deviceID == ownDevice,
-                    !(published[row.key].map { $0 >= RecordStamp(row) } ?? false)
+                if !(try await judgeAdmits(row)) { out.append(row) }
+            }
+            guard !out.isEmpty else { continue }
+            // An item of this device's own that nobody else has is remembered as such, signed, in a row that outlives
+            // the index: a deletion in another vault may be waiting for it (Z44, Z54, Z121). All of them at once, saved
+            // with the vault before the first row goes: with one removed and not named, a relaunch let the deletion go
+            // out (Z299). A save that throws leaves every row; a name whose row stays holds nothing back
+            // (`holdsUnpublishedWork`).
+            for row in out where kind == .item && row.deviceID == ownDevice {
+                if let sent = published[row.key], sent >= RecordStamp(row) { continue }
+                sharing.vaults[vaultID]?.ownTakenOut.insert(VersionKey(row))
+                sharing.vaults[vaultID]?.indexChanged = true
+            }
+            if !unsettled {
+                try await saveJudgementUnsettled(vaultID)
+                unsettled = true
+            }
+            for row in out {
+                // Asked before the version is held aside as well as before it goes, so that a row that stays is not
+                // also shown as held aside; nor is one the person has edited since it was judged, which the commit
+                // below would refuse.
+                guard try await store.record(row.key) == row else {
+                    throw RecordStoreError.versionConflict(recordID: row.recordID)
+                }
+                let before = try await registry(record)
+                try requireJudgedStanding(vaultID, head: head, revoked: revoked, now: before, record)
+                // Held aside, or this throws and the row stays (§8.10, Z299): what a device of this account wrote,
+                // since the index names a version by a number a device can use twice, and no replay reads a revoked
+                // device's stream; and what no segment recorded here carried, which nothing says the log holds (an
+                // earlier ID's unpublished work, a row known only from the owner's snapshot from before sharing). Of
+                // any other the store may refuse one (a crowded digest, Z141): it goes, and the sync counts it unless
+                // the quarantine holds it, which the store's answer does not tell apart.
+                let entry = SyncEntry(row)
+                var added = true
+                if ownDevices.contains(row.deviceID) || vault.index.firstCarrier[row.deviceID]?[VersionKey(row)] == nil
                 {
-                    sharing.vaults[vaultID]?.ownTakenOut.insert(
-                        VersionKey(recordID: row.recordID, kind: kind.rawValue, version: row.version))
-                    sharing.vaults[vaultID]?.indexChanged = true
+                    try await syncSettings.state.quarantineTakenOut(entry, vaultID: vaultID)
+                } else {
+                    added = try await syncSettings.state.quarantine(entry, vaultID: vaultID)
                 }
-                if !unsettled {
-                    try await saveJudgementUnsettled(vaultID)
-                    unsettled = true
-                }
-                try await syncSettings.state.quarantine(SyncEntry(row), vaultID: vaultID)
-                // The engine's store, not the session's writer: this is not a deletion to publish.
+                // Nothing suspends between this check and the start of the commit. The engine's store, not the session's
+                // writer: this is not a deletion to publish.
+                let view = try await registry(record)
+                try requireJudgedStanding(vaultID, head: head, revoked: revoked, now: view, record)
                 try await store.commit(StoreChange(conditionalDeletions: [row]))
+                if !added { sharing.vaults[vaultID]?.takenOutNotAdded[row.key, default: []].insert(entry.stamp) }
                 // Not deleted, to be rebuilt by the replay: the hygiene engine keeps what it knows of it (S47).
                 if kind == .item { hygieneRuntime?.takenOut.insert(row.recordID) }
             }
@@ -1706,6 +1744,8 @@ extension VaultSession {
                 let pending = try await syncSettings.state.pendingDeletions(vaultID: vaultID)
                 if !pending.isEmpty {
                     if !unsettled { try await saveJudgementUnsettled(vaultID) }
+                    let view = try await registry(record)
+                    try requireJudgedStanding(vaultID, head: head, revoked: revoked, now: view, record)
                     try await syncSettings.state.removePendingDeletions(pending.mapValues(\.stamp), vaultID: vaultID)
                 }
             }
@@ -1717,12 +1757,56 @@ extension VaultSession {
         takeOutsOwed.remove(vaultID)
     }
 
+    /// What a take-out judged its rows against has changed before it removed them (`requireJudgedStanding`).
+    struct JudgedStandingMoved: Error {}
+
+    /// Throws unless `vaultID` stands as when a take-out judged its rows: on the membership `head`, and with the same
+    /// revocations counting among the devices the judgements rest on (`judgedBasis`). Another call may take in a
+    /// record while the take-out suspends, and a member let write again by it would have had every unpublished edit
+    /// left in the vault taken out, which no replay brings back (§8.10, Z299). The take-out stays owed, and the next
+    /// one judges again. Not `async`, so that a caller can act on the answer before anything else runs here.
+    private func requireJudgedStanding(
+        _ vaultID: UUID, head: [UInt8], revoked: Set<UUID>, now ownView: RegistryView, _ account: AccountRecord
+    ) throws {
+        guard let vault = sharing.vaults[vaultID] else { throw JudgedStandingMoved() }
+        let counted = revokedDevices(in: vaultID, ownView: ownView, account: account)
+        guard
+            Self.judgedBasis(head: vault.ledger.state.hash.bytes, index: vault.index, counted: counted)
+                == Self.judgedBasis(head: head, index: vault.index, counted: revoked)
+        else { throw JudgedStandingMoved() }
+    }
+
     /// The vault's judged head set to `nil` and the vault saved (review of round 25, Z274): a take-out about to change
     /// what the vault holds writes down first that a replay is owed, as `requestReplay` does (S41).
     private func saveJudgementUnsettled(_ vaultID: UUID) async throws {
         sharing.vaults[vaultID]?.index.judgedHead = nil
         sharing.vaults[vaultID]?.indexChanged = true
         try await saveSharedVault(vaultID)
+    }
+
+    /// Of the versions of a shared vault that a sync's passes named as not kept, those kept nowhere as it reports
+    /// (docs/02-architecture.md §8.10, review finding Z299), each once however many replays offered it: not one that
+    /// the quarantine holds by now, nor one that is the vault's row of the record or an edit that row was made knowing
+    /// about. What cannot be read leaves a version counted.
+    func versionsKeptNowhere(_ named: [RecordKey: Set<RecordStamp>], in vaultID: UUID) async
+        -> [RecordKey: Set<RecordStamp>]
+    {
+        guard !named.isEmpty else { return named }
+        var left = named
+        for entry in (try? await syncSettings?.state.quarantined(vaultID: vaultID)) ?? [] {
+            left[entry.key]?.remove(entry.stamp)
+        }
+        for (key, stamps) in left where !stamps.isEmpty {
+            guard let row = try? await store.record(key), row.vaultID == vaultID else { continue }
+            var known = VersionVector()
+            if key.kind == .item, let keys, let item = try? openItem(row, keys: keys) {
+                known = ItemMerge.effectiveClock(item, origin: Self.origin(row))
+            }
+            left[key] = stamps.filter { stamp in
+                stamp != RecordStamp(row) && (stamp.deleted || stamp.version > known.entries[stamp.device] ?? 0)
+            }
+        }
+        return left.filter { !$0.value.isEmpty }
     }
 
     // MARK: - Taking a write cut
