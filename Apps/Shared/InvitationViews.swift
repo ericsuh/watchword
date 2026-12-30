@@ -8,13 +8,22 @@ import WatchwordSharing
 /// pinned. The full vault sharing code (sixty digits) is the fallback for two people who cannot be together. Thin: every
 /// decision is `InvitationModel`'s and the session's.
 struct InviteView: View {
+    let vaultID: UUID
+    let context: ScreenContext
+
+    var body: some View {
+        MadeOnce {
+            InvitationModel(vaultID: vaultID, context: context)
+        } content: {
+            InviteForm(model: $0)
+        }
+    }
+}
+
+private struct InviteForm: View {
     @Environment(AppModel.self) private var app
     @Environment(\.dismiss) private var dismiss
-    @State private var model: InvitationModel
-
-    init(vaultID: UUID, context: ScreenContext) {
-        _model = State(initialValue: InvitationModel(vaultID: vaultID, context: context))
-    }
+    @Bindable var model: InvitationModel
 
     var body: some View {
         Form {
@@ -338,17 +347,25 @@ struct InviteView: View {
 /// out (or scan their screen), read back this device's six digits, type theirs, and join once their invitation
 /// arrives. The fallback: paste an invitation and type the owner's full vault sharing code.
 struct AcceptInvitationView: View {
+    let context: ScreenContext
+
+    var body: some View {
+        MadeOnce {
+            AcceptInvitationModel(context: context)
+        } content: {
+            AcceptInvitationForm(model: $0)
+        }
+    }
+}
+
+private struct AcceptInvitationForm: View {
     @Environment(AppModel.self) private var app
     @Environment(\.dismiss) private var dismiss
-    @State private var model: AcceptInvitationModel
+    @Bindable var model: AcceptInvitationModel
     #if DEBUG
         /// The household member's QR code while it shares, for the scanner stand-in.
         @State private var uiTestPayload: String?
     #endif
-
-    init(context: ScreenContext) {
-        _model = State(initialValue: AcceptInvitationModel(context: context))
-    }
 
     var body: some View {
         Form {
@@ -649,13 +666,23 @@ struct AcceptInvitationView: View {
 /// Checking a member of a shared vault with a vault sharing code session (ADR 0010), from the member list: for a
 /// member not yet verified by this device, or one whose keys changed. Only that member may answer.
 struct MemberVerificationView: View {
+    let vaultID: UUID
+    let memberID: UUID
+    let context: ScreenContext
+
+    var body: some View {
+        MadeOnce {
+            MemberVerificationModel(vaultID: vaultID, memberID: memberID, context: context)
+        } content: {
+            MemberVerificationForm(model: $0)
+        }
+    }
+}
+
+private struct MemberVerificationForm: View {
     @Environment(AppModel.self) private var app
     @Environment(\.dismiss) private var dismiss
-    @State private var model: MemberVerificationModel
-
-    init(vaultID: UUID, memberID: UUID, context: ScreenContext) {
-        _model = State(initialValue: MemberVerificationModel(vaultID: vaultID, memberID: memberID, context: context))
-    }
+    @Bindable var model: MemberVerificationModel
 
     var body: some View {
         Form {

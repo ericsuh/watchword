@@ -3,7 +3,7 @@
 Usage: python3 -I -B stall-recorder.py record <xcodebuild output> <iOS.stalls.txt> <simulator> <app:test's process ID>
        python3 -I -B stall-recorder.py show <platform> <iOS.stalls.txt>
 
-The rule, and what was measured, are in docs/04-test-plan.md §5, "Open: a pause with another cause". app:test runs
+The rule, and what was measured, are in docs/04-test-plan.md §5, "A pause records itself". app:test runs
 `record` beside xcodebuild, stops it with SIGTERM, and runs `show`.
 
 A look is one `stat` of the log. A pause is the log not growing, and only its growing ends it. Once one has lasted each

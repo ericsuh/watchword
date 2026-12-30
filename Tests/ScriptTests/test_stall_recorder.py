@@ -1,5 +1,5 @@
 """The stall recorder (mise-tasks/app/stall-recorder.py) and app:test's running of it: what it records of a pause of the
-iOS UI tests, and that it only observes (docs/04-test-plan.md §5, "Open: a pause with another cause").
+iOS UI tests, and that it only observes (docs/04-test-plan.md §5, "A pause records itself").
 
 `Pauses` is given made-up looks, and `Recorder` a clock and commands of the test's own, so nothing here waits for time
 to pass. The task runs with stand-ins for xcodebuild and the Mac's tools, which wait for one another. That macOS's `ps`

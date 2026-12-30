@@ -89,22 +89,30 @@ struct VaultsView: View {
 /// One vault: its name, and who it is shared with and how (PRD F2.1, F4.1–F4.5). Everything offered here is
 /// checked again by the session; a read-only vault, including one gone on in a later format, offers no change at all.
 struct VaultDetailView: View {
+    let vaultID: UUID
+    let vaults: VaultsModel
+    let context: ScreenContext
+
+    var body: some View {
+        MadeOnce {
+            SharedVaultModel(vaultID: vaultID, context: context)
+        } content: {
+            VaultDetailForm(vaults: vaults, model: $0, context: context)
+        }
+    }
+}
+
+private struct VaultDetailForm: View {
     @Environment(AppModel.self) private var app
     let vaults: VaultsModel
-    @State private var model: SharedVaultModel
+    let model: SharedVaultModel
+    let context: ScreenContext
     @State private var renaming = false
     @State private var confirmingShare = false
     @State private var confirmingLeave = false
     @State private var confirmingRemoveCopies = false
     @State private var removing: MemberRow?
     @State private var checking: MemberRow?
-    private let context: ScreenContext
-
-    init(vaultID: UUID, vaults: VaultsModel, context: ScreenContext) {
-        self.vaults = vaults
-        self.context = context
-        _model = State(initialValue: SharedVaultModel(vaultID: vaultID, context: context))
-    }
 
     private var row: VaultRow? { vaults.row(model.vaultID) }
 
@@ -175,9 +183,14 @@ struct VaultDetailView: View {
                 "You become its owner. Nobody else can see it until you invite them, and you check a vault sharing "
                     + "code with each person when you do.")
         }
+        // The screen alone, with no modifier of its own: a closure made here would make what is pushed a new value at
+        // every redraw (docs/02-architecture.md §15).
         .navigationDestination(item: $checking) { member in
             MemberVerificationView(vaultID: model.vaultID, memberID: member.id, context: context)
-                .onDisappear { Task { await model.load() } }
+        }
+        // Back from checking a member: the list says who is verified.
+        .onChange(of: checking) { _, member in
+            if member == nil { Task { await model.load() } }
         }
         .confirmationDialog("Leave this vault?", isPresented: $confirmingLeave, titleVisibility: .visible) {
             Button("Leave", role: .destructive) { Task { await model.leave() } }
