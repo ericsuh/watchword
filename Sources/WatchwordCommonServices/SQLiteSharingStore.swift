@@ -19,23 +19,12 @@ public final class SQLiteSharingStore: SharingStateStore, VerifiedContactStore {
 
     private let connection: SQLiteConnection
 
-    public init(url: URL) throws {
-        try FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let directory = URL(
-            fileURLWithPath: try SQLiteRecordStore.resolvingSymlinks(url.deletingLastPathComponent().path),
-            isDirectory: true)
-        let url = directory.appendingPathComponent(url.lastPathComponent, isDirectory: false)
+    /// Opens or creates the store at `url`, its files protected as the record store's are.
+    public init(url: URL, attributes: any FileAttributePolicy) throws {
+        let url = try VaultDatabaseFiles.prepareDirectory(of: url, attributes: attributes)
         connection = try SQLiteConnection(path: url.path)
         try migrate()
-        #if os(iOS) || os(watchOS) || os(visionOS)
-            let protection: [FileAttributeKey: Any] = [
-                .protectionKey: FileProtectionType.completeUntilFirstUserAuthentication
-            ]
-            for suffix in ["", "-wal", "-shm"] where FileManager.default.fileExists(atPath: url.path + suffix) {
-                try FileManager.default.setAttributes(protection, ofItemAtPath: url.path + suffix)
-            }
-        #endif
+        try VaultDatabaseFiles.protectExistingFiles(of: url, attributes: attributes)
     }
 
     static let stateTable = """

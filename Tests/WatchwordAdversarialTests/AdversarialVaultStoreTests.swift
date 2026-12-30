@@ -3,6 +3,7 @@ import SecureMemory
 import Testing
 import WatchwordCrypto
 import WatchwordEnvelope
+import WatchwordLinuxServices
 import WatchwordModel
 import WatchwordStore
 import WatchwordTestSupport
@@ -34,7 +35,7 @@ struct AdversarialVaultStoreTests {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("watchword-adversarial-\(UUID().uuidString)")
             .appendingPathComponent("Watchword.sqlite")
-        let vault = TestVault(store: try SQLiteRecordStore(url: url))
+        let vault = TestVault(store: try SQLiteRecordStore(url: url, attributes: NoFileAttributePolicy()))
         try await vault.createAccount()
         let vaultID = try #require(await vault.session.personalVaultID)
         let first = try await vault.session.save(
@@ -286,7 +287,9 @@ struct AdversarialVaultStoreTests {
     func plantedSchema(_ sql: String) async throws {
         let f = try await Self.fixture()
         try f.raw.execute(sql)
-        #expect(throws: RecordStoreError.self) { _ = try SQLiteRecordStore(url: f.url) }
+        #expect(throws: RecordStoreError.self) {
+            _ = try SQLiteRecordStore(url: f.url, attributes: NoFileAttributePolicy())
+        }
         // And as the AutoFill extension opens it, to which a trigger does nothing but a view or a table could answer.
         #expect(throws: RecordStoreError.self) { _ = try SQLiteRecordStore(readingExisting: f.url) }
     }
@@ -332,10 +335,12 @@ struct AdversarialVaultStoreTests {
             "ww-link-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let target = directory.appendingPathComponent("elsewhere.sqlite")
-        _ = try SQLiteRecordStore(url: target)
+        _ = try SQLiteRecordStore(url: target, attributes: NoFileAttributePolicy())
         let link = directory.appendingPathComponent("Watchword.sqlite")
         try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
-        #expect(throws: SQLiteConnection.Failure.self) { _ = try SQLiteRecordStore(url: link) }
+        #expect(throws: SQLiteConnection.Failure.self) {
+            _ = try SQLiteRecordStore(url: link, attributes: NoFileAttributePolicy())
+        }
     }
 
     /// Threat: an over-broad scope (PRD F11.2). A scope of `com` or `github.io` would make this item the top match on

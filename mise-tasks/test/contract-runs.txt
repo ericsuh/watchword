@@ -18,3 +18,7 @@ darwin: run SyncTransport CloudKitTransport
 darwin: contract-declared: SyncTransport CloudKitTransport heldCopies unmet: a record name is unique in its zone, so there is never a second copy to hand over
 any: run BandTransport InMemoryBandTransport
 any: run BandTransport HostileBandTransport
+any: run FileAttributePolicy NoFileAttributePolicy
+any: run FileAttributePolicy RecordingFileAttributePolicy
+darwin: run FileAttributePolicy AppleFileAttributePolicy
+darwin: contract-declared: FileAttributePolicy AppleFileAttributePolicy classReadsBack manual: file-protection

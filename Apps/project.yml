@@ -46,8 +46,6 @@ targetTemplates:
       - package: Watchword
         product: WatchwordAppleServices
       - package: Watchword
-        product: WatchwordCommonServices
-      - package: Watchword
         product: WatchwordStore
       - package: Watchword
         product: WatchwordSync

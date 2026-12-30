@@ -1,6 +1,5 @@
 import Foundation
 import WatchwordAppleServices
-import WatchwordCommonServices
 import WatchwordHygiene
 import WatchwordKit
 import WatchwordPresentation
@@ -10,9 +9,10 @@ import WatchwordSync
 
 /// Builds the `VaultSession` and its ports for this launch (docs/02-architecture.md §15).
 ///
-/// Production wiring: the SQLite store in the App Group container, the system Keychain in the shared access group,
-/// LocalAuthentication, and for the security report (§13.8) `URLSessionHTTPClient`, the one part of the app that
-/// reaches the network, with this device's sealed records in the App Group container.
+/// Production wiring is `ProductionComposition`'s: the SQLite store in the App Group container, the system Keychain in
+/// the shared access group, LocalAuthentication, and for the security report (§13.8) `URLSessionHTTPClient`, the one part
+/// of the app that reaches the network, with this device's sealed records in the App Group container. The app chooses
+/// the container, the groups and the settings, and makes no service itself.
 ///
 /// Debug builds launched with `--uitest` instead use in-memory ports and the KDF floor, so UI tests never touch a real
 /// vault or Keychain (docs/04-test-plan.md §2), and sync over an in-memory transport shared with a simulated second
@@ -110,28 +110,19 @@ enum AppEnvironment {
         #endif
         let info = Bundle.main.infoDictionary ?? [:]
         guard let appGroup = info["WatchwordAppGroup"] as? String, !appGroup.isEmpty,
-            let url = AppContainer.databaseURL(appGroup: appGroup)
+            let container = AppContainer.url(appGroup: appGroup)
         else {
             return .unavailable(
                 "Watchword cannot reach its shared storage. This build is missing its App Group entitlement.")
         }
         do {
-            let store = try SQLiteRecordStore(url: url)
-            // Without its place on disk there is no report and no check; the vault opens all the same.
-            let hygiene = AppContainer.deviceLocalStore(appGroup: appGroup).map { localStore in
-                HygieneSettings(
-                    http: URLSessionHTTPClient(),
-                    userAgent: .app(version: info["CFBundleShortVersionString"] as? String), localStore: localStore)
-            }
             let keychainGroup = (info["WatchwordKeychainGroup"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-            return .ready(
-                VaultSession(
-                    store: store,
-                    keychain: SystemKeychainStore(service: AppBuild.keychainService, accessGroup: keychainGroup),
-                    biometrics: LocalAuthenticationGate(),
-                    configuration: VaultConfiguration(
-                        appVersion: appVersion, autoLock: .default(for: AppBuild.deviceClass), hygiene: hygiene)
-                ))
+            let services = try ProductionComposition.services(
+                container: container, keychainService: AppBuild.keychainService, keychainAccessGroup: keychainGroup,
+                configuration: VaultConfiguration(
+                    appVersion: appVersion, autoLock: .default(for: AppBuild.deviceClass)),
+                hygiene: HygieneOptions(userAgent: .app(version: info["CFBundleShortVersionString"] as? String)))
+            return .ready(services.session)
         } catch {
             return .unavailable("Watchword could not open its vault database.")
         }

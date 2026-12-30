@@ -1,22 +1,19 @@
 #if canImport(Darwin)
     import Foundation
     import Testing
-    import WatchwordAppleServices
+    import WatchwordCommonServices
+
+    @testable import WatchwordAppleServices
 
     @Suite("App Group container")
     struct AppContainerTests {
-        /// iOS gives no container without the entitlement; macOS names one regardless. Either way the store, when
-        /// there is one, is beside the database and never in it.
-        @Test("the App Group path puts the store beside the database")
-        func containerPath() throws {
-            let group = "group.invalid.watchword.tests"
-            let database = AppContainer.databaseURL(appGroup: group)
-            let local = AppContainer.deviceLocalStoreURL(appGroup: group)
-            #expect((database == nil) == (local == nil))
-            if let database, let local {
-                #expect(local.deletingLastPathComponent() == database.deletingLastPathComponent())
-                #expect(local.lastPathComponent == "DeviceLocal")
-            }
+        @Test("the device's own records are beside the database, and never in it")
+        func containerPath() {
+            let container = URL(fileURLWithPath: "/container", isDirectory: true)
+            let database = AppContainer.databaseURL(in: container)
+            #expect(database.path == "/container/Library/Application Support/Watchword/Watchword.sqlite")
+            let local = AppContainer.deviceLocalStore(in: container, attributes: AppleFileAttributePolicy(for: .mac))
+            #expect(local.directory.path == "/container/Library/Application Support/Watchword/DeviceLocal")
         }
     }
 #endif

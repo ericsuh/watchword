@@ -15,10 +15,10 @@
         public static func openVault(info: [String: Any]?) throws -> any AutoFillVault {
             guard let appGroup = info?["WatchwordAppGroup"] as? String, !appGroup.isEmpty,
                 let keychainGroup = info?["WatchwordKeychainGroup"] as? String, !keychainGroup.isEmpty,
-                let database = AppContainer.databaseURL(appGroup: appGroup)
+                let container = AppContainer.url(appGroup: appGroup)
             else { throw NoVault() }
             return VaultSession.autoFillVault(
-                store: try SQLiteRecordStore(readingExisting: database),
+                store: try SQLiteRecordStore(readingExisting: AppContainer.databaseURL(in: container)),
                 keychain: SystemKeychainStore(service: AppBuild.keychainService, accessGroup: keychainGroup),
                 biometrics: LocalAuthenticationGate(), appVersion: AppBuild.version(info: info),
                 autoLock: .default(for: AppBuild.deviceClass))

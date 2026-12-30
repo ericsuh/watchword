@@ -44,9 +44,10 @@ to it in full and each bump is reviewed accordingly. `CryptoExtras`, which compi
   may depend on, by name, with a new one refused until it is put in a layer, so that a core module cannot declare a
   dependency on what performs an effect (an `import` it does not declare is for slice 4d's scan of the sources), and
   the four test-only targets (`WatchwordTestSupport`, with its seeded and
-  deliberately broken RNGs, `WatchwordAppleServicesTestSupport`, and `WatchwordLinuxServices` and
-  `WatchwordCommonServicesTestSupport`, which are not built yet) are in no product and linked only into test targets.
-  `yaml-audit.py` refuses each of the four as a product an app links.
+  deliberately broken RNGs, `WatchwordAppleServicesTestSupport`, `WatchwordCommonServicesTestSupport`, and
+  `WatchwordLinuxServices`, whose file policy protects nothing) are in no product and linked only into test targets.
+  `yaml-audit.py` refuses each of the four as a product an app links, and `WatchwordCommonServices`, whose stores take a
+  file-attribute policy: an app gets them from `ProductionComposition` (`02-architecture.md` §6).
   That dump is what the manifest evaluates to on the machine running the check, and a manifest is
   a program, so the script also holds it to being one value everywhere: it may import
   `PackageDescription` and nothing else, on a line of its own, may contain no block comment, and

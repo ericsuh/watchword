@@ -2,6 +2,7 @@ import Foundation
 import SecureMemory
 import Testing
 import WatchwordEnvelope
+import WatchwordLinuxServices
 import WatchwordStore
 import WatchwordTestSupport
 
@@ -19,15 +20,22 @@ extension StoreFixtures {
 
 @Suite("SQLite record store")
 struct SQLiteRecordStoreTests {
+    @Test("asks before creating: its directory is protected before the database exists")
+    func asksBeforeCreating() throws {
+        try AttributeFixtures.checkDatabase(named: "Watchword.sqlite") {
+            try SQLiteRecordStore(url: $0, attributes: $1)
+        }
+    }
+
     @Test("data survives closing and reopening the database")
     func persistence() async throws {
         let url = StoreFixtures.temporaryDatabaseURL()
         let record = StoreFixtures.record()
         do {
-            let store = try SQLiteRecordStore(url: url)
+            let store = try SQLiteRecordStore(url: url, attributes: NoFileAttributePolicy())
             try await store.commit(StoreChange(account: .create(StoreFixtures.account()), upserts: [record]))
         }
-        let reopened = try SQLiteRecordStore(url: url)
+        let reopened = try SQLiteRecordStore(url: url, attributes: NoFileAttributePolicy())
         #expect(try await reopened.loadAccount() == StoreFixtures.account())
         #expect(try await reopened.record(record.key) == record)
     }
@@ -35,10 +43,10 @@ struct SQLiteRecordStoreTests {
     @Test("a database from a newer schema is refused, not misread")
     func newerSchemaRefused() throws {
         let url = StoreFixtures.temporaryDatabaseURL()
-        _ = try SQLiteRecordStore(url: url)
+        _ = try SQLiteRecordStore(url: url, attributes: NoFileAttributePolicy())
         try SQLiteConnection(path: SQLiteRecordStore.resolvingSymlinks(url.path)).execute("PRAGMA user_version = 3")
         #expect(throws: RecordStoreError.unsupportedSchemaVersion(3)) {
-            _ = try SQLiteRecordStore(url: url)
+            _ = try SQLiteRecordStore(url: url, attributes: NoFileAttributePolicy())
         }
     }
 
@@ -50,7 +58,7 @@ struct SQLiteRecordStoreTests {
         let url = StoreFixtures.temporaryDatabaseURL()
         let record = StoreFixtures.record()
         do {
-            let store = try SQLiteRecordStore(url: url)
+            let store = try SQLiteRecordStore(url: url, attributes: NoFileAttributePolicy())
             try await store.commit(StoreChange(account: .create(StoreFixtures.account()), upserts: [record]))
         }
         do {
@@ -70,7 +78,7 @@ struct SQLiteRecordStoreTests {
             connection.close()
         }
 
-        let reopened = try SQLiteRecordStore(url: url)
+        let reopened = try SQLiteRecordStore(url: url, attributes: NoFileAttributePolicy())
         let account = try await reopened.loadAccount()
         #expect(account == StoreFixtures.account())
         #expect(try await reopened.record(record.key) == record)

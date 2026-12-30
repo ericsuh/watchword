@@ -31,16 +31,22 @@ that a test target may contain both as long as a single test does not mix their 
   `FakeHTTPClient` (records every request; scripted or `SimulatedPwnedPasswords` responses), `InMemorySyncTransport` (shared between simulated clients,
   supports partitions, reordering, duplication, and a "malicious server" mode that mutates or
   substitutes records), `FakeIdentityPublisher`.
-- **The real services have test targets of their own** (ADR 0012, D1): `WatchwordCommonServicesTests` on every platform,
-  `WatchwordAppleServicesTests` on a Mac. The contract suites (record store, sync state store, sync transport) stay with
-  the port in the core and run each implementation there. Every transport in `Sources/` is in
-  `mise-tasks/test/contract-runs.txt`, with where its contract runs, what its run declares it cannot meet, or why a test
-  double is not run; an unfiltered `test` holds the run's output and the sources to the list (§7)
-  [`mise-tasks/test/contract_runs.py`; `Tests/ScriptTests/test_contract_runs.py`; "Contract declarations"]. That a core
-  module depends on no service, and a product on no
-  test support, is held in the manifest [`assert-no-dependencies.sh`; `Tests/ScriptTests/test_dependency_tripwire.py`,
-  `LayerTests`]. A fake that must be `Sendable` and stay synchronous keeps its state in one `LockedValue`
-  (`SecureMemoryTests`: "Locked value").
+- **The real services have test targets of their own** (ADR 0012, D1): `WatchwordCommonServicesTests` and
+  `WatchwordLinuxServicesTests` on every platform, `WatchwordAppleServicesTests` on a Mac. The contract suites (record
+  store, sync state store, sync transport) stay with the port in the core and run each implementation there. Every
+  transport and file-attribute policy in `Sources/` is in `mise-tasks/test/contract-runs.txt`, with where its contract
+  runs, what its run declares it cannot meet, or why a test double is not run; an unfiltered `test` holds the run's
+  output and the sources to the list (§7) [`mise-tasks/test/contract_runs.py`;
+  `Tests/ScriptTests/test_contract_runs.py`; "Contract declarations"]. That a core module depends on no service, and a
+  product on no test support, is held in the manifest [`assert-no-dependencies.sh`;
+  `Tests/ScriptTests/test_dependency_tripwire.py`, `LayerTests`]. **Files are asked for before they are created**
+  (`02-architecture.md` §6): over a policy that records, every file and directory each service that takes one creates was
+  named to it first, for the service's purpose, and directories are created with its answer ("SQLite record store",
+  "SQLite sync state store", "SQLite sharing store", "Device-local file store", "Sync store marker", each
+  `asksBeforeCreating`; the check itself: "File creation audit"). The Apple policy's table for iPhone and Mac and its
+  backup flags are "Apple file attributes" (*Mac only*); the class on disk is `manual-tests/file-protection.md`. A fake
+  that must be `Sendable` and stay synchronous keeps its state in one `LockedValue` (`SecureMemoryTests`: "Locked
+  value").
 - **Scenario builders.** `Scenario.household()` yields two simulated users, each with two devices,
   pre-seeded with the PRD scenarios S1–S4, so a test reads like the requirement.
 - **One façade.** UI code calls `VaultSession`; tests call the same API. UI tests pass launch
@@ -1817,7 +1823,7 @@ Done with the session wiring (`02-architecture.md` §14.1), as "Adversarial: enc
   whatever the model remembers ("Screen models: staged files", Z80); the plaintext export's bytes are the session's
   `SecureBytes` (Z83); only the person's own trash is left out of a plaintext export ("Export reports", Z87).
 
-Still to come: that the file is written with the protection class §14 names (the app's part, *Mac only*), and that
+That the file is written with the protection class §14 names is `manual-tests/file-protection.md`. Still to come: that
 the sweep at termination runs (by hand: stage an export, quit or kill the app with the mover up, relaunch, and list
 the container's `tmp`).
 
@@ -1913,7 +1919,8 @@ auto-lock that is due, or was and did not come, a replaced timer) and "Screen mo
 about checks" (every ending's sentence, items that could not be read, archived items left out and not asked about, a
 lock during or at the end of Check Now). No test waits: a `SteppedSleep` ends the driver's timers when the test says,
 and a test that waits for a timer or a held request fails once nothing is left that would set or send one. Not covered
-by any test: `AppEnvironment`'s wiring, which only a Release build on a device or a Mac exercises.
+by any test: `AppEnvironment`'s wiring, which only a Release build on a device or a Mac exercises. What it calls,
+`ProductionComposition`, is run by "Production composition: its files" (*Mac only*), which opens no vault.
 
 The functional suites (`WatchwordHygieneTests`) cover: SHA-1 prefix and suffix and the reuse HMAC against
 vectors from Python's `hashlib`/`hmac`; the parser on padded, unpadded, malformed, oversized and

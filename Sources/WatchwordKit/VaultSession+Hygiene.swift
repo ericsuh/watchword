@@ -49,6 +49,35 @@ public struct HygieneSettings: Sendable {
     }
 }
 
+/// What an app chooses of `HygieneSettings`; the composition that takes it supplies the network and the store, so an app
+/// names neither (ADR 0012, D1). The bounds of `HygieneSettings` hold for these too: it applies them.
+public struct HygieneOptions: Sendable {
+    public var userAgent: HygieneUserAgent
+    public var policy: HygienePolicy
+    public var scanPolicy: ScanPolicy
+    public var cacheCapacity: Int
+    public var cacheMaximumBytes: Int
+
+    public init(
+        userAgent: HygieneUserAgent, policy: HygienePolicy = HygienePolicy(), scanPolicy: ScanPolicy = .standard,
+        cacheCapacity: Int = InMemoryPwnedRangeCache.defaultCapacity,
+        cacheMaximumBytes: Int = InMemoryPwnedRangeCache.defaultMaximumBytes
+    ) {
+        self.userAgent = userAgent
+        self.policy = policy
+        self.scanPolicy = scanPolicy
+        self.cacheCapacity = cacheCapacity
+        self.cacheMaximumBytes = cacheMaximumBytes
+    }
+
+    /// The settings these stand for, over the services given.
+    public func settings(http: any HTTPClient, localStore: any DeviceLocalStore) -> HygieneSettings {
+        HygieneSettings(
+            http: http, userAgent: userAgent, localStore: localStore, policy: policy, scanPolicy: scanPolicy,
+            cacheCapacity: cacheCapacity, cacheMaximumBytes: cacheMaximumBytes)
+    }
+}
+
 /// What one scheduled hygiene step did (`VaultSession.runHygieneStep()`).
 public enum HygieneStep: Sendable, Hashable {
     /// The scheduler named this item, and the engine checked it (or said why not).

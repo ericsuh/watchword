@@ -12,8 +12,8 @@ import WatchwordPresentation
 /// `completeFileProtectionUnlessOpen` on iOS, and handed to the system's file mover, which moves it where the person
 /// chooses; whatever is left of it is removed when the mover is done, when the screen closes and at every lock, and
 /// the whole folder is swept at launch, unlock, lock and termination, so a process that dies with the mover up leaves
-/// it no later than the next launch (Z80). On macOS there is no protection class: the file is as safe as the folder
-/// the person picks (docs/02-architecture.md §14.1).
+/// it no later than the next launch (Z80). On macOS no protection class is asked for: the file is as safe as the
+/// folder the person picks (docs/02-architecture.md §14.1).
 struct ExportView: View {
     @Environment(AppModel.self) private var app
     @State private var model: ExportModel

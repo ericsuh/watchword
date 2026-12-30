@@ -464,8 +464,8 @@ the two are known to differ, randomised Ed25519 signing, is why bundles are comp
 
 **Delivered: the integration into `VaultSession` and `SyncEngine`** (`02-architecture.md` §8.10), on Linux: per shared
 vault a ledger, keys from grants, at most one rotation plan, the pending proposals and a signed stream index, behind
-the `SharingStateStore` and `VerifiedContactStore` ports (in memory, and `SQLiteSharingStore`, which no test
-runs yet); the sync pass of §8.8 inside `syncAll`; `SyncKeyring.verify` from the ledger's keys, `writeStanding` and the
+the `SharingStateStore` and `VerifiedContactStore` ports (in memory, and `SQLiteSharingStore`);
+the sync pass of §8.8 inside `syncAll`; `SyncKeyring.verify` from the ledger's keys, `writeStanding` and the
 members' device registries; the write cut over sync's own segments, applied value by value through each value's
 revision and taken out of what was merged (S28 closed in the product); re-sealing through `ItemMerge.written`; the
 session API a UI calls (verify, share, invite, accept, leave, change role, remove, rotate, status); `SyncEngine`
@@ -504,7 +504,8 @@ VaultSession", the screen models in "Screen models: sharing", and the adversaria
 
 **Still open:**
 
-- A macOS run of all of it against CryptoKit, and a test of `SQLiteSharingStore` on any platform.
+- A macOS run of all of it against CryptoKit, and a session test over `SQLiteSharingStore`, which has only a suite of
+  its own.
 - The sharing board's production adapter, beside the key directory's (neither exists): until then a vault sharing
   code session runs only in tests and a `--uitest` launch, and a release build offers none.
 - Sharing state on a member's other devices (review finding S35): today each device accepts the invitation itself,
@@ -664,23 +665,25 @@ VaultSession", the screen models in "Screen models: sharing", and the adversaria
   and dripping against an injected deadline, redirecting, clamped limits). Both pass on macOS in CI. Open: a compressed
   body expanding past the limit, which a stub cannot produce (URLSession decodes only what its own HTTP stack received);
   and a capture of real range responses on a Mac to check the fixtures against.
-- Breach checks in the shipping apps are **written** (`02-architecture.md` §13.8): `AppEnvironment` configures hygiene
-  with the two adapters, `BreachCheckDriver` (portable, over real sessions on Linux) runs the scan between an unlock and
-  the next lock, and the Mac app alone may open outgoing connections (`07-supply-chain.md` §2.3). Tests: "Breach check
-  driver: rules", "Breach check driver: over real sessions", "Screen models: what the security report says about checks"
-  and the driver's part of the adversarial suite "hygiene in the vault session". CI's Mac jobs compile the app's
-  side. Open: one check on a Mac and an iPhone that a Release build finds a known breached password (the live service;
-  nothing in CI asks it), and a setting to turn the checks off, on by default (owner, 2026-12-25: not needed to ship).
+- Breach checks in the shipping apps are **written** (`02-architecture.md` §13.8): `ProductionComposition` configures
+  hygiene with the two adapters, `BreachCheckDriver` (portable, over real sessions on Linux) runs the scan between an
+  unlock and the next lock, and the Mac app alone may open outgoing connections (`07-supply-chain.md` §2.3). Tests:
+  "Breach check driver: rules", "Breach check driver: over real sessions", "Screen models: what the security report says
+  about checks" and the driver's part of the adversarial suite "hygiene in the vault session". CI's Mac jobs compile the
+  app's side. Open: one check on a Mac and an iPhone that a Release build finds a known breached password (the live
+  service; nothing in CI asks it), and a setting to turn the checks off, on by default (owner, 2026-12-25: not needed to
+  ship).
 - Wiring into `VaultSession` is **done** (Linux; `02-architecture.md` §13.8): the reuse key and the device-local
   key derived from `Ksym` under labels of their own, the ledger and the prefix cache as sealed per-device records
   in the `DeviceLocalStore` port, the engine updated on every commit and reconciled with the store before every
   query and after every sync, `unlock`/`lock` in that order around the keyset, and `runHygieneStep()` for the app
   to drive. Tests: "Vault session: hygiene" and the adversarial suite "hygiene in the vault
-  session". The file adapter, `FileDeviceLocalStore`, is **done** (portable apart from the backup flag and iOS
-  protection class; run on Linux): App Group, excluded from backup, `completeUntilFirstUserAuthentication` on iOS,
-  atomic writes, fail-closed reads. Tests: "Device-local file store" and the adversarial area "device-local store
-  files" (A8's links, directories, huge and stray files). Both, and the backup check, pass on macOS in CI. Still open:
-  the protection check, which only iOS can run.
+  session". The file adapter, `FileDeviceLocalStore`, is **done** (portable; the backup flag and iOS protection class
+  come from its `FileAttributePolicy`, §6): App Group, excluded from backup,
+  `completeUntilFirstUserAuthentication` on iOS, atomic writes, fail-closed reads. Tests: "Device-local file store" and
+  the adversarial area "device-local store files" (A8's links, directories, huge and stray files). Both pass on macOS in
+  CI. The protection class is checked by hand, on a device (`docs/manual-tests/file-protection.md`), and has not been
+  yet.
 - Breach results and scan times synced with the vault is **done** (Linux; owner decision 10, ADR 0005 amendment of
   2026-11-16, `02-architecture.md` §13.9): a `scanStatus` record beside each item, a join per device, results bound to
   each password under a vault-derived key, a synced "not found" only postponing this device's own check (within an

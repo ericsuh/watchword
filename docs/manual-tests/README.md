@@ -8,6 +8,7 @@ enrolled finger or face, no camera, no signed and entitled build, and no second 
 |---|---|---|
 | [`quick-unlock.md`](quick-unlock.md) | Face ID and Touch ID | The simulator has no Secure Enclave and CI has no enrolled biometrics. |
 | [`keychain-and-device-binding.md`](keychain-and-device-binding.md) | What the Keychain keeps, and where it will not follow | Needs a signed, entitled build and a device backup or a second device. |
+| [`file-protection.md`](file-protection.md) | The protection class of each file on an iPhone or iPad | The app asks for a class on iOS only, the simulator does not enforce them, CI has no device, and its Mac reports one class for every file. |
 | [`export-and-backup.md`](export-and-backup.md) | Exported files, the `.watchwordbackup` type, restore | The system file picker and the Files app are outside the app's process. |
 | [`autofill.md`](autofill.md) | Filling a password from the AutoFill extension | The system starts the extension, in a process of its own, for a provider a person turned on, and only in a signed build. |
 | [`emergency-kit.md`](emergency-kit.md) | The Emergency Kit PDF | Printing, and scanning a printed page, need paper and a camera. |

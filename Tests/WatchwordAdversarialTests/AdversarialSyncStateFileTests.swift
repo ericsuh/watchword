@@ -2,6 +2,7 @@ import Foundation
 import SecureMemory
 import Testing
 import WatchwordEnvelope
+import WatchwordLinuxServices
 import WatchwordModel
 import WatchwordStore
 import WatchwordTestSupport
@@ -20,7 +21,7 @@ extension AdversarialSyncTests {
     /// A store of two devices' entries: three of `SyncFixtures.deviceA` (rowids 1 to 3) and one of `deviceB`.
     static func stateFile() throws -> (store: SQLiteSyncStateStore, url: URL, entries: [SyncEntry]) {
         let url = StateStoreFixtures.temporaryURL()
-        let store = try SQLiteSyncStateStore(url: url)
+        let store = try SQLiteSyncStateStore(url: url, attributes: NoFileAttributePolicy())
         let entries = [
             SyncFixtures.entry(1), SyncFixtures.entry(2), SyncFixtures.entry(3),
             SyncFixtures.entry(4, device: SyncFixtures.deviceB),
@@ -121,7 +122,7 @@ extension AdversarialSyncTests {
             ])
         #expect(try store.quarantined(vaultID: SyncFixtures.vault) == entries, "what was kept is still listed")
         #expect(throws: RecordStoreError.unexpectedSchema("quarantine_entries")) {
-            _ = try SQLiteSyncStateStore(url: url)
+            _ = try SQLiteSyncStateStore(url: url, attributes: NoFileAttributePolicy())
         }
     }
 
@@ -157,7 +158,7 @@ extension AdversarialSyncTests {
         }
         // Two entries of another device: in a sum of their sizes, the planted -1 would only take from the other's.
         let url = StateStoreFixtures.temporaryURL()
-        let state = try SQLiteSyncStateStore(url: url)
+        let state = try SQLiteSyncStateStore(url: url, attributes: NoFileAttributePolicy())
         let kept = [
             SyncFixtures.entry(1, device: SyncFixtures.deviceB), SyncFixtures.entry(2, device: SyncFixtures.deviceB),
         ]
@@ -237,7 +238,7 @@ extension AdversarialSyncTests {
             try raw.query("UPDATE quarantine SET rowid = ? WHERE rowid = ?", [.integer(moved), .integer(rowid)])
         }
         raw.close()
-        let store = try SQLiteSyncStateStore(url: url)
+        let store = try SQLiteSyncStateStore(url: url, attributes: NoFileAttributePolicy())
         #expect(try store.quarantined(vaultID: SyncFixtures.vault) == entries)
     }
 
@@ -252,7 +253,7 @@ extension AdversarialSyncTests {
         try raw.query(
             "UPDATE quarantine SET vault_id = ? WHERE rowid > 30", [SQLiteRecordStore.value(SyncFixtures.otherVault)])
         raw.close()
-        let store = try SQLiteSyncStateStore(url: url)
+        let store = try SQLiteSyncStateStore(url: url, attributes: NoFileAttributePolicy())
         #expect(throws: RecordStoreError.malformedRow("kind")) { try store.quarantined(vaultID: SyncFixtures.vault) }
         let usage = try store.quarantineUsage(vaultID: SyncFixtures.vault)
         #expect(usage.entries == 30 && usage.bytes == entries.prefix(30).reduce(0) { $0 + $1.storedLength })
@@ -270,12 +271,16 @@ extension AdversarialSyncTests {
         let (url, entries) = try Self.legacyStateFile(count: 20)
         let raw = try Self.rawConnection(url)
         try raw.execute("CREATE TRIGGER keep BEFORE DELETE ON pending_deletions BEGIN SELECT RAISE(IGNORE); END")
-        #expect(throws: RecordStoreError.unexpectedSchema("keep")) { _ = try SQLiteSyncStateStore(url: url) }
+        #expect(throws: RecordStoreError.unexpectedSchema("keep")) {
+            _ = try SQLiteSyncStateStore(url: url, attributes: NoFileAttributePolicy())
+        }
         #expect(try raw.query("SELECT COUNT(*) FROM quarantine") == [[.integer(20)]])
         #expect(try raw.query("PRAGMA user_version") == [[.integer(1)]])
         try raw.execute("DROP TRIGGER keep")
         raw.close()
-        #expect(try SQLiteSyncStateStore(url: url).quarantined(vaultID: SyncFixtures.vault) == entries)
+        #expect(
+            try SQLiteSyncStateStore(url: url, attributes: NoFileAttributePolicy()).quarantined(
+                vaultID: SyncFixtures.vault) == entries)
     }
 
     // MARK: - A crowded digest (Z39, Z141, Z147)
@@ -286,7 +291,7 @@ extension AdversarialSyncTests {
     @Test("rows planted under a digest keep an entry out, and the caller is told")
     func plantedDigest() throws {
         let url = StateStoreFixtures.temporaryURL()
-        let store = try SQLiteSyncStateStore(url: url)
+        let store = try SQLiteSyncStateStore(url: url, attributes: NoFileAttributePolicy())
         let wanted = SyncFixtures.entry(40)
         let rows = (1...16).map { SyncFixtures.entry(UInt8($0)) }
         for row in rows { try store.quarantine(row, vaultID: SyncFixtures.vault) }
@@ -322,7 +327,8 @@ extension AdversarialSyncTests {
                     entries: [entry]),
                 signedBy: author)
         }
-        let state = try SQLiteSyncStateStore(url: StateStoreFixtures.temporaryURL())
+        let state = try SQLiteSyncStateStore(
+            url: StateStoreFixtures.temporaryURL(), attributes: NoFileAttributePolicy())
         let device = SyncFixtures.deviceC
         await f.keys.trust(device: device)
         let keyring = FakeSyncKeyring(deviceID: device, keys: f.keys)

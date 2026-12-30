@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import WatchwordCommonServices
+import WatchwordLinuxServices
 import WatchwordModel
 import WatchwordStore
 import WatchwordSync
@@ -260,10 +261,12 @@ struct VaultSyncTests {
         let transport = InMemorySyncTransport()
         func launch(keychain: FakeKeychain) throws -> TestVault {
             TestVault(
-                store: try SQLiteRecordStore(url: directory.appendingPathComponent("Watchword.sqlite")),
+                store: try SQLiteRecordStore(
+                    url: directory.appendingPathComponent("Watchword.sqlite"), attributes: NoFileAttributePolicy()),
                 keychain: keychain,
                 sync: SyncSettings(
-                    state: try SQLiteSyncStateStore(url: directory.appendingPathComponent("sync.sqlite")),
+                    state: try SQLiteSyncStateStore(
+                        url: directory.appendingPathComponent("sync.sqlite"), attributes: NoFileAttributePolicy()),
                     transport: transport))
         }
         let a = try launch(keychain: FakeKeychain())
