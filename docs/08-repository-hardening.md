@@ -283,7 +283,8 @@ they were on, the newest that passed or failed is one that passed. Those run eve
 remember a weekly run that fails after another commit has been merged over the one it tested. None that passed is not
 taken for none that failed: a failure 61 days old is no longer listed, and a schedule can have stopped (below).
 
-A run passed or failed by what its newest attempt says, a re-run that has said nothing yet leaving the one before it:
+A run passed or failed by what its newest attempt says, a re-run that has said nothing yet leaving the one before it
+(its jobs are listed in pages of 30, every attempt's: asked for the 100 jobs of ten attempts at once, GitHub answers 502):
 
 - **passed**: its job `Required checks` succeeded;
 - **nothing yet**: that job is not listed; or it did not succeed, and all that was wrong is jobs that never started (no

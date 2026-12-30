@@ -148,12 +148,16 @@ jobs:
           #           that ran out of time is listed as `cancelled`, in a run that is `cancelled`, exactly as one that
           #           somebody stopped is, and a test that hangs is a failure.
           #   open    it did not, and all that was wrong is jobs that never started, with no runner and no step.
+          # It is given the listing's pages, as one array: whole only if each counts the jobs they hold between them.
           verdicts='
             def never: (.runner_name // "") == "" and (.steps // []) == []
               and (.status != "completed" or .conclusion == "cancelled");
             def fine: .status == "completed" and (.conclusion | IN("success", "skipped", "neutral"));
-            if .total_count != (.jobs | length) or any(.jobs[]; .run_attempt | type != "number") then "incomplete" else
-              .jobs | group_by(.run_attempt) | reverse
+            (map(.jobs) | add) as $jobs
+            | if . == [] or any(.[]; (.jobs | type) != "array" or .total_count != ($jobs | length))
+                or ($jobs | unique_by(.id) != sort_by(.id)) or any($jobs[]; .run_attempt | type != "number")
+              then "incomplete" else
+              $jobs | group_by(.run_attempt) | reverse
               | map({gate: map(select(.name == "Required checks")), beside: map(select(.name != "Required checks"))}
                 | select(.gate != [])
                 | if (.gate | length) > 1 then "failed"
@@ -172,7 +176,9 @@ jobs:
             while IFS= read -r run; do
               [ -n "$run" ] || continue
               [[ "$run" =~ $id ]] || no "a run's id could not be read" || return 1
-              said=$(gh api "repos/$REPO/actions/runs/$run/jobs?filter=all&per_page=100" --jq "$verdicts") \
+              # 30 to a page: GitHub gives up after ten seconds (502), and every attempt adds its jobs and their steps.
+              said=$(gh api --paginate --slurp "repos/$REPO/actions/runs/$run/jobs?filter=all&per_page=30" \
+                | jq -r "$verdicts") \
                 || no "the jobs of run $run could not be listed" || return 1
               case "$said" in
                 absent) ;;
