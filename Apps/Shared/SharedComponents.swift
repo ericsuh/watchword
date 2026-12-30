@@ -3,6 +3,30 @@ import CoreImage.CIFilterBuiltins
 import SwiftUI
 import WatchwordPresentation
 
+/// A pushed screen's model, made once, when the screen is first drawn, and kept while it is there. It keeps the model
+/// out of the pushed value (docs/02-architecture.md §15): the screen that pushes writes that value in its own body, so
+/// it is made again at each redraw, and a model made in the pushed screen's initialiser made it a new one every time.
+/// The two screens could then go on redrawing each other for minutes.
+struct MadeOnce<Model: AnyObject, Content: View>: View {
+    let make: @MainActor () -> Model
+    @ViewBuilder let content: (Model) -> Content
+    @State private var made = Made<Model>()
+
+    var body: some View { content(made.model(make)) }
+}
+
+/// What `MadeOnce` made. Not observable: it is filled while the body that reads it runs, and never changes after.
+@MainActor private final class Made<Model: AnyObject> {
+    private var model: Model?
+
+    func model(_ make: () -> Model) -> Model {
+        if let model { return model }
+        let new = make()
+        model = new
+        return new
+    }
+}
+
 /// The full vault sharing code (the 60-digit fingerprint) as twelve groups of five digits, three to a row, for two
 /// people to read to each other (PRD F4.2; ADR 0010's fallback). Monospaced and not selectable: it is typed, not copied.
 struct SafetyNumberGrid: View {

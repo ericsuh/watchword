@@ -275,15 +275,15 @@ with password re-entry, import of 1PUX/CSV fixtures.
     where `app:diagnose` prints how many lines the app wrote: tens of thousands mean that the copy is back.
     Seven runs of the tour with `NO` (mac-runs 52558442418, 52558445497, 52558448809, 52558452637, 52558456023,
     52558459104, and 52598700495 with a sampler beside it) passed with no query timing out or tried again.
-  - **Open: a pause with another cause.** In mac-run 52558456023 the app did not answer for 329 seconds after the tap on
-    Invite Someone, the first since its launch, though it copied nothing to its standard error; the test passed all the
-    same. The same tap in the same part of the tour, `testTour04FullCodes`, took 46 s in mac-run 52692773216 and 18 s in
-    CI run 52682132677, and about a second in the other runs of that part looked at, about twenty. Each was the first
-    time the screen opened after a launch. No stacks were taken of any of the three, and the cause is not known. The
-    screen opened within 13 seconds in 225 attempts of a probe, 18 of them the first after a launch (mac-runs
-    52598673876 and 52598686995). Those runners had no idle processor time in any sample either, so a busy runner alone
-    does not explain it. XCTest still writes to the system log, and `diagnosticd`, which passes that log on, used more
-    processor time than any other program there.
+  - **The app's own redraw loop.** In mac-run 52558456023 the app did not answer for 329 seconds after the tap on
+    Invite Someone, though it copied nothing to its standard error; the test passed all the same. The same tap took 46 s
+    in mac-run 52692773216 and 18 s in CI run 52682132677. No stacks were taken of those three. Two later runs logged
+    each redraw of Settings, the vault list, the vault screen and the invitation screen (mac-runs 52704245419 and
+    52704232677): in 5 of 33 openings the last two redrew each other, for 8 to 161 seconds, at typically 115 to 240
+    times a second each. All five were the first opening after a launch, of 18 such. How often it comes varies: 225
+    openings in two other runs, 18 of them the first after a launch, took at most 13 seconds (mac-runs 52598673876 and
+    52598686995). The rule that keeps it out is in `02-architecture.md` §15, and `test:scripts` holds the pushed
+    screens to it (`test_pushed_screens.py`). No UI test opens the member check, one of those screens.
     **So a pause records itself.** A pause of the app of about 30 s or more in the iOS UI tests leaves in the job log,
     whether the run passes or fails, when it began and how long it was, the last line before it, what the app and the
     Mac were doing, and from 60 s on the app's stacks. The recorder (`mise-tasks/app/stall-recorder.py`, which

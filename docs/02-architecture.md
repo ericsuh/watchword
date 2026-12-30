@@ -5255,6 +5255,17 @@ modules only, so `swift test` runs it on Linux against real sessions; the SwiftU
 out and pass taps on. A model decides nothing about security: every refusal is the session's, and the model words it
 (`ErrorWording`, `SyncSummary`).
 
+**A pushed screen's value is equal from one redraw to the next.** The screen that pushes another writes it in its own
+body (`NavigationLink`, `navigationDestination`), so each redraw of the one makes the other's value again. That value
+holds only what is itself the same each time: identifiers, models that already exist, and the app's one `ScreenContext`
+(`AppModel` makes it once, since it holds closures). It makes no model and takes no closure or modifier where it is
+pushed; its model is made by `MadeOnce` (`Apps/Shared/SharedComponents.swift`) when the screen is first drawn. When the
+invitation screen made its model in its initialiser, it and the vault screen could redraw each other a hundred times a
+second and more, and answer nothing, for 8 to 161 seconds (`04-test-plan.md` §5). That a new value redraws the pushed
+screen is what the logs show; that it also redraws the screen that pushed it, which closes the loop, is inferred: the
+navigation stack is the likely cause. Sheets still make their models in their initialisers: they too are made again at a
+redraw, but no sheet has been seen to redraw what is behind it. `test:scripts` checks the pushed screens.
+
 Three of them hold a rule of their own:
 
 - **The Trash screen** (`TrashModel`, PRD F1.5) lists every trashed item this device can read, with no field's value.

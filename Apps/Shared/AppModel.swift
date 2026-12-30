@@ -113,19 +113,21 @@ final class AppModel {
         // Every lock of the session clears the last sync's summary, not only the app's own lock paths (review of
         // round 11, Z188).
         lockSignal.register(self)
+        screenContext = session.map { session in
+            ScreenContext(
+                session: session, recordActivity: { [weak self] in self?.recordActivity() },
+                didLock: { [weak self] in self?.didLock(.requested) }, locks: signal)
+        }
         unlocking = screenContext.map { UnlockModel(context: $0, privacy: privacy) }
         decisions = screenContext.map { ItemDecisionModel(context: $0) { [weak self] in try await self?.reload() } }
     }
 
     private var monitoring = false
 
-    /// What the screen models are given: the session, activity for auto-lock, and a way to report a lock.
-    var screenContext: ScreenContext? {
-        guard let session else { return nil }
-        return ScreenContext(
-            session: session, recordActivity: { [weak self] in self?.recordActivity() },
-            didLock: { [weak self] in self?.didLock(.requested) }, locks: lockSignal)
-    }
+    /// What the screen models are given: the session, activity for auto-lock, and a way to report a lock. Made once: it
+    /// holds closures, so one made at each read would make every screen given it a new value at every redraw
+    /// (docs/02-architecture.md §15).
+    @ObservationIgnored private(set) var screenContext: ScreenContext?
 
     var syncStatus: String? { lastSync?.headline }
 
