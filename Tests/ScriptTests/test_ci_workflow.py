@@ -207,7 +207,9 @@ class CIWorkflowTests(unittest.TestCase):
         self.assertIn("mise run test --log test-output.log", self.runs("linux"))
         self.assertIn("mise run test --coverage --log test-output.log", self.runs("package-tests"))
         with open(SUITES, encoding="utf-8") as handle:
-            self.assertIn("\ndarwin: ", handle.read())
+            suites = handle.read()
+        self.assertIn("\ndarwin: ", suites)
+        self.assertIn("\nlinux: ", suites, "and a Mac builds none of these")
 
     def test_the_linux_job_builds_with_the_pinned_swift(self):
         runs = self.runs("linux")

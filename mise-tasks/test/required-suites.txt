@@ -13,4 +13,5 @@ darwin: WatchwordAppleServicesTests.CoordinatedFileSyncTransportTests
 darwin: WatchwordAppleServicesTests.EmergencyKitDocumentTests
 darwin: WatchwordAppleServicesTests.ProductionCompositionTests
 darwin, may skip entitled() protectionRenewed() replaceNeverAdds() replacedInPlace() roundTrip(): WatchwordAppleServicesTests.SystemKeychainStoreTests
-darwin: WatchwordAppleServicesTests.URLSessionHTTPClientTests
+darwin: WatchwordAppleServicesTests.URLSessionTransportTests
+linux: WatchwordLinuxServicesTests.HTTPTransportContractLinuxTests

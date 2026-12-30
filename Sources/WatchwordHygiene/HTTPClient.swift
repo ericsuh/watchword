@@ -44,8 +44,9 @@ public struct HTTPSURL: Hashable, Sendable {
             path: "/api/v3/breachedaccount/" + encodedPathSegment(address.value) + "?truncateResponse=false")
     }
 
-    /// The whole URL, for the adapter to send. This is the one accessor that shows the path: printing an `HTTPSURL`
-    /// does not, so a search for `absoluteString` finds every place an address or a prefix could reach a log.
+    /// The whole URL, for `HTTPTransportRequest.foundationURL()` to make the one a transport opens. Printing an
+    /// `HTTPSURL` shows no path, so an address or a prefix can reach a log only through this, `path` or
+    /// `foundationURL()`: the three to search for.
     public var absoluteString: String {
         "https://" + host.name + path
     }
@@ -87,8 +88,9 @@ extension HTTPSURL: CustomStringConvertible, CustomDebugStringConvertible, Custo
     public var customMirror: Mirror { Mirror(self, children: ["host": host.name], displayStyle: .struct) }
 }
 
-/// The headers of a request. A value may be the person's API key, so the collection prints as its names only;
-/// `fields` is the one accessor that shows the values, for the adapter to send.
+/// The headers of a request. A value may be the person's API key, so the collection prints as its names only. The
+/// values come out through the subscript, by which `TransportHTTPClient` copies them into
+/// `HTTPTransportRequest.Header.value`, and through `fields`, which only tests read: the three to search for.
 public struct HTTPHeaders: Hashable, Sendable, ExpressibleByDictionaryLiteral {
     /// Name to value, as sent. Values are single-line printable ASCII by construction.
     public let fields: [String: String]
@@ -119,7 +121,7 @@ extension HTTPHeaders: CustomStringConvertible, CustomDebugStringConvertible, Cu
 
 /// One request, exactly as it would leave the device (docs/02-architecture.md §13).
 ///
-/// It is a value, so tests assert on the whole of what a real adapter would send: there is no other channel by which
+/// It is a value, so tests assert on the whole of what a real client would send: there is no other channel by which
 /// this module reaches the network.
 ///
 /// Printing one shows the method, the host and the header names only. A header value may be the person's API key and
@@ -132,8 +134,8 @@ public struct HTTPRequest: Hashable, Sendable {
     public let method: Method
     public let url: HTTPSURL
     public let headers: HTTPHeaders
-    /// The adapter must stop reading, and fail, once the decoded body exceeds this many bytes. The clients check
-    /// again: a response larger than this is refused whatever the adapter did.
+    /// The most bytes of decoded body to read. The transport stops there and fails; `TransportHTTPClient` and the
+    /// module's clients check again: a response larger than this is refused whatever the transport did.
     public let maximumResponseBytes: Int
 
     init(url: HTTPSURL, headers: HTTPHeaders, maximumResponseBytes: Int) {
@@ -181,20 +183,16 @@ public struct HTTPResponse: Hashable, Sendable {
     }
 }
 
-/// The network port (docs/02-architecture.md §15). This module has no other way out: it imports no networking API.
+/// The network port of the module's two clients (docs/02-architecture.md §13.8). `TransportHTTPClient` is what ships;
+/// this module has no other way out, and imports no networking API.
 ///
-/// What a production adapter owes the callers, because none of it can be checked from this side:
-/// - send exactly the request given: this method, this URL, these headers and no others it can avoid (no cookies, no
-///   stored credentials, no `Referer`);
-/// - use an ephemeral session with no cache and no cookie storage, and ordinary system TLS validation;
-/// - never follow a redirect: both APIs answer directly, and a redirect would send the request, headers included, to
-///   a host this module did not choose. Return the 3xx response as it is;
-/// - stop at `maximumResponseBytes` of *decoded* body and throw, so a compressed response cannot expand without limit;
-/// - give up after a bounded time (tens of seconds), so a server that never answers cannot hold a scan open;
-/// - never log the URL, the headers or the body.
+/// What the clients count on: exactly the request given is sent, and nothing more the platform can be told to leave
+/// out; a redirect is not followed, its 3xx is the answer, because following one would send the request, headers
+/// included, to a host this module did not choose; a body over `maximumResponseBytes` *decoded* is an error, and so is
+/// an exchange that does not end within a bounded time (tens of seconds); nothing is kept or logged.
 ///
 /// Throwing means the request did not complete (offline, timeout, TLS failure, over the size limit); the clients
-/// treat every thrown error alike, as "try again later".
+/// treat every thrown error alike, as "try again later", and pass none on: a loading system's own can name the URL.
 public protocol HTTPClient: Sendable {
     func send(_ request: HTTPRequest) async throws -> HTTPResponse
 }

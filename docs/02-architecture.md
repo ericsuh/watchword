@@ -71,7 +71,7 @@ have become Swift `String`s (PRD SEC4).
 │   │              │               │             │ IdentityPublisher   │ │
 │   └──────────────┴───────────────┴─────────────┴─────────────────────┘ │
 │   Adapters: KeychainAdapter · LocalAuthAdapter · CloudKitTransport ·    │
-│             FileTransport · URLSessionHTTP · ASCredentialIdentityStore  │
+│             FileTransport · URLSession · ASCredentialIdentityStore      │
 └────────────────────────────────────────────────────────────────────────┘
           │ ciphertext only                       │ ciphertext only
      CloudKit private/shared DB            iCloud Drive / Files provider
@@ -4264,12 +4264,13 @@ future flow needs a generated password to outlive a single UI interaction.
 ## 13. Hygiene (`WatchwordHygiene`)
 
 The portable core is built (milestone 6), and so is its wiring into `VaultSession` (§13.8), with results synced
-through the vault (§13.9), its two Apple adapters, the driver that runs checks in the apps and the report's screen
+through the vault (§13.9), its two adapters, the driver that runs checks in the apps and the report's screen
 (§13.8); checks from a background task are not. The module depends on `WatchwordModel`,
 `SecureMemory` and `Crypto` (SHA-1 for the range API, HMAC-SHA-256 for reuse and for result bindings) and on nothing else: it does
 not know the session, the store or any Apple framework, takes the time as a parameter and randomness as a
-generator, and reaches the network only through the `HTTPClient` port. Everything below runs under
-`swift test` on Linux.
+generator, and reaches the network only through the `HTTPClient` port, whose one production implementation,
+`TransportHTTPClient`, is here too, over a transport that is not (§13.8). Everything below runs under `swift test` on
+Linux.
 
 ### 13.1 Who hygiene defends against
 
@@ -4516,8 +4517,9 @@ argument that names the address is an `IdentifierDisclosure`, made by
 one or looks an address up on a schedule. `EmailAddress` and `HIBPAPIKey` refuse anything that could add a
 header or change the path (the address is one percent-encoded segment). The key, the address, the
 disclosure, a URL (its path is the address, or twenty bits of a hash) and a request's headers all print as
-redacted or as names only; `HTTPSURL.absoluteString` and `HTTPHeaders.fields` are the two accessors an
-adapter sends from, and the two to search for. The response is bounded (2 MiB, 2,000 breaches, 64 data
+redacted or as names only. In a search for leaks, a path comes out through `HTTPSURL.absoluteString` and `.path` and
+`HTTPTransportRequest.foundationURL()`, and a header's value through `HTTPHeaders`' subscript and `.fields` (which only
+tests read) and `HTTPTransportRequest.Header.value`. The response is bounded (2 MiB, 2,000 breaches, 64 data
 classes each) and the bounds apply *while reading*: the array is read one entry at a time and entry 2,001
 ends the read, so a body of 160,000 minimal objects is refused without decoding them. It is reduced to
 plain text: control and bidirectional-formatting characters are removed, and the service's HTML description
@@ -4738,20 +4740,51 @@ wait is over or the vault has changed; it decides nothing about what is sent.**
 On macOS the app target, and it alone, has `com.apple.security.network.client`, without which the sandbox refuses the
 request. What it opens and what bounds it: `07-supply-chain.md` §2.3.
 
-**Adapters, as built** (the first in `WatchwordAppleServices`, the second in `WatchwordCommonServices`; their suites
-pass on macOS in CI; no run has yet asked the live service, or checked the iOS protection class on a device,
+**Adapters, as built** (the network's transport in `WatchwordAppleServices`, the file store in
+`WatchwordCommonServices`; no run has yet asked the live service, or checked the iOS protection class on a device,
 `docs/manual-tests/file-protection.md`):
 
-- **`URLSessionHTTPClient`**: an ephemeral session with no cookie, credential or cache storage, cookies neither sent
-  nor accepted, the system's TLS validation with TLS 1.2 at least; every redirect refused by the session's and the
-  task's delegate, so the 3xx is the answer, and a response from any URL but the one asked refused; the decoded body
-  counted as it arrives and cut one byte past `maximumResponseBytes`; an idle timeout, a resource timeout and an
-  overall deadline of its own, each held to 1 ms to 600 s whatever is configured; exactly the request's headers, with
-  `User-Agent: Watchword` if none is named and a fixed `Accept-Language: *` in place of the device's languages
-  (URLSession still adds `Accept` and `Accept-Encoding`); nothing logged, and errors carry no URL. A proxy the system or
-  a device-management profile sets is used like any app's: it sees the host, and one the device trusts to intercept
-  TLS also sees the five-character prefix (and, for the opt-in breached-account lookup, the address). The limit on the
-  decoded body is untested against a compressed response: the tests' URL-loading stub bypasses URLSession's decoding.
+- **The network** (ADR 0012, D1). *The rule: the client decides and the transport moves bytes.* What is sent, how long
+  and how much is waited for, and what counts as an answer is core code, run on every platform. A transport is handed
+  one complete request, does nothing the request does not say, and is held by its contract to what it alone can see.
+  - **`TransportHTTPClient`** (`WatchwordHygiene`), the one production `HTTPClient`. It holds the limits (`Limits`: an
+    idle and a total time, each held to 1 ms to 600 s whatever is configured) and makes its transport from them, so the
+    two never have different ones; writes the request (the caller's headers in name order, `User-Agent: Watchword` if
+    none is named, a fixed `Accept-Language: *` in place of the device's languages, and nothing else); ends an exchange
+    at a deadline of its own, by cancelling it; and refuses a body past `maximumResponseBytes` even if the transport
+    handed it over. A 3xx is an answer like any other, which both hygiene clients read as a failed check.
+  - **`HTTPTransport`**, the port: `send(_:)` takes an `HTTPTransportRequest` (the method, the `HTTPSURL`, the header
+    fields, the idle timeout and the most bytes to read; it has no body, because no request has one) and returns the
+    status, headers and body. The two checks of a URL are the request's own functions, so no transport writes them:
+    `foundationURL()`, the URL to open (`https`, the constant host, no port), and `isAnswered(from:)`, whether an answer
+    came from there (`https`, that host, port, path and query, no user).
+  - *The contract* (`HTTPTransportContract`, over `ScriptedHTTPTransport` and every transport, with an implementation
+    broken in one way for each thing it can find): exactly the request goes out, and once whatever becomes of it, an
+    error and a broken-off body included, since trying again is the scan's to decide and pay for (§13.3); the answer
+    comes back as it came; a redirect is an answer and is never followed; reading stops one byte past the limit; an
+    answer from anywhere but the URL asked is refused, and so is one that is not HTTP; a body that breaks off is an
+    error, never a shorter answer, since a range cut before its line reads "not breached"; a cancelled exchange ends by
+    throwing, and one cancelled before it began sends nothing; the next request carries nothing of the last answer;
+    answers are not mixed up. What it cannot see (cookies and added headers of URLSession's own stack, logging, the
+    disk) the tests of the shipped session's settings and review hold. One thing nothing here holds: URLSession may send
+    a request again by itself on a connection that was lost, the same prefix to the same host, which the token bucket
+    does not count.
+  - **`URLSessionTransport`** (`WatchwordAppleServices`) is what ships: an ephemeral session with no cookie, credential
+    or cache storage, cookies neither sent nor accepted, the system's TLS validation with TLS 1.2 at least; every
+    redirect refused by the session's and the task's delegate; the decoded body counted as it arrives; the client's
+    limits as its idle and resource timeouts; no headers or proxy of its own. It has no switch that turns any of this
+    off. URLSession still adds `Accept` and `Accept-Encoding` (`platformAddedHeaders`, what a stub can see), and
+    CFNetwork `Host`, `Connection` and the like after that.
+  - **`CorelibsURLSessionTransport`** (`WatchwordLinuxServices`) runs the contract over Linux's `URLSession`, for tests
+    alone. A redirect the loading system reports ends the process there before any delegate is asked, so that one
+    obligation is declared unmet and run as an exit test.
+
+  Nothing is logged, and no error of the client's or the port's carries a URL. An error of the loading system's own
+  passes through and can (`URLError`'s `userInfo`): both hygiene clients drop it and report "try again later", and
+  nothing may print one. A proxy the system or a device-management profile sets is used like any app's: it sees the
+  host, and one the device trusts to intercept TLS also sees the five-character prefix (and, for the opt-in
+  breached-account lookup, the address). The limit on the decoded body is untested against a compressed response: the
+  tests' URL-loading stub bypasses URLSession's decoding.
 - **`FileDeviceLocalStore`**: one file per record in `DeviceLocal/` beside the database (`AppContainer`), owner-only,
   excluded from backup (the directory and every file), `completeUntilFirstUserAuthentication` on iOS (none
   is asked for on a Mac, §6; FileVault protects it). The store is a path of `components` below a trusted ancestor,
@@ -5384,11 +5417,11 @@ Package.swift (SwiftPM, tools 6.2, Swift 6 language mode)
                                 Apple adapters: SystemKeychainStore,
                                 LocalAuthenticationGate, Emergency Kit PDF          [milestone 2, done]
                                 CloudKitTransport, CoordinatedFileSyncTransport     [milestone 3; not in the app]
-                                URLSessionHTTPClient                                [milestone 6]
+                                URLSessionTransport (§13.8)                         [milestone 6]
                                 AppleFileAttributePolicy, ProductionComposition     [ADR 0012]
   Sources/WatchwordLinuxServices
-                                for tests alone: NoFileAttributePolicy              [ADR 0012; Keychain and
-                                                                                    network to come]
+                                for tests alone: NoFileAttributePolicy,
+                                CorelibsURLSessionTransport                         [ADR 0012; Keychain to come]
   Sources/WatchwordTestSupport  seeded/broken generators (milestone 1); fakes for every port and
                                 scenario builders as the ports arrive
   Sources/WatchwordCommonServicesTestSupport
@@ -5717,13 +5750,13 @@ Fakes live in
 `CredentialVault`, `CredentialIdentityPublisher` and `AutoFillClock` in `WatchwordAutoFill`, with `FakeCredentialVault`
 and `FakeCredentialIdentityPublisher` beside them.
 
-Milestone 6 adds `HTTPClient`, `PwnedRangeCache` (with `InMemoryPwnedRangeCache` in the module) and `SiteDirectory`
-(§13); their fakes are `FakeHTTPClient`, which records every request, `RecordingPwnedRangeCache` and
-`SimulatedPwnedPasswords`. Hygiene takes the time as a parameter and randomness as a generator, so it needs no clock
-port of its own. The session adds `DeviceLocalStore` (§13.8), with `InMemoryDeviceLocalStore` in `WatchwordKit` and
-`HygieneSessionFixture` in `WatchwordTestSupport`.
+Milestone 6 adds `HTTPClient` (with `TransportHTTPClient`, over the `HTTPTransport` port), `PwnedRangeCache` (with
+`InMemoryPwnedRangeCache` in the module) and `SiteDirectory` (§13); their fakes are `FakeHTTPClient`, which records
+every request, `RecordingPwnedRangeCache` and `SimulatedPwnedPasswords`. Hygiene takes the time as a parameter and
+randomness as a generator, so it needs no clock port of its own. The session adds `DeviceLocalStore` (§13.8), with
+`InMemoryDeviceLocalStore` in `WatchwordKit` and `HygieneSessionFixture` in `WatchwordTestSupport`.
 
-The Apple adapters of those ports are in `WatchwordAppleServices`: `URLSessionHTTPClient` (`HTTPClient`),
+The Apple adapters of those ports are in `WatchwordAppleServices`: `URLSessionTransport` (`HTTPTransport`),
 `CoordinatedFileSyncTransport` and `CloudKitTransport` (`SyncTransport`; the latter over its own `CloudKitDatabase`
 seam, faked in the tests). The portable ones are in `WatchwordCommonServices`: `FileDeviceLocalStore`
 (`DeviceLocalStore`), `FileSyncTransport` (`SyncTransport`) and `FileSyncStoreMarker` (`SyncStoreMarker`). The transport
@@ -5732,7 +5765,8 @@ contract is `SyncTransportContract` in `WatchwordTestSupport`, run against every
 declared in `WatchwordCommonServices`: `AppleFileAttributePolicy`, and for tests `NoFileAttributePolicy` in
 `WatchwordLinuxServices`, with `FileAttributePolicyContract` in `WatchwordCommonServicesTestSupport`. The screens' port
 is `StagingFiles` (§14.1) in `WatchwordPresentation`, with `FileStagingFiles` in `WatchwordCommonServices` and
-`StagingFilesContract` in `WatchwordTestSupport`. `test` fails if a
+`StagingFilesContract` in `WatchwordTestSupport`. `HTTPTransport`'s contract is there too, with `ScriptedHTTPTransport`
+and `StubURLProtocol`, which play one script (`HTTPScriptServer`). `test` fails if a
 run stops happening or an implementation is not listed (`mise-tasks/test/contract-runs.txt`).
 
 Milestone 4 adds `KeyBundleDirectory` and `VerifiedContactStore` (§8.4), each with an in-memory implementation in

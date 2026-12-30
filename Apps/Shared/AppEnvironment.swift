@@ -10,9 +10,9 @@ import WatchwordSync
 /// Builds the `VaultSession` and its ports for this launch (docs/02-architecture.md §15).
 ///
 /// Production wiring is `ProductionComposition`'s: the SQLite store in the App Group container, the system Keychain in
-/// the shared access group, LocalAuthentication, and for the security report (§13.8) `URLSessionHTTPClient`, the one part
-/// of the app that reaches the network, with this device's sealed records in the App Group container. The app chooses
-/// the container, the groups and the settings, and makes no service itself.
+/// the shared access group, LocalAuthentication, and for the security report (§13.8) `URLSessionTransport`, the one
+/// part of the app that reaches the network, with this device's sealed records in the App Group container. The app
+/// chooses the container, the groups and the settings, and makes no service itself.
 ///
 /// Debug builds launched with `--uitest` instead use in-memory ports and the KDF floor, so UI tests never touch a real
 /// vault or Keychain (docs/04-test-plan.md §2), and sync over an in-memory transport shared with a simulated second

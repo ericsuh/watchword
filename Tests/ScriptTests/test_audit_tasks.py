@@ -24,12 +24,13 @@ SWIFT_VERSION = os.path.join(support.ROOT, "mise-tasks", "ci", "swift-version")
 
 
 def areas():
-    """[(area, only on Apple platforms)] as adversarial-suites.txt lists them."""
+    """[(area, the one system that can build it, or None)] as adversarial-suites.txt lists them."""
     listed = []
     with open(SUITE_LIST, encoding="utf-8") as handle:
         for line in handle.read().splitlines():
             if line and not line.startswith("#"):
-                listed.append((line[len("darwin: ") :], True) if line.startswith("darwin: ") else (line, False))
+                place, found, area = line.partition(": ")
+                listed.append((area, {"darwin": "Darwin", "linux": "Linux"}[place]) if found else (line, None))
     return listed
 
 
@@ -44,9 +45,10 @@ class AdversarialSuitesTests(support.ScriptTestCase):
         log = self.write("test.log", "\n".join(lines) + "\n")
         return self.run_process(["bash", "-c", 'source "$1" && check_adversarial_suites "$2"', "check", SUITES, log])
 
-    def full_log(self, without=(), darwin=True):
+    def full_log(self, without=(), system=None):
+        """The log of a run of every suite that system can build; every suite in the list, with no system named."""
         lines = ['◇ Test run started.', '◇ Suite "Adversarial: sync log" started.']
-        lines += [passed(area) for area, apple in areas() if area not in without and (darwin or not apple)]
+        lines += [passed(area) for area, place in areas() if area not in without and (not system or place in (None, system))]
         return lines + ["✔ Test run with 900 tests in 30 suites passed after 9.000 seconds."]
 
     def test_the_list_names_real_suites(self):
@@ -65,13 +67,27 @@ class AdversarialSuitesTests(support.ScriptTestCase):
     def test_a_log_with_every_suite_passes(self):
         result = self.check(self.full_log(), system="Darwin")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(result.stdout, "")
+        self.assertNotIn("::error::", result.stdout)
+
+    def test_linux_only_suites_are_required_on_linux_and_reported_elsewhere(self):
+        """The Linux stand-ins' suites (ADR 0012, D8.1), whose files no Mac compiles."""
+        linux = [area for area, place in areas() if place == "Linux"]
+        self.assertIn("HTTP transport, Linux", linux)
+        result = self.check(self.full_log(system="Darwin"), system="Darwin")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(result.stdout.splitlines(),
+                         [f"Adversarial suite not required on Darwin (Linux only): {area}" for area in linux])
+        for area in linux:
+            with self.subTest(area=area):
+                result = self.check(self.full_log(without=(area,), system="Linux"), system="Linux")
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(f"::error::Adversarial suite missing: {area}\n", result.stdout)
 
     def test_apple_only_suites_are_required_on_macos_and_reported_elsewhere(self):
-        result = self.check(self.full_log(darwin=False), system="Linux")
+        result = self.check(self.full_log(system="Linux"), system="Linux")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("not required on Linux (Apple platforms only): Keychain item protection", result.stdout)
-        result = self.check(self.full_log(darwin=False), system="Darwin")
+        result = self.check(self.full_log(system="Linux"), system="Darwin")
         self.assertEqual(result.returncode, 1)
         self.assertIn("::error::Adversarial suite missing: Keychain item protection", result.stdout)
 
@@ -131,7 +147,7 @@ class AdversarialSuitesTests(support.ScriptTestCase):
     def test_a_failed_suite_fails_whatever_its_re_run_showed(self):
         """A re-run of an adversarial test is diagnosis: its pass is reported and never turns the failure green
         (CLAUDE.md, "Flaky tests are bugs")."""
-        base = self.full_log(without=("crypto core",), darwin=False) + [self.FAILED]
+        base = self.full_log(without=("crypto core",), system="Linux") + [self.FAILED]
         result = self.check_with_retry(base, ["◇ Test run started.", passed("crypto core")])
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("::error::Adversarial suite failed: crypto core\n", result.stdout)
@@ -161,7 +177,7 @@ class AdversarialSuitesTests(support.ScriptTestCase):
             ("a failure inside a title", [f'✘ Test "{self.FAILED}" failed after 1 seconds.'], "skipped or failed"),
         ):
             with self.subTest(case=name):
-                result = self.check_with_retry(self.full_log(without=("crypto core",), darwin=False) + lines, retry)
+                result = self.check_with_retry(self.full_log(without=("crypto core",), system="Linux") + lines, retry)
                 self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
                 self.assertIn(f"::error::Adversarial suite {expected}: crypto core\n", result.stdout)
 
@@ -209,7 +225,7 @@ class AdversarialSuitesTests(support.ScriptTestCase):
         self.install("awk", f'#!/bin/sh\necho "LC_ALL=$LC_ALL" >> "$AWK_LOG"\nexec {real} "$@"\n')
         self.write("awk.log", "")
         self.install("uname", "#!/bin/sh\necho Linux\n")
-        log = self.write("test.log", "\n".join(self.full_log(darwin=False)) + "\n")
+        log = self.write("test.log", "\n".join(self.full_log(system="Linux")) + "\n")
         command = ["bash", "-c", 'source "$1" && check_adversarial_suites "$2" && no_skipped_tests "$2"', "check", SUITES, log]
         result = self.run_process(command, LC_ALL="en_US.UTF-8", LANG="en_US.UTF-8", AWK_LOG=self.path("awk.log"))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -218,7 +234,7 @@ class AdversarialSuitesTests(support.ScriptTestCase):
         self.assertEqual(set(runs), {"LC_ALL=C"})
 
     def skipped_tests(self, lines):
-        log = self.write("test.log", "\n".join(self.full_log(darwin=False) + lines) + "\n")
+        log = self.write("test.log", "\n".join(self.full_log(system="Linux") + lines) + "\n")
         return self.run_process(["bash", "-c", 'source "$1" && no_skipped_tests "$2"', "check", SUITES, log])
 
     def test_a_skipped_test_fails_the_adversarial_run(self):

@@ -27,7 +27,7 @@ Apple SDK boundary described in `09-cloud-sessions.md` §1.
 | 3 — sync (portable half and vault side done) | The change log, Lamport merge and multi-client simulation — done, with signing and encryption behind a port; multiple vaults, the device registry, enrolment over the transport and the automatic sync policy — done, portable, against swift-crypto; the account screens' models (`WatchwordPresentation`) | done: the production keyring in `VaultSession`, SQLite sync state, the conflict UI and its XCUITest, and the vault, device and quarantine screens with theirs; tested on a Mac over fakes and local folders: `CloudKitTransport`, the coordinated iCloud Drive transport and the sync driver; open: a run of the transports against CloudKit and in a real iCloud Drive container, `CKSyncEngine`, sync in production builds, the manual CloudKit workflow, the Secure Enclave device-key adapter |
 | 4 — sharing (protocol core done) | The protocol core — membership chain, verified contacts, invitations, key grants, rotation plans — with real Ed25519 and HPKE through swift-crypto (ADR 0006), and its adversarial suite | the implementation that ships (CryptoKit); wiring into `VaultSession` and sync; `CKShare`, `UICloudSharingController`/`NSSharingService`, the folder-share flow; UI tests of leaving, removing, roles and rotation |
 | 5 — AutoFill (portable core done) | The request model, TOTP, the passkey authenticator, identity planning, `VaultSession`'s conformance and the extension's screen model — done | the extension's password adapter and views compile, and their screen tests pass over a stand-in for the system's request; not run in a signed app on a device; open: every other request, identity publishing, device QA |
-| 6 — hygiene (portable core done) | HIBP clients, scheduling, strength estimator, reuse/age/2FA checks, the report and `HygieneEngine` — done; the device-local file store, tested here too | done: the `URLSession` adapter and the report UI, built and tested on macOS in CI, and the driver that runs checks in the apps; open: a run of the production wiring against the live service, a setting to turn the checks off, background-task glue, the report's snapshot tests |
+| 6 — hygiene (portable core done) | HIBP clients, scheduling, strength estimator, reuse/age/2FA checks, the report and `HygieneEngine` — done; the device-local file store, tested here too | done: the report UI and the `URLSession` transport, built and tested on macOS in CI, and the driver that runs checks in the apps; open: a run of the production wiring against the live service, a setting to turn the checks off, background-task glue, the report's snapshot tests |
 | 7 — interchange (parsers, exporters, fuzz targets, session wiring and the encrypted archive done) | Parsers, adversarial parser tests, and the fuzz targets — a better host for them; the session wiring and the encrypted archive, portable through swift-crypto; done | the screens, built and UI-tested; the archive's suites pass on a Mac, over CryptoKit and CommonCrypto; open: Credential Exchange on iOS 26/macOS 26 and a device check of the screens' file protection |
 | 8 — hardening and release | Reading the source for external review | performance and accessibility passes, TestFlight |
 
@@ -628,9 +628,8 @@ VaultSession", the screen models in "Screen models: sharing", and the adversaria
   scheduling tests with a fake clock; UI report snapshot tests.
 - Environment: **mostly remote/Linux.** The HIBP range client (recorded fixtures, no live calls, so
   nothing to add to a session allowlist), the scheduler against `FakeClock`, the vendored estimator
-  and the reuse/age/2FA checks are all portable; add `import FoundationNetworking` under
-  `#if canImport` where URLSession needs it on Linux. Only the report UI and its snapshot tests need
-  a Mac.
+  and the reuse/age/2FA checks are all portable, and so is the HTTP client, over a transport port (ADR 0012, D1). Only
+  the shipped transport, the report UI and its snapshot tests need a Mac.
 
 **Done** (`02-architecture.md` §13; all of it built and tested on Linux, none of it Apple-bound):
 
@@ -658,13 +657,14 @@ VaultSession", the screen models in "Screen models: sharing", and the adversaria
 
 **Open:**
 
-- `URLSessionHTTPClient` in `WatchwordAppleServices` is **done** (Darwin only; `02-architecture.md` §13.8): ephemeral,
-  nothing stored, redirects refused, the decoded body cut at the limit, idle, resource and overall time limits, each
-  clamped, `User-Agent: Watchword` by default and a fixed `Accept-Language`. Tests through a real `URLSession` with a
-  URL-loading stub: "URLSession HTTP client" and the adversarial suite "Apple adapters: HTTP client" (oversized, stalled
-  and dripping against an injected deadline, redirecting, clamped limits). Both pass on macOS in CI. Open: a compressed
-  body expanding past the limit, which a stub cannot produce (URLSession decodes only what its own HTTP stack received);
-  and a capture of real range responses on a Mac to check the fixtures against.
+- The network is **done** (`02-architecture.md` §13.8): `TransportHTTPClient`, the client's logic, in the core, over
+  `URLSessionTransport` in `WatchwordAppleServices` (Darwin only): ephemeral, nothing stored, redirects refused, the
+  decoded body cut at the limit, idle, resource and overall time limits, each clamped, `User-Agent: Watchword` by
+  default and a fixed `Accept-Language`. Tests: "HTTP client", "HTTP transport contract", "corelibs URLSession
+  transport", "Adversarial: HTTP client" and "Adversarial: HTTP transport, Linux" on Linux; "URLSession transport" and
+  "Adversarial: HTTP transport" on a Mac. Open: a compressed body expanding past the limit,
+  which a stub cannot produce (URLSession decodes only what its own HTTP stack received); and a capture of real range
+  responses on a Mac to check the fixtures against.
 - Breach checks in the shipping apps are **written** (`02-architecture.md` §13.8): `ProductionComposition` configures
   hygiene with the two adapters, `BreachCheckDriver` (portable, over real sessions on Linux) runs the scan between an
   unlock and the next lock, and the Mac app alone may open outgoing connections (`07-supply-chain.md` §2.3). Tests:

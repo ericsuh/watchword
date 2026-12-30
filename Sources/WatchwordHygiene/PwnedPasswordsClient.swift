@@ -159,7 +159,7 @@ public struct PwnedPasswordsClient: Sendable {
         default:
             throw PwnedPasswordsError.unexpectedStatus(response.status)
         }
-        // The adapter was told the limit; this is the check that does not depend on it having listened.
+        // The client was told the limit; this is the check that does not depend on it having listened.
         guard response.body.count <= request.maximumResponseBytes else { throw PwnedPasswordsError.responseTooLarge }
         do {
             return try PwnedRangeParser.parse(response.body, prefix: prefix).range

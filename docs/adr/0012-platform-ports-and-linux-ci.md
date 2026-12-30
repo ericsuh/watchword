@@ -1,8 +1,9 @@
 # ADR 0012: A portable core, with platform services behind shared tests
 
 Status: accepted, 2026-12-10. Steps 1 to 3 of the rollout are built, and of step 4 the modules, the record of contract
-runs, and the file attributes with the factory. Amends ADR 0001 and ADR 0006. Building or reviewing a slice? The exact
-rules are in the [detailed guide](0012-platform-ports-and-linux-ci-guide.md) (sections D1 to D8).
+runs, the file attributes with the factory, the staging files and the network. Amends ADR 0001 and ADR 0006. Building or
+reviewing a slice? The exact rules are in the [detailed guide](0012-platform-ports-and-linux-ci-guide.md) (sections D1
+to D8).
 
 ## Bottom line
 
@@ -32,7 +33,7 @@ work lands in five steps.
 | Core (the 13 existing portable modules) | Every decision: vault reads and writes, sync, sharing, auto-lock, password health | everything |
 | `WatchwordCommonServices` | Real services that run everywhere: SQLite stores, file sync, local files | apps, tests |
 | `WatchwordAppleServices` (was `WatchwordPlatform`) | Keychain, Face ID and Touch ID, CloudKit, iCloud Drive, networking, the Emergency Kit PDF | apps |
-| `WatchwordLinuxServices` | Stand-ins for Linux tests: a file-attribute policy that sets nothing; an emulated Keychain and a test network transport to come | tests only |
+| `WatchwordLinuxServices` | Stand-ins for Linux tests: a file-attribute policy that sets nothing and a test network transport; an emulated Keychain to come | tests only |
 
 **Rules for the core.**
 
@@ -88,8 +89,8 @@ Each step is its own pull request, built on the one before, except step 4, which
 2. Linux CI jobs, and fewer Mac ones, with the code as it is (done).
 3. SQLite on Linux (done).
 4. The restructure, in four parts: move the modules (done); add the ports (itself four pull requests: the record of
-   contract runs, done; file attributes and the factory, done; staging, done; the network); move store decisions into
-   the core; add the check that enforces the core's rules.
+   contract runs, done; file attributes and the factory, done; staging, done; the network, done); move store decisions
+   into the core; add the check that enforces the core's rules.
 5. The remaining contracts, the emulated Keychain, and the test of the app's assembly.
 
 ## Alternatives rejected

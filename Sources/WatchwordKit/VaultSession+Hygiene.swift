@@ -7,8 +7,9 @@ import WatchwordModel
 import WatchwordStore
 
 /// What the session needs to check passwords against Pwned Passwords and keep the hygiene report
-/// (docs/02-architecture.md §13.8). The network is the `HTTPClient` port, injected here; the URLSession adapter is
-/// `WatchwordAppleServices`'s. `localStore` holds this device's sealed scan ledger and prefix cache.
+/// (docs/02-architecture.md §13.8). The network is the `HTTPClient` port, injected here: in the app a
+/// `TransportHTTPClient` over `WatchwordAppleServices`' transport (`HygieneOptions`). `localStore` holds this device's
+/// sealed scan ledger and prefix cache.
 public struct HygieneSettings: Sendable {
     public var http: any HTTPClient
     public var userAgent: HygieneUserAgent
@@ -57,24 +58,32 @@ public struct HygieneOptions: Sendable {
     public var scanPolicy: ScanPolicy
     public var cacheCapacity: Int
     public var cacheMaximumBytes: Int
+    /// How long a request may take.
+    public var limits: TransportHTTPClient.Limits
 
     public init(
         userAgent: HygieneUserAgent, policy: HygienePolicy = HygienePolicy(), scanPolicy: ScanPolicy = .standard,
         cacheCapacity: Int = InMemoryPwnedRangeCache.defaultCapacity,
-        cacheMaximumBytes: Int = InMemoryPwnedRangeCache.defaultMaximumBytes
+        cacheMaximumBytes: Int = InMemoryPwnedRangeCache.defaultMaximumBytes,
+        limits: TransportHTTPClient.Limits = TransportHTTPClient.Limits()
     ) {
         self.userAgent = userAgent
         self.policy = policy
         self.scanPolicy = scanPolicy
         self.cacheCapacity = cacheCapacity
         self.cacheMaximumBytes = cacheMaximumBytes
+        self.limits = limits
     }
 
-    /// The settings these stand for, over the services given.
-    public func settings(http: any HTTPClient, localStore: any DeviceLocalStore) -> HygieneSettings {
+    /// The settings these stand for, over the services given: the client that ships, on the transport `makeTransport`
+    /// makes from the client's own limits.
+    public func settings(
+        over makeTransport: (TransportHTTPClient.Limits) -> any HTTPTransport, localStore: any DeviceLocalStore
+    ) -> HygieneSettings {
         HygieneSettings(
-            http: http, userAgent: userAgent, localStore: localStore, policy: policy, scanPolicy: scanPolicy,
-            cacheCapacity: cacheCapacity, cacheMaximumBytes: cacheMaximumBytes)
+            http: TransportHTTPClient(limits: limits, over: makeTransport), userAgent: userAgent,
+            localStore: localStore,
+            policy: policy, scanPolicy: scanPolicy, cacheCapacity: cacheCapacity, cacheMaximumBytes: cacheMaximumBytes)
     }
 }
 

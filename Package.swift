@@ -81,7 +81,7 @@ let package = Package(
         ),
 
         // Breach checking, strength, reuse and the report behind them (§13; milestone 6). Portable: the network is the
-        // `HTTPClient` port, time and randomness are passed in, and the only cryptography is SHA-1 for the Pwned
+        // `HTTPTransport` port, time and randomness are passed in, and the only cryptography is SHA-1 for the Pwned
         // Passwords range API and HMAC for the in-memory reuse index. It knows nothing of the session or the store.
         .target(name: "WatchwordHygiene", dependencies: ["WatchwordModel", "SecureMemory", crypto]),
 
@@ -112,7 +112,7 @@ let package = Package(
         ),
 
         // The services only an Apple platform has: Keychain, LocalAuthentication, the App Group container and the
-        // Emergency Kit PDF (WatchwordKit); the URLSession client of hygiene's HTTPClient port; the coordinated iCloud
+        // Emergency Kit PDF (WatchwordKit); hygiene's HTTPTransport over URLSession; the coordinated iCloud
         // Drive and CloudKit sync transports (§7.2, §7.3). In the package rather than Apps/ so the strict build
         // (`build:strict`), the unsafe tripwire, lint and `swift test` cover them. Also what opens the AutoFill
         // extension's vault over the shared container and Keychain (§10).
@@ -124,10 +124,14 @@ let package = Package(
             ]
         ),
 
-        // The services a Linux build uses where neither the core's in-memory ones nor WatchwordCommonServices apply (ADR
-        // 0012, D1): so far the file-attribute policy of a platform that has no attributes to set. For test targets
-        // only: never a product, and no production target may depend on it.
-        .target(name: "WatchwordLinuxServices", dependencies: ["WatchwordCommonServices"]),
+        // The services a Linux build uses where neither the core's in-memory ones nor WatchwordCommonServices apply
+        // (ADR 0012, D1): the file-attribute policy of a platform that has no attributes to set, and hygiene's
+        // `HTTPTransport` over corelibs' URLSession. For test targets only: never a product, and no production target
+        // may depend on it.
+        .target(
+            name: "WatchwordLinuxServices",
+            dependencies: ["WatchwordCommonServices", "WatchwordHygiene", "SecureMemory"]
+        ),
 
         // The portable core of the credential provider extension: every decision and every byte it returns, behind a
         // vault port, so the extension itself is an adapter (§9.1; milestone 5). No AuthenticationServices, and not
@@ -252,6 +256,7 @@ let package = Package(
             name: "WatchwordLinuxServicesTests",
             dependencies: [
                 "WatchwordLinuxServices", "WatchwordCommonServices", "WatchwordCommonServicesTestSupport",
+                "WatchwordHygiene", "WatchwordTestSupport",
             ]
         ),
         .testTarget(

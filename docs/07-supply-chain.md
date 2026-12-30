@@ -210,9 +210,9 @@ nothing to load at run time. Each file's header names its source, the commit it 
   network connections"
   (https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.security.network.client). It names
   no host, so the sandbox now lets the app's process, and code injected into it, connect to any. What bounds the app's
-  own code is that it has one HTTP client, `URLSessionHTTPClient`, whose requests are `HTTPSURL`s only
-  `WatchwordHygiene` can make, for the two hosts of `HygieneHost`, with redirects refused. The entitlement is macOS's
-  alone; on iOS nothing in the spec opens or closes the network.
+  own code is that it has one HTTP client, `TransportHTTPClient`, over `URLSessionTransport`, whose requests are
+  `HTTPSURL`s only `WatchwordHygiene` can make, for the two hosts of `HygieneHost`, with redirects refused. The
+  entitlement is macOS's alone; on iOS nothing in the spec opens or closes the network.
 - **[enforced]** `yaml-audit.py` names every entitlement `Apps/project.yml` may ask for and refuses the rest. A switch
   must be a plain `true` (quoted, it is text) or absent, the Mac app and its extension must have the sandbox, and
   `com.apple.security.network.client` is refused on every target but `Watchword-macOS`, which must be an application:

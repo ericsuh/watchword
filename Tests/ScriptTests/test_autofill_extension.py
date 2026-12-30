@@ -30,7 +30,7 @@ IMPORTS_OF = {IDENTIFIERS: {"Foundation"}}
 # list cannot be complete: SwiftUI, AppKit and UIKit have other ways to a file, a page or a server. It catches the usual
 # mistakes; the short list of imports narrows the rest, and whoever reviews a change here reads for them.
 NAMES = re.compile(
-    r"\b(VaultSession|\w*RecordStore|\w*KeychainStore|URLSession\w*|HTTPClient|NW[A-Z]\w+|Logger|NSLog|os_log|print"
+    r"\b(VaultSession|\w*RecordStore|\w*KeychainStore|\w*URLSession\w*|\w*HTTPClient|\w*HTTPTransport|NW[A-Z]\w+|Logger|NSLog|os_log|print"
     r"|debugPrint|dump|UserDefaults|FileManager|UIPasteboard|NSPasteboard|openURL|Link|AsyncImage|FileHandle|OSLog"
     r"|contentsOf|contentsOfFile|open(?=\())\b")
 

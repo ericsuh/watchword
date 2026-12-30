@@ -1,7 +1,8 @@
 # Sourced by `test` and `test:adversarial` (not a task: mise runs only executable files). Checks that every adversarial
 # area listed in adversarial-suites.txt ran, given the test log. A `darwin:` line names a suite that only an Apple
-# platform can run (it needs Security.framework, URLSession or CloudKit), so it is required on macOS and reported as
-# skipped elsewhere, where it cannot compile. Returns non-zero if any required suite is missing.
+# platform can run (it needs Security.framework or CloudKit, say) and a `linux:` line one that only Linux can (it runs a
+# Linux stand-in), so each is required there and reported as not required elsewhere, where it cannot compile. Returns
+# non-zero if any required suite is missing.
 #
 # "Ran" means Swift Testing's own line for the suite, once: `<symbol> Suite "Adversarial: <area>" passed after <n>
 # seconds`, with the whole display name between the quotes and nothing but the result symbol before it. The area's name
@@ -79,17 +80,19 @@ no_skipped_tests() { # no_skipped_tests <log>
 }
 
 check_adversarial_suites() { # check_adversarial_suites <log> [<log of the re-run of the failed tests>]
-  local log="$1" retry="${2:-}" line suite missing=0 system result again
+  local log="$1" retry="${2:-}" line suite missing=0 system place result again
   system=$(uname -s)
   while IFS= read -r line; do
     case "$line" in "" | "#"*) continue ;; esac
-    suite="$line"
-    if [ "${line#darwin: }" != "$line" ]; then
-      suite="${line#darwin: }"
-      if [ "$system" != Darwin ]; then
-        echo "Adversarial suite not required on $system (Apple platforms only): $suite"
-        continue
-      fi
+    case "$line" in
+      "darwin: "*) suite="${line#darwin: }" place=Darwin ;;
+      "linux: "*) suite="${line#linux: }" place=Linux ;;
+      *) suite="$line" place="$system" ;;
+    esac
+    if [ "$system" != "$place" ]; then
+      [ "$place" = Linux ] || place="Apple platforms"
+      echo "Adversarial suite not required on $system ($place only): $suite"
+      continue
     fi
     result=0
     suite_result "$log" "Adversarial: $suite" || result=$?

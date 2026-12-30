@@ -2,16 +2,17 @@
     import Foundation
     import SecureMemory
     import Testing
+    import WatchwordCommonServices
     import WatchwordHygiene
-    import WatchwordKit
     import WatchwordPresentation
     import WatchwordTestSupport
 
     @testable import WatchwordAppleServices
+    @testable import WatchwordKit
 
-    /// Where the app's composition puts its files, and what it refuses. It does not unlock anything: a whole path through
-    /// a composed session is ADR 0012's slice 5.
-    @Suite("Production composition: its files")
+    /// Where the app's composition puts its files, what it gives the session for the network, and what it refuses. It
+    /// does not unlock anything: a whole path through a composed session is ADR 0012's slice 5.
+    @Suite("Production composition")
     struct ProductionCompositionTests {
         private static let configuration = VaultConfiguration(appVersion: "1.0 (1)", autoLock: .default(for: .mac))
 
@@ -63,6 +64,23 @@
         private static func isExcluded(_ url: URL) throws -> Bool {
             try URL(fileURLWithPath: url.path).resourceValues(forKeys: [.isExcludedFromBackupKey])
                 .isExcludedFromBackup ?? false
+        }
+
+        /// The session is read, not the expression that composed it: another transport there, or other limits, fails
+        /// this.
+        @Test("the composed session checks passwords over the URLSession transport, with the options' limits for both")
+        func network() async throws {
+            let container = Self.container()
+            defer { try? FileManager.default.removeItem(at: container) }
+            let options = HygieneOptions(
+                userAgent: .app(version: "1"), limits: TransportHTTPClient.Limits(idleTimeout: 3, totalTimeout: 8))
+            let services = try ProductionComposition.services(
+                container: container, keychain: FakeKeychain(), configuration: Self.configuration, hygiene: options)
+            let settings = try #require(await services.session.configuration.hygiene)
+            #expect(settings.localStore is FileDeviceLocalStore)
+            let client = try #require(settings.http as? TransportHTTPClient)
+            #expect(client.limits == options.limits)
+            #expect((client.transport as? URLSessionTransport)?.limits == options.limits)
         }
 
         @Test("a configuration with hygiene of its own is refused before anything is created")
