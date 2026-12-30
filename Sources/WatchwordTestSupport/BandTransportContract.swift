@@ -5,7 +5,9 @@ import WatchwordSync
 /// against any band transport, as `SyncTransportContract` does for `SyncTransport`: names listed by prefix with a
 /// token that moves with every change and only then; copies fetched within bounds, the current one first; a device's
 /// own band replaced only over the token it read. Each check returns what it found wrong.
+/// `mise-tasks/test/contract-runs.txt` lists every transport and where it runs.
 public enum BandTransportContract {
+    package static let port = "BandTransport"
     public static let vault = UUID(uuidString: "0A0A0A0A-0000-4000-8000-00000000000A")!
     public static let otherVault = UUID(uuidString: "0B0B0B0B-0000-4000-8000-00000000000B")!
     public static let deviceA = UUID(uuidString: "D0000000-0000-4000-8000-0000000000A0")!
@@ -23,9 +25,18 @@ public enum BandTransportContract {
         case keptAsCopies
     }
 
-    /// Every check, by name, each on a fresh transport from `make`.
-    public static func violations(
-        staleWrites: StaleWrites, _ make: () async throws -> any BandTransport
+    /// The run of the contract over one transport: every check, each on a fresh one from `make`, with the line that
+    /// says it ran.
+    package static func violations<Transport: BandTransport>(
+        staleWrites: StaleWrites, _ make: () async throws -> Transport
+    ) async throws -> [String] {
+        try ContractRun.began(port, by: Transport.self)
+        return try await findings(staleWrites: staleWrites, make)
+    }
+
+    /// `violations` without the line, for a test of the contract itself.
+    package static func findings<Transport: BandTransport>(
+        staleWrites: StaleWrites, _ make: () async throws -> Transport
     ) async throws -> [String] {
         var found: [String] = []
         found += try await listingAndTokens(try await make())

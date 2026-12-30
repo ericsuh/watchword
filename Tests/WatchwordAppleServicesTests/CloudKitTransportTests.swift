@@ -21,12 +21,42 @@
             #expect(databases.unrecognisedQueries == [])
         }
 
-        @Test("keeps the sync transport contract over the fake database")
+        /// Why no run over CloudKit meets `heldCopies` (docs/02-architecture.md §7.5).
+        private static let oneCopy = "a record name is unique in its zone, so there is never a second copy to hand over"
+
+        @Test("keeps the sync transport contract over the fake database, but for copies, which CloudKit cannot hold")
         func contract() async throws {
-            let violations = try await SyncTransportContract.violations {
+            let violations = try await SyncTransportContract.violations(
+                heldCopies: .declared(.unmet(reason: Self.oneCopy))
+            ) {
                 FakeCloudKitTransport(database: databases.make(), marker: InMemorySyncStoreMarker())
             }
             #expect(violations == [])
+            // The copies are saved in the database itself, past the transport, which never saves over a record: with
+            // `.allKeys` it takes a second record of an ID, and keeps that one alone. The obligation then runs to its
+            // end over what is there, so the known issue ends, and the test fails, the day both are kept and handed
+            // over; an error is no part of it.
+            let database = databases.make()
+            let transport = FakeCloudKitTransport(database: database, marker: InMemorySyncStoreMarker())
+            var found: [String] = []
+            try await withKnownIssue("\(Self.oneCopy)") {
+                found = try await SyncTransportContract.heldCopies(transport) { name, bytes in
+                    let id = try transport.recordIDForTests(name)
+                    let copy = CKRecord(recordType: FakeCloudKitTransport.recordType, recordID: id)
+                    copy[FakeCloudKitTransport.nameField] = name
+                    copy.encryptedValues[FakeCloudKitTransport.payloadField] = Data(bytes)
+                    let saved = try await database.modifyRecords(
+                        saving: [copy], deleting: [], savePolicy: .allKeys, atomically: true)
+                    _ = try #require(saved.saveResults[id]).get()
+                }
+                #expect(found == [])
+            } matching: { issue in
+                issue.error == nil
+            }
+            let missing = [
+                "copies counted as [:]", "copies fetched as", "count bound gave", "fetch of the current copy threw",
+            ]
+            #expect(found.count == missing.count && zip(found, missing).allSatisfy { $0.hasPrefix($1) }, "\(found)")
         }
 
         @Test("every save is of a new record with ifServerRecordUnchanged: created once, never modified")
@@ -397,7 +427,8 @@
 
         /// The real private database. Needs a signed process with the iCloud (CloudKit) entitlement for the named
         /// container and a signed-in account, which `swift test` and CI lack; set `WATCHWORD_CLOUDKIT_CONTAINER` in a
-        /// signed host to run it. Its zone is its own and deleted afterwards.
+        /// signed host to run it. Its zone is its own and deleted afterwards. It asks for the contract's findings, and
+        /// so prints no line and stands for no entry of `contract-runs.txt`: `contract`, which always runs, does.
         @Test(
             "keeps the contract against a real CloudKit development container",
             .enabled(
@@ -408,7 +439,7 @@
             let database = SystemCloudKitDatabase.privateDatabase(
                 containerIdentifier: try #require(Self.cloudKitContainer))
             var zones: [CKRecordZone.ID] = []
-            let violations = try await SyncTransportContract.violations {
+            let found = try await SyncTransportContract.findings(plantingWith: nil) {
                 let transport = CloudKitTransport(
                     database: database, marker: InMemorySyncStoreMarker(),
                     zoneName: "WatchwordTests-\(UUID().uuidString)")
@@ -416,7 +447,7 @@
                 return transport
             }
             _ = try? await database.database.modifyRecordZones(saving: [], deleting: zones)
-            #expect(violations == [])
+            #expect(found == [])
         }
     }
 

@@ -189,6 +189,8 @@ extension VaultSyncAdapter {
 /// keeps its results. Nothing here is the person's data: erasing results costs a check, never anything they wrote.
 struct ScanStatusMerger: RecordMerger {
     let sealer: VaultSyncAdapter
+    /// Only the log carries this kind yet (ADR 0011, "Phase 2 needs").
+    var admissionEpoch: [UInt8] { [] }
 
     func merge(local: StoredRecord, remote: StoredRecord) async throws -> MergeDecision {
         let incoming = try await sealer.openScanStatus(remote)

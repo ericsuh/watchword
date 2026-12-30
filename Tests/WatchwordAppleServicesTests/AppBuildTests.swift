@@ -12,4 +12,13 @@ struct AppBuildTests {
             AppBuild.version(info: ["CFBundleShortVersionString": "1.2", "CFBundleVersion": "34"]) == "1.2 (34)")
         #expect(AppBuild.version(info: nil) == "0 (0)")
     }
+
+    @Test("a macOS build says it is for a Mac, and any other that it is for an iPhone or iPad")
+    func deviceClass() {
+        #if os(macOS)
+            #expect(AppBuild.deviceClass == .mac)
+        #else
+            #expect(AppBuild.deviceClass == .mobile)
+        #endif
+    }
 }

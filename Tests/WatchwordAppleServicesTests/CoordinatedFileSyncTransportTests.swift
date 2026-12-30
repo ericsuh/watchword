@@ -52,26 +52,22 @@
     /// needs a signed app with the iCloud entitlement, so download and eviction by iCloud itself are not exercised here.
     @Suite("Coordinated iCloud Drive transport", .serialized)
     struct CoordinatedFileSyncTransportTests {
-        @Test("keeps the sync transport contract under file coordination")
+        /// The copies are the renamed half of conflict copies (docs/02-architecture.md §7.5): `N 2.wwe` beside `N.wwe`.
+        /// iCloud's own conflict versions (`NSFileVersion`) exist only in a real ubiquity container and are not
+        /// exercised here.
+        @Test("keeps the sync transport contract under file coordination, renamed duplicates being the copies")
         func contract() async throws {
-            let violations = try await SyncTransportContract.violations {
-                CoordinatedFixtures.transport(CoordinatedFixtures.temporaryRoot())
-            }
-            #expect(violations == [])
-        }
-
-        /// The renamed half of conflict copies (docs/02-architecture.md §7.5): `N 2.wwe` beside `N.wwe`. iCloud's own
-        /// conflict versions (`NSFileVersion`) exist only in a real ubiquity container and are not exercised here.
-        @Test("renamed duplicates are counted, handed over and deleted with their object under coordination")
-        func renamedCopies() async throws {
-            let transport = CoordinatedFixtures.transport(CoordinatedFixtures.temporaryRoot())
             var next = 2
-            let violations = try await SyncTransportContract.heldCopies(transport) { name, bytes in
-                let url = try transport.base.fileURL(for: name)
-                let stem = url.deletingPathExtension().lastPathComponent
-                try Data(bytes).write(
-                    to: url.deletingLastPathComponent().appendingPathComponent("\(stem) \(next).wwe"))
-                next += 1
+            let violations = try await SyncTransportContract.violations(
+                heldCopies: .planted { transport, name, bytes in
+                    let url = try transport.base.fileURL(for: name)
+                    let stem = url.deletingPathExtension().lastPathComponent
+                    try Data(bytes).write(
+                        to: url.deletingLastPathComponent().appendingPathComponent("\(stem) \(next).wwe"))
+                    next += 1
+                }
+            ) {
+                CoordinatedFixtures.transport(CoordinatedFixtures.temporaryRoot())
             }
             #expect(violations == [])
         }

@@ -1632,6 +1632,8 @@ public struct AccountSyncReport: Sendable, Equatable {
 /// order the versions arrive in. A description is never erased by sync.
 struct VaultMetadataMerger: RecordMerger {
     let sealer: VaultSyncAdapter
+    /// Only the log carries this kind yet (ADR 0011, "Phase 2 needs").
+    var admissionEpoch: [UInt8] { [] }
 
     func merge(local: StoredRecord, remote: StoredRecord) async throws -> MergeDecision {
         let incoming = try await sealer.openMetadata(remote)

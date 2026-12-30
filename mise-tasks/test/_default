@@ -9,8 +9,9 @@
 #
 # A step of ci.yml's `package-tests` (macOS) and `linux` jobs. Both frameworks must keep executing tests, not merely
 # compiling (CLAUDE.md, "Tests"), so the captured output is checked for evidence of each, and for every adversarial
-# area's suite (as `test:adversarial` does), and no adversarial test may have been skipped. So the security suite is held
-# to the same here as when it runs alone: on macOS this is its only run in CI, and `check` needs no second one.
+# area's suite (as `test:adversarial` does) and each contract's run over each implementation, and no adversarial test may
+# have been skipped. So the security suite is held to the same here as when it runs alone: on macOS this is its only run
+# in CI, and `check` needs no second one.
 #
 # A test that fails is run once more, alone (rerun.sh, rerun.py), and every test that passed only then is reported: a
 # `Flaky test` annotation, a job-summary section and the --flaky-file list. The task passes then only if each such
@@ -86,6 +87,10 @@ python3 -I -B "$here/rerun.py" skipped --xunit "${log%.log}.xunit.xml" --target 
 
 # The other suites that only one platform compiles (required-suites.txt), each required there.
 python3 -I -B "$here/rerun.py" required --xunit "${log%.log}.xunit.xml" --list "$here/required-suites.txt" \
+  --platform "$(uname -s)"
+
+# Every implementation of a port with a contract, held to it or listed with the reason it is not (contract-runs.txt).
+python3 -I -B "$here/contract_runs.py" --log "$log" --list "$here/contract-runs.txt" --root "$here/../.." \
   --platform "$(uname -s)"
 
 # On a Mac the tests must have run over the SDK's SQLite; on Linux SQLiteVersionTests says which one was loaded.

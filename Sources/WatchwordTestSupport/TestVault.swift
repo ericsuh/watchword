@@ -57,7 +57,7 @@ public struct TestVault: Sendable {
             clock: clock,
             configuration: VaultConfiguration(
                 appVersion: appVersion, kdf: .fixed(.baseline),
-                autoLock: autoLock ?? (hygiene == nil ? .platformDefault : .neverIdle), deviceName: deviceName,
+                autoLock: autoLock ?? (hygiene == nil ? .default(for: .mobile) : .neverIdle), deviceName: deviceName,
                 hygiene: hygiene),
             sync: sync,
             deviceKeys: deviceKeys,

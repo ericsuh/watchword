@@ -55,8 +55,8 @@ public enum AutoSyncOutcome: Sendable, Hashable {
 /// pure function tested on its own; the driver adds no rule of its own. While a sync runs, events are recorded and the
 /// next decision waits for it to end. `stop()` cancels the timer; a sync already started runs to its end.
 ///
-/// Time comes from `now` and `sleep`, so tests drive it with a manual clock and nothing sleeps. Portable (no Apple
-/// framework), so it is tested on Linux.
+/// Time comes from `now` and `sleep`, by default a sleep on the same `now`, so tests drive it with a manual clock and
+/// nothing sleeps. Portable (no Apple framework), so it is tested on Linux.
 ///
 /// Not wired into the app: production builds do not sync yet (docs/03-implementation-plan.md, milestone 3).
 public actor AutoSyncDriver {
@@ -74,18 +74,26 @@ public actor AutoSyncDriver {
 
     public init(
         settings: AutoSyncSettings = .standard, now: @escaping @Sendable () -> Date = { Date() },
-        sleep: @escaping Sleep = AutoSyncDriver.systemSleep, sync: @escaping Sync
+        sleep: Sleep? = nil, sync: @escaping Sync
     ) {
         self.settings = settings
         self.now = now
-        self.sleep = sleep
+        self.sleep = sleep ?? Self.systemSleep(now: now)
         self.sync = sync
     }
 
-    /// `Task.sleep` until `date` on the system's clock.
-    public static let systemSleep: Sleep = { date in
-        let seconds = max(0, date.timeIntervalSinceNow)
-        try await Task.sleep(nanoseconds: UInt64(min(seconds, 86_400) * 1_000_000_000))
+    /// The driver's own `sleep`: `pause` for as long as `now` says is left until the date, a day at most (the driver
+    /// decides again when it returns).
+    package static func systemSleep(
+        now: @escaping @Sendable () -> Date,
+        pause: @escaping @Sendable (_ nanoseconds: UInt64) async throws -> Void = {
+            try await Task.sleep(nanoseconds: $0)
+        }
+    ) -> Sleep {
+        { date in
+            let seconds = max(0, date.timeIntervalSince(now()))
+            try await pause(UInt64(min(seconds, 86_400) * 1_000_000_000))
+        }
     }
 
     /// Records an event the app saw and decides again. `syncStarted`, `syncSucceeded`, `syncFailed` and

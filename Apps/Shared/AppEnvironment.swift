@@ -129,7 +129,8 @@ enum AppEnvironment {
                     store: store,
                     keychain: SystemKeychainStore(service: AppBuild.keychainService, accessGroup: keychainGroup),
                     biometrics: LocalAuthenticationGate(),
-                    configuration: VaultConfiguration(appVersion: appVersion, hygiene: hygiene)
+                    configuration: VaultConfiguration(
+                        appVersion: appVersion, autoLock: .default(for: AppBuild.deviceClass), hygiene: hygiene)
                 ))
         } catch {
             return .unavailable("Watchword could not open its vault database.")

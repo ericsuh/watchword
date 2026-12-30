@@ -1,0 +1,20 @@
+# Every implementation of a port that has a contract, and where its contract runs (ADR 0012, D2). The unfiltered `test`
+# task holds the run's output, this list and the conformers in Sources/ and Apps/ to each other (contract_runs.py), so a
+# run that stops happening, or a new implementation nobody runs, is a failure and not fewer tests.
+#
+#   <location>: run <Port> <Implementation>              its test prints `contract-ran: <Port> <Implementation>`
+#   <location>: exempt <Port> <Implementation>: <reason> it compiles there and is not run: a test double or a decorator
+#   <location>: contract-declared: ...                   the line the run prints for an obligation not met or not shown
+#
+# A location is where the type compiles: `any`, `darwin` or `linux` (`swift test` there), or `app` (Apps/).
+# (Data, not a task: mise runs only executable files.)
+any: run SyncTransport InMemorySyncTransport
+any: run SyncTransport FileSyncTransport
+any: run SyncTransport SimulatedTransport
+any: exempt SyncTransport ResettableSyncTransport: a test double that resets the transport it wraps and counts creates
+any: exempt SyncTransport WithholdingTransport: a test double that hides objects of the transport it wraps
+darwin: run SyncTransport CoordinatedFileSyncTransport
+darwin: run SyncTransport CloudKitTransport
+darwin: contract-declared: SyncTransport CloudKitTransport heldCopies unmet: a record name is unique in its zone, so there is never a second copy to hand over
+any: run BandTransport InMemoryBandTransport
+any: run BandTransport HostileBandTransport

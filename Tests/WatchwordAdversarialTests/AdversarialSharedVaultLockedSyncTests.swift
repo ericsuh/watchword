@@ -144,7 +144,8 @@ extension AdversarialSharedVaultTests {
         let session = VaultSession(
             store: member.vault.store, keychain: keychain, biometrics: member.vault.biometrics,
             clock: member.vault.clock,
-            configuration: VaultConfiguration(appVersion: TestVault.appVersion, kdf: .fixed(.baseline)),
+            configuration: VaultConfiguration(
+                appVersion: TestVault.appVersion, kdf: .fixed(.baseline), autoLock: .default(for: .mobile)),
             sync: settings, deviceKeys: gated, random: SeededGenerator(seed: 32_971))
         await session.configureSharing(
             SharingSettings(state: member.state, contacts: member.contacts, directory: household.directory))

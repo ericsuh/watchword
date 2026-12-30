@@ -38,6 +38,13 @@ struct BandTransportContractTests {
         #expect(counts.puts == 1 && counts.lists == 1 && counts.listedEntries == 1 && counts.fetches == 1)
     }
 
+    /// A contract that finds nothing in any transport would pass them all.
+    @Test("each obligation finds the transport that breaks it", arguments: BrokenBandTransport.Fault.allCases)
+    func broken(_ fault: BrokenBandTransport.Fault) async throws {
+        let found = try await BandTransportContract.findings(staleWrites: .refused) { BrokenBandTransport(fault) }
+        #expect(found.contains { $0.hasPrefix(fault.finding) }, "\(found)")
+    }
+
     @Test("dropped, withheld, duplicated, reordered and stale listings are what the wrapper serves")
     func hostileFaults() async throws {
         let base = InMemoryBandTransport()
@@ -58,5 +65,42 @@ struct BandTransportContractTests {
         #expect(try await hostile.list(prefix: "vault/").contains { $0.name == names[2] && $0.token == stale })
         await hostile.heal()
         #expect(try await hostile.list(prefix: "vault/").count >= names.count)
+    }
+}
+
+/// The in-memory transport with one obligation broken.
+struct BrokenBandTransport: BandTransport {
+    enum Fault: CaseIterable {
+        case ignoresPrefixes, ignoresTokens, ignoresLimits
+
+        /// What the contract says of a transport with this fault.
+        var finding: String {
+            switch self {
+            case .ignoresPrefixes: "listing by prefix gave"
+            case .ignoresTokens: "a write over a stale token was taken"
+            case .ignoresLimits: "a band over the limit was not counted"
+            }
+        }
+    }
+
+    private let base: InMemoryBandTransport
+    private let fault: Fault
+
+    init(_ fault: Fault) {
+        base = InMemoryBandTransport(conflictBehaviour: fault == .ignoresTokens ? .keepBoth : .refuse)
+        self.fault = fault
+    }
+
+    func list(prefix: String) async throws -> [BandListingEntry] {
+        await base.list(prefix: fault == .ignoresPrefixes ? "" : prefix)
+    }
+
+    func fetch(_ name: String, maximumLength: Int, maximumCopies: Int) async throws -> BandFetch? {
+        await base.fetch(
+            name, maximumLength: fault == .ignoresLimits ? .max : maximumLength, maximumCopies: maximumCopies)
+    }
+
+    func put(_ name: String, contents: [UInt8], expecting token: BandChangeToken?) async throws -> BandChangeToken {
+        try await base.put(name, contents: contents, expecting: token)
     }
 }

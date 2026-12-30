@@ -40,7 +40,8 @@ Four rules this split implies, all of which outlive the milestones they came fro
    with whole files never compiled. Since ADR 0006 the crypto core, `VaultSession` and their suites have no guard and
    build there against swift-crypto, and since ADR 0012 the SQLite stores against a pinned library; the Keychain, the
    PDF and the other Apple adapters still compile out. A suite in a file one platform compiles is named in
-   `mise-tasks/test/required-suites.txt` or `adversarial-suites.txt`, so that it is required where it compiles. Treat
+   `mise-tasks/test/required-suites.txt` or `adversarial-suites.txt`, and an implementation of a port with a contract in
+   `contract-runs.txt`, so that each is required where it compiles. Treat
    Linux green as a signal, never as the gate (`09-cloud-sessions.md` §4).
 3. **Remote-capability is a design lever, not a fact about a milestone.** Milestone 3's merge logic is
    portable exactly as long as segment signing stays behind a port with a fake in

@@ -34,14 +34,17 @@ extension VaultSession: AutoFillUnlocking {
     /// are put together here and nowhere else in `Sources/`, and what comes back has no member that saves settings,
     /// syncs or exports. Without sharing's state, a vault other than Personal is shared or withheld (§9.2).
     ///
-    /// - Parameter appVersion: The app's own version string: quick unlock is refused for any other (F5.4).
+    /// - Parameters:
+    ///   - appVersion: The app's own version string: quick unlock is refused for any other (F5.4).
+    ///   - autoLock: The app's own, for its device (`AutoLockSettings.default(for:)`).
     public static func autoFillVault(
         store: any RecordStore, keychain: any KeychainStore, biometrics: any BiometricGate,
-        clock: any WallClock = SystemWallClock(), appVersion: String
+        clock: any WallClock = SystemWallClock(), appVersion: String, autoLock: AutoLockSettings
     ) -> any AutoFillVault {
         VaultSession(
             store: ReadOnlyRecordStore(store), keychain: AutoFillKeychain(keychain), biometrics: biometrics,
-            clock: clock, configuration: VaultConfiguration(appVersion: appVersion, role: .autoFillExtension),
+            clock: clock,
+            configuration: VaultConfiguration(appVersion: appVersion, autoLock: autoLock, role: .autoFillExtension),
             deviceKeys: RefusingDeviceKeyStore())
     }
 }

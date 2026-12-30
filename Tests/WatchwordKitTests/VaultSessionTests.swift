@@ -1,4 +1,5 @@
 import Foundation
+import SecureMemory
 import Testing
 import WatchwordCrypto
 import WatchwordModel
@@ -33,6 +34,46 @@ struct VaultSessionAccountTests {
         #expect(!status.emergencyKitConfirmed)
         try await vault.session.confirmEmergencyKitSaved()
         #expect(try await vault.session.status().emergencyKitConfirmed)
+    }
+
+    /// A clock that says each thing timed took `step`, whatever it did.
+    private final class SteppingClock: Clock {
+        struct Instant: InstantProtocol {
+            var offset: Duration
+            func advanced(by duration: Duration) -> Instant { Instant(offset: offset + duration) }
+            func duration(to other: Instant) -> Duration { other.offset - offset }
+            static func < (lhs: Instant, rhs: Instant) -> Bool { lhs.offset < rhs.offset }
+        }
+
+        private let read = LockedValue<Int64>(0)
+        let step: Duration
+        let minimumResolution = Duration.nanoseconds(1)
+
+        init(step: Duration) {
+            self.step = step
+        }
+
+        var now: Instant {
+            let readsBefore = read.withLock { count in
+                defer { count += 1 }
+                return count
+            }
+            return Instant(offset: step * Int(readsBefore))
+        }
+
+        func sleep(until deadline: Instant, tolerance: Duration?) async throws {}
+    }
+
+    @Test("a new account's KDF is calibrated by the clock the session was given")
+    func calibration() async throws {
+        let store = InMemoryRecordStore()
+        // 50,000 iterations in 23 ms: 300 ms is 652,174 of them, above the floor, which a real clock here may give.
+        let session = VaultSession(
+            store: store, keychain: FakeKeychain(), biometrics: FakeBiometricGate(),
+            configuration: VaultConfiguration(appVersion: TestVault.appVersion, autoLock: .default(for: .mobile)),
+            calibrationClock: SteppingClock(step: .milliseconds(23)))
+        _ = try await session.createAccount(password: TestVault.password)
+        #expect(await store.loadAccount()?.kdf.iterations == 652_174)
     }
 
     @Test("short passwords are refused")

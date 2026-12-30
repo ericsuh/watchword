@@ -38,7 +38,7 @@ public struct VaultConfiguration: Sendable {
         appVersion: String,
         kdf: KDFStrategy = .calibrate,
         quickUnlock: QuickUnlockSettings = .standard,
-        autoLock: AutoLockSettings = .platformDefault,
+        autoLock: AutoLockSettings,
         deviceName: String = "",
         hygiene: HygieneSettings? = nil,
         role: SessionRole = .app
@@ -235,6 +235,9 @@ public actor VaultSession: SharesExecutor {
     /// (`playModifiedClient()`).
     var playsModifiedClient = false
 
+    /// Times the probe that chooses a new account's KDF iterations (`kdfParameters`).
+    private let calibrationClock: any Clock<Duration>
+
     /// Production passes `SystemRandomNumberGenerator()`; only tests inject anything else (CLAUDE.md).
     public init(
         store: any RecordStore,
@@ -245,6 +248,24 @@ public actor VaultSession: SharesExecutor {
         sync: SyncSettings? = nil,
         deviceKeys: (any DeviceKeyStore)? = nil,
         random: any RandomNumberGenerator & Sendable = SystemRandomNumberGenerator()
+    ) {
+        self.init(
+            store: store, keychain: keychain, biometrics: biometrics, clock: clock, configuration: configuration,
+            sync: sync, deviceKeys: deviceKeys, random: random, calibrationClock: ContinuousClock())
+    }
+
+    /// The initialiser above over a clock of the caller's (ADR 0012, D8.3). The iterations never leave the policy's
+    /// bounds whatever the clock says (`KDFCalibration`).
+    package init(
+        store: any RecordStore,
+        keychain: any KeychainStore,
+        biometrics: any BiometricGate,
+        clock: any WallClock = SystemWallClock(),
+        configuration: VaultConfiguration,
+        sync: SyncSettings? = nil,
+        deviceKeys: (any DeviceKeyStore)? = nil,
+        random: any RandomNumberGenerator & Sendable = SystemRandomNumberGenerator(),
+        calibrationClock: any Clock<Duration>
     ) {
         self.store = store
         // Until the Secure Enclave adapter exists, a device's signing key is a software key in the Keychain. The
@@ -259,6 +280,7 @@ public actor VaultSession: SharesExecutor {
         self.configuration = configuration
         self.syncSettings = sync
         self.random = InjectedGenerator(base: random)
+        self.calibrationClock = calibrationClock
     }
 
     /// The store the session's own writes go through. With sync on, a `DeletionRecordingStore`, so every deletion
@@ -1950,7 +1972,7 @@ public actor VaultSession: SharesExecutor {
     func kdfParameters() throws -> KDFParameters {
         let parameters: KDFParameters
         switch configuration.kdf {
-        case .calibrate: parameters = try KDFCalibration.calibrate(clock: ContinuousClock())
+        case .calibrate: parameters = try KDFCalibration.calibrate(clock: calibrationClock)
         case .fixed(let fixed): parameters = fixed
         }
         try parameters.validate()
