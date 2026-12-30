@@ -657,7 +657,8 @@ jobs:
         run: mise run app:release "$PLATFORM"
 
       # TestResults holds each scheme's bundle and xcodebuild log, flaky-tests.txt, and the raw test tree
-      # flaky-tests.txt was read from (<platform>.tests.json) with xcresulttool-version.txt.
+      # flaky-tests.txt was read from (<platform>.tests.json) with xcresulttool-version.txt; an iOS leg's also what the
+      # app did in each pause (iOS.stalls.txt).
       - name: Upload result bundles
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

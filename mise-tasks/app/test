@@ -34,6 +34,11 @@
 # -run-tests-until-failure`), for showing a flake and its fix on a Mac runner (`mise run ci:gate app:test --repeat`).
 # The package tests re-run a failed test once too, under the same list (`mise run test`, mise-tasks/test/rerun.sh).
 #
+# Beside the iOS tests runs stall-recorder.py, which notes each pause of the app and what the app and the Mac were doing
+# in it (docs/04-test-plan.md §5): <results>/iOS.stalls.txt, and in the log one line, or a group where there was a
+# pause. It never decides the run's status nor writes to <results>/iOS.log, but in a pause of 60 s or more it runs
+# `sample`, which can slow the tests for up to 240 s, past the end of the pause too.
+#
 # Every UI test keeps a margin under its execution-time allowance (docs/04-test-plan.md §5.2): its typical duration on
 # the slowest CI leg at most a third of it. A test near its allowance is split or made to do less, and the allowance
 # (600 s, which is also the ceiling a test may set) is never raised to make room.
@@ -51,11 +56,44 @@ if [ -n "$repeat" ] && ! [[ "$repeat" =~ ^[1-9][0-9]{0,2}$ && "$repeat" -ge 2 &&
 fi
 retrying=true
 if [ -n "$repeat" ] || [ "${usage_no_retry:-false}" = true ]; then retrying=false; fi
+stall_recorder=(python3 -I -B "$(dirname "${BASH_SOURCE[0]}")/stall-recorder.py")
+start_recorder() { # beside the tests on simulator $udid, holding none of this task's output
+  rm -f "$results/iOS.stalls.txt" # an earlier run's
+  "${stall_recorder[@]}" record "$results/iOS.log" "$results/iOS.stalls.txt" "$udid" "$$" > /dev/null 2>&1 &
+  recorder=$!
+}
+
+# recording: whether the recorder still runs, by this shell's own list of its jobs. Once it has ended, the kernel may
+# have given its process ID to a program of somebody else's, which must not be signalled.
+recording() { [[ $'\n'"$(jobs -pr)"$'\n' == *$'\n'"$recorder"$'\n'* ]]; }
+
+# stop_recorder: ends the recorder and prints what it wrote; also on the way out of an interrupted task. It ends at its
+# next look, a second later; one that hangs is killed after ten, with whatever it is running (its process group:
+# it makes one before it catches SIGTERM, which until then ends it by itself).
+stop_recorder() {
+  if [ -z "$recorder" ]; then return 0; fi
+  local until=$((SECONDS + 10))
+  { # without bash's own report of a job that was killed
+    if recording; then kill "$recorder" || true; fi
+    while recording && [ "$SECONDS" -lt "$until" ]; do sleep 0.1; done
+    if recording; then kill -KILL -- "-$recorder" || true; fi
+    wait "$recorder" || true
+  } 2> /dev/null
+  recorder=""
+  "${stall_recorder[@]}" show iOS "$results/iOS.stalls.txt" || echo "iOS: no recording: a pause would not show here"
+}
+
 # Where the bundles and logs go: --results, or a directory of our own when retrying, so the retries can be read.
 results="${usage_results:-}"
+own_results="" recorder=""
+finish() { # however the task ends
+  stop_recorder
+  if [ -n "$own_results" ]; then rm -rf "$own_results"; fi
+}
+trap finish EXIT
 if [ -z "$results" ] && [ "$retrying" = true ]; then
-  results=$(mktemp -d)
-  trap 'rm -rf "$results"' EXIT
+  own_results=$(mktemp -d)
+  results="$own_results"
 fi
 if [ -n "$results" ]; then
   mkdir -p "$results"
@@ -96,8 +134,10 @@ run_tests() { # run_tests <action> <scheme> <destination> <result bundle name> <
     args+=(-retry-tests-on-failure -test-iterations 2)
   fi
   if [ -n "$results" ]; then
+    if [ "$name" = iOS ]; then start_recorder; fi
     # The whole output beside the bundle too, for app:diagnose (the tests' STEP lines are in it) and flaky-tests.py.
     xcodebuild "$action" "${args[@]}" "${package_arguments[@]}" "$@" 2>&1 | tee "$results/$name.log" || status=$?
+    stop_recorder
   else
     xcodebuild "$action" "${args[@]}" "${package_arguments[@]}" "$@" || status=$?
   fi

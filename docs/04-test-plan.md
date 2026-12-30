@@ -275,6 +275,49 @@ with password re-entry, import of 1PUX/CSV fixtures.
     attempts, 18 of them the first after a launch (mac-runs 52598673876 and 52598686995). Those runners had no idle
     processor time in any sample either, so a busy runner alone does not explain it. XCTest still writes to the system
     log, and `diagnosticd`, which passes that log on, used more processor time than any other program there.
+    **So a pause records itself.** A pause of the app of about 30 s or more in the iOS UI tests leaves in the job log,
+    whether the run passes or fails, when it began and how long it was, the last line before it, what the app and the
+    Mac were doing, and from 60 s on the app's stacks. The recorder (`mise-tasks/app/stall-recorder.py`, which
+    `app:test` runs beside the iOS tests wherever it keeps their output) only observes: it never decides a run's status
+    nor writes to its log. Its `sample`, below, can slow the tests while it runs.
+    A pause is xcodebuild's output not growing, looked at once a second (one `stat`). A line that XCUITest prints while
+    the app still does not answer, every 31 s or so while it repeats a query, therefore ends one pause and begins the
+    next: the 329 seconds above are two, of 60 and 269, and a stall made only of such short pauses leaves no stacks. At
+    25, 60 and 240 s into a pause a record is taken: one `ps`, which gives the app's state and processor time so far
+    (two records tell whether it was computing) and the ten busiest programs. At 60 and 240 s `sample` then reads the
+    app that this `ps` found, twice a run at most. The app is found by its path under the simulator's own directory,
+    never by its name, since on a person's Mac their own Watchword may be running. Where `ps` finds none, as before the
+    first launch, nothing is recorded. A run lists twenty pauses at most. Records run beside the looks, one at a time:
+    one that falls due meanwhile waits, and is not taken if the pause is over by then. The last line names every pause
+    of 30 s or more that has no record, by its start and length, twenty at most. `sample` has taken 40 s to reach the
+    app, so stacks written once the pause was over may show the app after it, and their heading says so.
+    No look waits for a command, and time in which nobody looked is taken for a pause only where the log's size or date
+    shows that nothing was written in it. A `ps` that has not answered after 60 s, or a `sample` after 240 s, is killed
+    and said to be given up at once; until it is gone, which can take minutes, no other is started. A pause that is over
+    counts as no longer than one second past the last look that saw it. One thing can still hold up a look: starting a
+    command, on a Mac too busy to start one. The last line gives the longest time between two looks, so that shows.
+    After the tests the log has the pauses in a group, each stack from its call graph on and cut at 200 lines (the main
+    thread is first), and `TestResults/iOS.stalls.txt` has all of it. A run without a pause has one line. The last
+    line says how many looks were made in how many seconds, and its count takes in every pause with a record, one of 25
+    to 30 s too. It is written before the recorder waits, five seconds at most, for a command it killed at the end. A
+    recorder that has to be killed leaves its temporary directory behind, with at most two of `sample`'s reports in it.
+    What it costs, on two runners with a load of 300 to 700 (mac-runs 52660617998 and 52670094718): 103 `ps` of every
+    process took 1.2 s in the median and 55 s at most. `sample` for 2 s at 50 ms was run there once, with other probes
+    running beside it: it took 89 s, most of it after the sampling, and the main thread's frames had names, the app's
+    entry point among them. The part of the tour beside it took 125 s, and 70 to 160 s in fifteen other iOS runs, so
+    what `sample` costs the tests is not known. It may slow them for as long as it runs, up to 240 s and past the end of
+    the pause too, and is started only in pauses longer than any seen in nine tours that did not stall (33 s). At its
+    usual 1 ms `sample` took 143 s and its call graph was empty.
+    A Mac has run the recorder with its thresholds lowered to two seconds (mac-run 52680408170, the whole iOS tour,
+    which passed). Its log has 18 `ps` listings with the app in them; one without the app would have left no trace.
+    `sample` ran twice, for 95 and 17 s, and both call graphs reached the job log, the main thread first. One `ps` was
+    given up after 60 s, and in the two minutes from then to the end that recorder seems to have made no look (781 in
+    about 920 s in all), most likely because it waited for the killed `ps` to be gone. No Mac has yet run what differs
+    now: no look waits for a killed command, the last line has the longest time between two looks and names the pauses
+    without a record, a heading says that a pause was over, there is a last look, and `app:test` tells by itself whether
+    the recorder still runs. Such a trial, on a scratch branch, sets `RECORD_AT` to `(2, 2, 240)`, so that a pause of a
+    few seconds, which a healthy run has, is sampled. That is an edit and not an option, so no ordinary run can be
+    started with it, and `test:scripts` fails on a branch that has it.
   - **A stalled query is reported once, where it happens.** XCUITest has already tried three times, 30 s each,
     before it records the timeout; the helpers no longer take that failure as expected and ask again (they did,
     through `UIQuery.tolerating`, up to nine 30-second attempts for one read, which ran tests into their allowance
@@ -2477,7 +2520,9 @@ last scheduled or dispatched run of `main` to have passed. Every Sunday a schedu
   test that needed it is reported: a `Flaky test` annotation, a "Flaky tests (passed only on retry)" section in the
   job summary, and `TestResults/flaky-tests.txt` in the leg's uploaded artifact (`flaky-tests.py`), beside the raw
   tree it was read from (`<platform>.tests.json`, as `xcresulttool get test-results tests --compact` printed it) and
-  `xcresulttool-version.txt`, so the parser can be checked against a real run's output on any machine. The leg
+  `xcresulttool-version.txt`, so the parser can be checked against a real run's output on any machine. An iOS leg's
+  log and artifact also have what the app did in each pause of about 30 s or more (`iOS.stalls.txt`; §5, "a pause with
+  another cause"). The leg
   passes on a retried pass only for a test the known-flakes list names, in date (as `package-tests` above). The
   report is the union of the tree and xcodebuild's output, and the leg fails where they disagree about a test both
   mention, and where either cannot be read or is in a form the report does not know: one real retried run has gone
