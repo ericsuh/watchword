@@ -1,4 +1,5 @@
 import Foundation
+import SecureMemory
 import Testing
 import WatchwordKit
 import WatchwordSync
@@ -129,6 +130,25 @@ struct AutoSyncDriverTests {
         #expect(world.advance(by: 1) == 1)
         #expect(await world.next() == .sync(.full))
         await driver.stop()
+    }
+
+    @Test("the driver's own sleep is for what the injected clock says is left, never less than nothing or over a day")
+    func systemSleep() async throws {
+        let world = world
+        let pauses = LockedValue<[UInt64]>([])
+        let sleep = AutoSyncDriver.systemSleep(
+            now: { world.now }, pause: { nanoseconds in pauses.withLock { $0.append(nanoseconds) } })
+        let date = world.now.addingTimeInterval(90)
+        try await sleep(date)
+        world.advance(by: 60)
+        try await sleep(date)
+        world.advance(by: 60)
+        try await sleep(date)
+        try await sleep(.distantFuture)
+        #expect(pauses.withLock { $0 } == [90, 30, 0, 86_400].map { $0 * 1_000_000_000 })
+        await #expect(throws: CancellationError.self) {
+            try await AutoSyncDriver.systemSleep(now: { world.now }, pause: { _ in throw CancellationError() })(date)
+        }
     }
 
     @Test("after stop, nothing more is started")

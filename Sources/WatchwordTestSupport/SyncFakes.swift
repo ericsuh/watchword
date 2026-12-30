@@ -365,6 +365,7 @@ extension FakeSyncKeyring: ItemSealer {
 public struct OpaqueRecordMerger: RecordMerger {
     public let keyring: FakeSyncKeyring
     public let schemaVersion: UInt64
+    public var admissionEpoch: [UInt8] { [] }
 
     public init(keyring: FakeSyncKeyring, schemaVersion: UInt64) {
         self.keyring = keyring

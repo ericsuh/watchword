@@ -1,5 +1,6 @@
 #if DEBUG
     import Foundation
+    import WatchwordAppleServices
     import WatchwordCrypto
     import WatchwordHygiene
     import WatchwordKit
@@ -164,7 +165,8 @@
             let peer = VaultSession(
                 store: InMemoryRecordStore(), keychain: InMemoryKeychainStore(), biometrics: UnavailableBiometricGate(),
                 configuration: VaultConfiguration(
-                    appVersion: "uitest-peer", kdf: .fixed(.baseline), deviceName: Self.peerDeviceName),
+                    appVersion: "uitest-peer", kdf: .fixed(.baseline), autoLock: .default(for: AppBuild.deviceClass),
+                    deviceName: Self.peerDeviceName),
                 sync: SyncSettings(state: InMemorySyncStateStore(), transport: transport))
             try await peer.enrol(password: password, secretKey: kit.setupCode)
             session = peer
@@ -329,7 +331,8 @@
             let created = VaultSession(
                 store: InMemoryRecordStore(), keychain: InMemoryKeychainStore(), biometrics: UnavailableBiometricGate(),
                 configuration: VaultConfiguration(
-                    appVersion: "uitest-member", kdf: .fixed(.baseline), deviceName: "Household member's device"),
+                    appVersion: "uitest-member", kdf: .fixed(.baseline),
+                    autoLock: .default(for: AppBuild.deviceClass), deviceName: "Household member's device"),
                 sync: SyncSettings(state: InMemorySyncStateStore(), transport: transport))
             // The kit is for a person to keep; the test does not need it.
             _ = try await created.createAccount(password: Self.householdPassword)

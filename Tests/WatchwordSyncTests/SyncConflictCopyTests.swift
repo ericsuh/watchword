@@ -8,48 +8,13 @@ import WatchwordTestSupport
 @testable import WatchwordSync
 
 /// Several copies under one object name (docs/02-architecture.md §7.5, "Conflict copies"): what the transports hand
-/// over, and what the engine makes of them.
+/// over beyond their contract (`SyncTransportContract.heldCopies`), and what the engine makes of them.
 @Suite("Conflict copies: transports")
 struct ConflictCopyTransportTests {
     static func duplicate(_ name: String, _ number: Int, in transport: FileSyncTransport) throws -> URL {
         let url = try transport.fileURL(for: name)
         let stem = String(url.lastPathComponent.dropLast(4))
         return url.deletingLastPathComponent().appendingPathComponent("\(stem) \(number).wwe")
-    }
-
-    @Test("a transport that holds one copy per name says so", arguments: TransportKind.allCases)
-    func singleCopies(_ kind: TransportKind) async throws {
-        #expect(try await SyncTransportContract.singleCopies(kind.make()) == [])
-    }
-
-    @Test("the in-memory transport hands over every copy, bounded, and deletes them with the object")
-    func inMemory() async throws {
-        let transport = InMemorySyncTransport()
-        let found = try await SyncTransportContract.heldCopies(transport) { name, bytes in
-            await transport.plantCopy(name, contents: bytes)
-        }
-        #expect(found == [])
-    }
-
-    @Test("the directory transport attributes a provider's renamed duplicates to their object")
-    func directory() async throws {
-        let transport = FileSyncTransport(root: TransportFixtures.temporaryRoot())
-        var next = 2
-        let found = try await SyncTransportContract.heldCopies(transport) { name, bytes in
-            try Data(bytes).write(to: try Self.duplicate(name, next, in: transport))
-            next += 1
-        }
-        #expect(found == [])
-    }
-
-    @Test("the simulated server hands over planted copies")
-    func simulated() async throws {
-        let server = SimulatedServer(seed: 1, maximumVisibilityDelay: 0, duplicateListings: false)
-        let transport = await server.transport(for: SyncFixtures.deviceA)
-        let found = try await SyncTransportContract.heldCopies(transport) { name, bytes in
-            await server.plantCopy(name, contents: bytes)
-        }
-        #expect(found == [])
     }
 
     @Test(

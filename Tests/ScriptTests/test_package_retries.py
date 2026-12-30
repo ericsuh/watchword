@@ -21,6 +21,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import support  # noqa: E402
+import test_contract_runs  # noqa: E402
 
 TEST_TASK = os.path.join("test", "_default")
 ADVERSARIAL_TASK = os.path.join("test", "adversarial")
@@ -140,6 +141,7 @@ def first_run_failing_unlock(adversarial_failure=False):
                                   + suites_passed(but=("encrypted Watchword archive",)), tests=900, failed=True)
     else:
         adversarial = run_started(suites_passed(), tests=900)
+    adversarial += test_contract_runs.printed("linux")
     note = "Note: Some test targets reported failures:\n  - WatchwordSyncTests (Swift Testing)\n"
     cases = [UNLOCK + ("failed",), ("WatchwordSyncTests.AutoSyncPolicyTests", "backoff()", "passed")]
     if adversarial_failure:
@@ -166,6 +168,9 @@ class PackageRetryTestCase(support.ScriptTestCase):
         self.install("swift", FAKE_SWIFT)
         self.install("uname", "#!/bin/sh\necho Linux\n")
         self.environment["STUB_HOME"] = self.scratch
+        # What the contract runs are held to (contract_runs.py): the sources as they are.
+        for name in ("Sources", "Apps", "docs"):
+            os.symlink(os.path.join(support.ROOT, name), self.path(name))
         self.write("summary.md", "")
         # The fixtures' flaky tests, listed with made-up root-cause branches; a test overwrites it to list fewer.
         self.write("known-flakes.txt",
@@ -355,7 +360,8 @@ class PackageTestRetryTests(PackageRetryTestCase):
 
     def test_a_pass_is_not_re_run(self):
         run = first_run_failing_unlock()
-        run.update(status=0, output=XCTEST_RAN + run_started("", tests=11) + run_started(suites_passed(), tests=900))
+        run.update(status=0, output=XCTEST_RAN + run_started("", tests=11) + run_started(suites_passed(), tests=900)
+                   + test_contract_runs.printed("linux"))
         result = self.task(TEST_TASK, [run])
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(len(self.calls()), 1)
@@ -369,9 +375,10 @@ class PlatformOnlySuiteTests(PackageRetryTestCase):
     VERSION = "SecureMemoryTests.SQLiteVersionTests"
     KEYCHAIN = "WatchwordAppleServicesTests.SystemKeychainStoreTests"
 
-    def passing(self, cases, suites=None):
+    def passing(self, cases, suites=None, location="linux"):
         return {"output": XCTEST_RAN + run_started("", tests=11)
-                + run_started(suites_passed() if suites is None else suites, tests=900),
+                + run_started(suites_passed() if suites is None else suites, tests=900)
+                + test_contract_runs.printed(location),
                 "status": 0, "xctest": EMPTY_XCTEST, "swift_testing": cases}
 
     def again(self):
@@ -400,7 +407,7 @@ class PlatformOnlySuiteTests(PackageRetryTestCase):
             self.write("sqlite-products/WatchwordStoreTests.xctest/Contents/MacOS/WatchwordStoreTests",
                        bundle.encode("latin-1"))
         suites = "".join(f'✔ Suite "Adversarial: {area}" passed after 0.100 seconds.\n' for area in areas() + apple)
-        run = self.passing(whole(TRUNCATED + ("passed",), *cases, location="darwin", but=but), suites)
+        run = self.passing(whole(TRUNCATED + ("passed",), *cases, location="darwin", but=but), suites, "darwin")
         return self.task(TEST_TASK, [run, {"output": products + "\n", "status": 0}], STUB_SQLITE=sqlite)
 
     def assert_not_run(self, result, suite, why):
@@ -487,6 +494,19 @@ class PlatformOnlySuiteTests(PackageRetryTestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.again()
         result = self.task(ADVERSARIAL_TASK, [self.passing(nothing)])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_a_contract_run_that_did_not_happen_fails_the_unfiltered_run_alone(self):
+        """contract_runs.py's refusals are test_contract_runs.py's; this is that `test` asks it, about its first run."""
+        run = self.passing(whole(TRUNCATED + ("passed",)))
+        gone = "contract-ran: SyncTransport FileSyncTransport\n"
+        self.assertIn(gone, run["output"])
+        run["output"] = run["output"].replace(gone, "")
+        result = self.task(TEST_TASK, [run])
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("::error::contract-runs.txt: SyncTransportContract did not run over FileSyncTransport", result.stdout)
+        self.again()
+        result = self.task(TEST_TASK, [run], usage_filter="WatchwordSyncTests")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_on_a_mac_the_tests_ran_over_the_system_s_sqlite(self):
@@ -725,7 +745,8 @@ class SkippedAdversarialTestTests(PackageRetryTestCase):
     every test is disabled still prints that it passed."""
 
     def passing_run(self, *cases):
-        return {"output": XCTEST_RAN + run_started(suites_passed(), tests=900), "status": 0, "xctest": EMPTY_XCTEST,
+        return {"output": XCTEST_RAN + run_started(suites_passed(), tests=900) + test_contract_runs.printed("linux"),
+                "status": 0, "xctest": EMPTY_XCTEST,
                 "swift_testing": whole(UNLOCK + ("passed",), *cases)}
 
     def test_a_run_with_no_adversarial_test_skipped_passes(self):

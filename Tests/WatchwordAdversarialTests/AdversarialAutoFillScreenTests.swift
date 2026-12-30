@@ -310,7 +310,7 @@ extension AdversarialUnlockTests {
         let before = try await Shared(vault)
         let opened = VaultSession.autoFillVault(
             store: vault.store, keychain: vault.keychain, biometrics: FakeBiometricGate(TestVault.foreignEnrolment),
-            clock: vault.clock, appVersion: TestVault.appVersion)
+            clock: vault.clock, appVersion: TestVault.appVersion, autoLock: .default(for: .mobile))
         let model = AutoFillRequestModel(openVault: { opened })
         var replies: [AutoFillReply] = []
 
@@ -341,7 +341,7 @@ extension AdversarialUnlockTests {
         await vault.keychain.forgetChanges()
         let opened = VaultSession.autoFillVault(
             store: vault.store, keychain: vault.keychain, biometrics: FakeBiometricGate(TestVault.foreignEnrolment),
-            clock: vault.clock, appVersion: TestVault.appVersion)
+            clock: vault.clock, appVersion: TestVault.appVersion, autoLock: .default(for: .mac))
         // The extension's role: in the app's, another process's domain state would refuse biometrics.
         #expect(try await opened.status().quickUnlock == .allowed)
         try await opened.unlock(password: TestVault.password)
@@ -351,6 +351,7 @@ extension AdversarialUnlockTests {
                 Item(vaultID: personal, title: "New", scopes: [], fields: []), replacing: nil)
         }
         let session = try #require(opened as? VaultSession)
+        #expect(session.autoLockSettings == .default(for: .mac), "the app's own, as given")
         await #expect(throws: (any Error).self) {
             try await session.changePassword(current: TestVault.password, new: "a different long password")
         }

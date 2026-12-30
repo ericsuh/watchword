@@ -122,18 +122,18 @@ public struct KindRoutingMerger: RecordMerger {
 
     /// What its routed mergers' admissions depend on (`BandRecordMerger.admissionEpoch`; review finding R20-1, the
     /// merge of PR #24's round 21): for each kind it routes, in raw-value order, the kind's raw value, the length of
-    /// its merger's admission epoch as four bytes (big-endian), then those bytes. A merger that is not a
-    /// `BandRecordMerger` has no admission, so its length is zero. Prefix-free, so no two routings give the same bytes,
-    /// and it moves whenever a routed merger's epoch does (`ItemRecordMerger`'s is its sealer's, in production the item
-    /// codec's admission, `ItemCodec.admission.epoch`: review of PR #24, finding M1). It is ready for the band engine:
-    /// `KindRoutingMerger` is not a `BandRecordMerger` yet, since that needs an `admit` that routes, which phase 2 adds
-    /// with scan status and vault metadata in the bands, each routed merger's epoch then derived from its codec as the
-    /// item merger's is (ADR 0011, "Phase 2 needs").
+    /// its merger's admission epoch as four bytes (big-endian), then those bytes. A merger only the log can use
+    /// answers none, so its length is zero. Prefix-free, so no two routings give the same bytes, and it moves whenever
+    /// a routed merger's epoch does (`ItemRecordMerger`'s is its sealer's, in production the item codec's admission,
+    /// `ItemCodec.admission.epoch`: review of PR #24, finding M1). It is ready for the band engine: `KindRoutingMerger`
+    /// is not a `BandRecordMerger` yet, since that needs an `admit` that routes, which phase 2 adds with scan status
+    /// and vault metadata in the bands, each routed merger's epoch then derived from its codec as the item merger's is
+    /// (ADR 0011, "Phase 2 needs").
     public var admissionEpoch: [UInt8] {
         get async {
             var epoch: [UInt8] = []
             for (kind, merger) in mergers.sorted(by: { $0.key.rawValue < $1.key.rawValue }) {
-                let bytes = await (merger as? any BandRecordMerger)?.admissionEpoch ?? []
+                let bytes = await merger.admissionEpoch
                 let length = UInt32(clamping: bytes.count)
                 epoch += [kind.rawValue] + (0..<4).map { UInt8(truncatingIfNeeded: length >> (24 - 8 * $0)) } + bytes
             }
@@ -188,6 +188,12 @@ public protocol RecordMerger: Sendable {
     /// keeps, so the engine remembers their join. Commutative, associative and idempotent, with one canonical
     /// encoding; a summary that does not decode counts as having seen nothing.
     func joinErasureSummaries(_ first: [UInt8], _ second: [UInt8], kind: EnvelopeKind) async throws -> [UInt8]
+
+    /// What the merger's admissions depend on beyond a record's bytes, for a merger bands can use
+    /// (`BandRecordMerger`, which says what it must hold); empty for one only the log can, which admits nothing. A
+    /// requirement of this port, so that a merger that routes to others asks each and discovers nothing by a cast
+    /// (ADR 0012, D8.6). No default: each merger says which it is.
+    var admissionEpoch: [UInt8] { get async }
 }
 
 /// What to do with a version of a record that has been erased.

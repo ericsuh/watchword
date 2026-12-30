@@ -1,8 +1,16 @@
 import Foundation
 
+/// What kind of device the app runs on: a fact the app passes, so that what follows from it is decided here and tested
+/// on every platform (ADR 0012, D7).
+public enum DeviceClass: Sendable, Hashable, CaseIterable {
+    /// An iPhone or an iPad.
+    case mobile
+    case mac
+}
+
 /// Auto-lock settings (PRD F5.5).
 public struct AutoLockSettings: Sendable, Hashable, Codable {
-    /// Lock after this long without activity. Default 5 minutes on iOS, 10 on macOS.
+    /// Lock after this long without activity.
     public var idleTimeout: TimeInterval
     /// Lock when returning from the background after at least this long (iOS). Zero locks on every backgrounding.
     public var backgroundGracePeriod: TimeInterval
@@ -15,15 +23,12 @@ public struct AutoLockSettings: Sendable, Hashable, Codable {
         self.lockOnSleep = lockOnSleep
     }
 
-    public static let iOSDefault = AutoLockSettings(idleTimeout: 5 * 60)
-    public static let macOSDefault = AutoLockSettings(idleTimeout: 10 * 60)
-
-    public static var platformDefault: AutoLockSettings {
-        #if os(macOS)
-            macOSDefault
-        #else
-            iOSDefault
-        #endif
+    /// Five minutes on an iPhone or iPad, ten on a Mac (PRD F5.5).
+    public static func `default`(for device: DeviceClass) -> AutoLockSettings {
+        switch device {
+        case .mobile: AutoLockSettings(idleTimeout: 5 * 60)
+        case .mac: AutoLockSettings(idleTimeout: 10 * 60)
+        }
     }
 }
 

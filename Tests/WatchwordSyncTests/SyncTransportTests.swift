@@ -4,42 +4,121 @@ import WatchwordCommonServices
 import WatchwordSync
 import WatchwordTestSupport
 
-enum TransportKind: String, CaseIterable, CustomTestStringConvertible, Sendable {
-    case inMemory
-    case directory
-
-    var testDescription: String { rawValue }
-
-    func make() -> any SyncTransport {
-        switch self {
-        case .inMemory: return InMemorySyncTransport()
-        case .directory: return FileSyncTransport(root: TransportFixtures.temporaryRoot())
+/// One contract, every transport (docs/02-architecture.md §7): immutable objects in a flat namespace, and every copy of
+/// one handed over. The checks are `SyncTransportContract`'s, which `WatchwordAppleServicesTests` also runs against the
+/// coordinated iCloud Drive transport and the CloudKit transport.
+@Suite("Sync transport contract")
+struct SyncTransportContractTests {
+    @Test("the in-memory transport keeps it")
+    func inMemory() async throws {
+        let found = try await SyncTransportContract.violations(
+            heldCopies: .planted { transport, name, bytes in await transport.plantCopy(name, contents: bytes) }
+        ) {
+            InMemorySyncTransport()
         }
+        #expect(found == [])
+    }
+
+    @Test("the directory transport keeps it, a provider's renamed duplicates being the copies")
+    func directory() async throws {
+        var next = 2
+        let found = try await SyncTransportContract.violations(
+            heldCopies: .planted { transport, name, bytes in
+                try Data(bytes).write(to: try ConflictCopyTransportTests.duplicate(name, next, in: transport))
+                next += 1
+            }
+        ) {
+            FileSyncTransport(root: TransportFixtures.temporaryRoot())
+        }
+        #expect(found == [])
+    }
+
+    @Test("the simulated server keeps it when nothing is delayed or listed twice")
+    func simulated() async throws {
+        let found = try await SyncTransportContract.violations(
+            heldCopies: .planted { transport, name, bytes in await transport.server.plantCopy(name, contents: bytes) }
+        ) {
+            await SimulatedServer(seed: 1, maximumVisibilityDelay: 0, duplicateListings: false)
+                .transport(for: SyncFixtures.deviceA)
+        }
+        #expect(found == [])
+    }
+
+    /// A contract that finds nothing in any transport would pass them all.
+    @Test("each obligation finds the transport that breaks it", arguments: BrokenTransport.Fault.allCases)
+    func broken(_ fault: BrokenTransport.Fault) async throws {
+        let found = try await SyncTransportContract.findings(
+            plantingWith: { transport, name, bytes in await transport.base.plantCopy(name, contents: bytes) },
+            { BrokenTransport(fault) })
+        #expect(found.contains { $0.hasPrefix(fault.finding) }, "\(found)")
+    }
+
+    /// What a store that keeps one object a name makes of `heldCopies`, as CloudKit's is declared: each part that needs
+    /// a second copy is found missing, and none of them ends the obligation early.
+    @Test("over a store that keeps only the last object saved, the copies are found missing one by one")
+    func lastObjectAlone() async throws {
+        let transport = InMemorySyncTransport()
+        let found = try await SyncTransportContract.heldCopies(transport) { name, bytes in
+            await transport.delete(name)
+            try await transport.create(name, contents: bytes)
+        }
+        let started = [
+            "copies counted as [:]", "copies fetched as", "count bound gave", "fetch of the current copy threw",
+        ]
+        #expect(found.count == started.count && zip(found, started).allSatisfy { $0.hasPrefix($1) }, "\(found)")
     }
 }
 
-/// One contract, every transport (docs/02-architecture.md §7): immutable objects in a flat namespace. The checks are
-/// `SyncTransportContract`'s, which `WatchwordAppleServicesTests` also runs against the coordinated iCloud
-/// Drive transport and the CloudKit transport.
-@Suite("Sync transport contract")
-struct SyncTransportContractTests {
-    @Test("objects round-trip and are listed by prefix", arguments: TransportKind.allCases)
-    func roundTrip(_ kind: TransportKind) async throws {
-        #expect(try await SyncTransportContract.roundTrip(kind.make()) == [])
+/// The in-memory transport with one obligation broken.
+struct BrokenTransport: SyncTransport {
+    enum Fault: CaseIterable {
+        case ignoresPrefixes, overwrites, ignoresLimits, keepsDeleted, inventsCopies, hidesCopies
+
+        /// What the contract says of a transport with this fault.
+        var finding: String {
+            switch self {
+            case .ignoresPrefixes: "listing by prefix gave"
+            case .overwrites: "an object was overwritten"
+            case .ignoresLimits: "an object over the limit was returned"
+            case .keepsDeleted: "a deleted object is still listed"
+            case .inventsCopies: "a missing object has copies"
+            case .hidesCopies: "copies counted as [:]"
+            }
+        }
     }
 
-    @Test("an object is written once and never overwritten", arguments: TransportKind.allCases)
-    func immutable(_ kind: TransportKind) async throws {
-        #expect(try await SyncTransportContract.immutable(kind.make()) == [])
+    let base = InMemorySyncTransport()
+    let fault: Fault
+
+    init(_ fault: Fault) {
+        self.fault = fault
     }
 
-    @Test("an object larger than the reader's limit is refused", arguments: TransportKind.allCases)
-    func sizeLimit(_ kind: TransportKind) async throws {
-        #expect(try await SyncTransportContract.sizeLimit(kind.make()) == [])
+    func list(prefix: String) async throws -> [String] {
+        await base.list(prefix: fault == .ignoresPrefixes ? "" : prefix)
     }
 
-    @Test("deletion removes one object and tolerates absence", arguments: TransportKind.allCases)
-    func deletion(_ kind: TransportKind) async throws {
-        #expect(try await SyncTransportContract.deletion(kind.make()) == [])
+    func fetch(_ name: String, maximumLength: Int) async throws -> [UInt8]? {
+        try await base.fetch(name, maximumLength: fault == .ignoresLimits ? .max : maximumLength)
+    }
+
+    func create(_ name: String, contents: [UInt8]) async throws {
+        if fault == .overwrites { await base.delete(name) }
+        try await base.create(name, contents: contents)
+    }
+
+    func delete(_ name: String) async throws {
+        if fault != .keepsDeleted { await base.delete(name) }
+    }
+
+    func listWithCopies(prefix: String) async throws -> SyncListing {
+        var listing = try await base.listWithCopies(prefix: prefix)
+        if fault == .hidesCopies { listing.copied = [:] }
+        return listing
+    }
+
+    func fetchCopies(_ name: String, maximumLength: Int, maximumCopies: Int) async throws -> SyncObjectCopies {
+        let held = try await base.fetchCopies(name, maximumLength: maximumLength, maximumCopies: maximumCopies)
+        return fault == .inventsCopies && held == SyncObjectCopies() ? SyncObjectCopies(copies: [[0]]) : held
     }
 }

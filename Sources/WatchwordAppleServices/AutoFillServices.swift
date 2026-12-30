@@ -20,7 +20,8 @@
             return VaultSession.autoFillVault(
                 store: try SQLiteRecordStore(readingExisting: database),
                 keychain: SystemKeychainStore(service: AppBuild.keychainService, accessGroup: keychainGroup),
-                biometrics: LocalAuthenticationGate(), appVersion: AppBuild.version(info: info))
+                biometrics: LocalAuthenticationGate(), appVersion: AppBuild.version(info: info),
+                autoLock: .default(for: AppBuild.deviceClass))
         }
     }
 #endif

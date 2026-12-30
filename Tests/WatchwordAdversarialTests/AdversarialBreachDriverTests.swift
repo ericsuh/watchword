@@ -159,8 +159,8 @@ extension AdversarialSessionHygieneTests {
     @MainActor
     func driverIsNotActivity() async throws {
         let driven = try await Driven(
-            passwords: (0..<40).map { "distinct passphrase number \($0)" }, autoLock: .platformDefault)
-        let limit = AutoLockSettings.platformDefault.idleTimeout
+            passwords: (0..<40).map { "distinct passphrase number \($0)" }, autoLock: .default(for: .mobile))
+        let limit = AutoLockSettings.default(for: .mobile).idleTimeout
         var activity = 0
         let clock = driven.fixture.clock
         let model = HygieneModel(

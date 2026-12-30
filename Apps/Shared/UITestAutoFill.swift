@@ -17,7 +17,7 @@
         func openVault() -> any AutoFillVault {
             VaultSession.autoFillVault(
                 store: store, keychain: keychain, biometrics: UnavailableBiometricGate(),
-                appVersion: AppEnvironment.appVersion)
+                appVersion: AppEnvironment.appVersion, autoLock: .default(for: AppBuild.deviceClass))
         }
     }
 

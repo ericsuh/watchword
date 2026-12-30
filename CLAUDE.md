@@ -336,8 +336,8 @@ manifest by `assert-no-dependencies.sh`:
   entries; for sync `FakeSyncKeyring` over a keyed checksum that is not cryptography, `FakeItemMerger`,
   `SyncTestClient`, `SimulatedServer`, `ResettableSyncTransport` (a store that can be reset as a CloudKit zone is,
   and records every create), and `SyncTransportContract` (the transport contract, run against every
-  transport); for the band prototype `BandHousehold`, `BandTestClient`, `HostileBandTransport`, the band fakes and
-  `BandTransportContract`; for AutoFill `FakeCredentialVault`, `FakeCredentialIdentityPublisher`,
+  transport but two doubles); for the band prototype `BandHousehold`, `BandTestClient`, `HostileBandTransport`, the band
+  fakes and `BandTransportContract`; for AutoFill `FakeCredentialVault`, `FakeCredentialIdentityPublisher`,
   `AutoFillHarness`, `SteppedAutoFillVault` (stopped at any one call) and the S1 to S4 items in `AutoFillFixtures`; for hygiene `FakeHTTPClient`, which records every
   request, `RecordingPwnedRangeCache`, `SimulatedPwnedPasswords`, and `HygieneSessionFixture` (a session with hygiene
   on); for sharing, with real keys, `HostileSharingStore`,
@@ -366,8 +366,9 @@ protection and the screens, Credential Exchange, restoring an archive's vaults a
 
 `docs/adr/0012-platform-ports-and-linux-ci.md` is the decision and its `-guide.md` the exact rules (D1 to D8). The
 Linux CI jobs ("CI", below), SQLite on Linux (D3), and the service modules with the check of what may depend on what
-(D1, slice 4a) are built; the Linux stand-ins, the ports the services still lack, their contracts and the check of the
-core's sources are **not built yet**, and the pull request that builds each updates this file. These rules bind new code
+(D1, slice 4a) are built, as is the record of which implementation runs which contract (D2, slice 4b-1); the Linux
+stand-ins, the ports the services still lack, their contracts and the check of the core's sources are **not built yet**,
+and the pull request that builds each updates this file. These rules bind new code
 now, and a change may not move old code away from them:
 
 - **The core** is every module but the services (`WatchwordCommonServices`, `WatchwordAppleServices`), `SecureMemory`
@@ -390,8 +391,13 @@ now, and a change may not move old code away from them:
 - **Primitives are used directly**, never injected: `SecureMemory`'s portable API, `Crypto`, Foundation's value types.
   The list is closed (D8.2).
 - **A new port that a platform implements comes with a contract**: one shared suite that every implementation (test
-  doubles aside) runs, as `SyncTransportContract` does. What an implementation cannot meet is declared with its reason,
-  never skipped.
+  doubles aside) runs, as `SyncTransportContract` does. What an implementation cannot meet is declared with its reason
+  (`ContractDeclaration`, never left out silently): `unmet` is still run, as a known issue, and `manual`, which nothing
+  here can show, names its case in `docs/manual-tests/` and is not run. Every type in `Sources/` or `Apps/` that
+  conforms to a port with a contract (`enum <Port>Contract` in test support) has an entry in
+  `mise-tasks/test/contract-runs.txt`, `run` or `exempt` with the reason, and the unfiltered `test` fails where the
+  list, the sources and the run's `contract-ran:` and `contract-declared:` lines differ. The run an entry stands for has
+  no condition; one against the real service may be opt-in beside it (`realCloudKit`).
 
 ### `WatchwordHygiene` invariants
 
@@ -1744,7 +1750,7 @@ skipped this step kept adding bugs to the mechanisms they introduced; rounds tha
   what the UI tests' sources must hold (allowances set only through `allowance(_:)`, the tour's part names), `ci:gate`'s
   `--repeat`, the package tests' re-run of failed tests (`rerun.sh`, `rerun.py`) and the suite check across it,
   `test:mutate`, `cloud-setup.sh`, `mise-tasks/swift.sh` with the check that no script builds without it, and
-  `required-suites.txt` and `system-sqlite.sh`), each run
+  `required-suites.txt`, `contract-runs.txt` and `system-sqlite.sh`), each run
   as it is against stand-ins for `gh`, `curl`, `mise`, `xcrun`, `sips`, `swift` and `xcodebuild`. Standard library
   only, Python 3.9 syntax (Xcode's `python3`), and bash that macOS's 3.2 runs. CI runs them on Linux, so neither of
   those two is checked by a pull request's run: `mac-run.yml`'s `lint` gate runs them all on a Mac. A change to one of

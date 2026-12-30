@@ -975,9 +975,10 @@ private struct EpochMerger: BandRecordMerger {
     }
 }
 
-/// A merger the log can use and bands cannot: no `admit`, so no admission epoch.
+/// A merger the log can use and bands cannot: no `admit`, so an empty admission epoch.
 private struct LogOnlyMerger: RecordMerger {
     let base: FakeItemMerger
+    var admissionEpoch: [UInt8] { [] }
 
     func merge(local: StoredRecord, remote: StoredRecord) async throws -> MergeDecision {
         try await base.merge(local: local, remote: remote)
@@ -1015,6 +1016,7 @@ struct KindRoutingAdmissionEpochTests {
             ])
         }
         let (first, second) = (EnvelopeKind.item.rawValue, EnvelopeKind.scanStatus.rawValue)
+        func epochOf(_ item: [UInt8]) -> [UInt8] { [first, 0, 0, 0, UInt8(item.count)] + item }
         #expect(first < second)
         #expect(
             await routing([0x01], [0x02, 0x03]).admissionEpoch
@@ -1037,6 +1039,9 @@ struct KindRoutingAdmissionEpochTests {
         #expect(itemEpoch.count > 8, "the codec's admission, not a one-byte constant")
         #expect(await KindRoutingMerger([.item: item]).admissionEpoch == [first] + prefix + itemEpoch)
         #expect(await KindRoutingMerger([.item: LogOnlyMerger(base: item)]).admissionEpoch == [first, 0, 0, 0, 0])
+        // The port's answer, not a cast's: a merger that is no `BandRecordMerger` and has something to say is heard.
+        let nested = await KindRoutingMerger([.item: routing([0x01], [])]).admissionEpoch
+        #expect(nested == [first, 0, 0, 0, 11] + epochOf([0x01]) + [second, 0, 0, 0, 0])
     }
 }
 

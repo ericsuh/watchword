@@ -4,8 +4,9 @@ For whoever builds or reviews a slice of ADR 0012, usually a model. **Read the
 [ADR](0012-platform-ports-and-linux-ci.md) first**: it holds the decision and why; this holds the exact rules, names,
 signatures, checks and rejected alternatives. Where the two disagree, the ADR wins and this is a bug to fix.
 
-**Slices 1 to 3 and 4a are built** (D3, D5, D6 but for what it gives slice 4, and D1's modules and dependency rule).
-"Will" and "slice N" for a later slice mean the code does not exist until that slice lands.
+**Slices 1 to 3, 4a and 4b-1 are built** (D3, D5, D6 but for what it gives slice 4, D1's modules and dependency rule,
+and D2's record of contract runs, for the two contracts there are). "Slice 4b" alone means the part of it that *Slices*
+gives the subject to. "Will" and "slice N" for a later slice mean the code does not exist until that slice lands.
 
 | To do this | Read |
 | --- | --- |
@@ -23,13 +24,13 @@ What the slices close. Line numbers are the tree's when this was written; check 
 closed one that stood here, that CI ran nothing on Linux, and slice 3 another, that the SQLite stores were compiled out
 there and the record-store contract's "sqlite" cases tested the in-memory store in their place. Slice 4a closed a third:
 the SQLite stores, `FileSyncTransport` and the other portable adapters sat in core modules or in the Apple module, and
-the port `SyncStoreMarker` was declared in the latter.
+the port `SyncStoreMarker` was declared in the latter. Slice 4b-1 closed four small ones: the core timed the KDF's
+calibration on a clock no caller could replace, chose the auto-lock default under an `#if os(macOS)`, found a band
+merger by a dynamic cast, and slept by the system's clock whatever clock the sync driver was given.
 
 **Ports exist, but the core goes round them.** Every effectful service the core uses is already a
 protocol (the 31 top-level protocols in `Sources/`, and `CloudKitDatabase` inside its `#if`, include all of them).
-But the core reaches a platform service directly in two places: `KDFCalibration.calibrate(clock: ContinuousClock())`
-(`Sources/WatchwordKit/VaultSession.swift:1740`) and `AutoLockSettings.platformDefault`'s `#if os(macOS)`
-(`Sources/WatchwordKit/AutoLockPolicy.swift:21-27`, untested on every platform). `StagingFolder` in
+But the core reaches a platform service directly in one place: `StagingFolder` in
 `WatchwordPresentation` uses `FileManager` directly (`Sources/WatchwordPresentation/StagingFolder.swift:26`, `:43`),
 portably, with a Darwin-only backup flag (`:128-133`).
 
@@ -37,11 +38,11 @@ portably, with a Darwin-only backup flag (`:128-133`).
 anywhere.
 
 **Shared contracts exist for two ports only.** `SyncTransportContract`
-(`Sources/WatchwordTestSupport/SyncTransportContract.swift:9`) runs against the in-memory and directory transports on
-both platforms and against the iCloud Drive and CloudKit adapters on macOS; `BandTransportContract`
-(`Sources/WatchwordTestSupport/BandTransportContract.swift:8`) against the in-memory and hostile band transports.
-That is the model D2 generalises. Nothing runs one behavioural specification against `FakeKeychain`,
-`InMemoryKeychainStore` and `SystemKeychainStore`; `LocalAuthenticationGate` has no test at all.
+(`Sources/WatchwordTestSupport/SyncTransportContract.swift:9`) runs against the in-memory, directory and simulated
+transports on both platforms and against the iCloud Drive and CloudKit adapters on macOS; `BandTransportContract`
+(`Sources/WatchwordTestSupport/BandTransportContract.swift:8`) against the in-memory and hostile band transports. That
+is the model D2 generalises. Nothing runs one behavioural specification against `FakeKeychain`, `InMemoryKeychainStore`
+and `SystemKeychainStore`; `LocalAuthenticationGate` has no test at all.
 
 **The Keychain's behaviour is asserted by a fake and checked nowhere.** `FakeKeychain`
 (`Sources/WatchwordTestSupport/Fakes.swift:47`) scripts biometric outcomes and drops biometry-bound items on an
@@ -59,7 +60,7 @@ raw `Int32` status, Security's codes (`unexpectedStatus(Int32)`, `Sources/Watchw
 
 **Against the rules for the core (D8).**
 
-- *Platform conditionals.* In core modules: `AutoLockPolicy.swift:22` and `StagingFolder.swift:128`. In the common
+- *Platform conditionals.* In core modules: `StagingFolder.swift:128`. In the common
   services: the three SQLite stores (each with an iOS file-protection block), and `FileDeviceLocalStore.swift:194`,
   `:201` (iOS protection) and `:209` (the Darwin backup flag). The one other conditional in the core is `#if DEBUG`
   around a test meter (`Sources/WatchwordSync/BandSyncState.swift:150`). In `SecureMemory`: `SecureBytes.swift:3-9`,
@@ -68,25 +69,22 @@ raw `Int32` status, Security's codes (`unexpectedStatus(Int32)`, `Sources/Watchw
   `CoreGraphicsBridge.swift:1`).
 - *Effects not injected.* Every random draw and clock read in the core has an injectable form, with a convenience
   overload or default argument that uses the system's (`RecordCipher.swift:48-52`, `VaultSession.swift:225-237`, 14
-  `SystemRandomNumberGenerator()` sites in all), except `ContinuousClock()` at `VaultSession.swift:1740`, which no
-  caller can replace. `UUID()` draws from the system in core logic at `ExportModel.swift:169`, `:182`,
-  `StagingFolder.swift:42` and `ArchivedItems.swift:65`, `:76` (`into: UUID()`, with an injected generator in scope), at
-  `AutoSyncDriver.swift:36`, which slice 4a moved in (`AutoSyncOutcome.init(_: SyncReport)` files its one
-  report under a fresh `UUID()` in a throwaway `AccountSyncReport`, a key nothing reads: the outcome reads only the
-  values, `:16-18`; nothing calls that overload), and as a default argument in the model (`Item.swift:60`,
-  `Field.swift:42`, `PasskeyCredential.swift:154`). Sleeping is a default too: `HygieneModel.swift:85` (`Task.sleep`),
-  and `AutoSyncDriver.systemSleep` (`Sources/WatchwordKit/AutoSyncDriver.swift:85-89`), which also reads the clock
-  through `timeIntervalSinceNow`. The core's API carries one Foundation file-system type, in two places:
-  `ExportModel.stage(options: Data.WritingOptions)` (`Sources/WatchwordPresentation/ExportModel.swift:195-202`) and
-  `EmergencyKitModel.stagePDF(options:render:)`, whose renderer takes the option too
-  (`Sources/WatchwordPresentation/EmergencyKitModel.swift:117-119`). The app picks the protection class per purpose
-  under `#if os(iOS)`: `.completeFileProtectionUnlessOpen` for a plaintext export
+  `SystemRandomNumberGenerator()` sites in all), except the password and salt that `KDFCalibration.calibrate` draws to
+  time and throws away (`KDFCalibration.swift:47`). `UUID()` draws from the system in core logic at
+  `ExportModel.swift:169`, `:182`, `StagingFolder.swift:42` and `ArchivedItems.swift:65`, `:76` (`into: UUID()`, with an
+  injected generator in scope), at `AutoSyncDriver.swift:36`, which slice 4a moved in (`AutoSyncOutcome.init(_:
+  SyncReport)` files its one report under a fresh `UUID()` in a throwaway `AccountSyncReport`, a key nothing reads: the
+  outcome reads only the values, `:16-18`; nothing calls that overload), and as a default argument in the model
+  (`Item.swift:60`, `Field.swift:42`, `PasskeyCredential.swift:154`). Sleeping is a default too: `HygieneModel.swift:85`
+  (`Task.sleep`), and `AutoSyncDriver.systemSleep(now:pause:)`, over the driver's own clock. The core's API carries one
+  Foundation file-system type, in two places: `ExportModel.stage(options: Data.WritingOptions)`
+  (`Sources/WatchwordPresentation/ExportModel.swift:195-202`) and `EmergencyKitModel.stagePDF(options:render:)`, whose
+  renderer takes the option too (`Sources/WatchwordPresentation/EmergencyKitModel.swift:117-119`). The app picks the
+  protection class per purpose under `#if os(iOS)`: `.completeFileProtectionUnlessOpen` for a plaintext export
   (`Apps/Shared/ExportView.swift:186-187`), `.completeFileProtection` for the Emergency Kit, which holds the Secret Key
   (`Apps/Shared/EmergencyKitView.swift:110-111`); the stores and `FileDeviceLocalStore` pick
   `completeUntilFirstUserAuthentication` for the vault's own files (`SQLiteRecordStore`'s initialiser,
   `FileDeviceLocalStore.swift:195`, `:202`).
-- *A capability found by a dynamic cast*: `merger as? any BandRecordMerger`
-  (`Sources/WatchwordSync/SyncPorts.swift:136`).
 - *Decisions in the services and the app.* The record store's semantics are already written once in the core
   (`StoreChange.validate`, `accountToStore` and `allDeletions`, `Sources/WatchwordStore/RecordStore.swift:124`, `:166`,
   `:102`), and each implementation calls them inside its own atomic section (`SQLiteRecordStore.commit`,
@@ -604,32 +602,39 @@ Foundation's values (`Date`, `Data`, `URL`) stay usable in the core.
   and prints the declarations. `WatchwordTestSupport` names no service module but `WatchwordLinuxServices`: the
   service test targets pass the factories.
 - **Every implementation runs it**, on every platform it builds on, or is listed with its reason (above).
-- **An obligation an implementation cannot meet is declared, never skipped silently.** A declaration is data in the
-  contract run: a `ContractDeclaration` value naming the port, the implementation, the obligation and its kind,
-  `unmet(reason)` or `manual(case)` (a case in `docs/manual-tests/`). It lands in slice 4b, with the first declarations
-  (the Linux transport's reported redirect and the Apple policy's protection class, D1). The run prints one line per
+- **An obligation an implementation cannot meet is declared, never skipped silently** (built). A declaration is data in
+  the contract run: a `ContractDeclaration` value naming the port, the implementation, the obligation and its kind,
+  `unmet(reason)` or `manual(case)` (a case in `docs/manual-tests/`, by its file's name); an obligation with none is
+  met. The first is `CloudKitTransport`'s: it cannot hand over a second copy of a name (`heldCopies`), since a record
+  name is unique in its zone. The parameter that says how `heldCopies` is run has no default, so a run plants copies or
+  declares. The next are the Linux transport's reported redirect (4b-4) and the Apple policy's protection class (4b-2,
+  D1). The run prints one line per
   declaration, in a fixed format: `contract-declared: <Port> <Implementation> <obligation> <unmet|manual>: <reason or
   case>`. The first three fields are identifiers (`[A-Za-z_][A-Za-z0-9_]*`, no spaces, dots or angle brackets), so after
   the `contract-declared: ` prefix the line splits on single spaces up to the next `: `, and the reason or case is free
   text after it. **The implementation field always names the conforming type under test**, by its declared name
   (`CloudKitTransport`, `DeletionRecordingStore`, `URLSessionTransport`), never what it was built over: the suite that
   runs it says that (`CloudKitTransport` over `FakeCloudKitDatabase`, a decorator over `InMemoryRecordStore`). An
-  obligation is the name of its function in the contract. `ContractDeclaration`'s initialiser refuses a field that is
-  not an identifier, so a malformed line cannot be printed. An `unmet` obligation is still run, inside `withKnownIssue`
-  as the suites already do for tracked gaps (Z15, Z16, Z49), and **the run fails if it passes**: a stale declaration is
-  caught, not kept. Where the failure is a trap that would end the test process (corelibs' reported redirect, D1), the
-  obligation is run as an exit test that also matches the trap's message on standard error (`observing:
-  [\.standardErrorContent]`), which works on Linux Swift 6.4.1 (probed against that very trap), so a fixed toolchain, or
-  a different trap, still fails the run. A `manual` one is not run.
-- **No environment skipping.** No contract run is gated by `.enabled(if:)` or a runtime probe. Whether an implementation
-  is run in a given process is a fact of the build, not a decision at run time: an implementation that cannot be
+  obligation is the name of its function in the contract, one that the contract's `findings` calls.
+  `ContractDeclaration`'s initialiser refuses a field that is not an identifier and a reason that is not one line, so a
+  malformed line cannot be printed; it and the evidence line take the implementation as a type, never as text. An
+  `unmet` obligation is still run, inside `withKnownIssue` as the suites already do for tracked gaps (Z15, Z16, Z49),
+  and **the run fails if it passes**: a stale declaration is caught, not kept. Where the failure is a trap that would
+  end the test process (corelibs' reported redirect, D1), the obligation is run as an exit test that also matches the
+  trap's message on standard error (`observing: [\.standardErrorContent]`), which works on Linux Swift 6.4.1 (probed
+  against that very trap), so a fixed toolchain, or a different trap, still fails the run. A `manual` one is not run.
+- **No environment skipping.** No contract run an entry stands for is gated by `.enabled(if:)` or a runtime probe (a
+  second run against the real service, `realCloudKit`, is opt-in, and prints neither line). Whether an implementation is
+  run in a given process is a fact of the build, not a decision at run time: an implementation that cannot be
   instantiated in some runner (`SystemKeychainStore` in an unsigned process) is not "skipped" there; its contract run is
   compiled only into the bundle that can run it (D4), and `04-test-plan.md` records where each implementation runs, from
-  the slice that adds the run. No implementation stands in for another: every `.sqlite` case of a contract is the
-  SQLite store, on both platforms.
-- **Tripwire** (slice 4b, with the first contracts it adds; slice 5 adds the rest's entries):
-  `mise-tasks/test/contract-runs.txt`, read by the `test` task as `adversarial-suites.txt` is. Every contract run
-  prints one evidence line when it starts, `contract-ran: <Port> <Implementation>` (the same identifier rules as a
+  the slice that adds the run. No implementation stands in for another: every `.sqlite` case of a contract is the SQLite
+  store, on both platforms.
+- **Tripwire** (built in slice 4b-1; each later slice adds its contracts' entries):
+  `mise-tasks/test/contract-runs.txt`, which the `test` task holds to the run's output and to the sources
+  (`contract_runs.py`). A contract is an `enum <Port>Contract` in a test-support module. Every contract run
+  writes one evidence line when it starts, to standard error in one write (standard output is another pipe, which may be
+  read in the middle of a line), `contract-ran: <Port> <Implementation>` (the same identifier rules as a
   declaration, the implementation the conformer under test), and the file holds one entry per line, each with a
   **location** first:
   - `<location>: run <Port> <Implementation>`: matched by at least one `contract-ran:` line at that location (a
@@ -641,18 +646,18 @@ Foundation's values (`Date`, `Data`, `URL`) stay usable in the core.
 
   The locations are `any:` (every `swift test`), `darwin:` (`swift test` on Apple platforms only), `linux:`
   (`swift test` on Linux only), `keychain-host:` (the signed `app:test-keychain` run) and `app:` (an app suite).
-  **A conformer's locations follow from where it compiles**: its module's build platforms (the core, the common
-  services, `WatchwordLinuxServices` and the portable test-support targets: `any`; `WatchwordAppleServices` and its
-  test support, whose files are whole-file guarded: `darwin`), narrowed by a whole-file guard on its own file
-  (`CorelibsURLSessionTransport`'s `#if os(Linux)`: `linux`); a conformer in `Apps/` is `app`. It needs one entry,
-  `run` or `exempt`, for each of those locations, plus `keychain-host` where its contract run is compiled only into
-  the signed host (`SystemKeychainStore`, D4). The unfiltered `test` task checks the `any:` entries, the `darwin:`
-  ones on Darwin and the `linux:` ones on Linux; `app:test-keychain` checks the `keychain-host:` ones; an `app:`
-  entry is checked by `app:test` when the app runs a contract, and is otherwise `exempt`. Slice 4b creates the file
-  complete for every port that has a contract then: the three it adds and the two that exist, so today's
-  `SyncTransport` and `BandTransport` conformers (the in-memory, directory, iCloud Drive and CloudKit transports, and
-  the doubles in `WatchwordTestSupport`) are listed in 4b, each `run` where it runs today or `exempt` with its reason;
-  slice 5 adds the entries of the contracts it adds. Slice 4b's entries for the ports it adds include:
+  **A conformer's locations follow from where it compiles**: `any`, since `swift test` builds every module on both
+  platforms, narrowed by the guards around it (a file of `WatchwordAppleServices` under `#if canImport(CloudKit)`:
+  `darwin`; `CorelibsURLSessionTransport`'s `#if os(Linux)`: `linux`); a conformer in `Apps/` is `app`. The check reads
+  those conditions, and refuses one it does not know rather than guess. It needs one entry, `run` or `exempt`, for each
+  of those locations, plus `keychain-host` where its contract run is compiled only into the signed host
+  (`SystemKeychainStore`, D4). The unfiltered `test` task checks the `any:` entries, the `darwin:` ones on Darwin and
+  the `linux:` ones on Linux; `app:test-keychain` checks the `keychain-host:` ones; an `app:` entry is checked by
+  `app:test` when the app runs a contract, and is otherwise `exempt`. Until those two tasks check anything, the list may
+  hold no `keychain-host:` entry and no `run` at `app:`: it would be believed for nothing. The slice that adds the first
+  (5, `SystemKeychainStore`) adds its check. The file is complete for the ports that have a contract, `SyncTransport`
+  and `BandTransport`: every transport in `Sources/` is `run` where it compiles, but for two doubles of
+  `WatchwordTestSupport`, `exempt` with their reasons. The entries of the ports slice 4b adds include:
 
   ```text
   any: run HTTPTransport ScriptedHTTPTransport
@@ -667,17 +672,20 @@ Foundation's values (`Date`, `Data`, `URL`) stay usable in the core.
   ```
 
   A filtered run (`test --filter`, `test:adversarial`, `test:long`, the failed-test re-run) checks nothing, as the
-  adversarial-suite check already does under a filter (`mise-tasks/test/_default`). A conformer is *found* by a
-  scan of `Sources/` and `Apps/` for a `class`, `struct`, `actor`, `enum` or `extension` declaration whose inheritance
-  clause (joined across lines) names a contracted port; an extension that adds the conformance counts. The task fails
-  when a conformer lacks an entry for one of its locations, when a `run` entry has no `contract-ran:` line at its
-  location (or an `exempt` one has one), or when the printed declarations differ from the list, so a new implementation
-  or a new declaration is a reviewed diff. `test:scripts` cases cover each refusal.
+  adversarial-suite check already does under a filter (`mise-tasks/test/_default`). A conformer is *found* by a scan of
+  `Sources/` and `Apps/` for a `class`, `struct`, `actor`, `enum` or `extension` declaration whose inheritance clause
+  (joined across lines) names a contracted port, or a protocol (its `where Self:` clause included), type alias or class
+  through which it does; an extension that adds the conformance counts. Two conformers of one name are refused, since
+  the output names a type alone, and so is a conforming type that is not named in ASCII letters, digits and underscores
+  (`Café`, `[UInt8]`). A conformance that a macro writes is not seen. The task fails when a conformer lacks an entry for
+  one of its locations, when a `run` entry has no `contract-ran:` line at its location (or an `exempt` one has one), or
+  when the printed declarations differ from the list, so a new implementation or a new declaration is a reviewed diff.
+  `test:scripts` cases cover each refusal.
 - **Required where it compiles.** A run that one platform compiles out must still be missed loudly on that platform,
   so **every suite in a whole-file-guarded file, in any target**, declares a `@Suite` of its own with its own display
   name, and each is on a list read by the unfiltered `test` task, with a location:
   - adversarial suites in `adversarial-suites.txt`, whose checker (`adversarial-suites.sh`) learns a `linux:` prefix
-    beside `darwin:` in slice 4b, with `test:scripts` cases (today it knows `darwin:` alone);
+    beside `darwin:` in slice 4b-4, with its first such suite and `test:scripts` cases (today it knows `darwin:` alone);
   - every other such suite in `mise-tasks/test/required-suites.txt` (built), as `<location>: <target>.<type>`, the name
     the run's xUnit files give it, read only by the unfiltered `test` task (never `test:adversarial`, which filters to
     its own target). A suite counts as run when a test of it ran and none was skipped: the console says `Suite "…"
@@ -1148,14 +1156,18 @@ SDK's SQLite). **Narrowing it to the platform subset now**: possible once the Li
 
 ### D7. The smaller seams, in scope because each is the core reaching a platform service directly
 
-- `ContinuousClock()` at `VaultSession.swift:1740` becomes injectable (D8.3).
-- `AutoLockSettings.platformDefault`'s `#if os(macOS)` (`AutoLockPolicy.swift:21-27`) becomes
-  `AutoLockSettings.default(for:)` over a core enum of device classes that the app passes: the app supplies the fact,
-  the core keeps the choice (D8.1, D8.4).
+- The clock that times the KDF's calibration is injectable (built, D8.3): `VaultSession`'s public initialiser passes
+  `ContinuousClock()` to a `package` one that takes any clock.
+- The auto-lock default is `AutoLockSettings.default(for:)` over a core enum, `DeviceClass` (built): the caller supplies
+  the fact, the core keeps the choice (D8.1, D8.4). `VaultConfiguration` has no default for it, so every composition
+  says which. `AppBuild.deviceClass`, in the Apple services, is the one place the fact is read from the platform,
+  because the app and the AutoFill extension (through `AutoFillServices`) must give the same one.
 - `StagingFolder` (`StagingFolder.swift:26`, `:42-43`, `:128-133`) keeps its pure naming rules in the core
   (`StagingLayout`), with `StagingSweeper` over the `StagingFiles` port, whose common implementation does the file
   calls, Z129's check and the sweep's walk, and takes its backup flag from `FileAttributePolicy` (D1).
-- `merger as? any BandRecordMerger` (`SyncPorts.swift:136`) becomes a requirement of the port the engine holds (D8.6).
+- `admissionEpoch` is a requirement of `RecordMerger`, the port the engine holds, with no default (built, D8.6): a
+  merger only the log can use answers none, and `KindRoutingMerger` asks each it routes to instead of casting for
+  `BandRecordMerger`.
 - The two byte-identical copies of `FakeCloudKitDatabase` and of `StubURLProtocol` (in the Apple adapters' tests and
   `WatchwordAdversarialTests`) become one each, in non-product test-support targets under `Sources/`, depended on by
   test targets only and in no product (held there by D1's checks). `FakeCloudKitDatabase` goes to
@@ -1393,8 +1405,8 @@ Conventions a reviewer applies to core code; no proofs are claimed.
    4d deletes it and nothing is drawn. Keying the report without a draw was not open to it: `SyncReport` carries no
    vault ID (`Sources/WatchwordSync/SyncEngine.swift:121-287`). As a default argument for a new value's identifier
    (`Item.swift:60`, `Field.swift:42`, `PasskeyCredential.swift:154`) it stays, a primitive's system source (D8.3). A
-   sleeping default that also reads the clock (`AutoSyncDriver.systemSleep`, `timeIntervalSinceNow`) takes the clock as
-   a parameter in slice 4b; slice 4a moved it into the core unchanged.
+   sleeping default that also reads a clock takes that clock as a parameter: `AutoSyncDriver.systemSleep(now:pause:)`
+   is given the driver's own `now` (built, slice 4b-1).
 3. **Deterministic.** No output, stored byte or decision depends on `Dictionary` or `Set` iteration order or on
    `hashValue` (seeded per process); order by a defined key, as `CanonicalWriter` bytes do in the merge.
 4. **Values and enums over classes**; no inheritance among the core's own types; actors where state is shared, and a
@@ -1410,8 +1422,8 @@ Conventions a reviewer applies to core code; no proofs are claimed.
    and never losing a value nothing supersedes) and has a seeded property test honouring `TestEnvironment`, as
    `LongRunningItemMergeLawTests` does for `ItemMerge`. A merge without its law test is unfinished.
 9. **No reflection and no dynamic tricks**: no reading `Mirror`, no `NSClassFromString`, no `@objc` dispatch, no cast
-   that discovers a capability (`as? any P` on a value that is not a thrown error; one today, `SyncPorts.swift:136`,
-   D7). Testing or casting a thrown error against a typed error enum or an error marker protocol (`StorageFailure`,
+   that discovers a capability (`as? any P` on a value that is not a thrown error; none today, D7). Testing or casting a
+   thrown error against a typed error enum or an error marker protocol (`StorageFailure`,
    `Sources/WatchwordStore/RecordStore.swift:9`) is allowed while `throws` is untyped: six sites test `error is any
    StorageFailure` today (`SyncEngine.swift:954`, `:2547`, `BandSyncEngine.swift:773`, `:3111`,
    `VaultSession+Bands.swift:154`, `:292`). A `customMirror` that redacts is allowed. No reliance on unspecified
@@ -1429,23 +1441,23 @@ core's production sources (`Sources/<core module>`, never its tests, where #9 do
 `(… as Any) is any Encodable` checks, `AdversarialHygieneTests.swift:652-659`, are tests of the types, not code under
 the rule). The pattern cannot tell a thrown error from another value, so each error test #9 allows that the pattern
 matches (today the six `any StorageFailure` tests) is an allowlist entry; a typed-enum test spells no `any`, so it is
-never matched and never listed. Under that scope it matches seven lines today: the six `StorageFailure` tests and
-`SyncPorts.swift:136`, the last gone in slice 4b (D7); three doc comments the raw pattern also matches
-(`VaultSession+Account.swift:1055`, `BandSyncEngine.swift:3107`, `VaultSharingCode.swift:44`) are not code. It catches
-only the form that spells `any`: without the `ExistentialAny` upcoming feature, Swift 6 accepts a cast to a bare
-protocol name (`merger as? BandRecordMerger`), and a scan cannot tell a bare protocol from a concrete type, so that
-form, like a typed-enum error test (`error is SharedVaultError`), is left to review. Enabling `ExistentialAny` would
-make every existential spell `any` and close the gap. It is not adopted here: it rewrites every existential in the
-package and changes the manifest's settings, a decision of its own. `assert-no-dependencies.sh` would not stop it, since
-it refuses `enableExperimentalFeature` and not `enableUpcomingFeature` (`forbidden_settings`, `:228`, applied to each
-target's settings at `:248-251`), so the manifest change is review's to catch. The script also checks reflection calls;
-every `UUID()`, `Date()`, `Date.now`, `.timeIntervalSinceNow`, `SystemRandomNumberGenerator()`, `ContinuousClock()` and
-`Task.sleep` in the core, each allowed only on a listed line as a default or convenience form; and the effect APIs that
-"no effect but through a port" excludes: `FileManager`, `FileHandle`, `URLSession`, `Data(contentsOf:`, `.write(to:`,
-`Data.WritingOptions`, `ProcessInfo`, `NotificationCenter`, `UserDefaults`, refused in the core with no exception once
-slice 4b has moved `StagingFolder`'s file calls, `ExportModel`'s staging write and option (`ExportModel.swift:195-202`)
-and `EmergencyKitModel`'s (`EmergencyKitModel.swift:117-119`) behind `StagingFiles` (code only: doc comments that name
-them are not matched). The list is a tripwire, not a proof: an effect it does not name is left to review against this
+never matched and never listed. Under that scope it matches six lines today, the `StorageFailure` tests; three doc
+comments the raw pattern also matches (`VaultSession+Account.swift:1055`, `BandSyncEngine.swift:3107`,
+`VaultSharingCode.swift:44`) are not code. It catches only the form that spells `any`: without the `ExistentialAny`
+upcoming feature, Swift 6 accepts a cast to a bare protocol name (`merger as? BandRecordMerger`), and a scan cannot tell
+a bare protocol from a concrete type, so that form, like a typed-enum error test (`error is SharedVaultError`), is left
+to review. Enabling `ExistentialAny` would make every existential spell `any` and close the gap. It is not adopted here:
+it rewrites every existential in the package and changes the manifest's settings, a decision of its own.
+`assert-no-dependencies.sh` would not stop it, since it refuses `enableExperimentalFeature` and not
+`enableUpcomingFeature` (`forbidden_settings`, `:228`, applied to each target's settings at `:248-251`), so the manifest
+change is review's to catch. The script also checks reflection calls; every `UUID()`, `Date()`, `Date.now`,
+`.timeIntervalSinceNow`, `SystemRandomNumberGenerator()`, `ContinuousClock()` and `Task.sleep` in the core, each allowed
+only on a listed line as a default or convenience form; and the effect APIs that "no effect but through a port"
+excludes: `FileManager`, `FileHandle`, `URLSession`, `Data(contentsOf:`, `.write(to:`, `Data.WritingOptions`,
+`ProcessInfo`, `NotificationCenter`, `UserDefaults`, refused in the core with no exception once slice 4b has moved
+`StagingFolder`'s file calls, `ExportModel`'s staging write and option (`ExportModel.swift:195-202`) and
+`EmergencyKitModel`'s (`EmergencyKitModel.swift:117-119`) behind `StagingFiles` (code only: doc comments that name them
+are not matched). The list is a tripwire, not a proof: an effect it does not name is left to review against this
 section; CLAUDE.md carries the short form.
 
 *Why.* A portable core is what the Linux job tests, so a decision outside it is tested only on a Mac, or by nothing (the
@@ -1555,40 +1567,44 @@ no reason for a compiler conditional (D8.1); check `Analyze (swift)` on each sli
      signature and conformance tests, because the fakes' move needs it (D7), and `FakeCloudKitDatabase` keeps its
      unrecognised queries itself, with the CloudKit suites asserting none. `Fuzz/Package.swift` depends on
      `WatchwordStore` and `WatchwordSync` by name: update it here if either product changes. Moves only, as far as
-     production code goes: no behaviour changes (`AutoSyncDriver.systemSleep` moves unchanged; it takes a clock in 4b),
-     so the existing suites are the evidence.
-   - **4b. Ports and seams, each with its contract.** `ContractDeclaration`, the `contract-ran:` line and
-     `contract-runs.txt` (with locations, `linux:` among them), complete for every contract that exists then: the three
-     this slice adds and today's `SyncTransport` and `BandTransport` conformers; `adversarial-suites.sh`'s `linux:`
-     prefix; `WatchwordCommonServicesTestSupport`; `WatchwordLinuxServices`, with its first members,
-     `NoFileAttributePolicy` and `CorelibsURLSessionTransport`. `FileAttributePolicy`, declared in the common services
-     (asked by purpose, creation-time options, no default), with its contract, both implementations and the Apple
-     purpose mapping's test, its `manual` declaration with the iOS case it names
-     (`docs/manual-tests/file-protection.md`), and the stores' `#if os(iOS)` blocks gone, each consuming service's
-     existing suite gaining its "asks before creating" test over `RecordingFileAttributePolicy` in the same commit (D1:
-     the record store, sync state, device-local and marker suites, and a new "SQLite sharing store" suite);
-     `StagingFiles` (stage, remove, sweep) with its contract, exclusive creation and Z129 among its obligations,
-     `FileStagingFiles` and `StagingLayout` in place of `StagingFolder`, `StagingSweeper` over the port,
-     `Data.WritingOptions` out of `ExportModel.stage` and `EmergencyKitModel.stagePDF`, both staging borrowed
-     `SecureBytes` (zeroised by the caller when done: a `defer`, and `discardFile()`), the Emergency Kit renderer
-     handing over `SecureBytes` through `SecureBytes(wiping: NSMutableData)` with its `package` overload
-     `pdf(for:observingBuffer:)`, `FileStagingFiles.writeExclusively` (both registered in `test_hooks` and `hook_lines`,
-     their production calls required by a floor in `assert-unsafe-confined.sh` with its `test:scripts` case), "Emergency
-     Kit PDF"'s exclusive-creation test over `writeExclusively`, and "Adversarial: staging files" and the two
-     "Adversarial: Emergency Kit staging" suites; `FileCreationAudit` and `RecordingFileAttributePolicy`, for the
-     `StagingFiles` contract now and the other consuming contracts in 5; the production composition factory in the Apple
-     services (taking `HygieneOptions`, never `HygieneSettings`), its `DEBUG`-only Keychain entry point and
-     `stagingFiles(temporaryDirectory:)`, with the `.standard` defaults removed and every call site D2 lists moved to
-     it; `HTTPTransport` in `WatchwordHygiene` with its contract, `ScriptedHTTPTransport` and the one `StubURLProtocol`
-     in `WatchwordTestSupport`, `TransportHTTPClient` taking the client's logic, `URLSessionTransport` in the Apple
-     services with today's hardening, its timeouts from the client's `Limits` and its configuration test,
-     `HTTPTransportError` and the client's mapping of it, `CorelibsURLSessionTransport` in `WatchwordLinuxServices` over
-     `LockedValue` in its one guarded file, the macOS HTTP suites run unchanged before and after the split, the contract
-     run on both platforms (the Linux reported redirect declared `unmet`, an exit test matching corelibs' message), and
-     the adversarial suite divided into "Adversarial: HTTP client" and the two transport suites (D8.1), with
-     `required-suites.txt`'s `darwin: URLSession HTTP client` removed in the same commit; the other D7 seams (the
-     injectable clock, `AutoLockSettings.default(for:)`, the capability cast) and `AutoSyncDriver.systemSleep`'s clock
-     (D8.6 #2).
+     production code goes: no behaviour changes (`AutoSyncDriver.systemSleep` moves unchanged; it takes a clock in
+     4b-1), so the existing suites are the evidence.
+   - **4b. Ports and seams, each with its contract**, itself four stacked pull requests, since it has four independent
+     subjects and each is security-relevant:
+     - **4b-1. Contracts and small seams** (built). `ContractDeclaration`, the `contract-ran:` line and
+       `contract-runs.txt` with its check, complete for the two contracts that existed: `SyncTransport`'s and
+       `BandTransport`'s, with every conformer; and the small seams of D7 and D8.6 #2: the injectable calibration
+       clock, `AutoLockSettings.default(for:)`, the capability cast, and `AutoSyncDriver.systemSleep`'s clock.
+     - **4b-2. File attributes and the composition.** `WatchwordCommonServicesTestSupport`; `WatchwordLinuxServices`,
+       with its first member, `NoFileAttributePolicy`. `FileAttributePolicy`, declared in the common services (asked by
+       purpose, creation-time options, no default), with its contract, both implementations and the Apple purpose
+       mapping's test, its `manual` declaration with the iOS case it names (`docs/manual-tests/file-protection.md`), and
+       the stores' `#if os(iOS)` blocks gone, each consuming service's existing suite gaining its "asks before creating"
+       test over `RecordingFileAttributePolicy` in the same commit (D1: the record store, sync state, device-local and
+       marker suites, and a new "SQLite sharing store" suite); `FileCreationAudit` and `RecordingFileAttributePolicy`,
+       which 4b-3's contract and the other consuming contracts in 5 use too; the production composition factory in the
+       Apple services (taking `HygieneOptions`, never `HygieneSettings`) and its `DEBUG`-only Keychain entry point, with
+       the call sites D2 lists for them moved to it. It builds `HygieneSettings` over the `HTTPClient` there is, and
+       4b-4 puts the transport under it.
+     - **4b-3. Staging.** `StagingFiles` (stage, remove, sweep) with its contract, exclusive creation and Z129 among its
+       obligations, `FileStagingFiles` and `StagingLayout` in place of `StagingFolder`, `StagingSweeper` over the port,
+       the factory's `stagingFiles(temporaryDirectory:)` with the `.standard` defaults removed and the call sites D2
+       lists moved to it, `Data.WritingOptions` out of `ExportModel.stage` and `EmergencyKitModel.stagePDF`, both
+       staging borrowed `SecureBytes` (zeroised by the caller when done: a `defer`, and `discardFile()`), the Emergency
+       Kit renderer handing over `SecureBytes` through `SecureBytes(wiping: NSMutableData)` with its `package` overload
+       `pdf(for:observingBuffer:)`, `FileStagingFiles.writeExclusively` (both registered in `test_hooks` and
+       `hook_lines`, their production calls required by a floor in `assert-unsafe-confined.sh` with its `test:scripts`
+       case), "Emergency Kit PDF"'s exclusive-creation test over `writeExclusively`, and "Adversarial: staging files"
+       and the two "Adversarial: Emergency Kit staging" suites.
+     - **4b-4. The network.** `HTTPTransport` in `WatchwordHygiene` with its contract, `ScriptedHTTPTransport` and the
+       one `StubURLProtocol` in `WatchwordTestSupport`, `TransportHTTPClient` taking the client's logic,
+       `URLSessionTransport` in the Apple services with today's hardening, its timeouts from the client's `Limits` and
+       its configuration test, `HTTPTransportError` and the client's mapping of it, `CorelibsURLSessionTransport` in
+       `WatchwordLinuxServices` over `LockedValue` in its one guarded file, the macOS HTTP suites run unchanged before
+       and after the split, the contract run on both platforms (the Linux reported redirect declared `unmet`, an exit
+       test matching corelibs' message), and the adversarial suite divided into "Adversarial: HTTP client" and the two
+       transport suites (D8.1), with `required-suites.txt`'s `darwin: URLSession HTTP client` removed in the same commit
+       and `adversarial-suites.sh`'s `linux:` prefix, which its Linux suite is the first to need.
    - **4c. Store semantics.** `StoreChange.plan` and the sync-state decisions as core functions (D8.5), with the
      contract obligations that pin them.
    - **4d. The audit and the source tripwire.** The audit of the services and `Apps/` (D8.4), with what it moves; the

@@ -152,9 +152,13 @@ struct AutoLockPolicyTests {
         #expect(Self.decide(.enteringForeground, at: 5, backgroundedAt: 10) == .backgrounded)
     }
 
-    @Test("platform defaults match F5.5")
+    @Test("an iPhone or iPad locks after five idle minutes and a Mac after ten, and either at once when left")
     func defaults() {
-        #expect(AutoLockSettings.iOSDefault.idleTimeout == 300)
-        #expect(AutoLockSettings.macOSDefault.idleTimeout == 600)
+        #expect(AutoLockSettings.default(for: .mobile).idleTimeout == 300)
+        #expect(AutoLockSettings.default(for: .mac).idleTimeout == 600)
+        for device in DeviceClass.allCases {
+            let settings = AutoLockSettings.default(for: device)
+            #expect(settings.backgroundGracePeriod == 0 && settings.lockOnSleep)
+        }
     }
 }

@@ -4023,8 +4023,9 @@ As built in milestone 2 (`WatchwordKit.VaultSession`):
   exists and is locked; the unlock screen says so, and the first unlock shows its Emergency Kit. That iOS and macOS make an app inactive for
   this prompt, and never send it to the background, is what developers report and not what Apple's documentation was
   found to say: `docs/manual-tests/quick-unlock.md` checks it.
-- **Auto-lock** (`AutoLockPolicy`, F5.5) is likewise pure: idle timeout, background grace (default
-  zero: backgrounding locks at once), screen lock/sleep, and a clock that moved backwards locks.
+- **Auto-lock** (`AutoLockPolicy`, F5.5) is likewise pure: idle timeout (the default for a
+  device class the composition passes, `AutoLockSettings.default(for:)`), background grace (default zero: backgrounding
+  locks at once), screen lock/sleep, and a clock that moved backwards locks.
 
 **The extension's session** (`SessionRole.autoFillExtension` in `VaultConfiguration.role`; built and tested on
 Linux; the extension builds it through `VaultSession.autoFillVault` and `AutoFillServices`, which CI builds and a signed
@@ -5237,8 +5238,10 @@ The layout above is the tree as built, in the layers of ADR 0012 (`adr/0012-plat
 from `WatchwordModel` to `WatchwordPresentation`, which depends on no service (the few effects it still performs without
 a port are the ADR guide's "Gaps in the tree today"); the two service modules over it, `WatchwordAppleServices` over
 `WatchwordCommonServices`; and `Apps/`. `SecureMemory` is under all of them, and the test support is in no product.
-`assert-no-dependencies.sh` holds the manifest to it (`07-supply-chain.md` §2). Still to come from that decision: Linux
-stand-ins for the platform's services, and one shared contract that every implementation of a port is tested against.
+`assert-no-dependencies.sh` holds the manifest to it (`07-supply-chain.md` §2). The two
+transport ports have a shared contract that every implementation is tested against, or is listed with the reason it is
+not (`mise-tasks/test/contract-runs.txt`). Still to come from that decision: Linux stand-ins for the platform's
+services, and the other ports' contracts.
 
 Ports (protocols) injected into the core: milestone 2 has `RecordStore`, `KeychainStore`, `BiometricGate` and
 `WallClock`; randomness is an injected `RandomNumberGenerator`. The device registry adds
@@ -5492,7 +5495,9 @@ The Apple adapters of those ports are in `WatchwordAppleServices`: `URLSessionHT
 `CoordinatedFileSyncTransport` and `CloudKitTransport` (`SyncTransport`; the latter over its own `CloudKitDatabase`
 seam, faked in the tests). The portable ones are in `WatchwordCommonServices`: `FileDeviceLocalStore`
 (`DeviceLocalStore`), `FileSyncTransport` (`SyncTransport`) and `FileSyncStoreMarker` (`SyncStoreMarker`). The transport
-contract is `SyncTransportContract` in `WatchwordTestSupport`, run against every transport.
+contract is `SyncTransportContract` in `WatchwordTestSupport`, run against every transport but two test doubles, as
+`BandTransportContract` is for the band transports; `test` fails if a run stops happening or an implementation is not
+listed (`mise-tasks/test/contract-runs.txt`).
 
 Milestone 4 adds `KeyBundleDirectory` and `VerifiedContactStore` (§8.4), each with an in-memory implementation in
 `WatchwordSharing`, and in `WatchwordTestSupport` the hostile store and simulated members of the sharing tests

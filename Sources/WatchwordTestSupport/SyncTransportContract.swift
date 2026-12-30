@@ -5,8 +5,9 @@ import WatchwordSync
 /// immutable objects in a flat namespace, listed by prefix, fetched within a limit, created once, deleted by name.
 /// `WatchwordSyncTests` runs it against the portable transports; `WatchwordAppleServicesTests` against the coordinated
 /// iCloud Drive transport and `CloudKitTransport` over its fake database. Each check returns what it found wrong, so a
-/// suite asserts the list is empty and the message names the transport.
+/// suite asserts the list is empty. `mise-tasks/test/contract-runs.txt` lists every transport and where it runs.
 public enum SyncTransportContract {
+    package static let port = "SyncTransport"
     public static let vault = UUID(uuidString: "0A0A0A0A-0000-4000-8000-00000000000A")!
     public static let otherVault = UUID(uuidString: "0B0B0B0B-0000-4000-8000-00000000000B")!
     public static let deviceA = UUID(uuidString: "D0000000-0000-4000-8000-0000000000A0")!
@@ -15,14 +16,47 @@ public enum SyncTransportContract {
     public static var name: String { SyncObjectLocation.segment(vaultID: vault, author: deviceA, sequence: 1).name }
     public static var prefix: String { SyncObjectLocation.vaultPrefix(vault) }
 
-    /// Every check, by name, each on a fresh transport from `make`.
-    public static func violations(_ make: () async throws -> any SyncTransport) async throws -> [String] {
+    /// How a run answers `heldCopies`, which needs a second copy of a name to exist.
+    package enum HeldCopies<Transport: SyncTransport> {
+        /// The obligation is run, with a way to put a copy beside an object of the transport.
+        case planted(with: (Transport, String, [UInt8]) async throws -> Void)
+        /// It is not run here: the run declares why.
+        case declared(ContractDeclaration.Kind)
+    }
+
+    /// The run of the contract over one transport: every check, each on a fresh one from `make`, with the lines that
+    /// say it ran and what it declares.
+    package static func violations<Transport: SyncTransport>(
+        heldCopies: HeldCopies<Transport>, _ make: () async throws -> Transport
+    ) async throws -> [String] {
+        try ContractRun.began(port, by: Transport.self)
+        switch heldCopies {
+        case .planted(let plant):
+            return try await findings(plantingWith: plant, make)
+        case .declared(let kind):
+            try ContractDeclaration(
+                port: port, implementation: Transport.self, obligation: "heldCopies", kind: kind
+            ).write()
+            return try await findings(plantingWith: nil, make)
+        }
+    }
+
+    /// `violations` without the lines, for a test of the contract itself and for a run that may be skipped, which can
+    /// stand for no entry of `contract-runs.txt`. `heldCopies` is left out without `plant`.
+    package static func findings<Transport: SyncTransport>(
+        plantingWith plant: ((Transport, String, [UInt8]) async throws -> Void)?,
+        _ make: () async throws -> Transport
+    ) async throws -> [String] {
         var found: [String] = []
         found += try await roundTrip(try await make())
         found += try await immutable(try await make())
         found += try await sizeLimit(try await make())
         found += try await deletion(try await make())
         found += try await singleCopies(try await make())
+        if let plant {
+            let transport = try await make()
+            found += try await Self.heldCopies(transport) { try await plant(transport, $0, $1) }
+        }
         return found
     }
 
@@ -69,7 +103,12 @@ public enum SyncTransportContract {
         }
         let bounded = try await transport.fetchCopies(name, maximumLength: 100, maximumCopies: 1)
         if bounded != SyncObjectCopies(copies: [[1]], omitted: 2) { found.append("count bound gave \(bounded)") }
-        if try await transport.fetch(name, maximumLength: 100) != [1] { found.append("fetch is not the current copy") }
+        do {
+            let current = try await transport.fetch(name, maximumLength: 100)
+            if current != [1] { found.append("fetch is not the current copy") }
+        } catch {
+            found.append("fetch of the current copy threw \(error)")
+        }
         do {
             try await transport.create(name, contents: [7])
             found.append("an object with copies was overwritten")
