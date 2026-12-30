@@ -19,7 +19,9 @@ struct EmergencyKitView: View {
     @State private var staged: URL?
 
     init(context: ScreenContext, privacy: ScreenPrivacy, kit: EmergencyKit?) {
-        _model = State(initialValue: EmergencyKitModel(context: context, privacy: privacy, kit: kit))
+        _model = State(
+            initialValue: EmergencyKitModel(
+                context: context, privacy: privacy, kit: kit, staging: AppEnvironment.stagingFiles))
     }
 
     var body: some View {
@@ -107,18 +109,11 @@ struct EmergencyKitView: View {
     }
 
     private func stageAndMove() {
-        #if os(iOS)
-            let options: Data.WritingOptions = [.completeFileProtection]
-        #else
-            let options: Data.WritingOptions = []
-        #endif
         do {
-            staged = try model.stagePDF(options: options) { kit, url, options in
-                try EmergencyKitDocument.write(kit, to: url, options: options)
-            }
+            staged = try model.stagePDF(render: EmergencyKitDocument.pdf(for:))
             moving = true
         } catch {
-            model.errorMessage = "The Emergency Kit could not be created."
+            model.errorMessage = "The Emergency Kit could not be created. Nothing was saved."
         }
     }
 }

@@ -100,13 +100,14 @@ let package = Package(
         ),
 
         // The services that are the same on every platform (ADR 0012, D1): the SQLite record, sync-state and sharing
-        // stores (§6), the plain-directory sync transport (§7), and the device-local files (§13.8) with the sync-store
-        // marker (§7.2) over them. What performs an effect, so not core; never a sibling service module.
+        // stores (§6), the plain-directory sync transport (§7), the device-local files (§13.8) with the sync-store
+        // marker (§7.2) over them, and the files staged for the system's file mover (§14.1). What performs an effect,
+        // so not core; never a sibling service module.
         .target(
             name: "WatchwordCommonServices",
             dependencies: [
-                "WatchwordKit", "WatchwordStore", "WatchwordSync", "WatchwordSharing", "WatchwordEnvelope",
-                "SecureMemory",
+                "WatchwordKit", "WatchwordPresentation", "WatchwordStore", "WatchwordSync", "WatchwordSharing",
+                "WatchwordEnvelope", "SecureMemory",
             ]
         ),
 
@@ -118,7 +119,8 @@ let package = Package(
         .target(
             name: "WatchwordAppleServices",
             dependencies: [
-                "WatchwordCommonServices", "WatchwordKit", "WatchwordSync", "WatchwordHygiene", "SecureMemory",
+                "WatchwordCommonServices", "WatchwordKit", "WatchwordPresentation", "WatchwordSync", "WatchwordHygiene",
+                "SecureMemory",
             ]
         ),
 
@@ -161,7 +163,7 @@ let package = Package(
             dependencies: [
                 "WatchwordKit", "WatchwordModel", "WatchwordStore", "WatchwordSync", "WatchwordEnvelope",
                 "WatchwordAutoFill", "WatchwordMatching", "WatchwordHygiene", "SecureMemory", "WatchwordCrypto",
-                "WatchwordSharing",
+                "WatchwordSharing", "WatchwordPresentation",
             ]
         ),
 
@@ -243,7 +245,7 @@ let package = Package(
             dependencies: [
                 "WatchwordCommonServices", "WatchwordLinuxServices", "WatchwordStore", "WatchwordSync",
                 "WatchwordEnvelope", "WatchwordKit", "SecureMemory", "WatchwordTestSupport",
-                "WatchwordCommonServicesTestSupport",
+                "WatchwordCommonServicesTestSupport", "WatchwordPresentation",
             ]
         ),
         .testTarget(
@@ -256,7 +258,7 @@ let package = Package(
             name: "WatchwordAppleServicesTests",
             dependencies: [
                 "WatchwordAppleServices", "WatchwordCommonServices", "WatchwordKit", "WatchwordSync",
-                "WatchwordHygiene", "WatchwordModel", "SecureMemory", "WatchwordTestSupport",
+                "WatchwordHygiene", "WatchwordModel", "SecureMemory", "WatchwordTestSupport", "WatchwordPresentation",
                 "WatchwordCommonServicesTestSupport", "WatchwordAppleServicesTestSupport",
             ]
         ),
@@ -271,7 +273,8 @@ let package = Package(
             dependencies: [
                 "WatchwordPresentation", "WatchwordKit", "WatchwordModel", "WatchwordSync", "WatchwordStore",
                 "WatchwordCrypto", "WatchwordSharing", "WatchwordHygiene", "WatchwordInterchange", "WatchwordAutoFill",
-                "WatchwordMatching", "WatchwordTestSupport",
+                "WatchwordMatching", "WatchwordCommonServices", "WatchwordLinuxServices", "SecureMemory",
+                "WatchwordTestSupport",
             ]
         ),
 
@@ -284,7 +287,7 @@ let package = Package(
                 "SecureMemory", "WatchwordStore", "WatchwordSync", "WatchwordSharing", "WatchwordKit",
                 "WatchwordCommonServices", "WatchwordAppleServices", "WatchwordLinuxServices", "WatchwordAutoFill",
                 "WatchwordHygiene", "WatchwordInterchange", "WatchwordPresentation", "WatchwordTestSupport",
-                "WatchwordAppleServicesTestSupport", crypto,
+                "WatchwordCommonServicesTestSupport", "WatchwordAppleServicesTestSupport", crypto,
             ]
         ),
     ],

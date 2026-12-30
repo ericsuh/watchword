@@ -214,7 +214,9 @@ struct UnlockScreenTests {
         let kit = try await vault.createAccount()
         await vault.keychain.setPasscode(false)
         await vault.keychain.setPasscode(true)
-        let model = EmergencyKitModel(context: ContextProbe().context(vault.session), privacy: ScreenPrivacy())
+        let model = EmergencyKitModel(
+            context: ContextProbe().context(vault.session), privacy: ScreenPrivacy(),
+            staging: StagingFixture.files(in: StagingFixture.noDirectory))
         model.password = TestVault.password
         await model.open()
         #expect(model.kit == nil && model.errorMessage?.contains("Lock Watchword, then unlock it") == true)

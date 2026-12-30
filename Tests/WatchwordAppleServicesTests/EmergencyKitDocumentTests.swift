@@ -2,9 +2,12 @@
     import CoreImage
     import Foundation
     import PDFKit
+    import SecureMemory
     import Testing
     import WatchwordAppleServices
+    import WatchwordCommonServices
     import WatchwordKit
+    import WatchwordPresentation
 
     @Suite("Emergency Kit PDF")
     struct EmergencyKitDocumentTests {
@@ -15,7 +18,7 @@
 
         @Test("one page carrying the account ID, the Secret Key and the unrecoverable-loss warning")
         func content() throws {
-            let document = try #require(PDFDocument(data: try EmergencyKitDocument.pdf(for: Self.kit)))
+            let document = try Self.document()
             #expect(document.pageCount == 1)
             let text = try #require(document.string)
             #expect(text.contains(Self.kit.secretKey))
@@ -23,21 +26,31 @@
             #expect(text.contains("cannot recover your account"))
         }
 
-        /// Z84: the app writes the kit itself, into its swept staging folder, and the page says where not to keep it.
-        @Test("write puts the same page at the URL given, which says not to keep it in a synced folder")
+        private static func document() throws -> PDFDocument {
+            try #require(PDFDocument(data: Data(try EmergencyKitDocument.pdf(for: kit).unprotectedCopy())))
+        }
+
+        /// Z84: the app writes the kit itself, through the function it stages every file with, and the page says where
+        /// not to keep it. Staging twice under one name would fail at the sub-folder, before the write.
+        @Test("the staged file is the same page, never written over, which says not to keep it in a synced folder")
         func written() throws {
             let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             defer { try? FileManager.default.removeItem(at: folder) }
             let url = folder.appendingPathComponent("Kit.pdf")
-            try EmergencyKitDocument.write(Self.kit, to: url, options: [.withoutOverwriting])
+            let staging = FileStagingFiles(
+                temporaryDirectory: folder, attributes: AppleFileAttributePolicy(for: AppBuild.deviceClass),
+                names: { UUID() })
+            let pdf = try EmergencyKitDocument.pdf(for: Self.kit)
+            try staging.writeExclusively(pdf, to: url, purpose: .emergencyKit)
             let document = try #require(PDFDocument(url: url))
             let text = try #require(document.string)
             #expect(text.contains(Self.kit.secretKey))
             #expect(text.split(whereSeparator: \.isWhitespace).joined(separator: " ").contains("iCloud Drive"))
             #expect(throws: (any Error).self) {
-                try EmergencyKitDocument.write(Self.kit, to: url, options: [.withoutOverwriting])
+                try staging.writeExclusively(SecureBytes(copying: [1]), to: url, purpose: .emergencyKit)
             }
+            #expect(try Data(contentsOf: url) == Data(pdf.unprotectedCopy()))
         }
 
         @Test("the QR code decodes to the setup code")
@@ -53,7 +66,7 @@
 
         @Test("the Secret Key is not in the document metadata")
         func metadata() throws {
-            let document = try #require(PDFDocument(data: try EmergencyKitDocument.pdf(for: Self.kit)))
+            let document = try Self.document()
             let attributes = document.documentAttributes ?? [:]
             #expect(attributes[PDFDocumentAttribute.titleAttribute] as? String == EmergencyKitText.title)
             for value in attributes.values {

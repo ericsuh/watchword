@@ -22,3 +22,4 @@ any: run FileAttributePolicy NoFileAttributePolicy
 any: run FileAttributePolicy RecordingFileAttributePolicy
 darwin: run FileAttributePolicy AppleFileAttributePolicy
 darwin: contract-declared: FileAttributePolicy AppleFileAttributePolicy classReadsBack manual: file-protection
+any: run StagingFiles FileStagingFiles

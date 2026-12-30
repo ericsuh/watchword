@@ -1,4 +1,5 @@
 import Foundation
+import SecureMemory
 import Testing
 import WatchwordCrypto
 import WatchwordKit
@@ -19,7 +20,9 @@ struct EmergencyKitScreenTests {
         let vault = TestVault()
         let created = try await vault.createAccount()
         let privacy = ScreenPrivacy()
-        let model = EmergencyKitModel(context: ContextProbe().context(vault.session), privacy: privacy)
+        let model = EmergencyKitModel(
+            context: ContextProbe().context(vault.session), privacy: privacy,
+            staging: StagingFixture.files(in: StagingFixture.noDirectory))
         #expect(model.needsPassword && !model.showsSecretKey && !model.isOnboarding)
         await model.open()
         #expect(model.errorMessage == "Enter your account password." && model.kit == nil)
@@ -41,7 +44,9 @@ struct EmergencyKitScreenTests {
         let vault = TestVault()
         _ = try await vault.createAccount()
         #expect(try await !vault.session.status().emergencyKitConfirmed)
-        let model = EmergencyKitModel(context: ContextProbe().context(vault.session), privacy: ScreenPrivacy())
+        let model = EmergencyKitModel(
+            context: ContextProbe().context(vault.session), privacy: ScreenPrivacy(),
+            staging: StagingFixture.files(in: StagingFixture.noDirectory))
         model.password = TestVault.password
         await model.open()
         #expect(model.awaitsConfirmation)
@@ -56,7 +61,7 @@ struct EmergencyKitScreenTests {
     }
 
     /// The PDF goes the export's way: written into the swept folder and removed after the mover (Z84).
-    @Test("the PDF is staged in the swept folder with the options given, and removed after the save and on lock")
+    @Test("the PDF is staged in the swept folder as an Emergency Kit, and removed after the save and on lock")
     func stagedPDF() async throws {
         let root = temporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -64,26 +69,25 @@ struct EmergencyKitScreenTests {
         let created = try await vault.createAccount()
         let locks = await LockSignal.watching(vault.session)
         defer { locks.stop() }
-        let staging = StagingFolder(temporaryDirectory: root)
+        let staging = PurposeRecordingStagingFiles(over: StagingFixture.files(in: root))
         let model = EmergencyKitModel(
             context: ScreenContext(session: vault.session, locks: locks), privacy: ScreenPrivacy(), kit: created,
             staging: staging)
         #expect(model.isOnboarding && model.showsSecretKey)
-        var given: Data.WritingOptions = []
-        let render: (EmergencyKit, URL, Data.WritingOptions) throws -> Void = { kit, url, options in
-            given = options
-            try Data("%PDF \(kit.accountID)".utf8).write(to: url, options: options)
+        let render: (EmergencyKit) throws -> SecureBytes = {
+            SecureBytes(copying: Array("%PDF \($0.accountID)".utf8))
         }
-        let url = try model.stagePDF(options: [.atomic], render: render)
+        let url = try model.stagePDF(render: render)
         #expect(url.lastPathComponent == EmergencyKitModel.filename)
-        #expect(!given.contains(.atomic) && given.contains(.withoutOverwriting))
-        #expect(staging.stagedFiles() == [url])
+        #expect(try String(contentsOf: url, encoding: .utf8) == "%PDF \(created.accountID)")
+        #expect(staging.purposes == [.emergencyKit])
+        #expect(staging.base.stagedFiles() == [url])
         model.finishSaving()
-        #expect(staging.stagedFiles().isEmpty && model.kit == created, "onboarding keeps its kit")
-        _ = try model.stagePDF(options: [], render: render)
+        #expect(staging.base.stagedFiles().isEmpty && model.kit == created, "onboarding keeps its kit")
+        _ = try model.stagePDF(render: render)
         await vault.session.lock()
         for _ in 0..<1000 where model.kit != nil { await Task.yield() }
-        #expect(model.kit == nil && staging.stagedFiles().isEmpty)
+        #expect(model.kit == nil && staging.base.stagedFiles().isEmpty)
         #expect(EmergencyKitModel.storageWarning.contains("iCloud Drive"))
     }
 
@@ -136,7 +140,9 @@ struct EmergencyKitScreenTests {
 
         let vault = TestVault()
         let kit = try await vault.createAccount()
-        let model = EmergencyKitModel(context: ContextProbe().context(vault.session), privacy: privacy, kit: kit)
+        let model = EmergencyKitModel(
+            context: ContextProbe().context(vault.session), privacy: privacy, kit: kit,
+            staging: StagingFixture.files(in: StagingFixture.noDirectory))
         #expect(model.showsSecretKey && model.hiddenReason == nil)
         privacy.resignedActive()
         #expect(!model.showsSecretKey && model.hiddenReason?.contains("background") == true)

@@ -42,6 +42,26 @@ struct FileCreationAuditTests {
         #expect(try policy.violations(under: root, purpose: "vault").count == 2)
     }
 
+    @Test("directories may have a purpose of their own, and only directories have it")
+    func directories() throws {
+        let root = try AttributeFixtures.root()
+        let folder = root.appendingPathComponent("folder", isDirectory: true)
+        let file = folder.appendingPathComponent("file")
+        _ = policy.creationOptions(for: folder, purpose: .stagingFolder)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        _ = policy.creationOptions(for: file, purpose: .export)
+        try create(file)
+        #expect(try policy.violations(under: root, purpose: "export", directories: "stagingFolder") == [])
+        #expect(try policy.violations(under: root, purpose: "export").count == 2)
+        #expect(try policy.violations(under: root, purpose: "export", directories: "vault").count == 2)
+        let misnamed = root.appendingPathComponent("misnamed")
+        _ = policy.creationOptions(for: misnamed, purpose: .stagingFolder)
+        try create(misnamed)
+        #expect(
+            try policy.violations(under: root, purpose: "export", directories: "stagingFolder")
+                == ["misnamed existed before it was announced for export"])
+    }
+
     @Test("only SQLite's own names stand under their directory, and only if it was protected before they were there")
     func database() throws {
         let root = try AttributeFixtures.root()

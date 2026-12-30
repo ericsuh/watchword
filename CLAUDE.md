@@ -293,10 +293,11 @@ manifest by `assert-no-dependencies.sh`:
 - **`WatchwordCommonServices`** — the services that are the same on every platform: `SQLiteRecordStore` (the App Group
   ciphertext database; `readingExisting:` for the extension), `SQLiteSyncStateStore` (`sync.sqlite`, beside it) and
   `SQLiteSharingStore`; `FileSyncTransport` (a directory, §7.3); `FileDeviceLocalStore` (the `DeviceLocalStore` port's
-  files, §13.8) and `FileSyncStoreMarker` over it; and the `FileAttributePolicy` port, which each of them but
-  `FileSyncTransport` takes, with no default, and asks by purpose before it creates a file or directory (§6): never
-  name a protection class or a backup flag here. Depends on the core modules whose ports it implements and on
-  `SecureMemory` (`SQLiteConnection`); no core module depends on it, and it depends on no other service module.
+  files, §13.8) and `FileSyncStoreMarker` over it; `FileStagingFiles` (the `StagingFiles` port's files, §14.1); and the
+  `FileAttributePolicy` port, which each of them but `FileSyncTransport` takes, with no default, and asks by purpose
+  before it creates a file or directory (§6): never name a protection class or a backup flag here. Depends on the core
+  modules whose ports it implements and on `SecureMemory` (`SQLiteConnection`); no core module depends on it, and it
+  depends on no other service module.
 - **`WatchwordAppleServices`** — Apple adapters: `SystemKeychainStore`, `LocalAuthenticationGate`, the Emergency Kit
   PDF, the App Group paths; `URLSessionHTTPClient`
   (hygiene's `HTTPClient`); `CoordinatedFileSyncTransport` with `SyncFolderPresenter` (iCloud Drive, §7.3) and
@@ -305,7 +306,8 @@ manifest by `assert-no-dependencies.sh`:
   the app gets its services from, and the only maker of that policy;
   `AutoFillServices` (the extension's vault) and `AppBuild`
   (the Keychain service name and version string the app and the extension share). In the package rather than `Apps/` so every CI gate covers
-  them. Depends on `WatchwordCommonServices`, `WatchwordKit`, `WatchwordSync`, `WatchwordHygiene` and `SecureMemory`.
+  them. Depends on `WatchwordCommonServices`, `WatchwordKit`, `WatchwordPresentation`, `WatchwordSync`,
+  `WatchwordHygiene` and `SecureMemory`.
 - **`WatchwordInterchange`** — import and export of other password managers' formats (milestone 7): `CSVReader`/
   `CSVWriter` and `PasswordCSV` (1Password and Apple Passwords CSV), `OnePUX`, `CredentialExchange` (CXF 1.0), the
   `ZIPArchive` reader and `Inflater` they need, `ImportAssembler`, `ArchivedItems` (an archive's decrypted items into
@@ -326,8 +328,9 @@ manifest by `assert-no-dependencies.sh`:
   open it goes through `open`, from the unlock screen nothing else shows it, a new window's `start` included, and
   `alreadyUnlocked` never counts as an unlock; a caught `locked` goes to `ScreenContext.foundLocked`, never straight to
   `didLock`), over a `ScreenContext` (the session, and the app's activity and lock hooks), `AutoFillRequestModel` (the
-  AutoFill extension's screen and the life of a request, §9.3, over `AutoFillVault`), `StagingFolder` and
-  `StagingSweeper` (the one folder files are written into for the file mover, Z80), `BreachCheckDriver` over
+  AutoFill extension's screen and the life of a request, §9.3, over `AutoFillVault`), the `StagingFiles` port and
+  `StagingSweeper` (the one folder files are written into for the file mover, Z80; the models name a purpose, never a
+  protection class), `BreachCheckDriver` over
   `BreachCheckState` (runs the breach scan while unlocked, §13.8), `ScreenPrivacy` and `RevealedSecrets` (when revealed
   secrets are hidden again, F5.7, Z95), and the wording (`ErrorWording`, `SyncSummary`, `InterchangeWording`,
   `SharingCodes`). Depends on `WatchwordKit` and the modules whose types it shows; `WatchwordPresentationTests` drives
@@ -967,8 +970,9 @@ An import file is hostile (adversary A7); `docs/02-architecture.md` §14 is the 
 - A plaintext export, an archive or the Emergency Kit needs the account password in the same call, re-derived under
   the stored header (`verifyAccountPassword`), never a remembered "recently verified" (`emergencyKit(password:)`, Z86;
   only `unconfirmedEmergencyKit` skips it, for keys opened with the password while the kit is unconfirmed). File
-  protection is the app's: every file the app writes for the file mover goes into `StagingFolder` (portable, in
-  `WatchwordPresentation`), swept at launch, unlock, lock and termination (Z80); never `fileExporter`.
+  protection is the app's: every file the app writes for the file mover goes through `StagingFiles` (the port, in
+  `WatchwordPresentation`; `FileStagingFiles`, from `ProductionComposition`), swept at launch, unlock, lock and
+  termination (Z80); never `fileExporter`.
 - An archive this app wrote must restore: `ArchivedItems` uses `InterchangeLimits.archive`, sized to the vault and
   the format, and `exportArchive` reports what a restore would still not bring back (`restoreCheck`, Z82). Only for an
   archive opened with this device's own Secret Key: one opened with a typed Kit key gets
@@ -1686,7 +1690,8 @@ skipped this step kept adding bugs to the mechanisms they introduced; rounds tha
   `"hygiene and breach checks"`, `"sharing and membership"`, `"import parsers"`,
   `"account enrolment and device registry"`, `"hygiene in the vault session"`,
   `"shared vaults through the session"`, `"encrypted Watchword archive"`, `"interchange through the session"`,
-  `"synced breach-check results"`, `"account screens"`, `"device-local store files"`, `"sync state (prototype)"`), so
+  `"synced breach-check results"`, `"account screens"`, `"device-local store files"`, `"staging files"`,
+  `"Emergency Kit staging"`, `"sync state (prototype)"`), so
   **renaming a suite breaks CI deliberately** — update
   `mise-tasks/test/adversarial-suites.txt` alongside it (both `test` and `test:adversarial` read it). The suite's
   display name is `"Adversarial: <area>"`, and the check wants Swift Testing's own `Suite "Adversarial: <area>" passed`
@@ -1694,7 +1699,7 @@ skipped this step kept adding bugs to the mechanisms they introduced; rounds tha
   another's, and `test:adversarial` fails on any skipped test. Don't disable an adversarial test to get a run through. Each adversarial test's doc comment states the concrete threat
   (which adversary from `docs/02-architecture.md` §2, with what access) it checks. A suite only an Apple platform can
   build (`"Keychain item protection"`, `"Apple adapters: HTTP client"`, `"…: iCloud Drive
-  transport"`, `"…: CloudKit transport"`) has a `darwin:` line: required on macOS, reported as not required on Linux
+  transport"`, `"…: CloudKit transport"`, `"Emergency Kit staging, renderer"`) has a `darwin:` line: required on macOS, reported as not required on Linux
   (`mise-tasks/test/adversarial-suites.sh`), so a Linux run's tests and adversarial gates pass outright.
 - **A test file that only one platform compiles is one whole-file `#if`, and every suite in it is on a list**: an
   adversarial one has its `darwin:` line above, any other a `darwin:` or `linux:` line in

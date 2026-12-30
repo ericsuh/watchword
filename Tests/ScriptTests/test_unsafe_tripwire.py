@@ -3,7 +3,9 @@ let a test play an adversary or leave a check out (`playModifiedClient` and the 
 assigningDeviceID:)`, `MemberKeyCheck.unchecked(in:)` and `MemberKeyCheck`'s initialiser) are visible to every target
 of the package, so the compiler would let a shipped one call them. The script allows each on the lines that define or
 apply it, matched whole and counted, and under Sources/WatchwordTestSupport only (review of round 7,
-docs/06-adversarial-review.md Z168; the evasions of round 8, Z172; a copy of an allowed line, round 9, Z178). And its
+docs/06-adversarial-review.md Z168; the evasions of round 8, Z172; a copy of an allowed line, round 9, Z178). Two more
+are steps of production a test calls by itself (`writeExclusively`, `observingBuffer`), whose production call has to be
+there, as have the lines that create a file with the class the file-attribute policy answered. And its
 one exception to "only Swift files under Sources/", the module that names SQLite's C API on Linux (ADR 0012, D3). Run
 as it is, in a scratch tree of Swift files, and once on the repository as it stands."""
 
@@ -73,6 +75,39 @@ DEFINITIONS = {
         "    }\n"
         "}\n"
     ),
+    "Sources/WatchwordCommonServices/FileStagingFiles.swift": (
+        "package struct FileStagingFiles: StagingFiles {\n"
+        "    package func stage(_ contents: SecureBytes, purpose: StagingPurpose, named filename: String) throws -> URL {\n"
+        "        do {\n"
+        "            try writeExclusively(contents, to: file, purpose: purpose)\n"
+        "        }\n"
+        "    }\n"
+        "    package func writeExclusively(_ contents: SecureBytes, to url: URL, purpose: StagingPurpose) throws {\n"
+        "        let options = attributes.creationOptions(for: url, purpose: Self.filePurpose(purpose)).writing\n"
+        "        try contents.withMutableDataCopy {"
+        " try $0.write(to: url, options: options.union(.withoutOverwriting)) }\n"
+        "    }\n"
+        "}\n"
+    ),
+    "Sources/WatchwordCommonServices/FileDeviceLocalStore.swift": (
+        "public actor FileDeviceLocalStore: DeviceLocalStore {\n"
+        "    public func write(_ bytes: [UInt8], as name: UUID) async throws {\n"
+        "        let options = attributes.creationOptions(for: temporary, purpose: .deviceLocal)\n"
+        "        try Data(bytes).write(to: temporary, options: options.writing.union(.withoutOverwriting))\n"
+        "    }\n"
+        "}\n"
+    ),
+    "Sources/WatchwordAppleServices/EmergencyKitDocument.swift": (
+        "public enum EmergencyKitDocument {\n"
+        "    public static func pdf(for kit: EmergencyKit) throws -> SecureBytes {\n"
+        "        try pdf(for: kit, observingBuffer: { _ in })\n"
+        "    }\n"
+        "    package static func pdf(\n"
+        "        for kit: EmergencyKit, observingBuffer observe: (NSMutableData) -> Void\n"
+        "    ) throws -> SecureBytes {\n"
+        "    }\n"
+        "}\n"
+    ),
     "Sources/WatchwordTestSupport/Fixtures.swift": (
         "func fixture(_ session: VaultSession, ledger: MembershipLedger) async throws {\n"
         "    await session.playModifiedClient()\n"
@@ -88,6 +123,8 @@ CALLS = {
     "playsModifiedClient": "        session.playsModifiedClient = true\n",
     "assigningDeviceID": "        try await session.enrol(assigningDeviceID: named)\n",
     "unchecked(in:)": "        let check = MemberKeyCheck.unchecked( in : ledger)\n",
+    "writeExclusively": "        try staging.writeExclusively(contents, to: url, purpose: .export)\n",
+    "observingBuffer": "        let page = try EmergencyKitDocument.pdf(for: kit, observingBuffer: { kept = $0 })\n",
     "MemberKeyCheck.init": "        let check = MemberKeyCheck(vaultID: id, head: head, substituted: [], unverified: [])\n",
 }
 
@@ -198,6 +235,49 @@ class TestHookTripwireTests(TripwireTestCase):
                     self.assert_refused(relative + ":" + str(original.count("\n") + 2) + ":")
                 finally:
                     self.write(relative, original)
+
+    def test_a_line_whose_loss_no_test_would_see_has_to_be_there(self):
+        # The tests of the exclusive write and of the wiped buffer call the hook directly, so they would all pass if
+        # production wrote, or drew, some other way. And a file created without the class the policy answered looks
+        # the same to every test: Linux has no classes, and a runner's Mac reports one for every file.
+        staging = "Sources/WatchwordCommonServices/FileStagingFiles.swift"
+        device_local = "Sources/WatchwordCommonServices/FileDeviceLocalStore.swift"
+        for relative, call, other in (
+            (staging, "let options = attributes.creationOptions(for: url, purpose: Self.filePurpose(purpose)).writing",
+             "let options: Data.WritingOptions = []"),
+            (staging,
+             "try contents.withMutableDataCopy { try $0.write(to: url, options: options.union(.withoutOverwriting)) }",
+             "try contents.withMutableDataCopy { try $0.write(to: url, options: .withoutOverwriting) }"),
+            (device_local, "let options = attributes.creationOptions(for: temporary, purpose: .deviceLocal)",
+             "let options = FileCreationOptions(writing: [], directoryAttributes: [:])"),
+            (device_local,
+             "try Data(bytes).write(to: temporary, options: options.writing.union(.withoutOverwriting))",
+             "try Data(bytes).write(to: temporary, options: .withoutOverwriting)"),
+            ("Sources/WatchwordCommonServices/FileStagingFiles.swift",
+             "try writeExclusively(contents, to: file, purpose: purpose)",
+             "try Data(contents).write(to: file)"),
+            ("Sources/WatchwordAppleServices/EmergencyKitDocument.swift",
+             "try pdf(for: kit, observingBuffer: { _ in })", "SecureBytes(copying: try render(kit) as Data)"),
+        ):
+            original = DEFINITIONS[relative]
+            for name, text in (("gone", original.replace(call, other)),
+                               ("a comment", original.replace(call, "// " + call)),
+                               ("changed", original.replace(call, call + " // nothing")),
+                               ("twice", original.replace(call, call + "\n" + call)),
+                               ("the file gone", None)):
+                with self.subTest(file=relative, call=name):
+                    if text is None:
+                        os.remove(self.path(relative))
+                    else:
+                        self.assertNotEqual(text, original)
+                        self.write(relative, text)
+                    result = self.run_script()
+                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                    self.assertIn("::error::Production has to have this line, 1 time(s), and has it %d time(s)"
+                                  % (2 if name == "twice" else 0), result.stdout)
+                    self.assertIn(relative + ": " + call, result.stdout)
+                    self.write(relative, original)
+            self.assert_passes()
 
     def test_each_evasion_is_refused(self):
         for name, (call, line) in EVASIONS.items():

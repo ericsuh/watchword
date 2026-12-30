@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import SecureMemory
 import WatchwordKit
 
 /// The Emergency Kit screen (PRD F5.1, F10.2): the Secret Key on screen and the kit's PDF for the file mover.
@@ -9,7 +10,7 @@ import WatchwordKit
 /// account password is asked for and checked by the session in the same call (`emergencyKit(password:)`, Z86), so
 /// whoever holds the unlocked app, quick-unlocked or not, cannot read out the Secret Key.
 ///
-/// The PDF is written by the app itself into the swept `StagingFolder` (on iOS with complete protection: the kit is
+/// The PDF is written by the app itself into the swept `StagingFiles` (on iOS with complete protection: the kit is
 /// saved only while the app is in front) and handed to the file mover, as an export is, not to the system's file
 /// exporter, which says nothing about what it stages (Z84). The staged copy goes when the mover is done, when the
 /// screen closes and on every lock, and with the folder at the next launch if the process dies first. The Secret Key
@@ -30,7 +31,7 @@ public final class EmergencyKitModel: LockSensitive {
     public var errorMessage: String?
     /// Whether this is onboarding's kit, which the person confirms having saved.
     public let isOnboarding: Bool
-    public let staging: StagingFolder
+    public let staging: any StagingFiles
 
     private let context: ScreenContext
     private let privacy: ScreenPrivacy
@@ -40,7 +41,7 @@ public final class EmergencyKitModel: LockSensitive {
     public private(set) var stagedPDF: URL?
 
     public init(
-        context: ScreenContext, privacy: ScreenPrivacy, kit: EmergencyKit? = nil, staging: StagingFolder = .standard
+        context: ScreenContext, privacy: ScreenPrivacy, kit: EmergencyKit? = nil, staging: any StagingFiles
     ) {
         self.context = context
         self.privacy = privacy
@@ -112,17 +113,14 @@ public final class EmergencyKitModel: LockSensitive {
         shownAt = privacy.concealments
     }
 
-    /// Writes the PDF into a folder of its own in `staging` with `render`, which the app gives (the PDF is drawn by
-    /// `WatchwordAppleServices`) and which writes the file with `options`. Returns the file for the mover.
-    public func stagePDF(
-        options: Data.WritingOptions, render: (EmergencyKit, URL, Data.WritingOptions) throws -> Void
-    ) throws -> URL {
+    /// Stages the PDF that `render` draws, which the app gives (`WatchwordAppleServices` has it), and returns the file
+    /// for the mover. The PDF's bytes are wiped here, staged or not: it can be drawn again.
+    public func stagePDF(render: (EmergencyKit) throws -> SecureBytes) throws -> URL {
         guard let kit else { throw CocoaError(.fileNoSuchFile) }
         removeStagedPDF()
-        let url = try staging.stage(named: Self.filename) { url in
-            // Never through something already there; `atomic` cannot be combined with that, and is not needed.
-            try render(kit, url, options.subtracting(.atomic).union(.withoutOverwriting))
-        }
+        let pdf = try render(kit)
+        defer { pdf.zeroise() }
+        let url = try staging.stage(pdf, purpose: .emergencyKit, named: Self.filename)
         stagedPDF = url
         return url
     }

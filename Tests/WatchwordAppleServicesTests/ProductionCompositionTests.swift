@@ -1,8 +1,10 @@
 #if canImport(Security) && canImport(LocalAuthentication)
     import Foundation
+    import SecureMemory
     import Testing
     import WatchwordHygiene
     import WatchwordKit
+    import WatchwordPresentation
     import WatchwordTestSupport
 
     @testable import WatchwordAppleServices
@@ -36,6 +38,26 @@
             #expect(try !Self.isExcluded(folder.appendingPathComponent(AppContainer.databaseName)))
             #expect(try !Self.isExcluded(folder))
             withExtendedLifetime(services) {}
+        }
+
+        @Test("a file is staged in a folder of its own below the directory given, in no backup, and swept from there")
+        func staging() throws {
+            let directory = Self.container()
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let staging = ProductionComposition.stagingFiles(temporaryDirectory: directory)
+            let first = try staging.stage(SecureBytes(copying: [1, 2]), purpose: .export, named: "Export.csv")
+            let second = try staging.stage(SecureBytes(copying: [3]), purpose: .emergencyKit, named: "Kit.pdf")
+            #expect(try Data(contentsOf: first) == Data([1, 2]))
+            #expect(first.deletingLastPathComponent() != second.deletingLastPathComponent())
+            let folder = directory.appendingPathComponent(StagingLayout.folderName, isDirectory: true)
+            for file in [first, second] {
+                let own = file.deletingLastPathComponent()
+                #expect(own.deletingLastPathComponent().path == folder.path)
+                #expect(try Self.isExcluded(own))
+            }
+            #expect(try Self.isExcluded(folder))
+            staging.sweep()
+            #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path) == [])
         }
 
         private static func isExcluded(_ url: URL) throws -> Bool {

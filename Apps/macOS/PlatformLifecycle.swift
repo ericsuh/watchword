@@ -90,7 +90,7 @@ final class MacAppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         Self.terminationHandler?()
-        StagingFolder.standard.sweep()
+        AppEnvironment.stagingFiles.sweep()
         Clipboard.clearIfOurs()
     }
 }

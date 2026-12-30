@@ -88,8 +88,8 @@ Each step is its own pull request, built on the one before, except step 4, which
 2. Linux CI jobs, and fewer Mac ones, with the code as it is (done).
 3. SQLite on Linux (done).
 4. The restructure, in four parts: move the modules (done); add the ports (itself four pull requests: the record of
-   contract runs, done; file attributes and the factory, done; staging; the network); move store decisions into the
-   core; add the check that enforces the core's rules.
+   contract runs, done; file attributes and the factory, done; staging, done; the network); move store decisions into
+   the core; add the check that enforces the core's rules.
 5. The remaining contracts, the emulated Keychain, and the test of the app's assembly.
 
 ## Alternatives rejected

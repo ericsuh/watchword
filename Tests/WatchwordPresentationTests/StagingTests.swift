@@ -1,6 +1,9 @@
 import Foundation
+import SecureMemory
 import Testing
+import WatchwordCommonServices
 import WatchwordKit
+import WatchwordLinuxServices
 import WatchwordPresentation
 import WatchwordTestSupport
 
@@ -14,13 +17,15 @@ struct StagingTests {
         FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
     }
 
-    func exportStaged(in staging: StagingFolder, vault: TestVault) async throws -> URL {
+    func text(_ text: String) -> SecureBytes { SecureBytes(copying: Array(text.utf8)) }
+
+    func exportStaged(in staging: any StagingFiles, vault: TestVault) async throws -> URL {
         let model = ExportModel(context: ContextProbe().context(vault.session), staging: staging)
         await model.load()
         model.kind = .applePasswordsCSV
         model.password = TestVault.password
         await model.export()
-        return try model.stage(options: [])
+        return try model.stage()
         // The model goes here without `finishSaving` or `discardFile`: what a killed process leaves.
     }
 
@@ -36,7 +41,7 @@ struct StagingTests {
         let personal = try #require(await vault.session.personalVaultID)
         _ = try await vault.session.save(
             login(personal, "Library", host: "citylibrary.org", username: "pat", password: "x7#Vq9!mLp2$Zr8@Wn4&"))
-        let staging = StagingFolder(temporaryDirectory: root)
+        let staging = StagingFixture.files(in: root)
         let staged = try await exportStaged(in: staging, vault: vault)
         #expect(FileManager.default.fileExists(atPath: staged.path))
         // An export staged by a build from before the folder, directly in the temporary directory.
@@ -47,9 +52,9 @@ struct StagingTests {
         try Data("kept".utf8).write(to: unrelated)
 
         // The next launch: a new process, which knows only the folder's fixed place.
-        StagingFolder(temporaryDirectory: root).sweep()
+        StagingFixture.files(in: root).sweep()
         #expect(!FileManager.default.fileExists(atPath: staged.path))
-        #expect(!FileManager.default.fileExists(atPath: staging.url.path))
+        #expect(!FileManager.default.fileExists(atPath: staging.folder.path))
         #expect(!FileManager.default.fileExists(atPath: earlier.path), "an earlier build's leftover is removed")
         #expect(FileManager.default.fileExists(atPath: unrelated.path), "the sweep removes only what is staged")
     }
@@ -62,14 +67,40 @@ struct StagingTests {
         try await vault.createAccount()
         let locks = await LockSignal.watching(vault.session)
         defer { locks.stop() }
-        let staging = StagingFolder(temporaryDirectory: root)
-        let sweeper = StagingSweeper(folder: staging, locks: locks)
+        let staging = StagingFixture.files(in: root)
+        let sweeper = StagingSweeper(staging: staging, locks: locks)
         let staged = try await exportStaged(in: staging, vault: vault)
         #expect(!staging.stagedFiles().isEmpty)
         await vault.session.lock()
         for _ in 0..<1000 where !staging.stagedFiles().isEmpty { await Task.yield() }
         #expect(!FileManager.default.fileExists(atPath: staged.path))
         _ = sweeper
+    }
+
+    /// An export model of one window hears the lock too, and what another one staged goes with its own (Z80).
+    @Test("an export model's lock sweeps a file it knows nothing of, with no sweeper there")
+    func exportModelSweepsOnLock() throws {
+        let root = temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let staging = StagingFixture.files(in: root)
+        let model = ExportModel(context: ContextProbe().context(TestVault().session), staging: staging)
+        _ = try staging.stage(text("rows"), purpose: .export, named: "Export.csv")
+        model.dropOnLock()
+        #expect(staging.stagedFiles().isEmpty)
+    }
+
+    /// What the app calls at every unlock and at termination (Z90), at any time and as often as it likes.
+    @Test("the sweeper's own sweep removes what is there, each time it is called")
+    func sweeperSweeps() throws {
+        let root = temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let staging = StagingFixture.files(in: root)
+        let sweeper = StagingSweeper(staging: staging, locks: nil)
+        for name in ["first.csv", "second.csv"] {
+            _ = try staging.stage(text("rows"), purpose: .export, named: name)
+            sweeper.sweep()
+            #expect(staging.stagedFiles().isEmpty, "\(name) was left")
+        }
     }
 
     /// The review of Z80 (Z99): `start()` runs once per window, and swept on every call, so opening a second window
@@ -79,13 +110,13 @@ struct StagingTests {
     func secondWindowKeepsTheStagedFile() async throws {
         let root = temporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }
-        let staging = StagingFolder(temporaryDirectory: root)
-        let leftover = try staging.stage(named: "left.csv") { try Data("old".utf8).write(to: $0) }
-        let sweeper = StagingSweeper(folder: staging)
+        let staging = StagingFixture.files(in: root)
+        let leftover = try staging.stage(text("old"), purpose: .export, named: "left.csv")
+        let sweeper = StagingSweeper(staging: staging, locks: nil)
         sweeper.launched()
         #expect(
             !FileManager.default.fileExists(atPath: leftover.path), "the first start sweeps what a dead process left")
-        let presenting = try staging.stage(named: "Export.csv") { try Data("rows".utf8).write(to: $0) }
+        let presenting = try staging.stage(text("rows"), purpose: .export, named: "Export.csv")
         sweeper.launched()
         #expect(FileManager.default.fileExists(atPath: presenting.path), "the second window's start removed it")
         sweeper.dropOnLock()
@@ -106,12 +137,12 @@ struct StagingTests {
         try manager.createDirectory(at: root, withIntermediateDirectories: true)
         let elsewhere = root.appendingPathComponent("elsewhere", isDirectory: true)
         try manager.createDirectory(at: elsewhere, withIntermediateDirectories: true)
-        let staging = StagingFolder(temporaryDirectory: root)
-        try manager.createSymbolicLink(at: staging.url, withDestinationURL: elsewhere)
+        let staging = StagingFixture.files(in: root)
+        try manager.createSymbolicLink(at: staging.folder, withDestinationURL: elsewhere)
 
-        let staged = try staging.stage(named: "Export.csv") { try Data("Title,Password\n".utf8).write(to: $0) }
+        let staged = try staging.stage(text("Title,Password\n"), purpose: .export, named: "Export.csv")
         #expect(try manager.contentsOfDirectory(atPath: elsewhere.path).isEmpty, "written through the link")
-        let type = try manager.attributesOfItem(atPath: staging.url.path)[.type] as? FileAttributeType
+        let type = try manager.attributesOfItem(atPath: staging.folder.path)[.type] as? FileAttributeType
         #expect(type == .typeDirectory)
         #expect(manager.fileExists(atPath: staged.path))
 
@@ -133,13 +164,29 @@ struct StagingTests {
         #expect(manager.fileExists(atPath: elsewhere.path))
     }
 
+    @Test(
+        "a file's name has no separator and is never a directory's, and only an earlier build's folders have its names")
+    func names() {
+        for (given, safe) in [
+            ("Export.csv", "Export.csv"), ("a/b\\c", "a-b-c"), ("", "Watchword file"), (".", "Watchword file"),
+            ("..", "Watchword file"), ("...", "..."),
+        ] {
+            #expect(StagingLayout.safeName(given) == safe, "\(given)")
+        }
+        let id = UUID().uuidString
+        #expect(StagingLayout.isEarlierExport("Export-\(id)"))
+        for other in ["Export-", "Export-reports", id, "Export-\(id)x", "My Export-\(id)", StagingLayout.folderName] {
+            #expect(!StagingLayout.isEarlierExport(other), "\(other)")
+        }
+    }
+
     @Test("each staged file has a folder of its own, a name cannot leave it, and removal touches nothing else")
     func layout() throws {
         let root = temporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }
-        let staging = StagingFolder(temporaryDirectory: root)
-        let first = try staging.stage(named: "../../escape.pdf") { try Data("one".utf8).write(to: $0) }
-        let second = try staging.stage(named: "Kit.pdf") { try Data("two".utf8).write(to: $0) }
+        let staging = StagingFixture.files(in: root)
+        let first = try staging.stage(text("one"), purpose: .export, named: "../../escape.pdf")
+        let second = try staging.stage(text("two"), purpose: .export, named: "Kit.pdf")
         #expect(first.lastPathComponent == "..-..-escape.pdf")
         #expect(first.deletingLastPathComponent() != second.deletingLastPathComponent())
         #expect(Set(staging.stagedFiles().map(\.lastPathComponent)) == ["..-..-escape.pdf", "Kit.pdf"])
@@ -149,8 +196,33 @@ struct StagingTests {
         #expect(FileManager.default.fileExists(atPath: outside.path))
         staging.remove(first)
         #expect(staging.stagedFiles().map(\.lastPathComponent) == ["Kit.pdf"])
-        struct Failed: Error {}
-        #expect(throws: Failed.self) { _ = try staging.stage(named: "half.csv") { _ in throw Failed() } }
-        #expect(staging.stagedFiles().map(\.lastPathComponent) == ["Kit.pdf"], "a failed write leaves nothing")
     }
+}
+
+/// `StagingFiles` for the screen models' tests.
+enum StagingFixture {
+    /// For a model that stages nothing: only its sweeps reach it.
+    static let noDirectory = FileManager.default.temporaryDirectory
+        .appendingPathComponent("watchword-nothing-staged-\(UUID().uuidString)", isDirectory: true)
+
+    static func files(in directory: URL) -> FileStagingFiles {
+        FileStagingFiles(temporaryDirectory: directory, attributes: NoFileAttributePolicy(), names: { UUID() })
+    }
+}
+
+/// What a file is staged for, with the staging left to `base`.
+struct PurposeRecordingStagingFiles: StagingFiles {
+    let base: FileStagingFiles
+    private let recorded = LockedValue<[StagingPurpose]>([])
+
+    init(over base: FileStagingFiles) { self.base = base }
+
+    var purposes: [StagingPurpose] { recorded.withLock { $0 } }
+
+    func stage(_ contents: SecureBytes, purpose: StagingPurpose, named filename: String) throws -> URL {
+        recorded.withLock { $0.append(purpose) }
+        return try base.stage(contents, purpose: purpose, named: filename)
+    }
+    func remove(_ file: URL) { base.remove(file) }
+    func sweep() { base.sweep() }
 }
