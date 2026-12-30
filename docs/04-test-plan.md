@@ -402,6 +402,17 @@ with password re-entry, import of 1PUX/CSV fixtures.
   the report appears. Every test sets its `executionTimeAllowance` with `allowance(600)`, which `app:test` turns on
   (`-test-timeouts-enabled YES`, a default and a ceiling of 600 s), so a hang fails that test with a report
   (§5.2). A text expected below the fold (an export's report) is scrolled to as well.
+- **Nothing slow inside XCTest's start-up wait.** The iOS runner must not do work of unbounded length inside a wait
+  XCTest watches. As it starts, XCTest switches the simulator's accessibility on if it is off, and the runner then loads
+  the accessibility bundles on its main thread inside such a wait. On a cold CI simulator that load can outlast the
+  watch, and XCTest aborts the runner before any test runs ("operation never finished bootstrapping", the crash in
+  `-[XCTWaiter(StallHandling) handleStalledWait:]`; seen twice, in CI runs 48478953887 and 52700903785). So `app:test`
+  switches it on itself (`AccessibilityEnabled` and `ApplicationAccessibilityEnabled` in the simulator's
+  `com.apple.Accessibility`) once the boot has finished, and the bundles should load at the runner's launch, before
+  the wait. From the runner's "Running tests..." to its first test took 8 to 43 s without it (median 15, the 41 iOS runs
+  read that reached a test) and 2 to 5 s with it (three Mac runs, one of which opened the app). The load is moved, not
+  bounded: what limit xcodebuild puts on the runner's launch is not measured, so a runner that dies before "Running
+  tests..." is to be looked for here first. A simulator that refuses the setting is tested all the same, with a warning.
 - **A tap that starts work is followed through the app's report of it.** The UI-test hooks change the app's state some
   time after the tap, so a test that waited for a text to change could not tell a tap that missed from a hook still
   running or one that failed, and failed the same way, late, for all three. Every Debug-only button that drives
@@ -2524,7 +2535,8 @@ last scheduled or dispatched run of `main` to have passed. Every Sunday a schedu
   also makes the AutoFill Settings attempt, marked `continue-on-error`. The macOS leg and the `ImportExportTests` leg,
   the two with room, also build their app's Release configuration (`app:release`, below). An iOS leg boots its
   simulator and waits for the boot to finish (`simctl bootstatus -b`) before testing, because a UI-test runner
-  started on a half-booted device dies before any test runs. When a leg fails, `app:diagnose` prints its
+  started on a half-booted device dies before any test runs, and then switches the simulator's accessibility on
+  (§5, "Nothing slow inside XCTest's start-up wait"). When a leg fails, `app:diagnose` prints its
   result bundle's summary, runner logs and crash reports into the job log, and last of all each failed test's
   failure messages and last 30 `STEP` lines (from `app:test`'s copy of xcodebuild's output and the runner's own) and
   one line, `UI-test summary: N passed, N failed: <names>` (`diagnose-summary.py`, tested by `test:scripts` over
