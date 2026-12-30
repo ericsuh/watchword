@@ -31,6 +31,9 @@ KNOWN_FLAKES_MODULE = os.path.join(support.ROOT, "mise-tasks", "test", "known_fl
 REQUIRED_LIST = os.path.join(support.ROOT, "mise-tasks", "test", "required-suites.txt")
 SUITE_LIST = os.path.join(support.ROOT, "mise-tasks", "test", "adversarial-suites.txt")
 LONG_LIST = os.path.join(support.ROOT, "mise-tasks", "test", "long-suites.txt")
+# When this module was loaded. A script a test runs reads the clock itself, later, and the day may have changed (UTC):
+# such a test uses entries whose standing is the same a day on, and never expects the script to name this date. What
+# turns on one day is tested in this process, with the date passed in (KnownFlakesListTests).
 TODAY = datetime.datetime.now(datetime.timezone.utc).date()
 
 
@@ -230,7 +233,7 @@ class PackageTestRetryTests(PackageRetryTestCase):
     def test_an_entry_past_its_date_no_longer_counts(self):
         """Merge-gate review of PR #26, round 2: an entry excused a retried pass for as long as it stayed. Now it
         counts for 14 days from its date, and a renewal with a reason starts them again."""
-        for line, counts in ((f"added={days_ago(15)}", False), (f"added={days_ago(14)}", True),
+        for line, counts in ((f"added={days_ago(20)}", False), (f"added={days_ago(10)}", True),
                              (f"added={days_ago(40)} renewed={days_ago(3)} the fix waits on #12", True),
                              (f"added={days_ago(40)} renewed={days_ago(20)} the fix waits on #12", False)):
             with self.subTest(line=line):
@@ -248,8 +251,8 @@ class PackageTestRetryTests(PackageRetryTestCase):
                 self.assertIn("passed only on retry, which does not count: an entry past its date: "
                               "WatchwordSyncTests.AutoSyncPolicyTests/unlock(): its known-flakes entry is",
                               result.stdout)
-                self.assertIn("past the 14-day limit. Fix the root cause (claude/flake-unlock) and remove the line, "
-                              f"or renew it: append `renewed={TODAY} <why it is not fixed yet>`", result.stdout)
+                self.assertRegex(result.stdout, r"past the 14-day limit\. Fix the root cause \(claude/flake-unlock\) "
+                                 r"and remove the line, or renew it: append `renewed=\d{4}-\d\d-\d\d <why ")
                 self.assertIn("**listed, but its entry has expired: fails the run**", self.read("summary.md"))
 
     def test_a_list_that_cannot_be_read_fails_rather_than_counting_as_empty_and_fine(self):
@@ -916,6 +919,11 @@ class LongTaskTests(support.ScriptTestCase):
 class KnownFlakesListTests(support.ScriptTestCase):
     """mise-tasks/test/known-flakes.txt and its parser: strict, so a wrong line is an error and never an empty list."""
 
+    NOW = datetime.date(2026, 12, 10)
+
+    def days_ago(self, days):
+        return (self.NOW - datetime.timedelta(days=days)).isoformat()
+
     def setUp(self):
         super().setUp()
         specification = importlib.util.spec_from_file_location("known_flakes", KNOWN_FLAKES_MODULE)
@@ -923,7 +931,7 @@ class KnownFlakesListTests(support.ScriptTestCase):
         specification.loader.exec_module(self.module)
 
     def load(self, text):
-        return self.module.load(self.write("list.txt", text))
+        return self.module.load(self.write("list.txt", text), now=self.NOW)
 
     def test_the_checked_in_list_parses_and_names_a_root_cause_for_each_test(self):
         entries = self.module.load(KNOWN_FLAKES)
@@ -939,34 +947,42 @@ class KnownFlakesListTests(support.ScriptTestCase):
             self.assertIn("none older than 14 days", output.getvalue())
 
     def test_entries_and_their_matches(self):
-        entries = self.load(f"# a comment\n\nWatchwordSyncTests.A/b(_:) claude/flake-b added={TODAY}\n"
-                            f"WatchwordUITests/OnboardingTests/testUnlock() #7 added={TODAY}\n"
-                            f"WatchwordKitTests.C/d() https://github.com/o/r/issues/12 added={days_ago(30)} "
-                            f"renewed={days_ago(2)} waits on the sync rewrite\n")
+        entries = self.load(f"# a comment\n\nWatchwordSyncTests.A/b(_:) claude/flake-b added={self.NOW}\n"
+                            f"WatchwordUITests/OnboardingTests/testUnlock() #7 added={self.NOW}\n"
+                            f"WatchwordKitTests.C/d() https://github.com/o/r/issues/12 added={self.days_ago(30)} "
+                            f"renewed={self.days_ago(2)} waits on the sync rewrite\n")
         self.assertEqual(self.module.find(entries, "WatchwordSyncTests.A/b(_:)").cause, "claude/flake-b")
         self.assertEqual(self.module.find(entries, "OnboardingTests/testUnlock()").cause, "#7",
                          "xcodebuild's newer form")
         self.assertIsNone(self.module.find(entries, "WatchwordSyncTests.A/b()"))
         self.assertIsNone(self.module.find(entries, "A/b(_:)"), "only a whole component after a slash")
+        self.assertEqual(len(self.load(f"WatchwordSyncTests.A/b() claude/a added={self.days_ago(-1)}\n")), 1,
+                         "a day ahead is a time zone, not a mistake")
         renewed = self.module.find(entries, "WatchwordKitTests.C/d()")
-        self.assertEqual((renewed.renewed.isoformat(), renewed.reason), (days_ago(2), "waits on the sync rewrite"))
+        self.assertEqual((renewed.renewed.isoformat(), renewed.reason), (self.days_ago(2), "waits on the sync rewrite"))
 
     def test_an_entry_counts_for_14_days_from_its_later_date(self):
-        entries = self.load(f"WatchwordSyncTests.A/b() claude/a added={days_ago(14)}\n"
-                            f"WatchwordSyncTests.A/c() claude/a added={days_ago(15)}\n"
-                            f"WatchwordSyncTests.A/d() claude/a added={days_ago(60)} renewed={days_ago(1)} "
+        entries = self.load(f"WatchwordSyncTests.A/b() claude/a added={self.days_ago(14)}\n"
+                            f"WatchwordSyncTests.A/c() claude/a added={self.days_ago(15)}\n"
+                            f"WatchwordSyncTests.A/d() claude/a added={self.days_ago(60)} renewed={self.days_ago(1)} "
                             "still open\n")
-        expired = {name for name, entry in entries.items() if self.module.expired(entry)}
+        expired = {name for name, entry in entries.items() if self.module.expired(entry, self.NOW)}
         self.assertEqual(expired, {"WatchwordSyncTests.A/c()"})
-        message = self.module.expiry_message("WatchwordSyncTests.A/c()", entries["WatchwordSyncTests.A/c()"])
-        self.assertIn(f"15 days old (added {days_ago(15)}), past the 14-day limit", message)
+        message = self.module.expiry_message("WatchwordSyncTests.A/c()", entries["WatchwordSyncTests.A/c()"],
+                                             self.NOW)
+        self.assertIn(f"15 days old (added {self.days_ago(15)}), past the 14-day limit", message)
         self.assertIn("Fix the root cause (claude/a)", message)
+        self.assertIn(f"append `renewed={self.NOW} <why it is not fixed yet>`", message)
+        # As rerun.py and flaky-tests.py call it, with no date: the module's own clock says the same.
+        self.module.today = lambda: self.NOW
+        self.assertEqual(self.module.expiry_message("WatchwordSyncTests.A/c()", entries["WatchwordSyncTests.A/c()"]),
+                         message)
 
     def test_the_audit_fails_on_an_expired_entry_and_says_what_to_do(self):
         """`mise run audit:known-flakes`, in ci.yml's `scripts` job: offline, by date, so an entry nobody renews turns
         `Required checks` red on every pull request until the flake is fixed or the entry renewed with a reason."""
         fresh = self.write("fresh.txt", f"WatchwordSyncTests.A/b() claude/a added={TODAY}\n")
-        stale = self.write("stale.txt", f"WatchwordSyncTests.A/b() claude/a added={days_ago(15)}\n")
+        stale = self.write("stale.txt", f"WatchwordSyncTests.A/b() claude/a added={days_ago(20)}\n")
         broken = self.write("broken.txt", "WatchwordSyncTests.A/b() claude/a\n")
         script = [sys.executable, "-I", "-B", KNOWN_FLAKES_MODULE, "check"]
         result = self.run_process(script + [fresh])
@@ -974,9 +990,8 @@ class KnownFlakesListTests(support.ScriptTestCase):
         self.assertIn("1 entries, none older than 14 days", result.stdout)
         result = self.run_process(script + [stale])
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn("::error title=Known flake expired::WatchwordSyncTests.A/b(): its known-flakes entry is 15 "
-                      "days old", result.stdout)
-        self.assertIn(f"renew it: append `renewed={TODAY} <why it is not fixed yet>`", result.stdout)
+        self.assertRegex(result.stdout, r"::error title=Known flake expired::WatchwordSyncTests\.A/b\(\): its "
+                         r"known-flakes entry is \d+ days old .*append `renewed=\d{4}-\d\d-\d\d <why ")
         result = self.run_process(script + [broken])
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("expected", result.stdout)
@@ -987,8 +1002,16 @@ class KnownFlakesListTests(support.ScriptTestCase):
                       'mise-tasks/test/known-flakes.txt"', tasks)
         self.assertRegex(tasks, r'\[tasks\.audit\]\n[^\[]*depends = \[[^\]]*"audit:known-flakes"')
 
+    def test_the_audit_counts_the_days_to_the_date_it_is_given(self):
+        for days, status, said in ((14, 0, "1 entries, none older than 14 days"),
+                                   (15, 1, "WatchwordSyncTests.A/b(): its known-flakes entry is 15 days old")):
+            path = self.write("list.txt", f"WatchwordSyncTests.A/b() claude/a added={self.days_ago(days)}\n")
+            with self.subTest(days=days), contextlib.redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(self.module.check(path, now=self.NOW), status)
+            self.assertIn(said, output.getvalue())
+
     def test_wrong_lines_are_refused(self):
-        added = f"added={TODAY}"
+        added = f"added={self.NOW}"
         cases = {
             "WatchwordSyncTests.A/b()\n": "expected",
             "WatchwordSyncTests.A/b() claude/flake-b\n": "expected",
@@ -1002,12 +1025,13 @@ class KnownFlakesListTests(support.ScriptTestCase):
             f"WatchwordSyncTests.A/b(); claude/a {added}\n": "is not a test identifier",
             "WatchwordSyncTests.A/b() claude/a added=2026-13-01\n": "is not a date",
             "WatchwordSyncTests.A/b() claude/a added=26-1-1\n": "expected `added=YYYY-MM-DD`",
-            f"WatchwordSyncTests.A/b() claude/a added={(TODAY + datetime.timedelta(days=2)).isoformat()}\n":
+            f"WatchwordSyncTests.A/b() claude/a added={(self.NOW + datetime.timedelta(days=2)).isoformat()}\n":
                 "is in the future",
-            f"WatchwordSyncTests.A/b() claude/a {added} renewed={TODAY}\n": "expected",
-            f"WatchwordSyncTests.A/b() claude/a {added} renewed={days_ago(1)} why\n": "renewed before it was added",
-            f"WatchwordSyncTests.A/b() claude/a {added} later={TODAY} why\n": "expected `renewed=YYYY-MM-DD`",
-            f"WatchwordSyncTests.A/b() claude/a {added} renewed={TODAY} {'x' * 301}\n": "at most 300 characters",
+            f"WatchwordSyncTests.A/b() claude/a {added} renewed={self.NOW}\n": "expected",
+            f"WatchwordSyncTests.A/b() claude/a {added} renewed={self.days_ago(1)} why\n":
+                "renewed before it was added",
+            f"WatchwordSyncTests.A/b() claude/a {added} later={self.NOW} why\n": "expected `renewed=YYYY-MM-DD`",
+            f"WatchwordSyncTests.A/b() claude/a {added} renewed={self.NOW} {'x' * 301}\n": "at most 300 characters",
         }
         for text, message in cases.items():
             with self.subTest(text=text):

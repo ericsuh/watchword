@@ -25,6 +25,7 @@ FLAKY_HELPER = os.path.join(support.ROOT, "mise-tasks", "app", "flaky-tests.py")
 GATE = os.path.join(support.ROOT, "mise-tasks", "ci", "gate")
 MAC_RUN = os.path.join(support.ROOT, ".github", "workflows", "mac-run.yml")
 UNLOCK = "WatchwordMacUITests/OnboardingTests/testUnlock()"
+# When this module was loaded: the script reads the clock itself, later, perhaps the next day (test_package_retries.py).
 TODAY = datetime.datetime.now(datetime.timezone.utc).date()
 # The list the tests run with: the fixtures' flaky tests, with made-up root-cause branches, added today.
 KNOWN = (f"{UNLOCK} claude/flake-unlock added={TODAY}\n"
@@ -344,13 +345,13 @@ class AppTestRetryTests(AppTaskTestCase):
 
     def test_an_expired_entry_does_not_count(self):
         """Merge-gate review of PR #26, round 2: an entry never expired. Now it counts for 14 days."""
-        old = (TODAY - datetime.timedelta(days=15)).isoformat()
+        old = (TODAY - datetime.timedelta(days=20)).isoformat()
         self.write("known-flakes.txt", f"{UNLOCK} claude/flake-unlock added={old}\n")
         result = self.run_tests()
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn(f"::error title=Flaky test::macOS: {UNLOCK} passed only on retry, which does not count: "
-                      f"{UNLOCK}: its known-flakes entry is 15 days old (added {old}), past the 14-day limit",
-                      result.stdout)
+        self.assertRegex(result.stdout, re.escape(f"::error title=Flaky test::macOS: {UNLOCK} passed only on retry, "
+                                                  f"which does not count: {UNLOCK}: its known-flakes entry is ")
+                         + r"\d+" + re.escape(f" days old (added {old}), past the 14-day limit"))
         self.assertIn(f"- `{UNLOCK}` (passed only on retry): **expired entry: fails the run**", self.read("summary.md"))
 
     def test_nothing_readable_fails_rather_than_passing_as_a_clean_bill(self):
