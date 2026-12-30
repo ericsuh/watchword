@@ -165,15 +165,18 @@ public final class SQLiteSyncStateStore: SyncStateStore {
                 // One that does not read as an entry keeps its columns under digest zero, and is reported as
                 // malformed when the quarantine is listed, as before.
                 // A page at a time, by rowid: the earlier table was unbounded, envelopes included, and one query
-                // for all of it would hold all of it in memory at once (review finding Z39).
-                var after: Int64 = -1
+                // for all of it would hold all of it in memory at once (review finding Z39). The first page has no
+                // lower bound: a rowid can be negative in a file someone edited, and the table is dropped below, so
+                // a row passed over would be lost with nothing reported (review finding Z298).
+                var after: Int64?
                 while true {
                     let rows = try connection.query(
                         """
                         SELECT rowid, vault_id, record_id, kind, key_id, version, device_id, erasure, envelope
-                        FROM quarantine WHERE rowid > ? ORDER BY rowid LIMIT \(Self.migrationPage)
+                        FROM quarantine \(after == nil ? "" : "WHERE rowid > ?")
+                        ORDER BY rowid LIMIT \(Self.migrationPage)
                         """,
-                        [.integer(after)])
+                        after.map { [.integer($0)] } ?? [])
                     guard !rows.isEmpty else { break }
                     for row in rows {
                         guard row.count == 9, case .integer(let rowid) = row[0] else {
@@ -411,25 +414,31 @@ public final class SQLiteSyncStateStore: SyncStateStore {
     /// What one device's share of the quarantine is counted as at most: well past every cap, far below `Int.max`.
     static let maximumCountedBytes = 1 << 40
 
+    /// A stored size no entry can have (negative, past `maximumCountedBytes`, or not an integer) makes its device's
+    /// share full, never room, and counting never fails for one. A full share is past the vault's cap too, so the
+    /// engine keeps nothing more aside in the vault, of any device. A negative size is judged row by row, in the
+    /// query, because in the sum it would take from what the other rows hold. One near `Int64.max` would overflow
+    /// SQLite's integer `SUM`, an error that stops the sync each time; `TOTAL` cannot overflow, and is exact far past
+    /// the ceiling (review finding Z297).
     public func quarantineUsage(vaultID: UUID) throws -> QuarantineUsage {
+        let ceiling = Int64(Self.maximumCountedBytes)
         let rows = try connection.query(
             """
-            SELECT device_id, COUNT(*), SUM(size) FROM quarantine_entries WHERE vault_id = ?
-            GROUP BY device_id
+            SELECT device_id, COUNT(*),
+                CAST(TOTAL(CASE WHEN typeof(size) = 'integer' AND size >= 0 THEN size ELSE ?2 END) AS INTEGER)
+            FROM quarantine_entries WHERE vault_id = ?1 GROUP BY device_id
             """,
-            [SQLiteRecordStore.value(vaultID)])
+            [SQLiteRecordStore.value(vaultID), .integer(ceiling)])
         var usage = QuarantineUsage()
         for row in rows {
             guard row.count == 3, case .integer(let entries) = row[1], case .integer(let bytes) = row[2] else {
                 throw RecordStoreError.malformedRow("quarantine")
             }
-            // A length the file made negative or huge counts as full rather than as room, and is held far below
-            // `Int.max`, so that adding to it cannot overflow (review finding Z39; the engine adds without
-            // overflow too).
-            let ceiling = Int64(Self.maximumCountedBytes)
+            // Held far below `Int.max`, so that adding to it cannot overflow (review finding Z39; the engine adds
+            // without overflow too).
             usage.devices[try Self.uuid(row[0])] = QuarantineUsage.Share(
                 entries: Int(clamping: min(max(entries, 0), ceiling)),
-                bytes: Int(clamping: bytes < 0 ? ceiling : min(bytes, ceiling)))
+                bytes: Int(clamping: min(bytes, ceiling)))
         }
         return usage
     }

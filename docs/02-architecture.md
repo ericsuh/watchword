@@ -614,7 +614,17 @@ validly signed segment), and acknowledgement and coverage values must be plausib
   it) is such a drop too (Z141), but the caps have room, so a replay at every sync would drop it again: the state notes
   how many entries the quarantine held then (`SyncState.quarantineCrowded`), and the log is offered again only once it
   holds fewer, which the person discarding entries brings about (Z147). Meanwhile the snapshots stay withheld, since one
-  would cover a version kept nowhere. Sizes from the file are summed without overflow (Z39).
+  would cover a version kept nowhere. Sizes from the file are summed without overflow (Z39), and each is judged before
+  it is summed: one no entry can have (negative, past the most that is counted, or not an integer) makes its device's
+  share full, whatever the device's other entries hold, and never makes counting fail, which would stop every sync that
+  counts (Z297). A full share is past the vault's cap too, so the whole vault's quarantine reads as full: no device's
+  version is kept aside in it, each one left out is counted and remembered as above, and the log is replayed for them
+  only once the person has discarded the entry with that size. They cannot while a row of any vault's quarantine does
+  not read as an entry, since listing what is held aside then fails for all of them (reported): the quarantine stays
+  full, and what was left out stays out. A size an entry could have is believed: the rows are not signed (Z37). The
+  migration to this table (schema version 3 of `sync.sqlite`) carries every row of the earlier one, whatever its rowid,
+  a page at a time and in order, before that table is dropped (Z298), entries past the cap on one digest included: the
+  cap is for what is added.
 - A version found in the log under this device's own name counts as published only if it is the row the device
   holds, and a deletion only if it is this device's own, pending or published at that stamp, never because no row is
   held (Z29, Z35, Z138); otherwise the row is published again.

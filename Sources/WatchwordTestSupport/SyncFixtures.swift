@@ -29,6 +29,52 @@ public enum SyncFixtures {
     }
 }
 
+/// Entries crafted to share one quarantine digest (review findings Z39, Z141), as any writer can craft them.
+///
+/// `SyncEntry.quarantineDigest` is FNV-1a, which has no key: each step is `h = (h ^ byte) * prime` modulo 2^64. Written
+/// as `h ^ byte = h + d`, the last `n` bytes add `Σ d[i] * prime^(n - i)` to what the digest would be if every `d` were
+/// zero, so two tails share a digest exactly when the difference of their `d` is in the lattice where that sum is zero.
+/// Its short vectors are small enough to be written with bytes, whatever the digest was before them. The five below are
+/// from an LLL reduction for `n` = 24, a few seconds' work.
+public enum CrowdedDigestFixtures {
+    static let vectors: [[Int]] = [
+        [-2, -1, 3, -1, -1, -4, 0, 2, 1, -3, 2, -1, 0, 2, -1, 0, -1, 1, -2, 1, 1, 0, -1, -1],
+        [-1, 2, -2, -1, -1, -2, -2, 2, 0, -4, 0, -3, -1, 0, -2, 1, 0, 1, -1, 4, -2, -1, -1, 0],
+        [1, 1, -3, -3, 0, 1, 0, -3, 3, 2, -1, -1, 2, -3, -3, 1, -1, 2, -1, -2, 0, 0, 0, -2],
+        [-1, -1, 1, 0, 0, 1, 2, 0, 0, 2, 1, -1, -2, -1, -1, 0, 0, -6, 0, -3, -4, 2, 1, 0],
+        [1, -1, 0, 1, 4, -2, 1, -1, -1, 0, -1, 1, 1, 3, 3, -1, -2, -1, 5, 1, 1, -2, 2, 0],
+    ]
+
+    /// `count` different entries with one digest: `base`, a live version, with 24 more bytes at the end of its
+    /// envelope. Fewer only if `base` leaves too few tails that bytes can write, so a test checks the count.
+    public static func entries(_ base: SyncEntry, count: Int) -> [SyncEntry] {
+        var found: [SyncEntry] = []
+        // Each combination of the vectors with coefficients -1, 0 and 1.
+        for combination in 0..<243 where found.count < count {
+            var difference = [Int](repeating: 0, count: 24)
+            var rest = combination
+            for vector in vectors {
+                for (index, value) in vector.enumerated() { difference[index] += (rest % 3 - 1) * value }
+                rest /= 3
+            }
+            var hash = base.quarantineDigest
+            var tail: [UInt8] = []
+            for step in difference {
+                let low = Int(hash & 0xFF)
+                guard let wanted = UInt8(exactly: low + step) else { break }
+                let byte = UInt8(low) ^ wanted
+                tail.append(byte)
+                hash = (hash ^ UInt64(byte)) &* 0x0000_0100_0000_01B3
+            }
+            guard tail.count == difference.count else { continue }
+            var entry = base
+            entry.envelope = (base.envelope ?? []) + tail
+            found.append(entry)
+        }
+        return found
+    }
+}
+
 public enum StateStoreFixtures {
     public static func temporaryURL() -> URL {
         FileManager.default.temporaryDirectory
