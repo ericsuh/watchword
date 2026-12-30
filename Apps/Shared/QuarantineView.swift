@@ -5,12 +5,20 @@ import WatchwordPresentation
 /// shared vaults the writes that do not count. Keeping them costs nothing and needs no action; discarding one is the
 /// person's choice, confirmed.
 struct QuarantineView: View {
-    @State private var model: QuarantineModel
-    @State private var discarding: QuarantineRow?
+    let context: ScreenContext
 
-    init(context: ScreenContext) {
-        _model = State(initialValue: QuarantineModel(context: context))
+    var body: some View {
+        MadeOnce {
+            QuarantineModel(context: context)
+        } content: {
+            QuarantineList(model: $0)
+        }
     }
+}
+
+private struct QuarantineList: View {
+    let model: QuarantineModel
+    @State private var discarding: QuarantineRow?
 
     var body: some View {
         Group {
