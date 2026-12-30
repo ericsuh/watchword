@@ -223,10 +223,20 @@ public actor VaultSession: SharesExecutor {
     var issuedSharingInvitations: [IssuedInvitationKey: Invitation] = [:]
     /// An import read but not yet committed: drafts with every secret in the file, dropped by `lock()` (§14.1).
     var pendingImport: PendingImport?
+    /// The step of this device's own being committed (`commitOwnStep`), for as long as it is: its intent is not one to
+    /// settle yet, and is not to be lost. In memory only, so that a crash ends it; a lock does not.
+    var ownStep: RegistryAnchor.Intent? {
+        didSet { ownStepChanges += 1 }
+    }
+    /// Moved when such a step begins and when it ends, so that nobody writes over its anchor what they read before.
+    private(set) var ownStepChanges: UInt64 = 0
     /// Bumped by every preview and `discardImport()`, so a preview still being read when either runs is dropped.
     var importGeneration: UInt64 = 0
     /// Tests only (`AwayWorkHook`); `nil` in production.
     var awayWorkHook: AwayWorkHook?
+    /// Tests only: told of each key a password change derives, by its step, with a way to ask whether it has been wiped
+    /// and nothing of the key itself. `nil` in production.
+    var derivedKeyProbe: (@Sendable (AwayWork, @escaping @Sendable () -> Bool) -> Void)?
     /// Tests only: this session stands in for an adversary's modified client (A4, A5), which would not refuse to
     /// write, accept or publish in a shared vault as a device whose ID does not commit to its account (review finding
     /// Z162). The refusals are client rules; what other devices do with such a device's objects is what the
@@ -821,19 +831,32 @@ public actor VaultSession: SharesExecutor {
     /// Commits a step of this device's own that moves it to `credential` (an adoption or a password change), with
     /// the intent written to the Keychain first (review finding Z9, `RegistryAnchor.Intent`): a header row ahead of
     /// the anchor is this device's own only where the Keychain named it. If the intent cannot be written nothing is
-    /// committed; if the commit fails the intent is taken back (and would be dropped at the next read anyway).
+    /// committed.
+    ///
+    /// A commit that throws is settled by what the file holds then, as after a crash (`trustedAnchor`; §7.8): this
+    /// returns where the step was made after all, and throws where it was not or that cannot be read, the intent then
+    /// still in place for the next read. One step at a time, until the anchor names none: a second one's intent would
+    /// replace the first one's.
     func commitOwnStep(_ change: StoreChange, credential: ObjectDigest, header: StoredRecord, accountID: UUID)
         async throws
     {
-        guard let previous = await readAnchor(accountID) else { throw VaultError.deviceRegistryUnavailable }
-        var intended = previous
-        intended.intent = RegistryAnchor.Intent(credential: credential, header: ObjectDigest(hashing: header.envelope))
-        try await writeAnchor(intended, accountID: accountID)
+        guard ownStep == nil else { throw RecordStoreError.accountVersionConflict }
+        let intent = RegistryAnchor.Intent(credential: credential, header: ObjectDigest(hashing: header.envelope))
         do {
+            ownStep = intent
+            defer { ownStep = nil }
+            guard var intended = await readAnchor(accountID) else { throw VaultError.deviceRegistryUnavailable }
+            guard intended.intent == nil else { throw RecordStoreError.accountVersionConflict }
+            intended.intent = intent
+            try await writeAnchor(intended, accountID: accountID)
             try await store.commit(change)
         } catch {
-            try? await writeAnchor(previous, accountID: accountID)
-            throw error
+            // The account as read before says nothing now: the next read is the file's.
+            account = nil
+            registryView = nil
+            guard let stored = try? await loadAccount(), await trustedAnchor(stored)?.credential == credential else {
+                throw error
+            }
         }
     }
 
@@ -865,13 +888,12 @@ public actor VaultSession: SharesExecutor {
 
         let held = await candidateHeaders(record)
         var candidates = (held.pending + held.forked).filter { $0.author == device }
-        if candidates.isEmpty, let transport = syncSettings?.transport {
-            let changes =
-                Self.changesByAuthor(view.state.pendingCredentials + view.state.forkedCredentials)
-                .first { $0.author == device }?.changes ?? []
-            for change in changes.prefix(Self.maximumHeaderAttempts) {
+        if candidates.isEmpty, let transport = syncSettings?.transport,
+            let author = Self.passwordChangeAuthors(view).first(where: { $0.id == device })
+        {
+            for change in author.changes.prefix(Self.maximumHeaderAttempts) {
                 if let header = await fetchCandidateHeader(
-                    for: change, account: record, view: view, transport: transport)
+                    for: change, by: author, account: record, view: view, transport: transport)
                 {
                     candidates.append(header)
                     break
@@ -1325,6 +1347,11 @@ public actor VaultSession: SharesExecutor {
             throw VaultError.quickUnlockRefused(.biometryUnavailable)
         }
         let keys = try requireKeys(since: epoch)
+        // After a step whose outcome could not be read, the key held may be the one from before: wrapped now, it would
+        // open nothing at the first quick unlock.
+        guard keys.accountUnlockKey.keyID == account.unlockKeyID else {
+            throw VaultError.quickUnlockRefused(.passwordUnlockNeeded)
+        }
         let localKey = EncryptionKey.generate(using: &random)
         defer { localKey.zeroise() }
         var state = QuickUnlockState(
@@ -1410,8 +1437,11 @@ public actor VaultSession: SharesExecutor {
 
     // MARK: - Password change and account deletion (PRD F10.1, F10.3)
 
-    /// Re-wraps the keyset under a new AUK (new salt, new key ID). Quick unlock enrolled before the change stops
-    /// working: the credential generation changes and the old wrapped AUK no longer opens the keyset.
+    /// Re-wraps the keyset under a new AUK (new salt, new key ID). The current password is derived under this device's
+    /// own header and must open it; nothing is remembered from the unlock. Quick unlock enrolled before the change
+    /// stops working (the credential generation changes, and the old wrapped AUK no longer opens the keyset); where it
+    /// was on and the biometric enrolment is unchanged it is enrolled again with the new key, by this call or, if a
+    /// lock came first, by the next unlock with the password.
     ///
     /// The change is the account's, not this device's (docs/02-architecture.md §7.8): it is recorded in the device
     /// registry as a new credential generation, signed by this device and by the enrolment key of the generation it
@@ -1419,36 +1449,172 @@ public actor VaultSession: SharesExecutor {
     /// the next sync. Every other device then refuses the old password and asks for the new one, and a device can
     /// only enrol with the new one. The keyset itself does not change: someone who opened it with the old password
     /// still holds it.
-    public func changePassword(current: String, new: String) async throws {
-        try await rotateCredentials(current: current, new: new, revoking: nil)
+    ///
+    /// **An error means the password was not changed, and a return that it was**, whenever a lock comes (§7.8,
+    /// "Changing the password from Settings"). Refused where the two passwords are the same (`passwordUnchanged`): a
+    /// person whose password leaked would be told it is changed while it still opens everything. Refused while a
+    /// change made on another device is waiting to be entered here (`passwordChangedOnAnotherDevice`): a second one
+    /// beside it would leave the account's devices with two passwords. Only a change made by a device that counts here
+    /// stands in the way, because only that one can the person answer here (`otherPasswordChangeStands`). Any other is
+    /// asked about: `passwordChangesPassedOver` names them all, and `passingOver` is the person's answer to go on past
+    /// the ones it names; one that arrived since is asked about again. `revokeDevice` refuses for none: with a new
+    /// password, it is the way out.
+    public func changePassword(
+        current: String, new: String, passingOver named: Set<ObjectDigest> = []
+    ) async throws {
+        _ = try requireKeys()
+        guard let record = try await loadAccount() else { throw VaultError.noAccount }
+        // Before the person waits for two derivations, and again before anything is written.
+        try await requireNoOtherPasswordChange(record, in: try? await registry(record).state, passingOver: named)
+        try await rotateCredentials(current: current, new: new, revoking: nil, passingOver: named)
+    }
+
+    /// Whether the two derive the same key: compared as the derivation reads a password (§4.2).
+    package static func isSamePassword(_ one: String, _ other: String) -> Bool {
+        Array(one.decomposedStringWithCompatibilityMapping.utf8)
+            == Array(other.decomposedStringWithCompatibilityMapping.utf8)
+    }
+
+    /// Throws where a step of this device's own is not settled (its registry cannot be read along it), where a change
+    /// made on another device stands, and where one that does not is not `named`. `state` is the registry it is judged
+    /// in, `nil` if that cannot be read.
+    private func requireNoOtherPasswordChange(
+        _ account: AccountRecord, in state: DeviceRegistryState?, passingOver named: Set<ObjectDigest>
+    ) async throws {
+        guard let anchor = await trustedAnchor(account) else { return }
+        guard anchor.intent == nil else { throw VaultError.deviceRegistryUnavailable }
+        guard !otherPasswordChangeStands(account, anchor: anchor, in: state) else {
+            throw VaultError.passwordChangedOnAnotherDevice
+        }
+        let waiting = Set(anchor.pending).union(state?.pendingCredentials.map(\.id) ?? [])
+        guard waiting.isSubset(of: named) else { throw VaultError.passwordChangesPassedOver(waiting) }
+    }
+
+    /// Whether a password change this device was not given stands in the way of one of its own (§7.8, "Changing the
+    /// password from Settings"): one made by a device that counts here, which the person can answer by entering its
+    /// password or removing that device. One made by a removed device does not, and nor by itself does one whose author
+    /// this device does not know: if a genuine change let that author in, that change is listed too. The registry here
+    /// names no author for a change that only the Keychain's anchor remembers (Z3), so it stands while any other device
+    /// counts.
+    ///
+    /// A header ahead of the anchor is somebody else's step, as `passwordChangePending` judges it.
+    private func otherPasswordChangeStands(
+        _ account: AccountRecord, anchor: RegistryAnchor, in state: DeviceRegistryState?
+    ) -> Bool {
+        if account.keysetVersion > anchor.generation { return true }
+        guard let state else { return !anchor.pending.isEmpty }
+        let listed = state.pendingCredentials
+        // By the key it is signed with: an ID can be registered here under another device's (§7.7).
+        if listed.contains(where: { change in
+            state.devices[change.author].map { change.authorKeys.contains($0.key) } ?? false
+        }) {
+            return true
+        }
+        let isRemembered = !Set(anchor.pending).isSubset(of: Set(listed.map(\.id)))
+        return isRemembered && state.devices.keys.contains { $0 != account.deviceID }
+    }
+
+    /// The registry, for a credential change this device is to sign: it is active there, and the credential it follows
+    /// is the one `enrolment` (the current password's key) belongs to.
+    private func registryForOwnStep(_ account: AccountRecord, enrolment: EnrolmentKey) async throws -> RegistryView {
+        let view = try await registry(account)
+        guard view.state.standing(of: account.deviceID) == .active else { throw VaultError.deviceRevoked }
+        guard view.state.credential.generation == account.credentialGeneration,
+            try enrolment.publicKey() == view.state.credential.enrolmentKey
+        else { throw VaultError.deviceRegistryUnavailable }
+        return view
+    }
+
+    /// The registry is still `view`, which the step was signed over: a sync meanwhile brought neither this device's
+    /// removal nor anything else a checkpoint would have to follow. With `named`, the changes waiting from other
+    /// devices are judged in that same read: they move no head, so nothing else would show that one had come.
+    private func requireUnmoved(
+        _ view: RegistryView, account: AccountRecord, enrolment: EnrolmentKey, passingOver named: Set<ObjectDigest>?
+    ) async throws {
+        registryView = nil
+        let now = try await registryForOwnStep(account, enrolment: enrolment)
+        if let named { try await requireNoOtherPasswordChange(account, in: now.state, passingOver: named) }
+        guard now.state.heads == view.state.heads else { throw VaultError.deviceRegistryUnavailable }
+    }
+
+    /// `derive` off the actor, so that `lock()` never waits for it; a lock meanwhile wins, and the key is zeroised.
+    private func derivedAway<Value: Sendable>(
+        _ step: AwayWork, since epoch: UInt64,
+        _ derive: @escaping @Sendable () throws -> (key: EncryptionKey, with: Value)
+    ) async throws -> (key: EncryptionKey, with: Value) {
+        let derived = await awayFromSession(
+            step, unlessLockedSince: epoch, discarding: { try? $0.get().key.zeroise() }, { Result { try derive() } })
+        guard let derived else { throw VaultError.locked }
+        let made = try derived.get()
+        derivedKeyProbe?(step) { made.key.isZeroised }
+        return made
     }
 
     /// A password change, a device revocation, or both as one step: the revocation first, then the credential
     /// change that names it as its parent, so on every device that follows the new password the revocation is
     /// behind a checkpoint and final (§7.8).
-    func rotateCredentials(current: String, new: String?, revoking: UUID?) async throws {
+    ///
+    /// Both derivations run off the actor, and the timing of the new one's cost; the salt, the new key's ID and every
+    /// signature are made on it. The second is a long suspension, so what the change is written over is read after it: a
+    /// device added meanwhile is sealed by the change, and a password changed meanwhile makes `current` the wrong one.
+    /// Read again once all is signed, it must be the same.
+    ///
+    /// With `passingOver` it is refused where another device's change stands or is not named there (`changePassword`);
+    /// without, for none. One that arrives while the step is being written makes two, as one made elsewhere at the same
+    /// moment does (§7.8).
+    func rotateCredentials(
+        current: String, new: String?, revoking: UUID?, passingOver named: Set<ObjectDigest>? = nil
+    ) async throws {
         if let new, new.count < VaultConfiguration.minimumPasswordLength {
             throw VaultError.passwordTooShort(minimum: VaultConfiguration.minimumPasswordLength)
         }
         let epoch = lockEpoch
         let oldKeys = try requireKeys()
-        guard let record = try await loadAccount() else { throw VaultError.noAccount }
+        // Whoever changes a password for one that leaked must not be told so of the same one.
+        if let new, Self.isSamePassword(current, new) { throw VaultError.passwordUnchanged }
+        guard var record = try await loadAccount() else { throw VaultError.noAccount }
         let secretKey = try await storedSecretKey(accountID: record.accountID)
         defer { secretKey.zeroise() }
         // The current password is re-verified against the stored header, not against anything in memory.
-        let verified = try deriveUnlockKey(password: current, secretKey: secretKey, account: record)
+        let choice = configuration.kdf
+        let timer = calibrationClock
+        let (verified, kdf) = try await derivedAway(.passwordChangeCheck, since: epoch) { [record] in
+            let kdf = try new.map { _ in try Self.kdfParameters(choice, timedWith: timer) }
+            return (try Self.deriveUnlockKey(password: current, secretKey: secretKey, account: record), kdf)
+        }
         defer { verified.zeroise() }
         try Keyset.unwrap(
             record.wrappedKeyset, accountID: record.accountID, with: verified, recordVersion: record.keysetVersion
         ).zeroise()
-
-        let view = try await registry(record)
-        guard view.state.standing(of: record.deviceID) == .active else { throw VaultError.deviceRevoked }
         let previousEnrolment = EnrolmentKey.derive(from: verified, accountID: record.accountID)
         defer { previousEnrolment.zeroise() }
-        guard view.state.credential.generation == record.credentialGeneration,
-            try previousEnrolment.publicKey() == view.state.credential.enrolmentKey
-        else { throw VaultError.deviceRegistryUnavailable }
+        // Not kept while the person waits for the second derivation.
+        verified.zeroise()
+        var view = try await registryForOwnStep(record, enrolment: previousEnrolment)
+
+        // The new key goes on every way out but the one that installs it.
+        var fresh: (key: EncryptionKey, kdf: KDFParameters, salt: [UInt8])?
+        var installed = false
+        defer { if !installed { fresh?.key.zeroise() } }
+        if let new, let kdf {
+            _ = try requireKeys(since: epoch)
+            let salt = randomBytes(kdf.saltLength)
+            let keyID = UUID.random(using: &random)
+            let (key, _) = try await derivedAway(.passwordChangeDerivation, since: epoch) { [record] in
+                (
+                    try TwoSecretKeyDerivation.accountUnlockKey(
+                        password: new, secretKey: secretKey, accountID: record.accountID, parameters: kdf, salt: salt,
+                        keyID: keyID), ()
+                )
+            }
+            fresh = (key, kdf, salt)
+            guard let now = try await loadAccount() else { throw VaultError.noAccount }
+            guard now.keysetVersion == record.keysetVersion, now.unlockKeyID == record.unlockKeyID else {
+                throw CryptoError.authenticationFailed
+            }
+            record = now
+            view = try await registryForOwnStep(record, enrolment: previousEnrolment)
+        }
 
         var parents = view.state.heads
         var rows: [StoredRecord] = []
@@ -1460,7 +1626,8 @@ public actor VaultSession: SharesExecutor {
             rows.append(Self.registryRow(revocation, account: record))
             parents = [revocation.id]
         }
-        guard let new else {
+        guard let (newUnlockKey, kdf, salt) = fresh else {
+            try await requireUnmoved(view, account: record, enrolment: previousEnrolment, passingOver: named)
             _ = try requireKeys(since: epoch)
             try await store.commit(StoreChange(upserts: rows))
             registryView = nil
@@ -1468,55 +1635,44 @@ public actor VaultSession: SharesExecutor {
             return
         }
 
-        _ = try requireKeys(since: epoch)
-        let kdf = try kdfParameters()
-        let salt = randomBytes(kdf.saltLength)
-        let newUnlockKey = try TwoSecretKeyDerivation.accountUnlockKey(
-            password: new, secretKey: secretKey, accountID: record.accountID, parameters: kdf, salt: salt,
-            keyID: UUID.random(using: &random))
         var updated = record
         updated.kdf = kdf
         updated.salt = salt
         updated.unlockKeyID = newUnlockKey.keyID
         updated.keysetVersion = record.keysetVersion + 1
         updated.credentialGeneration = record.credentialGeneration + 1
-        let credentialID: ObjectDigest
-        do {
-            var keys = try requireKeys(since: epoch)
-            updated.wrappedKeyset = try keys.keyset.wrap(
-                with: newUnlockKey, recordVersion: updated.keysetVersion, using: &random)
-            let newEnrolment = EnrolmentKey.derive(from: newUnlockKey, accountID: record.accountID)
-            defer { newEnrolment.zeroise() }
-            let credential = try await signedRegistryEntry(
-                parents: parents, author: .device(record.deviceID),
-                body: .credential(
-                    generation: updated.credentialGeneration, enrolmentKey: try newEnrolment.publicKey(),
-                    previous: view.state.credential.id),
-                account: record, keyset: keys.keyset, previousCredential: previousEnrolment)
-            credentialID = credential.id
-            keys = try requireKeys(since: epoch)
-            let header = try await makeHeader(
-                account: updated, credentialID: credentialID, genesisID: view.state.genesis,
-                unlockKey: newUnlockKey, keyset: keys.keyset)
-            _ = try requireKeys(since: epoch)
-            let existing = try await store.record(Self.headerKey(record.accountID))
-            // Headers kept for someone else's password change are beside the point now: this change supersedes or
-            // forks them, and the registry says which.
-            let candidates = try await store.records(in: record.accountID, kind: .accountHeader)
-                .filter { $0.recordID != record.accountID }.map(\.key)
-            rows.append(Self.registryRow(credential, account: record))
-            let headerRow = Self.headerRow(
-                header, recordID: record.accountID, version: try Self.version(replacing: existing))
-            rows.append(headerRow)
-            try await commitOwnStep(
-                StoreChange(
-                    account: .update(updated, expectedKeysetVersion: record.keysetVersion), upserts: rows,
-                    deletions: candidates),
-                credential: credentialID, header: headerRow, accountID: record.accountID)
-        } catch {
-            newUnlockKey.zeroise()
-            throw error
-        }
+        var keys = try requireKeys(since: epoch)
+        updated.wrappedKeyset = try keys.keyset.wrap(
+            with: newUnlockKey, recordVersion: updated.keysetVersion, using: &random)
+        let newEnrolment = EnrolmentKey.derive(from: newUnlockKey, accountID: record.accountID)
+        defer { newEnrolment.zeroise() }
+        let credential = try await signedRegistryEntry(
+            parents: parents, author: .device(record.deviceID),
+            body: .credential(
+                generation: updated.credentialGeneration, enrolmentKey: try newEnrolment.publicKey(),
+                previous: view.state.credential.id),
+            account: record, keyset: keys.keyset, previousCredential: previousEnrolment)
+        keys = try requireKeys(since: epoch)
+        let header = try await makeHeader(
+            account: updated, credentialID: credential.id, genesisID: view.state.genesis,
+            unlockKey: newUnlockKey, keyset: keys.keyset)
+        _ = try requireKeys(since: epoch)
+        let existing = try await store.record(Self.headerKey(record.accountID))
+        // Headers kept for someone else's password change are beside the point now: this change supersedes or
+        // forks them, and the registry says which.
+        let candidates = try await store.records(in: record.accountID, kind: .accountHeader)
+            .filter { $0.recordID != record.accountID }.map(\.key)
+        rows.append(Self.registryRow(credential, account: record))
+        let headerRow = Self.headerRow(
+            header, recordID: record.accountID, version: try Self.version(replacing: existing))
+        rows.append(headerRow)
+        try await requireUnmoved(view, account: record, enrolment: previousEnrolment, passingOver: named)
+        _ = try requireKeys(since: epoch)
+        try await commitOwnStep(
+            StoreChange(
+                account: .update(updated, expectedKeysetVersion: record.keysetVersion), upserts: rows,
+                deletions: candidates),
+            credential: credential.id, header: headerRow, accountID: record.accountID)
         updated = await keepingStoredMigration(updated)
         account = updated
         registryView = nil
@@ -1525,16 +1681,15 @@ public actor VaultSession: SharesExecutor {
         // anchor cannot be written now, the intent written before the commit moves it at the next read (Z9).
         try? await writeAnchor(
             RegistryAnchor(
-                genesis: view.state.genesis, credential: credentialID, generation: updated.credentialGeneration,
-                heads: [credentialID]),
+                genesis: view.state.genesis, credential: credential.id, generation: updated.credentialGeneration,
+                heads: [credential.id]),
             accountID: record.accountID)
-        guard epoch == lockEpoch, let currentKeys = keys, currentKeys.keyset.accountID == oldKeys.keyset.accountID
-        else {
-            newUnlockKey.zeroise()
-            return
-        }
-        keys = UnlockedKeys(
+        guard epoch == lockEpoch, let currentKeys = self.keys,
+            currentKeys.keyset.accountID == oldKeys.keyset.accountID
+        else { return }
+        self.keys = UnlockedKeys(
             accountUnlockKey: newUnlockKey, keyset: currentKeys.keyset, vaultKeys: currentKeys.vaultKeys)
+        installed = true
         oldKeys.accountUnlockKey.zeroise()
         try? await refreshQuickUnlock(after: await clock.now(), account: updated)
     }
@@ -1969,9 +2124,16 @@ public actor VaultSession: SharesExecutor {
     }
 
     func kdfParameters() throws -> KDFParameters {
+        try Self.kdfParameters(configuration.kdf, timedWith: calibrationClock)
+    }
+
+    /// Without the actor: calibrating takes a timed derivation.
+    static func kdfParameters(
+        _ choice: KDFStrategy, timedWith clock: any Clock<Duration>
+    ) throws -> KDFParameters {
         let parameters: KDFParameters
-        switch configuration.kdf {
-        case .calibrate: parameters = try KDFCalibration.calibrate(clock: calibrationClock)
+        switch choice {
+        case .calibrate: parameters = try KDFCalibration.calibrate(clock: clock)
         case .fixed(let fixed): parameters = fixed
         }
         try parameters.validate()

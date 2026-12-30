@@ -339,6 +339,15 @@ struct PasswordChangedElsewhereTests {
         await model.syncNow()
         #expect(model.sync?.notices.contains(.awaitingNewPassword) == true)
 
+        // Before a device is removed with a new password, the sheet says what that costs while a change waits.
+        #expect(
+            model.revocationWarning
+                == "Your account password was also changed on another device. A device set up with that other password "
+                + "will stop syncing with this one. Before you go on, export what is only on it.")
+        model.revocation.changesPassword = false
+        #expect(model.revocationWarning == nil, "the password is kept")
+        model.revocation.changesPassword = true
+
         await devices.first.session.lock()
         await #expect(throws: VaultError.passwordChangedOnAnotherDevice) {
             try await devices.first.session.unlock(password: TestVault.password)
@@ -353,7 +362,40 @@ struct PasswordChangedElsewhereTests {
         let other = try #require(model.rows.first { $0.mayRevoke })
         #expect(await model.revoke(other, with: form), "\(model.errorMessage ?? "")")
         #expect(!model.awaitingNewPassword)
+        #expect(model.revocationWarning == nil, "nothing waits any more")
         #expect(model.rows.first { $0.id == other.id }?.isRevoked == true)
+    }
+
+    /// A device set up with a password changed elsewhere, which changed it again, is not in this one's list. The row says
+    /// so and gives the name it was set up with, which anyone who knew a password of the account can have chosen.
+    @Test("a change made on a device this one does not know is named, and marked as that device's own word")
+    func deviceNotKnownHere() async throws {
+        let devices = try await TwoDevices.make()
+        try await devices.second.session.changePassword(current: TestVault.password, new: "set on the second one")
+        try await devices.second.session.sync()
+        let third = try await devices.second.enrolledDevice(
+            over: devices.transport, seed: 61, password: "set on the second one", name: "Kitchen\n“iPad”")
+        try await third.session.unlock(password: "set on the second one")
+        try await third.session.changePassword(current: "set on the second one", new: "set on the third one")
+        try await third.session.sync()
+        let model = DevicesModel(context: ContextProbe().context(devices.first.session))
+        await model.syncNow()
+        let id = try #require(try await third.session.devices().first(where: \.isThisDevice)?.id)
+        #expect(model.passwordChanges.count == 2)
+        #expect(!model.rows.contains { $0.id == id })
+        let change = try #require(model.passwordChanges.last)
+        #expect(change.id == id && change.mayFollow)
+        #expect(
+            change.summary
+                == "The account password was changed on a device this one does not know, which calls itself “Kitchen iPad”. "
+                + "Whoever set that device up chose its name.")
+        #expect(
+            await model.follow(change, current: TestVault.password, password: "set on the third one"),
+            "\(model.errorMessage ?? "")")
+        #expect(
+            model.notice
+                == "This device now uses the password set on a device this one does not know, which calls itself “Kitchen "
+                + "iPad”.")
     }
 
     /// The other answer (review findings Z1, Z8): the change was the person's own, and they unlocked this device with

@@ -40,6 +40,14 @@ private struct UnlockFields: View {
             Image(systemName: "lock.fill").font(.system(size: 44)).foregroundStyle(.secondary)
                 .accessibilityHidden(true)
             Text("Watchword is locked").font(.title2.bold())
+            if let notice = model.passwordChange?.unlockNotice {
+                // The password was being changed here when the vault locked: which one opens it now.
+                Text(notice)
+                    .font(.callout)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 420)
+                    .accessibilityIdentifier(AccessibilityID.Unlock.passwordChangedHere)
+            }
             if unlocking.offersThisDevicesPassword {
                 // Above the field, clear of the keyboard. For the person who did not make the change
                 // (docs/02-architecture.md §7.8): the password this device still has opens it, so they can remove the

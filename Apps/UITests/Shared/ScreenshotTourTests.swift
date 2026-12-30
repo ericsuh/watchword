@@ -184,6 +184,11 @@ final class ScreenshotTourTests: XCTestCase {
         app.openSettings()
         Screens.capture("settings", in: app, showing: "Settings, with the UI-test section that drives the other device")
 
+        step("change the account password")
+        app.openChangePassword()
+        app.enterPasswordChange(current: password, new: "wisteria kettle orbit fathom")
+        Screens.capture("change-password", in: app, showing: "Changing the account password, before it is confirmed")
+
         Screens.attachIndex()
     }
 

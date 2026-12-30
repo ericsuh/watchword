@@ -38,7 +38,8 @@ enum AutoFillWording {
                 return "Biometric unlock is not available now. Enter your account password."
             case .tooManyFailedAttempts:
                 return "Too many biometric attempts did not unlock Watchword. Enter your account password."
-            case .notEnabled, .credentialsChanged, .clockMovedBackwards, .passwordIntervalExpired:
+            case .notEnabled, .credentialsChanged, .passwordUnlockNeeded, .clockMovedBackwards,
+                .passwordIntervalExpired:
                 return "Enter your account password."
             }
         default:

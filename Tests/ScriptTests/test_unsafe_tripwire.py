@@ -27,6 +27,10 @@ DEFINITIONS = {
         "    /// For tests (`playModifiedClient()`).\n"
         "    var playsModifiedClient = false\n"
         "    var awayWorkHook: AwayWorkHook?\n"
+        "    var derivedKeyProbe: (@Sendable (AwayWork, @escaping @Sendable () -> Bool) -> Void)?\n"
+        "    func derive() {\n"
+        "        derivedKeyProbe?(step) { made.key.isZeroised }\n"
+        "    }\n"
         "}\n"
     ),
     "Sources/WatchwordKit/VaultSession+Interchange.swift": (
@@ -36,6 +40,9 @@ DEFINITIONS = {
         "    }\n"
         "    func setAwayWorkHook(_ hook: AwayWorkHook?) {\n"
         "        awayWorkHook = hook\n"
+        "    }\n"
+        "    func setDerivedKeyProbe(_ probe: (@Sendable (AwayWork, @escaping @Sendable () -> Bool) -> Void)?) {\n"
+        "        derivedKeyProbe = probe\n"
         "    }\n"
         "}\n"
     ),
@@ -135,6 +142,8 @@ CALLS = {
     "assigningDeviceID": "        try await session.enrol(assigningDeviceID: named)\n",
     "awayWorkHook": "        session.awayWorkHook = { _, _ in }\n",
     "setAwayWorkHook": "        await session.setAwayWorkHook { _, _ in }\n",
+    "derivedKeyProbe": "        session.derivedKeyProbe = { _, _ in }\n",
+    "setDerivedKeyProbe": "        await session.setDerivedKeyProbe { _, _ in }\n",
     "unchecked(in:)": "        let check = MemberKeyCheck.unchecked( in : ledger)\n",
     "writeExclusively": "        try staging.writeExclusively(contents, to: url, purpose: .export)\n",
     "observingBuffer": "        let page = try EmergencyKitDocument.pdf(for: kit, observingBuffer: { kept = $0 })\n",

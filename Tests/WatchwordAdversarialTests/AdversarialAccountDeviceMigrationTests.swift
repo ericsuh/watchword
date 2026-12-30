@@ -439,6 +439,10 @@ actor HookedRecordStore: RecordStore {
 
     private var accountCommitFails = false
     private var accountCommitHook: (@Sendable () async -> Void)?
+    private var accountCommitLandsAndFails = false
+    private var refusesReadsAfterIt = false
+    private var refusesReads = false
+    private var beforeAccountCommit: (@Sendable () async -> Void)?
 
     func onNextHeaderListing(_ hook: @escaping @Sendable () async -> Void) { self.hook = hook }
     /// Runs `hook` inside the next commit that writes the account record, before it is written, and then fails that
@@ -446,14 +450,52 @@ actor HookedRecordStore: RecordStore {
     func onNextAccountCommit(_ hook: @escaping @Sendable () async -> Void) { accountCommitHook = hook }
     /// The next commit that writes the account record fails, as a database that cannot be written would.
     func failNextAccountCommit() { accountCommitFails = true }
+    /// The next commit that writes the account record is written and then reported as failed, as a database whose
+    /// answer was lost would; `refusingReads`, and nothing can be read from then on until `allowReads()`.
+    func landAndFailNextAccountCommit(refusingReads: Bool = false) {
+        accountCommitLandsAndFails = true
+        refusesReadsAfterIt = refusingReads
+    }
+    func allowReads() { refusesReads = false }
+    /// Runs `hook` inside the next commit that writes the account record, before it is written; the commit goes on.
+    func beforeNextAccountCommit(_ hook: @escaping @Sendable () async -> Void) { beforeAccountCommit = hook }
 
-    func loadAccount() async throws -> AccountRecord? { await base.loadAccount() }
-    func record(_ key: RecordKey) async throws -> StoredRecord? { await base.record(key) }
+    private var afterHeaderRead: (@Sendable () async -> Void)?
+    /// Runs `hook` once the next read of an account header has its answer, before it is given: a reader who comes back
+    /// late with what stood there before.
+    func afterNextHeaderRead(_ hook: @escaping @Sendable () async -> Void) { afterHeaderRead = hook }
+
+    private var registryRead: (@Sendable () async -> Void)?
+    /// Runs `hook` before the next listing of the device registry is answered: the answer holds what it stored.
+    func beforeNextRegistryRead(_ hook: @escaping @Sendable () async -> Void) { registryRead = hook }
+
+    private func requireReadable() throws {
+        if refusesReads { throw RecordStoreError.malformedRow("unreadable, for a test") }
+    }
+
+    func loadAccount() async throws -> AccountRecord? {
+        try requireReadable()
+        return await base.loadAccount()
+    }
+    func record(_ key: RecordKey) async throws -> StoredRecord? {
+        try requireReadable()
+        let record = await base.record(key)
+        if key.kind == .accountHeader, let hook = afterHeaderRead {
+            afterHeaderRead = nil
+            await hook()
+        }
+        return record
+    }
     func records(in vaultID: UUID, kind: EnvelopeKind) async throws -> [StoredRecord] {
+        try requireReadable()
         if kind == .accountHeader, let hook {
             self.hook = nil
             await hook()
             hookRan = true
+        }
+        if kind == .deviceRegistry, let hook = registryRead {
+            registryRead = nil
+            await hook()
         }
         return await base.records(in: vaultID, kind: kind)
     }
@@ -467,7 +509,16 @@ actor HookedRecordStore: RecordStore {
             accountCommitFails = false
             throw RecordStoreError.checkpointIncomplete
         }
+        if let hook = beforeAccountCommit, change.account != nil {
+            beforeAccountCommit = nil
+            await hook()
+        }
         try await base.commit(change)
+        if accountCommitLandsAndFails, change.account != nil {
+            accountCommitLandsAndFails = false
+            refusesReads = refusesReadsAfterIt
+            throw RecordStoreError.checkpointIncomplete
+        }
     }
     func eraseAll() async throws { await base.eraseAll() }
 }

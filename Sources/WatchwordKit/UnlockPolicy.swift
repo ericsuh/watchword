@@ -73,6 +73,9 @@ public enum QuickUnlockRefusal: Error, Sendable, Hashable {
     case biometryUnavailable
     case enrolmentChanged
     case credentialsChanged
+    /// The open vault holds a key that is no longer the account's, so quick unlock cannot be turned on with it: the next
+    /// unlock with the password brings the right one. Never an answer to a locked vault.
+    case passwordUnlockNeeded
     case appUpdated
     /// The clock reads earlier than the last password unlock. The interval cannot be measured, so it is treated as
     /// expired rather than as zero.

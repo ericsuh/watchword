@@ -90,11 +90,7 @@ public struct RevocationForm: Hashable, Sendable {
     public var problem: String? {
         if currentPassword.isEmpty { return "Enter your current account password." }
         if changesPassword {
-            if newPassword.count < VaultConfiguration.minimumPasswordLength {
-                return "Use at least \(VaultConfiguration.minimumPasswordLength) characters for the new password."
-            }
-            if newPassword != confirmation { return "The new passwords do not match." }
-            if newPassword == currentPassword { return "Choose a new password different from the current one." }
+            return NewPasswordCheck.problem(newPassword, confirmation: confirmation, current: currentPassword)
         } else if !(deviceWasLocked && passwordUnknownToHolder) {
             return "Keeping the password is safe only if both statements are true. Otherwise, change it."
         }
@@ -118,15 +114,24 @@ public struct PasswordChangeRow: Hashable, Sendable, Identifiable {
     /// `false` for a change that would remove this device, or that the registry cannot follow at all.
     public let mayFollow: Bool
 
+    static let unknownDevice = "a device this one does not know"
+
     init(_ change: PendingPasswordChange, names: [UUID: String]) {
         id = change.device
-        let name = names[change.device] ?? "a device this one does not know"
+        // Only for a device this one knows: what is listed here under the ID of one it does not is another device's.
+        let known = change.isKnownHere ? names[change.device] : nil
+        let given = DeviceRow.clean(change.deviceName)
+        let name =
+            known ?? (given.isEmpty ? Self.unknownDevice : "\(Self.unknownDevice), which calls itself “\(given)”")
         deviceName = name
         let revoked = change.revokedDevices.filter { $0 != change.device }
-            .map { names[$0] ?? "a device this one does not know" }
+            .map { names[$0] ?? Self.unknownDevice }
         var text = "The account password was changed on \(name)"
         text += change.isFork ? ", at the same time as the change this device follows." : "."
-        if !change.registeredBeforeFollowed {
+        if !change.isKnownHere {
+            // Anyone who knew a password of the account can have set it up, and named it after one of the person's own.
+            text += given.isEmpty ? "" : " Whoever set that device up chose its name."
+        } else if !change.registeredBeforeFollowed {
             text += " That device was added after the password this device has was set."
         }
         if !change.isDescribed {
@@ -163,6 +168,15 @@ public final class DevicesModel: LockSensitive {
     /// The removal being filled in, passwords included: here rather than in the view, so a lock clears it whatever is
     /// on screen (finding 6).
     public var revocation = RevocationForm()
+    /// What the person is to know before they remove a device with a new password while another device's change waits
+    /// here: a device set up with that other password will never ask for the new one (docs/02-architecture.md §7.8).
+    /// `nil` where none waits, or the password is kept.
+    public var revocationWarning: String? {
+        awaitingNewPassword && revocation.changesPassword ? Self.leavesDevicesOut : nil
+    }
+    static let leavesDevicesOut =
+        "Your account password was also changed on another device. A device set up with that other password will stop "
+        + "syncing with this one. Before you go on, export what is only on it."
     /// The question about uploading again after the sync storage was reset, while it is on screen
     /// (docs/02-architecture.md §7.10). Set only by `askToUploadAgain`, which a person's tap calls.
     public private(set) var reuploadQuestion: ReuploadQuestion?

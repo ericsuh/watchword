@@ -268,6 +268,10 @@ enum AwayWork: Sendable, Hashable {
     case candidateDerivation
     /// The derivation an unlock with the account password makes under this device's own header (§10, "Lock wins").
     case unlockDerivation
+    /// A password change's, or a device removal's, derivation of the current password under this device's own header.
+    case passwordChangeCheck
+    /// The new password's derivation in a password change, alone or with a device removed.
+    case passwordChangeDerivation
     /// Every date an import keeps bounded by the clock (Z85), over up to 200,000 drafts (review finding Z132).
     case importDates
 }
@@ -818,6 +822,11 @@ extension VaultSession {
     /// Tests only: see `awayWorkHook`.
     func setAwayWorkHook(_ hook: AwayWorkHook?) {
         awayWorkHook = hook
+    }
+
+    /// Tests only: see `derivedKeyProbe`.
+    func setDerivedKeyProbe(_ probe: (@Sendable (AwayWork, @escaping @Sendable () -> Bool) -> Void)?) {
+        derivedKeyProbe = probe
     }
 
     private func currentImport(_ preview: UUID) throws -> PendingImport {
