@@ -8,13 +8,23 @@ import WatchwordSharing
 /// pinned. The full vault sharing code (sixty digits) is the fallback for two people who cannot be together. Thin: every
 /// decision is `InvitationModel`'s and the session's.
 struct InviteView: View {
+    let vaultID: UUID
+    let context: ScreenContext
+
+    var body: some View {
+        let _ = Self._printChanges()
+        MadeOnce {
+            InvitationModel(vaultID: vaultID, context: context)
+        } content: {
+            InviteForm(model: $0)
+        }
+    }
+}
+
+private struct InviteForm: View {
     @Environment(AppModel.self) private var app
     @Environment(\.dismiss) private var dismiss
-    @State private var model: InvitationModel
-
-    init(vaultID: UUID, context: ScreenContext) {
-        _model = State(initialValue: InvitationModel(vaultID: vaultID, context: context))
-    }
+    @Bindable var model: InvitationModel
 
     var body: some View {
         let _ = Self._printChanges()

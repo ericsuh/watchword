@@ -223,3 +223,23 @@ extension View {
         modifier(CloseSheetButton())
     }
 }
+
+/// Makes a screen's model once, when the screen appears, and never while the screen that pushes it is redrawn.
+struct MadeOnce<Model: AnyObject, Content: View>: View {
+    let make: @MainActor () -> Model
+    @ViewBuilder let content: (Model) -> Content
+    @State private var model: Model?
+
+    init(_ make: @escaping @MainActor () -> Model, @ViewBuilder content: @escaping (Model) -> Content) {
+        self.make = make
+        self.content = content
+    }
+
+    var body: some View {
+        if let model {
+            content(model)
+        } else {
+            Color.clear.onAppear { model = make() }
+        }
+    }
+}
