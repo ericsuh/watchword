@@ -11,6 +11,7 @@ struct ItemDetailView: View {
     /// The item the question is about, as it was on screen when it was asked: a sync that ends meanwhile must not put
     /// another version in its place.
     @State private var trashing: Item?
+    @State private var isShowingHistory = false
 
     var body: some View {
         Form {
@@ -64,12 +65,13 @@ struct ItemDetailView: View {
             if !item.notes.isEmpty {
                 Section("Notes") { Text(item.notes) }
             }
-            if let previous = item.history.first {
+            if let earlier = ItemHistoryList.button(for: item) {
                 Section("History") {
-                    Text(
-                        "Previous version replaced \(previous.replacedAt.formatted(date: .abbreviated, time: .shortened))"
-                    )
-                    .foregroundStyle(.secondary)
+                    Button(earlier) {
+                        model.recordActivity()
+                        isShowingHistory = true
+                    }
+                    .accessibilityIdentifier(AccessibilityID.Detail.history)
                 }
             }
         }
@@ -79,6 +81,9 @@ struct ItemDetailView: View {
             Button("Move to Trash", role: .destructive) { trashing = item }
                 .accessibilityIdentifier("detail.trash")
                 .disabled(isReadOnly || !model.mayDecide(on: item))
+        }
+        .sheet(isPresented: $isShowingHistory) {
+            ScreenSheet(close: { isShowingHistory = false }) { ItemHistoryView(itemID: item.id) }
         }
         // Moving to the trash starts the 30-day clock after which the item is purged without asking again (PRD F1.5),
         // so this confirmation is the explicit action F7.7 requires before anything is discarded.

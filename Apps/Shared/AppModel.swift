@@ -339,6 +339,11 @@ final class AppModel {
         return items.filter { $0.vaultID == vaultFilter }
     }
 
+    /// The item as it is now, in use in any vault; `nil` once it is gone or in the trash.
+    func item(_ id: UUID) -> Item? {
+        items.first { $0.id == id }
+    }
+
     func vault(_ id: UUID) -> VaultRow? {
         vaults.first { $0.id == id }
     }

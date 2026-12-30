@@ -2,11 +2,31 @@ import SwiftUI
 import WatchwordModel
 import WatchwordPresentation
 
+/// Whose field a hidden part is of: the item's as it is now, or an earlier version's.
+enum SecretOwner: Hashable {
+    case field(UUID)
+    case earlier(EarlierField.RevealID)
+}
+
 /// A part of a field that is hidden until the person asks for it.
 enum SecretPart: Hashable {
-    case value(UUID)
+    case value(SecretOwner)
     /// The key a one-time code is made from: shown by a control of its own, never with the code.
-    case setupKey(UUID)
+    case setupKey(SecretOwner)
+}
+
+/// The identifiers of one field's controls: its Copy, and every other by the name it has on the item's screen
+/// (`AccessibilityID.Detail`). The item's screen is still under that of an earlier version, so the two never share one.
+struct FieldIdentifiers {
+    let copy: String
+    let control: (String) -> String
+}
+
+/// What marks a recovery code used: only on the item's own screen.
+struct CodeMarking {
+    let item: Item
+    /// The person may not write here, or has first to choose between two lists (`ItemDecisionModel.mayMarkCodes`).
+    let isReadOnly: Bool
 }
 
 struct ItemFieldsSection: View {
@@ -41,33 +61,47 @@ struct ItemFieldView: View {
     @Binding var revealed: RevealedSecrets<SecretPart>
 
     var body: some View {
-        let display = FieldDisplay(field)
+        FieldRows(
+            display: FieldDisplay(field), owner: .field(field.id),
+            identifiers: FieldIdentifiers(copy: AccessibilityID.numbered("detail.copy.\(field.label)", named)) {
+                AccessibilityID.numbered($0, ofKind)
+            },
+            marking: CodeMarking(item: item, isReadOnly: isReadOnly || isInConflict), revealed: $revealed)
+    }
+}
+
+/// What is shown of a field, and its controls: the same for the item as it is now and for an earlier version.
+struct FieldRows: View {
+    let display: FieldDisplay
+    let owner: SecretOwner
+    let identifiers: FieldIdentifiers
+    /// `nil` where a recovery code cannot be marked.
+    let marking: CodeMarking?
+    @Binding var revealed: RevealedSecrets<SecretPart>
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(verbatim: display.name).font(.caption).foregroundStyle(.secondary)
             if let question = display.question { Text(verbatim: question).textSelection(.enabled) }
             switch display.content {
             case .text(let text):
-                PlainValueRow(name: display.name, text: text, copied: display.copied, identifier: copyIdentifier)
+                PlainValueRow(name: display.name, text: text, copied: display.copied, identifier: identifiers.copy)
             case .secret(let secret):
                 SecretValueRow(
-                    part: .value(field.id), name: display.name, secret: secret, copied: display.copied,
-                    identifier: copyIdentifier,
-                    revealed: $revealed)
+                    part: .value(owner), name: display.name, secret: secret, copied: display.copied,
+                    identifier: identifiers.copy, revealed: $revealed)
             case .recoveryCodes(let codes):
                 RecoveryCodeRows(
-                    item: item, fieldID: field.id, name: display.name, codes: codes, place: ofKind,
-                    isReadOnly: isReadOnly || isInConflict, revealed: $revealed)
+                    fieldID: display.id, owner: owner, name: display.name, codes: codes, identifiers: identifiers,
+                    marking: marking, revealed: $revealed)
             case .oneTimeCode(let code):
                 OneTimeCodeRows(
-                    fieldID: field.id, name: display.name, code: code, place: ofKind, copyIdentifier: copyIdentifier,
-                    revealed: $revealed)
+                    owner: owner, name: display.name, code: code, identifiers: identifiers, revealed: $revealed)
             case .passkey(let passkey):
                 Text(verbatim: passkey.text).textSelection(.enabled)
             }
         }
     }
-
-    private var copyIdentifier: String { AccessibilityID.numbered("detail.copy.\(field.label)", named) }
 }
 
 /// Copies through `Clipboard` and nothing else: a system Copy would bypass its expiry and leave the device (F5.6).
@@ -183,33 +217,30 @@ private struct SecretValueRow: View {
 /// Recovery codes, each copied and marked by itself (scenario S2).
 private struct RecoveryCodeRows: View {
     @Environment(AppModel.self) private var model
-    let item: Item
     let fieldID: UUID
+    let owner: SecretOwner
     let name: String
     let codes: [FieldDisplay.RecoveryCode]
-    let place: Int
-    /// The person may not write here, or has first to choose between two lists (`ItemDecisionModel.mayMarkCodes`).
-    let isReadOnly: Bool
+    let identifiers: FieldIdentifiers
+    let marking: CodeMarking?
     @Binding var revealed: RevealedSecrets<SecretPart>
 
-    private var isShown: Bool { revealed.isRevealed(.value(fieldID), under: model.privacy) }
-
-    private func identifier(_ first: String) -> String { AccessibilityID.numbered(first, place) }
-
     var body: some View {
-        let mayMark = !isReadOnly && model.mayDecide(on: item)
+        // Asked once for all the codes: it is looked up by the whole list where the list is an earlier version's.
+        let isShown = revealed.isRevealed(.value(owner), under: model.privacy)
+        let mayMark = marking.map { !$0.isReadOnly && model.mayDecide(on: $0.item) } ?? false
         HStack {
             Text("\(codes.count { !$0.isUsed }) of \(codes.count) not used").foregroundStyle(.secondary)
-                .accessibilityIdentifier(identifier(AccessibilityID.Detail.unusedCodes))
+                .accessibilityIdentifier(identifiers.control(AccessibilityID.Detail.unusedCodes))
             Spacer()
             RevealButton(
-                part: .value(fieldID), name: name, identifier: identifier(AccessibilityID.Detail.showCodes),
+                part: .value(owner), name: name, identifier: identifiers.control(AccessibilityID.Detail.showCodes),
                 revealed: $revealed)
         }
-        ForEach(codes) { row($0, mayMark: mayMark) }
+        ForEach(codes) { row($0, isShown: isShown, mayMark: mayMark) }
     }
 
-    private func row(_ code: FieldDisplay.RecoveryCode, mayMark: Bool) -> some View {
+    private func row(_ code: FieldDisplay.RecoveryCode, isShown: Bool, mayMark: Bool) -> some View {
         // By its number too: hidden, the codes look alike.
         let number = "Code \(code.id + 1)"
         return FieldControls {
@@ -218,18 +249,22 @@ private struct RecoveryCodeRows: View {
                 SecretText(text: code.code, isShown: isShown)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            CopyButton(name: number, identifier: identifier(AccessibilityID.Detail.copyCode(code.id))) { code.code }
-            Button(code.isUsed ? "Mark Unused" : "Mark Used") {
-                Task {
-                    await model.decide {
-                        try await $0.markRecoveryCode(code.id, of: fieldID, in: item, used: !code.isUsed)
+            CopyButton(name: number, identifier: identifiers.control(AccessibilityID.Detail.copyCode(code.id))) {
+                code.code
+            }
+            if let item = marking?.item {
+                Button(code.isUsed ? "Mark Unused" : "Mark Used") {
+                    Task {
+                        await model.decide {
+                            try await $0.markRecoveryCode(code.id, of: fieldID, in: item, used: !code.isUsed)
+                        }
                     }
                 }
+                .buttonStyle(.borderless)
+                .disabled(!mayMark)
+                .accessibilityLabel("\(code.isUsed ? "Mark Unused" : "Mark Used"), \(number)")
+                .accessibilityIdentifier(identifiers.control(AccessibilityID.Detail.markCode(code.id)))
             }
-            .buttonStyle(.borderless)
-            .disabled(!mayMark)
-            .accessibilityLabel("\(code.isUsed ? "Mark Unused" : "Mark Used"), \(number)")
-            .accessibilityIdentifier(identifier(AccessibilityID.Detail.markCode(code.id)))
         }
     }
 }
@@ -237,14 +272,11 @@ private struct RecoveryCodeRows: View {
 /// A one-time code: the code of now while it is shown, and its key only by the control that names it (PRD F6.3).
 private struct OneTimeCodeRows: View {
     @Environment(AppModel.self) private var model
-    let fieldID: UUID
+    let owner: SecretOwner
     let name: String
     let code: OneTimeCodeDisplay
-    let place: Int
-    let copyIdentifier: String
+    let identifiers: FieldIdentifiers
     @Binding var revealed: RevealedSecrets<SecretPart>
-
-    private func identifier(_ first: String) -> String { AccessibilityID.numbered(first, place) }
 
     var body: some View {
         if let problem = code.problem {
@@ -253,32 +285,33 @@ private struct OneTimeCodeRows: View {
             if let account = code.account { Text(verbatim: account).foregroundStyle(.secondary) }
             FieldControls {
                 LiveCodeText(
-                    code: code, isShown: revealed.isRevealed(.value(fieldID), under: model.privacy),
-                    identifier: identifier(AccessibilityID.Detail.oneTimeCode)
+                    code: code, isShown: revealed.isRevealed(.value(owner), under: model.privacy),
+                    identifier: identifiers.control(AccessibilityID.Detail.oneTimeCode)
                 )
                 .frame(maxWidth: .infinity, alignment: .leading)
                 RevealButton(
-                    part: .value(fieldID), name: name, identifier: identifier(AccessibilityID.Detail.showOneTimeCode),
+                    part: .value(owner), name: name,
+                    identifier: identifiers.control(AccessibilityID.Detail.showOneTimeCode),
                     revealed: $revealed)
                 // The code valid at the tap, not the one last drawn.
-                CopyButton(name: name, identifier: copyIdentifier) { code.code(at: Date())?.code }
+                CopyButton(name: name, identifier: identifiers.copy) { code.code(at: Date())?.code }
             }
         }
         if !code.setupKey.isEmpty { setupKey }
     }
 
     private var setupKey: some View {
-        let isShown = revealed.isRevealed(.setupKey(fieldID), under: model.privacy)
+        let isShown = revealed.isRevealed(.setupKey(owner), under: model.privacy)
         return VStack(alignment: .leading, spacing: 4) {
             if isShown { SecretText(text: code.setupKey, isShown: true) }
             HStack {
                 RevealButton(
-                    part: .setupKey(fieldID), name: "of \(name)", show: "Show Key", hide: "Hide Key",
-                    identifier: identifier(AccessibilityID.Detail.showSetupKey), revealed: $revealed)
+                    part: .setupKey(owner), name: "of \(name)", show: "Show Key", hide: "Hide Key",
+                    identifier: identifiers.control(AccessibilityID.Detail.showSetupKey), revealed: $revealed)
                 if isShown {
                     CopyButton(
                         title: "Copy Key", name: "of \(name)",
-                        identifier: identifier(AccessibilityID.Detail.copySetupKey)
+                        identifier: identifiers.control(AccessibilityID.Detail.copySetupKey)
                     ) { code.setupKey }
                 }
             }

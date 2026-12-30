@@ -143,6 +143,11 @@ final class ScreenshotTourTests: XCTestCase {
         XCTAssertTrue(app.element(AccessibilityID.Detail.oneTimeCode).appears(within: 10), app.debugDescription)
         Screens.capture("item-detail-codes", in: app, showing: "Its one-time code, and a recovery code marked used")
 
+        // The mark made a version, and the one before it is kept (PRD F1.4).
+        app.openEarlierVersion(0)
+        Screens.capture("item-history-version", in: app, showing: "The version of the item before that mark")
+        app.closeScreen()
+
         // Moving the other item to the trash asks first (PRD F1.5, F7.7).
         app.backToList()
         app.itemRow("Garden club").firstMatch.click()

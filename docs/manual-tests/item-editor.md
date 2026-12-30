@@ -119,3 +119,18 @@ Steps:
 7. Do step 1 again on an iPhone and add a website that resembles a saved one (`cityl1brary.org` beside
    `citylibrary.org`) before the second Save. **Expected**: Save Without Them is followed by the question about the
    website, and Add Anyway saves.
+
+### An item's earlier versions
+
+Steps:
+1. Change an item's password, then its user name, and take out a security question. On the item's screen, open History.
+2. **Expected**: three versions, newest first, each with a date and the names of what changed, never a value. With
+   VoiceOver on, a hidden value in a version is read only as hidden, and every Put Back says what of.
+3. Open the oldest version, show the old password, and lock the app from another window or with the system's lock.
+   Unlock, and open it again. **Expected**: it is hidden.
+4. Show it and Copy it. **Expected**: it is gone from the clipboard after the usual time, and is not offered on another
+   device.
+5. Put the password back. **Expected**: only the password changes; the line under it says that it is the same now, and
+   VoiceOver stays by it; the item has four earlier versions.
+6. Do it with the largest text on an iPhone, in dark appearance, and in the smallest window on a Mac. **Expected**: every
+   line and button can be read and reached.
