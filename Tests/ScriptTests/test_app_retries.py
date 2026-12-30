@@ -34,13 +34,15 @@ KNOWN = (f"{UNLOCK} claude/flake-unlock added={TODAY}\n"
          f"WatchwordUITests/VaultSharingTests/testJoin() claude/flake-ios-sim-host-stall added={TODAY}\n")
 
 # `xcrun xcresulttool get test-results tests --path <bundle> --compact`: prints $STUB_TESTS_JSON's file, or fails when
-# it is unset, as an xcresulttool that cannot read the bundle does. Anything else (simctl) succeeds. Every call is
-# appended to $STUB_XCRUN_LOG.
+# it is unset, as an xcresulttool that cannot read the bundle does. `simctl spawn` exits $STUB_SPAWN_STATUS (0 unless
+# set); anything else (simctl) succeeds. Every call is appended to $STUB_XCRUN_LOG.
 FAKE_XCRUN = r'''#!/usr/bin/env python3
 import json, os, sys
 arguments = sys.argv[1:]
 with open(os.environ["STUB_XCRUN_LOG"], "a", encoding="utf-8") as log:
     log.write(json.dumps(arguments) + "\n")
+if arguments[:2] == ["simctl", "spawn"]:
+    sys.exit(int(os.environ.get("STUB_SPAWN_STATUS", "0")))
 if arguments == ["xcresulttool", "version"]:
     print("xcresulttool version 24051, format version 3.53 (current)")
     sys.exit(0)
@@ -176,10 +178,10 @@ class AppTestRetryTests(AppTaskTestCase):
             environment["STUB_TESTS_JSON"] = self.write("tests.json", json.dumps(tests))
         environment.setdefault("usage_results", "TestResults")
         environment.setdefault("usage_known_flakes", self.path("known-flakes.txt"))
+        environment.setdefault("STUB_XCRUN_LOG", self.path("xcrun.log"))
         environment = {key: value for key, value in environment.items() if value is not None}
         return self.task("test", usage_platform=platform, STUB_OUTPUT=self.path("output.txt"),
-                         STUB_XCRUN_LOG=self.path("xcrun.log"), GITHUB_STEP_SUMMARY=self.path("summary.md"),
-                         **environment)
+                         GITHUB_STEP_SUMMARY=self.path("summary.md"), **environment)
 
     def xcodebuild_test_calls(self):
         return [call for call in self.calls() if call[0] in ("test", "test-without-building")]
@@ -440,6 +442,32 @@ class AppTestRetryTests(AppTaskTestCase):
         self.assertIn("-retry-tests-on-failure", call)
         self.assertIn(f"::warning title=Flaky test::iOS: {UNLOCK} passed only on retry", result.stdout)
         self.assertEqual(self.flaky_file(), f"iOS: {UNLOCK}\n")
+
+    def spawned(self, key):
+        return ["simctl", "spawn", "0000-SIM", "defaults", "write", "com.apple.Accessibility", key, "-bool", "true"]
+
+    def test_ios_switches_accessibility_on_between_the_boot_and_the_runner_s_launch(self):
+        # One log for both tools, so that it holds the order of their calls.
+        result = self.run_tests(platform="ios", usage_simulator="0000-SIM", STUB_XCRUN_LOG=self.path("stub.log"))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        calls = self.calls()
+        boot = calls.index(["simctl", "bootstatus", "0000-SIM", "-b"])
+        self.assertEqual(calls[boot - 1][0], "build-for-testing")
+        self.assertEqual(calls[boot + 1:boot + 3], [self.spawned("AccessibilityEnabled"),
+                                                    self.spawned("ApplicationAccessibilityEnabled")])
+        self.assertEqual(calls[boot + 3][0], "test-without-building")
+        self.assertNotIn("Could not set", result.stdout)
+
+    def test_a_simulator_that_refuses_the_setting_is_tested_all_the_same(self):
+        result = self.run_tests(platform="ios", usage_simulator="0000-SIM", STUB_SPAWN_STATUS="1")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(len(self.xcodebuild_test_calls()), 1)
+        for key in ("AccessibilityEnabled", "ApplicationAccessibilityEnabled"):
+            self.assertIn(f"::warning::Could not set {key} in the simulator", result.stdout)
+
+    def test_macos_touches_no_simulator(self):
+        self.run_tests()
+        self.assertNotIn("simctl", self.read("xcrun.log"))
 
 
 class FlakyHelperTests(support.ScriptTestCase):
