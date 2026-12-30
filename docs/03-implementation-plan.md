@@ -371,12 +371,11 @@ half delivered** on a Mac; the transports are open.
   engine now confines a collision to the one entry); a skip the author signs and readers honour, for an unsigned object
   squatting at a device's next sequence number (Z24); refusing at download a segment that an ended account's cut cannot
   admit (Z27); an intent row in the record store's own transaction, for a crash between a deletion and its tombstone
-  (Z28). From the review of those fixes (Z30 to Z39): tests of `SQLiteSyncStateStore`'s migration past one page of 16
-  rows, of its clamped sizes and of its cap on the rows of one digest, which no test of that store reaches (Z39);
-  signing the quarantine's rows and taking out a kept version once a version that supersedes it is merged (Z37), which
-  want a column and an index in that schema; charging a snapshot's entries to the snapshot's author rather than to the
-  device each names (Z38), which wants a column too; and, for a device that has never published in a vault, an
-  unfetchable name in its stream still holds its publishing there (Z31). From the review of the second round (Z135 to
+  (Z28). From the review of those fixes (Z30 to Z39): signing the quarantine's rows and taking out a kept version once a
+  version that supersedes it is merged (Z37), which want a column and an index in that schema; charging a snapshot's
+  entries to the snapshot's author rather than to the device each names (Z38), which wants a column too; and, for a
+  device that has never published in a vault, an unfetchable name in its stream still holds its publishing there (Z31).
+  From the review of the second round (Z135 to
   Z143): a keyed or cryptographic digest for the quarantine's index, a schema version 4 migration (Z141); a rule for a
   restored device whose collected floor is older than its stream, which would let the anchor survive a store that
   withholds a device's head and re-lists an older object of its own (Z135; the floor itself is in the signed state since

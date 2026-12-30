@@ -470,6 +470,29 @@ struct SyncStateStoreContractTests {
         #expect(try await store.quarantineUsage(vaultID: SyncFixtures.vault).entries == 2)
     }
 
+    /// Review finding Z39: the digest only narrows a lookup, so entries that share one are as many entries, up to the
+    /// most the SQLite store keeps under one digest (`SQLiteQuarantineTests.digestCap` has what it does past
+    /// that; the in-memory store looks an entry up by all of it and has no digest to crowd).
+    @Test("entries crafted to share a digest are kept, found and discarded apart", arguments: StateStoreKind.allCases)
+    func sharedDigest(_ kind: StateStoreKind) async throws {
+        let store = try kind.make()
+        let crafted = CrowdedDigestFixtures.entries(SyncFixtures.entry(4), count: 16)
+        try #require(Set(crafted).count == 16 && Set(crafted.map(\.quarantineDigest)).count == 1)
+        for entry in crafted {
+            #expect(try await !store.holdsQuarantined(entry, vaultID: SyncFixtures.vault))
+            #expect(try await store.quarantine(entry, vaultID: SyncFixtures.vault))
+            #expect(try await !store.quarantine(entry, vaultID: SyncFixtures.vault), "held already: not added again")
+        }
+        #expect(try await store.quarantined(vaultID: SyncFixtures.vault) == crafted)
+        let bytes = crafted.reduce(0) { $0 + $1.storedLength }
+        #expect(
+            try await store.quarantineUsage(vaultID: SyncFixtures.vault).devices
+                == [SyncFixtures.deviceA: .init(entries: 16, bytes: bytes)])
+        try await store.discardQuarantined([crafted[3]], vaultID: SyncFixtures.vault)
+        #expect(try await !store.holdsQuarantined(crafted[3], vaultID: SyncFixtures.vault))
+        #expect(try await store.quarantined(vaultID: SyncFixtures.vault) == Array(crafted[..<3]) + Array(crafted[4...]))
+    }
+
     @Test("eraseAll removes everything", arguments: StateStoreKind.allCases)
     func erase(_ kind: StateStoreKind) async throws {
         let store = try kind.make()

@@ -86,35 +86,12 @@ struct SQLiteSyncStateStoreTests {
 
     @Test("a version 1 database gains the stash table and keeps what it held")
     func migratesFromVersion1() throws {
-        let url = StateStoreFixtures.temporaryURL()
-        try FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let directory = try SQLiteRecordStore.resolvingSymlinks(url.deletingLastPathComponent().path)
-        let path = URL(fileURLWithPath: directory, isDirectory: true).appendingPathComponent(url.lastPathComponent)
-        let raw = try SQLiteConnection(path: path.path)
-        for table in [
-            SQLiteSyncStateStore.stateTable, SQLiteSyncStateStore.stagedTable, SQLiteSyncStateStore.pendingTable,
-            SQLiteSyncStateStore.legacyQuarantineTable,
-        ] {
-            try raw.execute(table)
-        }
+        let legacy = try LegacyQuarantineDatabase(version: 1)
+        let url = legacy.url
         // What an earlier version had kept aside: a live version and a deletion.
         let kept = [SyncFixtures.entry(3, version: 1 << 40), SyncFixtures.entry(4, version: 7, deleted: true)]
-        for entry in kept {
-            try raw.query(
-                """
-                INSERT INTO quarantine (vault_id, record_id, kind, key_id, version, device_id, envelope, erasure)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                [
-                    SQLiteRecordStore.value(SyncFixtures.vault), SQLiteRecordStore.value(entry.recordID),
-                    .integer(Int64(entry.kind.rawValue)), SQLiteRecordStore.value(entry.keyID),
-                    .integer(Int64(bitPattern: entry.version)), SQLiteRecordStore.value(entry.device),
-                    entry.envelope.map(SQLiteValue.blob) ?? .null, .blob(entry.erasure),
-                ])
-        }
-        try raw.execute("PRAGMA user_version = 1")
-        raw.close()
+        for entry in kept { try legacy.insert(entry) }
+        legacy.raw.close()
 
         let store = try SQLiteSyncStateStore(url: url)
         try store.saveState(StateStoreFixtures.state())
@@ -124,7 +101,8 @@ struct SQLiteSyncStateStoreTests {
         let reopened = try SQLiteSyncStateStore(url: url)
         #expect(try reopened.stash(vaultID: SyncFixtures.vault) == bytes)
         #expect(try reopened.loadState(vaultID: SyncFixtures.vault) == StateStoreFixtures.state())
-        let version = try SQLiteConnection(path: path.path).query("PRAGMA user_version").first?.first
+        let version = try SQLiteConnection(path: SQLiteRecordStore.resolvingSymlinks(url.path))
+            .query("PRAGMA user_version").first?.first
         #expect(version == .integer(3))
         // The quarantine is carried into the indexed table (Z27): nothing kept is lost, and each entry is found.
         #expect(try reopened.quarantined(vaultID: SyncFixtures.vault) == kept)
