@@ -24,7 +24,7 @@ import tempfile
 import time
 
 LOOK = 1
-RECORD_AT = (25, 60, 240)  # the first under 30: while the app does not answer, XCUITest prints a line every 31 s or so
+RECORD_AT = (2, 2, 240)  # the first under 30: while the app does not answer, XCUITest prints a line every 31 s or so
 LONG = 30
 MAX_PAUSES = 20
 MAX_SAMPLES = 2
