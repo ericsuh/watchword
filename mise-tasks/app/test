@@ -36,8 +36,9 @@
 #
 # Beside the iOS tests runs stall-recorder.py, which notes each pause of the app and what the app and the Mac were doing
 # in it (docs/04-test-plan.md §5): <results>/iOS.stalls.txt, and in the log one line, or a group where there was a
-# pause. It never decides the run's status nor writes to <results>/iOS.log, but in a pause of 60 s or more it runs
-# `sample`, which can slow the tests for up to 240 s, past the end of the pause too.
+# pause. It never decides the run's status nor writes to <results>/iOS.log, and this task's ending it, by force
+# included, adds no line; but in a pause of 60 s or more it runs `sample`, which can slow the tests for up to 240 s,
+# past the end of the pause too.
 #
 # A switch a UI test had to touch a second time (issue #34) is a "Switch touched twice" warning, passed or not: read from
 # <results>/<platform>.log, so not without --results where nothing is retried.
@@ -82,6 +83,9 @@ stop_recorder() {
     if recording; then kill -KILL -- "-$recorder" || true; fi
     until=$((SECONDS + 5)) # one stuck in the kernel is gone only later; it holds nothing of this task's
     while recording && [ "$SECONDS" -lt "$until" ]; do sleep 0.1; done
+    # Whether it is still a job or not: bash can know of a death that it has not reported yet, or hear of it only later,
+    # and reports it after the next program it waits for. Without the job there is no report.
+    disown "$recorder" || true
   } 2> /dev/null
   recorder=""
   "${stall_recorder[@]}" show iOS "$results/iOS.stalls.txt" || echo "iOS: no recording: a pause would not show here"
