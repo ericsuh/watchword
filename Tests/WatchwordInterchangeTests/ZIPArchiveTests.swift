@@ -158,7 +158,8 @@ struct JSONTests {
     @Test(
         "Refuses what RFC 8259 does not allow, and what is ambiguous",
         arguments: [
-            ("", JSONDefect.unexpectedEnd), ("{", .unexpectedEnd), ("[1,", .unexpectedEnd), ("\"abc", .unexpectedEnd),
+            ("" as PrintedArgument, JSONDefect.unexpectedEnd), ("{", .unexpectedEnd), ("[1,", .unexpectedEnd),
+            ("\"abc", .unexpectedEnd),
             ("{a: 1}", .unexpectedCharacter), ("[1 2]", .unexpectedCharacter), ("[1,]", .unexpectedCharacter),
             ("{\"a\": 1,}", .unexpectedCharacter), ("{\"a\" 1}", .unexpectedCharacter), ("tru", .unexpectedCharacter),
             ("NaN", .unexpectedCharacter), ("'a'", .unexpectedCharacter), ("// c\n1", .unexpectedCharacter),
@@ -170,18 +171,19 @@ struct JSONTests {
             ("\"a\u{0}b\"", .controlCharacterInString),
             ("{\"a\": 1, \"a\": 2}", .duplicateKey), ("1 2", .trailingData), ("{} []", .trailingData),
         ])
-    func malformed(_ text: String, _ defect: JSONDefect) {
+    func malformed(_ document: PrintedArgument, _ defect: JSONDefect) {
+        let text = document.text
         do {
             _ = try parse(text)
-            Issue.record("accepted \(text)")
+            Issue.record("accepted \(document)")
         } catch InterchangeError.malformedJSON(let found, _) {
-            #expect(found == defect, "\(text)")
+            #expect(found == defect, "\(document)")
         } catch {
-            Issue.record("\(text): \(error)")
+            Issue.record("\(document): \(error)")
         }
         // Stepping over a value applies the same grammar (but for repeated keys, which need memory to notice).
         if defect != .duplicateKey {
-            #expect(throws: InterchangeError.self, "\(text)") { try skip(text) }
+            #expect(throws: InterchangeError.self, "\(document)") { try skip(text) }
         }
     }
 

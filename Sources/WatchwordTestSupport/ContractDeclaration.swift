@@ -11,9 +11,14 @@ package enum ContractRun {
     }
 
     /// To standard error in one write, where Swift Testing writes its own lines: standard output is another pipe, which
-    /// may be read in the middle of a line.
+    /// may be read in the middle of a line. It begins with a line break of its own, since what was written before may
+    /// have ended without one: Swift Testing's line for an argument with a zero byte in it does (`PrintedArgument`).
     static func write(_ line: String) {
-        FileHandle.standardError.write(Data((line + "\n").utf8))
+        FileHandle.standardError.write(bytes(for: line))
+    }
+
+    static func bytes(for line: String) -> Data {
+        Data("\n\(line)\n".utf8)
     }
 
     /// The type's declared name, without its module or what it is generic over.

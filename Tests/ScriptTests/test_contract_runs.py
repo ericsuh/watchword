@@ -135,6 +135,12 @@ class RunTests(ContractRunsTestCase):
         self.assert_refused(self.check(ran + other, "Darwin"), "no run declared this", "not listed on darwin: " + other.strip())
         self.assert_refused(self.check(ran.replace("Cloud", "Stand") + listed), "not listed on linux: " + listed.strip())
 
+    def test_a_line_behind_one_that_was_cut_short_is_read_since_it_begins_with_a_line_break(self):
+        cut = '◇ Test case passing 1 argument line → "'
+        rest = printed("linux", self.whole()).splitlines(True)
+        self.assert_agrees(self.check("".join(cut + "\n" + line for line in rest)))
+        self.assert_refused(self.check("".join(cut + line for line in rest)), "a contract's line that is not whole")
+
     def test_a_line_that_is_not_whole_is_refused(self):
         ran = printed("linux", self.whole())
         for line in ("contract-ran: Thing\n", "contract-ran: Thing A.Memory\n", "contract-ran: Thing Memory twice\n",

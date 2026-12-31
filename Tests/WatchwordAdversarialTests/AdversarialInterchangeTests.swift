@@ -53,8 +53,9 @@ struct AdversarialInterchangeTests {
             "a\\..\\b", "..\\evil", "C:\\Windows\\evil", "C:evil", "c:/evil", "a\u{0}b", "a\nb", "a\u{7F}b",
             "../\u{301}evil", "/\u{301}etc/passwd", "a/../\u{301}b", "a//\u{301}b",
             "files/\u{1B}[2J",
-        ])
-    func zipSlip(_ name: String) {
+        ] as [PrintedArgument])
+    func zipSlip(_ member: PrintedArgument) {
+        let name = member.text
         let archive = ZIPFixture([
             ZIPFixture.Member(name: "export.data", contents: Self.note),
             ZIPFixture.Member(name: name, contents: [1, 2, 3]),

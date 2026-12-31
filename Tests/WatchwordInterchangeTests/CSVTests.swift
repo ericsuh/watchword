@@ -97,7 +97,7 @@ struct CSVTests {
     @Test(
         "Malformed quoting is refused, with the line",
         arguments: [
-            ("a\n\"never closed\nmore", InterchangeError.malformedCSV(.unterminatedQuote, line: 2)),
+            ("a\n\"never closed\nmore" as PrintedArgument, InterchangeError.malformedCSV(.unterminatedQuote, line: 2)),
             ("a\"b\n", .malformedCSV(.quoteInUnquotedField, line: 1)),
             ("x\n\"a\"b\n", .malformedCSV(.textAfterClosingQuote, line: 2)),
             ("x\n\"a\" \"b\"\n", .malformedCSV(.textAfterClosingQuote, line: 2)),
@@ -105,8 +105,8 @@ struct CSVTests {
             ("a\r", .malformedCSV(.strayCarriageReturn, line: 1)),
             ("ok\na\u{0}b\n", .malformedCSV(.nulCharacter, line: 2)),
         ])
-    func malformed(_ text: String, _ expected: InterchangeError) {
-        #expect(throws: expected) { try CSVReader.parse(Array(text.utf8)) }
+    func malformed(_ file: PrintedArgument, _ expected: InterchangeError) {
+        #expect(throws: expected) { try CSVReader.parse(Array(file.text.utf8)) }
     }
 
     @Test("The writer quotes only what needs it and ends records with CRLF")

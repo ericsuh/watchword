@@ -233,10 +233,10 @@ struct BreachedAccountTests {
         arguments: [
             "", "a", "@", "a@", "@b", "a@b@c", "alice example@example.com", "alice@exam ple.com", "alice@example.com\n",
             "alice@example.com\r\nX-Injected: 1", "alice\u{0}@example.com", "alice\u{202E}@example.com",
-            "alice\u{200B}@example.com", String(repeating: "a", count: 250) + "@b.co",
-        ])
-    func badAddress(_ text: String) {
-        #expect(EmailAddress(text) == nil)
+            "alice\u{200B}@example.com", PrintedArgument(stringLiteral: String(repeating: "a", count: 250) + "@b.co"),
+        ] as [PrintedArgument])
+    func badAddress(_ address: PrintedArgument) {
+        #expect(EmailAddress(address.text) == nil)
     }
 
     @Test(

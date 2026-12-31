@@ -157,10 +157,10 @@ struct PwnedRangeParserTests {
             ":",
             "<html><body>blocked</body></html>",
             "\u{0}\u{1}\u{2}",
-        ])
-    func malformedLineSkipped(_ line: String) throws {
+        ] as [PrintedArgument])
+    func malformedLineSkipped(_ line: PrintedArgument) throws {
         let good = "1D2DA4053E34E76F6576ED1DA63134B5E2A:2"
-        let outcome = try parse("\(good)\r\n\(line)\r\n003D68EB55068C33ACE09247EE4C639306B:3")
+        let outcome = try parse("\(good)\r\n\(line.text)\r\n003D68EB55068C33ACE09247EE4C639306B:3")
         #expect(outcome.range.count == 2)
         #expect(outcome.skippedLines == 1)
         #expect(outcome.range.result(for: PasswordDigest(utf8Of: "password")) == .notFound)
