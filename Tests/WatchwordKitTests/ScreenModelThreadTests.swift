@@ -1,4 +1,5 @@
 import Foundation
+import SecureMemory
 import Testing
 import WatchwordCommonServices
 import WatchwordLinuxServices
@@ -7,38 +8,21 @@ import WatchwordTestSupport
 
 @testable import WatchwordKit
 
-/// Records each long step the session runs away from its actor, and whether it ran on the main thread.
-final class AwayWorkLog: @unchecked Sendable {
-    private let lock = NSLock()
-    private var steps: [(AwayWork, Bool)] = []
-
-    func record(_ step: AwayWork) {
-        let onMain = Thread.isMainThread
-        lock.lock()
-        steps.append((step, onMain))
-        lock.unlock()
-    }
-
-    var entries: [(AwayWork, Bool)] {
-        lock.lock()
-        defer { lock.unlock() }
-        return steps
-    }
-}
-
 @Suite("Screen models: where the long interchange steps run")
 @MainActor
 struct ScreenModelThreadTests {
     /// The archive's key derivations (ADR 0008), the password check and the decryption are the longest steps the
-    /// screens start: seconds on a phone. Started from the screens' models on the main actor, every one of them runs
-    /// in the session's detached work, never on the main thread, which draws the screen and answers the accessibility
-    /// queries UI tests make (a timed-out query in the first iOS run raised the question).
+    /// screens start: seconds on a phone. Started from the screens' models on the main actor, every one of them goes
+    /// through the session's detached work (`runAwayFromSession`), on no actor and so never on the main thread, which
+    /// draws the screen and answers the accessibility queries UI tests make (a timed-out query in the first iOS run
+    /// raised the question).
     @Test("exporting and restoring an archive from the screen models derive and decrypt off the main thread")
     func archiveStepsRunOffTheMainThread() async throws {
         let vault = TestVault()
         try await vault.createAccount()
-        let log = AwayWorkLog()
-        await vault.session.setAwayWorkHook { log.record($0) }
+        /// Each long step the session ran, and whether on an actor (the main one or another) or on none.
+        let log = LockedValue<[(step: AwayWork, onAnActor: Bool)]>([])
+        await vault.session.setAwayWorkHook { step, isolation in log.withLock { $0.append((step, isolation != nil)) } }
         defer { Task { await vault.session.setAwayWorkHook(nil) } }
 
         let export = ExportModel(
@@ -61,8 +45,9 @@ struct ScreenModelThreadTests {
         await restore.readArchive(archive)
         #expect(restore.stage == .review, "\(restore.errorMessage ?? "")")
 
-        let steps = Set(log.entries.map(\.0))
+        let entries = log.withLock { $0 }
+        let steps = Set(entries.map(\.step))
         #expect(steps.isSuperset(of: [.passwordCheck, .archiveKeyDerivation, .archiveParse, .archiveDerivation]))
-        #expect(log.entries.allSatisfy { !$0.1 }, "\(log.entries.filter(\.1).map(\.0)) ran on the main thread")
+        #expect(entries.allSatisfy { !$0.onAnActor }, "\(entries.filter(\.onAnActor).map(\.step)) ran on an actor")
     }
 }

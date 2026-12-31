@@ -501,7 +501,7 @@ extension AdversarialAccountTests {
     /// A3 or auto-lock locks while a candidate header's derivation runs, at its author's parameters: from an
     /// unlocked session following a change, and at the lock screen. The derivation is off the actor, so the lock
     /// takes effect at once, and nothing is adopted after it. The hook holds the derivation until the test has
-    /// locked; with the derivation back on the actor the lock waits out the hook's 60-second bound.
+    /// locked; one done on the actor instead never comes to it, and the test fails.
     @Test("a lock while a candidate header's key is derived takes effect at once, and nothing is adopted")
     func lockWinsDuringCandidateDerivation() async throws {
         for fromLockScreen in [false, true] {
@@ -517,32 +517,23 @@ extension AdversarialAccountTests {
             let before = try #require(await b.session.readAnchor(f.accountID))
             let phone = try #require(await f.a.session.account?.deviceID)
 
-            let (reached, reaching) = AsyncStream.makeStream(of: Void.self)
-            let release = DispatchSemaphore(value: 0)
-            let released = Flag()
-            await b.session.setAwayWorkHook { current in
-                guard current == .candidateDerivation else { return }
-                reaching.yield()
-                if release.wait(timeout: .now() + 60) == .success { released.set() }
+            let held = HeldStep()
+            await b.session.setAwayWorkHook { current, isolation in
+                if current == .candidateDerivation { await held.hold(on: isolation) }
             }
             let session = b.session
-            let work = Task {
+            let result = try await held.during {
                 if fromLockScreen {
                     try await session.unlock(password: Self.newPassword)
                 } else {
                     try await session.followPasswordChange(
                         by: phone, current: TestVault.password, password: Self.newPassword)
                 }
+            } do: {
+                await b.session.lock()
+                #expect(await b.session.keys == nil)
             }
-            var iterator = reached.makeAsyncIterator()
-            _ = await iterator.next()
-            await b.session.lock()
-            #expect(await b.session.keys == nil)
-            release.signal()
-            await #expect(throws: fromLockScreen ? VaultError.lockedDuringUnlock : VaultError.locked) {
-                try await work.value
-            }
-            #expect(released.isSet, "lock() returned only after the derivation had given up waiting")
+            #expect(throws: fromLockScreen ? VaultError.lockedDuringUnlock : VaultError.locked) { try result.get() }
             #expect(await b.session.readAnchor(f.accountID) == before)
             #expect(await b.session.account?.credentialGeneration == 0)
             await b.session.setAwayWorkHook(nil)

@@ -384,31 +384,77 @@ struct AdversarialSessionInterchangeTests {
     /// seconds of PBKDF2 on a phone), and nothing in it is authenticated until that derivation ends. The person, or
     /// auto-lock, locks meanwhile: the lock takes effect at once, with the vault keys zeroised, rather than waiting
     /// behind the file's choice of cost on the session's actor (review finding X1). The derivation runs through
-    /// `awayFromSession`; here a stand-in for it blocks until the test has locked, so the lock can only have
-    /// returned if the work was off the actor.
+    /// `awayFromSession`; here a stand-in for it is held there until the test has locked. The person may have opened
+    /// the vault again by the time it ends: what was derived for the vault that was locked is dropped all the same.
     @Test("a lock while an archive's key is derived takes effect at once, and the preview then fails")
     func lockWinsDuringArchiveDerivation() async throws {
-        let (vault, _) = try await Self.vault()
-        let epoch = await vault.session.lockEpoch
-        let (started, starting) = AsyncStream.makeStream(of: Void.self)
-        let release = DispatchSemaphore(value: 0)
-        let released = Flag()
-        let work = Task {
-            try await vault.session.awayFromSession(.archiveDerivation, since: epoch) { () -> Int in
-                starting.yield()
-                // Bounded, so a regression fails instead of hanging: the lock below never returns while this
-                // blocks the actor.
-                if release.wait(timeout: .now() + 60) == .success { released.set() }
-                return 1
+        for openedAgain in [false, true] {
+            let (vault, _) = try await Self.vault()
+            let session = vault.session
+            let epoch = await session.lockEpoch
+            let result = try await Self.lockDuring(.archiveDerivation, in: vault, openedAgain: openedAgain) {
+                try await session.awayFromSession(.archiveDerivation, since: epoch) {}
+            }
+            #expect(throws: VaultError.locked) { try result.get() }
+        }
+    }
+
+    /// The same for the steps that may run while the vault is locked (a candidate header's derivation, Z14; another
+    /// member's registry, Z10): the lock takes effect at once, and what they made is given back to be zeroised, the
+    /// vault opened again meanwhile or not. With no lock it is returned, and nothing is discarded.
+    @Test("a lock during a step that may run locked takes effect at once, and what the step made is discarded")
+    func lockWinsDuringAStepThatMayRunLocked() async throws {
+        for openedAgain in [false, true] {
+            let (vault, _) = try await Self.vault()
+            let session = vault.session
+            let epoch = await session.lockEpoch
+            let discarded = LockedValue<[Int]>([])
+            let result = try await Self.lockDuring(.candidateDerivation, in: vault, openedAgain: openedAgain) {
+                await session.awayFromSession(
+                    .candidateDerivation, unlessLockedSince: epoch,
+                    discarding: { made in discarded.withLock { $0.append(made) } }, { 7 })
+            }
+            #expect(try result.get() == nil)
+            #expect(discarded.withLock { $0 } == [7])
+            let now = await session.lockEpoch
+            let kept = await session.awayFromSession(
+                .candidateDerivation, unlessLockedSince: now,
+                discarding: { made in discarded.withLock { $0.append(made) } }, { 8 })
+            #expect(kept == 8 && discarded.withLock { $0 } == [7])
+        }
+    }
+
+    /// The two tests above hold a step at its hook, before its work: a lock gets through there wherever the work then
+    /// runs. Here the work itself claims to be on the session's actor, where X1 had it, and a false claim traps. So it is
+    /// made in a process of its own, which must trap: were the claim true, or never made, it would end in success.
+    @Test("neither way of running a long step runs its work on the session's actor", arguments: [false, true])
+    func awayWorkIsNotOnTheActor(mayRunLocked: Bool) async {
+        await #expect(processExitsWith: .failure) { [mayRunLocked] in
+            let session = TestVault().session
+            let claim: @Sendable () -> Void = { session.assumeIsolated { _ in } }
+            if mayRunLocked {
+                _ = await session.awayFromSession(.candidateDerivation, unlessLockedSince: 0, claim)
+            } else {
+                try? await session.awayFromSession(.archiveDerivation, since: 0, claim)
             }
         }
-        var iterator = started.makeAsyncIterator()
-        _ = await iterator.next()
-        await vault.session.lock()
-        #expect(await vault.session.keys == nil)
-        release.signal()
-        await #expect(throws: VaultError.locked) { try await work.value }
-        #expect(released.isSet, "lock() returned only after the work had given up waiting")
+    }
+
+    /// Makes `call`, and locks, and unlocks again if asked to, while it is held at `step`.
+    static func lockDuring<T: Sendable>(
+        _ step: AwayWork, in vault: TestVault, openedAgain: Bool, _ call: @escaping @Sendable () async throws -> T
+    ) async throws -> Result<T, any Error> {
+        let held = HeldStep()
+        await vault.session.setAwayWorkHook { current, isolation in
+            if current == step { await held.hold(on: isolation) }
+        }
+        let result = try await held.during(call) {
+            await vault.session.lock()
+            #expect(await vault.session.keys == nil)
+            if openedAgain { try await vault.session.unlock(password: TestVault.password) }
+        }
+        await vault.session.setAwayWorkHook(nil)
+        return result
     }
 
     /// The session derives an export's wrapping key off its actor and hands it to `seal` (follow-up to X1). A caller

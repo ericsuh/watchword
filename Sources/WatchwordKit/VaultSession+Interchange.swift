@@ -272,6 +272,25 @@ enum AwayWork: Sendable, Hashable {
     case importDates
 }
 
+/// Tests only: awaited before each `AwayWork`, so that a test can hold the step there, or do something else on the
+/// session meanwhile, without blocking a thread. It is given the actor it is called on, or `nil` if none, because the
+/// lock alone does not tell: a hook that waits on the session's actor lets `lock()` past too.
+typealias AwayWorkHook = @Sendable (AwayWork, (any Actor)?) async -> Void
+
+/// Runs `work` on no actor: all that runs away from a session, for both `awayFromSession`s. It is outside `VaultSession`
+/// and is given no session, so nothing written here can go back to one's actor.
+///
+/// `work` could, if it were given a session, so a call site gives it copies of what it needs: never the session, and
+/// nothing that waits for it.
+func runAwayFromSession<T: Sendable>(
+    _ step: AwayWork, hook: AwayWorkHook?, _ work: @escaping @Sendable () -> T
+) async -> T {
+    await Task.detached(priority: Task.currentPriority) {
+        await hook?(step, #isolation)
+        return work()
+    }.value
+}
+
 /// What an archive entry holds: the first byte of its plaintext.
 enum ArchivePayload {
     static let vault: UInt8 = 1
@@ -791,19 +810,13 @@ extension VaultSession {
     func awayFromSession<T: Sendable>(
         _ step: AwayWork, since epoch: UInt64, _ work: @escaping @Sendable () throws -> T
     ) async throws -> T {
-        let hook = awayWorkHook
-        let outcome = await Task.detached(priority: Task.currentPriority) {
-            Result {
-                hook?(step)
-                return try work()
-            }
-        }.value
+        let outcome = await runAwayFromSession(step, hook: awayWorkHook) { Result { try work() } }
         _ = try requireKeys(since: epoch)
         return try outcome.get()
     }
 
     /// Tests only: see `awayWorkHook`.
-    func setAwayWorkHook(_ hook: (@Sendable (AwayWork) -> Void)?) {
+    func setAwayWorkHook(_ hook: AwayWorkHook?) {
         awayWorkHook = hook
     }
 

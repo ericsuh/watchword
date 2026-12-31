@@ -120,35 +120,24 @@ extension AdversarialUnlockTests {
         #expect(try await vault.session.state() == .unlocked)
     }
 
-    /// The derivation is the long part, and it runs off the actor: the event is heard during it, not after it. One test
-    /// and one hold at a time, since each holds a thread of the pool the event needs.
-    @Test("an event while the password's key is derived locks at once, before the derivation ends")
-    func eventDuringDerivation() async throws {
-        for way in [Way.password, .kit] {
-            for happening in Happening.locking {
-                let (vault, open) = try await Self.locked(way, settings: happening.settings)
-                let (reached, reaching) = AsyncStream.makeStream(of: Void.self)
-                let release = DispatchSemaphore(value: 0)
-                let released = Flag()
-                await vault.session.setAwayWorkHook { step in
-                    guard step == .unlockDerivation else { return }
-                    reaching.yield()
-                    // Bounded, so that a derivation back on the actor fails here instead of hanging.
-                    if release.wait(timeout: .now() + 60) == .success { released.set() }
-                }
-                let work = Task { try await open() }
-                var iterator = reached.makeAsyncIterator()
-                _ = await iterator.next()
-                #expect(await happening.happen(to: vault) == happening.reason)
-                release.signal()
-                await #expect(throws: VaultError.lockedDuringUnlock) { try await work.value }
-                try #require(released.isSet, "the event was heard only after the derivation had given up waiting")
-                #expect(try await vault.session.state() == .locked)
-                #expect(await vault.session.keys == nil)
-                await vault.session.setAwayWorkHook(nil)
-                try await open()
-            }
+    /// The derivation is the long part, and it runs off the actor: the event is heard during it, not after it.
+    @Test(
+        "an event while the password's key is derived locks at once, before the derivation ends",
+        arguments: [Way.password, .kit], Happening.locking)
+    func eventDuringDerivation(way: Way, happening: Happening) async throws {
+        let (vault, open) = try await Self.locked(way, settings: happening.settings)
+        let held = HeldStep()
+        await vault.session.setAwayWorkHook { step, isolation in
+            if step == .unlockDerivation { await held.hold(on: isolation) }
         }
+        let result = try await held.during(open) {
+            #expect(await happening.happen(to: vault) == happening.reason)
+        }
+        #expect(throws: VaultError.lockedDuringUnlock) { try result.get() }
+        #expect(try await vault.session.state() == .locked)
+        #expect(await vault.session.keys == nil)
+        await vault.session.setAwayWorkHook(nil)
+        try await open()
     }
 
     /// The other half of the rule. The system's own prompt makes the app inactive: were that, the return from it, or the
