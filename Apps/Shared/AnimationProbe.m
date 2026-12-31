@@ -69,8 +69,74 @@ static void managers(void) {
     }
 }
 
+/// Once: which code in the app answers XCTest about animations. The classes of the loaded XCTest support images, and
+/// every UIKit and XCTest method whose name speaks of idling or of animations finishing.
+static void names(void) {
+    unsigned int count = 0;
+    Class *classes = objc_copyClassList(&count);
+    for (unsigned int index = 0; index < count; index++) {
+        const char *image = class_getImageName(classes[index]);
+        if (!image) continue;
+        BOOL test = strstr(image, "XCT") || strstr(image, "Automation");
+        BOOL kit = strstr(image, "UIKitCore") != NULL;
+        if (!test && !kit) continue;
+        Class both[2] = { classes[index], object_getClass(classes[index]) };
+        for (int side = 0; side < 2; side++) {
+            unsigned int methods = 0;
+            Method *list = class_copyMethodList(both[side], &methods);
+            for (unsigned int at = 0; at < methods; at++) {
+                const char *name = sel_getName(method_getName(list[at]));
+                BOOL idle = strstr(name, "nimationsIdle") || strstr(name, "nimationsAreIdle") || strstr(name, "nimationIdle")
+                    || strstr(name, "nimationsHaveFinished") || strstr(name, "uiesce") || strstr(name, "nimationsComplete")
+                    || strstr(name, "AfterAnimations") || (test && strstr(name, "nimation"));
+                if (idle) say(@"NAME %s %c[%s %s]", strrchr(image, '/') + 1, side ? '+' : '-',
+                              class_getName(classes[index]), name);
+            }
+            free(list);
+        }
+    }
+    free(classes);
+}
+
+/// What the main run loop still holds, and which ivars of the application and of XCTest's in-process objects speak of
+/// animations: asked once the app has been still for 20 s, which only a wait that missed its end lets happen.
+static void stuck(void) {
+    say(@"STUCK");
+    CFStringRef loop = CFCopyDescription(CFRunLoopGetMain());
+    for (NSString *line in [(__bridge NSString *)loop componentsSeparatedByString:@"\n"])
+        if ([line containsString:@"callout"] || [line containsString:@"block"] || [line containsString:@"XCT"])
+            say(@"  LOOP %@", [line stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet]);
+    CFRelease(loop);
+    for (Class type = UIApplication.sharedApplication.class; type; type = class_getSuperclass(type)) {
+        unsigned int count = 0;
+        Ivar *ivars = class_copyIvarList(type, &count);
+        for (unsigned int index = 0; index < count; index++) {
+            const char *name = ivar_getName(ivars[index]);
+            const char *kind = ivar_getTypeEncoding(ivars[index]);
+            if (!name || !(strstr(name, "nimation") || strstr(name, "dle"))) continue;
+            if (kind && kind[0] == '@')
+                say(@"  IVAR %s %s %@", class_getName(type), name,
+                    object_getIvar(UIApplication.sharedApplication, ivars[index]));
+            else
+                say(@"  IVAR %s %s (%s)", class_getName(type), name, kind ?: "?");
+        }
+        free(ivars);
+    }
+    managers();
+    say(@"STUCKEND");
+}
+
 static void look(void) {
     static NSString *last;
+    static int still;
+    static BOOL named;
+    if (!named) {
+        named = YES;
+        if (access("/tmp/watchword-animation-names", F_OK) != 0) {
+            close(open("/tmp/watchword-animation-names", O_WRONLY | O_CREAT, 0644));
+            names();
+        }
+    }
     static int same;
     NSMutableArray<NSString *> *found = [NSMutableArray array];
     for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
@@ -86,6 +152,8 @@ static void look(void) {
     last = now;
     say(@"LOOK %@ pid %d animations %lu areAnimationsEnabled %d", [clock stringFromDate:NSDate.date], getpid(),
         (unsigned long)found.count, UIView.areAnimationsEnabled);
+    still = found.count == 0 ? still + 1 : 0;
+    if (still == 10 || still == 20) stuck();
     if (same > 0 && same % 8 != 0) return;
     for (NSString *line in found) say(@"  %@", line);
     managers();

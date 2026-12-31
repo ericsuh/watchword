@@ -230,18 +230,16 @@ if [ "$platform" = ios ] || [ "$platform" = all ]; then
       xcrun simctl spawn "$udid" defaults write com.apple.Accessibility "$key" -bool true \
         || echo "::warning::Could not set $key in the simulator: XCTest will switch accessibility on itself."
     done
-    rm -f /tmp/watchword-animations.txt
+    rm -f /tmp/watchword-animations.txt /tmp/watchword-animation-names
     # The load of the CI job that froze, on purpose: nine busy loops on the runner's three cores, stopped after the tests.
     busy=()
     for _ in 1 2 3 4 5 6 7 8 9; do yes > /dev/null & busy+=("$!"); done
     run_tests test-without-building Watchword-iOS "$destination" iOS "${ios_signing[@]}" || failed="$failed iOS"
     kill "${busy[@]}" || true
-    # A probe, not for main. A look is every 2 s: print those of each stretch of 20 s or more in which animations ran.
+    # A probe, not for main: what answers XCTest in the app, and what the app held when it was still for 20 s.
     echo "ANIMATIONREPORT $(wc -l < /tmp/watchword-animations.txt) lines"
-    grep -m 40 '^CLASSES' /tmp/watchword-animations.txt | sort -u | cut -c1-3000 || true
-    awk '/^LOOK/ { if ($6 > 0 && $4 == pid) { n++ } else { if (n >= 10) printf "%s", held; held = ""; n = ($6 > 0) }
-        pid = $4 } { if (n && length(held) < 400000) held = held $0 "\n" } END { if (n >= 10) printf "%s", held }' \
-      /tmp/watchword-animations.txt | cut -c1-900 | head -20000 || true
+    grep '^NAME' /tmp/watchword-animations.txt | sort -u | cut -c1-300 | head -800 || true
+    sed -n '/^STUCK$/,/^STUCKEND$/p' /tmp/watchword-animations.txt | cut -c1-1200 | head -6000 || true
     echo "ANIMATIONEND"
     echo "LOOKS"; grep '^LOOK' /tmp/watchword-animations.txt | cut -d' ' -f2,4,6 | head -20000 || true; echo "LOOKSEND"
   else
