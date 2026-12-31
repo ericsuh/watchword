@@ -3,6 +3,7 @@ import SecureMemory
 import Testing
 import WatchwordCommonServices
 import WatchwordEnvelope
+import WatchwordLinuxServices
 import WatchwordStore
 import WatchwordTestSupport
 
@@ -13,7 +14,7 @@ struct ReadingStoreTests {
     /// A database the app made, with an account and a record. The app's store stays open, as the app may.
     private static func made() async throws -> (url: URL, app: SQLiteRecordStore, record: StoredRecord) {
         let url = StoreFixtures.temporaryDatabaseURL()
-        let app = try SQLiteRecordStore(url: url)
+        let app = try SQLiteRecordStore(url: url, attributes: NoFileAttributePolicy())
         let record = StoreFixtures.record()
         try await app.commit(StoreChange(account: .create(StoreFixtures.account()), upserts: [record]))
         return (url, app, record)
@@ -44,7 +45,7 @@ struct ReadingStoreTests {
         let record = StoreFixtures.record()
         weak var closed: SQLiteRecordStore?
         do {
-            let app = try SQLiteRecordStore(url: url)
+            let app = try SQLiteRecordStore(url: url, attributes: NoFileAttributePolicy())
             closed = app
             try await app.commit(StoreChange(account: .create(StoreFixtures.account()), upserts: [record]))
         }
@@ -60,7 +61,7 @@ struct ReadingStoreTests {
             #expect(try await reading.loadAccount() == StoreFixtures.account())
             #expect(try await reading.record(record.key) == record)
         }
-        let app = try SQLiteRecordStore(url: url)
+        let app = try SQLiteRecordStore(url: url, attributes: NoFileAttributePolicy())
         let second = StoreFixtures.record()
         try await app.commit(StoreChange(upserts: [second]))
         #expect(try await app.records(in: record.vaultID, kind: record.kind).contains(record))
@@ -176,7 +177,8 @@ struct ReadingStoreTests {
         func make() throws -> any RecordStore {
             switch self {
             case .inMemory: InMemoryRecordStore()
-            case .sqlite: try SQLiteRecordStore(url: StoreFixtures.temporaryDatabaseURL())
+            case .sqlite:
+                try SQLiteRecordStore(url: StoreFixtures.temporaryDatabaseURL(), attributes: NoFileAttributePolicy())
             }
         }
     }

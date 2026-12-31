@@ -2,6 +2,7 @@ import Foundation
 import SecureMemory
 import Testing
 import WatchwordEnvelope
+import WatchwordLinuxServices
 import WatchwordStore
 import WatchwordSync
 import WatchwordTestSupport
@@ -109,7 +110,7 @@ struct SQLiteQuarantineTests {
                 legacy.raw.close()
 
                 for opening in ["migrated", "opened again"] {
-                    let store = try SQLiteSyncStateStore(url: legacy.url)
+                    let store = try SQLiteSyncStateStore(url: legacy.url, attributes: NoFileAttributePolicy())
                     let context: Comment = "\(opening), version \(version), rowids \(rowids)"
                     for vaultID in Self.vaults {
                         #expect(
@@ -139,7 +140,7 @@ struct SQLiteQuarantineTests {
         let legacy = try LegacyQuarantineDatabase(version: 2)
         for entry in crafted.prefix(20) { try legacy.insert(entry) }
         legacy.raw.close()
-        let store = try SQLiteSyncStateStore(url: legacy.url)
+        let store = try SQLiteSyncStateStore(url: legacy.url, attributes: NoFileAttributePolicy())
         #expect(try store.quarantined(vaultID: SyncFixtures.vault) == Array(crafted.prefix(20)))
         #expect(try !store.quarantine(crafted[20], vaultID: SyncFixtures.vault))
         try store.discardQuarantined(Array(crafted.prefix(4)), vaultID: SyncFixtures.vault)
@@ -153,7 +154,8 @@ struct SQLiteQuarantineTests {
     /// (`SyncEngine.keepAside` counts exactly that as a version kept nowhere, Z141).
     @Test("a digest keeps sixteen entries, and one more once one of them is discarded")
     func digestCap() throws {
-        let store = try SQLiteSyncStateStore(url: StateStoreFixtures.temporaryURL())
+        let store = try SQLiteSyncStateStore(
+            url: StateStoreFixtures.temporaryURL(), attributes: NoFileAttributePolicy())
         let crafted = CrowdedDigestFixtures.entries(SyncFixtures.entry(4), count: 18)
         try #require(Set(crafted).count == 18 && Set(crafted.map(\.quarantineDigest)).count == 1)
         #expect(SQLiteSyncStateStore.maximumEntriesPerDigest == 16)

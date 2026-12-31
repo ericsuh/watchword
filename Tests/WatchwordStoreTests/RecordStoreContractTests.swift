@@ -2,6 +2,7 @@ import Foundation
 import Testing
 import WatchwordCommonServices
 import WatchwordEnvelope
+import WatchwordLinuxServices
 import WatchwordTestSupport
 
 @testable import WatchwordStore
@@ -19,7 +20,7 @@ enum StoreKind: String, CaseIterable, CustomTestStringConvertible, Sendable {
         case .inMemory:
             return InMemoryRecordStore()
         case .sqlite:
-            return try SQLiteRecordStore(url: StoreFixtures.temporaryDatabaseURL())
+            return try SQLiteRecordStore(url: StoreFixtures.temporaryDatabaseURL(), attributes: NoFileAttributePolicy())
         }
     }
 }

@@ -10,6 +10,7 @@ the Swift 5 language mode."""
 
 import json
 import os
+import re
 import shutil
 import sys
 import unittest
@@ -281,6 +282,39 @@ class AppSpecTests(TripwireTestCase):
                 self.setUp()
                 self.spec(embedded, embedded + dependency)
                 self.assert_refused("targets.Watchword-iOS.dependencies[1]")
+
+    def test_the_app_gets_the_file_writing_services_from_the_composition_alone(self):
+        """A target that linked them could build a store over a file-attribute policy that protects nothing
+        (docs/02-architecture.md §6), so none may, through a template either."""
+        linked = "      - package: Watchword\n        product: WatchwordCommonServices\n"
+        refused = "`WatchwordCommonServices` is not a product an app may link"
+        for place, expected in (
+            ("  WatchwordApp:\n", f"targetTemplates.WatchwordApp.dependencies[0].product {refused}"),
+            ("  Watchword-iOS:\n", f"targets.Watchword-iOS.dependencies[0].product {refused}"),
+            ("  Watchword-macOS:\n", f"targets.Watchword-macOS.dependencies[0].product {refused}"),
+            ("  AutoFillExtension-iOS:\n", "an app extension may not link `WatchwordCommonServices`"),
+            ("  AutoFillExtension-macOS:\n", "an app extension may not link `WatchwordCommonServices`"),
+        ):
+            with self.subTest(place=place.strip()):
+                self.setUp()
+                with open(self.path(self.SPEC), encoding="utf-8") as handle:
+                    before, start, after = handle.read().partition("\n" + place)  # the target, not its scheme
+                key = "    dependencies:\n"
+                self.write(self.SPEC, before + start + after.replace(key, key + linked, 1))
+                self.assert_refused(expected)
+
+    def test_no_file_of_the_apps_imports_the_file_writing_services(self):
+        """Not linking them is not enough: a module that WatchwordAppleServices brings along may be found by an import
+        that nothing links."""
+        imports = re.compile(r"\bimport\s+(?:[a-z]+\s+)?(?:WatchwordCommonServices|WatchwordLinuxServices)\b")
+        read = 0
+        for folder, _, names in os.walk(os.path.join(support.ROOT, "Apps")):
+            for name in names:
+                if name.endswith(".swift"):
+                    read += 1
+                    with open(os.path.join(folder, name), encoding="utf-8") as handle:
+                        self.assertIsNone(imports.search(handle.read()), os.path.join(folder, name))
+        self.assertGreater(read, 0)
 
     def test_a_missing_spec_is_a_failure_not_a_pass(self):
         """Found by the review of this change: without Apps/project.yml the allowlist was skipped and the script
@@ -728,8 +762,8 @@ class SystemLibraryTests(TripwireTestCase):
 
 class LayerTests(TripwireTestCase):
     """The layers of ADR 0012 (D1), held in the manifest: which target may depend on which, and that what is for tests
-    alone reaches no product. Two of the four test-only targets are named before they are built (slice 4b). That the
-    lists name every target the package has is `mise run audit:dependencies`, on the manifest itself."""
+    alone reaches no product. That the lists name every target the package has is `mise run audit:dependencies`, on the
+    manifest itself."""
 
     CORE = ("WatchwordModel", "WatchwordMatching", "WatchwordGenerator", "WatchwordEnvelope", "WatchwordCrypto",
             "WatchwordStore", "WatchwordSync", "WatchwordSharing", "WatchwordHygiene", "WatchwordInterchange",

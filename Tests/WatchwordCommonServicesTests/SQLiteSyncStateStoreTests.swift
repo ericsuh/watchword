@@ -2,6 +2,7 @@ import Foundation
 import SecureMemory
 import Testing
 import WatchwordEnvelope
+import WatchwordLinuxServices
 import WatchwordStore
 import WatchwordSync
 import WatchwordTestSupport
@@ -10,6 +11,11 @@ import WatchwordTestSupport
 
 @Suite("SQLite sync state store")
 struct SQLiteSyncStateStoreTests {
+    @Test("asks before creating: its directory is protected before the database exists")
+    func asksBeforeCreating() throws {
+        try AttributeFixtures.checkDatabase(named: "sync.sqlite") { try SQLiteSyncStateStore(url: $0, attributes: $1) }
+    }
+
     @Test("everything survives closing and reopening the database")
     func persistence() async throws {
         let url = StateStoreFixtures.temporaryURL()
@@ -17,12 +23,12 @@ struct SQLiteSyncStateStoreTests {
             stamp: RecordStamp(version: 4, device: SyncFixtures.deviceA, deleted: true),
             record: StateStoreFixtures.record(1))
         do {
-            let store = try SQLiteSyncStateStore(url: url)
+            let store = try SQLiteSyncStateStore(url: url, attributes: NoFileAttributePolicy())
             try store.saveState(StateStoreFixtures.state())
             try store.addPendingDeletion(deletion)
             try store.quarantine(SyncFixtures.entry(3), vaultID: SyncFixtures.vault)
         }
-        let reopened = try SQLiteSyncStateStore(url: url)
+        let reopened = try SQLiteSyncStateStore(url: url, attributes: NoFileAttributePolicy())
         #expect(try reopened.loadState(vaultID: SyncFixtures.vault) == StateStoreFixtures.state())
         #expect(try reopened.pendingDeletions(vaultID: SyncFixtures.vault) == [deletion.record.key: deletion])
         #expect(try reopened.quarantined(vaultID: SyncFixtures.vault) == [SyncFixtures.entry(3)])
@@ -31,7 +37,7 @@ struct SQLiteSyncStateStoreTests {
     @Test("a state row that does not decode is no state, so the next sync replays the log")
     func damagedStateIsAbsent() throws {
         let url = StateStoreFixtures.temporaryURL()
-        let store = try SQLiteSyncStateStore(url: url)
+        let store = try SQLiteSyncStateStore(url: url, attributes: NoFileAttributePolicy())
         try store.saveState(StateStoreFixtures.state())
         let raw = try SQLiteConnection(path: SQLiteRecordStore.resolvingSymlinks(url.path))
         try raw.query("UPDATE sync_state SET state = ?", [.blob(Array("{not json".utf8))])
@@ -41,7 +47,7 @@ struct SQLiteSyncStateStoreTests {
     @Test("a state row moved under another vault is no state of that vault")
     func stateOfAnotherVaultIsAbsent() throws {
         let url = StateStoreFixtures.temporaryURL()
-        let store = try SQLiteSyncStateStore(url: url)
+        let store = try SQLiteSyncStateStore(url: url, attributes: NoFileAttributePolicy())
         try store.saveState(StateStoreFixtures.state())
         let raw = try SQLiteConnection(path: SQLiteRecordStore.resolvingSymlinks(url.path))
         let other = SyncFixtures.deviceA  // any ID but the vault's
@@ -55,7 +61,7 @@ struct SQLiteSyncStateStoreTests {
     @Test("eraseAll leaves nothing of the envelopes in the database or its write-ahead log")
     func eraseEmptiesTheLog() throws {
         let url = StateStoreFixtures.temporaryURL()
-        let store = try SQLiteSyncStateStore(url: url)
+        let store = try SQLiteSyncStateStore(url: url, attributes: NoFileAttributePolicy())
         let marker = Array("an envelope this device kept aside".utf8)
         var record = StateStoreFixtures.record(1)
         record.envelope = marker
@@ -76,12 +82,14 @@ struct SQLiteSyncStateStoreTests {
     @Test("a planted trigger makes the database refuse to open (review finding S1)")
     func plantedTrigger() throws {
         let url = StateStoreFixtures.temporaryURL()
-        _ = try SQLiteSyncStateStore(url: url)
+        _ = try SQLiteSyncStateStore(url: url, attributes: NoFileAttributePolicy())
         let raw = try SQLiteConnection(path: SQLiteRecordStore.resolvingSymlinks(url.path))
         try raw.execute(
             "CREATE TRIGGER keep BEFORE DELETE ON pending_deletions BEGIN SELECT RAISE(IGNORE); END")
         raw.close()
-        #expect(throws: RecordStoreError.unexpectedSchema("keep")) { _ = try SQLiteSyncStateStore(url: url) }
+        #expect(throws: RecordStoreError.unexpectedSchema("keep")) {
+            _ = try SQLiteSyncStateStore(url: url, attributes: NoFileAttributePolicy())
+        }
     }
 
     @Test("a version 1 database gains the stash table and keeps what it held")
@@ -93,12 +101,12 @@ struct SQLiteSyncStateStoreTests {
         for entry in kept { try legacy.insert(entry) }
         legacy.raw.close()
 
-        let store = try SQLiteSyncStateStore(url: url)
+        let store = try SQLiteSyncStateStore(url: url, attributes: NoFileAttributePolicy())
         try store.saveState(StateStoreFixtures.state())
         #expect(try store.stash(vaultID: SyncFixtures.vault) == nil)
         let bytes = StashFixtures.stash().encoded()
         try store.saveStash(bytes, vaultID: SyncFixtures.vault)
-        let reopened = try SQLiteSyncStateStore(url: url)
+        let reopened = try SQLiteSyncStateStore(url: url, attributes: NoFileAttributePolicy())
         #expect(try reopened.stash(vaultID: SyncFixtures.vault) == bytes)
         #expect(try reopened.loadState(vaultID: SyncFixtures.vault) == StateStoreFixtures.state())
         let version = try SQLiteConnection(path: SQLiteRecordStore.resolvingSymlinks(url.path))
@@ -116,8 +124,10 @@ struct SQLiteSyncStateStoreTests {
     @Test("a database from a newer schema is refused, not misread")
     func newerSchema() throws {
         let url = StateStoreFixtures.temporaryURL()
-        _ = try SQLiteSyncStateStore(url: url)
+        _ = try SQLiteSyncStateStore(url: url, attributes: NoFileAttributePolicy())
         try SQLiteConnection(path: SQLiteRecordStore.resolvingSymlinks(url.path)).execute("PRAGMA user_version = 4")
-        #expect(throws: RecordStoreError.unsupportedSchemaVersion(4)) { _ = try SQLiteSyncStateStore(url: url) }
+        #expect(throws: RecordStoreError.unsupportedSchemaVersion(4)) {
+            _ = try SQLiteSyncStateStore(url: url, attributes: NoFileAttributePolicy())
+        }
     }
 }

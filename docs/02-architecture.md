@@ -315,6 +315,37 @@ rule of its own. The store holds full item records only, and the extension's fir
   unlock); key material is never in this file. The device's own sealed, unsynced records (the hygiene ledger and
   prefix cache, §13.8) are files beside it, in `DeviceLocal/` (`FileDeviceLocalStore`): the same protection class on
   iOS, excluded from backup, written atomically, and read only as regular files within a size limit.
+- **What the common services create has its protection class from the start** (ADR 0012, D1). A service names each file
+  and directory to its `FileAttributePolicy`, by purpose and before it exists, and creates it with what comes back; it
+  never names a class itself. The policy is a required argument with no default, and only the production composition
+  passes the Apple one (`AppleFileAttributePolicy`), whose table is below. (`FileSyncTransport` is the exception and
+  takes none: what it writes is the shared log, sealed and signed, in a directory other devices write to.)
+
+  | Purpose | Class on iOS | In backups | Asked by |
+  |---|---|---|---|
+  | `vault` | `completeUntilFirstUserAuthentication` | yes | the SQLite stores: their directory and database files |
+  | `deviceLocal` | `completeUntilFirstUserAuthentication` | no | `FileDeviceLocalStore`, and `FileSyncStoreMarker` over it |
+  | `export` | `completeUnlessOpen` | yes | nothing yet: the staging folder's files are still the app's (§14.1) |
+  | `emergencyKit` | `complete` | yes | nothing yet, likewise |
+  | `stagingFolder` | none | no | nothing yet, likewise |
+
+  On a Mac the policy asks for no class, and the table's backup column holds there too. What a file there
+  reports was measured on the CI runner alone (macOS 27, an Apple silicon virtual machine), in the temporary directory
+  and in Application Support. The volume says it does not support file protection (`volumeSupportsFileProtection` is
+  false). Every file and directory reports `completeUntilFirstUserAuthentication`, whatever class, or none, it or its
+  directory was created with. Setting a class on a file that exists changes nothing, and setting `complete` or
+  `completeUnlessOpen` on one fails (`NSCocoaErrorDomain` 256). So a test on that runner cannot learn from a file which
+  class was asked for. No physical Mac was measured.
+
+  SQLite creates its files itself (the database, `-wal`, `-shm`, a rollback `-journal`), so a store gives the
+  *directory* the class before the connection opens, and what SQLite creates in it starts with that; once the database
+  is open, the class is set again on the database, `-wal` and `-shm` where they are there, for one an earlier build made
+  (a `-journal` is gone by then). The extension's store (`readingExisting:`) creates no file and no directory of its own
+  and sets nothing: a `-wal` or `-shm` its connection makes is in the directory the app gave the class. A device-local
+  record is marked as excluded from backup under its temporary name, before the move that gives it its own. Of the
+  directories above the device-local store, those it has to create get the class and stay in backups, since the vault's
+  database lives there. No test reads a class back from a file, since the runner's Mac reports the same one for all:
+  `docs/manual-tests/file-protection.md` does, on a device.
 - Keychain (access group shared with the extension):
   - `secretKey` — `WhenPasscodeSetThisDeviceOnly`, no access-control prompt (unlock already requires
     the password).
@@ -2905,8 +2936,8 @@ first release with sharing.
 
 `VaultSession+Sharing.swift` holds the session's side and `VaultSession+SharingSync.swift` the sync pass and the
 judge; `SyncEngine` asks a `WriteJudge` port (`WriteJudge.swift`) and stays free of cryptography. Everything here was
-built and tested on Linux against swift-crypto; the SQLite adapter (`SQLiteSharingStore`) builds there and on a Mac,
-and no test runs it yet.
+built and tested on Linux against swift-crypto; the SQLite adapter (`SQLiteSharingStore`) has a suite of
+its own ("SQLite sharing store"), and no session test runs over it yet.
 
 **What the session keeps** per shared vault: the `MembershipLedger`, at most one saved `RotationPlan`, the records it
 proposed and has not seen adopted, and a **stream index** (`SharedStreamIndex`): for every segment of every device's
@@ -4653,11 +4684,11 @@ there is no host to configure. The session owns one `HygieneEngine` for its life
   `runHygieneStep()`. All throw `locked` while locked, `hygieneNotConfigured` without settings and `hygieneUnavailable`
   while the engine cannot be started.
 
-**In the apps, as built.** `AppEnvironment` gives the production session `HygieneSettings` over the two adapters below;
+**In the apps, as built.** `AppEnvironment` gives `ProductionComposition` its `HygieneOptions`, and that gives
+the production session `HygieneSettings` over the two adapters below;
 a `--uitest` launch keeps its in-process server and reaches no network. Checks run by themselves, as PRD F9.1 and F9.2
 ask, and the report's screen says so and what a check sends. A part that is missing or failing costs the report,
-never the vault: with no place for the device-local store the session has no settings and the report says it is
-unavailable; a store that fails is read as holding nothing, so everything is checked again after the next unlock; a
+never the vault: a store that fails is read as holding nothing, so everything is checked again after the next unlock; a
 version string no header may hold is sent as `0` (`HygieneUserAgent.app`).
 
 The rule of the driver (`BreachCheckDriver` over the value `BreachCheckState`, in `WatchwordPresentation`): **between an
@@ -4706,7 +4737,8 @@ On macOS the app target, and it alone, has `com.apple.security.network.client`, 
 request. What it opens and what bounds it: `07-supply-chain.md` §2.3.
 
 **Adapters, as built** (the first in `WatchwordAppleServices`, the second in `WatchwordCommonServices`; their suites
-pass on macOS in CI; no run has yet asked the live service, or checked the iOS protection class on a device):
+pass on macOS in CI; no run has yet asked the live service, or checked the iOS protection class on a device,
+`docs/manual-tests/file-protection.md`):
 
 - **`URLSessionHTTPClient`**: an ephemeral session with no cookie, credential or cache storage, cookies neither sent
   nor accepted, the system's TLS validation with TLS 1.2 at least; every redirect refused by the session's and the
@@ -4718,17 +4750,16 @@ pass on macOS in CI; no run has yet asked the live service, or checked the iOS p
   a device-management profile sets is used like any app's: it sees the host, and one the device trusts to intercept
   TLS also sees the five-character prefix (and, for the opt-in breached-account lookup, the address). The limit on the
   decoded body is untested against a compressed response: the tests' URL-loading stub bypasses URLSession's decoding.
-- **`FileDeviceLocalStore`**: one file per record in `DeviceLocal/` beside the database (`AppContainer.
-  deviceLocalStoreURL`), owner-only, excluded from backup (the directory and every file),
-  `completeUntilFirstUserAuthentication` on iOS (macOS has no per-file class for this; FileVault protects it). The
-  store is a path of `components` below a trusted ancestor, the App Group container (`AppContainer.deviceLocalStore`),
-  and every component is checked at every operation, so a link anywhere below the container is refused. Writes go to an
-  exclusively created temporary file (`withoutOverwriting`) moved into place after whatever was under the name is
-  removed, so no write follows a link; a crash in between leaves no record, which reads as none. 0700 and the
-  directory's backup exclusion are set again before every write. Reads fail closed against A8: only a regular file,
-  never through a link, never past the size limit, checked before reading; `deleteAll` removes a link in the
-  directory's place without touching its target. Portable apart from the backup flag and protection class, so it is
-  tested on Linux too.
+- **`FileDeviceLocalStore`**: one file per record in `DeviceLocal/` beside the database (`AppContainer`), owner-only,
+  excluded from backup (the directory and every file), `completeUntilFirstUserAuthentication` on iOS (none
+  is asked for on a Mac, §6; FileVault protects it). The store is a path of `components` below a trusted ancestor,
+  the App Group container, and every component is checked at every operation, so a link anywhere below the container is
+  refused. Writes go to an exclusively created temporary file (`withoutOverwriting`) moved into place after whatever was
+  under the name is removed, so no write follows a link; a crash in between leaves no record, which reads as none. 0700
+  and the directory's backup exclusion are set again before every write. Reads fail closed against A8: only a regular
+  file, never through a link, never past the size limit, checked before reading; `deleteAll` removes a link in the
+  directory's place without touching its target. The class and the backup flag come from its `FileAttributePolicy` (§6),
+  so the store itself is portable, and tested on Linux too.
 
 Still to come:
 
@@ -5138,19 +5169,20 @@ and at the first window's start only: a second window must not delete the file a
 review finding Z99), at every unlock, at every lock (`StagingSweeper`, on the lock signal) and at termination (macOS
 `applicationWillTerminate`, iOS `willTerminateNotification`, which also fire the lock signal so every screen model
 drops what it holds). A process that dies with the mover up (a crash, a force quit, a jetsam kill, power loss) leaves
-the file until the next launch, with its protection class on iOS and none on macOS; no later than that (review §Z,
-Z80, Z90). A lock that lands while the mover is up (the idle auto-lock included: no activity is recorded while the
-system's sheet is up) removes the file under it, and that save fails: the person exports again after unlocking.
-The sweep also removes the `Export-<UUID>` folders earlier builds staged in, and only those: exactly that name, a
-real directory holding one regular file (an unsandboxed build's temporary directory is the user's; review finding
-Z129). The staging folder's own path is not trusted: anything at it but a real directory (a link, a file) is
+the file until the next launch, with its protection class on iOS, and none asked for on macOS (§6); no later than that
+(review §Z, Z80, Z90). A lock that lands while the mover is up (the idle auto-lock included: no activity is recorded
+while the system's sheet is up) removes the file under it, and that save fails: the person exports again after
+unlocking. The sweep also removes the `Export-<UUID>` folders earlier builds staged in, and only those: exactly that
+name, a real directory holding one regular file (an unsandboxed build's temporary directory is the user's; review
+finding Z129). The staging folder's own path is not trusted: anything at it but a real directory (a link, a file) is
 removed and the folder made again, without intermediate directories, before anything is written (Z129). What the exporters build on the
 way (the CSV or JSON text, the ZIP's parts) is ordinary memory and is not wiped, like every decoded item's `String`s
 (SEC4, D5). Not `fileExporter` with `FileWrapper.fileAttributes`, which says nothing about what the exporter stages.
-Where the mover copies rather than moves (another file provider), the copy's protection is the provider's. macOS has
-no protection classes: the file is as safe as the folder the person picks, which is why the warning says not to pick
-a synced one. The screen models also drop the export's bytes, the merge review and typed passwords on every lock,
-from `VaultSession.lockEvents()` rather than from views going away (review of the account screens, findings 5 and 6).
+Where the mover copies rather than moves (another file provider), the copy's protection is the provider's. No class
+is asked for on macOS (§6): the file is as safe as the folder the person picks, which is why the warning
+says not to pick a synced one. The screen models also drop the export's bytes, the merge review and typed passwords on
+every lock, from `VaultSession.lockEvents()` rather than from views going away (review of the account screens, findings
+5 and 6).
 
 The plaintext exporters leave out only the person's own trash (`Item.isTrashedByPerson`, `trashedItemOmitted`); an
 item sync left in the trash is nobody's discard and is written as a live item, with `syncTrashExported`, since the
@@ -5320,13 +5352,20 @@ Package.swift (SwiftPM, tools 6.2, Swift 6 language mode)
                                 FileSyncStoreMarker                                 [milestone 3]
                                 SQLiteSharingStore                                  [milestone 4]
                                 FileDeviceLocalStore                                [milestone 6]
+                                the FileAttributePolicy port (§6)                   [ADR 0012]
   Sources/WatchwordAppleServices
                                 Apple adapters: SystemKeychainStore,
                                 LocalAuthenticationGate, Emergency Kit PDF          [milestone 2, done]
                                 CloudKitTransport, CoordinatedFileSyncTransport     [milestone 3; not in the app]
                                 URLSessionHTTPClient                                [milestone 6]
+                                AppleFileAttributePolicy, ProductionComposition     [ADR 0012]
+  Sources/WatchwordLinuxServices
+                                for tests alone: NoFileAttributePolicy              [ADR 0012; Keychain and
+                                                                                    network to come]
   Sources/WatchwordTestSupport  seeded/broken generators (milestone 1); fakes for every port and
                                 scenario builders as the ports arrive
+  Sources/WatchwordCommonServicesTestSupport
+                                the file-attribute contract and recorder
   Sources/WatchwordAppleServicesTestSupport
                                 the fake CloudKit database
 Apps/ (Xcode project generated with XcodeGen from project.yml)
@@ -5339,12 +5378,13 @@ Fuzz/ (a package of its own, depending on this one by path; nothing in it reache
 
 The layout above is the tree as built, in the layers of ADR 0012 (`adr/0012-platform-ports-and-linux-ci.md`): the core,
 from `WatchwordModel` to `WatchwordPresentation`, which depends on no service (the few effects it still performs without
-a port are the ADR guide's "Gaps in the tree today"); the two service modules over it, `WatchwordAppleServices` over
-`WatchwordCommonServices`; and `Apps/`. `SecureMemory` is under all of them, and the test support is in no product.
-`assert-no-dependencies.sh` holds the manifest to it (`07-supply-chain.md` §2). The two
-transport ports have a shared contract that every implementation is tested against, or is listed with the reason it is
-not (`mise-tasks/test/contract-runs.txt`). Still to come from that decision: Linux stand-ins for the platform's
-services, and the other ports' contracts.
+a port are the ADR guide's "Gaps in the tree today"); the service modules over it, `WatchwordAppleServices` over
+`WatchwordCommonServices`, and beside it, for tests alone, `WatchwordLinuxServices`; and `Apps/`. `SecureMemory` is
+under all of them, and the test support is in no product. `assert-no-dependencies.sh` holds the manifest to it
+(`07-supply-chain.md` §2). The two transport ports and the file-attribute port have a shared contract that every
+implementation is tested against, or is listed with the reason it is not (`mise-tasks/test/contract-runs.txt`). The apps
+get their production services from one factory, `ProductionComposition`, and make none themselves. Still to come from
+that decision: the Linux stand-ins for the Keychain and the network, and the other ports' contracts.
 
 Ports (protocols) injected into the core: milestone 2 has `RecordStore`, `KeychainStore`, `BiometricGate` and
 `WallClock`; randomness is an injected `RandomNumberGenerator`. The device registry adds
@@ -5660,8 +5700,10 @@ The Apple adapters of those ports are in `WatchwordAppleServices`: `URLSessionHT
 seam, faked in the tests). The portable ones are in `WatchwordCommonServices`: `FileDeviceLocalStore`
 (`DeviceLocalStore`), `FileSyncTransport` (`SyncTransport`) and `FileSyncStoreMarker` (`SyncStoreMarker`). The transport
 contract is `SyncTransportContract` in `WatchwordTestSupport`, run against every transport but two test doubles, as
-`BandTransportContract` is for the band transports; `test` fails if a run stops happening or an implementation is not
-listed (`mise-tasks/test/contract-runs.txt`).
+`BandTransportContract` is for the band transports. The services have a port of their own, `FileAttributePolicy` (§6),
+declared in `WatchwordCommonServices`: `AppleFileAttributePolicy`, and for tests `NoFileAttributePolicy` in
+`WatchwordLinuxServices`, with `FileAttributePolicyContract` in `WatchwordCommonServicesTestSupport`. `test` fails if a
+run stops happening or an implementation is not listed (`mise-tasks/test/contract-runs.txt`).
 
 Milestone 4 adds `KeyBundleDirectory` and `VerifiedContactStore` (§8.4), each with an in-memory implementation in
 `WatchwordSharing`, and in `WatchwordTestSupport` the hostile store and simulated members of the sharing tests

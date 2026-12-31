@@ -230,9 +230,8 @@ check_pins Package.resolved "it must be committed so the pinned commits are the 
 #   the common services, never on each other. A regular target in no list below is refused until it is put in one;
 # - the four test-only targets (seeded and deliberately broken RNGs, fakes, the Linux stand-ins) linked into test
 #   targets alone: no product holds one or a test target, no other regular target depends on one, and among the four
-#   only the edges `may_depend_on` names exist. WatchwordLinuxServices and WatchwordCommonServicesTestSupport are named
-#   here before they are built (ADR 0012, slice 4b). A test target may depend on any of them. The Xcode project's half
-#   is in yaml-audit.py.
+#   only the edges `may_depend_on` names exist. A test target may depend on any of them. The Xcode project's half is in
+#   yaml-audit.py.
 #
 # What a dumped manifest holds beyond the keys the checks below read, for both manifests. An empty value holds nothing.
 unknown='

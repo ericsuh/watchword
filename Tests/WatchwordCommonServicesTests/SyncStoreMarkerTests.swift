@@ -1,7 +1,10 @@
 import Foundation
 import Testing
 import WatchwordCommonServices
+import WatchwordCommonServicesTestSupport
+import WatchwordLinuxServices
 import WatchwordSync
+import WatchwordTestSupport
 
 /// The memory of which remote stores this device has seen exist (docs/02-architecture.md §7.2), which keeps a store the
 /// person deleted from being recreated. Portable.
@@ -14,7 +17,7 @@ struct SyncStoreMarkerTests {
     }
 
     static func markers() -> [any SyncStoreMarker] {
-        [InMemorySyncStoreMarker(), FileSyncStoreMarker(directory: directory())]
+        [InMemorySyncStoreMarker(), FileSyncStoreMarker(directory: directory(), attributes: NoFileAttributePolicy())]
     }
 
     @Test("a store is unseen until marked, seen after, and unseen again only when forgotten")
@@ -35,8 +38,9 @@ struct SyncStoreMarkerTests {
     )
     func file() async throws {
         let directory = Self.directory()
-        try await FileSyncStoreMarker(directory: directory).markSeen("cloudkit-Watchword")
-        let again = FileSyncStoreMarker(directory: directory)
+        try await FileSyncStoreMarker(directory: directory, attributes: NoFileAttributePolicy()).markSeen(
+            "cloudkit-Watchword")
+        let again = FileSyncStoreMarker(directory: directory, attributes: NoFileAttributePolicy())
         #expect(try await again.hasSeen("cloudkit-Watchword"))
         for bad in ["", "a/b", "../x", "a b", String(repeating: "a", count: 65)] {
             await #expect(throws: FileSyncStoreMarker.MarkerNameError.invalid(bad)) { try await again.hasSeen(bad) }
@@ -50,5 +54,19 @@ struct SyncStoreMarkerTests {
         try FileManager.default.removeItem(at: name)
         try FileManager.default.createDirectory(at: name, withIntermediateDirectories: false)
         #expect(try await again.hasSeen("cloudkit-Watchword"))
+    }
+
+    @Test("asks before creating: its directory and every marker, as the device's own")
+    func asksBeforeCreating() async throws {
+        for below in [true, false] {
+            let root = try AttributeFixtures.root()
+            let policy = RecordingFileAttributePolicy(over: NoFileAttributePolicy())
+            let marker =
+                below
+                ? FileSyncStoreMarker(ancestor: root, components: ["Watchword", "SyncStores"], attributes: policy)
+                : FileSyncStoreMarker(directory: root.appendingPathComponent("SyncStores"), attributes: policy)
+            try await marker.markSeen("cloudkit-Watchword")
+            #expect(try policy.violations(under: root, purpose: "deviceLocal") == [])
+        }
     }
 }

@@ -2,18 +2,20 @@ import Foundation
 import WatchwordSync
 
 /// A `SyncStoreMarker` as files: one empty file per store, `<store>.seen`, in a directory of its own beside the
-/// device-local records (`AppContainer`), under the same checks as `FileDeviceLocalStore` (the whole path below the
-/// container, never through a link). A store name is letters, digits and `-` only. Anything but a regular file under a
+/// device-local records (`AppContainer`), under the same checks and file attributes as `FileDeviceLocalStore` (the whole
+/// path below the container, never through a link; never in a backup, which would bring a marker to a device that has
+/// seen no store). A store name is letters, digits and `-` only. Anything but a regular file under a
 /// marker's name counts as seen: when in doubt, never recreate.
 public struct FileSyncStoreMarker: SyncStoreMarker {
     public let store: FileDeviceLocalStore
 
-    public init(ancestor: URL, components: [String]) {
-        store = FileDeviceLocalStore(ancestor: ancestor, components: components, maximumRecordLength: 0)
+    public init(ancestor: URL, components: [String], attributes: any FileAttributePolicy) {
+        store = FileDeviceLocalStore(
+            ancestor: ancestor, components: components, attributes: attributes, maximumRecordLength: 0)
     }
 
-    public init(directory: URL) {
-        store = FileDeviceLocalStore(directory: directory, maximumRecordLength: 0)
+    public init(directory: URL, attributes: any FileAttributePolicy) {
+        store = FileDeviceLocalStore(directory: directory, attributes: attributes, maximumRecordLength: 0)
     }
 
     /// The record name of a store: a fixed UUID derived from its name, so the marker reuses the device-local store's

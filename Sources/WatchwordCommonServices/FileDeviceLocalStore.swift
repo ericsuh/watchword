@@ -13,18 +13,18 @@ public enum DeviceLocalFileError: Error, Equatable, Sendable {
 }
 
 /// The production `DeviceLocalStore` (docs/02-architecture.md §13.8): one file per record in a directory of its own in
-/// the App Group container (`AppContainer.deviceLocalStoreURL`), on this device only.
+/// the App Group container (`AppContainer`), on this device only.
 ///
 /// What it holds is already sealed under the device-local key and named by keyed digests, so the adapter stores opaque
 /// bytes under opaque names and decides nothing about them. Its job is the file system's part of "this device only,
 /// and never trusted":
 ///
-/// - **Excluded from backup** (`isExcludedFromBackup`, on the directory and on every file written): a backup restored
-///   onto other hardware arrives without the device secret, so its records could not open anyway, and nothing in a
-///   backup is anyone's business.
-/// - **`completeUntilFirstUserAuthentication`** file protection on iOS, on the directory and on every write: hygiene
-///   runs only with the vault unlocked, but the device may be locked while it does (a background task). macOS has no
-///   per-file protection class for this; FileVault protects it at rest.
+/// - **The attributes of `FilePurpose.deviceLocal`**, from the `FileAttributePolicy` it is given, on the directory and
+///   on every file written. Excluded from backup: a backup restored onto other hardware arrives without the device
+///   secret, so its records could not open anyway, and nothing in a backup is anyone's business. On iOS
+///   `completeUntilFirstUserAuthentication` protection, from creation: hygiene runs only with the vault unlocked, but
+///   the device may be locked while it does (a background task). On a Mac no class is asked
+///   for (docs/02-architecture.md §6); FileVault protects it at rest.
 /// - **Writes never through a link**: the bytes go to a new temporary file in the directory, created exclusively
 ///   (`withoutOverwriting`, `O_EXCL`, so not even a link planted under its random name is followed), which is then
 ///   moved into place; a move renames a directory entry and never follows a link at the destination. Whatever is under
@@ -43,8 +43,7 @@ public enum DeviceLocalFileError: Error, Equatable, Sendable {
 /// A link swapped in between the checks and the read is not caught (Foundation offers no `O_NOFOLLOW` open, as in
 /// `FileSyncTransport`); the read is still capped and what it returns is still opened under the key or ignored.
 ///
-/// Portable apart from the backup flag and the protection class, which exist only on Apple platforms, so its logic and
-/// its adversarial suite ("device-local store files") also run under `swift test` on Linux.
+/// Portable: what differs between platforms is the policy's.
 public struct FileDeviceLocalStore: DeviceLocalStore {
     public static let fileExtension = "wwl"
     /// Above the largest record the session reads (the scan ledger, 48 MiB of plaintext, and its envelope).
@@ -56,25 +55,30 @@ public struct FileDeviceLocalStore: DeviceLocalStore {
     public let components: [String]
     public let directory: URL
     public let maximumRecordLength: Int
+    private let attributes: any FileAttributePolicy
 
     /// The store in `ancestor/components…`. Every component must be a plain name (not empty, `.` or `..`, no `/`);
     /// one that is not is dropped, so the directory can never be outside `ancestor`.
     public init(
-        ancestor: URL, components: [String],
+        ancestor: URL, components: [String], attributes: any FileAttributePolicy,
         maximumRecordLength: Int = FileDeviceLocalStore.defaultMaximumRecordLength
     ) {
         self.ancestor = ancestor.resolvingSymlinksInPath()
         let checked = components.filter { !$0.isEmpty && $0 != "." && $0 != ".." && !$0.contains("/") }
         self.components = checked
         directory = checked.reduce(self.ancestor) { $0.appendingPathComponent($1, isDirectory: true) }
+        self.attributes = attributes
         self.maximumRecordLength = maximumRecordLength
     }
 
     /// The store in `directory`, below its parent as the trusted ancestor.
-    public init(directory: URL, maximumRecordLength: Int = FileDeviceLocalStore.defaultMaximumRecordLength) {
+    public init(
+        directory: URL, attributes: any FileAttributePolicy,
+        maximumRecordLength: Int = FileDeviceLocalStore.defaultMaximumRecordLength
+    ) {
         self.init(
             ancestor: directory.deletingLastPathComponent(), components: [directory.lastPathComponent],
-            maximumRecordLength: maximumRecordLength)
+            attributes: attributes, maximumRecordLength: maximumRecordLength)
     }
 
     /// `<directory>/<UUID>.wwl`. A UUID's canonical string has only hexadecimal digits and dashes, so no name can
@@ -108,15 +112,19 @@ public struct FileDeviceLocalStore: DeviceLocalStore {
     public func write(_ bytes: [UInt8], as name: UUID) async throws {
         guard bytes.count <= maximumRecordLength else { throw DeviceLocalFileError.recordTooLarge(name) }
         try prepareDirectory()
-        var url = fileURL(for: name)
+        let url = fileURL(for: name)
         // A directory planted under the name would make the move fail anyway; say why.
         if try Self.kind(of: url) == .directory { throw DeviceLocalFileError.notARegularFile(name) }
         let temporary = directory.appendingPathComponent(".tmp-\(UUID().uuidString)", isDirectory: false)
-        try Data(bytes).write(to: temporary, options: Self.writingOptions)
+        // The record is announced as well: it is the temporary file, moved, and is created with the same options.
+        _ = attributes.creationOptions(for: url, purpose: .deviceLocal)
+        let options = attributes.creationOptions(for: temporary, purpose: .deviceLocal)
+        try Data(bytes).write(to: temporary, options: options.writing.union(.withoutOverwriting))
         defer { try? FileManager.default.removeItem(at: temporary) }
+        // Before the move, which keeps it: the record is never there without it.
+        try attributes.apply(to: temporary, purpose: .deviceLocal)
         if try Self.kind(of: url) != .missing { try FileManager.default.removeItem(at: url) }
         try FileManager.default.moveItem(at: temporary, to: url)
-        try Self.excludeFromBackup(&url)
     }
 
     public func delete(_ names: [UUID]) async throws {
@@ -159,14 +167,15 @@ public struct FileDeviceLocalStore: DeviceLocalStore {
         return .present
     }
 
-    /// Creates whatever of the path is missing, one component at a time with each checked first (the store's own
-    /// directory owner-only, protected, excluded from backup), and refuses a path with anything but directories on
-    /// it. The permissions and the backup flag are set again each time, in case something changed them. Excluding the
-    /// directory from backup excludes what it holds; each record is marked as well.
+    /// Creates whatever of the path is missing, one component at a time with each checked first, and refuses a path with
+    /// anything but directories on it. Each is created with the policy's attributes, the store's own directory
+    /// owner-only too. That one's permissions and attributes are set again each time, in case something changed them.
+    /// Excluding it from backup excludes what it holds; each record is marked as well. **The directories above it are
+    /// never passed to `apply`**: they hold the vault's database, which belongs in a backup.
     private func prepareDirectory() throws {
         // The ancestor is trusted (the App Group container, or a test's temporary directory): created if missing.
         if try Self.kind(of: ancestor) == .missing {
-            try FileManager.default.createDirectory(at: ancestor, withIntermediateDirectories: true)
+            try attributes.createDirectories(to: ancestor, purpose: .deviceLocal)
         }
         var url = ancestor
         for (index, component) in components.enumerated() {
@@ -176,42 +185,20 @@ public struct FileDeviceLocalStore: DeviceLocalStore {
             case .directory:
                 break
             case .missing:
+                var creation = attributes.creationOptions(for: url, purpose: .deviceLocal).directoryAttributes
+                if isStore { creation[.posixPermissions] = Self.ownerOnly }
                 try FileManager.default.createDirectory(
-                    at: url, withIntermediateDirectories: false,
-                    attributes: isStore ? Self.directoryAttributes : [:])
+                    at: url, withIntermediateDirectories: false, attributes: creation)
                 guard try Self.kind(of: url) == .directory else { throw DeviceLocalFileError.directoryReplaced }
             case .file, .other:
                 throw DeviceLocalFileError.directoryReplaced
             }
         }
-        try FileManager.default.setAttributes([.posixPermissions: NSNumber(value: 0o700)], ofItemAtPath: directory.path)
-        var directoryURL = directory
-        try Self.excludeFromBackup(&directoryURL)
+        try FileManager.default.setAttributes([.posixPermissions: Self.ownerOnly], ofItemAtPath: directory.path)
+        try attributes.apply(to: directory, purpose: .deviceLocal)
     }
 
-    private static var directoryAttributes: [FileAttributeKey: Any] {
-        var attributes: [FileAttributeKey: Any] = [.posixPermissions: NSNumber(value: 0o700)]
-        #if os(iOS) || os(tvOS) || os(watchOS) || os(visionOS)
-            attributes[.protectionKey] = FileProtectionType.completeUntilFirstUserAuthentication
-        #endif
-        return attributes
-    }
-
-    static var writingOptions: Data.WritingOptions {
-        #if os(iOS) || os(tvOS) || os(watchOS) || os(visionOS)
-            return [.withoutOverwriting, .completeFileProtectionUntilFirstUserAuthentication]
-        #else
-            return [.withoutOverwriting]
-        #endif
-    }
-
-    private static func excludeFromBackup(_ url: inout URL) throws {
-        #if canImport(Darwin)
-            var values = URLResourceValues()
-            values.isExcludedFromBackup = true
-            try url.setResourceValues(values)
-        #endif
-    }
+    private static var ownerOnly: NSNumber { NSNumber(value: 0o700) }
 
     enum ItemKind {
         case missing, file, directory, other

@@ -191,8 +191,9 @@ Linux. Treat that portability as a property to keep: `WatchwordSync` reaches key
 `RecordMerger` ports, and the day it imports CryptoKit, milestone 3 becomes Mac-only. `WatchwordKit`'s policies and
 ports are portable too, and so are `WatchwordCrypto`, `WatchwordSharing`, `VaultSession` and `WatchwordAutoFill` through
 swift-crypto (ADR 0006), and `WatchwordCommonServices`, its SQLite stores through `CSQLite` (ADR 0012), so nothing that
-names a store needs a guard. (On Apple platforms its files also take a protection class and a backup flag, which Linux
-does not test.) `WatchwordAppleServices` and its test support are not: every file there but `AppBuild` is guarded
+names a store needs a guard. (The protection class and backup flag its files take on Apple platforms come from the
+`FileAttributePolicy` it is given: Linux tests that it asks, not what a file gets.) `WatchwordAppleServices` and its
+test support are not: every file there but `AppBuild` is guarded
 (`#if canImport(Darwin)`, `canImport(CloudKit)`, ...), so on Linux its suites are absent, not green; a list requires each on
 macOS ("Tests"). Nor is `Apps/` (SwiftUI) portable, so keep views thin and put screen logic in `WatchwordPresentation`,
 which is portable like `WatchwordKit`. `WatchwordHygiene` is wholly portable: it imports `Foundation`, `Crypto`,
@@ -292,12 +293,16 @@ manifest by `assert-no-dependencies.sh`:
 - **`WatchwordCommonServices`** — the services that are the same on every platform: `SQLiteRecordStore` (the App Group
   ciphertext database; `readingExisting:` for the extension), `SQLiteSyncStateStore` (`sync.sqlite`, beside it) and
   `SQLiteSharingStore`; `FileSyncTransport` (a directory, §7.3); `FileDeviceLocalStore` (the `DeviceLocalStore` port's
-  files, §13.8) and `FileSyncStoreMarker` over it. Depends on the core modules whose ports it implements and on
+  files, §13.8) and `FileSyncStoreMarker` over it; and the `FileAttributePolicy` port, which each of them but
+  `FileSyncTransport` takes, with no default, and asks by purpose before it creates a file or directory (§6): never
+  name a protection class or a backup flag here. Depends on the core modules whose ports it implements and on
   `SecureMemory` (`SQLiteConnection`); no core module depends on it, and it depends on no other service module.
 - **`WatchwordAppleServices`** — Apple adapters: `SystemKeychainStore`, `LocalAuthenticationGate`, the Emergency Kit
   PDF, the App Group paths; `URLSessionHTTPClient`
   (hygiene's `HTTPClient`); `CoordinatedFileSyncTransport` with `SyncFolderPresenter` (iCloud Drive, §7.3) and
   `CloudKitTransport` over the `CloudKitDatabase` seam (`SystemCloudKitDatabase` forwards to `CKDatabase`; §7.2);
+  `AppleFileAttributePolicy` (which class and backup flag each purpose gets, §6); `ProductionComposition`, the factory
+  the app gets its services from, and the only maker of that policy;
   `AutoFillServices` (the extension's vault) and `AppBuild`
   (the Keychain service name and version string the app and the extension share). In the package rather than `Apps/` so every CI gate covers
   them. Depends on `WatchwordCommonServices`, `WatchwordKit`, `WatchwordSync`, `WatchwordHygiene` and `SecureMemory`.
@@ -344,11 +349,16 @@ manifest by `assert-no-dependencies.sh`:
   `SimulatedMember` (the reference for the integration's sync pass, §8.8), `SharingHousehold` and `ForgedRecord`, an
   encoder of its own for records the module would never sign; for imports `ZIPFixture` and `DeflateFixture`, which
   build the archives and streams no real writer produces); and the store, sync and transport fixtures that the core's
-  suites share with `WatchwordCommonServicesTests` (`StoreFixtures`, `SyncFixtures`, ...). Test targets only; not a
+  suites share with `WatchwordCommonServicesTests` (`StoreFixtures`, `SyncFixtures`, ...), and
+  `FileCreationAudit` (that every file made was named to the policy first). Test targets only; not a
   product, and no production target may depend on it. It names no service module.
 - **`WatchwordAppleServicesTestSupport`** — the fakes of what `WatchwordAppleServices` talks to, for the two test
   targets that run it: `FakeCloudKitDatabase`, made only through `FakeCloudKitDatabases`, whose `unrecognisedQueries`
   every suite that uses it asserts is empty after each test (its `deinit`). As test-only as `WatchwordTestSupport`.
+- **`WatchwordCommonServicesTestSupport`** — `FileAttributePolicyContract` and `RecordingFileAttributePolicy`, which
+  name the common services as `WatchwordTestSupport` may not. As test-only.
+- **`WatchwordLinuxServices`** — the stand-ins a Linux build's tests use for what only a platform has: so far
+  `NoFileAttributePolicy`, which protects nothing. As test-only: no product, no app and no shipped module may use it.
 
 `docs/02-architecture.md` §15 maps each module to its milestone; §14 describes import and export as built; §7.5
 describes sync as built, §7.6 the vault side (keyring, saves, state, conflict UI), §7.7 vaults, the account's objects
@@ -366,19 +376,20 @@ protection and the screens, Credential Exchange, restoring an archive's vaults a
 
 `docs/adr/0012-platform-ports-and-linux-ci.md` is the decision and its `-guide.md` the exact rules (D1 to D8). The
 Linux CI jobs ("CI", below), SQLite on Linux (D3), and the service modules with the check of what may depend on what
-(D1, slice 4a) are built, as is the record of which implementation runs which contract (D2, slice 4b-1); the Linux
-stand-ins, the ports the services still lack, their contracts and the check of the core's sources are **not built yet**,
+(D1, slice 4a) are built, as are the record of which implementation runs which contract (D2, slice 4b-1) and the
+file attributes with the one factory of production services (slice 4b-2); the Linux stand-ins for the Keychain and the
+network, the ports the services still lack, their contracts and the check of the core's sources are **not built yet**,
 and the pull request that builds each updates this file. These rules bind new code
 now, and a change may not move old code away from them:
 
-- **The core** is every module but the services (`WatchwordCommonServices`, `WatchwordAppleServices`), `SecureMemory`
-  and the test support. It carries no platform conditional: no `#if` but `#if DEBUG` around a test seam, and no
-  `#available`.
+- **The core** is every module but the services (`WatchwordCommonServices`, `WatchwordAppleServices`,
+  `WatchwordLinuxServices`), `SecureMemory` and the test support. It carries no platform conditional: no `#if` but
+  `#if DEBUG` around a test seam, and no `#available`.
 - **The layers**, held in the manifest by `assert-no-dependencies.sh`: a core module depends on core modules,
   `SecureMemory` and swift-crypto alone; `WatchwordCommonServices` on the core and `SecureMemory`;
   `WatchwordAppleServices` on those three; a new regular target is refused until it is put in a layer there. Four
-  targets are for tests alone, `WatchwordTestSupport`, `WatchwordAppleServicesTestSupport`, and two that are named
-  before they exist (`WatchwordLinuxServices`, `WatchwordCommonServicesTestSupport`): no product offers one, no other
+  targets are for tests alone, `WatchwordTestSupport`, `WatchwordCommonServicesTestSupport`,
+  `WatchwordAppleServicesTestSupport` and `WatchwordLinuxServices`: no product offers one, no other
   regular target depends on one, and `yaml-audit.py` refuses each as a product an app links.
 - **Effects only through ports**, passed as parameters or constructor arguments: no container, singleton or global. A
   default argument may supply a system clock, random source or identifier, never a platform service.

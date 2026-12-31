@@ -2,6 +2,7 @@ import Foundation
 import Testing
 import WatchwordCommonServices
 import WatchwordEnvelope
+import WatchwordLinuxServices
 import WatchwordModel
 import WatchwordPresentation
 import WatchwordSharing
@@ -76,7 +77,7 @@ extension AdversarialSharedVaultTests {
     func unpublishedWorkUnderACrowdedDigest() async throws {
         let household = SharedVaultHousehold()
         let url = StateStoreFixtures.temporaryURL()
-        let state = try SQLiteSyncStateStore(url: url)
+        let state = try SQLiteSyncStateStore(url: url, attributes: NoFileAttributePolicy())
         let owner = try await household.account(seed: 29_900)
         let member = try await household.account(seed: 29_917, syncState: state)
         let vaultID = try await owner.session.createVault(name: "Household").id
@@ -157,7 +158,7 @@ extension AdversarialSharedVaultTests {
     fileprivate func lateWriteUnderACrowdedDigest(late write: LateWrite) async throws {
         let household = SharedVaultHousehold()
         let url = StateStoreFixtures.temporaryURL()
-        let state = try SQLiteSyncStateStore(url: url)
+        let state = try SQLiteSyncStateStore(url: url, attributes: NoFileAttributePolicy())
         let owner = try await household.account(seed: 29_950)
         let (demoted, demotedView) = try await household.withheldAccount(seed: 29_967)
         let memberView = WithholdingTransport(base: household.transport)
@@ -226,7 +227,7 @@ extension AdversarialSharedVaultTests {
     func reusedVersionNumberUnderACrowdedDigest() async throws {
         let household = SharedVaultHousehold()
         let url = StateStoreFixtures.temporaryURL()
-        let state = try SQLiteSyncStateStore(url: url)
+        let state = try SQLiteSyncStateStore(url: url, attributes: NoFileAttributePolicy())
         let (owner, ownerView) = try await household.withheldAccount(seed: 30_000)
         let (demoted, demotedView) = try await household.withheldAccount(seed: 30_017)
         let memberView = WithholdingTransport(base: household.transport)
@@ -291,7 +292,7 @@ extension AdversarialSharedVaultTests {
     func revokedDeviceUnderACrowdedDigest(own: Bool) async throws {
         let household = SharedVaultHousehold()
         let url = StateStoreFixtures.temporaryURL()
-        let state = try SQLiteSyncStateStore(url: url)
+        let state = try SQLiteSyncStateStore(url: url, attributes: NoFileAttributePolicy())
         let (owner, ownerView) = try await household.withheldAccount(seed: own ? 30_100 : 30_200)
         let laptop = try await household.account(seed: own ? 30_117 : 30_217)
         let vaultID = try await owner.session.createVault(name: "Household").id
@@ -439,7 +440,7 @@ extension AdversarialSharedVaultTests {
     fileprivate func refusedAtTwoReplays(second: Second) async throws {
         let household = SharedVaultHousehold()
         let url = StateStoreFixtures.temporaryURL()
-        let sqlite = try SQLiteSyncStateStore(url: url)
+        let sqlite = try SQLiteSyncStateStore(url: url, attributes: NoFileAttributePolicy())
         let state = LoadFailingSyncState(base: sqlite, vaultID: SyncFixtures.vault)
         let owner = try await household.account(seed: 30_500)
         let (demoted, demotedView) = try await household.withheldAccount(seed: 30_517)

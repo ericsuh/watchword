@@ -8,8 +8,8 @@ import Foundation
 /// a lock) removes that file's sub-folder; and the whole folder is swept independently of any model's state at launch
 /// before any UI, at every lock and unlock, and at termination, so a copy left by a process that died while the mover
 /// was up (a crash, a force quit, a jetsam kill, a power loss) is gone at the next launch at the latest. What a dead
-/// process leaves until then is the file as written: with a protection class on iOS, none on macOS. The sweep also
-/// removes the `Export-<UUID>` folders the export staged in directly under the temporary directory before this
+/// process leaves until then is the file as written: with a protection class on iOS, none asked for on macOS. The sweep
+/// also removes the `Export-<UUID>` folders the export staged in directly under the temporary directory before this
 /// folder existed (review §Z, Z80).
 public struct StagingFolder: Sendable, Hashable {
     /// The folder's name under the temporary directory.

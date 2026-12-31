@@ -2,6 +2,7 @@ import Foundation
 import Testing
 import WatchwordCommonServices
 import WatchwordEnvelope
+import WatchwordLinuxServices
 import WatchwordStore
 import WatchwordTestSupport
 
@@ -17,7 +18,7 @@ enum StateStoreKind: String, CaseIterable, CustomTestStringConvertible, Sendable
         switch self {
         case .inMemory: return InMemorySyncStateStore()
         case .sqlite:
-            return try SQLiteSyncStateStore(url: StateStoreFixtures.temporaryURL())
+            return try SQLiteSyncStateStore(url: StateStoreFixtures.temporaryURL(), attributes: NoFileAttributePolicy())
         }
     }
 }

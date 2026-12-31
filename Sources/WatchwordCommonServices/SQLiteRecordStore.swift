@@ -20,33 +20,24 @@ public final class SQLiteRecordStore: RecordStore {
     private let connection: SQLiteConnection
     private let isReadOnly: Bool
 
-    /// Opens or creates the store at `url`. On iOS the directory and database files get
-    /// `completeUntilFirstUserAuthentication` protection, so the AutoFill extension can read ciphertext after the
-    /// first unlock since boot; key material is never in this file (§6).
-    public init(url: URL) throws {
-        try FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let url = try Self.resolvingDirectory(of: url)
+    /// Opens or creates the store at `url`. The directory and the database files get `attributes`' protection for the
+    /// vault, the directory before anything is created in it: on iOS a class that lets the AutoFill extension read
+    /// ciphertext after the first unlock since boot; key material is never in this file (§6).
+    public init(url: URL, attributes: any FileAttributePolicy) throws {
+        let url = try VaultDatabaseFiles.prepareDirectory(of: url, attributes: attributes)
         connection = try SQLiteConnection(path: url.path)
         isReadOnly = false
         try migrate()
-        #if os(iOS) || os(watchOS) || os(visionOS)
-            let protection: [FileAttributeKey: Any] = [
-                .protectionKey: FileProtectionType.completeUntilFirstUserAuthentication
-            ]
-            try FileManager.default.setAttributes(protection, ofItemAtPath: url.deletingLastPathComponent().path)
-            for suffix in ["", "-wal", "-shm"] where FileManager.default.fileExists(atPath: url.path + suffix) {
-                try FileManager.default.setAttributes(protection, ofItemAtPath: url.path + suffix)
-            }
-        #endif
+        try VaultDatabaseFiles.protectExistingFiles(of: url, attributes: attributes)
     }
 
     /// Opens the store the app made, for the AutoFill extension (§10): nothing is created or migrated, no write lock
     /// is taken, so the extension opens while the app writes, and every write is refused, here (`readOnly`) and by
     /// the connection. The schema must be exactly this build's, older ones included: only the app migrates, so after
-    /// an update the extension refuses until the app has been opened once.
+    /// an update the extension refuses until the app has been opened once. It takes no `FileAttributePolicy`, because it
+    /// makes nothing of its own: the app's store gave the directory its protection.
     public init(readingExisting url: URL) throws {
-        connection = try SQLiteConnection(readingExisting: Self.resolvingDirectory(of: url).path)
+        connection = try SQLiteConnection(readingExisting: VaultDatabaseFiles.resolvingDirectory(of: url).path)
         isReadOnly = true
         try connection.readTransaction {
             let version = try Self.int(connection.query("PRAGMA user_version").first?.first)
@@ -55,14 +46,6 @@ public final class SQLiteRecordStore: RecordStore {
             }
             try verifySchema()
         }
-    }
-
-    /// `SQLITE_OPEN_NOFOLLOW` refuses a symlink anywhere in the path, and system paths contain some
-    /// (`/var` → `/private/var`). The directory is resolved first; the database file itself must still not be a
-    /// link, which is the case the flag exists for.
-    private static func resolvingDirectory(of url: URL) throws -> URL {
-        URL(fileURLWithPath: try resolvingSymlinks(url.deletingLastPathComponent().path), isDirectory: true)
-            .appendingPathComponent(url.lastPathComponent, isDirectory: false)
     }
 
     /// The exact schema this code creates. Each statement is stored by SQLite verbatim in `sqlite_schema`, which is
@@ -302,8 +285,8 @@ public final class SQLiteRecordStore: RecordStore {
     }
 
     /// The physical path of a directory. `URL.resolvingSymlinksInPath()` cannot be used: it deliberately turns
-    /// `/private/var/…` back into the symlinked `/var/…`. Public for `SQLiteSyncStateStore`, which opens its file
-    /// the same way.
+    /// `/private/var/…` back into the symlinked `/var/…`. Every store's directory goes through it
+    /// (`VaultDatabaseFiles`).
     public static func resolvingSymlinks(_ path: String) throws -> String {
         var pending = Array((path as NSString).pathComponents.dropFirst())
         var resolved: [String] = []

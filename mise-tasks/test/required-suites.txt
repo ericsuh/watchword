@@ -7,8 +7,10 @@
 # (Data, not a task: mise runs only executable files.)
 linux: SecureMemoryTests.SQLiteVersionTests
 darwin: WatchwordAppleServicesTests.AppContainerTests
+darwin: WatchwordAppleServicesTests.AppleFileAttributePolicyTests
 darwin, may skip realCloudKit(): WatchwordAppleServicesTests.CloudKitTransportTests
 darwin: WatchwordAppleServicesTests.CoordinatedFileSyncTransportTests
 darwin: WatchwordAppleServicesTests.EmergencyKitDocumentTests
+darwin: WatchwordAppleServicesTests.ProductionCompositionTests
 darwin, may skip entitled() protectionRenewed() replaceNeverAdds() replacedInPlace() roundTrip(): WatchwordAppleServicesTests.SystemKeychainStoreTests
 darwin: WatchwordAppleServicesTests.URLSessionHTTPClientTests

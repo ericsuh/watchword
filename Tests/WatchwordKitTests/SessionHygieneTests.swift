@@ -794,6 +794,35 @@ struct SessionHygieneTests {
         #expect(try await engine.ledger().entries[item.id] != nil)
     }
 
+    /// ADR 0012, D1: an app gives options, and the composition the services; nothing of either may be lost on the way.
+    @Test("the settings made from an app's options are those options over the services given")
+    func settingsFromOptions() async throws {
+        let userAgent = try #require(HygieneUserAgent(version: "1.0"))
+        let (http, localStore) = (FakeHTTPClient(), InMemoryDeviceLocalStore())
+        let record = UUID()
+        try await localStore.write([1], as: record)
+        let policy = HygienePolicy(oldPasswordAge: 5)
+        let options = HygieneOptions(
+            userAgent: userAgent, policy: policy, scanPolicy: ScanPolicy(fullScanInterval: 12_345),
+            cacheCapacity: 100_000, cacheMaximumBytes: 77)
+        let settings = options.settings(http: http, localStore: localStore)
+        #expect(settings.http as? FakeHTTPClient === http)
+        #expect(try await settings.localStore.read(record) == [1])
+        #expect(settings.userAgent == userAgent)
+        #expect(settings.policy.oldPasswordAge == 5)
+        #expect(settings.scanPolicy == options.scanPolicy)
+        #expect(settings.cacheCapacity == HygieneSettings.maximumCacheCapacity, "the bounds are the settings'")
+        #expect(settings.cacheMaximumBytes == 77)
+
+        // An app that names only its user agent gets what `HygieneSettings` gives by default.
+        let defaults = HygieneOptions(userAgent: userAgent).settings(http: http, localStore: localStore)
+        let expected = HygieneSettings(http: http, userAgent: userAgent, localStore: localStore)
+        #expect(defaults.scanPolicy == expected.scanPolicy)
+        #expect(defaults.policy.oldPasswordAge == expected.policy.oldPasswordAge)
+        #expect(defaults.cacheCapacity == expected.cacheCapacity)
+        #expect(defaults.cacheMaximumBytes == expected.cacheMaximumBytes)
+    }
+
     /// The sealed cache index lists at most `RangeCacheIndex.maximumEntries` prefixes, and one that lists more does not
     /// decode, so the session would read it as empty and leave every range record it named on disk for good. The
     /// capacity a session is configured with can therefore never exceed what the index can hold.

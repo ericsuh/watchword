@@ -122,6 +122,11 @@ let package = Package(
             ]
         ),
 
+        // The services a Linux build uses where neither the core's in-memory ones nor WatchwordCommonServices apply (ADR
+        // 0012, D1): so far the file-attribute policy of a platform that has no attributes to set. For test targets
+        // only: never a product, and no production target may depend on it.
+        .target(name: "WatchwordLinuxServices", dependencies: ["WatchwordCommonServices"]),
+
         // The portable core of the credential provider extension: every decision and every byte it returns, behind a
         // vault port, so the extension itself is an adapter (§9.1; milestone 5). No AuthenticationServices, and not
         // WatchwordKit: `VaultSession` conforms to its `CredentialVault` port, not the other way round. `Crypto` for the
@@ -160,6 +165,14 @@ let package = Package(
             ]
         ),
 
+        // What tests of WatchwordCommonServices share: the contract of the file-attribute port it declares, and the policy
+        // that records what a service asked (ADR 0012, D1). A target of its own because WatchwordTestSupport may not name
+        // that module. As that one, never a product.
+        .target(
+            name: "WatchwordCommonServicesTestSupport",
+            dependencies: ["WatchwordCommonServices", "WatchwordTestSupport", "SecureMemory"]
+        ),
+
         // The fakes of what WatchwordAppleServices talks to, for the test targets that run it (ADR 0012, D7): a target
         // of its own because WatchwordTestSupport may not name a service module. As that one, never a product.
         .target(
@@ -185,14 +198,15 @@ let package = Package(
         .testTarget(
             name: "WatchwordStoreTests",
             dependencies: [
-                "WatchwordStore", "WatchwordCommonServices", "WatchwordEnvelope", "WatchwordTestSupport",
+                "WatchwordStore", "WatchwordCommonServices", "WatchwordLinuxServices", "WatchwordEnvelope",
+                "WatchwordTestSupport",
             ]
         ),
         .testTarget(
             name: "WatchwordSyncTests",
             dependencies: [
                 "WatchwordSync", "WatchwordModel", "WatchwordStore", "WatchwordEnvelope", "WatchwordKit",
-                "WatchwordCommonServices", "SecureMemory", "WatchwordTestSupport",
+                "WatchwordCommonServices", "WatchwordLinuxServices", "SecureMemory", "WatchwordTestSupport",
             ]
         ),
         .testTarget(
@@ -201,7 +215,7 @@ let package = Package(
                 "WatchwordKit", "WatchwordModel", "WatchwordMatching", "WatchwordStore", "WatchwordCrypto",
                 "WatchwordEnvelope", "WatchwordSync", "WatchwordSharing", "SecureMemory", "WatchwordTestSupport",
                 "WatchwordAutoFill", "WatchwordHygiene", "WatchwordInterchange", "WatchwordPresentation",
-                "WatchwordCommonServices",
+                "WatchwordCommonServices", "WatchwordLinuxServices",
             ]
         ),
         .testTarget(
@@ -227,8 +241,15 @@ let package = Package(
         .testTarget(
             name: "WatchwordCommonServicesTests",
             dependencies: [
-                "WatchwordCommonServices", "WatchwordStore", "WatchwordSync", "WatchwordEnvelope", "WatchwordKit",
-                "SecureMemory", "WatchwordTestSupport",
+                "WatchwordCommonServices", "WatchwordLinuxServices", "WatchwordStore", "WatchwordSync",
+                "WatchwordEnvelope", "WatchwordKit", "SecureMemory", "WatchwordTestSupport",
+                "WatchwordCommonServicesTestSupport",
+            ]
+        ),
+        .testTarget(
+            name: "WatchwordLinuxServicesTests",
+            dependencies: [
+                "WatchwordLinuxServices", "WatchwordCommonServices", "WatchwordCommonServicesTestSupport",
             ]
         ),
         .testTarget(
@@ -236,7 +257,7 @@ let package = Package(
             dependencies: [
                 "WatchwordAppleServices", "WatchwordCommonServices", "WatchwordKit", "WatchwordSync",
                 "WatchwordHygiene", "WatchwordModel", "SecureMemory", "WatchwordTestSupport",
-                "WatchwordAppleServicesTestSupport",
+                "WatchwordCommonServicesTestSupport", "WatchwordAppleServicesTestSupport",
             ]
         ),
 
@@ -261,8 +282,8 @@ let package = Package(
             dependencies: [
                 "WatchwordMatching", "WatchwordGenerator", "WatchwordEnvelope", "WatchwordModel", "WatchwordCrypto",
                 "SecureMemory", "WatchwordStore", "WatchwordSync", "WatchwordSharing", "WatchwordKit",
-                "WatchwordCommonServices", "WatchwordAppleServices", "WatchwordAutoFill", "WatchwordHygiene",
-                "WatchwordInterchange", "WatchwordPresentation", "WatchwordTestSupport",
+                "WatchwordCommonServices", "WatchwordAppleServices", "WatchwordLinuxServices", "WatchwordAutoFill",
+                "WatchwordHygiene", "WatchwordInterchange", "WatchwordPresentation", "WatchwordTestSupport",
                 "WatchwordAppleServicesTestSupport", crypto,
             ]
         ),

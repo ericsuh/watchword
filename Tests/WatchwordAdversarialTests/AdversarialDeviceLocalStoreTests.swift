@@ -2,6 +2,7 @@ import Foundation
 import Testing
 import WatchwordCommonServices
 import WatchwordKit
+import WatchwordLinuxServices
 
 /// The device-local file store against someone who can write its directory (docs/02-architecture.md §13.8).
 ///
@@ -20,7 +21,7 @@ struct AdversarialDeviceLocalStoreTests {
         let directory = base.appendingPathComponent("DeviceLocal", isDirectory: true)
         let outside = base.appendingPathComponent("outside", isDirectory: true)
         try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
-        return (FileDeviceLocalStore(directory: directory), directory, outside)
+        return (FileDeviceLocalStore(directory: directory, attributes: NoFileAttributePolicy()), directory, outside)
     }
 
     /// A8 links a record's name to a file elsewhere (say, another app's data or the Keychain's database path): the
@@ -147,7 +148,9 @@ struct AdversarialDeviceLocalStoreTests {
         let container = base.appendingPathComponent("container", isDirectory: true)
         try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: container, withIntermediateDirectories: true)
-        let store = FileDeviceLocalStore(ancestor: container, components: ["Library", "Watchword", "DeviceLocal"])
+        let store = FileDeviceLocalStore(
+            ancestor: container, components: ["Library", "Watchword", "DeviceLocal"],
+            attributes: NoFileAttributePolicy())
         try FileManager.default.createSymbolicLink(
             at: container.appendingPathComponent("Library"), withDestinationURL: outside)
 

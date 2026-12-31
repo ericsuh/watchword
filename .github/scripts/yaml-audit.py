@@ -439,6 +439,10 @@ TEST_ONLY = {
     "WatchwordTestSupport", "WatchwordLinuxServices", "WatchwordCommonServicesTestSupport",
     "WatchwordAppleServicesTestSupport",
 }
+# A product no target of the spec may link: the services that take a file-attribute policy. The apps get them, with the
+# Apple policy, from WatchwordAppleServices' ProductionComposition, so none builds a store that protects nothing.
+# Linking is half of it: that no file in Apps/ imports the module is in Tests/ScriptTests/test_dependency_tripwire.py.
+COMPOSED_ONLY = "WatchwordCommonServices"
 
 
 def switched_on(value):
@@ -562,6 +566,11 @@ class SpecAudit:
                         f"{here}.product `{product}` is not a product an app may link (SecureMemory or a Watchword "
                         "module; never swift-crypto's own products, and never a test-only one: "
                         f"{', '.join(sorted(TEST_ONLY))})"
+                    )
+                elif product == COMPOSED_ONLY:
+                    self.problem(
+                        f"{here}.product `{product}` is not a product an app may link: its services come from "
+                        "WatchwordAppleServices' ProductionComposition (docs/02-architecture.md §6)"
                     )
             else:
                 self.problem(
