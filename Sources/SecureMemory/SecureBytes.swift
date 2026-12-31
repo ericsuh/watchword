@@ -115,6 +115,18 @@ public final class SecureBytes: @unchecked Sendable {
         source.resetBytes(in: source.startIndex..<source.endIndex)
     }
 
+    /// `init(wiping:)` for a buffer an API wrote into, a reference type: the bytes are copied out without a bridge to
+    /// `Data`, and the zeros are written through the object itself, which keeps its length, so whoever kept a reference
+    /// to it sees them (as in `withMutableDataCopy`). Room the buffer has beyond its length is not reached.
+    public convenience init(wiping source: NSMutableData) {
+        self.init(count: source.length)
+        unsafe (initializeStorage { destination in
+            unsafe (destination.copyMemory(
+                from: UnsafeRawBufferPointer(start: source.bytes, count: source.length)))
+        })
+        source.resetBytes(in: NSRange(location: 0, length: source.length))
+    }
+
     /// `count` bytes drawn straight into protected storage, with no intermediate array.
     ///
     /// Production passes `SystemRandomNumberGenerator`; tests pass a seeded generator (CLAUDE.md, "Randomness is

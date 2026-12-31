@@ -87,7 +87,7 @@ final class AppModel {
 
     init(environment: AppEnvironment) {
         lockSignal = LockSignal()
-        staging = StagingSweeper(locks: lockSignal)
+        staging = StagingSweeper(staging: AppEnvironment.stagingFiles, locks: lockSignal)
         switch environment {
         case .ready(let session):
             self.session = session

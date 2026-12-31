@@ -325,9 +325,9 @@ rule of its own. The store holds full item records only, and the extension's fir
   |---|---|---|---|
   | `vault` | `completeUntilFirstUserAuthentication` | yes | the SQLite stores: their directory and database files |
   | `deviceLocal` | `completeUntilFirstUserAuthentication` | no | `FileDeviceLocalStore`, and `FileSyncStoreMarker` over it |
-  | `export` | `completeUnlessOpen` | yes | nothing yet: the staging folder's files are still the app's (§14.1) |
-  | `emergencyKit` | `complete` | yes | nothing yet, likewise |
-  | `stagingFolder` | none | no | nothing yet, likewise |
+  | `export` | `completeUnlessOpen` | yes, but its folder is not | `FileStagingFiles`, for an exported file (§14.1) |
+  | `emergencyKit` | `complete` | yes, but its folder is not | `FileStagingFiles`, for the Emergency Kit's PDF |
+  | `stagingFolder` | none | no | `FileStagingFiles`: the staging folder, and the sub-folder of each file |
 
   On a Mac the policy asks for no class, and the table's backup column holds there too. What a file there
   reports was measured on the CI runner alone (macOS 27, an Apple silicon virtual machine), in the temporary directory
@@ -342,7 +342,9 @@ rule of its own. The store holds full item records only, and the extension's fir
   is open, the class is set again on the database, `-wal` and `-shm` where they are there, for one an earlier build made
   (a `-journal` is gone by then). The extension's store (`readingExisting:`) creates no file and no directory of its own
   and sets nothing: a `-wal` or `-shm` its connection makes is in the directory the app gave the class. A device-local
-  record is marked as excluded from backup under its temporary name, before the move that gives it its own. Of the
+  record is marked as excluded from backup under its temporary name, before the move that gives it its own. The staging
+  folder and each sub-folder are marked while they are empty; the file staged there gets its class from its creation
+  alone, and nothing sets it again. Of the
   directories above the device-local store, those it has to create get the class and stay in backups, since the vault's
   database lives there. No test reads a class back from a file, since the runner's Mac reports the same one for all:
   `docs/manual-tests/file-protection.md` does, on a device.
@@ -5161,8 +5163,8 @@ The app does it so (`ExportModel`, `ExportView`). The session returns the file i
 (`PlaintextExport.bytes` is `SecureBytes`, the exporter's array moved out of its result and wiped while it was the only
 reference to its buffer; review §Z, Z83), and the model keeps that until the person saves. It is then written by the
 app itself, one copy made straight from protected storage and wiped once written, into the **staging folder**
-(`StagingFolder`: one fixed, backup-excluded folder, `<temporary directory>/Watchword Staging/`, with a sub-folder per
-file), with `.completeFileProtectionUnlessOpen` on iOS, and handed to the system's file mover, which moves the file
+(`StagingFiles`: one fixed, backup-excluded folder, `<temporary directory>/Watchword Staging/`, with a sub-folder per
+file), with the class of an `export` (§6), and handed to the system's file mover, which moves the file
 where the person chooses. The staged copy is removed when the mover is done, on cancel, when the screen closes and at
 every lock; and the whole folder is swept independently of any model's state at launch (before the session is built,
 and at the first window's start only: a second window must not delete the file another window's mover is presenting,
@@ -5184,6 +5186,27 @@ says not to pick a synced one. The screen models also drop the export's bytes, t
 every lock, from `VaultSession.lockEvents()` rather than from views going away (review of the account screens, findings
 5 and 6).
 
+**The rule for a staged file** (`StagingFiles`, a port of the core's, and `FileStagingFiles`; ADR 0012, D1). It exists
+only as this says, on every path:
+
+- *It is created, never opened.* The folder is a real directory of the app's own or is made again; the sub-folder is
+  created without intermediates and the file exclusively, so whatever was planted at either path makes the call throw
+  and nothing is written through a link (`writeExclusively`, the one write).
+- *It is never less protected than its purpose says, not for a moment.* The screen model names a purpose, `export` or
+  `emergencyKit`, never a class. Each directory and the file are named to the `FileAttributePolicy` before they exist
+  (§6), and the sub-folder is out of backups before the file is in it. An attribute that cannot be set makes the call
+  throw.
+- *A failure is heard and leaves nothing.* Preparing the folder, drawing the PDF, creating or writing the file: each
+  error reaches the screen, which says that nothing was saved, and the sub-folder goes with what was written of the
+  file. The export's bytes stay for another try; the PDF is drawn again.
+- *It goes at the first of these*: the mover is done, was cancelled, or its screen closed (`remove`, that file alone);
+  a lock, an unlock, termination, or the next launch's first window (`sweep`, everything). A sweep is by the folder's
+  fixed name, so it needs nothing that a dead process knew. Removal is best effort, as the next sweep is behind it.
+- *Its bytes are borrowed.* The implementation reads them once and keeps no reference; whoever made them wipes them
+  when done, an export at `discardFile`, the PDF as soon as `stage` has returned or thrown.
+
+`StagingFilesContract` holds every implementation to it, and "Adversarial: staging files" runs what faces A8.
+
 The plaintext exporters leave out only the person's own trash (`Item.isTrashedByPerson`, `trashedItemOmitted`); an
 item sync left in the trash is nobody's discard and is written as a live item, with `syncTrashExported`, since the
 report is what a person moving away reads before deleting this copy (review §Z, Z87; X4 for restore).
@@ -5195,14 +5218,17 @@ Z86). `unconfirmedEmergencyKit()` shows the kit the person has not yet confirmed
 only while the account records no confirmation and the session's keys were opened with the password (creation,
 enrolment, a password unlock); otherwise `accountPasswordRequired`, and the vault opens. `EmergencyKitModel` asks for
 the password from Settings, and offers the confirmation there while the account records none, so a person who only
-quick-unlocks can still confirm the kit (review finding Z131); and writes the PDF (`EmergencyKitDocument.write`, which zeroes its rendered buffer) into the staging folder
-with `.completeFileProtection` on iOS, for the file mover; the staged copy goes like an export's, and nothing holds
-the PDF in a view's state. The kit and the screen say to print it or keep it on a device of one's own, never in a
-synced folder (`EmergencyKitText.storageWarning`): saved beside the vault's ciphertext and archives, it would leave
-the password as the only barrier against A1 (ADR 0008). Core Graphics and Core Text keep copies of their own while
-drawing, which nothing here can wipe (review §Z, Z84). A lock can land after the session's last epoch check and
-reach the screen model before the call returns there; `EmergencyKitModel` and `ExportModel` count the locks they
-hear and keep nothing from a call a lock overtook (the export's bytes are wiped; review finding Z127).
+quick-unlocks can still confirm the kit (review finding Z131); and stages the PDF as an `emergencyKit` (`complete`
+on iOS, §6) for the file mover. `EmergencyKitDocument.pdf(for:)` hands the page over in `SecureBytes`, having zeroed the
+buffer it was drawn into in the object itself (`SecureBytes(wiping: NSMutableData)`), and the model zeroises that; the
+staged copy goes like an export's, and nothing holds the PDF in a view's state. The kit and the screen say to print it
+or keep it on a device of one's own, never in a synced folder (`EmergencyKitText.storageWarning`): saved beside the
+vault's ciphertext and archives, it would leave the password as the only barrier against A1 (ADR 0008). Core Graphics,
+Core Text and Core Image keep copies of their own while drawing, the kit's Secret Key and setup code are `String`s, and
+the system keeps what it likes of a written file: nothing here can wipe those (review §Z, Z84). A lock can land after
+the session's last epoch check and reach the screen model before the call returns there; `EmergencyKitModel` and
+`ExportModel` count the locks they hear and keep nothing from a call a lock overtook (the export's bytes are wiped;
+review finding Z127).
 
 **The encrypted Watchword archive (PRD F8.4; ADR 0008).** A versioned, portable, whole-account backup that only
 Watchword reads, made of the vault's own envelope format (`AccountArchive` in `WatchwordCrypto`):
@@ -5352,6 +5378,7 @@ Package.swift (SwiftPM, tools 6.2, Swift 6 language mode)
                                 FileSyncStoreMarker                                 [milestone 3]
                                 SQLiteSharingStore                                  [milestone 4]
                                 FileDeviceLocalStore                                [milestone 6]
+                                FileStagingFiles (§14.1)                            [milestone 7]
                                 the FileAttributePolicy port (§6)                   [ADR 0012]
   Sources/WatchwordAppleServices
                                 Apple adapters: SystemKeychainStore,
@@ -5381,10 +5408,11 @@ from `WatchwordModel` to `WatchwordPresentation`, which depends on no service (t
 a port are the ADR guide's "Gaps in the tree today"); the service modules over it, `WatchwordAppleServices` over
 `WatchwordCommonServices`, and beside it, for tests alone, `WatchwordLinuxServices`; and `Apps/`. `SecureMemory` is
 under all of them, and the test support is in no product. `assert-no-dependencies.sh` holds the manifest to it
-(`07-supply-chain.md` §2). The two transport ports and the file-attribute port have a shared contract that every
-implementation is tested against, or is listed with the reason it is not (`mise-tasks/test/contract-runs.txt`). The apps
-get their production services from one factory, `ProductionComposition`, and make none themselves. Still to come from
-that decision: the Linux stand-ins for the Keychain and the network, and the other ports' contracts.
+(`07-supply-chain.md` §2). The two transport ports, the file-attribute port and the staging port have a shared contract
+that every implementation is tested against, or is listed with the reason it is not
+(`mise-tasks/test/contract-runs.txt`). The apps get their production services from one factory, `ProductionComposition`,
+and make none themselves. Still to come from that decision: the Linux stand-ins for the Keychain and the network, and
+the other ports' contracts.
 
 Ports (protocols) injected into the core: milestone 2 has `RecordStore`, `KeychainStore`, `BiometricGate` and
 `WallClock`; randomness is an injected `RandomNumberGenerator`. The device registry adds
@@ -5702,7 +5730,9 @@ seam, faked in the tests). The portable ones are in `WatchwordCommonServices`: `
 contract is `SyncTransportContract` in `WatchwordTestSupport`, run against every transport but two test doubles, as
 `BandTransportContract` is for the band transports. The services have a port of their own, `FileAttributePolicy` (§6),
 declared in `WatchwordCommonServices`: `AppleFileAttributePolicy`, and for tests `NoFileAttributePolicy` in
-`WatchwordLinuxServices`, with `FileAttributePolicyContract` in `WatchwordCommonServicesTestSupport`. `test` fails if a
+`WatchwordLinuxServices`, with `FileAttributePolicyContract` in `WatchwordCommonServicesTestSupport`. The screens' port
+is `StagingFiles` (§14.1) in `WatchwordPresentation`, with `FileStagingFiles` in `WatchwordCommonServices` and
+`StagingFilesContract` in `WatchwordTestSupport`. `test` fails if a
 run stops happening or an implementation is not listed (`mise-tasks/test/contract-runs.txt`).
 
 Milestone 4 adds `KeyBundleDirectory` and `VerifiedContactStore` (§8.4), each with an in-memory implementation in

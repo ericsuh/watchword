@@ -39,11 +39,13 @@ public protocol FileCreationAudit: Sendable {
 extension FileCreationAudit {
     /// What breaks the rule under `root`, where everything but `existing` (paths below it) was created by the service.
     ///
+    /// - Parameter directories: The purpose of each directory, where it is another than the files'.
     /// - Parameter database: The name of a SQLite database. SQLite creates it, `-wal`, `-shm` and `-journal` itself, so
     ///   each may stand under its directory's announcement, made while the directory did not hold it yet. By these names
     ///   only.
     public func violations(
-        under root: URL, purpose: String, existing: Set<String> = [], database: String? = nil
+        under root: URL, purpose: String, directories: String? = nil, existing: Set<String> = [],
+        database: String? = nil
     ) throws -> [String] {
         let everything = try FileManager.default.subpathsOfDirectory(atPath: root.path)
         let created = Set(everything).subtracting(existing).sorted()
@@ -51,7 +53,8 @@ extension FileCreationAudit {
         if created.isEmpty { found.append("nothing was created under \(root.path)") }
         for name in created {
             let path = FileAnnouncement.comparable(root.appendingPathComponent(name).path)
-            let own = announcements.filter { $0.path == path && $0.purpose == purpose }
+            let expected = try Self.isDirectory(path) ? directories ?? purpose : purpose
+            let own = announcements.filter { $0.path == path && $0.purpose == expected }
             if own.contains(where: { !$0.wasThere }) { continue }
             let file = (path as NSString).lastPathComponent
             let directory = (path as NSString).deletingLastPathComponent
@@ -62,11 +65,15 @@ extension FileCreationAudit {
             {
                 continue
             }
-            found.append("\(name) existed before it was announced for \(purpose)")
+            found.append("\(name) existed before it was announced for \(expected)")
         }
-        for other in announcements where other.purpose != purpose {
+        for other in announcements where other.purpose != purpose && other.purpose != directories {
             found.append("\(other.path) was announced for \(other.purpose), not \(purpose)")
         }
         return found
+    }
+
+    private static func isDirectory(_ path: String) throws -> Bool {
+        try FileManager.default.attributesOfItem(atPath: path)[.type] as? FileAttributeType == .typeDirectory
     }
 }

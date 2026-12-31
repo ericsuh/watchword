@@ -14,29 +14,30 @@
     /// Renders the Emergency Kit as a one-page PDF (PRD F5.1, F10.2), with Core Graphics and Core Text so the same code
     /// runs on iOS and macOS.
     ///
-    /// `write(_:to:options:)` is what the app uses: it renders the page into memory, writes it to the file it is given
-    /// (the app passes one in its swept staging folder, with complete file protection on iOS, and hands that file to
-    /// the system's file mover; `EmergencyKitModel`) and then zeroes the rendered buffer. The Secret Key therefore
-    /// *does* land in the app's temporary directory, for as long as the mover is up and no longer than the next
-    /// launch: earlier wording here said it never did, which was not true of the file exporter either (review §G C2,
-    /// §Z Z84). Core Graphics and Core Text keep copies of their own while drawing, which nothing here can wipe. The
-    /// document metadata carries only a title; the Secret Key appears in the page content and the QR code, nowhere
-    /// else. The page also says not to keep the file in a synced folder (`EmergencyKitText.storageWarning`).
+    /// It hands the page over in zeroising memory and wipes what the page was drawn into. `EmergencyKitModel` stages
+    /// those bytes for the system's file mover and wipes them. The Secret Key therefore *does* land in the app's
+    /// temporary directory, for as long as the mover is up and no longer than the next launch (review §G C2, §Z Z84).
+    /// What nothing here can wipe: the kit's own `String`s, and the copies Core Graphics, Core Text and Core Image keep
+    /// while drawing. The document metadata carries only a title; the Secret Key appears in the page content and the QR
+    /// code, nowhere else. The page also says not to keep the file in a synced folder
+    /// (`EmergencyKitText.storageWarning`).
     public enum EmergencyKitDocument {
         /// US Letter in points; also prints within A4's printable area.
         static let pageSize = CGSize(width: 612, height: 792)
         static let margin: CGFloat = 54
 
-        /// The kit as PDF bytes (for tests and previews; the app writes with `write(_:to:options:)`).
-        public static func pdf(for kit: EmergencyKit) throws -> Data {
-            try render(kit) as Data
+        /// The kit as PDF bytes, which the caller wipes.
+        public static func pdf(for kit: EmergencyKit) throws -> SecureBytes {
+            try pdf(for: kit, observingBuffer: { _ in })
         }
 
-        /// Renders the kit and writes it to `url` with `options`, then zeroes the rendered buffer.
-        public static func write(_ kit: EmergencyKit, to url: URL, options: Data.WritingOptions) throws {
+        /// The same, with a look at the buffer the page was drawn into before it is wiped, for the test that it is.
+        package static func pdf(
+            for kit: EmergencyKit, observingBuffer observe: (NSMutableData) -> Void
+        ) throws -> SecureBytes {
             let data = try render(kit)
-            defer { data.resetBytes(in: NSRange(location: 0, length: data.length)) }
-            try data.write(to: url, options: options)
+            observe(data)
+            return SecureBytes(wiping: data)
         }
 
         /// What the rendered PDF is given room for up front, so that it does not grow by reallocation, which would free
@@ -45,6 +46,8 @@
         static let renderCapacity = 1 << 20
 
         private static func render(_ kit: EmergencyKit) throws -> NSMutableData {
+            // First, since it can fail: past the context nothing does, so no page is left half drawn and unwiped.
+            let qr = try qrCode(kit.setupCode)
             let data = NSMutableData(capacity: renderCapacity) ?? NSMutableData()
             let mediaBox = CGRect(origin: .zero, size: pageSize)
             let info = [kCGPDFContextTitle as String: EmergencyKitText.title] as CFDictionary
@@ -71,7 +74,6 @@
             top -= 50
 
             let qrSide: CGFloat = 170
-            let qr = try qrCode(kit.setupCode)
             context.interpolationQuality = .none
             context.draw(qr, in: CGRect(x: margin, y: top - qrSide, width: qrSide, height: qrSide))
             _ = draw(

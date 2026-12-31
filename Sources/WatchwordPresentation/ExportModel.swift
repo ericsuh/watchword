@@ -43,7 +43,7 @@ public enum ExportKind: String, Hashable, Sendable, CaseIterable, Identifiable {
 }
 
 /// A finished export, as the screen shows it. The bytes stay in the model, in zeroising memory, until
-/// `ExportModel.stage` writes them into the `StagingFolder` for the system's file mover, and go at `discardFile`.
+/// `ExportModel.stage` writes them into the staging folder for the system's file mover, and go at `discardFile`.
 public struct ExportFile: Hashable, Sendable {
     /// One export: a new one is a new file even with the same report.
     public let id: UUID
@@ -80,14 +80,14 @@ public final class ExportModel: LockSensitive {
     private let context: ScreenContext
     private let now: @Sendable () -> Date
     /// Where a file is written for the file mover; swept whole at launch, lock, unlock and termination (Z80).
-    public let staging: StagingFolder
+    public let staging: any StagingFiles
     /// The file's bytes: plaintext for every format but the archive. Zeroised by `discardFile`.
     private var contents: SecureBytes?
     /// Where `stage` wrote them, until the file mover has taken them or the export is dropped.
     private var stagedFile: URL?
 
     public init(
-        context: ScreenContext, staging: StagingFolder = .standard, now: @escaping @Sendable () -> Date = { Date() }
+        context: ScreenContext, staging: any StagingFiles, now: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.context = context
         self.staging = staging
@@ -187,20 +187,14 @@ public final class ExportModel: LockSensitive {
         }
     }
 
-    /// Writes the file into a folder of its own in `staging`, with `options` (on iOS the app passes
-    /// `.completeFileProtectionUnlessOpen`, so the file is never readable at rest while the device is locked), for the
-    /// system's file mover to take where the person chooses. Returns the file's URL. The staged copy is removed by
-    /// `finishSaving` or `discardFile`, whichever comes first (PRD F8.4; review of the account screens, finding 5),
-    /// and with the whole folder at the next launch, lock, unlock or termination if the process lives that long (Z80).
-    public func stage(options: Data.WritingOptions) throws -> URL {
+    /// Stages the file, for the system's file mover to take where the person chooses, and returns its URL. The staged
+    /// copy is removed by `finishSaving` or `discardFile`, whichever comes first (PRD F8.4; review of the account
+    /// screens, finding 5), and with the whole folder at the next launch, lock, unlock or termination if the process
+    /// lives that long (Z80). The bytes stay here until then: a save that was cancelled can be asked for again.
+    public func stage() throws -> URL {
         guard let contents, let file else { throw CocoaError(.fileNoSuchFile) }
         removeStagedCopy()
-        let url = try staging.stage(named: file.filename) { url in
-            // One copy, straight from protected storage, wiped once written (Z83).
-            var data = Data(contents)
-            defer { data.resetBytes(in: data.startIndex..<data.endIndex) }
-            try data.write(to: url, options: options.union(.withoutOverwriting))
-        }
+        let url = try staging.stage(contents, purpose: .export, named: file.filename)
         stagedFile = url
         return url
     }

@@ -45,6 +45,13 @@
 #    type inferred, is not found: a tripwire, not a proof. A new line that names a hook gets an entry in `hook_lines`
 #    in the same change; a new hook, an entry in `test_hooks`. `dropKeys` and the other `package` members are
 #    production code shared between modules, not hooks.
+#    Two are the reverse, a step of production that a test has to call by itself: `writeExclusively` (the one write of a
+#    staged file, FileStagingFiles) and `observingBuffer` (the Emergency Kit's page handed out before it is wiped).
+#    Since the tests call them directly, no test would miss them where production stopped calling them, so those calls
+#    are in `required_lines` too: each has to be there as many times as that list has it, not at most that.
+#    The other lines of that list name no hook. They are where a file is created with what the file-attribute policy
+#    answered, its data-protection class above all (docs/02-architecture.md §6). No test on Linux or a CI runner's Mac
+#    can tell a file created without it, so that the class is asked for and handed to the write is held by the text.
 #
 # 7. No test cancels itself, by `Test.cancel` or by cancelling its own task (`withUnsafeCurrentTask`): the xUnit files
 #    call such a test passed, and they are how `test` knows that a required suite ran. An alias of `Test`, or another way
@@ -174,6 +181,8 @@ test_hooks=(
   'MemberKeyCheck.unchecked|\.[[:space:]]*`?unchecked`?([^A-Za-z0-9_]|$)'
   'MemberKeyCheck.unchecked|(^|[^@A-Za-z0-9_.`])`?unchecked`?[[:space:]]*\('
   'MemberKeyCheck.init|(^|[^A-Za-z0-9_])MemberKeyCheck[[:space:]]*(\(|\.[[:space:]]*`?init([^A-Za-z0-9_]|$))'
+  'writeExclusively|(^|[^A-Za-z0-9_])writeExclusively([^A-Za-z0-9_]|$)'
+  'observingBuffer|(^|[^A-Za-z0-9_])observingBuffer([^A-Za-z0-9_]|$)'
 )
 # A file, then a line of it (leading white space removed) that may name a hook: where each is defined or applied, as
 # many times as it may appear there.
@@ -190,6 +199,21 @@ hook_lines=(
   'Sources/WatchwordSharing/MemberKeyCheck.swift|package static func unchecked(in ledger: MembershipLedger) -> MemberKeyCheck {'
   'Sources/WatchwordSharing/MemberKeyCheck.swift|MemberKeyCheck(vaultID: ledger.vaultID, head: ledger.state.hash, substituted: [], unverified: [])'
   'Sources/WatchwordSharing/MemberKeyCheck.swift|return MemberKeyCheck('
+  'Sources/WatchwordCommonServices/FileStagingFiles.swift|try writeExclusively(contents, to: file, purpose: purpose)'
+  'Sources/WatchwordCommonServices/FileStagingFiles.swift|package func writeExclusively(_ contents: SecureBytes, to url: URL, purpose: StagingPurpose) throws {'
+  'Sources/WatchwordAppleServices/EmergencyKitDocument.swift|try pdf(for: kit, observingBuffer: { _ in })'
+  'Sources/WatchwordAppleServices/EmergencyKitDocument.swift|for kit: EmergencyKit, observingBuffer observe: (NSMutableData) -> Void'
+)
+# Lines that production cannot do without and whose loss, or whose answer's loss, no test would see, listed as many
+# times as each is there: a hook's production call, which a test makes for itself, and the creation of a file with its
+# data-protection class. What happens around them this does not see.
+required_lines=(
+  'Sources/WatchwordCommonServices/FileStagingFiles.swift|try writeExclusively(contents, to: file, purpose: purpose)'
+  'Sources/WatchwordAppleServices/EmergencyKitDocument.swift|try pdf(for: kit, observingBuffer: { _ in })'
+  'Sources/WatchwordCommonServices/FileStagingFiles.swift|let options = attributes.creationOptions(for: url, purpose: Self.filePurpose(purpose)).writing'
+  'Sources/WatchwordCommonServices/FileStagingFiles.swift|try contents.withMutableDataCopy { try $0.write(to: url, options: options.union(.withoutOverwriting)) }'
+  'Sources/WatchwordCommonServices/FileDeviceLocalStore.swift|let options = attributes.creationOptions(for: temporary, purpose: .deviceLocal)'
+  'Sources/WatchwordCommonServices/FileDeviceLocalStore.swift|try Data(bytes).write(to: temporary, options: options.writing.union(.withoutOverwriting))'
 )
 allowed_hook_lines=$(printf '%s\n' "${hook_lines[@]}")
 for entry in "${test_hooks[@]}"; do
@@ -205,6 +229,18 @@ for entry in "${test_hooks[@]}"; do
       if (++seen[key] > allowed[key] + 0) print
     }' || true)
   [ -z "$hooks" ] || report "A test hook ($name) named outside the lines that define or apply it and Sources/WatchwordTestSupport (tests only):" "$hooks"
+done
+for entry in "${required_lines[@]}"; do
+  file=${entry%%|*}
+  line=${entry#*|}
+  listed_times=$(printf '%s\n' "${required_lines[@]}" | grep -cxF -- "$entry" || true)
+  times=$(code_lines . | FILE="$file" LINE="$line" awk '
+    index($0, ENVIRON["FILE"] ":") == 1 {
+      text = $0; sub(/^[^:]*:[0-9]+:/, "", text); sub(/^[ \t]+/, "", text)
+      if (text == ENVIRON["LINE"]) times++
+    }
+    END { print times + 0 }')
+  [ "$times" -eq "$listed_times" ] || report "Production has to have this line, $listed_times time(s), and has it $times time(s); no test would miss it (required_lines):" "$file: $line"
 done
 
 if [ -d Fuzz ]; then

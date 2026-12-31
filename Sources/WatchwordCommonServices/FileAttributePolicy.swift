@@ -33,11 +33,12 @@ public struct FileCreationOptions {
 /// the core, which never calls it (ADR 0012, D1). `FileAttributePolicyContract` says what an implementation owes.
 ///
 /// **A service asks before it creates.** It calls `creationOptions` for each file and directory it is about to create,
-/// creates it with what comes back, and calls `apply` once it exists. A file another library creates (SQLite's) cannot
-/// be asked for by itself: its directory is, before the library starts, and it inherits the class. So nothing exists
-/// without its class, not even for a moment. Every service that keeps files on this device takes its policy as a
-/// required argument: a default would let one be built that protects nothing. `FileSyncTransport` takes none: its
-/// directory is the shared log, whose objects are sealed and signed, and other devices write there too.
+/// creates it with what comes back, and calls `apply` once it exists (but for a staged file, whose folder carries the
+/// backup flag). A file another library creates (SQLite's) cannot be asked for by itself: its directory is, before the
+/// library starts, and it inherits the class. So nothing exists without its class, not even for a moment. Every service
+/// that keeps files on this device takes its policy as a required argument: a default would let one be built that
+/// protects nothing. `FileSyncTransport` takes none: its directory is the shared log, whose objects are sealed and
+/// signed, and other devices write there too.
 public protocol FileAttributePolicy: Sendable {
     /// Announces `url`, about to be created for `purpose`, and returns what to create it with.
     func creationOptions(for url: URL, purpose: FilePurpose) -> FileCreationOptions

@@ -2,6 +2,7 @@
     import Foundation
     import WatchwordCommonServices
     import WatchwordKit
+    import WatchwordPresentation
     import WatchwordSync
 
     /// What the app runs on: the session, and the services beside it that the app hands on.
@@ -48,6 +49,14 @@
                 try compose(container: container, keychain: keychain, configuration: configuration, hygiene: hygiene)
             }
         #endif
+
+        /// Where the app writes a file for the system's file mover: a folder of its own under `temporaryDirectory`.
+        /// Apart from `services`, since the first sweep comes before any session exists.
+        public static func stagingFiles(temporaryDirectory: URL) -> any StagingFiles {
+            FileStagingFiles(
+                temporaryDirectory: temporaryDirectory, attributes: AppleFileAttributePolicy(for: AppBuild.deviceClass),
+                names: { UUID() })
+        }
 
         private static func compose(
             container: URL, keychain: any KeychainStore, configuration: VaultConfiguration, hygiene: HygieneOptions?

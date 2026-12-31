@@ -111,22 +111,24 @@ struct InterchangeScreenTests {
         let (vault, _) = try await vaultWithLibrary()
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: root) }
-        let staging = StagingFolder(temporaryDirectory: root)
-        let model = ExportModel(context: ContextProbe().context(vault.session), staging: staging)
+        let recording = PurposeRecordingStagingFiles(over: StagingFixture.files(in: root))
+        let staging = recording.base
+        let model = ExportModel(context: ContextProbe().context(vault.session), staging: recording)
         await model.load()
         model.kind = .applePasswordsCSV
         model.password = TestVault.password
         await model.export()
         let file = try #require(model.file)
         #expect(model.archiveBytes == nil, "a plaintext export's bytes leave only through stage")
-        let staged = try model.stage(options: [])
+        let staged = try model.stage()
         #expect(staged.lastPathComponent == file.filename)
-        #expect(staged.deletingLastPathComponent().deletingLastPathComponent().path == staging.url.path)
+        #expect(staged.deletingLastPathComponent().deletingLastPathComponent().path == staging.folder.path)
         #expect(try String(contentsOf: staged, encoding: .utf8).contains("citylibrary.org"))
         model.finishSaving(saved: false)
         #expect(!FileManager.default.fileExists(atPath: staged.path), "a cancelled save left the staged copy")
         #expect(model.holdsContents, "a cancelled save keeps the file to save again")
-        _ = try model.stage(options: [])
+        _ = try model.stage()
+        #expect(recording.purposes == [.export, .export])
         model.finishSaving(saved: true)
         #expect(!model.holdsContents && model.file == nil)
         #expect(staging.stagedFiles().isEmpty)
@@ -148,7 +150,7 @@ struct InterchangeScreenTests {
         await importing.choose(.merge(into: library.id), for: duplicate.id)
         let secret = try #require(importing.merges[duplicate.id]?.signInFields.first { $0.isSecret })
         importing.revealed.insert(secret.id)
-        let exporting = ExportModel(context: context)
+        let exporting = ExportModel(context: context, staging: StagingFixture.files(in: StagingFixture.noDirectory))
         await exporting.load()
         exporting.kind = .applePasswordsCSV
         exporting.password = TestVault.password
@@ -182,7 +184,7 @@ struct InterchangeScreenTests {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let model = ExportModel(
-            context: ContextProbe().context(vault.session), staging: StagingFolder(temporaryDirectory: root))
+            context: ContextProbe().context(vault.session), staging: StagingFixture.files(in: root))
         await model.load()
         model.kind = .applePasswordsCSV
         #expect(model.problem == "Enter your account password.")
@@ -196,7 +198,7 @@ struct InterchangeScreenTests {
         let file = try #require(model.file)
         #expect(file.itemCount == 2 && file.kind.isPlaintext)
         #expect(file.filename.hasSuffix(".csv"))
-        let text = try String(contentsOf: try model.stage(options: []), encoding: .utf8)
+        let text = try String(contentsOf: try model.stage(), encoding: .utf8)
         #expect(text.contains("\"=HYPERLINK(\"\"https://evil.example\"\")\""), "kept exactly, quoted per RFC 4180")
         #expect(text.contains(",+1,") && text.contains("@x"))
         #expect(ExportModel.plaintextWarning.contains("not encrypted"))
@@ -221,7 +223,9 @@ struct InterchangeScreenTests {
     @Test("an archive is exported under a passphrase and restored with its date shown")
     func archiveRoundTrip() async throws {
         let (vault, _) = try await vaultWithLibrary()
-        let export = ExportModel(context: ContextProbe().context(vault.session))
+        let export = ExportModel(
+            context: ContextProbe().context(vault.session),
+            staging: StagingFixture.files(in: StagingFixture.noDirectory))
         await export.load()
         export.kind = .archive
         export.password = TestVault.password

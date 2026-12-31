@@ -763,10 +763,10 @@ VaultSession", the screen models in "Screen models: sharing", and the adversaria
   shown) and URL with its own switch, all off (`MergeAdditions`, `MergeChoices`); export with the standing warning on
   screen for as long as it is open, the password asked for every time, and the `ExportReport` shown before the file
   is saved; the CSV exactly as stored; the restore screen showing `ImportPreview.archiveCreatedAt` first. The file
-  is written by the app into its swept staging folder with `completeUnlessOpen` on iOS and handed to the file mover
-  (not yet checked on a device; review §Z, Z80), and the Emergency Kit PDF takes the same route behind the account
-  password (Z84, Z86). A backup is a `.watchwordbackup` file of a type the apps export and do not open (architecture
-  §14.1). `ImportExportTests` covers both. Done after review §Z, on Linux: the import-wide stored-size
+  is written by the app into its swept staging folder (`StagingFiles`), with `completeUnlessOpen` on iOS, and handed to
+  the file mover (not yet checked on a device; review §Z, Z80), and the Emergency Kit PDF takes the same route behind
+  the account password (Z84, Z86). A backup is a `.watchwordbackup` file of a type the apps export and do not open
+  (architecture §14.1). `ImportExportTests` covers both. Done after review §Z, on Linux: the import-wide stored-size
   budget (Z81), the archive's own limits and the export's restore check (Z82), the export's bytes in `SecureBytes`
   (Z83), dates bounded by the clock and no AutoFill state from an archive (Z85), sync's trash exported live (Z87).
   Open from it: the Security framework's `CFData` copy of a Keychain secret read (Z98), and the device checks that

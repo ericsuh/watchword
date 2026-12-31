@@ -33,6 +33,10 @@ enum AppEnvironment {
     /// The App Group container is missing (an unsigned build, or a provisioning problem).
     case unavailable(String)
 
+    /// The one folder the app writes files into for the system's file mover (§14.1), a UI-test launch's too.
+    static let stagingFiles = ProductionComposition.stagingFiles(
+        temporaryDirectory: FileManager.default.temporaryDirectory)
+
     /// The session this launch has, if any.
     var session: VaultSession? {
         switch self {
@@ -73,7 +77,7 @@ enum AppEnvironment {
     static func make(arguments: [String] = ProcessInfo.processInfo.arguments) -> AppEnvironment {
         // First, before a session or any UI exists: whatever a process that died with the file mover up left in the
         // staging folder (a plaintext export, the Emergency Kit) goes (review §Z, Z80).
-        StagingFolder.standard.sweep()
+        stagingFiles.sweep()
         #if DEBUG
             if arguments.contains("--uitest") {
                 let store = InMemoryRecordStore()

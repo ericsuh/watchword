@@ -1,5 +1,7 @@
 import Foundation
 import Testing
+import WatchwordCommonServices
+import WatchwordLinuxServices
 import WatchwordPresentation
 import WatchwordTestSupport
 
@@ -39,7 +41,12 @@ struct ScreenModelThreadTests {
         await vault.session.setAwayWorkHook { log.record($0) }
         defer { Task { await vault.session.setAwayWorkHook(nil) } }
 
-        let export = ExportModel(context: ScreenContext(session: vault.session))
+        let export = ExportModel(
+            context: ScreenContext(session: vault.session),
+            staging: FileStagingFiles(
+                temporaryDirectory: FileManager.default.temporaryDirectory
+                    .appendingPathComponent("watchword-nothing-staged-\(UUID().uuidString)", isDirectory: true),
+                attributes: NoFileAttributePolicy(), names: { UUID() }))
         await export.load()
         export.kind = .archive
         export.password = TestVault.password
