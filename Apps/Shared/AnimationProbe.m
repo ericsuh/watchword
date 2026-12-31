@@ -6,7 +6,10 @@
 #import <QuartzCore/QuartzCore.h>
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
+#import <objc/message.h>
+#include <execinfo.h>
 #include <fcntl.h>
+#include <os/lock.h>
 #include <stdarg.h>
 #include <unistd.h>
 
@@ -21,6 +24,83 @@ static void say(NSString *format, ...) {
     va_end(arguments);
     NSData *data = [[line stringByAppendingString:@"\n"] dataUsingEncoding:NSUTF8StringEncoding];
     (void)write(out, data.bytes, data.length);
+}
+
+// XCTest's own count of the app's animations: each start, stop and end it is told of, by whom, and what it answers.
+#define EVENTS 64
+static struct { double at; char kind; int balance; void *frames[14]; int depth; } events[EVENTS];
+static int eventCount, balance;
+static os_unfair_lock eventLock = OS_UNFAIR_LOCK_INIT;
+static double installedAt;
+
+static void record(char kind) {
+    void *frames[14];
+    int depth = backtrace(frames, 14);
+    os_unfair_lock_lock(&eventLock);
+    balance += kind == '+' ? 1 : kind == '-' ? -1 : 0;
+    int at = eventCount++ % EVENTS;
+    events[at].at = CACurrentMediaTime();
+    events[at].kind = kind;
+    events[at].balance = balance;
+    events[at].depth = depth;
+    memcpy(events[at].frames, frames, sizeof(frames));
+    os_unfair_lock_unlock(&eventLock);
+}
+
+/// '+' an animation started, '-' one stopped, '!' XCTest took the app for idle, '?' it asked to be told.
+static BOOL wrap(Class type, NSString *name, char kind, BOOL takesOne) {
+    SEL selector = NSSelectorFromString(name);
+    Method method = class_getInstanceMethod(type, selector);
+    if (!method) return NO;
+    IMP before = method_getImplementation(method);
+    say(@"WRAP %@ %s", name, method_getTypeEncoding(method));
+    id block = takesOne
+        ? (id)^(id receiver, id argument) { record(kind); ((void (*)(id, SEL, id))before)(receiver, selector, argument); }
+        : (id)^(id receiver) { record(kind); ((void (*)(id, SEL))before)(receiver, selector); };
+    method_setImplementation(method, imp_implementationWithBlock(block));
+    return YES;
+}
+
+/// XCTest's support is loaded into the app after it starts, so this looks for it until it is there.
+static void install(int tries) {
+    Class notifier = NSClassFromString(@"XCTAnimationsIdleNotifier");
+    if (!notifier) {
+        if (tries == 0) { say(@"WRAP none"); return; }
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ install(tries - 1); });
+        return;
+    }
+    Class meta = object_getClass(notifier);
+    wrap(meta, @"animationDidStart", '+', NO);
+    wrap(meta, @"animationDidStop", '-', NO);
+    wrap(meta, @"handleAnimationsIdle", '!', NO);
+    wrap(meta, @"addAnimationIdleHandler:", '?', YES);
+    installedAt = CACurrentMediaTime();
+    say(@"WRAP done");
+}
+
+static int inProgress(void) {
+    Class notifier = NSClassFromString(@"XCTAnimationsIdleNotifier");
+    SEL selector = NSSelectorFromString(@"isAnimationInProgress");
+    if (!notifier || !class_getClassMethod(notifier, selector)) return -1;
+    return ((BOOL (*)(id, SEL))objc_msgSend)(notifier, selector);
+}
+
+static void history(void) {
+    os_unfair_lock_lock(&eventLock);
+    int count = eventCount;
+    typeof(events[0]) copy[EVENTS];
+    memcpy(copy, events, sizeof(events));
+    os_unfair_lock_unlock(&eventLock);
+    say(@"  COUNT events %d balance %d inProgress %d wrapped %.1f s ago", count, balance, inProgress(),
+        CACurrentMediaTime() - installedAt);
+    for (int index = MAX(0, count - EVENTS); index < count; index++) {
+        int at = index % EVENTS;
+        say(@"  EVENT %d %c balance %d %.2f s ago", index, copy[at].kind, copy[at].balance,
+            CACurrentMediaTime() - copy[at].at);
+        char **symbols = backtrace_symbols(copy[at].frames, copy[at].depth);
+        for (int frame = 2; symbols && frame < copy[at].depth; frame++) say(@"    FRAME %s", symbols[frame]);
+        free(symbols);
+    }
 }
 
 static void walk(CALayer *layer, NSString *path, NSMutableArray<NSString *> *found) {
@@ -123,6 +203,7 @@ static void stuck(void) {
         free(ivars);
     }
     managers();
+    history();
     say(@"STUCKEND");
 }
 
@@ -150,9 +231,13 @@ static void look(void) {
     NSString *now = [NSString stringWithFormat:@"%lu", (unsigned long)found.count];
     same = [now isEqualToString:last] ? same + 1 : 0;
     last = now;
-    say(@"LOOK %@ pid %d animations %lu areAnimationsEnabled %d", [clock stringFromDate:NSDate.date], getpid(),
-        (unsigned long)found.count, UIView.areAnimationsEnabled);
+    say(@"LOOK %@ pid %d animations %lu areAnimationsEnabled %d events %d balance %d inProgress %d",
+        [clock stringFromDate:NSDate.date], getpid(), (unsigned long)found.count, UIView.areAnimationsEnabled, eventCount, balance, inProgress());
     still = found.count == 0 ? still + 1 : 0;
+    // No layer animates and XCTest still counts one: the state a lost stop leaves.
+    static int held;
+    held = found.count == 0 && inProgress() == 1 ? held + 1 : 0;
+    if (held == 3) { say(@"STUCK held"); history(); say(@"STUCKEND"); }
     if (still == 10 || still == 20) stuck();
     if (same > 0 && same % 8 != 0) return;
     for (NSString *line in found) say(@"  %@", line);
@@ -165,6 +250,7 @@ __attribute__((constructor)) static void start(int count, const char **arguments
     if (!wanted) return;
     out = open("/tmp/watchword-animations.txt", O_WRONLY | O_CREAT | O_APPEND, 0644);
     if (out < 0) return;
+    install(4000);
     timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
     dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), 2 * NSEC_PER_SEC, NSEC_PER_SEC / 5);
     dispatch_source_set_event_handler(timer, ^{ look(); });

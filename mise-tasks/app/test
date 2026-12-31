@@ -245,10 +245,10 @@ if [ "$platform" = ios ] || [ "$platform" = all ]; then
     kill "$load" || true; pkill -x yes || true
     # A probe, not for main: what answers XCTest in the app, and what the app held when it was still for 20 s.
     echo "ANIMATIONREPORT $(wc -l < /tmp/watchword-animations.txt) lines"
-    grep '^NAME' /tmp/watchword-animations.txt | sort -u | cut -c1-300 | head -800 || true
-    sed -n '/^STUCK$/,/^STUCKEND$/p' /tmp/watchword-animations.txt | cut -c1-1200 | head -6000 || true
+    grep -E '^(NAME|WRAP)' /tmp/watchword-animations.txt | sort -u | cut -c1-300 | head -800 || true
+    sed -nE '/^STUCK( held)?$/,/^STUCKEND$/p' /tmp/watchword-animations.txt | cut -c1-1200 | head -6000 || true
     echo "ANIMATIONEND"
-    echo "LOOKS"; grep '^LOOK' /tmp/watchword-animations.txt | cut -d' ' -f2,4,6 | head -20000 || true; echo "LOOKSEND"
+    echo "LOOKS"; grep '^LOOK' /tmp/watchword-animations.txt | cut -d' ' -f2,4,6,10,12,14 | head -20000 || true; echo "LOOKSEND"
   else
     failed="$failed iOS(build)"
   fi
