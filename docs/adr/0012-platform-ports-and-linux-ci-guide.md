@@ -644,7 +644,8 @@ Foundation's values (`Date`, `Data`, `URL`) stay usable in the core.
   `mise-tasks/test/contract-runs.txt`, which the `test` task holds to the run's output and to the sources
   (`contract_runs.py`). A contract is an `enum <Port>Contract` in a test-support module. Every contract run
   writes one evidence line when it starts, to standard error in one write (standard output is another pipe, which may be
-  read in the middle of a line), `contract-ran: <Port> <Implementation>` (the same identifier rules as a
+  read in the middle of a line) that begins with a line break, for the line before it may have ended without one
+  (`04-test-plan.md` §2), `contract-ran: <Port> <Implementation>` (the same identifier rules as a
   declaration, the implementation the conformer under test), and the file holds one entry per line, each with a
   **location** first:
   - `<location>: run <Port> <Implementation>`: matched by at least one `contract-ran:` line at that location (a

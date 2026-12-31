@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 import WatchwordCommonServices
 import WatchwordSync
@@ -20,6 +21,18 @@ struct ContractDeclarationTests {
             port: "SyncTransport", implementation: FileSyncTransport.self, obligation: "roundTrip",
             kind: .manual(case: "quick-unlock"))
         #expect(manual.line == "contract-declared: SyncTransport FileSyncTransport roundTrip manual: quick-unlock")
+    }
+
+    @Test("a line stands on its own, whatever was written before it")
+    func ownLine() {
+        #expect(ContractRun.bytes(for: "contract-ran: A B") == Data("\ncontract-ran: A B\n".utf8))
+    }
+
+    @Test("an argument with a zero byte in it is shown without one, on one line")
+    func printedArgument() {
+        let argument: PrintedArgument = "a\u{0}b\n\"c\""
+        #expect(argument.text.utf8.elementsEqual([0x61, 0, 0x62, 0x0A, 0x22, 0x63, 0x22]))
+        #expect(String(describingForTest: argument) == "\"a\\0b\\n\\\"c\\\"\"")
     }
 
     @Test("a field that is not an identifier is refused", arguments: ["", "Sync Transport", "A.B", "A<B>", "1A", "é"])

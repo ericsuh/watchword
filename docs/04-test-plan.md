@@ -87,6 +87,11 @@ that a test target may contain both as long as a single test does not mix their 
   code should survive is injected, not provoked by an input that raises it under one Python, stack size or compiler and
   not another (`test_an_unexpected_error_ends_in_a_warning_and_success`,
   `Tests/ScriptTests/test_diagnose_attachments.py`).
+- **An argument with a zero byte is a `PrintedArgument`.** Swift Testing prints a line as a C string, so one that shows
+  such an argument ends at the zero byte, without its line break, and what is written next stands behind it. The type
+  shows the argument escaped. The gates that read a run's output take whole lines and fail on one that is not: a
+  suite's `passed` line behind a cut one counts as missing. A contract's line is whole behind one too, since it begins
+  with a line break of its own ["Contract declarations"; `Tests/ScriptTests/test_contract_runs.py`].
 - **Extension logic without the extension.** `CredentialProviderModel` takes a request as a value and returns
   an outcome, and `TestVault.autoFillSession` is the extension's session beside the app's, over the same store
   and Keychain; the real `ASCredentialProviderViewController` is a thin shell.
