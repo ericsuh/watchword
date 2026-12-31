@@ -73,6 +73,8 @@ public enum ErrorWording {
             return "Watchword is already unlocked."
         case .passwordTooShort(let minimum):
             return "Use at least \(minimum) characters."
+        case .passwordUnchanged:
+            return NewPasswordCheck.sameAsCurrent
         case .secretKeyMissing:
             // Asked for on the unlock screen and nowhere else (`UnlockModel`, which has its own words there): met while
             // the vault is open when the passcode was turned off meanwhile, which takes the key off the device.
@@ -91,6 +93,8 @@ public enum ErrorWording {
                 return "Biometric settings changed. Enter your password, then turn quick unlock on again."
             case .biometryUnavailable:
                 return "Biometric unlock is not available on this device."
+            case .passwordUnlockNeeded:
+                return "Lock Watchword and unlock it with your account password, then try again."
             default:
                 return "Enter your account password."
             }
@@ -102,6 +106,9 @@ public enum ErrorWording {
             return "This item changed since it was shown. Review it and try again."
         case .passwordChangedOnAnotherDevice:
             return "Your account password was changed on another device. Enter the new password."
+        case .passwordChangesPassedOver:
+            return "A device you removed, or one this device does not know, changed your account password. Nothing was "
+                + "changed here."
         case .passwordSuperseded:
             return "That password has been changed since. Enter the current one."
         case .accountPasswordRequired:

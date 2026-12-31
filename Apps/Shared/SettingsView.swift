@@ -3,7 +3,7 @@ import WatchwordKit
 import WatchwordPresentation
 
 /// Settings, and the way to every screen about the account rather than one item: vaults and sharing, devices, the
-/// trash, the quarantine, the security report, import, export and restore.
+/// trash, the quarantine, the security report, the account password, import, export and restore.
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
@@ -14,7 +14,7 @@ struct SettingsView: View {
 
     /// The screens about the account rather than one item, each opened in a sheet of its own.
     enum AccountScreen: String, Identifiable {
-        case vaults, devices, trash, quarantine, hygiene, importItems, export, restore
+        case vaults, devices, trash, quarantine, hygiene, password, importItems, export, restore
         #if DEBUG
             case autoFill
         #endif
@@ -79,6 +79,7 @@ struct SettingsView: View {
                         screenButton("Trash", .trash, AccessibilityID.Settings.trash)
                         screenButton("Held-Aside Changes", .quarantine, AccessibilityID.Settings.quarantine)
                         screenButton("Security Report", .hygiene, AccessibilityID.Settings.hygiene)
+                        screenButton("Change Account Password", .password, AccessibilityID.Settings.changePassword)
                     }
                     Section("Import and export") {
                         screenButton("Import from Another App", .importItems, AccessibilityID.Settings.importItems)
@@ -157,6 +158,7 @@ struct SettingsView: View {
         case .trash: TrashView(context: context)
         case .quarantine: QuarantineView(context: context)
         case .hygiene: HygieneReportView(context: context, breachChecksAvailable: model.breachChecksAvailable)
+        case .password: if let change = model.passwordChange { ChangePasswordView(model: change) }
         case .importItems: ImportView(context: context, restoring: false)
         case .export: ExportView(context: context)
         case .restore: ImportView(context: context, restoring: true)

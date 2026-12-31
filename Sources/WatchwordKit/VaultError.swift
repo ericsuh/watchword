@@ -1,4 +1,5 @@
 import Foundation
+import WatchwordCrypto
 import WatchwordMatching
 
 /// Why a `VaultSession` operation refused. Wrong passwords and wrong Secret Keys are not here: they surface as
@@ -11,6 +12,9 @@ public enum VaultError: Error, Equatable, Sendable {
     /// `lock()` ran while an unlock was in flight; the lock wins and the derived keys were discarded.
     case lockedDuringUnlock
     case passwordTooShort(minimum: Int)
+    /// `changePassword` was given one password as both the current and the new one: nothing would change, and whoever
+    /// knows it would still open the account.
+    case passwordUnchanged
     /// This device has the account's store but not its Secret Key (a restored backup, since Keychain items are
     /// device-only). Unlock with the Secret Key from the Emergency Kit (PRD F5.2).
     case secretKeyMissing
@@ -130,6 +134,11 @@ public enum VaultError: Error, Equatable, Sendable {
     /// stays pending (review finding Z1). If the person did remove this device, it is to be erased and enrolled
     /// again; if they did not, the device that made the change is the one to remove.
     case passwordChangeRevokesThisDevice
+    /// `changePassword` would pass over password changes made by devices that do not count here, removed ones or ones
+    /// this device does not know (docs/02-architecture.md §7.8). Any of them may be the person's own, made on a device
+    /// they removed since, so they are asked: they enter that password instead, or make the change with all of these
+    /// named (`passingOver`). Nothing was changed.
+    case passwordChangesPassedOver(Set<ObjectDigest>)
     /// More devices have published a password change than one unlock tries (`maximumHeaderAttempts`; each costs a
     /// key derivation whose parameters its author chose), and none of those tried opened. The password may be right
     /// for one that was not tried: unlock with the password this device still has (`ignoringPasswordChange`) and

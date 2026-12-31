@@ -301,6 +301,16 @@ half delivered** on a Mac; the transports are open.
   and `ItemEditorForm`; the session's deletion and restore take the version shown.
   XCUITests: `TrashTests`, `SecretKeyEntryTests`. Open: a way to take an item out of a deleted vault (it can only be
   deleted), and the restored-device case on two devices (`manual-tests/keychain-and-device-binding.md`).
+- **Changing the account password** (PRD F10.1; architecture §7.8, "Changing the password from Settings"): Change Account
+  Password in Settings, over `ChangePasswordModel`, for an account with sync or without; before it, removing a device
+  was the only way to a new password. The session refuses a change beside one that stands from another device and the same
+  password, derives off the actor, and settles a commit that failed by what the file holds. XCUITest:
+  `ChangePasswordTests`, on a Mac and an iPhone simulator. Open: changing the Secret Key; the account re-key, which alone
+  would take the keys from someone who has opened the vault; and a view for following a change made at the same time on
+  another device (`DevicesModel.follow`, below), until which such a device is removed and set up again. Open too:
+  removing a device with a new password says beforehand that devices set up with a waiting change are left out
+  (`DevicesModel.revocationWarning`) and does not ask, as Change Account Password does (`passwordChangesPassedOver`; §7.8,
+  the third limit); and nothing on this device can show or remove a device left out that way.
 - **The full item editor** (PRD F1.2; architecture §15): fields of every kind but passkeys, added, renamed, moved and
   taken out one by one; one-time codes from a setup link or key, with the live code on the item's screen; security
   questions; recovery codes, marked used one by one; tags; and going on from the item as it is now where it changed
@@ -408,7 +418,7 @@ half delivered** on a Mac; the transports are open.
   screen (`DevicesModel.passwordChanges`, `describe` and `follow`, over `pendingPasswordChanges`,
   `describePasswordChange` and `followPasswordChange`, which takes the current password as well as the change's,
   Z13 and Z14; the lock screen reports `tooManyPasswordChangesPending` and `passwordChangeRevokesThisDevice` in
-  words, Z1 and Z8); the member list's warning that a member's devices disagree (Z6). The models are written and
+  words, Z1 and Z8, and what the first advises, to choose the device under Devices, waits for this view); the member list's warning that a member's devices disagree (Z6). The models are written and
   tested; no SwiftUI view uses them.
 - **Still open (settling a member's contested devices, Z11):** the twelve-digit member devices code is gone
   (`memberDevicesCode`, `verifyMemberDevices`, `DevicesModel.devicesCode`, `SharedVaultModel.verifyDevices`): about

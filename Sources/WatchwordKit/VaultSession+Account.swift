@@ -35,13 +35,19 @@ public struct PendingPasswordChange: Sendable, Hashable, Identifiable {
     public var id: UUID { device }
     /// The device that made the change.
     public var device: UUID
-    /// The name that device registered with; empty while locked or if it cannot be read.
+    /// The name that device registered with; empty while locked or if it cannot be read, and until the change is
+    /// described for a device not known here. Whoever set the device up chose it.
     public var deviceName: String
+    /// Whether that device is one this device's registry lists, counting or removed. A device set up with a password
+    /// changed elsewhere is not, and nor is one that anyone who knew a password of the account set up, under a name of
+    /// their choice (docs/02-architecture.md §7.7).
+    public var isKnownHere: Bool
     public var generation: UInt64
     /// Whether the change branches off before the credentials this device follows (made at the same time as a
     /// change this device has already followed, or with a password since retired) rather than after them.
     public var isFork: Bool
-    /// Whether the registry replays along the change at all. One that does not can never be followed.
+    /// Whether the registry replays along the change, and a header of it could be told to be its author's. One of
+    /// which either is not so can never be followed.
     public var canBeFollowed: Bool
     /// The devices this device knows that are revoked in the registry as the change leaves it.
     public var revokedDevices: [UUID]
@@ -282,7 +288,11 @@ extension VaultSession {
         return RegistryAnchor(bytes: stored.unprotectedCopy())
     }
 
+    /// An anchor written while a step of this device's own is being committed carries its intent, whoever writes it and
+    /// whenever they read the one before: a row ahead of an anchor that does not name it is nobody's (Z9).
     func writeAnchor(_ anchor: RegistryAnchor, accountID: UUID) async throws {
+        var anchor = anchor
+        if let ownStep, anchor.credential != ownStep.credential { anchor.intent = ownStep }
         var bytes = anchor.encoded()
         try await keychain.store(SecureBytes(wiping: &bytes), for: .deviceRegistryAnchor(accountID: accountID))
     }
@@ -296,13 +306,14 @@ extension VaultSession {
     ///   returned so even if the Keychain cannot be written now. If the registry cannot be evaluated along it, the
     ///   intent stays and the device is in the middle of a step: a change is pending and no candidate is tried.
     /// - The account row is still at the anchor's generation: the step was never committed, and the intent is
-    ///   dropped.
+    ///   dropped; or it is being committed now (`ownStep`), and the anchor is returned without it and left as it is.
     /// - Anything else is left as it is, intent and all, and judged as a password change pending.
     ///
     /// The AutoFill extension decides the same way and writes neither (§10): it can meet the intent between the app's
     /// writing it and the commit it announces, and an intent dropped there would make the app's own step look like
     /// somebody else's.
     func trustedAnchor(_ account: AccountRecord) async -> RegistryAnchor? {
+        let steps = ownStepChanges
         guard var anchor = await readAnchor(account.accountID) else { return nil }
         guard let intent = anchor.intent else { return anchor }
         let stored = try? await storedHeader(account)
@@ -321,7 +332,7 @@ extension VaultSession {
                 genesis: view.state.genesis, credential: view.state.credential.id,
                 generation: view.state.credential.generation, heads: view.state.heads,
                 pending: view.state.pendingCredentials.map(\.id))
-            if configuration.role == .app { try? await writeAnchor(completed, accountID: account.accountID) }
+            if mayWriteAnchor(readAt: steps) { try? await writeAnchor(completed, accountID: account.accountID) }
             registryView = nil
             return completed
         }
@@ -329,26 +340,39 @@ extension VaultSession {
             stored?.header.credentialID == anchor.credential
         {
             anchor.intent = nil
-            if configuration.role == .app { try? await writeAnchor(anchor, accountID: account.accountID) }
+            if mayWriteAnchor(readAt: steps) { try? await writeAnchor(anchor, accountID: account.accountID) }
         }
         return anchor
+    }
+
+    /// Whether what was read at `steps` (`ownStepChanges`) may be written: no step is under way, and none has begun or
+    /// ended since, whose anchor it would take the place of.
+    private func mayWriteAnchor(readAt steps: UInt64) -> Bool {
+        configuration.role == .app && ownStep == nil && ownStepChanges == steps
     }
 
     /// The registry as this device sees it: the entries in the local store, replayed from the genesis entry and
     /// along the credentials the Keychain anchor names. Needs public keys only, so it works while locked. Throws
     /// `deviceRegistryUnavailable` when there is no anchor or account key to trust, or when the store no longer
     /// holds the entries the anchor names — a file rolled back to before a revocation (A8) is refused, not believed.
+    ///
+    /// Read again if a step of this device's own began or ended meanwhile (`ownStepChanges`), and not kept if one is
+    /// under way: the anchor from before with the entries from after shows this device's own change as another's.
     func registry(_ account: AccountRecord) async throws -> RegistryView {
-        if let registryView { return registryView }
-        guard let accountKey = await trustedAccountSigningKey(account),
-            let anchor = await trustedAnchor(account)
-        else { throw VaultError.deviceRegistryUnavailable }
-        let rows = try await store.records(in: account.accountID, kind: .deviceRegistry)
-        let view = try Self.evaluateRegistry(
-            rows.map(\.envelope), accountID: account.accountID, accountKey: accountKey, genesis: anchor.genesis,
-            credential: anchor.credential, requiredHeads: anchor.heads)
-        registryView = view
-        return view
+        while true {
+            if let registryView { return registryView }
+            let steps = ownStepChanges
+            guard let accountKey = await trustedAccountSigningKey(account),
+                let anchor = await trustedAnchor(account)
+            else { throw VaultError.deviceRegistryUnavailable }
+            let rows = try await store.records(in: account.accountID, kind: .deviceRegistry)
+            guard steps == ownStepChanges else { continue }
+            let view = try Self.evaluateRegistry(
+                rows.map(\.envelope), accountID: account.accountID, accountKey: accountKey, genesis: anchor.genesis,
+                credential: anchor.credential, requiredHeads: anchor.heads)
+            if ownStep == nil { registryView = view }
+            return view
+        }
     }
 
     /// Forgets the evaluated registry, so the next use reads the local store again.
@@ -376,9 +400,17 @@ extension VaultSession {
     /// another credential entry starts the list again (the device adopted a change, or made one).
     ///
     /// A step of this device's own still under way (`RegistryAnchor.Intent`) is kept unless `view` is along the
-    /// credential entry it names, which is what completes it.
+    /// credential entry it names, which is what completes it. A view along a credential entry that the anchor neither
+    /// follows nor names in its intent was made before a step that has moved it, and is not recorded.
     func pinRegistry(_ view: RegistryView, accountID: UUID) async throws {
-        let previous = await readAnchor(accountID)
+        var steps: UInt64
+        var previous: RegistryAnchor?
+        repeat {
+            steps = ownStepChanges
+            previous = await readAnchor(accountID)
+        } while steps != ownStepChanges
+        let followed = view.state.credential.id
+        guard previous.map({ $0.credential == followed || $0.intent?.credential == followed }) ?? true else { return }
         var pending = view.state.pendingCredentials.map(\.id)
         if let previous, previous.credential == view.state.credential.id { pending += previous.pending }
         let intent = previous?.intent.flatMap { $0.credential == view.state.credential.id ? nil : $0 }
@@ -587,10 +619,10 @@ extension VaultSession {
 
     /// Account headers for credentials this device does not follow yet, each checked against the registry: its
     /// credential entry must be one the registry lists as pending or forked, written by the same device, and the
-    /// header must carry the account key's signature and that device's. `pending` are password changes made after
-    /// the one this device follows; `forked` branch off earlier. **One per authoring device**, its newest, newest
-    /// generation first: whoever publishes many changes under one device's name is tried once (Z1). Devices whose
-    /// registration the checkpoint this device follows sealed come before the rest (Z13).
+    /// header must carry the account key's signature and that device's, under the one key that is its own
+    /// (`PasswordChangeAuthor`). `pending` are password changes made after the one this device follows; `forked` branch
+    /// off earlier. **One per authoring device**, its newest: whoever publishes many changes under one device's name is
+    /// tried once (Z1). In the order of `passwordChangeAuthors`.
     ///
     /// Judged along the chain `passwordChangePending` reads (`trustedAnchor`), and none at all while a step of this
     /// device's own is under way: a change that was pending before it is a fork after it (review finding Z9).
@@ -601,62 +633,95 @@ extension VaultSession {
             let view = try? await registry(account),
             let rows = try? await store.records(in: account.accountID, kind: .accountHeader)
         else { return ([], []) }
-        var pending: [UUID: AccountHeaderObject] = [:]
-        var forked: [UUID: AccountHeaderObject] = [:]
-        let newestFirst: (AccountHeaderObject, AccountHeaderObject) -> Bool = {
-            ($0.generation, $0.credentialID) > ($1.generation, $1.credentialID)
+        let headers = rows.filter { $0.recordID != account.accountID }
+            .compactMap { try? AccountHeaderObject.parse($0.envelope) }
+        let waiting = Set(view.state.pendingCredentials.map(\.id))
+        var pending: [AccountHeaderObject] = []
+        var forked: [AccountHeaderObject] = []
+        for author in Self.passwordChangeAuthors(view) {
+            let own = headers.filter { Self.isCandidate($0, by: author, account: account, view: view) }
+                .sorted { ($0.generation, $0.credentialID) > ($1.generation, $1.credentialID) }
+            if let newest = own.first(where: { waiting.contains($0.credentialID) }) { pending.append(newest) }
+            if let newest = own.first(where: { !waiting.contains($0.credentialID) }) { forked.append(newest) }
         }
-        // Authors the followed checkpoint sealed are tried first (Z13), then the rest, newest first.
-        let sealed = Self.sealedAuthors(view)
-        let order: (AccountHeaderObject, AccountHeaderObject) -> Bool = {
-            let (first, second) = (sealed.contains($0.author), sealed.contains($1.author))
-            return first != second ? first : newestFirst($0, $1)
-        }
-        for row in rows where row.recordID != account.accountID {
-            guard let header = try? AccountHeaderObject.parse(row.envelope),
-                Self.isCandidate(header, account: account, view: view)
-            else { continue }
-            if view.state.pendingCredentials.contains(where: { $0.id == header.credentialID }) {
-                if pending[header.author].map({ newestFirst(header, $0) }) ?? true { pending[header.author] = header }
-            } else {
-                if forked[header.author].map({ newestFirst(header, $0) }) ?? true { forked[header.author] = header }
-            }
-        }
-        return (pending.values.sorted(by: order), forked.values.sorted(by: order))
+        return (pending, forked)
     }
 
-    static func isCandidate(_ header: AccountHeaderObject, account: AccountRecord, view: RegistryView) -> Bool {
-        guard header.accountID == account.accountID, header.genesisID == view.state.genesis,
-            let credential = (view.state.pendingCredentials + view.state.forkedCredentials).first(where: {
-                $0.id == header.credentialID
-            }), credential.generation == header.generation, credential.author == header.author,
-            let key = Self.registeredKey(of: header.author, in: view)
+    /// Whether `header` is that of a change `author` made, signed by the account key and by `author` under its own key.
+    static func isCandidate(
+        _ header: AccountHeaderObject, by author: PasswordChangeAuthor, account: AccountRecord, view: RegistryView
+    ) -> Bool {
+        guard header.author == author.id, let key = author.key, header.accountID == account.accountID,
+            header.genesisID == view.state.genesis,
+            author.changes.contains(where: { $0.id == header.credentialID && $0.generation == header.generation })
         else { return false }
         return (try? header.verifySignatures(accountSigningKey: view.state.accountSigningKey, deviceKey: key)) != nil
     }
 
     /// The key `device` is registered under as this device sees the registry, revoked or not.
-    static func registeredKey(of device: UUID, in view: RegistryView) -> DevicePublicKey? {
-        view.state.devices[device]?.key ?? view.state.revoked[device]?.key
+    static func registeredKey(of device: UUID, in state: DeviceRegistryState) -> DevicePublicKey? {
+        state.devices[device]?.key ?? state.revoked[device]?.key
     }
 
-    /// The credential changes this device does not follow, by the device that made them, each device's newest
-    /// first. The devices in `sealed` (`sealedAuthors`) come first, then the rest; within each, in the order their
-    /// newest change sorts (generation, then entry ID, descending). That last order is no defence, since whoever
-    /// makes a change chooses its place in it; `sealed` is (review finding Z13): a device registered after the change
-    /// this device follows may have been registered with the password that change retired, by anyone who knew it,
-    /// and as many of them as they like, while one the checkpoint sealed was registered before. What bounds an author
-    /// is that each gets one attempt, and what reaches a change this order starves is naming its device.
-    static func changesByAuthor(_ changes: [DeviceRegistryState.Credential], sealed: Set<UUID> = []) -> [(
-        author: UUID, changes: [DeviceRegistryState.Credential]
-    )] {
-        var grouped: [UUID: [DeviceRegistryState.Credential]] = [:]
-        for change in changes { grouped[change.author, default: []].append(change) }
-        return grouped.map { author, changes in
-            (author, changes.sorted { ($0.generation, $0.id) > ($1.generation, $1.id) })
+    /// A device that made credential changes this one does not follow, with those that are its own
+    /// (docs/02-architecture.md §7.7, "Whose change it is").
+    ///
+    /// A device ID is on every object name, and whoever holds the account key and a password of the account can register
+    /// it again under a key of theirs, on a branch of their own or among the entries that count here. So an ID alone
+    /// says nothing about who made a change. **An ID has one key**: the one it commits to (`DeviceIdentifier`), which
+    /// nobody else can find another for; where no change under the ID was signed by such a key, the one registered here,
+    /// which is what a device of an account from before IDs committed has; else none. Only the changes under that key
+    /// are the author's, so nothing published under its ID by anyone else takes its place, its attempt or its fetches.
+    struct PasswordChangeAuthor {
+        /// How far this device knows the author, best first. As a registered device only under the key above.
+        enum Acquaintance: Int, Comparable {
+            /// Registered before the change this device follows, which sealed it (review finding Z13).
+            case sealed
+            /// Registered here, counting or revoked.
+            case registered
+            /// Not registered here, or its ID is under another key: its own key is known from the ID.
+            case unknown
+            /// No key is its own: its changes are listed, and no header of theirs is a candidate.
+            case unproven
+
+            static func < (one: Self, other: Self) -> Bool { one.rawValue < other.rawValue }
+        }
+
+        var id: UUID
+        var key: DevicePublicKey?
+        var acquaintance: Acquaintance
+        /// Newest first; never empty.
+        var changes: [DeviceRegistryState.Credential]
+    }
+
+    /// Everyone who made a credential change this device does not follow, in **the one order** in which such authors are
+    /// listed, their headers fetched and a typed password tried: those the followed change had sealed, the others
+    /// registered here, those not known here, those no header of which can be a candidate; within each, by their newest
+    /// change (generation, then entry ID, descending).
+    ///
+    /// That last order is no defence, since whoever makes a change chooses its place in it. The first is (review finding
+    /// Z13): a device registered after the change this device follows may have been registered with the password that
+    /// change retired, by anyone who knew it, and as many of them as they like, while one it sealed was registered
+    /// before; and one not known here takes no attempt or fetch from one that is. What bounds an author is that each
+    /// gets one attempt, and what reaches a change this order starves is naming its device.
+    static func passwordChangeAuthors(_ view: RegistryView) -> [PasswordChangeAuthor] {
+        let sealed = sealedAuthors(view)
+        let listed = view.state.pendingCredentials + view.state.forkedCredentials
+        return Dictionary(grouping: listed, by: \.author).map { id, listed in
+            let registered = registeredKey(of: id, in: view.state)
+            let own =
+                listed.lazy.flatMap(\.authorKeys)
+                .first { DeviceIdentifier.commits(id, to: view.state.accountID, key: $0) } ?? registered
+            var changes = listed.filter { change in own.map(change.authorKeys.contains) ?? false }
+            let key = changes.isEmpty ? nil : own
+            if changes.isEmpty { changes = listed }
+            let acquaintance: PasswordChangeAuthor.Acquaintance =
+                key == nil ? .unproven : key != registered ? .unknown : sealed.contains(id) ? .sealed : .registered
+            return PasswordChangeAuthor(
+                id: id, key: key, acquaintance: acquaintance,
+                changes: changes.sorted { ($0.generation, $0.id) > ($1.generation, $1.id) })
         }.sorted {
-            let (first, second) = (sealed.contains($0.author), sealed.contains($1.author))
-            if first != second { return first }
+            if $0.acquaintance != $1.acquaintance { return $0.acquaintance < $1.acquaintance }
             return ($0.changes[0].generation, $0.changes[0].id) > ($1.changes[0].generation, $1.changes[0].id)
         }
     }
@@ -1408,13 +1473,9 @@ extension VaultSession {
         guard let account = try await loadAccount() else { throw VaultError.noAccount }
         let view = try await registry(account)
         let rows = try await store.records(in: account.accountID, kind: .deviceRegistry)
-        let sealed = Self.sealedAuthors(view)
-        let authors = Self.changesByAuthor(
-            view.state.pendingCredentials + view.state.forkedCredentials, sealed: sealed)
-        return authors.enumerated().map { index, author in
+        return Self.passwordChangeAuthors(view).enumerated().map { index, author in
             describe(
-                author.changes[0], view: view, rows: rows, account: account, sealed: sealed,
-                replaying: index < Self.maximumChangesDescribed)
+                author, view: view, rows: rows, account: account, replaying: index < Self.maximumChangesDescribed)
         }
     }
 
@@ -1424,39 +1485,43 @@ extension VaultSession {
         guard let account = try await loadAccount() else { throw VaultError.noAccount }
         let view = try await registry(account)
         let rows = try await store.records(in: account.accountID, kind: .deviceRegistry)
-        guard
-            let change = Self.changesByAuthor(view.state.pendingCredentials + view.state.forkedCredentials)
-                .first(where: { $0.author == device })?.changes.first
-        else { throw VaultError.noPasswordChangeToFollow(device) }
-        return describe(
-            change, view: view, rows: rows, account: account, sealed: Self.sealedAuthors(view), replaying: true)
+        guard let author = Self.passwordChangeAuthors(view).first(where: { $0.id == device }) else {
+            throw VaultError.noPasswordChangeToFollow(device)
+        }
+        return describe(author, view: view, rows: rows, account: account, replaying: true)
     }
 
     private func describe(
-        _ change: DeviceRegistryState.Credential, view: RegistryView, rows: [StoredRecord], account: AccountRecord,
-        sealed: Set<UUID>, replaying: Bool
+        _ author: PasswordChangeAuthor, view: RegistryView, rows: [StoredRecord], account: AccountRecord,
+        replaying: Bool
     ) -> PendingPasswordChange {
-        let author = change.author
+        let change = author.changes[0]
         // As it would be followed: the registry replayed with the change as its last checkpoint.
         let followed =
             replaying
             ? try? Self.evaluateRegistry(
                 rows.map(\.envelope), accountID: account.accountID, accountKey: view.state.accountSigningKey,
                 genesis: view.state.genesis, credential: change.id) : nil
+        let isKnown = author.acquaintance <= .registered
+        // The name a device not known here was registered with is in the entries its change descends from: a replay
+        // along the change has the author under the key that signed it, or fails. What this registry holds under the
+        // same ID, if anything, is another device's.
+        let registry = isKnown ? view.state : followed?.state
         var name = ""
-        if let keys, !keys.keyset.isZeroised,
-            let label = view.state.devices[author]?.label ?? view.state.revoked[author]?.label
+        if let keys, !keys.keyset.isZeroised, let registry,
+            let device = registry.devices[author.id] ?? registry.revoked[author.id]
         {
-            name = Self.openLabel(label, deviceID: author, keyset: keys.keyset)?.name ?? ""
+            name = Self.openLabel(device.label, deviceID: author.id, keyset: keys.keyset)?.name ?? ""
         }
         let known = Set(view.state.devices.keys).union(view.state.revoked.keys)
         return PendingPasswordChange(
-            device: author, deviceName: name, generation: change.generation,
-            isFork: !view.state.pendingCredentials.contains { $0.id == change.id }, canBeFollowed: followed != nil,
+            device: author.id, deviceName: name, isKnownHere: isKnown, generation: change.generation,
+            isFork: !view.state.pendingCredentials.contains { $0.id == change.id },
+            canBeFollowed: followed != nil && author.key != nil,
             revokedDevices: (followed?.state.revoked.keys.filter(known.contains) ?? [])
                 .sorted { $0.uuidString < $1.uuidString },
             revokesThisDevice: followed?.state.standing(of: account.deviceID) == .revoked,
-            registeredBeforeFollowed: sealed.contains(author), isDescribed: replaying)
+            registeredBeforeFollowed: author.acquaintance == .sealed, isDescribed: replaying)
     }
 
     /// Every device of the account, revoked ones included, this device first. Names need the vault unlocked.
@@ -2111,11 +2176,12 @@ extension VaultSession {
         // all, so a store full of planted headers costs nothing; and one per authoring device, its newest that the
         // transport holds, so a device that publishes a chain of changes costs one header (Z1).
         let rows = try await store.records(in: accountID, kind: .accountHeader).filter { $0.recordID != accountID }
+        let authors = Self.passwordChangeAuthors(view)
         var held: [UUID: (header: AccountHeaderObject, key: RecordKey)] = [:]
         var stale: [RecordKey] = []
         for row in rows {
             guard let header = try? AccountHeaderObject.parse(row.envelope),
-                Self.isCandidate(header, account: account, view: view)
+                authors.contains(where: { Self.isCandidate(header, by: $0, account: account, view: view) })
             else {
                 stale.append(row.key)
                 continue
@@ -2129,14 +2195,12 @@ extension VaultSession {
             held[header.author] = (header, row.key)
         }
         if !stale.isEmpty { try await store.commit(StoreChange(deletions: stale)) }
-        let wanted = Self.changesByAuthor(
-            view.state.pendingCredentials + view.state.forkedCredentials, sealed: Self.sealedAuthors(view))
-        for (author, changes) in wanted.prefix(Self.maximumCandidateAuthors) {
-            for credential in changes.prefix(Self.maximumHeaderAttempts) {
-                if let have = held[author], have.header.generation >= credential.generation { break }
+        for author in authors.prefix(Self.maximumCandidateAuthors) {
+            for credential in author.changes.prefix(Self.maximumHeaderAttempts) {
+                if let have = held[author.id], have.header.generation >= credential.generation { break }
                 guard
                     let header = await fetchCandidateHeader(
-                        for: credential, account: account, view: view,
+                        for: credential, by: author, account: account, view: view,
                         transport: transport, listed: listed)
                 else { continue }
                 let row = Self.headerRow(
@@ -2144,7 +2208,7 @@ extension VaultSession {
                     recordID: Self.uuid(Array(ObjectDigest(hashing: header.serialized()).bytes[..<16])), version: 1)
                 var change = StoreChange()
                 if try await store.record(row.key) == nil { change.upserts.append(row) }
-                if let replaced = held[author] { change.deletions.append(replaced.key) }
+                if let replaced = held[author.id] { change.deletions.append(replaced.key) }
                 if !change.upserts.isEmpty || !change.deletions.isEmpty { try await store.commit(change) }
                 if !change.upserts.isEmpty { report.candidateHeadersFetched += 1 }
                 break
@@ -2164,8 +2228,8 @@ extension VaultSession {
     /// The header for `credential` from the transport, if it is there under the name its generation and author
     /// give it and is what `isCandidate` requires.
     func fetchCandidateHeader(
-        for credential: DeviceRegistryState.Credential, account: AccountRecord, view: RegistryView,
-        transport: any SyncTransport, listed: Set<String>? = nil
+        for credential: DeviceRegistryState.Credential, by author: PasswordChangeAuthor, account: AccountRecord,
+        view: RegistryView, transport: any SyncTransport, listed: Set<String>? = nil
     ) async -> AccountHeaderObject? {
         let name = AccountObjectLocation.header(
             accountID: account.accountID, generation: credential.generation, author: credential.author
@@ -2173,7 +2237,7 @@ extension VaultSession {
         guard listed?.contains(name) ?? true,
             let bytes = try? await transport.fetch(name, maximumLength: AccountHeaderObject.maximumLength),
             let header = try? AccountHeaderObject.parse(bytes), header.credentialID == credential.id,
-            Self.isCandidate(header, account: account, view: view)
+            Self.isCandidate(header, by: author, account: account, view: view)
         else { return nil }
         return header
     }

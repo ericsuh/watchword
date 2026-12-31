@@ -37,6 +37,8 @@ final class AppModel {
     private(set) var lastSync: SyncSummary?
     /// The unlock screen's fields and what it says; `nil` only where there is no session.
     private(set) var unlocking: UnlockModel?
+    /// Changing the account password: the app's, not a sheet's, because a change and its answer outlast the sheet.
+    private(set) var passwordChange: ChangePasswordModel?
     /// Trashing, archiving and choosing between conflicting values, and what the item's screen says when one is refused.
     private(set) var decisions: ItemDecisionModel?
     /// Runs the breach scan between an unlock and the next lock (docs/02-architecture.md §13.8); `nil` where the
@@ -119,6 +121,9 @@ final class AppModel {
                 didLock: { [weak self] in self?.didLock(.requested) }, locks: signal)
         }
         unlocking = screenContext.map { UnlockModel(context: $0, privacy: privacy) }
+        passwordChange = screenContext.map { context in
+            ChangePasswordModel(context: context, changed: { [weak self] in await self?.refreshStatus() })
+        }
         decisions = screenContext.map { ItemDecisionModel(context: $0) { [weak self] in try await self?.reload() } }
     }
 
@@ -242,7 +247,10 @@ final class AppModel {
     func unlock(ignoringPasswordChange: Bool = false) async {
         guard let unlocking else { return }
         await open {
-            if try await unlocking.unlock(ignoringPasswordChange: ignoringPasswordChange) { return true }
+            if try await unlocking.unlock(ignoringPasswordChange: ignoringPasswordChange) {
+                self.passwordChange?.vaultOpened(withPassword: true)
+                return true
+            }
             self.errorMessage = unlocking.errorMessage
             return false
         }
@@ -252,6 +260,7 @@ final class AppModel {
         guard let session else { return }
         await open {
             try await session.quickUnlock(prompt: "Unlock your Watchword vault")
+            self.passwordChange?.vaultOpened(withPassword: false)
             return true
         }
         await refreshStatus()

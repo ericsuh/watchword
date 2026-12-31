@@ -135,6 +135,7 @@ struct RevokeDeviceView: View {
                         "“\(device.name)” will no longer be able to send changes, and cannot be added again. It keeps "
                             + "whatever it already holds; if someone else may have unlocked it, change your password "
                             + "now so they cannot add another device.")
+                    if let warning = model.revocationWarning { Text(warning) }
                 }
                 Section {
                     Toggle("Change the account password too", isOn: $model.revocation.changesPassword)

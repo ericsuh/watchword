@@ -203,7 +203,8 @@ Requirement IDs are stable and referenced from the test plan.
   processes, so only the app also compares it (`02-architecture.md` §10).
 - F5.4 Quick unlock expires and the password is required again: after a configurable interval
   (default 14 days), after a configurable number of failed biometric attempts (default 3), after
-  the app is updated, and after the Secret Key or password changes.
+  the app is updated, and after the Secret Key or password changes. A password changed on this device was entered on
+  it: quick unlock stays on there, enrolled again, if the enrolled biometrics are still the same.
 - F5.5 Auto-lock after inactivity (default 5 min on iOS, 10 min on macOS, configurable), on
   backgrounding (iOS, configurable grace period), on screen lock/sleep (macOS). Locking zeroises
   key material and decrypted items in memory. The last two also end an unlock that is under way.
@@ -342,7 +343,10 @@ exactly what the attacker wants.
 ### 5.11 Recovery and account lifecycle (F10)
 
 - F10.1 Changing the account password re-wraps the keyset; changing the Secret Key regenerates the
-  Emergency Kit and requires re-enrolling other devices.
+  Emergency Kit and requires re-enrolling other devices. The password is changed in Settings: the current one, the new
+  one twice, how hard the new one is to guess, and what the change does and does not do. Whatever interrupts it, the
+  person is told which password opens Watchword. Where a device they removed, or one this device does not know, had
+  changed it, they are asked first whether that was them. (Changing the Secret Key is not built.)
 - F10.2 Losing both the password and all devices is unrecoverable by design; the UI must say so at
   setup. Losing only devices is recoverable with the Emergency Kit plus the password.
 - F10.3 Deleting the account wipes CloudKit zones and local data after confirmation and a

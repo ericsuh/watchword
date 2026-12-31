@@ -1362,49 +1362,87 @@ then holds nothing newer than that state and none of its writes are accepted by 
 when the store shows it the change, it refuses the old password like every other device. A device that already
 has the account is not affected at all: it follows only newer credentials, and remembers which in the Keychain.
 
-**A password change is the account's, not the device's.** `changePassword` re-verifies the current password,
-writes a credential entry to the registry (§7.8) and a new header, and deletes the header it replaces from the
-transport. Every other device, from the sync that brings it the credential entry, refuses the old password
+**A password change is the account's, not the device's.** `changePassword` re-verifies the current password, writes a
+credential entry to the registry (§7.8) and a new header, and deletes the header it replaces from the transport. Every
+other device, from the sync that brings it the credential entry, refuses the old password
 (`passwordChangedOnAnotherDevice`), refuses quick unlock (and destroys the Local Unlock Key), and neither merges nor
-publishes until the person enters the new password there, which adopts the change's header. That refusal is keyed
-on the registry's entry and remembered in the Keychain's anchor, not on the header having arrived or on any row of
-the local file (Z3, §7.8). The header is kept as a *candidate* only if the registry lists its credential entry and
-the account key and the writing device signed it, one per authoring device. The keyset does not change: a
-password change does not take the keys away from someone who opened them with the old password (§7.8 says what
-does).
+publishes until the person enters the new password there, which adopts the change's header. That refusal is keyed on
+the registry's entry and remembered in the Keychain's anchor, not on the header having arrived or on any row of the
+local file (Z3, §7.8). The header is kept as a *candidate* only if the registry lists its credential entry and the
+account key and the writing device signed it, one per authoring device. **The writing device need not be one this
+device knows.** A device set up with a new password registers itself under that password's enrolment key, so it counts
+only on devices that follow the change, and it may be the one that changed the password last: the header before its own
+is then gone from the transport, and the password the person uses is one that nothing else here would open. Whether it
+counts is asked by replaying along its change, as for any other. The keyset does not change: a password change does not
+take the keys away from someone who opened them with the old password (§7.8 says what does).
 
-**Which header a typed password is tried against** (`openAccount`; review findings Z1, Z8). The device's own
-header first: it is the one thing in reach that no adversary wrote, and no derivation under parameters someone
-else chose runs ahead of it. If the password opens it while a change is pending, it is the retired password and is
-refused; it is never taken as confirming a "change" that happens to use the same password, which a revoked device
-that knew it can publish. If it does not open it, each device that published a *pending* change (one that follows
-the credentials this device has) gets one attempt, on its newest header, up to three; a change whose own history
-revokes this device is refused (`passwordChangeRevokesThisDevice`), and if more devices have published one than
-were tried, the unlock says that (`tooManyPasswordChangesPending`) rather than "wrong password". The devices whose
-registration the checkpoint this device follows had sealed are tried first (review finding Z13): one registered
-after it may have been registered with the password it retired, by anyone who knew that password, and as many of
-them as they like, so the order of generations and IDs, both a change's author's choice, comes second. A change that
-branches off *before* the credentials this device follows (two devices changed the password at once, or someone
-used a password since retired) is not tried from the lock screen at all, or a retired password would open a
-device that has moved on. If the change was not the person's, they unlock a device they still hold with the
-password it has (`unlock(password:ignoringPasswordChange:)`, which reads no candidate; the same with an entered Secret
-Key, which changes where the key comes from and not what the two must open: this device's own header, §10), revoke the device that made
-it and set a password of their own. From an unlocked session `pendingPasswordChanges` lists **every** device that
-made a change this device does not follow, sealed ones first, with what following each would revoke worked out for
-the first sixteen and for any other the person selects (`describePasswordChange`, Z13); and
-`followPasswordChange(by:current:password:)` follows the one the person names, given the password this device
-follows now, re-derived under its own header (Z14: an unlocked or quick-unlocked session is not enough), and that
-change's password. That is how a fork is followed, and how the genuine change is reached when a revoked device has
-published more than an unlock tries. Every derivation under a candidate's parameters (its author's choice, up to the
-ceiling) runs off the session's actor, so a `lock()` never waits for one (Z14).
+**Whose change it is** (`passwordChangeAuthors`, the one function that groups these changes, orders their authors and
+says under which key a header is checked). A device's ID can be read in object names, and whoever holds the account key
+and a password of the account, retired or not, can register that ID again under a key of theirs: on a branch of their
+own, or, with the password this device still follows, among the entries that count here. So a change is a device's own
+by its key, never by its ID. The rule: *an ID has one key. It is the one the ID commits to
+(`DeviceIdentifier.commits`), if a change listed under the ID was signed with such a key; if none was, the one
+registered here; if that signed none either, there is none.* The keys looked at are those the entries a change descends
+from register its author under and that verify its signature (`DeviceRegistryState.Credential.authorKeys`).
+
+- Only the changes under that key are the device's, wherever something is done by its ID: which header is a candidate,
+  which are fetched, which is tried, which row is listed, which one `followPasswordChange` follows. What others publish
+  under the ID, however much and however new, takes no attempt and no fetch from it. A change under none (*unproven*) is
+  still listed, last, and cannot be followed.
+- What this registry says of an ID it says of the key it holds. A change under another key is one of a device *not known
+  here*, and neither the standing nor the name registered under the ID is that device's.
+- *Accounts from before IDs committed keep what they had.* A device registered here is a candidate under its registered
+  key, whatever its ID, and none can commit to such an ID instead: that is a second preimage of it (122 bits). A device
+  not known here whose ID does not commit is no candidate, as none not known here was before; the way on is to remove
+  the device that set it up, or to set the device up again, which gives it an ID that commits.
+- *One order*, for the list, the fetch and the attempts: the devices whose registration the change this device follows
+  had sealed; the others registered here, removed ones included; those not known here; those unproven. Within each, the
+  newest change first, which is its author's choice and so no defence.
+
+What is left: whoever holds the account key can set up devices with IDs that do commit, as many as they like, with
+changes newer than the genuine one of a device not known here. Three of them take the attempts of an unlock, and 64 the
+fetches; then the unlock says `tooManyPasswordChangesPending`, and naming the device reaches it. Three that *count* here
+do the same, and removing them does not give the attempts back: a removed device is still tried before one not known
+here, which is what lets its genuine change be entered after "It was me". And a removal is by ID: where another key
+holds a device's ID here, removing that entry removes the genuine device too, whose password then opens this one while
+what it wrote that this one had not merged yet does not arrive. They can also take the *name* of a header not yet
+published (tracked, Z16). An enrolling device has no registry to tell authors apart by and bounds its attempts instead
+(W5, Y7).
+
+**Which header a typed password is tried against** (`openAccount`; review findings Z1, Z8). The device's own header
+first: it is the one thing in reach that no adversary wrote, and no derivation under parameters someone else chose runs
+ahead of it. If the password opens it while a change is pending, it is the retired password and is refused; it is never
+taken as confirming a "change" that happens to use the same password, which a revoked device that knew it can publish.
+If it does not open it, each device that published a *pending* change (one that follows the credentials this device
+has) gets one attempt, on its newest header, up to three; a change whose own history revokes this device is refused
+(`passwordChangeRevokesThisDevice`), and if more devices have published one than were tried, the unlock says that
+(`tooManyPasswordChangesPending`) rather than "wrong password". The devices whose registration the checkpoint this
+device follows had sealed are tried first (review finding Z13): one registered after it may have been registered with
+the password it retired, by anyone who knew that password, and as many of them as they like, so the order of
+generations and IDs, both a change's author's choice, comes second. Devices not known here come after all that are, so
+that puppets a removed device registered take no attempt from one of those. A change that branches off *before* the
+credentials this device follows (two devices changed the password at once, or someone used a password since retired) is
+not tried from the lock screen at all, or a retired password would open a device that has moved on. If the change was
+not the person's, they unlock a device they still hold with the password it has
+(`unlock(password:ignoringPasswordChange:)`, which reads no candidate; the same with an entered Secret Key, which
+changes where the key comes from and not what the two must open: this device's own header, §10), revoke the device that
+made it and set a password of their own. From an unlocked session `pendingPasswordChanges` lists **every** device that
+made a change this device does not follow, sealed ones first, with what following each would revoke worked out for the
+first sixteen and for any other the person selects (`describePasswordChange`, Z13). A device not known here is named as
+the entries its change descends from register it, and marked as one this device does not know (`isKnownHere`): whoever
+set it up chose the name, a thief included. And `followPasswordChange(by:current:password:)` follows the one the person
+names, given the password this device follows now, re-derived under its own header (Z14: an unlocked or quick-unlocked
+session is not enough), and that change's password. That is how a fork is followed, and how the genuine change is
+reached when a revoked device has published more than an unlock tries. Every derivation under a candidate's parameters
+(its author's choice, up to the ceiling) runs off the session's actor, so a `lock()` never waits for one (Z14).
 
 **A header ahead of the anchor** (review finding Z9). The local header row is A8's to write, and a revoked device's
 holder can make a header for a change of their own with the retired password, so a row one generation ahead of the
-Keychain anchor proves nothing. Before an adoption or a password change commits, the device writes into the anchor
-the credential entry it is moving to and the SHA-256 of the exact header row it commits; once the commit is pinned
-the intent is cleared. A crash between the two leaves an intent that the next read completes (the row is that
-header) or drops (the row is still the one the anchor follows). A row ahead of the anchor that no intent names is
-not this device's step: a change is pending, the password that opens it is refused like a retired one, with
+Keychain anchor proves nothing. Before an adoption or a password change commits, the device writes into the anchor the
+credential entry it is moving to and the SHA-256 of the exact header row it commits; once the commit is pinned the
+intent is cleared. A crash between the two, or a commit that failed, leaves an intent that the next read completes (the
+row is that header) or drops (the row is still the one the anchor follows). A row ahead of the anchor that no intent
+names is not this device's step: a change is pending, the password that opens it is refused like a retired one, with
 `ignoringPasswordChange` the device opens and follows nothing, and nothing moves the anchor onto it. Candidates are
 judged along the same chain as that question, and none is tried while a step of the device's own is under way. An
 anchor left behind its row by a version that wrote no intent reads the same way; the device is opened with
@@ -1571,6 +1609,125 @@ choice explicit (`RevocationPasswordChoice`).
   against the header as it was, offline. A password change elsewhere does not change that copy, and the keyset
   it opens is still the account's: again only the re-key ends it. The KDF floor and the Keychain's protection
   class are what stand in the way until then.
+
+**Changing the password from Settings** (`changePassword`, `ChangePasswordModel`; PRD F10.1). The rule: *an error means
+that the password was not changed, and a return that it was, a lock at any moment included; and the person is told
+which one opens Watchword, on the sheet or, where a lock closed it, on the unlock screen.*
+
+- *Before the commit* every way out is an error and leaves the account as it was: a wrong current password (one failure
+  with a damaged record, `authenticationFailed`), a lock, a revoked device, a registry that cannot be read or that
+  changed while the step was being signed. *After it* the call returns whatever happens: a lock, an anchor or a quick
+  unlock that could not be written then is made up for at the next unlock. A new wrapped keyset, its header and its
+  registry entry go in as one commit, so an app that ends at any moment leaves one password or the other, never none;
+  the sheet says beforehand to try the new one, then the old.
+- *A commit that throws is settled by what the file holds, not by the error* (`commitOwnStep`: this change, a removal
+  with a new password, and the adoption of another device's change). The intent stays in the anchor, the account is
+  read again, and `trustedAnchor` judges the two as it does after a crash. The row the intent names is there: the step
+  was made, and the call goes on as one that was. The row from before is there: the intent is dropped and the error
+  stands. If they cannot be read, the error stands with the intent in place, and the next read settles it; so the
+  sentence for a change that was not saved names both passwords. An intent taken back on the error alone would leave a
+  row ahead of the anchor that nothing names: the old password opens nothing then, and the new one is refused as another
+  device's (Z9).
+- *One step of this device's own at a time.* From the intent's write to the end of the commit the session holds the
+  intent in memory (`ownStep`). A reader that meets it meanwhile, with the row from before still there, answers from
+  before and does not drop it; an anchor written meanwhile by anyone else carries it (`writeAnchor`); a second step is
+  refused (`accountVersionConflict`), and so is one while the anchor still names another. It ends with the call,
+  whatever the call does. A lock does not touch it, and a crash takes it with the process. Nor does what was read
+  before a step replace what the step wrote: a reader settles nothing if a step has begun or ended since it read
+  (`ownStepChanges`), and a view along a credential entry the anchor has left is not pinned (`pinRegistry`). Nor is it
+  kept: `registry(_:)` reads again if a step began or ended while it read, and keeps nothing it read during one. A view
+  of the anchor from before with the entries from after shows this device's own change as another's.
+- *What is slow runs off the actor*: both derivations, and the timing probe that chooses the new one's cost
+  (`AwayWork.passwordChangeCheck`, `.passwordChangeDerivation`), so `lock()` waits for none of them, here or when a
+  device is removed. The salt, the new key's ID and every signature are made on it. The key of the current password is
+  zeroised as soon as its enrolment key is made. The second derivation is a long suspension, so the account and the
+  registry are read again after it: a change made on this device meanwhile fails this one, and a device added meanwhile
+  is sealed by it. They are read once more when everything is signed: a removal of this device that a sync brought
+  meanwhile refuses the step (`deviceRevoked`), and any other new entry does too (`deviceRegistryUnavailable`), because
+  a change is a checkpoint and must follow all this device had seen. The changes waiting from other devices are judged
+  on that same read (below); they are not among the entries that count, so nothing else would show that one had come.
+  What a sync stores between that read and the commit is beside the step, as if it had come from elsewhere at that
+  moment.
+- *Not beside another device's change that stands.* While one does, `changePassword` throws
+  `passwordChangedOnAnotherDevice`, before anything is derived and again before anything is written: a second one from
+  the same generation would leave the devices with two passwords. (One that arrives as the step is being written does
+  so all the same, like two changes made at one moment on two devices.) `revokeDevice` never refuses for one, being the
+  way out for a person who did not make the change. **A change waiting here stands while a device that counts here made
+  it**, that is, while the person has an answer to it on this device. By its author's standing in this device's
+  registry, under the key the change was signed with (§7.7, "Whose change it is"):
+  - *Active: it stands.* It may be the person's own. They enter its password, or remove the device that made it; with a
+    new password, that removal is a checkpoint over every other change waiting too. So whatever is planted under
+    devices that count, and however many they are, one removal ends the wait.
+  - *Revoked: it does not.* The person removed the device, here or on another of their devices. Removed with the
+    password kept, its change stays listed, and nothing but the person's answer (below) would end that wait.
+  - *Unknown: it does not by itself*, and nor does one under an ID registered here with another key. A device can sign
+    a change that is listed without counting here for one of three reasons: it was enrolled with the password of a
+    change this device has not been given, a device since removed registered it, or nothing that counts did. In the
+    first case that change is listed as well, for the entry must descend from it, and stands or not by its own author:
+    a genuine change is never passed over because a later one follows it. In the others nothing on this device ends the
+    wait, since it cannot remove a device it does not know. The registration is what decides, not the change that this
+    one says it replaces (`previous`): whoever set a password on a stolen device and enrolled another with it can make
+    that one's change replace any link of the chain they hold the key of, this device's own head included.
+  - *Remembered by the anchor, its entry gone from the file* (Z3): nothing here says whose it was, so it stands while
+    any device but this one counts here, and any of those can be removed. With none it does not stand: the anchor's
+    heads require the entries of every device that counted when the change was seen, so its author was removed or
+    unknown. Until then the way on is a sync that brings the entry back; the person can also remove another device,
+    with a new password, and set it up again.
+
+- *A change that does not stand is asked about, never passed over in silence.* It cannot be told from the genuine one:
+  the person may have changed the password on a phone, set up another with it, and then removed the first here. Going on
+  would leave the second out for good (the third limit below), and nothing here knows of it. So `changePassword` throws
+  `passwordChangesPassedOver` with the IDs of every change that is listed or remembered, unless the call names them all
+  (`passingOver`); it asks before anything is derived and again on the last read before the commit. The person has two
+  answers, and both work:
+  - *It was me*: they lock Watchword and enter that password. The unlock tries the header of a removed device's change,
+    and of an unknown device's (§7.7), and following it brings the devices set up with it. It tries three authors, as
+    ever; a removed one comes before the unknown. A device removed here with the password kept stays removed.
+  - *It was not me*: they go on, and the call names what they were shown. One that arrived since was not shown, and is
+    asked about.
+
+  Whoever plants changes can make the person see the question, not hold them at it. Once a change is made, everything
+  asked about has become a fork, and a new waiting change needs the new password's enrolment key. Until then, asking
+  again takes a change that a sync fetched between the question and the commit: at most one more question for each sync,
+  and none while this device is offline. The change itself needs no connection. The question is not about forks: a
+  change made since, which the person followed or made, has sealed those off.
+
+  Three limits remain, all of a removal being the account's and not one device's.
+  - A device that holds the account key, and was removed with the password kept or not removed at all, can remove the
+    one that made the genuine change. A removed device does it with an entry that names parents from before its own
+    removal: no checkpoint has sealed that one, and each of two removals not sealed counts by its place among the others
+    (above). The person sees that device removed on the Devices screen, and is asked.
+  - The person can take their own word back: they change the password on B, and on C, not told yet, remove B with the
+    password kept, then sync C and enter B's new password there. On A, B is a removed device; if they go on past the
+    question, A's change is a fork of the one C follows, and C never asks for A's password. Counting only the removals A
+    made itself would refuse outright, and leave A held for good by the change of a device the person removed on C.
+  - A device set up with a password that was passed over is not known here and never will be: it does not ask for the
+    new password, what it writes is refused here (`untrustedAuthor`), and it is not in the list of devices, so it cannot
+    be removed. What was made on it is on it alone. The question says so beforehand. The sheet says that the other
+    devices *should* ask for the new password, and to export what is on one that does not take it before setting it up
+    again, whether it is in the list or not.
+
+  *Removing a device with a new password passes over the changes that wait, and does not ask*: it is the way out for a
+  person who did not make the change, and the device they remove is, as a rule, the one that did. A device set up with
+  that change is orphaned all the same, as in the third limit. So while a change waits here the sheet says, before they
+  remove one, that devices set up with the other password stop syncing with this one, and to export what is only on them
+  first (`DevicesModel.revocationWarning`). It is a sentence and no question.
+- *The same password is refused* (`passwordUnchanged`, compared as the derivation reads it), and so when a device is
+  removed "with a new password": someone changing a password that leaked would be told it was done while it still opened
+  everything. *A weak one is only said to be weak*, as at onboarding. *A wrong current password is counted nowhere*: the
+  vault is open to whoever types it, and each try costs a derivation. Quick unlock's count is of its own prompts.
+- *Afterwards.* The Secret Key and so the Emergency Kit are as they were, but for a password the person wrote on it; an
+  archive keeps its own passphrase (§14.1); quick unlock is enrolled again where the biometrics are the same ones, and
+  the sheet says what `status()` answers after that: on, off, or, where it could not be enrolled again, asking for the
+  new password once first (the next unlock with it enrols it). Quick unlock is enrolled with the key the session holds,
+  and only while that is the account's: after a step whose outcome could not be read it may still be the one from
+  before, and turning it on is refused until the next unlock with the password (`passwordUnlockNeeded`). The app syncs at
+  once where it can, and says whether the new header was saved to the storage, which for a folder is written there and
+  not yet uploaded. Other devices open with the old password until their own next sync (§7.7). Whoever had opened the
+  vault keeps the keys (above): the sheet says so, and names what does help.
+- *The model is the app's, not the sheet's*, because a change and its answer outlast the sheet: closing it takes what
+  was typed and not the change, a second tap starts nothing, and the answer waits until it is read. What is typed goes
+  when it is submitted, with the sheet and at every lock; typing counts as activity (F5.5).
 
 **Seam for sharing (milestone 4).** `VaultSession.syncVerify` is the one place that decides whether an author may
 write to a vault. For a shared vault it gains a second question before the registry's — is the author's account
@@ -4154,11 +4311,12 @@ As built in milestone 2 (`WatchwordKit.VaultSession`):
   | Time passes | Nothing: the person is at it, and a prompt can be up for minutes. The idle time of a vault opened by quick unlock counts from after the prompt |
 
   An unlock's derivation runs off the actor (`AwayWork.unlockDerivation`), so the lock takes effect during it. Creating
-  the account and enrolling still derive on it: no key is resident then, and the lock takes effect after it. A
-  prompt that is up when the vault locks stays up: what it releases opens nothing. An account that was being created
-  exists and is locked; the unlock screen says so, and the first unlock shows its Emergency Kit. That iOS and macOS make an app inactive for
-  this prompt, and never send it to the background, is what developers report and not what Apple's documentation was
-  found to say: `docs/manual-tests/quick-unlock.md` checks it.
+  the account and enrolling still derive on it: no key is resident then, and the lock takes effect after it. A prompt
+  that is up when the vault locks stays up: what it releases opens nothing. An account that was being created exists
+  and is locked; the unlock screen says so, and the first unlock shows its Emergency Kit. A change of the account
+  password derives both its keys off the actor too, with the vault open (§7.8). That iOS and macOS make an app inactive
+  for this prompt, and never send it to the background, is what developers report and not what Apple's documentation
+  was found to say: `docs/manual-tests/quick-unlock.md` checks it.
 - **Auto-lock** (`AutoLockPolicy`, F5.5) is likewise pure: idle timeout (the default for a
   device class the composition passes, `AutoLockSettings.default(for:)`), background grace (default zero: backgrounding
   locks at once), screen lock/sleep, and a clock that moved backwards locks.
@@ -5698,6 +5856,8 @@ Some of them hold a rule of their own:
   with an error; otherwise the app is at the unlock screen and holds none of it. Whether a lock came and whether the
   vault is open are one question to the session (`lockStanding`), so no lock falls between two. The app's model reads
   nothing of the vault by another way, so no way in can leave out what another brings. The list alone is `VaultListing`.
+- **Changing the account password** (`ChangePasswordModel`): the one account screen whose model the app keeps, because
+  the change and its answer outlast the sheet (§7.8, "Changing the password from Settings").
 - **The unlock screen stands over a locked vault only** (Z281), once no call of the app's that may show the vault is
   under way; and nothing typed or touched there is taken as right unless the session checked it. An open session looks
   at nothing it is given: `alreadyUnlocked` can be its first answer. Two layers, each enough alone:

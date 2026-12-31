@@ -22,6 +22,7 @@ enum AccessibilityID {
         static let devices = "settings.devices"
         static let quarantine = "settings.quarantine"
         static let hygiene = "settings.hygiene"
+        static let changePassword = "settings.changePassword"
         static let trash = "settings.trash"
         static let importItems = "settings.import"
         static let export = "settings.export"
@@ -162,6 +163,24 @@ enum AccessibilityID {
         static let passwordUnknown = "revoke.passwordUnknown"
         static let confirm = "revoke.confirm"
         static let cancel = "revoke.cancel"
+    }
+
+    /// Changing the account password from Settings (`ChangePasswordView`).
+    enum ChangePassword {
+        static let current = "changePassword.current"
+        static let new = "changePassword.new"
+        static let confirmation = "changePassword.confirmation"
+        static let strength = "changePassword.strength"
+        static let problem = "changePassword.problem"
+        static let error = "changePassword.error"
+        static let confirm = "changePassword.confirm"
+        static let cancel = "changePassword.cancel"
+        /// Whether to go on past a password change made on a device that does not count here, and the button that does.
+        static let question = "changePassword.question"
+        static let changeAnyway = "changePassword.changeAnyway"
+        /// What the person is told once it is changed, and the button that says they have read it.
+        static let outcome = "changePassword.outcome"
+        static let done = "changePassword.done"
     }
 
     enum Quarantine {
@@ -311,6 +330,8 @@ enum AccessibilityID {
 
     enum Unlock {
         static let passwordChanged = "unlock.passwordChanged"
+        /// Which password opens the vault, after a lock came while it was being changed on this device.
+        static let passwordChangedHere = "unlock.passwordChangedHere"
         static let ignoreChange = "unlock.ignoreChange"
         /// The Secret Key from the Emergency Kit, on a device that has none, and why it is asked for.
         static let secretKey = "unlock.secretKey"

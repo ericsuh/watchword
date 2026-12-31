@@ -270,6 +270,9 @@ public struct DeviceRegistryState: Sendable, Hashable {
         /// The device that changed the credentials (the genesis device for generation 0).
         public var author: UUID
         public var previous: ObjectDigest?
+        /// For a listed change, the keys the entries it descends from register its author under and that verify its
+        /// signature (`maximumKeysPerDevice` at most): how its header can be checked where the author does not count.
+        public var authorKeys: Set<DevicePublicKey> = []
     }
 
     public var accountID: UUID
@@ -452,7 +455,8 @@ public enum DeviceRegistry {
                 credentialSigned(entry, by: replaced, graph: graph)
             else { continue }
             let change = DeviceRegistryState.Credential(
-                id: id, generation: generation, enrolmentKey: enrolmentKey, author: author, previous: previous)
+                id: id, generation: generation, enrolmentKey: enrolmentKey, author: author, previous: previous,
+                authorKeys: graph.verifyingKeys[position])
             listed[id] = (change, joins)
             if joins == head {
                 state.pendingCredentials.append(change)

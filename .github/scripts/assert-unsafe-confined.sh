@@ -41,7 +41,9 @@
 #    (a member key check that compared nothing, so keys are wrapped to unpinned bundles) and `MemberKeyCheck`'s
 #    initialiser (the same, built by hand). `awayWorkHook` and `setAwayWorkHook` are internal to WatchwordKit and listed
 #    for it alone: the hook is awaited inside every long step of the session, and one set in production could hold a
-#    step for good. Names are matched as words with or without backticks, a member reference
+#    step for good. `derivedKeyProbe` and `setDerivedKeyProbe` are listed for it too: they tell a test whether a key a
+#    password change derived has been wiped, and keep the key alive for that.
+#    Names are matched as words with or without backticks, a member reference
 #    whether applied or not and on a line of its own (`.unchecked`, one line of a chain), and a bare `unchecked(` (a
 #    call from an extension of the type). A bare unapplied `unchecked` inside such an extension, or `.init(` with the
 #    type inferred, is not found: a tripwire, not a proof. A new line that names a hook gets an entry in `hook_lines`
@@ -183,6 +185,7 @@ test_hooks=(
   'MemberKeyCheck.unchecked|\.[[:space:]]*`?unchecked`?([^A-Za-z0-9_]|$)'
   'MemberKeyCheck.unchecked|(^|[^@A-Za-z0-9_.`])`?unchecked`?[[:space:]]*\('
   'awayWorkHook|(^|[^A-Za-z0-9_])(awayWorkHook|setAwayWorkHook)([^A-Za-z0-9_]|$)'
+  'derivedKeyProbe|(^|[^A-Za-z0-9_])(derivedKeyProbe|setDerivedKeyProbe)([^A-Za-z0-9_]|$)'
   'MemberKeyCheck.init|(^|[^A-Za-z0-9_])MemberKeyCheck[[:space:]]*(\(|\.[[:space:]]*`?init([^A-Za-z0-9_]|$))'
   'writeExclusively|(^|[^A-Za-z0-9_])writeExclusively([^A-Za-z0-9_]|$)'
   'observingBuffer|(^|[^A-Za-z0-9_])observingBuffer([^A-Za-z0-9_]|$)'
@@ -195,6 +198,10 @@ hook_lines=(
   'Sources/WatchwordKit/VaultSession+Interchange.swift|let outcome = await runAwayFromSession(step, hook: awayWorkHook) { Result { try work() } }'
   'Sources/WatchwordKit/VaultSession+Interchange.swift|func setAwayWorkHook(_ hook: AwayWorkHook?) {'
   'Sources/WatchwordKit/VaultSession+Interchange.swift|awayWorkHook = hook'
+  'Sources/WatchwordKit/VaultSession.swift|var derivedKeyProbe: (@Sendable (AwayWork, @escaping @Sendable () -> Bool) -> Void)?'
+  'Sources/WatchwordKit/VaultSession.swift|derivedKeyProbe?(step) { made.key.isZeroised }'
+  'Sources/WatchwordKit/VaultSession+Interchange.swift|func setDerivedKeyProbe(_ probe: (@Sendable (AwayWork, @escaping @Sendable () -> Bool) -> Void)?) {'
+  'Sources/WatchwordKit/VaultSession+Interchange.swift|derivedKeyProbe = probe'
   'Sources/WatchwordKit/VaultSession+SharingSync.swift|let value = await runAwayFromSession(step, hook: awayWorkHook, work)'
   'Sources/WatchwordKit/VaultSession+Sharing.swift|if playsModifiedClient { return true }'
   'Sources/WatchwordKit/VaultSession+Sharing.swift|package func playModifiedClient(_ playing: Bool = true) {'

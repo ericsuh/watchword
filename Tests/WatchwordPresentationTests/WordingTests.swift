@@ -559,6 +559,14 @@ struct WordingTests {
     @Test("a password changed on another device asks for the new one")
     func passwordChanged() {
         #expect(ErrorWording.message(for: VaultError.passwordChangedOnAnotherDevice).contains("new password"))
+        // Said on the unlock screen, where there is nothing to lock.
+        #expect(
+            ErrorWording.message(for: VaultError.quickUnlockRefused(.credentialsChanged))
+                == "Enter your account password.")
+        // Said over an open vault, where there is nothing to unlock before it is locked.
+        #expect(
+            ErrorWording.message(for: VaultError.quickUnlockRefused(.passwordUnlockNeeded))
+                == "Lock Watchword and unlock it with your account password, then try again.")
     }
 }
 

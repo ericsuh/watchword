@@ -338,29 +338,49 @@ extension AdversarialAccountTests {
     /// Devices the holder of a revoked device registers with the enrolment key of the generation it knew (the retired
     /// password's), each publishing a two-step chain of password changes under keys nobody derives, with headers:
     /// what it takes to sort every one of them ahead of a genuine change one generation up.
-    static func puppetChanges(from lost: TestVault, count: Int, seed: UInt64 = 4040) async throws -> RogueChange {
+    ///
+    /// Each puppet's ID commits to its key, as that of any device a thief sets up with this app does, unless `ids`
+    /// names them. With `onOwnBranch`, they are registered with the password of a change `lost` makes first, so that a
+    /// device that does not follow it does not know them; otherwise with the one from before, and there they count.
+    static func puppetChanges(
+        from lost: TestVault, count: Int, changes: Int = 2, ids: [UUID]? = nil, onOwnBranch: Bool = false,
+        seed: UInt64 = 4040
+    ) async throws -> RogueChange {
         let session = lost.session
         let account = try #require(await session.account)
         let keys = try #require(await session.keys)
         let view = try await session.registry(account)
         var generator = SeededGenerator(seed: seed)
-        let enrolment = EnrolmentKey.derive(from: keys.accountUnlockKey, accountID: account.accountID)
+        var enrolment = EnrolmentKey.derive(from: keys.accountUnlockKey, accountID: account.accountID)
         var change = RogueChange()
+        var base = view.state.credential.id
+        var heads = view.state.heads
+        var baseGeneration = account.credentialGeneration
+        if onOwnBranch {
+            baseGeneration += 1
+            let next = EnrolmentKey.derive(from: .generate(using: &generator), accountID: account.accountID)
+            let first = try await session.signedRegistryEntry(
+                parents: heads, author: .device(account.deviceID),
+                body: .credential(generation: baseGeneration, enrolmentKey: try next.publicKey(), previous: base),
+                account: account, keyset: keys.keyset, previousCredential: enrolment)
+            change.entries.append(first)
+            (base, heads, enrolment) = (first.id, [first.id], next)
+        }
         for index in 0..<count {
-            let id = UUID(uuidString: String(format: "D1000000-0000-4000-8000-%012X", index + 1))!
             let key = SoftwareDeviceKey.generate(using: &generator)
+            let derived = DeviceIdentifier.derive(accountID: account.accountID, key: try key.publicKey())
+            let id = ids?[index] ?? derived
             var registration = RegistryEntry(
-                accountID: account.accountID, parents: view.state.heads,
-                author: .enrolment(credential: view.state.credential.id),
+                accountID: account.accountID, parents: heads, author: .enrolment(credential: base),
                 body: .add(RegistryDevice(id: id, key: try key.publicKey(), label: [])))
             registration.accountSignature = try keys.keyset.sign(registration.accountMessage, domain: .deviceRegistry)
             registration.authorSignature = try enrolment.sign(registration.enrolmentMessage, domain: .deviceRegistry)
             change.entries.append(registration)
             var parents = [registration.id]
-            var previous = view.state.credential.id
+            var previous = base
             var previousEnrolment = enrolment
-            var generation = account.credentialGeneration
-            for _ in 0..<2 {
+            var generation = baseGeneration
+            for _ in 0..<changes {
                 generation += 1
                 let unlockKey = EncryptionKey.generate(using: &generator)
                 let next = EnrolmentKey.derive(from: unlockKey, accountID: account.accountID)

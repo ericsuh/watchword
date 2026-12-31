@@ -68,6 +68,35 @@ Steps:
 5. Unlock with the account password, lock, and choose "Use biometrics".
 6. **Expected**: biometrics work again.
 
+### Changing the account password keeps Face ID or Touch ID on, with the new key
+
+Steps:
+1. With quick unlock on, open Settings and choose "Change Account Password". Type the current password and a new one
+   twice, and choose "Change".
+2. **Expected**: the sheet says "Your account password is changed" and "Biometric unlock is still on." No biometric
+   prompt appears.
+3. Choose "Done", lock Watchword and choose "Use biometrics".
+4. **Expected**: the vault opens.
+5. Lock again and type the old password, then the new one.
+6. **Expected**: the old one is refused and the new one opens the vault.
+7. Change the password once more and lock the device's screen the moment you have chosen "Change". Unlock the device
+   and open Watchword.
+8. **Expected**: the unlock screen says which password to use, at once or within a few seconds, and that one opens it.
+
+### A password changed on a device removed since is asked about
+
+This needs a second device that syncs with the first, which no production build does yet.
+
+Steps:
+1. On the second device, change the account password and sync.
+2. On the first, sync, then unlock it with its own password if it asks. Remove the second device in Settings, Devices,
+   turning "Change the account password too" off.
+3. On the first, open "Change Account Password", fill it in and choose "Change".
+4. **Expected**: the sheet asks "Did you change your password on another device?", and the text is readable whole. The
+   buttons are "Cancel" and "Change Anyway".
+5. Choose "Cancel", lock Watchword and unlock it with the password from the second device.
+6. **Expected**: the vault opens, and "Change Account Password" now makes a change without asking.
+
 ### Removing the passcode removes quick unlock
 
 Steps:
