@@ -33,7 +33,7 @@ extension AdversarialSyncTests {
     /// The share of a device whose stored sizes cannot be believed: past every cap of the engine, the vault's too, so
     /// that nothing more of any device's versions is kept in that vault (`plantedSizeThroughTheEngine`), and far below
     /// `Int.max`, so that nothing added to it overflows.
-    static let fullShare = QuarantineUsage.Share(entries: 3, bytes: SQLiteSyncStateStore.maximumCountedBytes)
+    static let fullShare = QuarantineUsage.Share(entries: 3, bytes: QuarantineUsage.maximumCountedBytes)
 
     // MARK: - Stored sizes (Z39, Z297)
 

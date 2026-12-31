@@ -12,16 +12,17 @@ struct HTTPTransportContractTests {
     func scripted() async throws {
         let server = HTTPScriptServer()
         let subject = HTTPTransportContract.Subject(ScriptedHTTPTransport(server: server), server: server)
-        #expect(try await HTTPTransportContract.violations(subject) == [])
+        let found = try await HTTPTransportContract.violations(subject)
+        #expect(found == [])
     }
 
     @Test("a header the platform is documented to add is not held against a transport")
     func platformHeaders() async throws {
         let server = HTTPScriptServer()
         let transport = BrokenHTTPTransport(server: server, flaw: .addsHeader)
-        #expect(
-            try await HTTPTransportContract.sendsExactlyTheRequest(
-                .init(transport, server: server, platformAddedHeaders: ["accept"])) == [])
+        let found = try await HTTPTransportContract.sendsExactlyTheRequest(
+            .init(transport, server: server, platformAddedHeaders: ["accept"]))
+        #expect(found == [])
     }
 
     @Test("a transport with one fault is found out", arguments: BrokenHTTPTransport.Flaw.allCases)

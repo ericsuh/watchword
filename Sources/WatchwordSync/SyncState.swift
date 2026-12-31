@@ -225,6 +225,23 @@ public struct PendingDeletion: Sendable, Hashable {
     }
 }
 
+/// What a write of a pending deletion does to the one recorded for its record already: decided here for every
+/// `SyncStateStore`, which asks inside the step that writes (docs/02-architecture.md §7.6).
+extension RecordStamp {
+    /// Whether a deletion with this stamp is recorded in place of the one with `recorded`, `nil` where there is none.
+    /// Only a later one is: the deletion recorded last had seen what the earlier one had.
+    package func replacesPending(_ recorded: RecordStamp?) -> Bool {
+        guard let recorded else { return true }
+        return self > recorded
+    }
+
+    /// Whether a removal that names this stamp removes the deletion with `recorded`: only that very one, so that a
+    /// newer one recorded meanwhile survives.
+    package func removesPending(_ recorded: RecordStamp?) -> Bool {
+        self == recorded
+    }
+}
+
 /// An object downloaded and signature-checked, waiting for keys to be merged (§7.4: downloading needs no keys).
 ///
 /// Where the transport held several copies under the name (§7.5, "Conflict copies"), every copy that verified is
@@ -296,7 +313,9 @@ public struct StagedObject: Sendable, Hashable {
 /// Persistence for `SyncState`, staged downloads and pending deletions (docs/02-architecture.md §6).
 ///
 /// Implementations: `InMemorySyncStateStore` here, and `SQLiteSyncStateStore` in `WatchwordCommonServices`
-/// (`sync.sqlite`, beside the record store). The contents are untrusted on read like the rest of the file: staged
+/// (`sync.sqlite`, beside the record store), held to one contract (`SyncStateStoreContract`). A store decides nothing:
+/// it asks `RecordStamp.replacesPending` and `removesPending`, `QuarantineAdmission` and `QuarantineUsage.init(held:)`,
+/// inside the step that writes. The contents are untrusted on read like the rest of the file: staged
 /// objects are re-verified before merging, and the state can be rebuilt with a reconciling sync.
 public protocol SyncStateStore: Sendable {
     /// The state this device saved for the vault, or `nil`: none yet, or (in production) a row this device's session
@@ -392,7 +411,7 @@ public actor InMemorySyncStateStore: SyncStateStore {
     public func addPendingDeletion(_ deletion: PendingDeletion) {
         let key = deletion.record.key
         let vaultID = deletion.record.vaultID
-        if let existing = deletions[vaultID]?[key], existing.stamp >= deletion.stamp { return }
+        guard deletion.stamp.replacesPending(deletions[vaultID]?[key]?.stamp) else { return }
         deletions[vaultID, default: [:]][key] = deletion
     }
 
@@ -401,21 +420,27 @@ public actor InMemorySyncStateStore: SyncStateStore {
     }
 
     public func removePendingDeletions(_ published: [RecordKey: RecordStamp], vaultID: UUID) {
-        for (key, stamp) in published where deletions[vaultID]?[key]?.stamp == stamp {
+        for (key, stamp) in published where stamp.removesPending(deletions[vaultID]?[key]?.stamp) {
             deletions[vaultID]?[key] = nil
         }
     }
 
     @discardableResult
     public func quarantine(_ entry: SyncEntry, vaultID: UUID) -> Bool {
-        guard quarantinedIndex[vaultID, default: []].insert(entry).inserted else { return false }
-        quarantinedEntries[vaultID, default: []].append(entry)
-        return true
+        keep(entry, as: .setAside, vaultID: vaultID)
     }
 
-    /// This store refuses nothing, so what `quarantine` answers says only whether the entry was held already.
     public func quarantineTakenOut(_ entry: SyncEntry, vaultID: UUID) {
-        quarantine(entry, vaultID: vaultID)
+        keep(entry, as: .takenOut, vaultID: vaultID)
+    }
+
+    /// An entry is looked up here by all of it, so there is no digest for others to share.
+    @discardableResult
+    private func keep(_ entry: SyncEntry, as admission: QuarantineAdmission, vaultID: UUID) -> Bool {
+        guard admission.adds(held: holdsQuarantined(entry, vaultID: vaultID), sharingItsDigest: 0) else { return false }
+        quarantinedIndex[vaultID, default: []].insert(entry)
+        quarantinedEntries[vaultID, default: []].append(entry)
+        return true
     }
 
     public func quarantined(vaultID: UUID) -> [SyncEntry] {
@@ -433,9 +458,7 @@ public actor InMemorySyncStateStore: SyncStateStore {
     }
 
     public func quarantineUsage(vaultID: UUID) -> QuarantineUsage {
-        var usage = QuarantineUsage()
-        for entry in quarantinedEntries[vaultID] ?? [] { usage.add(entry) }
-        return usage
+        QuarantineUsage(held: (quarantinedEntries[vaultID] ?? []).map { ($0.device, Int64($0.storedLength)) })
     }
 
     public func stash(vaultID: UUID) -> [UInt8]? {

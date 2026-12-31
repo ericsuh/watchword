@@ -259,11 +259,8 @@ public final class SQLiteSyncStateStore: SyncStateStore {
     public func addPendingDeletion(_ deletion: PendingDeletion) throws {
         let record = deletion.record
         try connection.transaction {
-            if let existing = try pendingDeletions(vaultID: record.vaultID)[record.key],
-                existing.stamp >= deletion.stamp
-            {
-                return
-            }
+            let recorded = try pendingDeletions(vaultID: record.vaultID)[record.key]
+            guard deletion.stamp.replacesPending(recorded?.stamp) else { return }
             try connection.query(
                 """
                 INSERT OR REPLACE INTO pending_deletions (vault_id, record_id, kind, stamp_version, stamp_device,
@@ -295,8 +292,7 @@ public final class SQLiteSyncStateStore: SyncStateStore {
                 keyID: try Self.uuid(row[4]), version: try Self.version(row[5]), deviceID: try Self.uuid(row[6]),
                 envelope: try Self.blob(row[7]))
             result[record.key] = PendingDeletion(
-                stamp: RecordStamp(version: try Self.version(row[2]), device: try Self.uuid(row[3]), deleted: true),
-                record: record, authenticator: try Self.blob(row[8]))
+                stamp: try Self.pendingStamp(Array(row[2...3])), record: record, authenticator: try Self.blob(row[8]))
         }
         return result
     }
@@ -304,18 +300,27 @@ public final class SQLiteSyncStateStore: SyncStateStore {
     public func removePendingDeletions(_ deletions: [RecordKey: RecordStamp], vaultID: UUID) throws {
         try connection.transaction {
             for (key, stamp) in deletions {
-                try connection.query(
+                let row: [SQLiteValue] = [
+                    SQLiteRecordStore.value(vaultID), SQLiteRecordStore.value(key.recordID),
+                    .integer(Int64(key.kind.rawValue)),
+                ]
+                let recorded = try connection.query(
                     """
-                    DELETE FROM pending_deletions
-                    WHERE vault_id = ? AND record_id = ? AND kind = ? AND stamp_version = ? AND stamp_device = ?
-                    """,
-                    [
-                        SQLiteRecordStore.value(vaultID), SQLiteRecordStore.value(key.recordID),
-                        .integer(Int64(key.kind.rawValue)), .integer(Int64(bitPattern: stamp.version)),
-                        SQLiteRecordStore.value(stamp.device),
-                    ])
+                    SELECT stamp_version, stamp_device FROM pending_deletions
+                    WHERE vault_id = ? AND record_id = ? AND kind = ?
+                    """, row
+                ).first.map(Self.pendingStamp)
+                guard stamp.removesPending(recorded) else { continue }
+                try connection.query(
+                    "DELETE FROM pending_deletions WHERE vault_id = ? AND record_id = ? AND kind = ?", row)
             }
         }
+    }
+
+    /// The stamp in its two columns. That it is a deletion's needs no column: every row of the table is one.
+    private static func pendingStamp(_ row: [SQLiteValue]) throws -> RecordStamp {
+        guard row.count == 2 else { throw RecordStoreError.malformedRow("pending_deletions") }
+        return RecordStamp(version: try version(row[0]), device: try uuid(row[1]), deleted: true)
     }
 
     // MARK: - Quarantine
@@ -333,48 +338,43 @@ public final class SQLiteSyncStateStore: SyncStateStore {
             AND device_id = ? AND erasure = ? AND envelope IS ?
         """
 
-    /// The most kept entries one digest may name (review finding Z39). FNV-1a is not keyed, so a writer can make
-    /// entries that share one; each lookup then compares, and reads, every row under it. Sixty-four bits collide
-    /// by chance with odds that never arise in a quarantine of thousands, so a digest named more often than this
-    /// is someone's doing: nothing more is kept under it, and a lookup reads no more than this many rows beside those
-    /// `quarantineTakenOut` kept. Of those a member can have crafted only versions that no segment recorded on this
-    /// device carried, and whoever holds a device of this account unlocked its own, until it is revoked
-    /// (docs/02-architecture.md §8.10 says which, and what they cost).
-    static let maximumEntriesPerDigest = 16
+    @discardableResult
+    public func quarantine(_ entry: SyncEntry, vaultID: UUID) throws -> Bool {
+        // A crowded digest keeps nothing more. Answered as not added; the engine, finding it not held either, counts it
+        // as not kept and remembers whose it was (review finding Z141).
+        try keep(entry, as: .setAside, vaultID: vaultID)
+    }
 
-    /// Whether the digest of `entry` already names `maximumEntriesPerDigest` kept entries. Reads the index only.
-    private func digestCrowded(_ entry: SyncEntry, vaultID: UUID) throws -> Bool {
+    public func quarantineTakenOut(_ entry: SyncEntry, vaultID: UUID) throws {
+        try keep(entry, as: .takenOut, vaultID: vaultID)
+    }
+
+    @discardableResult
+    private func keep(_ entry: SyncEntry, as admission: QuarantineAdmission, vaultID: UUID) throws -> Bool {
+        try connection.transaction {
+            guard
+                try admission.adds(
+                    held: holdsQuarantined(entry, vaultID: vaultID),
+                    sharingItsDigest: quarantinedUnderDigest(of: entry, vaultID: vaultID))
+            else { return false }
+            try insertQuarantined(entry, vaultID: vaultID)
+            return true
+        }
+    }
+
+    /// How many kept entries have the digest of `entry`, counted no further than an answer can depend on. Reads the
+    /// index only.
+    private func quarantinedUnderDigest(of entry: SyncEntry, vaultID: UUID) throws -> Int {
         let rows = try connection.query(
             """
             SELECT COUNT(*) FROM (SELECT 1 FROM quarantine_entries WHERE vault_id = ? AND digest = ? LIMIT ?)
             """,
             [
                 SQLiteRecordStore.value(vaultID), .integer(Int64(bitPattern: entry.quarantineDigest)),
-                .integer(Int64(Self.maximumEntriesPerDigest)),
+                .integer(Int64(QuarantineAdmission.maximumEntriesPerDigest)),
             ])
         guard case .integer(let count) = rows.first?.first else { throw RecordStoreError.malformedRow("count") }
-        return count >= Int64(Self.maximumEntriesPerDigest)
-    }
-
-    @discardableResult
-    public func quarantine(_ entry: SyncEntry, vaultID: UUID) throws -> Bool {
-        try connection.transaction {
-            guard try !holdsQuarantined(entry, vaultID: vaultID) else { return false }
-            // A crowded digest keeps nothing more. Answered as not added; the engine, finding it not held either,
-            // counts it as not kept and remembers whose it was (review finding Z141).
-            guard try !digestCrowded(entry, vaultID: vaultID) else { return false }
-            try insertQuarantined(entry, vaultID: vaultID)
-            return true
-        }
-    }
-
-    /// Not subject to the cap on a digest: the entry is about to leave the record store, and nothing may offer it again
-    /// (review finding Z299).
-    public func quarantineTakenOut(_ entry: SyncEntry, vaultID: UUID) throws {
-        try connection.transaction {
-            guard try !holdsQuarantined(entry, vaultID: vaultID) else { return }
-            try insertQuarantined(entry, vaultID: vaultID)
-        }
+        return Int(clamping: count)
     }
 
     private func insertQuarantined(_ entry: SyncEntry, vaultID: UUID) throws {
@@ -416,36 +416,21 @@ public final class SQLiteSyncStateStore: SyncStateStore {
         }
     }
 
-    /// What one device's share of the quarantine is counted as at most: well past every cap, far below `Int.max`.
-    static let maximumCountedBytes = 1 << 40
-
-    /// A stored size no entry can have (negative, past `maximumCountedBytes`, or not an integer) makes its device's
-    /// share full, never room, and counting never fails for one. A full share is past the vault's cap too, so the
-    /// engine keeps nothing more aside in the vault, of any device. A negative size is judged row by row, in the
-    /// query, because in the sum it would take from what the other rows hold. One near `Int64.max` would overflow
-    /// SQLite's integer `SUM`, an error that stops the sync each time; `TOTAL` cannot overflow, and is exact far past
-    /// the ceiling (review finding Z297).
+    /// Reads two small columns of each row, no envelope: a size that is no integer is fetched as `NULL`, whatever its
+    /// length. What the sizes add up to, and what one that no entry can have counts as, is `QuarantineUsage`'s to say.
     public func quarantineUsage(vaultID: UUID) throws -> QuarantineUsage {
-        let ceiling = Int64(Self.maximumCountedBytes)
         let rows = try connection.query(
             """
-            SELECT device_id, COUNT(*),
-                CAST(TOTAL(CASE WHEN typeof(size) = 'integer' AND size >= 0 THEN size ELSE ?2 END) AS INTEGER)
-            FROM quarantine_entries WHERE vault_id = ?1 GROUP BY device_id
+            SELECT device_id, CASE WHEN typeof(size) = 'integer' THEN size END
+            FROM quarantine_entries WHERE vault_id = ?
             """,
-            [SQLiteRecordStore.value(vaultID), .integer(ceiling)])
-        var usage = QuarantineUsage()
-        for row in rows {
-            guard row.count == 3, case .integer(let entries) = row[1], case .integer(let bytes) = row[2] else {
-                throw RecordStoreError.malformedRow("quarantine")
-            }
-            // Held far below `Int.max`, so that adding to it cannot overflow (review finding Z39; the engine adds
-            // without overflow too).
-            usage.devices[try Self.uuid(row[0])] = QuarantineUsage.Share(
-                entries: Int(clamping: min(max(entries, 0), ceiling)),
-                bytes: Int(clamping: min(bytes, ceiling)))
-        }
-        return usage
+            [SQLiteRecordStore.value(vaultID)])
+        return QuarantineUsage(
+            held: try rows.map { row in
+                guard row.count == 2 else { throw RecordStoreError.malformedRow("quarantine") }
+                guard case .integer(let size) = row[1] else { return (try Self.uuid(row[0]), nil) }
+                return (try Self.uuid(row[0]), size)
+            })
     }
 
     // MARK: - Stash

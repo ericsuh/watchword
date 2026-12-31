@@ -118,81 +118,120 @@ public struct StoreChange: Sendable, Hashable {
         self.expectations = expectations
         self.expectedDeviceID = expectedDeviceID
     }
-
-    /// Every key this change deletes.
-    package var allDeletions: [RecordKey] {
-        deletions + conditionalDeletions.map(\.key)
-    }
 }
 
 /// The local ciphertext store port (docs/02-architecture.md §6, §15). It sees envelopes and storage locations only;
 /// nothing it holds is readable without the keys, which never pass through it.
 ///
 /// Implementations: `InMemoryRecordStore` (tests, previews, UI-test launches) and `SQLiteRecordStore` (the App Group
-/// database). Both run the same contract suite.
+/// database), held to one contract (`RecordStoreContract`). An implementation keeps rows and decides nothing: what a
+/// change does is its `StoreChange.plan`.
 public protocol RecordStore: Sendable {
     func loadAccount() async throws -> AccountRecord?
     func record(_ key: RecordKey) async throws -> StoredRecord?
     func records(in vaultID: UUID, kind: EnvelopeKind) async throws -> [StoredRecord]
-    /// Applies `change` atomically: all of it or none of it.
+    /// Applies `change`'s plan (`StoreChange.plan`) atomically, over what the store holds in that same step: all of it,
+    /// or, where it is refused or a write fails, none of it.
     func commit(_ change: StoreChange) async throws
     /// Removes every account and record (PRD F10.3).
     func eraseAll() async throws
 }
 
 extension StoreChange {
-    /// Checks shared by every implementation, run against the current state before anything is written.
-    package func validate(
-        currentAccount: AccountRecord?,
-        existing: (RecordKey) throws -> StoredRecord?
-    ) throws {
-        switch account {
-        case .create:
-            if currentAccount != nil { throw RecordStoreError.accountAlreadyExists }
-        case .update(_, let expected):
-            guard let currentAccount, currentAccount.keysetVersion == expected else {
-                throw RecordStoreError.accountVersionConflict
-            }
-        case nil:
-            if migration != .keep, currentAccount == nil { throw RecordStoreError.accountVersionConflict }
+    /// What a change does to a store: all an implementation writes, in this order, in one atomic step
+    /// (docs/02-architecture.md §6). Only `plan(currentAccount:existing:)` makes one.
+    package struct Plan: Sendable, Hashable {
+        /// The account row to store, its migration included; `nil` where the row is left as it is.
+        package let account: AccountRecord?
+        /// Every key to delete, whether or not there is a row.
+        package let deletions: [RecordKey]
+        /// The rows to put, each in place of any row under its key, a later one in place of an earlier.
+        package let upserts: [StoredRecord]
+
+        fileprivate init(account: AccountRecord?, deletions: [RecordKey], upserts: [StoredRecord]) {
+            self.account = account
+            self.deletions = deletions
+            self.upserts = upserts
         }
+    }
+
+    /// The plan of this change over what the store holds, or the reason it is refused (`RecordStoreError`).
+    ///
+    /// Every decision about a change is made here, on the values read, so that no implementation makes one. An
+    /// implementation calls it inside the transaction that writes the plan, with what it reads there: nothing the
+    /// change was checked against may move before it is written. An error means that nothing is written.
+    ///
+    /// - Parameter existing: The row the store holds under a key. The row and not its version, because a version number
+    ///   names no row (§7.6).
+    package func plan(
+        currentAccount: AccountRecord?, existing: (RecordKey) throws -> StoredRecord?
+    ) throws -> Plan {
+        let accountRow = try accountRow(over: currentAccount)
         if let expectedDeviceID, currentAccount?.deviceID != expectedDeviceID {
             throw RecordStoreError.accountVersionConflict
         }
         for row in conditionalDeletions where try existing(row.key) != row {
             throw RecordStoreError.versionConflict(recordID: row.recordID)
         }
-        for (key, expectation) in expectations where !expectation.isMet(by: try existing(key)) {
-            throw RecordStoreError.versionConflict(recordID: key.recordID)
-        }
+        if let refusal = firstUnmetExpectation(existing) { throw refusal }
         for record in upserts {
             if let stored = try existing(record.key)?.version, record.version <= stored {
                 throw RecordStoreError.versionRegression(
                     recordID: record.recordID, stored: stored, attempted: record.version)
             }
         }
+        return Plan(
+            account: accountRow, deletions: deletions + conditionalDeletions.map(\.key), upserts: upserts)
     }
 
-    /// The account record to store once `validate` has passed, `currentAccount` being what the store holds: the one
-    /// this change writes, or the current one where only its migration changes, with the migration `migration` says;
-    /// `nil` where the account row is left as it is.
-    package func accountToStore(currentAccount: AccountRecord?) -> AccountRecord? {
-        var record: AccountRecord
+    /// Why the change is refused for its expectations, `nil` where each is met: of those that are not, the reason of the
+    /// one whose record sorts first, so that the error does not depend on a dictionary's order. A row that cannot be
+    /// read meets none, and its own error is the reason. Only what is not met is put in order: a sync's commit names
+    /// thousands of rows and meets all of them.
+    private func firstUnmetExpectation(_ existing: (RecordKey) throws -> StoredRecord?) -> (any Error)? {
+        var first: (key: RecordKey, reason: any Error)?
+        for (key, expectation) in expectations {
+            if let first, !Self.precedes(key, first.key) { continue }
+            do {
+                if expectation.isMet(by: try existing(key)) { continue }
+                first = (key, RecordStoreError.versionConflict(recordID: key.recordID))
+            } catch {
+                first = (key, error)
+            }
+        }
+        return first?.reason
+    }
+
+    /// The account row to store over `currentAccount`: the one this change writes, or the current one where only its
+    /// migration changes. The migration is what `migration` says and otherwise the stored one, never the copy a writer
+    /// read before its awaits (review of round 11, Z186).
+    private func accountRow(over currentAccount: AccountRecord?) throws -> AccountRecord? {
+        var row: AccountRecord
         switch account {
-        case .create(let written): record = written
-        case .update(let written, _):
-            record = written
-            record.migration = currentAccount?.migration
+        case .create(let written):
+            guard currentAccount == nil else { throw RecordStoreError.accountAlreadyExists }
+            row = written
+        case .update(let written, let expected):
+            guard let currentAccount, currentAccount.keysetVersion == expected else {
+                throw RecordStoreError.accountVersionConflict
+            }
+            row = written
+            row.migration = currentAccount.migration
         case nil:
-            guard migration != .keep, let currentAccount else { return nil }
-            record = currentAccount
+            guard migration != .keep else { return nil }
+            guard let currentAccount else { throw RecordStoreError.accountVersionConflict }
+            row = currentAccount
         }
         switch migration {
         case .keep: break
-        case .set(let written): record.migration = written
-        case .clear: record.migration = nil
+        case .set(let written): row.migration = written
+        case .clear: row.migration = nil
         }
-        return record
+        return row
     }
 
+    private static func precedes(_ a: RecordKey, _ b: RecordKey) -> Bool {
+        let (first, second) = (a.recordID.uuidString, b.recordID.uuidString)
+        return first == second ? a.kind.rawValue < b.kind.rawValue : first < second
+    }
 }

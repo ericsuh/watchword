@@ -139,16 +139,17 @@ public final class SQLiteRecordStore: RecordStore {
 
     // MARK: - RecordStore
 
+    /// The account and its migration in one statement, which sees one commit of another connection whole or not at all.
     public func loadAccount() throws -> AccountRecord? {
         let rows = try connection.query(
             """
             SELECT account_id, device_id, personal_vault_id, personal_vault_key_id, kdf_algorithm, kdf_iterations,
                    kdf_salt_length, kdf_output_length, salt, unlock_key_id, wrapped_keyset, keyset_version,
-                   credential_generation, created_at, emergency_kit_confirmed_at
-            FROM account WHERE singleton = 1
+                   credential_generation, created_at, emergency_kit_confirmed_at, previous_device_id, authenticator
+            FROM account LEFT JOIN device_migration USING (singleton) WHERE singleton = 1
             """)
         guard let row = rows.first else { return nil }
-        guard row.count == 15 else { throw RecordStoreError.malformedRow("account") }
+        guard row.count == 17 else { throw RecordStoreError.malformedRow("account") }
         guard let algorithm = KDFAlgorithm(rawValue: try Self.text(row[4])) else {
             throw RecordStoreError.malformedRow("account.kdf_algorithm")
         }
@@ -160,13 +161,10 @@ public final class SQLiteRecordStore: RecordStore {
         guard let iterations = UInt32(exactly: iterations), let saltLength = Int(exactly: saltLength),
             let outputLength = Int(exactly: outputLength)
         else { throw RecordStoreError.malformedRow("account.kdf") }
-        let migrations = try connection.query(
-            "SELECT previous_device_id, authenticator FROM device_migration WHERE singleton = 1")
+        // Both columns are `NOT NULL` in their table: nulls mean that it has no row.
         var migration: DeviceMigration?
-        if let found = migrations.first {
-            guard found.count == 2 else { throw RecordStoreError.malformedRow("device_migration") }
-            migration = DeviceMigration(
-                previousDeviceID: try Self.uuid(found[0]), authenticator: try Self.blob(found[1]))
+        if row[15] != .null || row[16] != .null {
+            migration = DeviceMigration(previousDeviceID: try Self.uuid(row[15]), authenticator: try Self.blob(row[16]))
         }
         return AccountRecord(
             accountID: try Self.uuid(row[0]),
@@ -205,11 +203,10 @@ public final class SQLiteRecordStore: RecordStore {
     public func commit(_ change: StoreChange) throws {
         guard !isReadOnly else { throw RecordStoreError.readOnly }
         try connection.transaction {
-            // Validated inside the transaction (BEGIN IMMEDIATE holds the write lock), so no other connection
-            // to the file can change what was checked before it is written.
-            let current = try loadAccount()
-            try change.validate(currentAccount: current) { try record($0) }
-            if let account = change.accountToStore(currentAccount: current) {
+            // Planned inside the transaction (BEGIN IMMEDIATE holds the write lock), so no other connection to the
+            // file can change what the plan was made on before it is written.
+            let plan = try change.plan(currentAccount: try loadAccount()) { try record($0) }
+            if let account = plan.account {
                 try connection.query(
                     """
                     INSERT OR REPLACE INTO account (singleton, account_id, device_id, personal_vault_id,
@@ -229,8 +226,6 @@ public final class SQLiteRecordStore: RecordStore {
                         .real(account.createdAt.timeIntervalSince1970),
                         account.emergencyKitConfirmedAt.map { .real($0.timeIntervalSince1970) } ?? .null,
                     ])
-                // The migration as `accountToStore` resolved it: kept, set or cleared, never the copy a writer
-                // read before its awaits (review of round 11, Z186).
                 try connection.execute("DELETE FROM device_migration")
                 if let migration = account.migration {
                     try connection.query(
@@ -239,12 +234,12 @@ public final class SQLiteRecordStore: RecordStore {
                         [Self.value(migration.previousDeviceID), .blob(migration.authenticator)])
                 }
             }
-            for key in change.allDeletions {
+            for key in plan.deletions {
                 try connection.query(
                     "DELETE FROM records WHERE record_id = ? AND kind = ?",
                     [Self.value(key.recordID), .integer(Int64(key.kind.rawValue))])
             }
-            for record in change.upserts {
+            for record in plan.upserts {
                 try connection.query(
                     """
                     INSERT OR REPLACE INTO records (record_id, kind, vault_id, key_id, version, device_id, envelope)

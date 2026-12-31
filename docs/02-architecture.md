@@ -270,6 +270,14 @@ rule of its own. The store holds full item records only, and the extension's fir
   holds the row and the store reads the whole stored one to check it, so this costs a comparison and no hash: for 10,000
   rows of 2,000 bytes, about what a login takes, 13 ms in a release build (measured on the cloud VM; hashing them took
   20 ms).
+- **A store writes and does not decide.** What a commit does is one value of the core, the plan of a change
+  (`StoreChange.plan(currentAccount:existing:)`): the account row to store, with the migration the change names or else
+  the stored one, the rows to delete, then the rows to put. Every refusal is made there, on the rows as they are. A
+  store asks for the plan inside the step that writes (SQLite's `BEGIN IMMEDIATE` transaction, the in-memory store's
+  one turn), with what it reads there, and writes all of it or nothing: a change that is refused, or a write that
+  fails, leaves the store as it was, and another process (the app beside the extension) sees all of a change or none of
+  it in one read: the account and its migration, which are two tables, are read by one statement. The same holds of what
+  `sync.sqlite` keeps (§7.6). `RecordStoreContract` holds every store to it (§15).
 - Account-level rows live in `records` too, under the account's own ID where a vault's would be, so nothing
   about the schema changed: the published account header (kind 3, record ID the account's; any other record ID
   is a candidate header for a password changed elsewhere), one row per device-registry entry (kind 8, named by
@@ -994,7 +1002,15 @@ at the screen before trying again (`ErrorWording.unknown`).
 `resolveConflict` accepts only a value the item holds for that group, shown or conflicting
 (`conflictValueNotHeld` otherwise), and checks a chosen scope with `ScopePolicy` like any save.
 
-**State.** `SQLiteSyncStateStore` (§6). Deleting the account erases it with the record store, and the Keychain copy
+**State.** `SQLiteSyncStateStore` (§6). Where a write meets something stored, what becomes of it is a function of the
+core on values, which each store asks inside the step that writes, with what it reads there (ADR 0012, D8.5): a pending
+deletion replaces none or one with an earlier stamp (`RecordStamp.replacesPending`); a removal takes the deletion with
+the very stamp it names, so one recorded since stays (`removesPending`); an entry held aside is added unless it is held
+already, or it comes from the log and sixteen entries share its digest (`QuarantineAdmission`, §7.5), and two entries
+are one only if they agree in every field; what is held is summed by `QuarantineUsage(held:)`.
+`SyncStateStoreContract` pins each (§15).
+
+Deleting the account erases the state with the record store, and the Keychain copy
 of the signing key with the other Keychain items. Three things in that file are acted on rather than checked again,
 and the session reaches the store through `AuthenticatedSyncState`, which signs each as it is written and verifies it
 as it is read. A pending deletion becomes a tombstone that erases the record everywhere: each deletion the session
@@ -5599,11 +5615,11 @@ from `WatchwordModel` to `WatchwordPresentation`, which depends on no service (t
 a port are the ADR guide's "Gaps in the tree today"); the service modules over it, `WatchwordAppleServices` over
 `WatchwordCommonServices`, and beside it, for tests alone, `WatchwordLinuxServices`; and `Apps/`. `SecureMemory` is
 under all of them, and the test support is in no product. `assert-no-dependencies.sh` holds the manifest to it
-(`07-supply-chain.md` §2). The two transport ports, the file-attribute port and the staging port have a shared contract
-that every implementation is tested against, or is listed with the reason it is not
-(`mise-tasks/test/contract-runs.txt`). The apps get their production services from one factory, `ProductionComposition`,
-and make none themselves. Still to come from that decision: the Linux stand-ins for the Keychain and the network, and
-the other ports' contracts.
+(`07-supply-chain.md` §2). The two transport ports, the network, file-attribute and staging ports, and the record and
+sync state stores have a shared contract that every implementation is tested against, or is listed with the reason it is
+not (`mise-tasks/test/contract-runs.txt`). The apps get their production services from one factory,
+`ProductionComposition`, and make none themselves. Still to come from that decision: the Linux stand-in for the
+Keychain, and the other ports' contracts.
 
 Ports (protocols) injected into the core: milestone 2 has `RecordStore`, `KeychainStore`, `BiometricGate` and
 `WallClock`; randomness is an injected `RandomNumberGenerator`. The device registry adds
@@ -5926,7 +5942,8 @@ declared in `WatchwordCommonServices`: `AppleFileAttributePolicy`, and for tests
 `WatchwordLinuxServices`, with `FileAttributePolicyContract` in `WatchwordCommonServicesTestSupport`. The screens' port
 is `StagingFiles` (§14.1) in `WatchwordPresentation`, with `FileStagingFiles` in `WatchwordCommonServices` and
 `StagingFilesContract` in `WatchwordTestSupport`. `HTTPTransport`'s contract is there too, with `ScriptedHTTPTransport`
-and `StubURLProtocol`, which play one script (`HTTPScriptServer`). `test` fails if a
+and `StubURLProtocol`, which play one script (`HTTPScriptServer`). The stores' contracts are `RecordStoreContract` and
+`SyncStateStoreContract`, there too. `test` fails if a
 run stops happening or an implementation is not listed (`mise-tasks/test/contract-runs.txt`).
 
 Milestone 4 adds `KeyBundleDirectory` and `VerifiedContactStore` (§8.4), each with an in-memory implementation in
