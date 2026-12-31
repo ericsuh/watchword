@@ -56,6 +56,24 @@ struct SyncStoreMarkerTests {
         #expect(try await again.hasSeen("cloudkit-Watchword"))
     }
 
+    /// Only a store that this device can tell it never saw is one that was never created; `nil` there has a sync make
+    /// it. Everything else stops the sync and asks the person (§7.10).
+    @Test("a store that is missing was reset, unless this device can tell that it never saw it")
+    func missingStore() async throws {
+        for marker in Self.markers() {
+            #expect(await marker.wasSeen("cloudkit-Watchword") == false)
+            #expect(await marker.missing("cloudkit-Watchword", saidReset: false) == nil)
+            #expect(await marker.missing("cloudkit-Watchword", saidReset: true) == .storeReset)
+            try await marker.markSeen("cloudkit-Watchword")
+            #expect(await marker.wasSeen("cloudkit-Watchword"))
+            #expect(await marker.missing("cloudkit-Watchword", saidReset: false) == .storeReset)
+            #expect(await marker.missing("cloudkit-Watchword", saidReset: true) == .storeReset)
+            #expect(await marker.missing("cloudkit-Other", saidReset: false) == nil)
+        }
+        #expect(await UnreadableMarker().wasSeen("cloudkit-Watchword"))
+        #expect(await UnreadableMarker().missing("cloudkit-Watchword", saidReset: false) == .storeReset)
+    }
+
     @Test("asks before creating: its directory and every marker, as the device's own")
     func asksBeforeCreating() async throws {
         for below in [true, false] {
@@ -69,4 +87,13 @@ struct SyncStoreMarkerTests {
             #expect(try policy.violations(under: root, purpose: "deviceLocal") == [])
         }
     }
+}
+
+/// A marker whose memory cannot be read.
+private struct UnreadableMarker: SyncStoreMarker {
+    struct Unreadable: Error {}
+
+    func hasSeen(_ store: String) async throws -> Bool { throw Unreadable() }
+    func markSeen(_ store: String) async throws { throw Unreadable() }
+    func forget(_ store: String) async throws { throw Unreadable() }
 }

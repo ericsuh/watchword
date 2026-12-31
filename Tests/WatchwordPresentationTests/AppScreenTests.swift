@@ -20,15 +20,33 @@ struct AppScreenTests {
         #expect(screens.phase == .loading)
         try await screens.start()
         #expect(screens.phase == .onboarding)
-        try await screens.createAccount(password: TestVault.password)
+        try await screens.createAccount()
         #expect(screens.phase == .emergencyKit(try await vault.session.emergencyKit(password: TestVault.password)))
         try await vault.session.confirmEmergencyKitSaved()
         try await screens.reload()
         #expect(screens.phase == .unlocked && screens.vaults.map(\.isPersonal) == [true])
         #expect(screens.newItemVaultID == screens.vaults.first?.id && screens.newItemVaultID != nil)
         await #expect(throws: VaultError.accountAlreadyExists) {
-            try await screens.createAccount(password: TestVault.password)
+            try await screens.createAccount()
         }
+    }
+
+    /// Nobody could open an account whose password was mistyped.
+    @Test("no account is made while the two passwords typed differ, and the first screen says so")
+    func mistypedPassword() async throws {
+        let vault = TestVault()
+        let screens = AppScreenModel(session: vault.session, locks: LockSignal())
+        try await screens.start()
+        for confirmation in ["", TestVault.password + " ", TestVault.password.uppercased()] {
+            await #expect(throws: PasswordsDoNotMatch()) {
+                try await screens.createAccount(password: TestVault.password, confirmation: confirmation)
+            }
+        }
+        #expect(screens.phase == .onboarding)
+        #expect(try await vault.session.state() == .noAccount)
+        #expect(ErrorWording.message(for: PasswordsDoNotMatch()) == "The passwords do not match.")
+        try await screens.createAccount()
+        #expect(try await vault.session.state() == .unlocked)
     }
 
     /// Leaving the app while it makes the account is the ordinary way into this. Nothing starts again before the person
@@ -48,7 +66,7 @@ struct AppScreenTests {
             default: break
             }
         }
-        await #expect(throws: AccountMadeAndLocked()) { try await screens.createAccount(password: TestVault.password) }
+        await #expect(throws: AccountMadeAndLocked()) { try await screens.createAccount() }
         await vault.keychain.onStore(nil)
         #expect(screens.phase == .locked)
         #expect(ErrorWording.message(for: AccountMadeAndLocked()).hasPrefix("Your account was created"))
@@ -73,7 +91,7 @@ struct AppScreenTests {
         await vault.keychain.onStore { item in
             if case .accountSigningKey = item { await locks.fire() }
         }
-        await #expect(throws: AccountMadeAndLocked()) { try await screens.createAccount(password: TestVault.password) }
+        await #expect(throws: AccountMadeAndLocked()) { try await screens.createAccount() }
         #expect(screens.phase == .locked, "the kit is on screen after a lock")
         await vault.keychain.onStore(nil)
 
@@ -217,7 +235,7 @@ struct AppScreenTests {
             await #expect(throws: Never.self) { try await screens.start() }
             #expect(screens.phase == .onboarding)
         }
-        try await screens.createAccount(password: TestVault.password)
+        try await screens.createAccount()
         #expect(screens.phase == .emergencyKit(try await vault.session.emergencyKit(password: TestVault.password)))
     }
 
@@ -229,7 +247,7 @@ struct AppScreenTests {
         let screens = AppScreenModel(session: vault.session, locks: LockSignal())
         await store.onRead {
             await store.onRead(nil)
-            await #expect(throws: Never.self) { try await screens.createAccount(password: TestVault.password) }
+            await #expect(throws: Never.self) { try await screens.createAccount() }
         }
         try await screens.start()
         guard case .emergencyKit = screens.phase else {
@@ -507,7 +525,7 @@ struct AppScreenTests {
             await vault.keychain.onStore(nil)
             await #expect(throws: Never.self) { try await screens.open(vault.session) }
         }
-        try await screens.createAccount(password: TestVault.password)
+        try await screens.createAccount()
         #expect(screens.phase == .emergencyKit(try await vault.session.emergencyKit(password: TestVault.password)))
     }
 
@@ -532,7 +550,7 @@ struct AppScreenTests {
         try await vault.session.confirmEmergencyKitSaved()
         let screens = AppScreenModel(session: vault.session, locks: LockSignal())
         try await screens.start()
-        let context = ScreenContext(session: vault.session, didLock: { screens.locked() })
+        let context = ScreenContext(session: vault.session, didLock: { _ in screens.locked() })
         await context.foundLocked()
         let said = await ScreenOperation(context: context).run { throw VaultError.locked }
         #expect(said == ErrorWording.message(for: VaultError.locked))

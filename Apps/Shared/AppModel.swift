@@ -33,10 +33,13 @@ final class AppModel {
 
     private(set) var quickUnlockEnabled = false
     private(set) var quickUnlockAllowed = false
-    /// What the last sync did, for Settings.
-    private(set) var lastSync: SyncSummary?
+    /// Sync Now and what the last sync did, for Settings; `nil` only where there is no session.
+    private var syncNowModel: SyncNowModel?
+    var lastSync: SyncSummary? { syncNowModel?.last }
     /// The unlock screen's fields and what it says; `nil` only where there is no session.
     private(set) var unlocking: UnlockModel?
+    /// Auto-lock's checks, and the way of every event and action to them; `nil` only where there is no session.
+    @ObservationIgnored private var autoLock: AutoLockDriver?
     /// Changing the account password: the app's, not a sheet's, because a change and its answer outlast the sheet.
     private(set) var passwordChange: ChangePasswordModel?
     /// Trashing, archiving and choosing between conflicting values, and what the item's screen says when one is refused.
@@ -70,7 +73,8 @@ final class AppModel {
         private(set) var uiTestHookReport: AccessibilityID.Debug.HookReport?
         /// The number of syncs `syncNow()` has finished in this launch, whatever their outcome: Settings' Sync Now
         /// button's accessibility value in a `--uitest` launch, so that a test reads it before its tap and knows its
-        /// own sync has finished, its status line set, when it rises (`uiTestSyncValue`; docs/04-test-plan.md §5).
+        /// own sync has finished, its status line set, when it rises (`uiTestSyncValue`; docs/04-test-plan.md §5). A
+        /// notice's action counts once, with the sync after it or, where it was refused, without.
         private(set) var uiTestSyncsFinished = 0
         /// Why the household member's screen stopped looking for this device's answer (`UITestPeer.memberStartsSession`'s
         /// polling, which runs in no hook), once it has: kept for the rest of the launch, on the status line
@@ -112,15 +116,17 @@ final class AppModel {
         // Named first: a closure may not read a property of the model before all of them are set.
         let signal = lockSignal
         screens = session.map { AppScreenModel(session: $0, locks: signal) }
-        // Every lock of the session clears the last sync's summary, not only the app's own lock paths (review of
-        // round 11, Z188).
-        lockSignal.register(self)
+        syncNowModel = session.map { SyncNowModel(session: $0, locks: signal) }
         screenContext = session.map { session in
             ScreenContext(
                 session: session, recordActivity: { [weak self] in self?.recordActivity() },
-                didLock: { [weak self] in self?.didLock(.requested) }, locks: signal)
+                didLock: { [weak self] in self?.didLock($0) }, locks: signal)
         }
         unlocking = screenContext.map { UnlockModel(context: $0, privacy: privacy) }
+        if let session, let unlocking {
+            autoLock = AutoLockDriver(
+                session: session, unlocking: unlocking, didLock: { [weak self] in self?.didLock($0) })
+        }
         passwordChange = screenContext.map { context in
             ChangePasswordModel(context: context, changed: { [weak self] in await self?.refreshStatus() })
         }
@@ -168,18 +174,12 @@ final class AppModel {
         }
     }
 
-    /// Auto-lock checks and sleep/screen-lock observers live here, with the session, rather than in a view: on macOS
-    /// the app outlives its window, and a view-owned timer would stop while the vault stayed unlocked (F5.5).
+    /// Auto-lock's checks and the sleep and screen-lock observers start here, once, rather than in a view: on macOS the
+    /// app outlives its window, and a view-owned timer would stop while the vault stayed unlocked (F5.5).
     private func startMonitoring() {
         guard !monitoring else { return }
         monitoring = true
-        Task { [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(15))
-                guard let self else { return }
-                await self.handle(.tick)
-            }
-        }
+        autoLock?.start()
         Task { [weak self] in
             for await _ in PlatformLifecycle.sleepNotifications.map({ _ in () }).values {
                 guard let self else { return }
@@ -226,11 +226,7 @@ final class AppModel {
 
     func createAccount(password: String, confirmation: String) async {
         guard let screens else { return }
-        guard password == confirmation else {
-            errorMessage = "The passwords do not match."
-            return
-        }
-        await perform { try await screens.createAccount(password: password) }
+        await perform { try await screens.createAccount(password: password, confirmation: confirmation) }
     }
 
     func confirmEmergencyKitSaved() async {
@@ -285,19 +281,15 @@ final class AppModel {
     }
 
     /// Drops everything decrypted and shows the unlock screen, from any phase that showed vault contents or the
-    /// Secret Key. The clipboard is cleared on every lock except backgrounding, which on iOS is how a person switches
-    /// to the app they are pasting into; the copy still expires after 60 s (F5.6).
+    /// Secret Key. Whether a copied secret goes too is the reason's to say (`LockReason.clearsClipboard`); the copy
+    /// expires after 60 s all the same (F5.6).
     private func didLock(_ reason: LockReason) {
         lockSignal.fire()
         privacy.locked()
         screens?.locked()
         // Only this one: any other error is about something the person did, which the lock does not answer.
         if errorMessage == ErrorWording.message(for: VaultStillOpening()) { errorMessage = nil }
-        // The last sync's summary names items and vaults by title (Z171): it does not outlast the keys (Z176).
-        lastSync = nil
-        if reason != .backgrounded {
-            Clipboard.clearIfOurs()
-        }
+        if reason.clearsClipboard { Clipboard.clearIfOurs() }
         #if DEBUG
             uiTestArchive = nil
         #endif
@@ -315,19 +307,11 @@ final class AppModel {
     /// Activity is recorded on navigation and actions (selection, search, reveal, copy, edit, save) rather than on
     /// every touch: a root-level tap gesture would swallow `Button` taps inside SwiftUI lists on iOS.
     func recordActivity() {
-        guard let session else { return }
-        Task {
-            if let reason = await session.recordActivity() { didLock(reason) }
-        }
+        autoLock?.recordActivity()
     }
 
     func handle(_ event: AutoLockEvent) async {
-        guard let session else { return }
-        // What is typed on the unlock screen goes by its own rule. An unlock under way is the session's to lock.
-        unlocking?.handle(event)
-        if let reason = await session.handle(event) {
-            didLock(reason)
-        }
+        await autoLock?.handle(event)
     }
 
     // MARK: Items and vaults
@@ -409,34 +393,22 @@ final class AppModel {
             // Last, after the summary (or the error) is stored and the items reloaded: a rise means this sync is over.
             defer { uiTestSyncsFinished += 1 }
         #endif
-        guard let session, session.isSyncConfigured else { return }
-        lastSync = nil
-        // `didLock` clears the summary (Z176), and a lock that lands during the awaits below has done so already: a
-        // summary made across a lock is dropped, never stored after it (review of round 10, Z183).
-        // With the session's own count, which moves in `lock()` itself (review of round 11, Z188).
-        let mark = await lockSignal.mark(session)
-        await perform {
-            // A sync that threw may have merged first: the items are read again either way (Z282).
-            try await doing {
-                let report = try await session.syncAll()
-                let devices = (try? await session.devices()) ?? []
-                let names = Dictionary(
-                    devices.map { ($0.id, DeviceRow.reference($0)) }, uniquingKeysWith: { first, _ in first })
-                let summary = await SyncSummary.loading(report, deviceNames: names, from: session)
-                guard await self.lockSignal.unchanged(since: mark, in: session) else { return }
-                self.lastSync = summary
-            } thenReading: {
-                if self.phase == .unlocked { try await self.reload() }
-            }
-        }
+        guard isSyncConfigured, let syncNowModel else { return }
+        await perform { try await syncNowModel.sync(thenReading: reloadIfShown) }
     }
 
     /// A sync notice's action (`SyncNotice.actions`), once the person has confirmed it, then a sync so that its effect
-    /// shows (review of round 13, M3).
+    /// shows (review of round 13, M3). A refusal stays on the screen, and nothing is synced.
     func perform(_ action: SyncNoticeAction) async {
-        guard let session, let summary = lastSync else { return }
-        await perform { try await summary.perform(action, using: session) }
-        await syncNow()
+        #if DEBUG
+            defer { uiTestSyncsFinished += 1 }
+        #endif
+        guard let syncNowModel else { return }
+        await perform { try await syncNowModel.act(action, thenReading: reloadIfShown) }
+    }
+
+    private func reloadIfShown() async throws {
+        if phase == .unlocked { try await reload() }
     }
 
     #if DEBUG
@@ -795,12 +767,5 @@ final class AppModel {
     private func show(_ error: Error) async {
         if case VaultError.locked = error { await screenContext?.foundLocked() }
         errorMessage = ErrorWording.message(for: error)
-    }
-}
-
-extension AppModel: LockSensitive {
-    /// The last sync's summary names items and vaults by title (Z171): whatever locked the session, it goes (Z176).
-    func dropOnLock() {
-        lastSync = nil
     }
 }

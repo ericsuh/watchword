@@ -87,6 +87,7 @@ because: a default argument: the clock, the wait or the identifiers of productio
   Sources/WatchwordKit/VaultSession.swift: 1x random: any RandomNumberGenerator & Sendable = SystemRandomNumberGenerator(),
   Sources/WatchwordKit/VaultSession.swift: 2x clock: any WallClock = SystemWallClock(),
   Sources/WatchwordPresentation/AutoFillRequestModel.swift: 1x sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+  Sources/WatchwordPresentation/AutoLockDriver.swift: 1x sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
   Sources/WatchwordPresentation/BreachCheckDriver.swift: 1x now: @escaping @Sendable () async -> Date = { Date() },
   Sources/WatchwordPresentation/BreachCheckDriver.swift: 1x session: VaultSession, locks: LockSignal, now: @escaping @Sendable () async -> Date = { Date() },
   Sources/WatchwordPresentation/BreachCheckDriver.swift: 1x sleep: @escaping Sleep = { try await Task.sleep(for: $0) }
@@ -99,6 +100,7 @@ because: a default argument: the clock, the wait or the identifiers of productio
   Sources/WatchwordPresentation/ItemEditorForm.swift: 1x public init(_ item: Item, opening: Int = 0, newID: () -> UUID = { UUID() }) {
   Sources/WatchwordPresentation/TrashModel.swift: 1x public init(context: ScreenContext, now: @escaping @Sendable () async -> Date = { Date() }) {
   Sources/WatchwordPresentation/UnappliedChange.swift: 1x _ action: UnappliedDisplay.Action, to id: UnappliedDisplay.ID, newID: () -> UUID = { UUID() }
+  Sources/WatchwordPresentation/WaitingScreen.swift: 1x sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
   Sources/WatchwordPresentation/UnappliedChange.swift: 1x func reopened(on item: Item, opening: Int, newID: () -> UUID = { UUID() }) -> ItemEditorForm? {
   Sources/WatchwordPresentation/UnlockModel.swift: 1x context: ScreenContext, privacy: ScreenPrivacy, now: @escaping @MainActor () -> Date = { Date() }
 
@@ -147,7 +149,7 @@ because: part of how a password becomes a key (ADR 0003, ADR 0008): NFKD, which 
   Sources/WatchwordKit/VaultSession.swift: 1x Array(one.decomposedStringWithCompatibilityMapping.utf8)
 
 because: folds case, accents and width with no locale, to compare in memory. Nothing folded is stored or sent
-  Sources/WatchwordKit/VaultSession+Vaults.swift: 1x text.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
+  Sources/WatchwordKit/VaultSession+Vaults.swift: 1x let folded = text.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
   Sources/WatchwordMatching/PhishingDetector.swift: 1x .folding(options: [.diacriticInsensitive, .widthInsensitive, .caseInsensitive], locale: nil)
 
 because: the Gregorian year in UTC, whatever the person's calendar and time zone are

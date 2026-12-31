@@ -20,9 +20,6 @@ struct ImportView: View {
     private enum SecretField: Hashable { case passphrase, secretKey }
     private let restoring: Bool
 
-    /// The largest file read: an archive's bound (`AccountArchive`); the parsers bound the rest themselves.
-    static let largestFile = 256 << 20
-
     init(context: ScreenContext, restoring: Bool) {
         self.restoring = restoring
         _model = State(initialValue: ImportModel(context: context))
@@ -275,19 +272,17 @@ struct ImportView: View {
         let accessing = url.startAccessingSecurityScopedResource()
         defer { if accessing { url.stopAccessingSecurityScopedResource() } }
         do {
-            let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
-            guard size <= Self.largestFile else {
-                model.errorMessage = "That file is too large to be an export or a backup."
-                return
-            }
-            let bytes = [UInt8](try Data(contentsOf: url))
+            let stated = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize
+            let file = try FileHandle(forReadingFrom: url)
+            defer { try? file.close() }
+            let bytes = try ImportFile.read(statedLength: stated) { try file.read(upToCount: $0) }
             if restoring {
                 Task { await model.readArchive(bytes) }
             } else {
                 Task { await model.read(bytes) }
             }
         } catch {
-            model.errorMessage = "The file could not be opened."
+            model.errorMessage = ImportFile.message(for: error)
         }
     }
 }

@@ -133,7 +133,8 @@
                     }
                     // The file and its renamed duplicates. One iCloud has not downloaded is asked for and counted
                     // as unread, never read: reading a dataless file is not assumed to block or to fail (review
-                    // finding R11, adapter assumptions). The file itself was found here just above.
+                    // finding R11, adapter assumptions). The file itself was found here just above. Both loops count
+                    // by the rule of `SyncObjectCopies`, as the other transports' do: they must agree.
                     var found = SyncObjectCopies()
                     var notHere: [URL] = []
                     for copy in [url] + (try base.duplicateURLs(for: name)) {
@@ -161,6 +162,8 @@
                         }
                     }
                     for version in Self.conflictVersions(of: url) {
+                        // By the same rule. A version that says its contents are here and has no file is omitted: it
+                        // is listed, so it is not absent.
                         // A version whose contents are not here yet is unread, never omitted: the engine looks again
                         // at every sync, after the names it can read (R17), and the author does not collect the object
                         // meanwhile (R11). Its download is asked for once this read has ended (R17).

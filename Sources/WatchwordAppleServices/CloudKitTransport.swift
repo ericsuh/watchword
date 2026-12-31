@@ -198,22 +198,16 @@
 
         // MARK: - The zone
 
-        /// Whether this device has seen the zone exist. A marker that cannot be read counts as seen: when in doubt,
-        /// never recreate.
-        func zoneWasSeen() async -> Bool {
-            (try? await marker.hasSeen(markerName)) ?? true
-        }
-
         func markZoneSeen() async {
-            if await zoneWasSeen() { return }
+            if await marker.wasSeen(markerName) { return }
             try? await marker.markSeen(markerName)
         }
 
-        /// What a missing zone means: nothing yet (`nil`), or a store that was deleted or reset.
+        /// What a missing zone means (`SyncStoreMarker.missing`): nothing yet (`nil`), or a store that was deleted or
+        /// reset.
         func missingZone(_ error: any Error) async -> SyncTransportError? {
             guard let zone = CloudKitErrors.zoneNotFound(in: error) else { return nil }
-            if CloudKitErrors.isReset(zone) { return .storeReset }
-            return await zoneWasSeen() ? .storeReset : nil
+            return await marker.missing(markerName, saidReset: CloudKitErrors.isReset(zone))
         }
 
         /// Starts the zone again after a reset, on the person's confirmed decision to upload again

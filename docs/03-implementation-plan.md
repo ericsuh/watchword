@@ -115,8 +115,9 @@ Status: delivered, with these scoping notes.
   renamed `WatchwordPlatform` to `WatchwordAppleServices` and moved `SQLiteRecordStore`, with every other service that
   needs no Apple framework, to `WatchwordCommonServices`. Its slice 4c is built too: what a commit does, and what the
   sync state store does with something it holds already, are decided in the core, and one contract runs over every
-  store, `02-architecture.md` §6 and §7.6. So is the first half of its slice 4d: the core's sources are held to its rules
-  by `mise run audit:portable-core`. The second half, what the services and the apps still decide, is not.)
+  store, `02-architecture.md` §6 and §7.6. So is its slice 4d: the core's sources are held to its rules
+  by `mise run audit:portable-core`, and what the services and the apps decided is the core's or kept with its reason,
+  the guide's D8.4.)
 - `Apps/project.yml` exists, so the `app-tests` job is live: iOS and macOS apps, AutoFill extension
   *shells* (they cancel every request; answering arrives with milestone 5), and one XCUITest smoke
   test of onboarding, the Emergency Kit confirmation, item creation, lock and unlock, run on both

@@ -187,7 +187,7 @@ struct DevicesModelTests {
         #expect(model.sync == nil, "a summary made across the lock was stored")
     }
 
-    /// The mark the Settings summary takes before its sync (`AppModel.syncNow`, not built here; review of round 11,
+    /// The mark the Settings summary takes before its sync (`SyncNowModel`; review of round 11,
     /// Z188): a lock of the session counts from `lock()` itself, before the signal's watch has run, and so does a fire.
     @Test("a lock signal's mark sees a lock before the signal does, and a fire")
     func lockSignalMark() async throws {
@@ -204,7 +204,7 @@ struct DevicesModelTests {
         #expect(!(await signal.unchanged(since: second, in: vault.session)))
     }
 
-    /// What the Settings summary notes before its sync (`AppModel.syncNow`, not built here; Z183): every lock of the
+    /// What the Settings summary notes before its sync (`SyncNowModel`; Z183): every lock of the
     /// session, and every lock the app reports itself, moves it.
     @Test("the lock signal's generation moves with every lock")
     func lockSignalGeneration() async throws {

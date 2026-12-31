@@ -3,6 +3,7 @@ import Testing
 import WatchwordKit
 import WatchwordModel
 import WatchwordPresentation
+import WatchwordStore
 import WatchwordSync
 import WatchwordTestSupport
 
@@ -19,9 +20,11 @@ struct StoreResetScreenTests {
     }
 
     /// Two devices in step, with two items in the Personal vault and one in a vault called "Work".
-    static func devices() async throws -> Devices {
+    static func devices(records: any RecordStore = InMemoryRecordStore()) async throws -> Devices {
         let store = ResettableSyncTransport()
-        let first = TestVault.syncing(over: store, seed: 71, name: "Pat's Mac")
+        let first = TestVault(
+            store: records, sync: SyncSettings(state: InMemorySyncStateStore(), transport: store), seed: 71,
+            deviceName: "Pat's Mac")
         try await first.createAccount()
         let second = try await first.enrolledDevice(deviceID: TwoDevices.secondID, over: store, name: "Pat's iPad")
         try await second.session.unlock(password: TestVault.password)
@@ -135,6 +138,34 @@ struct StoreResetScreenTests {
         await other.syncNow()
         #expect(!other.storageNeedsUpload && other.errorMessage == nil)
         #expect(Set(try await devices.second.session.items().items.map(\.title)) == ["Bank", "Post", "Payroll"])
+    }
+
+    /// As `unheardLockLeavesNoSummary`, for the upload's sync (Z188): the lock lands in the last read before the
+    /// summary is stored, one whose failure the screen passes over, and nothing tells the model of it.
+    @Test("a summary of the upload made across a lock is dropped before anything has told the model of the lock")
+    func unheardLockLeavesNoSummary() async throws {
+        var last = 0
+        for locks in [false, true] {
+            let records = LockingStore()
+            let devices = try await Self.devices(records: records)
+            await devices.store.reset()
+            let model = DevicesModel(context: ScreenContext(session: devices.first.session))
+            await model.syncNow()
+            await model.askToUploadAgain()
+            let question = try #require(model.reuploadQuestion)
+            if !locks {
+                await records.resetCount()
+            } else {
+                await records.arm(atRead: last, devices.first.session, until: { true })
+            }
+            let done = await model.confirmUpload(question)
+            last = await records.reads
+            #expect(done == !locks && model.errorMessage == nil)
+            #expect(await devices.first.session.lockStanding.isOpen == !locks)
+            // Still the summary from before the upload, which nothing has told the model to drop.
+            #expect(model.storageNeedsUpload == locks)
+            #expect(await devices.store.startsAgain == 1, "the upload was not made: nothing is tested")
+        }
     }
 
     /// Review finding SR28: any vault left waiting for an unlock kept the success notice away, and a shared vault

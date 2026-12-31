@@ -120,6 +120,13 @@ public struct SyncListing: Sendable, Hashable {
 
 /// The copies a transport holds under one name (`SyncTransport.fetchCopies`). Bytes and nothing else: the transport
 /// does not say which is genuine, and the engine does not ask.
+///
+/// Every loop that fills one in goes by one rule (docs/02-architecture.md §7.5, review findings R11, R17, R18): what
+/// may be readable later is `unread`, whatever the count; what never will be, or is past the count, is `omitted`; what
+/// is not there at all is neither. The loops are `InMemorySyncTransport.fetchCopies`,
+/// `FileSyncTransport.fetchCopiesNow` and the two of `CoordinatedFileSyncTransport.fetchCopies`; a change to one is
+/// made in all four. A copy that is in neither count is lost quietly: the engine takes the name as examined whole, and
+/// its author collects it.
 public struct SyncObjectCopies: Sendable, Hashable {
     public var copies: [[UInt8]]
     /// Copies not returned for good: past the caller's count, over its size limit, or not a file at all.
@@ -179,6 +186,7 @@ public actor InMemorySyncTransport: SyncTransport {
     }
 
     public func fetchCopies(_ name: String, maximumLength: Int, maximumCopies: Int) -> SyncObjectCopies {
+        // Counted by the rule of `SyncObjectCopies`, as the other transports' loops are: they must agree.
         var found = SyncObjectCopies()
         for bytes in (objects[name].map { [$0] } ?? []) + (otherCopies[name] ?? []) {
             if found.copies.count < maximumCopies, bytes.count <= maximumLength {

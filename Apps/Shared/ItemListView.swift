@@ -1,4 +1,5 @@
 import SwiftUI
+import WatchwordKit
 import WatchwordModel
 import WatchwordPresentation
 
@@ -33,7 +34,7 @@ struct ItemListView: View {
                 }
                 // For a person who left the item before the answer to what they decided there came.
                 if let notice = model.decisions?.notice(awayFrom: selection) { ErrorText(message: notice) }
-                ForEach(filtered) { item in
+                ForEach(ItemSearch.filter(model.listedItems, matching: search)) { item in
                     HStack {
                         VStack(alignment: .leading) {
                             Text(item.title.isEmpty ? "Untitled" : item.title)
@@ -127,16 +128,6 @@ struct ItemListView: View {
             }
             .keyboardShortcut("l", modifiers: [.command, .control])
             .accessibilityIdentifier("items.lock")
-        }
-    }
-
-    /// Search over title, hosts, usernames, tags and notes (PRD F2.3); secrets are not searched.
-    private var filtered: [Item] {
-        let query = search.trimmingCharacters(in: .whitespaces)
-        guard !query.isEmpty else { return model.listedItems }
-        return model.listedItems.filter { item in
-            let haystack = [item.title, item.notes] + item.scopes.map(\.host) + item.loginNames + Array(item.tags)
-            return haystack.contains { $0.localizedCaseInsensitiveContains(query) }
         }
     }
 }

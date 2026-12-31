@@ -93,14 +93,26 @@ public enum VaultMetadataCodec {
 
 /// Search over decrypted items, in memory only (PRD F2.3): nothing here is ever written anywhere.
 public enum ItemSearch {
-    /// Case, diacritics and width folded, so "Cafe" finds "café" and "ＡＢＣ" finds "abc".
+    /// Case, diacritics and width folded, so "Cafe" finds "café" and "ＡＢＣ" finds "abc". The dotless `ı` is read as
+    /// `i`, which folding leaves alone: a capital `I` is either letter's, so "ISPARTA" finds "ısparta" whatever the
+    /// person's language. For what a person searches, never for a host, an identity or a duplicate, where two letters
+    /// that look alike are two letters.
     public static func normalize(_ text: String) -> String {
-        text.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
+        let folded = text.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
+        return String(String.UnicodeScalarView(folded.unicodeScalars.map { $0 == "\u{131}" ? "i" : $0 }))
     }
 
     /// The words of a query. Every one of them must be found for an item to match.
     public static func tokens(_ query: String) -> [String] {
         normalize(query).split(whereSeparator: \.isWhitespace).map(String.init)
+    }
+
+    /// The items of a list on screen that match what is typed over it (`score`), in the order given; all of them while
+    /// no word is typed.
+    public static func filter(_ items: [Item], matching query: String) -> [Item] {
+        let words = tokens(query)
+        guard !words.isEmpty else { return items }
+        return items.filter { score($0, tokens: words) != nil }
     }
 
     /// How well `item` matches, lower being better, or `nil` if some word is found nowhere. A word found in the title

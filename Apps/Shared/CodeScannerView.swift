@@ -126,15 +126,13 @@ extension MemberVerificationModel: ScanTarget {}
     /// `failureMessage`. The hooks judge from it whether the screen has taken what they handed it
     /// (docs/04-test-plan.md §5); it decides nothing. Debug builds only, as the hooks are.
     @MainActor
-    protocol SharingCodeScreen: ScanTarget {
+    protocol SharingCodeScreen: ScanTarget, WaitingScreen {
         associatedtype Step: Equatable
         var step: Step { get }
-        var isWaiting: Bool { get }
         var isWorking: Bool { get }
         var errorMessage: String? { get }
         /// What the screen says, if its step is the one at which the session stopped (`.failed`).
         var failureMessage: String? { get }
-        func refresh() async
     }
 
     extension InvitationModel: SharingCodeScreen {

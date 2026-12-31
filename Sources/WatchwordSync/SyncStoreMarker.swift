@@ -19,6 +19,21 @@ public protocol SyncStoreMarker: Sendable {
     func forget(_ store: String) async throws
 }
 
+extension SyncStoreMarker {
+    /// Whether this device has seen `store` exist. A marker that cannot be read counts as seen: when in doubt, a store
+    /// is never recreated and never taken for one that holds nothing.
+    public func wasSeen(_ store: String) async -> Bool {
+        (try? await hasSeen(store)) ?? true
+    }
+
+    /// What it means that `store` is not there: `nil`, it was never created, only where the provider does not say it
+    /// was deleted or reset (`saidReset`) and this device can tell that it never saw it.
+    public func missing(_ store: String, saidReset: Bool) async -> SyncTransportError? {
+        if saidReset { return .storeReset }
+        return await wasSeen(store) ? .storeReset : nil
+    }
+}
+
 /// A `SyncStoreMarker` in memory, for tests and previews.
 public actor InMemorySyncStoreMarker: SyncStoreMarker {
     private var seen: Set<String> = []

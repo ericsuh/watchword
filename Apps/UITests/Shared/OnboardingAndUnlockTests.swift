@@ -18,7 +18,7 @@ final class OnboardingAndUnlockTests: XCTestCase {
         let app = XCUIApplication.underTest()
         app.launch()
 
-        // Onboarding: a too-short password is refused, then the account is created.
+        // Onboarding: a too-short password is refused, then two that differ, then the account is created.
         let password = app.secureTextFields["onboarding.password"]
         XCTAssertTrue(password.appears(within: 10))
         password.click()
@@ -27,6 +27,10 @@ final class OnboardingAndUnlockTests: XCTestCase {
         confirm.click()
         confirm.enterText("short\n")
         XCTAssertTrue(app.staticTexts["error"].appears(within: 10))
+        // And two that differ, which the screen says in words of its own.
+        confirm.click()
+        confirm.clearAndType("shorter\n")
+        app.waitForText("do not match", in: "error", as: .staticText)
 
         password.click()
         password.clearAndType(Self.password)

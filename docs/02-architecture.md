@@ -451,7 +451,9 @@ do not travel in log segments: they are a signed chain of their own, beside the 
   device. A zone that is missing once seen was deleted (the person's "delete data" in iCloud settings purges it, and
   CloudKit then says only `zoneNotFound`), so it is `SyncTransportError.storeReset` for every operation, as are
   `userDeletedZone` and a reset encryption key; it is never recreated or read as empty by a sync, and only the
-  person's choice to start again (`startStoreAgain`, §7.10) recreates it. Errors map to the
+  person's choice to start again (`startStoreAgain`, §7.10) recreates it. What a missing zone means is the core's
+  (`SyncStoreMarker.missing`): it was never created only where CloudKit does not say that it was deleted or reset *and*
+  the marker can be read and says that this device never saw it. Errors map to the
   transport's typed errors (`CloudKitErrors`): throttling with CloudKit's `retryAfterSeconds` (`rateLimited`, which
   `AutoSyncPolicy` honours within its bounds, §7.9), `quotaExceeded`, `notAuthenticated`, the network
   (`unavailable`); each stops a sync as being offline does, and the report says which (`transportFailure`). The
@@ -1057,7 +1059,9 @@ description the higher row stamp stands. In a shared vault this is also what kee
 administrators (§8.10). Every `VaultSession` invariant holds per vault: contexts from the row, identity
 checks after decryption, conditional commits, sync metadata owned by the vault. Search (`search`, `ItemSearch`)
 runs over decrypted items in memory — titles, scope hosts, usernames and emails, tags, notes, never a secret
-field — and nothing is indexed on disk.
+field — and nothing is indexed on disk. The app has one: every word typed is found somewhere in the item, with case,
+accents and width ignored and the dotless `ı` read as `i`. The app's list keeps its order under it
+(`ItemSearch.filter`), and is whole while no word is typed.
 
 **Moving and copying** (F2.2). A copy is a new item with a new ID. A move is a copy under an ID derived from the
 version moved and the destination (`SHA-256("WW-move-v1" ‖ item ‖ destination ‖ device ‖ version)`), and the
@@ -4336,6 +4340,16 @@ As built in milestone 2 (`WatchwordKit.VaultSession`):
 - **Auto-lock** (`AutoLockPolicy`, F5.5) is likewise pure: idle timeout (the default for a
   device class the composition passes, `AutoLockSettings.default(for:)`), background grace (default zero: backgrounding
   locks at once), screen lock/sleep, and a clock that moved backwards locks.
+- **The app asks at least every 15 seconds** (`AutoLockDriver`, `WatchwordPresentation`), whatever is on screen and
+  with every window closed, since nothing in the session runs by itself. The same driver takes every platform event
+  (sleep, a locking screen, the app leaving and returning, a window appearing) to the session and, before it waits for
+  that answer, to what is typed on the unlock screen; takes the person's actions to the idle timer; and reports the
+  reason of a lock it made, once. It asks at a fixed interval and not at the moment the vault would be idle: a check
+  missed while the device slept is made up for by the next.
+- **A lock clears a secret the app copied, and the call that locked reports it** (`LockReason`). Every reason but one
+  clears the clipboard (`clearsClipboard`): leaving the app does not, since on iOS that is how a person gets to where
+  they paste, and the copy expires by itself (F5.6). A save, a sync or a read that ends in `locked` knows that the vault
+  is locked and not why, so it says `found`, which clears nothing: the call that locked has said, or is about to.
 
 **The extension's session** (`SessionRole.autoFillExtension` in `VaultConfiguration.role`; built and tested on
 Linux; the extension builds it through `VaultSession.autoFillVault` and `AutoFillServices`, which CI builds and a signed
@@ -5883,6 +5897,20 @@ Some of them hold a rule of their own:
   with an error; otherwise the app is at the unlock screen and holds none of it. Whether a lock came and whether the
   vault is open are one question to the session (`lockStanding`), so no lock falls between two. The app's model reads
   nothing of the vault by another way, so no way in can leave out what another brings. The list alone is `VaultListing`.
+- **A new account's password is typed twice**, and no account is made while the two differ (`AppScreenModel`): nobody
+  could open one whose password was mistyped.
+- **A sharing screen that waits for the other person's device** looks every two seconds (`refreshWhileWaiting`), and
+  never once more after its step moved on or the screen closed: a late look took a finished step back to waiting. An
+  invitation is put on the screen, however it came, only if the person is still where the step that looks its owner up
+  began: "Not Them: Start Over", tapped meanwhile, stands.
+- **The file of an import or a restore** (`ImportFile`; A7) is read in pieces, at most the largest archive's 256 MiB and
+  one byte more, and refused if that byte comes. Its provider's word for the size only refuses a file sooner: one that
+  says it is larger is not read, and one that says less, or nothing, is bounded all the same.
+- **What the last sync did** (`SyncNowModel`, for Settings; Z171, Z176, Z183, Z188). The summary names items and vaults,
+  so it is stored only if no lock came since before its sync began, by the session's own count and by the signal's
+  fires, with no suspension between that answer and the store; every lock clears it, and so does the next sync's start.
+  After a sync, failed or not, the items are read again (§7.6, Z282). A notice's action syncs only once it was done: a
+  refusal stays on the screen.
 - **Changing the account password** (`ChangePasswordModel`): the one account screen whose model the app keeps, because
   the change and its answer outlast the sheet (§7.8, "Changing the password from Settings").
 - **The unlock screen stands over a locked vault only** (Z281), once no call of the app's that may show the vault is

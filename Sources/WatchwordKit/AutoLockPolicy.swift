@@ -44,11 +44,24 @@ public enum AutoLockEvent: Sendable, Hashable {
     case systemSleep
 }
 
+/// Why the vault is locked, as the app hears of it (docs/02-architecture.md §10). Only the call that locked it knows,
+/// so only that call says one of the first four.
 public enum LockReason: Sendable, Hashable {
     case idleTimeout
     case backgrounded
     case systemSleep
     case requested
+    /// A call found the vault locked. Why, the call that locked it has said or is about to.
+    case found
+
+    /// Whether the app takes a secret it copied off the clipboard: at every lock but the one of leaving the app, which
+    /// on iOS is how a person switches to the app they paste into (PRD F5.6: the copy expires by itself).
+    public var clearsClipboard: Bool {
+        switch self {
+        case .idleTimeout, .systemSleep, .requested: true
+        case .backgrounded, .found: false
+        }
+    }
 }
 
 /// Auto-lock as a pure function of the clock and the last events (docs/02-architecture.md §10), so it is tested by
