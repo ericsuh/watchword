@@ -374,8 +374,10 @@ describes sync as built, §7.6 the vault side (keyring, saves, state, conflict U
 on the transport and enrolment, §7.8 the device registry (and what revocation does not do), §7.9 automatic syncing,
 §7.10 starting again after the store was reset;
 `docs/10-sync-correctness.md` is the model of an item as a CRDT and the argument that sync converges;
-`docs/03-implementation-plan.md` milestone 3 lists what is still open (a Mac run of the transports, sync in production
-builds, `CKSyncEngine`, a Mac run of the conflict-copy and reset adapters, the Secure Enclave device key, `UITestPeer`). §8 describes sharing as built, and milestone 4
+`docs/03-implementation-plan.md` milestone 3 lists what is still open (sync in production builds, a run of the
+transports and of the conflict-copy and reset adapters against real CloudKit and a real iCloud Drive container (on a Mac
+they have run over fakes and local folders only), `CKSyncEngine`, the Secure Enclave device key, `UITestPeer`). §8
+describes sharing as built, and milestone 4
 what is open there (`CKShare`, the key directory's adapter, the UI). §13 describes hygiene as built, and
 milestone 6 what is still open (the live service, a setting to turn the checks off, background glue). §14.1 describes
 import and export through the session and the encrypted archive as built; milestone 7 lists what is open (file
@@ -1771,7 +1773,7 @@ skipped this step kept adding bugs to the mechanisms they introduced; rounds tha
   `ci:swift-version`, `assert-no-dependencies.sh` with its `Apps/project.yml` allowlist, `assert-unsafe-confined.sh`'s
   test-hook check and its list of what `Apps/` may hold, the app tasks' resolved-package check, `app:release`,
   `app:archive`, `release.yml`'s inline steps, `distribute.py`, `review-release.sh`, `app:test`'s
-  retry and flaky-test report,
+  retry and flaky-test report, its stall recorder (`stall-recorder.py`),
   what the UI tests' sources must hold (allowances set only through `allowance(_:)`, the tour's part names), `ci:gate`'s
   `--repeat`, the package tests' re-run of failed tests (`rerun.sh`, `rerun.py`) and the suite check across it,
   `test:mutate`, `cloud-setup.sh`, `mise-tasks/swift.sh` with the check that no script builds without it, and
