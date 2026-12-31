@@ -231,11 +231,18 @@ if [ "$platform" = ios ] || [ "$platform" = all ]; then
         || echo "::warning::Could not set $key in the simulator: XCTest will switch accessibility on itself."
     done
     rm -f /tmp/watchword-animations.txt /tmp/watchword-animation-names
-    # The load of the CI job that froze, on purpose: nine busy loops on the runner's three cores, stopped after the tests.
-    busy=()
-    for _ in 1 2 3 4 5 6 7 8 9; do yes > /dev/null & busy+=("$!"); done
+    # The load of the CI job that froze, on purpose: nine busy loops on the runner's three cores, once the app has
+    # started (before that, they kept the tests from ever starting), and an end to the tests in time for the report.
+    ( trap 'kill $(jobs -pr) 2> /dev/null; exit 0' TERM
+      began=$SECONDS
+      until [ -s /tmp/watchword-animations.txt ] || [ $((SECONDS - began)) -gt 2400 ]; do sleep 1; done
+      echo "LOAD begins $((SECONDS - began)) s after the simulator was ready"
+      for _ in 1 2 3 4 5 6 7 8 9; do yes > /dev/null & done
+      while [ $((SECONDS - began)) -lt 2400 ]; do sleep 5; done
+      echo "LOAD ends the tests"; pkill -INT -x xcodebuild || true
+      wait ) & load=$!
     run_tests test-without-building Watchword-iOS "$destination" iOS "${ios_signing[@]}" || failed="$failed iOS"
-    kill "${busy[@]}" || true
+    kill "$load" || true; pkill -x yes || true
     # A probe, not for main: what answers XCTest in the app, and what the app held when it was still for 20 s.
     echo "ANIMATIONREPORT $(wc -l < /tmp/watchword-animations.txt) lines"
     grep '^NAME' /tmp/watchword-animations.txt | sort -u | cut -c1-300 | head -800 || true
