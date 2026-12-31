@@ -227,7 +227,11 @@ final class SteppedApp {
         case .typed, .secretKey: await unlock(TestVault.password)
         case .biometrics: await quickUnlock()
         case .window: await start()
-        case .creation: await perform { try await self.screens.createAccount(password: TestVault.password) }
+        case .creation:
+            await perform {
+                try await self.screens.createAccount(
+                    password: TestVault.password, confirmation: TestVault.password)
+            }
         }
     }
 
@@ -299,7 +303,7 @@ final class SteppedApp {
 
     private func show(_ error: any Error) async {
         if case VaultError.locked = error {
-            await ScreenContext(session: vault.session, didLock: { self.didLock() }).foundLocked()
+            await ScreenContext(session: vault.session, didLock: { _ in self.didLock() }).foundLocked()
         }
         self.error = ErrorWording.message(for: error)
     }

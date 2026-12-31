@@ -1694,7 +1694,9 @@ public actor VaultSession: SharesExecutor {
         try? await refreshQuickUnlock(after: await clock.now(), account: updated)
     }
 
-    /// Erases the local store and every Keychain item after checking the password (PRD F10.3, local part).
+    /// Erases the local store and every Keychain item after checking the password (PRD F10.3, local part). It locks,
+    /// and reports no `LockReason`: the screen that calls it must clear the clipboard as at a lock the person asked for
+    /// (docs/02-architecture.md §10).
     public func deleteAccount(password: String) async throws {
         guard let record = try await loadAccount() else { throw VaultError.noAccount }
         let secretKey = try await storedSecretKey(accountID: record.accountID)

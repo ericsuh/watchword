@@ -48,6 +48,8 @@ public enum ErrorWording {
             return "That was done, but Watchword could not read your vault again, so what is on screen may be out of "
                 + "date. To see your vault as it is now, lock Watchword and unlock it again, or quit it and open it "
                 + "again."
+        case is PasswordsDoNotMatch:
+            return "The passwords do not match."
         case is AccountMadeAndLocked:
             return "Your account was created, and Watchword locked. Unlock it to see your Emergency Kit."
         case RecordStoreError.readOnly, is AutoFillRefusal:

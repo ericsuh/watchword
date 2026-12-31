@@ -404,7 +404,7 @@ struct SharingCodeBinding {
 /// `useFullCode()`, for two people who cannot be at their devices together.
 @MainActor
 @Observable
-public final class InvitationModel {
+public final class InvitationModel: WaitingScreen {
     public enum Step: Hashable, Sendable {
         /// What happens, and the button that shows the vault sharing code.
         case start
@@ -476,7 +476,7 @@ public final class InvitationModel {
     /// is still theirs to make.
     public var usesFingerprintCode: Bool { reference?.fingerprintCode != nil }
 
-    /// While waiting for the other device: the view refreshes on a timer.
+    /// While waiting for the other device: the view looks again on a timer (`refreshWhileWaiting`).
     public var isWaiting: Bool {
         if case .showCode = step { return true }
         return false
@@ -724,7 +724,7 @@ public final class InvitationModel {
 /// owner. The fallback is a pasted invitation and the owner's full vault sharing code.
 @MainActor
 @Observable
-public final class AcceptInvitationModel {
+public final class AcceptInvitationModel: WaitingScreen {
     public enum Step: Hashable, Sendable {
         /// Type the eight digits they read out, or scan their screen.
         case enterNumber
@@ -784,7 +784,7 @@ public final class AcceptInvitationModel {
         self.context = context
     }
 
-    /// While waiting for the other device: the view refreshes on a timer.
+    /// While waiting for the other device: the view looks again on a timer (`refreshWhileWaiting`).
     public var isWaiting: Bool {
         switch step {
         case .waiting, .awaitingInvitation: return true
@@ -812,6 +812,7 @@ public final class AcceptInvitationModel {
     /// Looks for the inviter's next message, and then for their invitation. Called on a timer while `isWaiting`;
     /// does nothing once the step has moved on. A refresh at "join this vault?" took the screen back to waiting for
     /// the invitation until the invitation was read again, and the Join button came and went (the first Mac run).
+    /// What it found is dropped, should the person have moved on while its owner was looked up.
     public func refresh() async {
         guard isWaiting, !isWorking else { return }
         await perform { flow in
@@ -823,8 +824,9 @@ public final class AcceptInvitationModel {
                 try await apply(status, since: flow)
             }
             guard let invitation = try await context.session.sharingCodeInvitation(run: binding.run) else { return }
-            self.invitation = invitation
             let owner = ContactSummary(try await context.session.contactCandidate(invitation.ownerAccountID))
+            guard flow == binding.flow, case .awaitingInvitation = step else { return }
+            self.invitation = invitation
             step = owner.isVerified ? .confirmJoin(owner) : .ownerNotVerified(ownerID: invitation.ownerAccountID)
         }
     }
@@ -912,10 +914,11 @@ public final class AcceptInvitationModel {
         self.invitation = invitation
         await perform { flow in
             let owner = ContactSummary(try await context.session.contactCandidate(invitation.ownerAccountID))
+            let own = OwnFingerprint(try await context.session.publicKeyBundle())
+            guard flow == binding.flow else { return }
             if owner.isVerified {
                 step = .confirmJoin(owner)
             } else {
-                let own = OwnFingerprint(try await context.session.publicKeyBundle())
                 step = .compareOwner(FullCodeComparison(accountID: owner.accountID, own: own))
             }
         }
@@ -964,7 +967,8 @@ public final class AcceptInvitationModel {
                     return
                 }
                 let owner = ContactSummary(try await context.session.contactCandidate(kept.ownerAccountID))
-                guard owner.isVerified else { return }
+                // "Not Them: Start Over" can be tapped while the owner is looked up.
+                guard flow == binding.flow, owner.isVerified else { return }
                 invitation = kept
                 awaitingOwner = nil
                 step = .confirmJoin(owner)
@@ -1030,7 +1034,7 @@ public final class AcceptInvitationModel {
 /// vault lists others ends at `notListed`, never at "verified" (docs/06-adversarial-review.md, V24).
 @MainActor
 @Observable
-public final class MemberVerificationModel {
+public final class MemberVerificationModel: WaitingScreen {
     public enum Step: Hashable, Sendable {
         case start
         case showCode(number: String, scanPayload: String)

@@ -1,8 +1,8 @@
 import XCTest
 
-/// The full item editor and the item's screen, on iOS and macOS (docs/04-test-plan.md §5; PRD F1.2, F6.3): what is
-/// typed into fields of several kinds is there when the item is opened again. What the editor decides is tested in
-/// `WatchwordPresentationTests`.
+/// The full item editor, the item's screen and the list's search, on iOS and macOS (docs/04-test-plan.md §5; PRD F1.2,
+/// F2.3, F6.3): what is typed into fields of several kinds is there when the item is opened again. What the editor
+/// decides is tested in `WatchwordPresentationTests`.
 final class ItemEditorTests: XCTestCase {
     override func setUp() {
         continueAfterFailure = false
@@ -110,6 +110,30 @@ final class ItemEditorTests: XCTestCase {
         app.waitForText("2 of 2", in: AccessibilityID.Detail.unusedCodes, as: .staticText)
         app.tapWhenEnabled(AccessibilityID.Detail.markCode(1), at: .either)
         app.waitForText("1 of 2", in: AccessibilityID.Detail.unusedCodes, as: .staticText)
+    }
+
+    /// The list is searched by the core's rule (PRD F2.3), which `ItemSearchTests` tests: here, that the list's search
+    /// field reaches it. Two words, in another case and order, that no one field of the item holds.
+    @MainActor
+    func testTheListShowsWhatIsSearchedFor() throws {
+        step("launch")
+        let app = XCUIApplication.launchedWithAccount()
+
+        step("two items")
+        app.addLogin(title: "Library", host: "citylibrary.org", username: "pat", password: nil)
+        app.addLogin(title: "Mail", host: "mail.example", username: "sam", password: nil)
+
+        step("one is found")
+        let search = app.searchFields.firstMatch
+        XCTAssertTrue(search.appears(within: 10), app.debugDescription)
+        search.click()
+        search.enterText("PAT library")
+        XCTAssertTrue(app.itemRow("Mail").disappears(within: 10), "an item without the words is still listed")
+        XCTAssertTrue(app.itemRow("Library").isPresent, "the item with both words is not listed")
+
+        step("neither is")
+        search.enterText(" sam")
+        XCTAssertTrue(app.itemRow("Library").disappears(within: 10), "an item with two of three words is listed")
     }
 }
 

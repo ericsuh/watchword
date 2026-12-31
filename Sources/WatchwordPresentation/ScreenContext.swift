@@ -11,14 +11,15 @@ public struct ScreenContext: Sendable {
     public let session: VaultSession
     /// Called on every action a person takes on a screen, so auto-lock measures idleness from it (PRD F5.5).
     public let recordActivity: @MainActor @Sendable () -> Void
-    /// Called when a call found the vault locked: the app drops what it shows and returns to the unlock screen.
-    public let didLock: @MainActor @Sendable () -> Void
+    /// Called when a call found the vault locked (`foundLocked`), with why: the app drops what it shows and returns to
+    /// the unlock screen.
+    public let didLock: @MainActor @Sendable (LockReason) -> Void
     /// Every lock of the session, for models holding what must go with the keys (`LockSignal.watching`).
     public let locks: LockSignal?
 
     public init(
         session: VaultSession, recordActivity: @escaping @MainActor @Sendable () -> Void = {},
-        didLock: @escaping @MainActor @Sendable () -> Void = {}, locks: LockSignal? = nil
+        didLock: @escaping @MainActor @Sendable (LockReason) -> Void = { _ in }, locks: LockSignal? = nil
     ) {
         self.session = session
         self.recordActivity = recordActivity
@@ -28,11 +29,13 @@ public struct ScreenContext: Sendable {
 
     /// For a call that ended in `VaultError.locked`. It can have begun before a lock and end after the vault was opened
     /// again, and then it says nothing of the vault that is open: the app has dropped what it showed when that lock
-    /// came. So one lock never costs more than one unlock, however many calls it ended (review finding Z281).
+    /// came. So one lock never costs more than one unlock, however many calls it ended (review finding Z281). Nor does
+    /// it know why the vault was locked, and it says so (`LockReason.found`): were it to give a reason, leaving the app
+    /// during a save would take off the clipboard what the person left to paste.
     @MainActor
     public func foundLocked() async {
         guard await !session.lockStanding.isOpen else { return }
-        didLock()
+        didLock(.found)
     }
 }
 

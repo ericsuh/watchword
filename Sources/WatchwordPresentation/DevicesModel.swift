@@ -260,14 +260,16 @@ public final class DevicesModel: LockSensitive {
         var done = false
         reuploadQuestion = nil
         // As `syncNow`: the summary names copies by title (Z171), is read from the session, and is dropped if a lock
-        // landed during the awaits (Z176, Z183).
+        // landed during the awaits, whether or not this model has been told of it (Z176, Z183, Z188).
+        let sessionLocks = await context.session.lockCount
         let generation = lockGeneration
         await perform {
             do {
                 let report = try await context.session.reuploadAfterStoreReset(confirming: question.plan)
                 try await readingAgain { try await reload() }
                 let summary = await SyncSummary.loading(report, deviceNames: names, from: context.session)
-                guard generation == lockGeneration else { return }
+                let unlocked = await context.session.lockCount == sessionLocks
+                guard unlocked, generation == lockGeneration else { return }
                 sync = summary
                 if Self.uploadFinished(report, uploading: question.plan) {
                     notice = "This device uploaded what it holds. Your other devices will pick it up when they sync."

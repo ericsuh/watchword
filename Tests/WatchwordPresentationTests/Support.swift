@@ -11,12 +11,20 @@ import WatchwordTestSupport
 @MainActor
 final class ContextProbe {
     private(set) var activity = 0
-    private(set) var locks = 0
+    private(set) var reasons: [LockReason] = []
+    var locks: Int { reasons.count }
 
     func context(_ session: VaultSession) -> ScreenContext {
         ScreenContext(
             session: session, recordActivity: { [weak self] in self?.activity += 1 },
-            didLock: { [weak self] in self?.locks += 1 })
+            didLock: { [weak self] in self?.reasons.append($0) })
+    }
+}
+
+extension AppScreenModel {
+    /// The account of the tests, its password typed twice.
+    func createAccount() async throws {
+        try await createAccount(password: TestVault.password, confirmation: TestVault.password)
     }
 }
 
@@ -57,21 +65,31 @@ struct TwoDevices {
     }
 }
 
-/// A record store that has something happen just before each of the next commits: another writer, for the draft that is
-/// being saved, or a lock. Otherwise an `InMemoryRecordStore`.
+/// A record store that has something happen just before each of the next commits, or of the next reads of a vault's
+/// records: another writer, for the draft that is being saved, or a lock. Otherwise an `InMemoryRecordStore`.
 actor ChangingStore: RecordStore {
     let base = InMemoryRecordStore()
     private var changes: [@Sendable () async throws -> Void] = []
+    private var readChanges: [@Sendable () async throws -> Void] = []
     /// What a change threw: one that failed changed nothing, and the test would pass for the wrong reason.
     private(set) var failure: (any Error)?
-    var isDone: Bool { changes.isEmpty && failure == nil }
+    var isDone: Bool { changes.isEmpty && readChanges.isEmpty && failure == nil }
 
     func beforeCommits(_ changes: [@Sendable () async throws -> Void]) { self.changes = changes }
+    func beforeReads(_ changes: [@Sendable () async throws -> Void]) { readChanges = changes }
 
     func loadAccount() async throws -> AccountRecord? { await base.loadAccount() }
     func record(_ key: RecordKey) async throws -> StoredRecord? { await base.record(key) }
     func records(in vaultID: UUID, kind: EnvelopeKind) async throws -> [StoredRecord] {
-        await base.records(in: vaultID, kind: kind)
+        if !readChanges.isEmpty {
+            // Taken out first, as in `commit`: what it does may read here too.
+            let next = readChanges.removeFirst()
+            let rest = readChanges
+            readChanges = []
+            do { try await next() } catch { failure = error }
+            readChanges = rest
+        }
+        return await base.records(in: vaultID, kind: kind)
     }
 
     func commit(_ change: StoreChange) async throws {

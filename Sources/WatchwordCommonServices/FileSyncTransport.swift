@@ -179,6 +179,7 @@ public struct FileSyncTransport: SyncTransport {
     /// sync, review finding R11), so one planted entry cannot hide the copies after it. With
     /// `listsUbiquityPlaceholders`, a copy present only as its placeholder is unread too (R18).
     public func fetchCopiesNow(_ name: String, maximumLength: Int, maximumCopies: Int) throws -> SyncObjectCopies {
+        // Counted by the rule of `SyncObjectCopies`, as the other transports' loops are: they must agree.
         var found = SyncObjectCopies()
         for url in [try fileURL(for: name)] + (try duplicateURLs(for: name)) {
             switch try Self.kind(of: url) {

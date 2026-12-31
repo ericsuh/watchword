@@ -48,8 +48,6 @@ public final class AutoFillRequestModel {
     @ObservationIgnored private let openVault: @Sendable () async throws -> any AutoFillVault
     @ObservationIgnored private let sleep: @Sendable (Duration) async throws -> Void
 
-    static let idleCheckInterval = Duration.seconds(15)
-
     /// - Parameters:
     ///   - openVault: A new, locked vault, for one request. Throws when there is none to read.
     ///   - sleep: The wait between two checks of the idle timeout.
@@ -340,7 +338,7 @@ public final class AutoFillRequestModel {
         let step = run.step
         let sleep = sleep
         run.idleCheck = Task { [weak self] in
-            while (try? await sleep(Self.idleCheckInterval)) != nil {
+            while (try? await sleep(AutoLockDriver.interval)) != nil {
                 let locked = await vault.handle(.tick) != nil
                 guard let self, self.current === run, run.step == step else { return }
                 guard locked else { continue }

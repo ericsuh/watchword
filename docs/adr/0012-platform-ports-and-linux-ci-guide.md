@@ -4,9 +4,9 @@ For whoever builds or reviews a slice of ADR 0012, usually a model. **Read the
 [ADR](0012-platform-ports-and-linux-ci.md) first**: it holds the decision and why; this holds the exact rules, names,
 signatures, checks and rejected alternatives. Where the two disagree, the ADR wins and this is a bug to fix.
 
-**Slices 1 to 3 and 4a to 4d-1 are built** (D3, D5, D6, D1's modules and dependency rule, its file attributes and its
-network, D2's record of contract runs, for the five contracts there are, D2's production composition, the staging files,
-the stores' decisions, and D8's tripwire). "Slice 4b" alone means the part of it that *Slices* gives the subject to.
+**Slices 1 to 4 are built** (D3, D5, D6, D1's modules and dependency rule, its file attributes and its network, D2's
+record of contract runs, for the five contracts there are, D2's production composition, the staging files, the stores'
+decisions, and D8's tripwire and audit). "Slice 4b" alone means the part of it that *Slices* gives the subject to.
 "Will" and "slice N" for a later slice mean the code does not exist until that slice lands.
 
 | To do this | Read |
@@ -78,9 +78,8 @@ it (slice 5).
   `completeUntilFirstUserAuthentication` for the vault's own files (`SQLiteRecordStore`'s initialiser,
   `FileDeviceLocalStore.swift:195`, `:202`).
 - *Decisions in the services and the app.* The record store's and the sync state store's are the core's (slice 4c,
-  D8.5). `CloudKitTransport` decides when a missing zone is a reset from its own record of having seen it
-  (`Sources/WatchwordAppleServices/CloudKitTransport.swift:203-216`). The app decides how often auto-lock is checked,
-  with a fixed 15-second loop (`Apps/Shared/AppModel.swift:160-166`). The sharing stores are already thin: opaque blobs
+  D8.5), and what else the services and the apps decided is, or is kept with its reason (slice 4d-2, D8.4). The sharing
+  stores are already thin: opaque blobs
   by key (`Sources/WatchwordKit/SharingPorts.swift:11-18`, `Sources/WatchwordSharing/VerifiedContacts.swift:52-58`).
 
 ## Rules
@@ -1385,12 +1384,32 @@ amendment of ADR 0001). The name check is the enforcement.
   platform's is refused (`assert-portable-core.sh`) unless the allowlist has it (`<file>: file`): today the
   accessibility identifiers, the two files that put the app together, and the UI tests' household. So a rule of the core
   does not escape the scan by moving there. A rule written inside a view is for review.
-- **Slice 4d-2 audits** every service module and `Apps/` against it. Each finding is moved behind a thinner port, or
-  kept with its reason in the service's doc comment. Known inputs, not verdicts: the auto-lock check's fixed cadence
-  (`Apps/Shared/AppModel.swift:160-166`; the core should say when the next check is due); `CloudKitTransport`'s
-  reset decision from its own record of a seen zone (`CloudKitTransport.swift:202-215`), which CLAUDE.md's sync
-  invariants place in the transport today and would move with it; `AutoSyncDriver`'s timer (moving to the core, D1);
-  the conflict-copy handling of the two file transports; and the stores, below.
+- **The audit's verdicts** (slice 4d-2, every service module and `Apps/`). Moved to the core, with their tests on Linux:
+
+  | Decision | Where it is made |
+  | --- | --- |
+  | Whether a lock came between a sync and its summary, and what a notice's action does after a refusal | `SyncNowModel` |
+  | How often auto-lock is asked, and what every event and action reaches | `AutoLockDriver` |
+  | What the list's search finds | `ItemSearch.filter`, the one search |
+  | How often a sharing screen looks for the other device, and when no more | `refreshWhileWaiting` over `WaitingScreen` |
+  | Which locks clear the clipboard; that the two passwords of a new account match | `LockReason.clearsClipboard`; `AppScreenModel` |
+  | Whether a missing zone is a reset, where CloudKit does not say | `SyncStoreMarker.missing(_:saidReset:)` |
+  | How much of an import's file is read | `ImportFile` |
+
+  Kept where they are:
+
+  - *Auto-lock's fixed 15 seconds*, now the core's value: the core does not say when the next check is due. A timer for
+    that moment has to be set again at every action and rests on one wake-up, where a fixed one makes up for a check
+    missed.
+  - *CloudKit's own word for a reset* (a record's key in a listing, `transportError`, `probeZone`): it is a translation
+    of CloudKit's errors. `startStoreAgain`'s two probes answer what CloudKit does, too.
+  - *`FileSyncStoreMarker`'s "seen" for a marker it cannot make out*: what is under the file's name is its own to read.
+  - *The four loops that count a name's conflict copies* (`FileSyncTransport`, `CoordinatedFileSyncTransport` twice, the
+    in-memory transport). `SyncObjectCopies` states their one rule and each names it. Two compile on a Mac only, inside
+    a coordinated read, and a slip in moving them would lose a change quietly.
+  - *Name parsing in the file transports* is how a provider names copies; *the Keychain's replacing in place* is for
+    slice 5's contract to pin; *the clipboard's 60 seconds* and *the scanner's length bound* are one constant each,
+    handed to the platform.
 
 #### D8.5 Thin ports
 
@@ -1660,7 +1679,7 @@ no reason for a compiler conditional (D8.1); check `Analyze (swift)` on each sli
        `test:scripts` cases; and what had to go before it could pass: the draws of an identifier in core logic
        (D8.6 #2), white space trimmed by Foundation's tables (`02-architecture.md` §15), errors made of a Foundation
        type.
-     - **4d-2. The audit** of the services and `Apps/` (D8.4), with what it moves.
+     - **4d-2. The audit** (built) of the services and `Apps/`, with what it moved and what it kept (D8.4).
 5. **Contracts, the emulated Keychain, the composition test and the primitives' conformance.** The remaining contracts
    of D2 in `WatchwordTestSupport`, run where D2 says, with their `contract-runs.txt` entries; `EmulatedKeychain` in
    `WatchwordLinuxServices`; `WatchwordKeychainContractTests` running the Keychain contract and the composition's smoke
@@ -1672,8 +1691,8 @@ no reason for a compiler conditional (D8.1); check `Analyze (swift)` on each sli
 
 ## Out of scope, recorded as follow-ups
 
-- Ports for the app-only services (clipboard, sleep notifications, window protection, the scanner), unless slice 4d's
-  audit finds a decision in one; the auto-lock check's cadence is in that audit.
+- Ports for the app-only services (clipboard, sleep notifications, window protection, the scanner): the audit of slice
+  4d found one decision in them, which locks clear the clipboard, and it is the core's (D8.4).
 - Splitting `SecureMemory` into a primitive module and a bindings module (D8.2): the owner's decision.
 - A signed CloudKit test host (the live CloudKit test, `CloudKitTransportTests`, is set up by no task or host).
 - Any production Linux product.

@@ -91,9 +91,12 @@ public final class AppScreenModel {
     static let unreadable =
         "Watchword could not read its vault database. Nothing was changed. Quit Watchword and open it again."
 
-    /// Creates the account and shows its Emergency Kit. If a lock came meanwhile the account is made and locked: this
-    /// throws `AccountMadeAndLocked` with the unlock screen on, and the first unlock shows the kit.
-    public func createAccount(password: String) async throws {
+    /// Creates the account and shows its Emergency Kit. The two passwords typed are the same or nothing is asked of the
+    /// session (`PasswordsDoNotMatch`): nobody could open an account whose password was mistyped. If a lock came
+    /// meanwhile the account is made and locked: this throws `AccountMadeAndLocked` with the unlock screen on, and the
+    /// first unlock shows the kit.
+    public func createAccount(password: String, confirmation: String) async throws {
+        guard password == confirmation else { throw PasswordsDoNotMatch() }
         try await underWay {
             do {
                 try await place {
@@ -249,6 +252,9 @@ public final class AppScreenModel {
 public struct VaultStillOpening: Error, Equatable {
     public init() {}
 }
+
+/// The two passwords typed for a new account differ: no account was made.
+public struct PasswordsDoNotMatch: Error, Equatable {}
 
 /// The account was created, and Watchword locked before its Emergency Kit could be shown.
 public struct AccountMadeAndLocked: Error, Equatable {}

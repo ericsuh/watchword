@@ -189,7 +189,7 @@ struct ChangePasswordScreenTests {
         let probe = ContextProbe()
         let model = ChangePasswordModel(
             context: ScreenContext(
-                session: vault.session, didLock: { probe.context(vault.session).didLock() }, locks: locks))
+                session: vault.session, didLock: { probe.context(vault.session).didLock($0) }, locks: locks))
         try await Self.held(at: step, model, in: vault) {
             await vault.session.lock()
             locks.fire()
