@@ -86,7 +86,7 @@ struct UnlockScreenTests {
     /// The gap this closes: the device said "Enter it from your Emergency Kit" and nothing took it.
     @Test(
         "a restored device asks for the Secret Key, opens with the kit's, and from then on needs the password alone",
-        arguments: ["printed", "setup code", "lower case, with a line break"])
+        arguments: ["printed", "setup code", "lower case, with a line break and spaces that are not ASCII"])
     func restored(form: String) async throws {
         let device = try await Restored.make()
         let screen = device.screen()
@@ -98,7 +98,7 @@ struct UnlockScreenTests {
         switch form {
         case "printed": screen.secretKey = device.kit.secretKey
         case "setup code": screen.secretKey = device.kit.setupCode
-        default: screen.secretKey = " " + device.kit.secretKey.lowercased() + "\n"
+        default: screen.secretKey = "\u{A0}" + device.kit.secretKey.lowercased() + "\u{200B}\n"
         }
         #expect(try await screen.unlock(), "\(screen.errorMessage ?? "")")
         #expect(!screen.needsSecretKey && screen.errorMessage == nil)

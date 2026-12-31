@@ -143,6 +143,58 @@ struct ItemEditorModelTests {
         #expect(editor.ending == nil && editor.maySave)
     }
 
+    /// Refused rather than trimmed, so that a host is never made out of something else; and the refusal says what is
+    /// wrong to someone who sees nothing wrong.
+    @Test(
+        "a website with a space in it, or a character that shows nothing, is refused in words that say so",
+        arguments: [
+            ("example.com\u{200B}", "The website “example.com” has a character in it that cannot be seen"),
+            ("example.com\u{2060}", "The website “example.com” has a character in it that cannot be seen"),
+            ("\u{FEFF}example.com", "The website “example.com” has a character in it that cannot be seen"),
+            ("exam\u{AD}ple.com", "The website “example.com” has a character in it that cannot be seen"),
+            ("\u{200B}", "One of the websites has a character in it that cannot be seen"),
+            ("exam\u{3000}ple.com\u{200B}", "The website “exam ple.com” has a character in it that cannot be seen"),
+            ("example .com", "The website “example .com” has a space in it. Enter the site's own domain"),
+            ("example\u{3000}.com", "The website “example .com” has a space in it. Enter the site's own domain"),
+            ("exam\u{A0}ple.com", "The website “exam ple.com” has a space in it. Enter the site's own domain"),
+            ("example..com", "The website “example..com” is not a website address. Enter the site's own domain"),
+        ])
+    func hiddenCharacterInWebsite(typed: String, said: String) async throws {
+        let s = try await Setting()
+        let editor = s.editor()
+        editor.form?.websites = "citylibrary.org, " + typed
+        #expect(await editor.save() == nil)
+        let message = try #require(editor.errorMessage)
+        #expect(message.hasPrefix(said), "\(message)")
+        #expect(message.contains("type it by hand") == said.contains("cannot be seen"))
+        #expect(!message.contains("xn--"))
+        #expect(try await s.stored() == s.item)
+    }
+
+    /// A host may hold these, so it is not refused; the question shows its ASCII form, which is not what they see. (With
+    /// "example.com" saved already it is not asked about: docs/02-architecture.md §15.)
+    @Test(
+        "a website with a mark that shows nothing and that a host may hold is asked about, in its ASCII form",
+        arguments: [("example.com\u{FE0F}", "example.xn--com-r75s"), ("example.com\u{3164}", "example.xn--com-r44b")])
+    func unseenButAllowedInWebsite(typed: String, shown: String) async throws {
+        let s = try await Setting()
+        let editor = s.editor()
+        editor.form?.websites = "citylibrary.org, " + typed
+        #expect(await editor.save() == nil)
+        #expect(editor.prompts.map(\.host.ascii) == [shown] && editor.isAwaitingConfirmation)
+        #expect(editor.prompts.first?.title == "Add \(shown) to “\(s.item.title)”?")
+        #expect(try await s.stored() == s.item)
+    }
+
+    /// The space bar of a Japanese or Chinese input method types U+3000, and typing the website again would bring it
+    /// again.
+    @Test("spaces of any width, tabs and line breaks around a website are no part of it")
+    func spaceAroundWebsites() {
+        let scopes = ItemEditorModel.scopes(
+            from: "\texample.com\u{3000}\r\n,\u{A0}citylibrary.org\n,\u{3000}\n", keeping: [])
+        #expect(scopes.map(\.host) == ["example.com", "citylibrary.org"])
+    }
+
     @Test("every change of the form is activity, and a lock takes the draft with it")
     func activityAndLock() async throws {
         let s = try await Setting()

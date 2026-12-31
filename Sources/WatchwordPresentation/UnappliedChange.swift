@@ -230,9 +230,9 @@ extension ItemEditorForm {
     /// (`unapplied`). Every change is judged against what the person saw when they made it, however often the item
     /// changes again, those that were done too. So what is saved is always a draft made from `item`. `nil` while
     /// something here cannot be saved as it is.
-    func reopened(on item: Item, opening: Int) -> ItemEditorForm? {
+    func reopened(on item: Item, opening: Int, newID: () -> UUID = { UUID() }) -> ItemEditorForm? {
         guard let edits else { return nil }
-        var form = ItemEditorForm(item, opening: opening)
+        var form = ItemEditorForm(item, opening: opening, newID: newID)
         form.nextSerial = nextSerial
         // The two rows an item without fields starts with, where the person's own come instead.
         if !edits.addedFields.isEmpty { form.removeUntouchedRows() }
@@ -243,7 +243,7 @@ extension ItemEditorForm {
             if let latest = newest[change.subject], latest > change.made { change.isSuperseded = true }
             change.isDone = form.holds(change)
             if !change.isDone, form.fits(change), form.mayUse(change) {
-                form.use(change)
+                form.use(change, newID: newID)
                 change.isDone = true
             }
             change.shown = change.isDone ? nil : form.shown(change)
@@ -461,7 +461,7 @@ extension ItemEditorForm {
 
     // MARK: Using one
 
-    private mutating func use(_ change: UnappliedChange) {
+    private mutating func use(_ change: UnappliedChange, newID: () -> UUID) {
         switch change.part {
         case .title(let mine, _): title = mine
         case .websites(let mine, _):
@@ -469,7 +469,7 @@ extension ItemEditorForm {
             websites = mine.text
         case .field(let reference, let edit, let was):
             guard var row = row(at: indices[reference]) else {
-                add(asNew: ItemEdits.apply(edit, to: was))
+                add(ItemEdits.apply(edit, to: was), asNew: newID())
                 return
             }
             if let label = edit.label { row.label = label }
@@ -479,7 +479,7 @@ extension ItemEditorForm {
         case .removedField(let reference, _):
             if let row = row(at: index(of: reference)) { remove(row.id) }
         case .addedField(let field):
-            if indicesByID[field.id] == nil { add(field) } else { add(asNew: field) }
+            if indicesByID[field.id] == nil { add(field) } else { add(field, asNew: newID()) }
         case .order(let mine, _): arrange(mine)
         case .tags(let added, let removed):
             tags = Self.tags(tags, notIn: removed)
@@ -490,12 +490,14 @@ extension ItemEditorForm {
     }
 
     /// A field the item has no more comes back as another one: its ID stays with what became of it.
-    private mutating func add(asNew field: Field) {
-        add(Field(kind: field.kind, label: field.label, value: field.value, meta: field.meta))
+    private mutating func add(_ field: Field, asNew id: UUID) {
+        add(Field(id: id, kind: field.kind, label: field.label, value: field.value, meta: field.meta))
     }
 
     /// The person chose what to do with an entry. Nothing where that is not offered any more.
-    public mutating func apply(_ action: UnappliedDisplay.Action, to id: UnappliedDisplay.ID) {
+    public mutating func apply(
+        _ action: UnappliedDisplay.Action, to id: UnappliedDisplay.ID, newID: () -> UUID = { UUID() }
+    ) {
         guard let index = changes.firstIndex(where: { $0.id == id && !$0.isDone }),
             actions(for: changes[index]).contains(action)
         else { return }
@@ -504,7 +506,7 @@ extension ItemEditorForm {
         if action == .addBelow, case .notes(_, _, let added?) = change.part {
             notes = notes.isEmpty ? added : notes + "\n" + added
         } else {
-            use(change)
+            use(change, newID: newID)
         }
     }
 
@@ -619,12 +621,14 @@ extension ItemEditorForm {
         case .tags(let added, let removed):
             values = [.tags(opened.tags.subtracting(removed).union(added)), .tags(opened.tags)]
         case .notes(let mine, _, _):
-            // Shown as any other text of the item is.
-            values = [mine, opened.notes].map { .field(Field(kind: .text, label: "Notes", value: $0)) }
+            // Shown as any other text of the item is, under an ID that names nothing.
+            values = [mine, opened.notes].map {
+                .field(Field(id: opened.id, kind: .text, label: "Notes", value: $0))
+            }
         case .excludedFromSuggestions(let mine):
             values = [.excludedFromSuggestions(mine), .excludedFromSuggestions(opened.excludedFromSuggestions)]
         }
-        // One group is as good as another here: it only names what is shown.
-        return ConflictDisplay(group: change.group ?? .field(UUID()), values: values)
+        // The notes are no group of their own. The group only names what is shown, and a field's name is its label.
+        return ConflictDisplay(group: change.group ?? .field(opened.id), values: values)
     }
 }

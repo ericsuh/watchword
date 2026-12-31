@@ -305,7 +305,7 @@ public final class ItemEditorModel: LockSensitive {
     /// confirmation and the detail view both state, however often it is named. Order follows the text.
     public nonisolated static func scopes(from text: String, keeping existing: [ServiceScope]) -> [ServiceScope] {
         let held = Dictionary(grouping: existing, by: \.host)
-        let hosts = text.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        let hosts = text.split(separator: ",").map { EnteredText.trimmedOfSpaces(String($0)) }.filter { !$0.isEmpty }
         let named = Dictionary(grouping: hosts, by: ServiceScope.canonicalHost)
         var seen = Set<String>()
         var scopes: [ServiceScope] = []

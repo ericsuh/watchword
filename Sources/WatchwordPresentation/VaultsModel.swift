@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import WatchwordKit
+import WatchwordModel
 import WatchwordSharing
 
 /// A shared vault as its row and its banner show it (PRD F4.3, F4.5).
@@ -250,7 +251,7 @@ public final class VaultsModel {
 
     /// Why `name` cannot be a vault's name, or `nil` if it can. The session checks again.
     public static func problem(withName name: String) -> String? {
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = EnteredText.trimmedOfAnySpace(name)
         if trimmed.isEmpty { return "Enter a name." }
         if trimmed.count > VaultMetadataCodec.maximumNameLength {
             return "Use at most \(VaultMetadataCodec.maximumNameLength) characters."

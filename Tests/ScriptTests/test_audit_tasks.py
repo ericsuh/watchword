@@ -374,7 +374,9 @@ class MisePinsTests(support.ScriptTestCase):
                      "test:scripts --without-compiler"):
             with self.subTest(task=task):
                 self.assertEqual(steps.count(f"mise run {task}"), 1)
-        self.assertIn("mise run audit:dependencies", [step.get("run") for step in jobs["linux"]["steps"]])
+        linux = [step.get("run") for step in jobs["linux"]["steps"]]
+        for task in ("audit:dependencies", "audit:portable-core"):
+            self.assertEqual(linux.count(f"mise run {task}"), 1)
         for job in ("scripts", "linux"):
             self.assertIn(job, jobs["required"]["needs"])
             self.assertNotIn("if", jobs[job])

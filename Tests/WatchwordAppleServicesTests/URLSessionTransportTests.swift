@@ -17,11 +17,11 @@
             let transport = URLSessionTransport(
                 limits: TransportHTTPClient.Limits(idleTimeout: 600, totalTimeout: 600),
                 protocolClasses: [StubURLProtocol.self])
-            #expect(
-                try await HTTPTransportContract.violations(
-                    HTTPTransportContract.Subject(
-                        transport, server: StubURLProtocol.server,
-                        platformAddedHeaders: URLSessionTransport.platformAddedHeaders)) == [])
+            let found = try await HTTPTransportContract.violations(
+                HTTPTransportContract.Subject(
+                    transport, server: StubURLProtocol.server,
+                    platformAddedHeaders: URLSessionTransport.platformAddedHeaders))
+            #expect(found == [])
         }
 
         @Test("the session stores nothing: ephemeral, no cookies, credentials or cache, TLS 1.2 at least, bounded")

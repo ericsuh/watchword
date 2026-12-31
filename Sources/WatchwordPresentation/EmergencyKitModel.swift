@@ -116,7 +116,7 @@ public final class EmergencyKitModel: LockSensitive {
     /// Stages the PDF that `render` draws, which the app gives (`WatchwordAppleServices` has it), and returns the file
     /// for the mover. The PDF's bytes are wiped here, staged or not: it can be drawn again.
     public func stagePDF(render: (EmergencyKit) throws -> SecureBytes) throws -> URL {
-        guard let kit else { throw CocoaError(.fileNoSuchFile) }
+        guard let kit else { throw NothingToStage() }
         removeStagedPDF()
         let pdf = try render(kit)
         defer { pdf.zeroise() }

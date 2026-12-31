@@ -1,8 +1,8 @@
 # ADR 0012: A portable core, with platform services behind shared tests
 
 Status: accepted, 2026-12-10. Steps 1 to 3 of the rollout are built, and of step 4 the modules, the record of contract
-runs, the file attributes with the factory, the staging files, the network and the stores' decisions. Amends ADR 0001
-and ADR 0006. Building or reviewing a slice? The exact rules are in the [detailed
+runs, the file attributes with the factory, the staging files, the network, the stores' decisions and the check of the
+core's sources. Amends ADR 0001 and ADR 0006. Building or reviewing a slice? The exact rules are in the [detailed
 guide](0012-platform-ports-and-linux-ci-guide.md) (sections D1 to D8).
 
 ## Bottom line

@@ -282,7 +282,7 @@ public final class ImportModel: LockSensitive {
             return
         }
         let passphrase = archivePassphrase
-        let secretKey = archiveSecretKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let secretKey = EnteredText.trimmedOfAnySpace(archiveSecretKey)
         let options = self.options
         await perform {
             let preview = try await context.session.previewArchiveImport(

@@ -147,6 +147,13 @@ struct BreachedAccountTests {
         #expect(long.dataClasses.count == 64)
     }
 
+    @Test("white space of any kind around what is shown goes, and what holds nothing else is absent")
+    func spaceAround() throws {
+        let body = #"[{"Name":"\u00a0Bare ","Title":"\u3000","DataClasses":["\u00a0","\u2003Passwords\t"]}]"#
+        let breach = try #require(try BreachedAccountClient.parse(Array(body.utf8)).first)
+        #expect(breach.name == "Bare" && breach.title == "Bare" && breach.dataClasses == ["Passwords"])
+    }
+
     @Test("a field that is missing, null or of the wrong type is absent; only the name is required")
     func lenientFields() throws {
         let body = """

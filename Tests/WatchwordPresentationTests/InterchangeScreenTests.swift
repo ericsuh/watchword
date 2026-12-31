@@ -183,8 +183,9 @@ struct InterchangeScreenTests {
         )
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: root) }
+        let id = UUID()
         let model = ExportModel(
-            context: ContextProbe().context(vault.session), staging: StagingFixture.files(in: root))
+            context: ContextProbe().context(vault.session), staging: StagingFixture.files(in: root), newID: { id })
         await model.load()
         model.kind = .applePasswordsCSV
         #expect(model.problem == "Enter your account password.")
@@ -196,7 +197,7 @@ struct InterchangeScreenTests {
         model.password = TestVault.password
         await model.export()
         let file = try #require(model.file)
-        #expect(file.itemCount == 2 && file.kind.isPlaintext)
+        #expect(file.id == id && file.itemCount == 2 && file.kind.isPlaintext)
         #expect(file.filename.hasSuffix(".csv"))
         let text = try String(contentsOf: try model.stage(), encoding: .utf8)
         #expect(text.contains("\"=HYPERLINK(\"\"https://evil.example\"\")\""), "kept exactly, quoted per RFC 4180")
@@ -204,6 +205,7 @@ struct InterchangeScreenTests {
         #expect(ExportModel.plaintextWarning.contains("not encrypted"))
         model.discardFile()
         #expect(model.file == nil)
+        #expect(throws: NothingToStage()) { _ = try model.stage() }
     }
 
     @Test("the export's report tells a scope the file widens from one it leaves out")
@@ -244,8 +246,9 @@ struct InterchangeScreenTests {
         await restore.readArchive(archive)
         #expect(restore.errorMessage == "Incorrect password.")
         restore.archivePassphrase = "garden shed padlock"
+        restore.archiveSecretKey = "\u{A0}\n"
         await restore.readArchive(archive)
-        #expect(restore.stage == .review, "\(restore.errorMessage ?? "")")
+        #expect(restore.stage == .review, "white space is no other account's key: \(restore.errorMessage ?? "")")
         #expect(restore.archiveCreatedAt == (await vault.clock.now()))
         #expect(restore.archivePassphrase.isEmpty)
         #expect(restore.formatName == "Encrypted Watchword archive")

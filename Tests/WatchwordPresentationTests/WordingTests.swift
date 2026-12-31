@@ -601,7 +601,8 @@ struct SharingCodesTests {
     func accountReference() throws {
         let id = UUID()
         #expect(
-            SharingCodes.account(from: " \(id.uuidString) ") == AccountReference(accountID: id, fingerprintCode: nil))
+            SharingCodes.account(from: "\u{A0}\(id.uuidString)\u{200B}\n")
+                == AccountReference(accountID: id, fingerprintCode: nil))
         #expect(SharingCodes.account(from: "not an account") == nil)
         #expect(SharingCodes.account(from: "WWFP1-" + String(repeating: "0", count: 10)) == nil)
     }
@@ -612,9 +613,9 @@ struct SharingCodesTests {
     func evidenceOrder() {
         var confirmation = FingerprintConfirmation()
         #expect(confirmation.evidence() == nil)
-        confirmation.typedSafetyNumber = "   "
+        confirmation.typedSafetyNumber = " \u{A0}\u{200B}"
         #expect(confirmation.evidence() == nil)
-        confirmation.typedSafetyNumber = " 12345 "
+        confirmation.typedSafetyNumber = "\u{A0}12345\u{200B} "
         #expect(confirmation.evidence() == .safetyNumber("12345"))
     }
 

@@ -88,6 +88,7 @@ struct EmergencyKitScreenTests {
         await vault.session.lock()
         for _ in 0..<1000 where model.kit != nil { await Task.yield() }
         #expect(model.kit == nil && staging.base.stagedFiles().isEmpty)
+        #expect(throws: NothingToStage()) { _ = try model.stagePDF(render: render) }
         #expect(EmergencyKitModel.storageWarning.contains("iCloud Drive"))
     }
 

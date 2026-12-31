@@ -203,7 +203,7 @@ struct ItemAnalysisTests {
         arguments: [
             "http://example.com", "HTTP://Example.com/login", "  http://example.com/a?b#c\n", "http://192.168.1.1/",
             "http://user:pw@example.com:8080/", "http://[2001:db8::1]/", "http://localhost.example.com",
-            "http://127.example.com",
+            "http://127.example.com", "\u{A0}http://example.com",
         ])
     func insecure(_ url: String) {
         #expect(ItemAnalyzer.isInsecureURL(url))

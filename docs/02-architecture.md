@@ -5614,9 +5614,9 @@ The layout above is the tree as built, in the layers of ADR 0012 (`adr/0012-plat
 from `WatchwordModel` to `WatchwordPresentation`, which depends on no service (the few effects it still performs without
 a port are the ADR guide's "Gaps in the tree today"); the service modules over it, `WatchwordAppleServices` over
 `WatchwordCommonServices`, and beside it, for tests alone, `WatchwordLinuxServices`; and `Apps/`. `SecureMemory` is
-under all of them, and the test support is in no product. `assert-no-dependencies.sh` holds the manifest to it
-(`07-supply-chain.md` §2). The two transport ports, the network, file-attribute and staging ports, and the record and
-sync state stores have a shared contract that every implementation is tested against, or is listed with the reason it is
+under all of them, and the test support is in no product. `assert-no-dependencies.sh` holds the manifest to it and
+`assert-portable-core.sh` the sources (`07-supply-chain.md` §2). The two transport ports, the network, file-attribute
+and staging ports, and the record and sync state stores have a shared contract that every implementation is tested against, or is listed with the reason it is
 not (`mise-tasks/test/contract-runs.txt`). The apps get their production services from one factory,
 `ProductionComposition`, and make none themselves. Still to come from that decision: the Linux stand-in for the
 Keychain, and the other ports' contracts.
@@ -5685,6 +5685,17 @@ Some of them hold a rule of their own:
   (`Field.replaceRecoveryCodes(with:)`): a code taken out takes its mark with it, and a new one is unused. A changed
   password loses a site's report that the old one was no longer used, and keeps when that site last reported (§9.2).
   A tag is trimmed as an import trims one, and added once whatever its capitals (`EnteredText.tag`).
+
+  *White space.* What a person types or pastes is trimmed by the core's own lists, never by Foundation's, which are each
+  platform's own. A website typed for an item loses spaces of any width at its ends (`EnteredText.trimmedOfSpaces`): the
+  space bar of a Japanese input method types U+3000. What shows as nothing is not trimmed (`05-anti-phishing.md` L4):
+  a website with a U+200B is refused, and the message says that it has a character that cannot be seen. What a host may
+  hold and shows as nothing (U+FE0F, which is part of an emoji's name) is asked about, by its ASCII form, before it is
+  added, unless what remains without it is a site already saved: then it is added unasked. Such a scope matches
+  nothing, asked about or not, since the page's own host is read without the character. A website with a space inside it
+  is refused as that. A host from a file loses ASCII white space alone (`EnteredText.trimmed`). A vault's name, a Secret
+  Key and a sharing code, which are read or compared exactly afterwards, and text that is only shown or warned about,
+  lose white space of any kind (`EnteredText.trimmedOfAnySpace`).
 
   *Bounds* are on what is typed here: 16 KiB a value, 1 KiB a name, a question or a tag, 100 fields and 100 tags. What
   was longer already is kept, or shortened, and never cut. An item that is full, history included, says so.

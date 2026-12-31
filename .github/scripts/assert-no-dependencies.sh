@@ -272,7 +272,7 @@ if len(manifest["dependencies"]) > 1:
     problems.append("only one package dependency is allowed (ADR 0006)")
 sqlite, sqlite_user, on_linux = "CSQLite", "SecureMemory", {"platformNames": ["linux"]}
 # The layers: what each regular target may depend on, by name, whether or not it is there yet. This reads what a target
-# declares; an import it does not declare can still build where the module was built first; slice 4d refuses that.
+# declares; an import it does not declare can still build where the module was built first, and portable-core.py refuses it.
 core = {"WatchwordModel", "WatchwordMatching", "WatchwordGenerator", "WatchwordEnvelope", "WatchwordCrypto", "WatchwordStore",
         "WatchwordSync", "WatchwordSharing", "WatchwordHygiene", "WatchwordInterchange", "WatchwordAutoFill", "WatchwordKit",
         "WatchwordPresentation"}

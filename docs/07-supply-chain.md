@@ -42,7 +42,7 @@ to it in full and each bump is reviewed accordingly. `CryptoExtras`, which compi
   (resources, exclusions, a package-wide `pkgConfig`, traits), in `Fuzz/`'s manifest as in the root's, the Swift 6
   language mode for the package and no target put back into Swift 5, and the layers of ADR 0012: what each module
   may depend on, by name, with a new one refused until it is put in a layer, so that a core module cannot declare a
-  dependency on what performs an effect (an `import` it does not declare is for slice 4d's scan of the sources), and
+  dependency on what performs an effect (`assert-portable-core.sh`, below, refuses an `import` it does not declare), and
   the four test-only targets (`WatchwordTestSupport`, with its seeded and
   deliberately broken RNGs, `WatchwordAppleServicesTestSupport`, `WatchwordCommonServicesTestSupport`, and
   `WatchwordLinuxServices`, whose file policy protects nothing) are in no product and linked only into test targets.
@@ -113,6 +113,12 @@ to it in full and each bump is reviewed accordingly. `CryptoExtras`, which compi
   not the project XcodeGen generates from it, and a new XcodeGen key is refused until it is added
   to the list in the same pull request. Adding a setting or target type is therefore an edit to
   that list, visible in review, like a dependency.
+- **[enforced]** `.github/scripts/assert-portable-core.sh` (`mise run audit:portable-core`, in the `linux` job) reads the
+  sources against ADR 0012's rules: a core module imports only what its target declares, Foundation and Observation, and
+  names no effect, no system binding and no platform; an app constructs no service itself, so it cannot be given one that
+  protects nothing; and a new directory of Swift, `Apps/` included, is refused until it has a class. What it admits is
+  `portable-core-allowlist.txt`, line by line with its reason, so an exception is an edit visible in review. A tripwire:
+  it knows effects by their names (the ADR guide, D8.6, has what it leaves to review).
 - **[enforced]** `.github/scripts/assert-unsafe-confined.sh` (the `scripts` job, and the Mac package job) fails on
   unsafe constructs, `@unchecked`, or underscored attributes outside `Sources/SecureMemory`, on hand-bound foreign
   symbols (`@_silgen_name`, `@_cdecl`, `@_extern`) anywhere, and on non-Swift files under `Sources/`, but for

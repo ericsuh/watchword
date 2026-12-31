@@ -23,9 +23,9 @@
         func contract() async throws {
             let reason =
                 "corelibs ends the process on a redirect a URL-loading class reports, before it asks any delegate"
-            #expect(
-                try await HTTPTransportContract.violations(
-                    Self.subject(), reportedRedirects: .declared(.unmet(reason: reason))) == [])
+            let found = try await HTTPTransportContract.violations(
+                Self.subject(), reportedRedirects: .declared(.unmet(reason: reason)))
+            #expect(found == [])
         }
 
         /// The declared obligation, run in a process of its own: corelibs ends it before any delegate is asked. The day

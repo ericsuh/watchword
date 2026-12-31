@@ -155,7 +155,7 @@ public struct ItemAnalyzer: Sendable {
     /// Whether `text` is an `http://` address somewhere other than this machine. Anything that is not clearly one
     /// is not flagged.
     static func isInsecureURL(_ text: String) -> Bool {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let trimmed = EnteredText.trimmedOfAnySpace(text).lowercased()
         let scheme = "http://"
         guard trimmed.hasPrefix(scheme), trimmed.utf8.count <= 2048 else { return false }
         var authority = trimmed.dropFirst(scheme.count).prefix { $0 != "/" && $0 != "?" && $0 != "#" }

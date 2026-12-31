@@ -57,6 +57,12 @@ package enum StagingLayout {
     }
 }
 
+/// A screen asked for its file to be staged and holds none. The screen says that nothing was saved, as for any other
+/// failure to stage.
+public struct NothingToStage: Error, Equatable {
+    public init() {}
+}
+
 /// Sweeps the staged files on every lock of the session, whether or not any screen model that staged one is still alive
 /// (Z80). The app holds one for as long as it runs, registered with its `LockSignal`, and calls `launched()` from its
 /// start, `sweep()` at every unlock and at termination.

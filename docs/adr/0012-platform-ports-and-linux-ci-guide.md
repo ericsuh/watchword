@@ -4,10 +4,10 @@ For whoever builds or reviews a slice of ADR 0012, usually a model. **Read the
 [ADR](0012-platform-ports-and-linux-ci.md) first**: it holds the decision and why; this holds the exact rules, names,
 signatures, checks and rejected alternatives. Where the two disagree, the ADR wins and this is a bug to fix.
 
-**Slices 1 to 3, 4a and 4b are built** (D3, D5, D6 but for what it gives slice 4, D1's modules and dependency rule, its
-file attributes and its network, D2's record of contract runs, for the five contracts there are, D2's production
-composition, and the staging files). "Slice 4b" alone means the part of it that *Slices*
-gives the subject to. "Will" and "slice N" for a later slice mean the code does not exist until that slice lands.
+**Slices 1 to 3 and 4a to 4d-1 are built** (D3, D5, D6, D1's modules and dependency rule, its file attributes and its
+network, D2's record of contract runs, for the five contracts there are, D2's production composition, the staging files,
+the stores' decisions, and D8's tripwire). "Slice 4b" alone means the part of it that *Slices* gives the subject to.
+"Will" and "slice N" for a later slice mean the code does not exist until that slice lands.
 
 | To do this | Read |
 | --- | --- |
@@ -61,25 +61,22 @@ it (slice 5).
 
 **Against the rules for the core (D8).**
 
-- *Platform conditionals.* In the common
-  services: the three SQLite stores (each with an iOS file-protection block), and `FileDeviceLocalStore.swift:194`,
-  `:201` (iOS protection) and `:209` (the Darwin backup flag). The one other conditional in the core is `#if DEBUG`
-  around a test meter (`Sources/WatchwordSync/BandSyncState.swift:150`). In `SecureMemory`: `SecureBytes.swift:3-9`,
-  `:66`, `:250`, `PBKDF2.swift:4`, `:38`, the choice of SQLite's module (`SQLiteConnection.swift`), and one whole-file
-  guard on each other binding (`KeychainBridge.swift:1`, `LocalAuthenticationBridge.swift:1`,
-  `CoreGraphicsBridge.swift:1`).
-- *Effects not injected.* Every random draw and clock read in the core has an injectable form, with a convenience
-  overload or default argument that uses the system's (`RecordCipher.swift:48-52`, `VaultSession.swift:225-237`, 14
-  `SystemRandomNumberGenerator()` sites in all), except the password and salt that `KDFCalibration.calibrate` draws to
-  time and throws away (`KDFCalibration.swift:47`). `UUID()` draws from the system in core logic at
-  `ExportModel.swift:169`, `:182` and `ArchivedItems.swift:65`, `:76` (`into: UUID()`, with an
-  injected generator in scope), at `AutoSyncDriver.swift:36`, which slice 4a moved in (`AutoSyncOutcome.init(_:
-  SyncReport)` files its one report under a fresh `UUID()` in a throwaway `AccountSyncReport`, a key nothing reads: the
-  outcome reads only the values, `:16-18`; nothing calls that overload), and as a default argument in the model
-  (`Item.swift:60`, `Field.swift:42`, `PasskeyCredential.swift:154`). Sleeping is a default too: `HygieneModel.swift:85`
-  (`Task.sleep`), and `AutoSyncDriver.systemSleep(now:pause:)`, over the driver's own clock. The stores and
-  `FileDeviceLocalStore` pick `completeUntilFirstUserAuthentication` for the vault's own files (`SQLiteRecordStore`'s
-  initialiser, `FileDeviceLocalStore.swift:195`, `:202`).
+- *Platform conditionals.* In the common services: the three SQLite stores (each with an iOS file-protection block), and
+  `FileDeviceLocalStore.swift:194`, `:201` (iOS protection) and `:209` (the Darwin backup flag). The other conditionals
+  in the core are `#if DEBUG` around three test meters (D8.1). In `SecureMemory`: `SecureBytes.swift:3-9`, `:66`,
+  `:262`, `PBKDF2.swift:4`, `:38`, the choice of SQLite's module (`SQLiteConnection.swift`), and one whole-file guard on
+  each other binding (`KeychainBridge.swift:1`, `LocalAuthenticationBridge.swift:1`, `CoreGraphicsBridge.swift:1`).
+- *Effects not injected.* Every random draw, new identifier and clock read in the core has an injectable form, with a
+  convenience overload or default argument that uses the system's (`RecordCipher.swift:48-52`,
+  `VaultSession.swift:225-237`, 14 `SystemRandomNumberGenerator()` sites in all), with three exceptions, whose values
+  are used once and kept nowhere: the password and salt that `KDFCalibration.calibrate` draws to time
+  (`KDFCalibration.swift:47`), the key that `Keyset.validateAgreementKey` agrees with to test another
+  (`Keyset.swift:191`), and the identifier of the item that `SavedSites` ranks to judge a host (`SavedSites.swift:232`).
+  What CryptoKit draws inside a call (HPKE's key, a signature's nonce) is its own. `UUID()` is a default argument alone
+  (D8.6 #2). Sleeping is a default too: `HygieneModel.swift:85` (`Task.sleep`), and
+  `AutoSyncDriver.systemSleep(now:pause:)`, over the driver's own clock. The stores and `FileDeviceLocalStore` pick
+  `completeUntilFirstUserAuthentication` for the vault's own files (`SQLiteRecordStore`'s initialiser,
+  `FileDeviceLocalStore.swift:195`, `:202`).
 - *Decisions in the services and the app.* The record store's and the sync state store's are the core's (slice 4c,
   D8.5). `CloudKitTransport` decides when a missing zone is a reset from its own record of having seen it
   (`Sources/WatchwordAppleServices/CloudKitTransport.swift:203-216`). The app decides how often auto-lock is checked,
@@ -507,8 +504,8 @@ for the service modules only.
   only test targets (and `WatchwordTestSupport`, itself test-only) compose `WatchwordLinuxServices`;
   `WatchwordTestSupport` names no other service module, so the service test targets pass the contracts their
   factories (D2). SwiftPM makes `WatchwordCommonServices` importable from `WatchwordTestSupport` through its
-  dependency on `WatchwordLinuxServices`, so the manifest check cannot hold this: `assert-portable-core.sh` (slice
-  4d) refuses an `import` of any service module but `WatchwordLinuxServices` under `Sources/WatchwordTestSupport`.
+  dependency on `WatchwordLinuxServices`, so the manifest check cannot hold this: `assert-portable-core.sh` refuses an
+  `import` its target does not declare (D8.1).
 - **Test-only targets stay test-only, in the manifest and in the Xcode project.** Today
   `assert-no-dependencies.sh` refuses a non-test target depending on `WatchwordTestSupport`, and of the main package's
   products checks only that none offers `CSQLite` (its check of every product is the `Fuzz` package's); `yaml-audit.py`
@@ -535,9 +532,8 @@ for the service modules only.
   `StubURLProtocol`, names no service, so it lives in `WatchwordTestSupport` beside the `HTTPTransport` contract it
   serves (D7).
 - The manifest half is in `assert-no-dependencies.sh` (target dependencies from the dumped manifest; slice 4a), which
-  also refuses a regular target that no layer names; slice 4d adds a new script,
-  `.github/scripts/assert-portable-core.sh`, for the source half (D8.1, D8.6); both with `test:scripts` cases, both run
-  by `mise run audit`.
+  also refuses a regular target that no layer names; the source half is `.github/scripts/assert-portable-core.sh`
+  (D8.1, D8.6; slice 4d). Both have `test:scripts` cases, and `mise run audit` runs both.
 
 **Why the common services are not core.** They perform effects, the core performs none but through ports (D8.3), and an
 effect is what a proof or a translation cannot carry: a port to Lean or verified Rust would take the core and write its
@@ -825,8 +821,8 @@ Foundation's values (`Date`, `Data`, `URL`) stay usable in the core.
     its session is of another role, over a store that is read and never created, so it takes no policy and needs nothing
     the factory makes. So the factory is the only constructor of `AppleFileAttributePolicy` and of
     `URLSessionTransport`; a shipped binary cannot be composed with a Linux stand-in (no Xcode target links
-    `WatchwordLinuxServices`, D1), and the only Apple transport is the hardened one. `assert-portable-core.sh` (slice
-    4d) refuses, in `Apps/`, an initialiser call naming any type the two service modules export, and any call of the
+    `WatchwordLinuxServices`, D1), and the only Apple transport is the hardened one. `assert-portable-core.sh`
+    refuses, in `Apps/`, every use of a type the service modules export but for its static members, and any call of the
     `DEBUG` entry point (`services(container:keychain:`), outside the test bundles' sources.
 - **The composition is exercised** (slice 5). A macOS package test in the Apple services' test target builds it through
   the `DEBUG` entry point with the real common and Apple services (SQLite, `AppleFileAttributePolicy`,
@@ -903,8 +899,8 @@ stops with the command that installs it; and a build made outside those paths fa
   module visible to every target above its dependent on Linux (a target with no dependency on it compiles both `import
   CSQLite` and `import func CSQLite.sqlite3_threadsafe`), so without it any module could call SQLite's functions that
   take no pointer (`sqlite3_config`, `sqlite3_threadsafe`) past the `unsafe` grep and the strict build. `SQLiteValue`
-  and `SQLiteConnection` join the names the core may not use (D1) in slice 4d: until 4a moves the stores, core modules
-  hold them. Everything else stays refused, with a `test:scripts` case for each refusal.
+  and `SQLiteConnection` are among the names the core may not use (D1, D8.6). Everything else stays refused, with a
+  `test:scripts` case for each refusal.
 - **Build and link.** conda's `lib/` also holds `libgcc_s.so` (a linker script over its own GCC's runtime), `libgomp`,
   `libatomic`, `libquadmath`, `libitm` and `libz`, and its `sqlite3.pc` says `-L<conda>/lib`, so both the link and the
   run would search all of them. So the build sees one directory of its own, `.build/sqlite-<digest>`, holding only
@@ -1114,9 +1110,9 @@ ships.
   reached `main` on a check that meant less than it said, and a changed runner image; until one that fails is answered
   by a newer pass, the Mac jobs are left out of no run but a draft's.
 - The job **`linux`** (`ubuntu-24.04`, x86_64), one leg on the Swift of D5 (Xcode 27's): asserting its `swift
-  --version`, then `audit:dependencies` (the manifest dumped on Linux too), `build`, `test` (with today's evidence
-  that both frameworks ran), `test:adversarial`, `build:strict`, because the Linux-only branches (`SecureBytes`'
-  Glibc path, and `CSQLite`) are compiled by no Apple strict job, and `test:scripts --only-compiler`,
+  --version`, then `audit:dependencies` (the manifest dumped on Linux too), `audit:portable-core` (D8), `build`, `test`
+  (with today's evidence that both frameworks ran), `test:adversarial`, `build:strict`, because the Linux-only branches
+  (`SecureBytes`' Glibc path, and `CSQLite`) are compiled by no Apple strict job, and `test:scripts --only-compiler`,
   the one script test that compiles Swift (below).
 - The job **`scripts`** (`ubuntu-24.04`): `test:scripts --without-compiler`, `audit:actions`, `audit:mise-pins`,
   `audit:mise-lock` (D5) and `audit:known-flakes`. `swift format lint` stays on macOS (swift-format comes with Xcode,
@@ -1130,7 +1126,7 @@ ships.
   without a `swiftc`. The flag decides, not whether a `swiftc` is found, because the runner image may carry an unpinned
   one. `test:scripts` cases fail unless exactly one job of `ci.yml` passes each flag, and unless the task, run under
   each, has every module run in one half and none in both. Run with neither flag, as today, the task runs everything.
-  `assert-portable-core.sh` (D8, slice 4d) needs one too: it finds the target directories from `swift package
+  `assert-portable-core.sh` (D8) needs a Swift too: it finds the target directories from `swift package
   dump-package`, which needs a Swift that reads tools version 6.2, and the `scripts` job installs none (the runner
   image's Swift is unpinned, which D5 rejects). So it runs in the `linux` job, after the Swift assertion, with mise's
   pinned Swift, and in `mise run audit` everywhere.
@@ -1226,11 +1222,12 @@ otherwise when it is next changed; a change may not move code away from them.
   27's Swift (D5), there is no toolchain to bridge; a future bridge amends this list. Experimental features stay
   refused (`assert-no-dependencies.sh`).
 - **Allowed in production**, because it names no platform: `#if DEBUG`, only around a test seam or measurement that no
-  decision of a release build reads: today the stash meter (`BandSyncState.swift:150`). Nothing else, in the core or in
-  `WatchwordCommonServices`: no import shim either, since the network goes through the core's `HTTPTransport` port (D1).
-  **`WatchwordLinuxServices` holds one listed exception**: the whole-file `#if os(Linux)` on
-  `CorelibsURLSessionTransport`'s file (D1), whose unconditional `import FoundationNetworking` exists on Linux only. The
-  rest of that module compiles and runs on macOS too, and a second guarded file there amends this list.
+  decision of a release build reads: three meters (`BandSyncState.swift:150`, `ListMeter.swift:9`,
+  `PhishingDetector.swift:457`). Nothing else, in the core or in `WatchwordCommonServices`: no import shim either, since
+  the network goes through the core's `HTTPTransport` port (D1). **`WatchwordLinuxServices` holds one listed
+  exception**: the whole-file `#if os(Linux)` on `CorelibsURLSessionTransport`'s file (D1), whose unconditional `import
+  FoundationNetworking` exists on Linux only. The rest of that module compiles and runs on macOS too, and a second
+  guarded file there amends this list.
 - **Test sources** (`WatchwordTestSupport`, the other portable test-support target,
   `WatchwordCommonServicesTestSupport`, and the test targets of the core, the common services, `WatchwordLinuxServices`
   and `SecureMemory`, plus `WatchwordAdversarialTests`) are held to the same refusal, with three forms the allowlist may
@@ -1266,31 +1263,50 @@ otherwise when it is next changed; a change may not move code away from them.
   port (the file attributes, D1). The macOS legs still test the core: the primitives under it differ (D8.2).
 - **Where platform code lives**: `WatchwordAppleServices`, its test support and test target, `Apps/`, and
   `SecureMemory`, whose production conditionals are a closed list: `SecureBytes`' C library import, Linux's exclusion
-  from core dumps and the wipe call (`SecureBytes.swift:3-9`, `:66`, `:250`), PBKDF2's CommonCrypto or
+  from core dumps and the wipe call (`SecureBytes.swift:3-9`, `:66`, `:262`), PBKDF2's CommonCrypto or
   `CryptoExtras` (`PBKDF2.swift:4`, `:38`), one whole-file guard on each Apple binding, and the choice between
   `SQLite3` and `CSQLite` in `SQLiteConnection.swift`. A new one there amends this list.
-- **Tripwire** (slice 4d): `.github/scripts/assert-portable-core.sh` reads every `*.swift` file, recursively, under
-  exactly these directories, and refuses, in code (comments and string literals excluded), every `#if` and `#elseif`
-  line, every `#available(` and `#unavailable(`, and every `@available(` whose first argument is not `*`, unless the
-  line is on its allowlist (no availability check exists in those directories today):
-  - *production, no form but `DEBUG`*: `Sources/<core module>` for each core module of D1 and
-    `Sources/WatchwordCommonServices`; and `Sources/WatchwordLinuxServices`, with its one listed whole-file guard;
-  - *test, the three forms above*: `Sources/WatchwordTestSupport`, `Sources/WatchwordCommonServicesTestSupport`,
+- **Tripwire** (built in slice 4d): `mise run audit:portable-core` runs `.github/scripts/assert-portable-core.sh`, which
+  hands `swift package dump-package` to `portable-core.py` beside it. It reads every `*.swift` file, recursively, under
+  every directory that has a class, and refuses in code (comments and string literals excluded, what a string
+  interpolates included) every `#if` and `#elseif`, every `#available(` and `#unavailable(`, and every `@available(`
+  whose first argument is not `*`, but for a line its allowlist has. The class says which forms the allowlist may admit
+  there, so that listing any other line does not help:
+  - *`core`*, `Sources/<core module>` for each core module of D1, and *`service`*, `Sources/WatchwordCommonServices`:
+    `#if DEBUG` (three meters, today);
+  - *`linux`*, `Sources/WatchwordLinuxServices`: also a whole-file `#if os(Linux)`;
+  - *`primitive`*, `Sources/SecureMemory`: its closed list above;
+  - *`test`*, the three forms above: `Sources/WatchwordTestSupport`, `Sources/WatchwordCommonServicesTestSupport`,
     `Tests/<core module>Tests` for each core module, `Tests/WatchwordCommonServicesTests`,
     `Tests/WatchwordLinuxServicesTests`, `Tests/SecureMemoryTests`, `Tests/WatchwordAdversarialTests`;
-  - *`Sources/SecureMemory`*: its closed list above, as allowlist entries;
-  - *not scanned*: `Sources/WatchwordAppleServices`, `Sources/WatchwordAppleServicesTestSupport`,
-    `Tests/WatchwordAppleServicesTests`, `Sources/CSQLite` (no Swift), `Apps/` and `Fuzz/`.
+  - *`unscanned`*: `Sources/WatchwordAppleServices`, `Sources/WatchwordAppleServicesTestSupport`,
+    `Tests/WatchwordAppleServicesTests` and `Sources/CSQLite` (no Swift);
+  - *`app`* and *`app-test`*, the directories of `Apps/`: no rule about conditionals (D2 and D8.4 have the ones there
+    are).
 
-  The script holds both lists and fails on a target directory that is in neither, so a new module must be placed. A
-  target directory is a target's path in `swift package dump-package`'s output, so `Tests/ScriptTests` (Python, no Swift
-  target) is not one, and is not scanned; reading the manifest needs a Swift, so CI runs the script in the `linux`
-  job (D6). It also refuses, under `Sources/WatchwordTestSupport`, an `import` of a service module other than
-  `WatchwordLinuxServices` (D1), and in a core module's sources an `import` of any service module: SwiftPM can build a
-  target that imports a sibling it does not declare, if that was built first, and the manifest check reads what is
-  declared. Its allowlist is one file, each entry a path, a line's exact text and its
-  reason; a file is decided by the list, not by the script guessing what it tests. A conditional not on the list fails,
-  and so does a listed line that no longer exists.
+  **Every directory that holds Swift has a class**, or the audit fails: each target of the manifest, a class whose
+  target is gone, Swift under `Sources/` or `Tests/` that is no target's, each directory of `Apps/`, and each source
+  path of `Apps/project.yml`, which may name only a directory of its target's kind (an app builds no UI test's sources
+  and no `Sources/` directory). `Tests/ScriptTests` is Python and `Fuzz/` a package of its own; neither is read.
+
+  *Imports.* An import is a plain `import <Module>` in the core and the services. A core module imports what its target
+  declares, Foundation and Observation (D8.2), and nothing else; a service, a test and the test support declare every
+  module of the package they import. SwiftPM can build a target that imports a sibling it does not declare, if that was
+  built first, and the manifest check reads what is declared. So `WatchwordTestSupport` imports no service module but
+  `WatchwordLinuxServices` (D1), and the core none.
+
+  *The allowlist*, `.github/scripts/portable-core-allowlist.txt`, is entries under a reason (`because: …`), each a file,
+  how many of its lines read so, and the line's exact text (`Sources/….swift: 2x #if canImport(Darwin)`). It is held both
+  ways, by text and count and never by line number. What a change of a listed line meets:
+
+  | The line | What the audit says |
+  | --- | --- |
+  | moved to another file | fails at the new line: names the entry it had, and what to change it to |
+  | is there more often in its file | fails at the last of them: lists where they all are, and the entry with its new count |
+  | was copied to another file | fails at the copy: names the first one's entry, and the entry to add below it |
+  | is there less often | fails at the last of them: the entry with its new count, so that another cannot come back unseen |
+  | was reworded | fails at the line: names the entry whose line is gone, if one is close |
+  | is gone, or needs no entry any more | fails at the entry: take it out |
 
 #### D8.2 The primitives: `SecureMemory`'s portable API, swift-crypto, the system sources and Foundation
 
@@ -1309,7 +1325,8 @@ serial executor (`SharedExecutor.swift`), `LockedValue<T>` (built in slice 4a: a
 macOS 15 and iOS 18; its signature is in D1), swift-crypto's `Crypto` (CryptoKit on Apple platforms, BoringSSL
 elsewhere; `CryptoExtras` on Linux for PBKDF2 alone), the system's sources of randomness, time, identifiers and waiting
 (`SystemRandomNumberGenerator`, `ContinuousClock`, `Date()` and `Date.now`, `UUID()`, `Task.sleep` and a clock's
-`sleep`), and **Foundation's value types and portable behaviour**. Adding one amends the ADR. Any *effect* that differs
+`sleep`), **Foundation's value types and portable behaviour**, and `Observation`, the standard library's own module
+behind `@Observable`, which the screen models are. Adding one amends the ADR. Any *effect* that differs
 between platforms is a port; a pure value that differs is a primitive's caveat, caught by its specification.
 `SecureMemory`'s system bindings are not primitives (D1).
 
@@ -1363,7 +1380,11 @@ amendment of ADR 0001). The name check is the enforcement.
   platform errors to port errors, platform events to core events) and perform; they decide nothing.
 - A reviewer's test: a line in a service or the app that could be wrong in a way a core test on Linux would have
   caught belongs in the core.
-- **Slice 4d audits** every service module and `Apps/` against it. Each finding is moved behind a thinner port, or
+- **A file that needs no platform is not in `Apps/`.** An app's or an extension's source that imports no framework of the
+  platform's is refused (`assert-portable-core.sh`) unless the allowlist has it (`<file>: file`): today the
+  accessibility identifiers, the two files that put the app together, and the UI tests' household. So a rule of the core
+  does not escape the scan by moving there. A rule written inside a view is for review.
+- **Slice 4d-2 audits** every service module and `Apps/` against it. Each finding is moved behind a thinner port, or
   kept with its reason in the service's doc comment. Known inputs, not verdicts: the auto-lock check's fixed cadence
   (`Apps/Shared/AppModel.swift:160-166`; the core should say when the next check is due); `CloudKitTransport`'s
   reset decision from its own record of a seen zone (`CloudKitTransport.swift:202-215`), which CLAUDE.md's sync
@@ -1411,15 +1432,11 @@ Conventions a reviewer applies to core code; no proofs are claimed.
 
 1. **Total where possible.** A function fails by a typed error, never by trapping on its input; a trap (`!`, `try!`,
    `precondition`) is for a violated internal invariant, named at the site.
-2. **Effects only through ports or primitives; time, randomness and identifiers injected.** `UUID()` in core logic
-   (`ExportModel.swift:169`, `:182`, `ArchivedItems.swift:65`, `:76`) draws from an injected generator after slice 4d
-   (the staging sub-folder's left the core in slice 4b-3, as `FileStagingFiles`' name source, D1). The draw at
-   `AutoSyncDriver.swift:36`, which slice 4a brought into the core unchanged, goes in slice 4d with the overload that
-   makes it: `AutoSyncOutcome.init(_: SyncReport)` (`:35-39`) has no caller in `Sources/`, `Apps/`, `Tests/` or `Fuzz/`
-   (the driver's tests and the outcome's pass an `AccountSyncReport` to `init(_: AccountSyncReport)`, `:15`), so slice
-   4d deletes it and nothing is drawn. Keying the report without a draw was not open to it: `SyncReport` carries no
-   vault ID (`Sources/WatchwordSync/SyncEngine.swift:121-287`). As a default argument for a new value's identifier
-   (`Item.swift:60`, `Field.swift:42`, `PasskeyCredential.swift:154`) it stays, a primitive's system source (D8.3). A
+2. **Effects only through ports or primitives; time, randomness and identifiers injected.** No core logic calls
+   `UUID()`: `ExportModel` is given `newID`, the staging sub-folder's name is `FileStagingFiles`' (D1), and what is
+   assembled for no vault, to be measured, says so (`ArchivedItems.noVault`). As a default argument for a new value's
+   identifier (`Item`, `Field`, `PasskeyCredential`, a row of the item editor) it stays, a primitive's system source
+   (D8.3). A
    sleeping default that also reads a clock takes that clock as a parameter: `AutoSyncDriver.systemSleep(now:pause:)`
    is given the driver's own `now` (built, slice 4b-1).
 3. **Deterministic.** No output, stored byte or decision depends on `Dictionary` or `Set` iteration order or on
@@ -1440,7 +1457,7 @@ Conventions a reviewer applies to core code; no proofs are claimed.
    that discovers a capability (`as? any P` on a value that is not a thrown error; none today, D7). Testing or casting a
    thrown error against a typed error enum or an error marker protocol (`StorageFailure`,
    `Sources/WatchwordStore/RecordStore.swift:9`) is allowed while `throws` is untyped: six sites test `error is any
-   StorageFailure` today (`SyncEngine.swift:954`, `:2547`, `BandSyncEngine.swift:773`, `:3111`,
+   StorageFailure` today (`SyncEngine.swift:958`, `:2553`, `BandSyncEngine.swift:773`, `:3111`,
    `VaultSession+Bands.swift:154`, `:292`). A `customMirror` that redacts is allowed. No reliance on unspecified
    Foundation behaviour: `JSONSerialization`, white-space character sets, `Character`-based checks, locale-dependent
    formatting, a `Date`'s description (CLAUDE.md's interchange invariants already say so for parsers).
@@ -1448,31 +1465,41 @@ Conventions a reviewer applies to core code; no proofs are claimed.
     obvious (a retry, a replay, a fixpoint) states its measure (what decreases, and from what bound), and recursion
     has a stated depth limit. Arithmetic on values from input is checked or saturating, with the outcome handled.
 
-**Enforcement.** `assert-portable-core.sh` (slice 4d) checks what a scan can: D8.1; the bindings named in the core
-(`SQLiteConnection`, `SQLiteValue`, `KeychainBridge`, `LocalAuthenticationBridge`, `CoreGraphicsBridge`); the capability
-casts spelled with `any`, by the pattern `(as[?!]|[^A-Za-z0-9_]is)[[:space:]]+any[[:space:]]` (`as?`, `as!` and `is` to
-an existential), over code only (comments and string literals excluded, as for D8.1's conditionals) and only in the
-core's production sources (`Sources/<core module>`, never its tests, where #9 does not apply: the adversarial suite's
-`(… as Any) is any Encodable` checks, `AdversarialHygieneTests.swift:652-659`, are tests of the types, not code under
-the rule). The pattern cannot tell a thrown error from another value, so each error test #9 allows that the pattern
-matches (today the six `any StorageFailure` tests) is an allowlist entry; a typed-enum test spells no `any`, so it is
-never matched and never listed. Under that scope it matches six lines today, the `StorageFailure` tests; three doc
-comments the raw pattern also matches (`VaultSession+Account.swift:1055`, `BandSyncEngine.swift:3107`,
-`VaultSharingCode.swift:44`) are not code. It catches only the form that spells `any`: without the `ExistentialAny`
-upcoming feature, Swift 6 accepts a cast to a bare protocol name (`merger as? BandRecordMerger`), and a scan cannot tell
-a bare protocol from a concrete type, so that form, like a typed-enum error test (`error is SharedVaultError`), is left
-to review. Enabling `ExistentialAny` would make every existential spell `any` and close the gap. It is not adopted here:
-it rewrites every existential in the package and changes the manifest's settings, a decision of its own.
-`assert-no-dependencies.sh` would not stop it, since it refuses `enableExperimentalFeature` and not
-`enableUpcomingFeature` (`forbidden_settings`, `:228`, applied to each target's settings at `:248-251`), so the manifest
-change is review's to catch. The script also checks reflection calls; every `UUID()`, `Date()`, `Date.now`,
-`.timeIntervalSinceNow`, `SystemRandomNumberGenerator()`, `ContinuousClock()` and `Task.sleep` in the core, each allowed
-only on a listed line as a default or convenience form; and the effect APIs that "no effect but through a port"
-excludes: `FileManager`, `FileHandle`, `URLSession`, `Data(contentsOf:`, `.write(to:`, `Data.WritingOptions`,
-`ProcessInfo`, `NotificationCenter`, `UserDefaults`, refused in the core with no exception, since slice 4b-3 moved
-the staging calls behind `StagingFiles` (code only: doc comments that name them
-are not matched). The list is a tripwire, not a proof: an effect it does not name is left to review against this
-section; CLAUDE.md carries the short form.
+**Enforcement.** `assert-portable-core.sh` (D8.1's tripwire) also reads each core module's own sources, never its tests,
+for what a scan can see. It reads tokens, so a name in a comment is not code and one written over two lines is one name;
+text it cannot read for certain (a regular expression literal of several lines, or with a quotation mark in it, or a `/`
+right behind another operator's mark) is refused. A name for one of these (`typealias Moment = Date`) is refused too.
+
+*Refused, and no line may be listed*: the bindings (`SQLiteConnection`, `SQLiteValue`, `KeychainBridge`,
+`LocalAuthenticationBridge`, `CoreGraphicsBridge`), and an effect by its name: files (`FileManager`, `FileHandle`,
+`Data(contentsOf:`, `.init(contentsOf:`, `.write(to:`, `Data.WritingOptions`, `fopen`, the flags of C's `open`), the
+network (`URLSession` and its kin, `URLRequest`), the
+process and its settings (`ProcessInfo`, `Bundle`, `UserDefaults`, `NotificationCenter`), threads, timers and dispatch
+queues, `print`, dynamic lookup by name, `JSONSerialization`, `NSRegularExpression`. `EFFECTS` in the script is the
+list. So is a `.init()` without its type's name, which could be a time or an identifier, and the `#else` of a listed
+`#if DEBUG`, here and in the common and Linux services: it is code that only a Release build has, and no test runs one.
+
+*Allowed on a listed line*, with its reason. An entry names the file, the line's text and how often it is there, not
+where, so a listed line may move within its file:
+- the system's clocks, identifiers, randomness and waiting, as a default or a convenience form (D8.3): `UUID()`,
+  `Date()`, `Date.now`, `.now` without the type's name, `UUID.init` passed as a function, `NSDate`, `NSUUID`,
+  `SystemRandomNumberGenerator`, `arc4random`, `ContinuousClock` and `.continuous`, C's clocks, `Task.sleep` and C's
+  `sleep`, a `random(in:)`, `randomElement`, `shuffled` or `shuffle` with no `using:`, and the core's own forms of them
+  (`SystemWallClock`, `SystemAutoFillClock`, `standardDeadline`). A wait or a clock that was passed in is no finding;
+- a cast to an existential spelled with `any` (`is any P`, `as? any P`). It cannot tell a thrown error from another
+  value, so each error test #9 allows is an entry: the six of `StorageFailure`;
+- reflection: `String(describing:)`, `String(reflecting:)`, `Mirror`, but for a `customMirror` that redacts;
+- what Foundation decides by a table or the person's locale (#9): `trimmingCharacters`, `CharacterSet` and its sets by
+  their short names (but `.symbols`, which is also a class of the generator's), `Calendar`, `Locale`, `TimeZone`,
+  formatters, `.formatted(`, `localized…`, `capitalized`, `uppercased(with:`, `folding`, the normalisation forms.
+
+*Left to review*: an effect that has no name in the list; a cast to a protocol named without `any`, which Swift 6
+accepts without the `ExistentialAny` upcoming feature and a scan cannot tell from a concrete type; the pattern
+`case let e as any P`, which casts and reads as the coercion `e as any P` does; `Character`-based checks; a call of a
+convenience overload that draws its own randomness where the caller has a generator; and whether a reason is a good one. Enabling `ExistentialAny` would close the second, and is a
+decision of its own: it rewrites every existential in the package and changes the manifest's settings
+(`assert-no-dependencies.sh` refuses `enableExperimentalFeature` and not `enableUpcomingFeature`, so that change is
+review's to catch). CLAUDE.md carries the short form.
 
 *Why.* A portable core is what the Linux job tests, so a decision outside it is tested only on a Mac, or by nothing (the
 production composition, `AppEnvironment.swift:121-127`, runs under no test). And a translation to Lean or a verified
@@ -1535,7 +1562,7 @@ every test must cover twice. **Primitives as ports**: above (D8.2).
   unprotected files. The port has no default; only the production composition constructs the Apple implementation;
   "Production composition" reads from the disk the backup flags that it sets and the no-op does not; no Xcode
   target may link the Linux no-op (D1), or `WatchwordCommonServices`, whose stores take a policy (`yaml-audit.py`); and
-  `assert-portable-core.sh` (slice 4d) refuses a service constructed in `Apps/` outside the factory (D2). No
+  `assert-portable-core.sh` refuses a service constructed in `Apps/` outside the factory (D2). No
   test reads the class back from a file, because the runner's Mac reports one class for every file whatever was asked
   (`docs/02-architecture.md` §6): `classReadsBack` stays declared `manual`, and its case reads it on a device, for the
   vault's, the device-local and the staged files. That a service *writes* a file with the class it was given is seen by
@@ -1626,10 +1653,13 @@ no reason for a compiler conditional (D8.1); check `Analyze (swift)` on each sli
        and `adversarial-suites.sh`'s `linux:` prefix, which its Linux suite is the first to need.
    - **4c. Store semantics** (built). `StoreChange.plan` and the sync-state decisions as core functions (D8.5), with
      `RecordStoreContract` and `SyncStateStoreContract` in `WatchwordTestSupport` and their `contract-runs.txt` entries.
-   - **4d. The audit and the source tripwire.** The audit of the services and `Apps/` (D8.4), with what it moves; the
-     injected `UUID()` draws and `AutoSyncOutcome.init(_: SyncReport)` deleted (D8.6 #2); `assert-portable-core.sh` with
-     its allowlist (D8.1, D8.6) and its import checks for `WatchwordTestSupport` and the core modules (D1, D8.1), run by
-     `mise run audit` and the `linux` job (D6), with `test:scripts` cases.
+   - **4d. The audit and the source tripwire**, in two pull requests:
+     - **4d-1. The tripwire** (built). `assert-portable-core.sh` with its allowlist (D8.1, D8.6), its import checks
+       (D1, D8.1) and its two rules for `Apps/` (D2, D8.4), run by `mise run audit` and the `linux` job (D6), with
+       `test:scripts` cases; and what had to go before it could pass: the draws of an identifier in core logic
+       (D8.6 #2), white space trimmed by Foundation's tables (`02-architecture.md` §15), errors made of a Foundation
+       type.
+     - **4d-2. The audit** of the services and `Apps/` (D8.4), with what it moves.
 5. **Contracts, the emulated Keychain, the composition test and the primitives' conformance.** The remaining contracts
    of D2 in `WatchwordTestSupport`, run where D2 says, with their `contract-runs.txt` entries; `EmulatedKeychain` in
    `WatchwordLinuxServices`; `WatchwordKeychainContractTests` running the Keychain contract and the composition's smoke

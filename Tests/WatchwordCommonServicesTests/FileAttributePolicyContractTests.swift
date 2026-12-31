@@ -11,8 +11,8 @@ struct FileAttributePolicyContractTests {
     @Test("the recording policy meets the contract")
     func recordingPolicy() throws {
         let policy = RecordingFileAttributePolicy(over: NoFileAttributePolicy())
-        #expect(
-            try FileAttributePolicyContract.violations(of: policy, excluding: [], classReadsBack: .checked) == [])
+        let found = try FileAttributePolicyContract.violations(of: policy, excluding: [], classReadsBack: .checked)
+        #expect(found == [])
     }
 
     @Test("the recording policy passes on what its base answers, and what its base refuses")
@@ -74,11 +74,11 @@ struct FileAttributePolicyContractTests {
 
     @Test("a purpose that should be out of backups and is not is a finding, for a file and for a directory")
     func exclusion() throws {
-        #expect(
-            try FileAttributePolicyContract.exclusionReadsBack(
-                NoFileAttributePolicy(), excluding: [.deviceLocal]
-            ).count == 2)
-        #expect(try FileAttributePolicyContract.exclusionReadsBack(NoFileAttributePolicy(), excluding: []) == [])
+        let missed = try FileAttributePolicyContract.exclusionReadsBack(
+            NoFileAttributePolicy(), excluding: [.deviceLocal])
+        #expect(missed.count == 2)
+        let none = try FileAttributePolicyContract.exclusionReadsBack(NoFileAttributePolicy(), excluding: [])
+        #expect(none == [])
     }
 }
 

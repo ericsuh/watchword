@@ -33,6 +33,7 @@ struct VaultsModelTests {
     @Test("a name the session would refuse is caught first, and the session's refusal is worded")
     func names() async throws {
         #expect(VaultsModel.problem(withName: "  ") == "Enter a name.")
+        #expect(VaultsModel.problem(withName: "\u{A0}\u{200B}") == "Enter a name.")
         #expect(VaultsModel.problem(withName: String(repeating: "a", count: 257)) != nil)
         #expect(VaultsModel.problem(withName: "Garden") == nil)
         let vault = TestVault()

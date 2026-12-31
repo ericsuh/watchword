@@ -30,13 +30,6 @@ public enum AutoSyncOutcome: Sendable, Hashable {
         }
     }
 
-    /// The outcome of one vault's sync.
-    public init(_ report: SyncReport) {
-        var account = AccountSyncReport()
-        account.vaults[UUID()] = report
-        self.init(account)
-    }
-
     /// The outcome of a sync that threw `error`.
     public init(_ error: any Error) {
         if let error = error as? SyncTransportError, case .rateLimited(let wait) = error {

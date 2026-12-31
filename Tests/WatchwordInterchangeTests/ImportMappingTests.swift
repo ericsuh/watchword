@@ -178,8 +178,8 @@ struct ImportMappingTests {
         }
     }
 
-    /// Foundation's white-space set differs by platform and includes U+200B on Apple's; trimming with it would make
-    /// `example.com` + U+200B a scope on a Mac and a refused URL on Linux.
+    /// Foundation's white-space set is each platform's own and includes U+200B; trimming with it would make
+    /// `example.com` + U+200B a scope where it is a refused URL.
     @Test("Trimming removes ASCII white space only, on every platform")
     func trimming() {
         #expect(UTF8Text.trimmed(" \t\r\n a b \n") == "a b")

@@ -277,9 +277,9 @@ let package = Package(
             name: "WatchwordPresentationTests",
             dependencies: [
                 "WatchwordPresentation", "WatchwordKit", "WatchwordModel", "WatchwordSync", "WatchwordStore",
-                "WatchwordCrypto", "WatchwordSharing", "WatchwordHygiene", "WatchwordInterchange", "WatchwordAutoFill",
-                "WatchwordMatching", "WatchwordCommonServices", "WatchwordLinuxServices", "SecureMemory",
-                "WatchwordTestSupport",
+                "WatchwordEnvelope", "WatchwordCrypto", "WatchwordSharing", "WatchwordHygiene", "WatchwordInterchange",
+                "WatchwordAutoFill", "WatchwordMatching", "WatchwordCommonServices", "WatchwordLinuxServices",
+                "SecureMemory", "WatchwordTestSupport",
             ]
         ),
 

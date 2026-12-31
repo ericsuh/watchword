@@ -31,34 +31,39 @@ struct AdversarialStagingFilesTests {
     /// have their permissions and their reader.
     @Test("a file planted at the staged name is not written")
     func plantedFile() throws {
-        #expect(try StagingFilesContract.refusesExistingFile(Self.files(in:names:)) == [])
+        let found = try StagingFilesContract.refusesExistingFile(Self.files(in:names:))
+        #expect(found == [])
     }
 
     /// A8 puts a link at the staged name, to a synced folder, say, or to a file of the person's that would be
     /// overwritten.
     @Test("a link planted at the staged name is neither followed nor replaced")
     func plantedLink() throws {
-        #expect(try StagingFilesContract.refusesLinkAtName(Self.files(in:names:)) == [])
+        let found = try StagingFilesContract.refusesLinkAtName(Self.files(in:names:))
+        #expect(found == [])
     }
 
     /// A8 plants the sub-folder itself, as a directory they hold open or as a link to one: created with its
     /// intermediates it would be taken as it is.
     @Test("a directory or a link planted at the sub-folder's path is not used")
     func plantedSubfolder() throws {
-        #expect(try StagingFilesContract.createsFolderExclusively(Self.files(in:names:)) == [])
+        let found = try StagingFilesContract.createsFolderExclusively(Self.files(in:names:))
+        #expect(found == [])
     }
 
     /// A8 makes the write fail (a full disk, a name the file system refuses): a part of the export left behind would
     /// stay until a sweep, with no screen that knows of it.
     @Test("a write that fails leaves nothing of the file or its sub-folder")
     func failedWrite() throws {
-        #expect(try StagingFilesContract.leavesNothingOnFailure(Self.files(in:names:)) == [])
+        let found = try StagingFilesContract.leavesNothingOnFailure(Self.files(in:names:))
+        #expect(found == [])
     }
 
     /// Z129: A8 makes `Watchword Staging` a link to a directory of their choosing, and the next export is written
     /// through it; or a file, and no export ever succeeds again.
     @Test("a link or a file planted at the staging folder's path is replaced, not written through")
     func plantedFolder() throws {
-        #expect(try StagingFilesContract.replacesNonDirectoryFolder(Self.files(in:names:)) == [])
+        let found = try StagingFilesContract.replacesNonDirectoryFolder(Self.files(in:names:))
+        #expect(found == [])
     }
 }

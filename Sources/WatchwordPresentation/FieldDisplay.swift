@@ -69,6 +69,23 @@ public enum FieldWording {
         return String(scalars[..<(end ?? scalars.startIndex)])
     }
 
+    /// `text` as a screen shows it, with an ordinary space for white space of any kind, and whether it holds more: a
+    /// character that shows as nothing, or an empty place that is no white space (a Hangul filler).
+    static func asSeen(_ text: String) -> (text: String, hidesSomething: Bool) {
+        var seen = String.UnicodeScalarView()
+        var hidesSomething = false
+        for scalar in text.unicodeScalars {
+            if scalar.properties.isWhitespace {
+                seen.append(" ")
+            } else if isBlank(scalar) || isUnseen(scalar) {
+                hidesSomething = true
+            } else {
+                seen.append(scalar)
+            }
+        }
+        return (String(seen), hidesSomething)
+    }
+
     /// Whether `scalar` is drawn as an empty place. Beside white space: the Hangul fillers (which Unicode also calls
     /// ignorable), the Braille pattern without dots, two blank hieroglyphs and the musical notehead that is none.
     private static func isBlank(_ scalar: Unicode.Scalar) -> Bool {
