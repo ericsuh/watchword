@@ -128,19 +128,11 @@ struct AppScreenTests {
         try await vault.session.confirmEmergencyKitSaved()
         let session = vault.session
         let locks = LockSignal()
-        let held = DispatchSemaphore(value: 0)
         let lock = OneTask()
         let value = try await locks.unlessLocked(session) {
-            // The session is kept busy until both the question and the lock wait for it, in that order.
-            let (busy, isBusy) = AsyncStream.makeStream(of: Void.self)
-            Task { await session.hold(until: held) { isBusy.finish() } }
-            for await _ in busy {}
-            lock.task = Task { @MainActor in
-                let locking = Task { await session.lock() }
-                await Task.yield()
-                held.signal()
-                await locking.value
-            }
+            // This begins once the main actor is free: the question has been put to the session by then, and its answer
+            // is heard here only afterwards. So the lock is behind the first question, and before any second one.
+            lock.task = Task { @MainActor in await session.lock() }
             return true
         }
         await lock.task?.value
@@ -647,15 +639,6 @@ extension AppScreenModel {
 
 @MainActor private final class Tally {
     var count = 0
-}
-
-extension VaultSession {
-    /// Keeps the session at work, so that what is asked of it meanwhile waits in the order it was asked.
-    fileprivate func hold(until release: DispatchSemaphore, _ holding: @Sendable () -> Void) {
-        holding()
-        // Bounded, so that a mistake here fails and does not hang.
-        _ = release.wait(timeout: .now() + 60)
-    }
 }
 
 /// Runs a hook after each read of the account or of a vault's records, before the reader has what was read.

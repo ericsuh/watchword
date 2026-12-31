@@ -57,6 +57,22 @@ that a test target may contain both as long as a single test does not mix their 
   the fuzz fallback's watchdog end a genuinely hung input on the real clock, about one second, because it checks the
   one thing an injected clock replaces: the tool's own clock (monotonic time, a real thread sleep) driving the
   watchdog. It asserts no duration. Every other rule of the fallback is tested on a fake clock (§6.8).
+- **A test never holds a thread.** Swift's tasks and actors share one pool, with a thread for each core, and every test
+  of a target runs on it at once. A test that blocks a thread (a semaphore, a lock held while waiting, a sleep) can
+  take the last one from the code that would release it. So what a test holds back waits suspended, and the test
+  releases it, never a clock.
+  - A suspended step gives up its actor too, as a blocked one would not, so a lock that gets through while a step is
+    held does not show that the step was off the actor. That is checked apart.
+  - Each of `VaultSession`'s long steps awaits `awayWorkHook` before its work, and `HeldStep` (`WatchwordTestSupport`)
+    holds the step there. It fails the test at once if the call ends without the step (`neverReached`), if the hook is
+    called on an actor (`onAnActor`), or if it is used a second time (`usedAgain`) ["A held step"].
+  - The tests named `lockWinsDuring…`, and `eventDuringDerivation`, show that each step goes through `awayFromSession`,
+    that a lock meanwhile takes effect, and that what the step made is then dropped.
+  - `awayWorkIsNotOnTheActor` shows that the work itself is not on the session's actor, for a stand-in given to each of
+    the two `awayFromSession`s. For the real steps that rests on the code: both hand the work to one function outside
+    the session, `runAwayFromSession`, which is given no session to go back to. Neither covers a step whose own code is
+    given the session, which is for the review of the call.
+  - Nothing in production sets the hook [`assert-unsafe-confined.sh`; `Tests/ScriptTests/test_unsafe_tripwire.py`].
 - **A test may run across midnight.** A script that a script test runs reads the date itself, minutes after the test
   module noted its own. So a test that runs a script uses dates that mean the same a day on, and never expects the
   script to print the test's date; a limit counted in days is tested to the day in the test's own process, with the

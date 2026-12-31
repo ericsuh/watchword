@@ -346,11 +346,7 @@ extension VaultSession {
         _ step: AwayWork, unlessLockedSince epoch: UInt64, discarding: (T) -> Void = { _ in },
         _ work: @escaping @Sendable () -> T
     ) async -> T? {
-        let hook = awayWorkHook
-        let value = await Task.detached(priority: Task.currentPriority) {
-            hook?(step)
-            return work()
-        }.value
+        let value = await runAwayFromSession(step, hook: awayWorkHook, work)
         guard epoch == lockEpoch else {
             discarding(value)
             return nil

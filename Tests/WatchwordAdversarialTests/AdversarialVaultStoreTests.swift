@@ -196,13 +196,13 @@ struct AdversarialVaultStoreTests {
         try f.raw.query("UPDATE account SET kdf_iterations = ?", [.integer(iterations)])
         let relaunched = f.vault.relaunched()
         let derived = Flag()
-        await relaunched.session.setAwayWorkHook { if $0 == .unlockDerivation { derived.set() } }
+        await relaunched.session.setAwayWorkHook { step, _ in if step == .unlockDerivation { derived.set() } }
         await #expect(throws: expected) { try await relaunched.session.unlock(password: TestVault.password) }
         #expect(!derived.isSet, "a derivation began under the tampered count")
         // The hook would have been called: with the count put back, it is.
         try f.raw.query("UPDATE account SET kdf_iterations = ?", [.integer(Int64(KDFParameters.minimumIterations))])
         let intact = f.vault.relaunched()
-        await intact.session.setAwayWorkHook { if $0 == .unlockDerivation { derived.set() } }
+        await intact.session.setAwayWorkHook { step, _ in if step == .unlockDerivation { derived.set() } }
         try await intact.session.unlock(password: TestVault.password)
         #expect(derived.isSet)
     }

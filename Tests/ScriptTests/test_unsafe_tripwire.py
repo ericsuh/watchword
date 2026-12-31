@@ -26,6 +26,17 @@ DEFINITIONS = {
         "public actor VaultSession {\n"
         "    /// For tests (`playModifiedClient()`).\n"
         "    var playsModifiedClient = false\n"
+        "    var awayWorkHook: AwayWorkHook?\n"
+        "}\n"
+    ),
+    "Sources/WatchwordKit/VaultSession+Interchange.swift": (
+        "extension VaultSession {\n"
+        "    func awayFromSession() async {\n"
+        "        let outcome = await runAwayFromSession(step, hook: awayWorkHook) { Result { try work() } }\n"
+        "    }\n"
+        "    func setAwayWorkHook(_ hook: AwayWorkHook?) {\n"
+        "        awayWorkHook = hook\n"
+        "    }\n"
         "}\n"
     ),
     "Sources/WatchwordKit/VaultSession+Sharing.swift": (
@@ -122,6 +133,8 @@ CALLS = {
     "playModifiedClient": "        await session.playModifiedClient()\n",
     "playsModifiedClient": "        session.playsModifiedClient = true\n",
     "assigningDeviceID": "        try await session.enrol(assigningDeviceID: named)\n",
+    "awayWorkHook": "        session.awayWorkHook = { _, _ in }\n",
+    "setAwayWorkHook": "        await session.setAwayWorkHook { _, _ in }\n",
     "unchecked(in:)": "        let check = MemberKeyCheck.unchecked( in : ledger)\n",
     "writeExclusively": "        try staging.writeExclusively(contents, to: url, purpose: .export)\n",
     "observingBuffer": "        let page = try EmergencyKitDocument.pdf(for: kit, observingBuffer: { kept = $0 })\n",
@@ -203,6 +216,7 @@ class TestHookTripwireTests(TripwireTestCase):
         for relative, line, hook in (
             ("Sources/WatchwordKit/VaultSession+Sharing.swift", "playsModifiedClient = true", "playsModifiedClient"),
             ("Sources/WatchwordKit/VaultSession+Sync.swift", "await playModifiedClient()", "playModifiedClient"),
+            ("Sources/WatchwordKit/VaultSession+Interchange.swift", "setAwayWorkHook { _, _ in }", "awayWorkHook"),
             ("Sources/WatchwordSharing/MemberKeyCheck.swift", "let check = Self.unchecked(in: ledger)",
              "MemberKeyCheck.unchecked"),
             ("Sources/WatchwordSharing/MemberKeyCheck.swift",

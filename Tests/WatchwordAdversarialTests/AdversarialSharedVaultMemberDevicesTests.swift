@@ -111,8 +111,8 @@ extension AdversarialSharedVaultTests {
     /// Threat: a member of the vault (A4) publishes a registry that is long to replay (review finding Z10); A3 holding
     /// the unlocked device, or auto-lock, locks meanwhile. The replay runs off the session's actor, so the lock takes
     /// effect at once with the keys gone, and what the replay produced is dropped rather than believed after a lock.
-    /// The hook holds the replay until the test has locked: with the replay back on the actor, the lock waits out the
-    /// hook's 60-second bound and the test fails.
+    /// The hook holds the replay until the test has locked; a replay done on the actor instead never comes to it, and
+    /// the test fails.
     @Test("a lock while another member's registry is replayed takes effect at once, and the replay is dropped")
     func lockWinsDuringMemberRegistryReplay() async throws {
         let household = SharedVaultHousehold()
@@ -123,22 +123,16 @@ extension AdversarialSharedVaultTests {
         try await member.session.sync()
         let before = await owner.session.sharing.registryPins
 
-        let (reached, reaching) = AsyncStream.makeStream(of: Void.self)
-        let release = DispatchSemaphore(value: 0)
-        let released = Flag()
-        await owner.session.setAwayWorkHook { current in
-            guard current == .memberRegistry else { return }
-            reaching.yield()
-            if release.wait(timeout: .now() + 60) == .success { released.set() }
+        let held = HeldStep()
+        await owner.session.setAwayWorkHook { current, isolation in
+            if current == .memberRegistry { await held.hold(on: isolation) }
         }
-        let work = Task { try await owner.session.sync() }
-        var iterator = reached.makeAsyncIterator()
-        _ = await iterator.next()
-        await owner.session.lock()
-        #expect(await owner.session.keys == nil)
-        release.signal()
-        _ = try? await work.value
-        #expect(released.isSet, "lock() returned only after the replay had given up waiting")
+        _ = try await held.during {
+            try await owner.session.sync()
+        } do: {
+            await owner.session.lock()
+            #expect(await owner.session.keys == nil)
+        }
         #expect(await owner.session.sharing.registryPins == before, "a replay finished after the lock was believed")
         await owner.session.setAwayWorkHook(nil)
 
