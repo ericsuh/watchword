@@ -80,13 +80,8 @@ it (slice 5).
   (`Task.sleep`), and `AutoSyncDriver.systemSleep(now:pause:)`, over the driver's own clock. The stores and
   `FileDeviceLocalStore` pick `completeUntilFirstUserAuthentication` for the vault's own files (`SQLiteRecordStore`'s
   initialiser, `FileDeviceLocalStore.swift:195`, `:202`).
-- *Decisions in the services and the app.* The record store's semantics are already written once in the core
-  (`StoreChange.validate`, `accountToStore` and `allDeletions`, `Sources/WatchwordStore/RecordStore.swift:124`, `:166`,
-  `:102`), and each implementation calls them inside its own atomic section (`SQLiteRecordStore.commit`,
-  `InMemoryRecordStore.swift:25-35`). The sync state store's are not: which pending deletion wins, which removal
-  applies, and when a quarantined entry is already held are decided twice, by `InMemorySyncStateStore`
-  (`Sources/WatchwordSync/SyncState.swift:387`, `:398`, `:405`) and by `SQLiteSyncStateStore` (`:267`, `:312`, `:365`).
-  `CloudKitTransport` decides when a missing zone is a reset from its own record of having seen it
+- *Decisions in the services and the app.* The record store's and the sync state store's are the core's (slice 4c,
+  D8.5). `CloudKitTransport` decides when a missing zone is a reset from its own record of having seen it
   (`Sources/WatchwordAppleServices/CloudKitTransport.swift:203-216`). The app decides how often auto-lock is checked,
   with a fixed 15-second loop (`Apps/Shared/AppModel.swift:160-166`). The sharing stores are already thin: opaque blobs
   by key (`Sources/WatchwordKit/SharingPorts.swift:11-18`, `Sources/WatchwordSharing/VerifiedContacts.swift:52-58`).
@@ -574,7 +569,7 @@ Foundation's values (`Date`, `Data`, `URL`) stay usable in the core.
   `FileAttributePolicy`, in the common services), whose production implementation performs an effect through an
   operating-system or platform service (storage, the Keychain, biometrics, the network, a cloud, the file system, a
   system registry), now or as planned. Contracts now: in slice 4b, for the ports it adds, `HTTPTransport`,
-  `FileAttributePolicy` and `StagingFiles` (the last two built); in slice 5, `RecordStore`, `SyncStateStore`,
+  `FileAttributePolicy` and `StagingFiles`, and in slice 4c `RecordStore` and `SyncStateStore` (all built); in slice 5,
   `SharingStateStore`, `VerifiedContactStore`, `DeviceLocalStore`, `SyncStoreMarker`, `KeychainStore`, `BiometricGate`
   and `DeviceKeyStore`; and the existing `SyncTransport` and `BandTransport`. **Contract with its first platform
   implementation**, in the same pull request: `BandStateStore` (its first persistent store);
@@ -674,9 +669,10 @@ Foundation's values (`Date`, `Data`, `URL`) stay usable in the core.
   the `linux:` ones on Linux; `app:test-keychain` checks the `keychain-host:` ones; an `app:` entry is checked by
   `app:test` when the app runs a contract, and is otherwise `exempt`. Until those two tasks check anything, the list may
   hold no `keychain-host:` entry and no `run` at `app:`: it would be believed for nothing. The slice that adds the first
-  (5, `SystemKeychainStore`) adds its check. The file is complete for the ports that have a contract: every transport in
-  `Sources/` is `run` where it compiles, but for two doubles of `WatchwordTestSupport`, `exempt` with their reasons. The
-  entries of the ports slice 4b adds include:
+  (5, `SystemKeychainStore`) adds its check. The file is complete for the ports that have a contract: every
+  implementation is `run` where it compiles, but for the doubles of `WatchwordTestSupport` and two decorators that ship,
+  `ReadOnlyRecordStore` and `AuthenticatedSyncState`, `exempt` with their reasons. The entries of the ports slice 4b adds
+  include:
 
   ```text
   any: run HTTPTransport ScriptedHTTPTransport
@@ -865,7 +861,7 @@ Foundation's values (`Date`, `Data`, `URL`) stay usable in the core.
 *Why.* A contract is the only way the same test reaches both sides; a fake's claims about a platform are worth what has
 been run against that platform.
 
-*Rejected.* **Per-implementation suites** (today's `SQLiteRecordStoreTests` beside `RecordStoreContractTests`): they
+*Rejected.* **Per-implementation suites** (a `SQLiteRecordStoreTests` beside an `InMemoryRecordStoreTests`): they
 drift, and nothing says which behaviours both promise. **Contracts in each test target**: a port used by two targets
 gets two copies. **Skipping an obligation with `.enabled(if:)`**: a skip reads as "nothing to see" in a green run.
 **Declaring an unentitled run `notRun`** at run time: it keeps a runtime decision about whether an implementation runs,
@@ -1380,24 +1376,30 @@ Each port's doc comment states the smallest set of operations the platform suppl
 conditional writes, retry and backoff, and naming are written once in the core over it where feasible. The stores,
 evaluated:
 
-- **`RecordStore`: keep the port, finish moving its semantics.** Validation is already the core's (*Gaps in the tree
-  today*); each implementation repeats only the apply order (account row, deletions, upserts) inside its atomic section.
-  Slice 4c folds `validate` and `accountToStore` into one core value, the plan of a change
-  (`StoreChange.plan(currentAccount: existingVersion:)`: the account row to store, the deletions, the upserts), so an
-  implementation reads inside its transaction, asks for the plan and writes it, and decides nothing. Obligations in the
-  contract: a refused change writes nothing; the plan is applied whole or not at all; SQLite's across two connections
-  (the app and the extension). *Rejected*: (b) **a transactional table port** with `commit` written in the core: it
-  removes about ten lines per implementation and makes a five-method port a transaction protocol, while SQLite keeps its
-  schema, its verification (which refuses planted triggers and views), migration, checkpoint and erase, and
-  `records(in:kind:)` becomes a scan or the port grows index semantics; (c) **a key-value port of opaque rows**: it
-  loses STRICT typing and schema verification, so an edited file (A8) is caught only after decoding.
-- **`SyncStateStore`: decisions to the core, port kept.** Here the decisions are duplicated (*Gaps in the tree today*).
-  Slice 4c makes each a core function on values (which pending deletion replaces another, which removal applies, a
-  quarantined entry's identity, usage summed) that both implementations call inside their atomic sections, and the
-  contract pins each. *Rejected for now*: the transactional table port, which would write the read-compare-write once
-  too, at the cost of turning the port into a transaction protocol over six tables while the quarantine's lookup that
-  never reads what it holds (Z27) still needs an index the port must promise. **Trigger to revisit**: a contract finding
-  that two implementations diverged in a read-compare-write, or a third implementation.
+- **`RecordStore`: the port stays, and a change's plan is the core's.** `StoreChange.plan(currentAccount:existing:)` is
+  one value: the account row to store, the deletions, the upserts. An implementation reads inside its transaction, asks
+  for the plan and writes it, and decides nothing. `existing` gives the row and not its version, because an expectation
+  names a row by its bytes (`02-architecture.md` §7.6). A change that breaks several expectations is refused for the
+  record that sorts first, never for whichever a dictionary gives first (D8.6). Obligations in the contract
+  (`RecordStoreContract`), among others: a refused change writes nothing; the plan is applied whole or not at all;
+  SQLite's across connections (two that write, and the extension's that reads). *Rejected*: (b) **a transactional table
+  port** with `commit` written in the core: it removes about ten lines per implementation and makes a five-method port a
+  transaction protocol, while SQLite keeps its schema, its verification (which refuses planted triggers and views),
+  migration, checkpoint and erase, and `records(in:kind:)` becomes a scan or the port grows index semantics; (c) **a
+  key-value port of opaque rows**: it loses STRICT typing and schema verification, so an edited file (A8) is caught only
+  after decoding.
+- **`SyncStateStore`: the port stays, and its decisions are the core's.** Each is a function on values
+  (`RecordStamp.replacesPending` and `removesPending`, `QuarantineAdmission`, `QuarantineUsage(held:)`) that both
+  implementations call inside their atomic sections, and the contract (`SyncStateStoreContract`) pins each. An entry's
+  identity is equality of all its fields; SQLite asks its index for it, since reading what is held would undo Z27, and
+  the contract holds that lookup to it field by field. The cap on one digest is a store's own to have: only one that
+  finds entries by a digest needs it, and its run says how many it takes. *Rejected for now*: the transactional table
+  port, which would write the read-compare-write once too, at the cost of turning the port into a transaction protocol
+  over six tables while the quarantine's lookup that never reads what it holds (Z27) still needs an index the port must
+  promise. **Trigger to revisit**: a contract finding that two implementations diverged in a read-compare-write, or a
+  third implementation. Slice 4c's contract found one divergence, before the decision was a function: SQLite removed a
+  pending deletion on its version and device, the in-memory store on the whole stamp, as the port says. Every caller
+  names a deletion's stamp, so nothing could tell; `removesPending` ends it, and the port stays.
 - **`SharingStateStore`, `VerifiedContactStore`: already thin** (opaque blobs by key; every decision, signing and
   re-verification is the core's). No change.
 - The rule this gives: a port whose implementations repeat a decision, not just a storage operation, has that decision
@@ -1622,8 +1624,8 @@ no reason for a compiler conditional (D8.1); check `Analyze (swift)` on each sli
        Linux reported redirect declared `unmet`, an exit test matching corelibs' message), and the adversarial suite
        divided into "Adversarial: HTTP client" and the two transport suites (D8.1), with `required-suites.txt` following
        and `adversarial-suites.sh`'s `linux:` prefix, which its Linux suite is the first to need.
-   - **4c. Store semantics.** `StoreChange.plan` and the sync-state decisions as core functions (D8.5), with the
-     contract obligations that pin them.
+   - **4c. Store semantics** (built). `StoreChange.plan` and the sync-state decisions as core functions (D8.5), with
+     `RecordStoreContract` and `SyncStateStoreContract` in `WatchwordTestSupport` and their `contract-runs.txt` entries.
    - **4d. The audit and the source tripwire.** The audit of the services and `Apps/` (D8.4), with what it moves; the
      injected `UUID()` draws and `AutoSyncOutcome.init(_: SyncReport)` deleted (D8.6 #2); `assert-portable-core.sh` with
      its allowlist (D8.1, D8.6) and its import checks for `WatchwordTestSupport` and the core modules (D1, D8.1), run by

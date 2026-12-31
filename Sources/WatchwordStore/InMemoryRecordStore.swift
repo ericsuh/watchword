@@ -24,14 +24,14 @@ public actor InMemoryRecordStore: RecordStore {
     }
 
     public func commit(_ change: StoreChange) throws {
-        try change.validate(currentAccount: account) { rows[$0] }
-        if let newAccount = change.accountToStore(currentAccount: account) {
+        let plan = try change.plan(currentAccount: account) { rows[$0] }
+        if let newAccount = plan.account {
             account = newAccount
         }
-        for key in change.allDeletions {
+        for key in plan.deletions {
             rows[key] = nil
         }
-        for record in change.upserts {
+        for record in plan.upserts {
             rows[record.key] = record
         }
     }

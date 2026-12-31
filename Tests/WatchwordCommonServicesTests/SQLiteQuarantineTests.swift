@@ -158,7 +158,7 @@ struct SQLiteQuarantineTests {
             url: StateStoreFixtures.temporaryURL(), attributes: NoFileAttributePolicy())
         let crafted = CrowdedDigestFixtures.entries(SyncFixtures.entry(4), count: 18)
         try #require(Set(crafted).count == 18 && Set(crafted.map(\.quarantineDigest)).count == 1)
-        #expect(SQLiteSyncStateStore.maximumEntriesPerDigest == 16)
+        #expect(QuarantineAdmission.maximumEntriesPerDigest == 16)
         for (index, entry) in crafted.prefix(16).enumerated() {
             #expect(try store.quarantine(entry, vaultID: SyncFixtures.vault), "entry \(index + 1) of sixteen")
         }

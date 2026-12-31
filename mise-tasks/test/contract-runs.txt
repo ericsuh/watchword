@@ -27,3 +27,12 @@ any: run HTTPTransport ScriptedHTTPTransport
 darwin: run HTTPTransport URLSessionTransport
 linux: run HTTPTransport CorelibsURLSessionTransport
 linux: contract-declared: HTTPTransport CorelibsURLSessionTransport refusesReportedRedirect unmet: corelibs ends the process on a redirect a URL-loading class reports, before it asks any delegate
+any: run RecordStore InMemoryRecordStore
+any: run RecordStore SQLiteRecordStore
+any: run RecordStore DeletionRecordingStore
+any: exempt RecordStore ReadOnlyRecordStore: it refuses every write and passes every read to the store it wraps
+any: exempt RecordStore UnreliableScanStore: a test double of a store whose reads a test makes fail or holds
+any: exempt RecordStore ArmedRecordStore: a test double of a store whose next commits a test makes fail
+any: run SyncStateStore InMemorySyncStateStore
+any: run SyncStateStore SQLiteSyncStateStore
+any: exempt SyncStateStore AuthenticatedSyncState: a decorator of a store that runs; it signs what it saves and gives back no state or deletion the session did not sign

@@ -1,9 +1,9 @@
 # ADR 0012: A portable core, with platform services behind shared tests
 
 Status: accepted, 2026-12-10. Steps 1 to 3 of the rollout are built, and of step 4 the modules, the record of contract
-runs, the file attributes with the factory, the staging files and the network. Amends ADR 0001 and ADR 0006. Building or
-reviewing a slice? The exact rules are in the [detailed guide](0012-platform-ports-and-linux-ci-guide.md) (sections D1
-to D8).
+runs, the file attributes with the factory, the staging files, the network and the stores' decisions. Amends ADR 0001
+and ADR 0006. Building or reviewing a slice? The exact rules are in the [detailed
+guide](0012-platform-ports-and-linux-ci-guide.md) (sections D1 to D8).
 
 ## Bottom line
 
@@ -90,7 +90,7 @@ Each step is its own pull request, built on the one before, except step 4, which
 3. SQLite on Linux (done).
 4. The restructure, in four parts: move the modules (done); add the ports (itself four pull requests: the record of
    contract runs, done; file attributes and the factory, done; staging, done; the network, done); move store decisions
-   into the core; add the check that enforces the core's rules.
+   into the core (done); add the check that enforces the core's rules.
 5. The remaining contracts, the emulated Keychain, and the test of the app's assembly.
 
 ## Alternatives rejected

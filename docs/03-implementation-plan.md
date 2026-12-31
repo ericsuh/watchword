@@ -113,7 +113,9 @@ Status: delivered, with these scoping notes.
   adapters are in the package rather than `Apps/` so every CI gate covers them; the four
   pointer-typed system calls they need live in `SecureMemory` (ADR 0001, milestone 2 amendment). (ADR 0012 has since
   renamed `WatchwordPlatform` to `WatchwordAppleServices` and moved `SQLiteRecordStore`, with every other service that
-  needs no Apple framework, to `WatchwordCommonServices`.)
+  needs no Apple framework, to `WatchwordCommonServices`. Its slice 4c is built too: what a commit does, and what the
+  sync state store does with something it holds already, are decided in the core, and one contract runs over every
+  store, `02-architecture.md` §6 and §7.6.)
 - `Apps/project.yml` exists, so the `app-tests` job is live: iOS and macOS apps, AutoFill extension
   *shells* (they cancel every request; answering arrives with milestone 5), and one XCUITest smoke
   test of onboarding, the Emergency Kit confirmation, item creation, lock and unlock, run on both

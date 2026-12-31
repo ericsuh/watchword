@@ -3,297 +3,221 @@ import Testing
 import WatchwordCommonServices
 import WatchwordEnvelope
 import WatchwordLinuxServices
+import WatchwordStore
 import WatchwordTestSupport
 
-@testable import WatchwordStore
+/// One contract, every store: everything the vault relies on from a store holds for the in-memory store and for the
+/// SQLite database alike (docs/02-architecture.md §6). `DeletionRecordingStore`'s run is with its suites.
+@Suite("Record store contract")
+struct RecordStoreContractTests {
+    @Test("the in-memory store meets the contract")
+    func inMemory() async throws {
+        let found = try await RecordStoreContract.violations {
+            let store = InMemoryRecordStore()
+            return .init(store: store, second: store, reader: ReadOnlyRecordStore(store))
+        }
+        #expect(found == [])
+    }
 
-/// One contract, two implementations: everything the vault relies on from a store holds for the in-memory store and for
-/// the SQLite database alike (docs/02-architecture.md §6).
-enum StoreKind: String, CaseIterable, CustomTestStringConvertible, Sendable {
-    case inMemory
-    case sqlite
+    /// Two connections that write, as two of the app's processes might, and the one the AutoFill extension opens.
+    @Test("the database meets the contract, across connections")
+    func sqlite() async throws {
+        let found = try await RecordStoreContract.violations {
+            let url = StoreFixtures.temporaryDatabaseURL()
+            return .init(
+                store: try SQLiteRecordStore(url: url, attributes: NoFileAttributePolicy()),
+                second: try SQLiteRecordStore(url: url, attributes: NoFileAttributePolicy()),
+                reader: try SQLiteRecordStore(readingExisting: url))
+        }
+        #expect(found == [])
+    }
 
-    var testDescription: String { rawValue }
+    @Test("a store that breaks one obligation is found by it", arguments: BrokenRecordStore.Flaw.allCases)
+    func brokenImplementations(_ flaw: BrokenRecordStore.Flaw) async throws {
+        let sound = try await findings(of: nil)
+        #expect(sound == [])
+        let found = try await findings(of: flaw)
+        #expect(found.contains { $0.contains(flaw.rawValue) }, "\(found)")
+    }
 
-    func make() throws -> any RecordStore {
-        switch self {
-        case .inMemory:
-            return InMemoryRecordStore()
-        case .sqlite:
-            return try SQLiteRecordStore(url: StoreFixtures.temporaryDatabaseURL(), attributes: NoFileAttributePolicy())
+    private func findings(of flaw: BrokenRecordStore.Flaw?) async throws -> [String] {
+        try await RecordStoreContract.findings {
+            let storage = BrokenRecordStore.Storage()
+            return .init(
+                store: BrokenRecordStore(flaw: flaw, storage: storage),
+                second: BrokenRecordStore(flaw: flaw, storage: storage),
+                reader: BrokenRecordStore(flaw: flaw, storage: storage))
         }
     }
 }
 
-@Suite("Record store contract")
-struct RecordStoreContractTests {
-    @Test("a new store has no account and no records", arguments: StoreKind.allCases)
-    func empty(_ kind: StoreKind) async throws {
-        let store = try kind.make()
-        #expect(try await store.loadAccount() == nil)
-        #expect(try await store.records(in: StoreFixtures.vaultA, kind: .item).isEmpty)
+/// A store that is right but for one thing. Each value is a handle on its `Storage`.
+actor BrokenRecordStore: RecordStore {
+    /// Each with a finding that flaw leads to.
+    enum Flaw: String, CaseIterable, Sendable {
+        case forgetsTheKind = "a row was found under another kind"
+        case listsEveryKind = "a vault's rows of a kind were not the ones listed"
+        case listsInNoOrder = "rows were not listed in the order of their IDs"
+        case cutsEnvelopes = "a row does not read back as it was given"
+        case dropsTheConfirmation = "the account is not what it should be after an account was updated"
+        case createsOver = "took an account over another"
+        case ignoresTheKeysetVersion = "took an update of another keyset version"
+        case ignoresTheDevice = "took a change over another device ID"
+        case writesTheCallersMigration = "the account is not what it should be after an update held a cleared one"
+        case ignoresTheMigration = "the account is not what it should be after one was set alone"
+        case takesOlderVersions = "took a version that is not later"
+        case ignoresExpectations = "took a write over another row"
+        case deletesWhatIsThere = "took a deletion of another row"
+        case writesBeforePlanning = "the account is not what it should be after a refused change"
+        case createsBeforePlanning = "the account is not what it should be after a refused creation"
+        case forgetsDeletions = "the rows are not what they should be after a deletion of the row read"
+        case deletesLast = "the rows are not what they should be after a change of every part"
+        case leavesHalf = "the rows are not what they should be after a write that failed"
+        case plansOnWhatTheWriterRead = "2 of two writers of one row wrote it"
+        case failsWhereItsRowWriteLost = "a writer of one row failed for another reason than losing: WriteFailed()"
+        case failsWhereItsUpdateLost = "a writer of the account failed for another reason than losing: WriteFailed()"
+        case listsRowsOfTwoMoments = "half of a change was seen"
+        case readsTheMigrationOfAnotherMoment = "an account was read with the migration of another moment"
+        case remembersWhatItRead = ", by another handle"
+        case erasesTheRowsOnly = "the account is not what it should be after an erase"
     }
 
-    @Test("the account header round-trips exactly", arguments: StoreKind.allCases)
-    func accountRoundTrip(_ kind: StoreKind) async throws {
-        let store = try kind.make()
-        let account = StoreFixtures.account(confirmed: Date(timeIntervalSince1970: 1_800_000_100))
-        try await store.commit(StoreChange(account: .create(account)))
-        #expect(try await store.loadAccount() == account)
+    /// What is stored, and the rows and the migration as they were before the last change. A flaw that shows between
+    /// two handles is made of these and of what a handle remembers, never of who comes first, so that each run finds
+    /// it.
+    actor Storage {
+        var account: AccountRecord?
+        var rows: [RecordKey: StoredRecord] = [:]
+        var earlier: [RecordKey: StoredRecord] = [:]
+        var earlierMigration: DeviceMigration?
+
+        func row(_ key: RecordKey) -> StoredRecord? { rows[key] }
+
+        func listed() -> [StoredRecord] { Array(rows.values) }
+
+        /// In one step.
+        func perform<R: Sendable>(_ body: @Sendable (isolated Storage) throws -> R) rethrows -> R { try body(self) }
     }
 
-    /// Review of round 10 (Z181): the move of an earlier device ID's sync state is recorded with the account record
-    /// and cleared with it, in the one commit each.
-    @Test("a device migration is written and cleared with the account record", arguments: StoreKind.allCases)
-    func migrationRoundTrip(_ kind: StoreKind) async throws {
-        let store = try kind.make()
-        try await store.commit(StoreChange(account: .create(StoreFixtures.account())))
-        var moving = StoreFixtures.account()
-        moving.migration = DeviceMigration(previousDeviceID: StoreFixtures.vaultB, authenticator: Array(0..<64))
-        let migration = try #require(moving.migration)
-        try await store.commit(
-            StoreChange(account: .update(moving, expectedKeysetVersion: 0), migration: .set(migration)))
-        #expect(try await store.loadAccount() == moving)
-        try await store.commit(
-            StoreChange(account: .update(StoreFixtures.account(), expectedKeysetVersion: 0), migration: .clear))
-        #expect(try await store.loadAccount()?.migration == nil)
+    private struct WriteFailed: Error {}
+
+    private let flaw: Flaw?
+    private let storage: Storage
+    private var remembered: [UUID: [StoredRecord]] = [:]
+
+    init(flaw: Flaw?, storage: Storage) {
+        self.flaw = flaw
+        self.storage = storage
     }
 
-    /// Review of round 11 (Z186): the account row is written whole, and a writer that read it before its awaits (a
-    /// password change) wrote back the migration it read. A commit that does not say what becomes of the migration
-    /// keeps the stored one, whatever the record it writes says: a cleared move does not come back, and a recorded one
-    /// is not cleared.
-    @Test("an account write that does not name the migration keeps the stored one", arguments: StoreKind.allCases)
-    func migrationKeptByOtherWrites(_ kind: StoreKind) async throws {
-        let store = try kind.make()
-        try await store.commit(StoreChange(account: .create(StoreFixtures.account())))
-        let migration = DeviceMigration(previousDeviceID: StoreFixtures.vaultB, authenticator: Array(0..<64))
-        var stale = StoreFixtures.account(keysetVersion: 1)
-        stale.migration = migration
-        try await store.commit(StoreChange(account: .update(stale, expectedKeysetVersion: 0)))
-        let cleared = try await store.loadAccount()
-        #expect(cleared?.keysetVersion == 1)
-        #expect(cleared?.migration == nil, "a stale copy brought a cleared move back")
-
-        try await store.commit(StoreChange(migration: .set(migration)))
-        try await store.commit(
-            StoreChange(account: .update(StoreFixtures.account(keysetVersion: 2), expectedKeysetVersion: 1)))
-        let kept = try await store.loadAccount()
-        #expect(kept?.keysetVersion == 2)
-        #expect(kept?.migration == migration, "a write that did not name the move cleared it")
+    func loadAccount() async -> AccountRecord? {
+        var account = await storage.account
+        if flaw == .readsTheMigrationOfAnotherMoment { account?.migration = await storage.earlierMigration }
+        return account
     }
 
-    @Test("a migration write needs an account", arguments: StoreKind.allCases)
-    func migrationWriteWithoutAccount(_ kind: StoreKind) async throws {
-        let store = try kind.make()
-        let migration = DeviceMigration(previousDeviceID: StoreFixtures.vaultB, authenticator: Array(0..<64))
-        await #expect(throws: RecordStoreError.accountVersionConflict) {
-            try await store.commit(StoreChange(migration: .set(migration)))
+    func record(_ key: RecordKey) async -> StoredRecord? {
+        if flaw == .forgetsTheKind { return await storage.listed().first { $0.recordID == key.recordID } }
+        return await storage.row(key)
+    }
+
+    func records(in vaultID: UUID, kind: EnvelopeKind) async -> [StoredRecord] {
+        if flaw == .remembersWhatItRead, let rows = remembered[vaultID] { return rows }
+        let rows = await storage.listed().filter {
+            $0.vaultID == vaultID && (flaw == .listsEveryKind || $0.kind == kind)
+        }.sorted {
+            ($0.recordID.uuidString < $1.recordID.uuidString) != (flaw == .listsInNoOrder)
         }
+        remembered[vaultID] = rows
+        if flaw == .listsRowsOfTwoMoments, let first = rows.first, let earlier = await storage.earlier[first.key] {
+            return [earlier] + rows.dropFirst()
+        }
+        return rows
     }
 
-    /// A version number names no row (docs/02-architecture.md §7.6): two devices can write the same one, and one device
-    /// can merge different edits under one. A change, a deletion or a write, that was decided on one row applies to no
-    /// other, whatever they have in common, and a mismatch changes nothing.
-    @Test(
-        "a change decided on one row refuses every other, down to a byte of the envelope", arguments: StoreKind.allCases
-    )
-    func changeOfOneRow(_ kind: StoreKind) async throws {
-        let store = try kind.make()
-        let row = StoreFixtures.record(version: 3)
-        try await store.commit(StoreChange(upserts: [row]))
-        let conflict = RecordStoreError.versionConflict(recordID: row.recordID)
-        var (writer, vault, key, envelope, version) = (row, row, row, row, row)
-        writer.deviceID = StoreFixtures.vaultB
-        vault.vaultID = UUID()
-        key.keyID = UUID()
-        envelope.envelope[envelope.envelope.count - 1] ^= 1
-        version.version = 2
-        var next = row
-        next.version = 4
-        for other in [writer, vault, key, envelope, version] {
-            await #expect(throws: conflict) { try await store.commit(StoreChange(conditionalDeletions: [other])) }
-            await #expect(throws: conflict) {
-                try await store.commit(StoreChange(upserts: [next], expectations: [row.key: .row(other)]))
+    func commit(_ change: StoreChange) async throws {
+        remembered = [:]
+        var change = change
+        weaken(&change, account: await storage.account)
+        try await storage.perform { [change, flaw] storage in
+            if flaw == .writesBeforePlanning, case .update(let account, _) = change.account {
+                storage.account = account
             }
-            #expect(try await store.record(row.key) == row)
-        }
-        try await store.commit(StoreChange(upserts: [next], expectations: [row.key: .row(row)]))
-        try await store.commit(StoreChange(conditionalDeletions: [next]))
-        #expect(try await store.record(row.key) == nil)
-        await #expect(throws: conflict) { try await store.commit(StoreChange(conditionalDeletions: [next])) }
-        await #expect(throws: conflict) { try await store.commit(StoreChange(expectations: [row.key: .row(next)])) }
-        #expect(RecordExpectation.asRead(nil) == .absent && RecordExpectation.asRead(row) == .row(row))
-    }
-
-    @Test("creating an account never overwrites an existing one", arguments: StoreKind.allCases)
-    func createIsExclusive(_ kind: StoreKind) async throws {
-        let store = try kind.make()
-        try await store.commit(StoreChange(account: .create(StoreFixtures.account())))
-        var other = StoreFixtures.account()
-        other.wrappedKeyset = [9, 9, 9]
-        await #expect(throws: RecordStoreError.accountAlreadyExists) {
-            try await store.commit(StoreChange(account: .create(other)))
-        }
-        #expect(try await store.loadAccount() == StoreFixtures.account())
-    }
-
-    @Test("an account update must name the keyset version it read", arguments: StoreKind.allCases)
-    func updateIsConditional(_ kind: StoreKind) async throws {
-        let store = try kind.make()
-        try await store.commit(StoreChange(account: .create(StoreFixtures.account())))
-        let next = StoreFixtures.account(keysetVersion: 1)
-        await #expect(throws: RecordStoreError.accountVersionConflict) {
-            try await store.commit(StoreChange(account: .update(next, expectedKeysetVersion: 7)))
-        }
-        try await store.commit(StoreChange(account: .update(next, expectedKeysetVersion: 0)))
-        #expect(try await store.loadAccount()?.keysetVersion == 1)
-    }
-
-    /// Review of round 13, L-b: a registration names the device ID it replaces, so that one that finished meanwhile
-    /// under another new ID is not replaced in its turn.
-    @Test(
-        "a change that names the device ID the account must hold applies only while it does",
-        arguments: StoreKind.allCases)
-    func updateNamesTheDevice(_ kind: StoreKind) async throws {
-        let store = try kind.make()
-        try await store.commit(StoreChange(account: .create(StoreFixtures.account())))
-        var moved = StoreFixtures.account()
-        moved.deviceID = StoreFixtures.vaultB
-        await #expect(throws: RecordStoreError.accountVersionConflict) {
-            try await store.commit(
-                StoreChange(account: .update(moved, expectedKeysetVersion: 0), expectedDeviceID: StoreFixtures.vaultB))
-        }
-        #expect(try await store.loadAccount()?.deviceID == StoreFixtures.device)
-        try await store.commit(
-            StoreChange(account: .update(moved, expectedKeysetVersion: 0), expectedDeviceID: StoreFixtures.device))
-        #expect(try await store.loadAccount()?.deviceID == StoreFixtures.vaultB)
-    }
-
-    @Test("updating a missing account is a conflict", arguments: StoreKind.allCases)
-    func updateWithoutAccount(_ kind: StoreKind) async throws {
-        let store = try kind.make()
-        await #expect(throws: RecordStoreError.accountVersionConflict) {
-            try await store.commit(StoreChange(account: .update(StoreFixtures.account(), expectedKeysetVersion: 0)))
-        }
-    }
-
-    @Test("records round-trip and are listed by vault and kind only", arguments: StoreKind.allCases)
-    func recordsByVaultAndKind(_ kind: StoreKind) async throws {
-        let store = try kind.make()
-        let item = StoreFixtures.record(envelope: Array(repeating: 0xEE, count: 70_000))
-        let otherVault = StoreFixtures.record(vault: StoreFixtures.vaultB)
-        let wrap = StoreFixtures.record(kind: .vaultKeyWrap)
-        let empty = StoreFixtures.record(envelope: [])
-        try await store.commit(StoreChange(upserts: [item, otherVault, wrap, empty]))
-        #expect(try await store.record(item.key) == item)
-        #expect(try await store.record(empty.key) == empty)
-        let items = try await store.records(in: StoreFixtures.vaultA, kind: .item)
-        #expect(Set(items) == [item, empty])
-        #expect(try await store.records(in: StoreFixtures.vaultA, kind: .vaultKeyWrap) == [wrap])
-        #expect(try await store.records(in: StoreFixtures.vaultB, kind: .item) == [otherVault])
-    }
-
-    @Test("the same record ID under two kinds is two records", arguments: StoreKind.allCases)
-    func kindIsPartOfIdentity(_ kind: StoreKind) async throws {
-        let store = try kind.make()
-        let id = UUID()
-        let item = StoreFixtures.record(id, kind: .item, envelope: [1])
-        let wrap = StoreFixtures.record(id, kind: .vaultKeyWrap, envelope: [2])
-        try await store.commit(StoreChange(upserts: [item, wrap]))
-        #expect(try await store.record(item.key) == item)
-        #expect(try await store.record(wrap.key) == wrap)
-    }
-
-    @Test("versions only move forward", arguments: StoreKind.allCases)
-    func versionsAreMonotonic(_ kind: StoreKind) async throws {
-        let store = try kind.make()
-        let id = UUID()
-        try await store.commit(StoreChange(upserts: [StoreFixtures.record(id, version: 5)]))
-        for stale: UInt64 in [5, 4, 0] {
-            await #expect(throws: RecordStoreError.versionRegression(recordID: id, stored: 5, attempted: stale)) {
-                try await store.commit(StoreChange(upserts: [StoreFixtures.record(id, version: stale)]))
+            let current = storage.account
+            if flaw == .createsBeforePlanning, current == nil, case .create(let account) = change.account {
+                storage.account = account
             }
+            let plan: StoreChange.Plan
+            do {
+                plan = try change.plan(currentAccount: current) { key in
+                    switch (flaw, change.expectations[key]) {
+                    case (.plansOnWhatTheWriterRead, .row(let row)): row
+                    case (.takesOlderVersions, nil) where change.upserts.contains { $0.key == key },
+                        (.plansOnWhatTheWriterRead, nil) where change.upserts.contains { $0.key == key }:
+                        nil
+                    default: storage.rows[key]
+                    }
+                }
+            } catch RecordStoreError.versionConflict where flaw == .failsWhereItsRowWriteLost {
+                throw WriteFailed()
+            } catch RecordStoreError.accountVersionConflict where flaw == .failsWhereItsUpdateLost {
+                throw WriteFailed()
+            }
+            (storage.earlier, storage.earlierMigration) = (storage.rows, storage.account?.migration)
+            try Self.write(plan, to: storage, flaw: flaw)
         }
-        try await store.commit(StoreChange(upserts: [StoreFixtures.record(id, version: 6)]))
-        #expect(try await store.record(RecordKey(recordID: id, kind: .item))?.version == 6)
     }
 
-    @Test("large versions survive the Int64 column", arguments: StoreKind.allCases)
-    func largeVersions(_ kind: StoreKind) async throws {
-        let store = try kind.make()
-        let record = StoreFixtures.record(version: UInt64.max - 1)
-        try await store.commit(StoreChange(upserts: [record]))
-        #expect(try await store.record(record.key)?.version == UInt64.max - 1)
+    /// Takes out of the change what the flaw does not look at.
+    private func weaken(_ change: inout StoreChange, account: AccountRecord?) {
+        switch (flaw, change.account) {
+        case (.createsOver, .create(let written)):
+            if let account {
+                change.account = .update(written, expectedKeysetVersion: account.keysetVersion)
+            }
+        case (.ignoresTheKeysetVersion, .update(let written, _)):
+            if let account { change.account = .update(written, expectedKeysetVersion: account.keysetVersion) }
+        case (.dropsTheConfirmation, .update(var written, let expected)):
+            written.emergencyKitConfirmedAt = nil
+            change.account = .update(written, expectedKeysetVersion: expected)
+        case (.writesTheCallersMigration, .update(let written, _)):
+            if change.migration == .keep { change.migration = written.migration.map { .set($0) } ?? .clear }
+        case (.ignoresTheMigration, nil): change.migration = .keep
+        case (.ignoresTheDevice, _): change.expectedDeviceID = nil
+        case (.ignoresExpectations, _): change.expectations = [:]
+        case (.deletesWhatIsThere, _):
+            change.deletions += change.conditionalDeletions.map(\.key)
+            change.conditionalDeletions = []
+        case (.cutsEnvelopes, _):
+            for index in change.upserts.indices where change.upserts[index].envelope.count > 1000 {
+                change.upserts[index].envelope.removeLast()
+            }
+        default: break
+        }
     }
 
-    @Test("a failing commit writes nothing", arguments: StoreKind.allCases)
-    func commitIsAtomic(_ kind: StoreKind) async throws {
-        let store = try kind.make()
-        let existing = StoreFixtures.record(version: 5)
-        try await store.commit(StoreChange(upserts: [existing]))
-        let fresh = StoreFixtures.record()
-        await #expect(throws: RecordStoreError.self) {
-            try await store.commit(
-                StoreChange(
-                    account: .create(StoreFixtures.account()),
-                    upserts: [fresh, StoreFixtures.record(existing.recordID, version: 1)],
-                    deletions: [existing.key]))
+    private static func write(_ plan: StoreChange.Plan, to storage: isolated Storage, flaw: Flaw?) throws {
+        let before = (storage.account, storage.rows)
+        if let account = plan.account { storage.account = account }
+        if flaw != .deletesLast, flaw != .forgetsDeletions {
+            for key in plan.deletions { storage.rows[key] = nil }
         }
-        #expect(try await store.loadAccount() == nil)
-        #expect(try await store.record(fresh.key) == nil)
-        #expect(try await store.record(existing.key) == existing)
+        for row in plan.upserts {
+            // As a database refuses a value past its length.
+            guard row.envelope.count <= Envelope.maximumLength else {
+                if flaw != .leavesHalf { (storage.account, storage.rows) = before }
+                throw WriteFailed()
+            }
+            storage.rows[row.key] = row
+        }
+        if flaw == .deletesLast { for key in plan.deletions { storage.rows[key] = nil } }
     }
 
-    @Test("deletions remove only the named record", arguments: StoreKind.allCases)
-    func deletion(_ kind: StoreKind) async throws {
-        let store = try kind.make()
-        let keep = StoreFixtures.record()
-        let drop = StoreFixtures.record()
-        try await store.commit(StoreChange(upserts: [keep, drop]))
-        try await store.commit(StoreChange(deletions: [drop.key]))
-        #expect(try await store.record(drop.key) == nil)
-        #expect(try await store.record(keep.key) == keep)
-    }
-
-    /// The sync engine reads a record, awaits the merger, then writes; the session may have saved the same record in
-    /// between. Expectations make that write fail instead of overwriting the newer save (docs/02-architecture.md §7.1).
-    @Test("expectations make a change conditional on what the writer read", arguments: StoreKind.allCases)
-    func expectations(_ kind: StoreKind) async throws {
-        let store = try kind.make()
-        let id = UUID()
-        let key = RecordKey(recordID: id, kind: .item)
-        let first = StoreFixtures.record(id, version: 1)
-        try await store.commit(StoreChange(upserts: [first], expectations: [key: .absent]))
-        await #expect(throws: RecordStoreError.versionConflict(recordID: id)) {
-            try await store.commit(
-                StoreChange(upserts: [StoreFixtures.record(id, version: 9)], expectations: [key: .absent]))
+    func eraseAll() async {
+        remembered = [:]
+        await storage.perform { [flaw] in
+            $0.rows = [:]
+            if flaw != .erasesTheRowsOnly { $0.account = nil }
         }
-        await #expect(throws: RecordStoreError.versionConflict(recordID: id)) {
-            try await store.commit(
-                StoreChange(
-                    upserts: [StoreFixtures.record(id, version: 9)],
-                    expectations: [key: .row(StoreFixtures.record(id, version: 2))]))
-        }
-        let other = UUID()
-        await #expect(throws: RecordStoreError.versionConflict(recordID: other)) {
-            try await store.commit(
-                StoreChange(
-                    expectations: [RecordKey(recordID: other, kind: .item): .row(StoreFixtures.record(other))]))
-        }
-        #expect(try await store.record(key)?.version == 1)
-        try await store.commit(
-            StoreChange(upserts: [StoreFixtures.record(id, version: 2)], expectations: [key: .row(first)]))
-        #expect(try await store.record(key)?.version == 2)
-    }
-
-    @Test("eraseAll removes the account and every record", arguments: StoreKind.allCases)
-    func eraseAll(_ kind: StoreKind) async throws {
-        let store = try kind.make()
-        try await store.commit(
-            StoreChange(account: .create(StoreFixtures.account()), upserts: [StoreFixtures.record()]))
-        try await store.eraseAll()
-        #expect(try await store.loadAccount() == nil)
-        #expect(try await store.records(in: StoreFixtures.vaultA, kind: .item).isEmpty)
     }
 }
