@@ -2,7 +2,8 @@
 # "Adversarial: ". `test` and `test:adversarial` fail unless the test output says that suite passed (the whole name, on
 # Swift Testing's own line for it: adversarial-suites.sh), so a renamed, deleted, disabled or skipped suite cannot pass
 # silently as "fewer tests ran". Renaming a suite breaks CI on purpose: update this list alongside it. A `darwin:`
-# prefix marks a suite only an Apple platform can build; it is required on macOS and skipped, with a note, elsewhere.
+# prefix marks a suite only an Apple platform can build, and `linux:` one only Linux can; each is required there and
+# reported as not required, with a note, elsewhere.
 # (Data, not a task: mise runs only executable files.)
 envelope and KDF
 AutoFill service matching
@@ -31,6 +32,8 @@ staging files
 Emergency Kit staging
 darwin: Emergency Kit staging, renderer
 sync state (prototype)
-darwin: Apple adapters: HTTP client
+HTTP client
+darwin: HTTP transport
+linux: HTTP transport, Linux
 darwin: Apple adapters: iCloud Drive transport
 darwin: Apple adapters: CloudKit transport

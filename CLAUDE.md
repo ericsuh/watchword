@@ -13,8 +13,8 @@ production keyring, multiple vaults, the device registry and enrolment over the 
 Drive transports (`WatchwordAppleServices`) and sync driver (`WatchwordKit`) are not yet wired into the app,
 milestone 4's sharing protocol core (`WatchwordSharing`) and its wiring into `VaultSession` and `SyncEngine`, milestone 5's portable AutoFill core
 (`WatchwordAutoFill`) and an extension that fills a password over it (it compiles, its screen tests pass over a stand-in for the system's request, and it has not run in a signed app on a device), milestone 6's hygiene core (`WatchwordHygiene`), driven by the session, with its
-device-local file store and `URLSession` adapter, configured in the apps and run there by `BreachCheckDriver`, short of
-background glue, and milestone 7's import and export parsers (`WatchwordInterchange`),
+device-local file store and `URLSession` transport, configured in the apps and run there by `BreachCheckDriver`, short
+of background glue, and milestone 7's import and export parsers (`WatchwordInterchange`),
 wired into the session with the encrypted Watchword archive, short of Credential Exchange calls; and the apps' screen
 models (`WatchwordPresentation`). `Apps/project.yml` is the XcodeGen spec for the iOS and macOS apps, their
 AutoFill extensions and the UI tests; the generated `.xcodeproj`, Info.plists and entitlements
@@ -197,7 +197,7 @@ test support are not: every file there but `AppBuild` is guarded
 (`#if canImport(Darwin)`, `canImport(CloudKit)`, ...), so on Linux its suites are absent, not green; a list requires each on
 macOS ("Tests"). Nor is `Apps/` (SwiftUI) portable, so keep views thin and put screen logic in `WatchwordPresentation`,
 which is portable like `WatchwordKit`. `WatchwordHygiene` is wholly portable: it imports `Foundation`, `Crypto`,
-`SecureMemory` and `WatchwordModel`, and its only way to the network is the `HTTPClient` port, so the day it imports
+`SecureMemory` and `WatchwordModel`, and its only way to the network is the `HTTPTransport` port, so the day it imports
 `URLSession` its tests stop being able to say what leaves the device.
 
 ## Architecture
@@ -254,7 +254,10 @@ manifest by `assert-no-dependencies.sh`:
   `WatchwordSync` or `WatchwordKit`; `WatchwordKit` depends on it (`docs/02-architecture.md` §8.8 is what an
   integration calls, §8.10 the integration as built).
 - **`WatchwordHygiene`** — milestone 6's portable core: `PwnedPasswordsClient` (the k-anonymity range API) and
-  `BreachedAccountClient` over the `HTTPClient` port, the `PwnedRangeCache` port, `ScanSchedule`/`ScanLedger` (when to
+  `BreachedAccountClient` over the `HTTPClient` port, `TransportHTTPClient`, its one production implementation, over the
+  `HTTPTransport` port (§13.8: the client decides what is sent, for how long and what counts as an answer; a transport
+  moves bytes and decides nothing, so a new check goes in the client, the request's functions or the contract), the
+  `PwnedRangeCache` port, `ScanSchedule`/`ScanLedger` (when to
   check, as a value), `StrengthEstimator` (zxcvbn-class, with embedded word lists), `ReuseIndex`, `ItemAnalyzer`,
   the `SiteDirectory` seam, `HygieneReport`, `ScanBinding` and `SyncedScanRecord`/`SyncedScanEvidence` (results
   synced with the vault, §13.9), and `HygieneEngine`, the actor the session drives between unlock and
@@ -299,8 +302,9 @@ manifest by `assert-no-dependencies.sh`:
   modules whose ports it implements and on `SecureMemory` (`SQLiteConnection`); no core module depends on it, and it
   depends on no other service module.
 - **`WatchwordAppleServices`** — Apple adapters: `SystemKeychainStore`, `LocalAuthenticationGate`, the Emergency Kit
-  PDF, the App Group paths; `URLSessionHTTPClient`
-  (hygiene's `HTTPClient`); `CoordinatedFileSyncTransport` with `SyncFolderPresenter` (iCloud Drive, §7.3) and
+  PDF, the App Group paths; `URLSessionTransport`
+  (hygiene's `HTTPTransport`, with no way to turn its hardening off); `CoordinatedFileSyncTransport` with
+  `SyncFolderPresenter` (iCloud Drive, §7.3) and
   `CloudKitTransport` over the `CloudKitDatabase` seam (`SystemCloudKitDatabase` forwards to `CKDatabase`; §7.2);
   `AppleFileAttributePolicy` (which class and backup flag each purpose gets, §6); `ProductionComposition`, the factory
   the app gets its services from, and the only maker of that policy;
@@ -347,8 +351,9 @@ manifest by `assert-no-dependencies.sh`:
   transport but two doubles); for the band prototype `BandHousehold`, `BandTestClient`, `HostileBandTransport`, the band
   fakes and `BandTransportContract`; for AutoFill `FakeCredentialVault`, `FakeCredentialIdentityPublisher`,
   `AutoFillHarness`, `SteppedAutoFillVault` (stopped at any one call) and the S1 to S4 items in `AutoFillFixtures`; for hygiene `FakeHTTPClient`, which records every
-  request, `RecordingPwnedRangeCache`, `SimulatedPwnedPasswords`, and `HygieneSessionFixture` (a session with hygiene
-  on); for sharing, with real keys, `HostileSharingStore`,
+  request, `RecordingPwnedRangeCache`, `SimulatedPwnedPasswords`, `HTTPTransportContract` with the hostile server it
+  scripts (`HTTPScriptServer`, played by `ScriptedHTTPTransport` and, under a real `URLSession`, by
+  `StubURLProtocol`), and `HygieneSessionFixture` (a session with hygiene on); for sharing, with real keys, `HostileSharingStore`,
   `SimulatedMember` (the reference for the integration's sync pass, §8.8), `SharingHousehold` and `ForgedRecord`, an
   encoder of its own for records the module would never sign; for imports `ZIPFixture` and `DeflateFixture`, which
   build the archives and streams no real writer produces); and the store, sync and transport fixtures that the core's
@@ -361,7 +366,8 @@ manifest by `assert-no-dependencies.sh`:
 - **`WatchwordCommonServicesTestSupport`** — `FileAttributePolicyContract` and `RecordingFileAttributePolicy`, which
   name the common services as `WatchwordTestSupport` may not. As test-only.
 - **`WatchwordLinuxServices`** — the stand-ins a Linux build's tests use for what only a platform has: so far
-  `NoFileAttributePolicy`, which protects nothing. As test-only: no product, no app and no shipped module may use it.
+  `NoFileAttributePolicy`, which protects nothing, and `CorelibsURLSessionTransport`, hygiene's transport over Linux's
+  `URLSession`, in the module's one guarded file. As test-only: no product, no app and no shipped module may use it.
 
 `docs/02-architecture.md` §15 maps each module to its milestone; §14 describes import and export as built; §7.5
 describes sync as built, §7.6 the vault side (keyring, saves, state, conflict UI), §7.7 vaults, the account's objects
@@ -379,9 +385,10 @@ protection and the screens, Credential Exchange, restoring an archive's vaults a
 
 `docs/adr/0012-platform-ports-and-linux-ci.md` is the decision and its `-guide.md` the exact rules (D1 to D8). The
 Linux CI jobs ("CI", below), SQLite on Linux (D3), and the service modules with the check of what may depend on what
-(D1, slice 4a) are built, as are the record of which implementation runs which contract (D2, slice 4b-1) and the
-file attributes with the one factory of production services (slice 4b-2); the Linux stand-ins for the Keychain and the
-network, the ports the services still lack, their contracts and the check of the core's sources are **not built yet**,
+(D1, slice 4a) are built, as are the record of which implementation runs which contract (D2, slice 4b-1), the
+file attributes with the one factory of production services (slice 4b-2), the staging files (4b-3) and the network
+(4b-4); the Linux stand-in for the Keychain, the contracts of the other ports and the check of the core's sources are
+**not built yet**,
 and the pull request that builds each updates this file. These rules bind new code
 now, and a change may not move old code away from them:
 
@@ -475,7 +482,8 @@ now, and a change may not move old code away from them:
   is the one place the report and the schedule weigh results: don't read results anywhere else.
 - Nothing password-derived or identifying prints: digests, tokens, prefixes (`hex` is the accessor), assessments
   (the exact estimate is internal; a rank names a common password), analyses, ledgers, addresses, URLs
-  (`absoluteString`) and header values (`HTTPHeaders.fields`) all have redacting descriptions and mirrors. A new
+  (out through `absoluteString`, `path` and `foundationURL()`) and header values (through `HTTPHeaders`' subscript and
+  `fields`, and `HTTPTransportRequest.Header.value`) all have redacting descriptions and mirrors. A new
   type that holds any of these needs the same.
 - The breached-account lookup sends an identifier, so it takes an `IdentifierDisclosure` and nothing schedules it.
 - Time is a parameter and jitter an injected generator: no timers, no `Date()`, no sleeping, in the module or its
@@ -1691,18 +1699,19 @@ skipped this step kept adding bugs to the mechanisms they introduced; rounds tha
   `"account enrolment and device registry"`, `"hygiene in the vault session"`,
   `"shared vaults through the session"`, `"encrypted Watchword archive"`, `"interchange through the session"`,
   `"synced breach-check results"`, `"account screens"`, `"device-local store files"`, `"staging files"`,
-  `"Emergency Kit staging"`, `"sync state (prototype)"`), so
+  `"Emergency Kit staging"`, `"HTTP client"`, `"sync state (prototype)"`), so
   **renaming a suite breaks CI deliberately** — update
   `mise-tasks/test/adversarial-suites.txt` alongside it (both `test` and `test:adversarial` read it). The suite's
   display name is `"Adversarial: <area>"`, and the check wants Swift Testing's own `Suite "Adversarial: <area>" passed`
   line, once: a suite that is disabled or skipped counts as missing, as does one whose name merely contains
   another's, and `test:adversarial` fails on any skipped test. Don't disable an adversarial test to get a run through. Each adversarial test's doc comment states the concrete threat
   (which adversary from `docs/02-architecture.md` §2, with what access) it checks. A suite only an Apple platform can
-  build (`"Keychain item protection"`, `"Apple adapters: HTTP client"`, `"…: iCloud Drive
-  transport"`, `"…: CloudKit transport"`, `"Emergency Kit staging, renderer"`) has a `darwin:` line: required on macOS, reported as not required on Linux
+  build (`"Keychain item protection"`, `"HTTP transport"`, `"Apple adapters: iCloud Drive
+  transport"`, `"…: CloudKit transport"`, `"Emergency Kit staging, renderer"`) has a `darwin:` line, and one only Linux
+  can (`"HTTP transport, Linux"`) a `linux:` line: required there, reported as not required elsewhere
   (`mise-tasks/test/adversarial-suites.sh`), so a Linux run's tests and adversarial gates pass outright.
 - **A test file that only one platform compiles is one whole-file `#if`, and every suite in it is on a list**: an
-  adversarial one has its `darwin:` line above, any other a `darwin:` or `linux:` line in
+  adversarial one has its `darwin:` or `linux:` line above, any other a `darwin:` or `linux:` line in
   `mise-tasks/test/required-suites.txt`, as `<target>.<type>`. The unfiltered `test` fails unless each ran a test on its
   platform and skipped none (`, may skip <test>` on a line names a test for a signed process, and admits no other skip
   and no suite that ran nothing; `audit:unsafe` refuses `Test.cancel`, which reads as a pass), and `test:scripts` fails

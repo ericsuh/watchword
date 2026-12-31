@@ -798,15 +798,25 @@ struct SessionHygieneTests {
     @Test("the settings made from an app's options are those options over the services given")
     func settingsFromOptions() async throws {
         let userAgent = try #require(HygieneUserAgent(version: "1.0"))
-        let (http, localStore) = (FakeHTTPClient(), InMemoryDeviceLocalStore())
+        let localStore = InMemoryDeviceLocalStore()
         let record = UUID()
         try await localStore.write([1], as: record)
         let policy = HygienePolicy(oldPasswordAge: 5)
+        let limits = TransportHTTPClient.Limits(idleTimeout: 3, totalTimeout: 8)
+        let server = HTTPScriptServer()
         let options = HygieneOptions(
             userAgent: userAgent, policy: policy, scanPolicy: ScanPolicy(fullScanInterval: 12_345),
-            cacheCapacity: 100_000, cacheMaximumBytes: 77)
-        let settings = options.settings(http: http, localStore: localStore)
-        #expect(settings.http as? FakeHTTPClient === http)
+            cacheCapacity: 100_000, cacheMaximumBytes: 77, limits: limits)
+        var given: [TransportHTTPClient.Limits] = []
+        let make = { (limits: TransportHTTPClient.Limits) in
+            given.append(limits)
+            return ScriptedHTTPTransport(server: server)
+        }
+        let settings = options.settings(over: make, localStore: localStore)
+        #expect(given == [limits], "the transport's timeouts and the client's deadline are one value")
+        #expect((settings.http as? TransportHTTPClient)?.limits == limits)
+        let request = server.rangeRequest(answering: .respond(status: 299))
+        #expect(try await settings.http.send(request).status == 299)
         #expect(try await settings.localStore.read(record) == [1])
         #expect(settings.userAgent == userAgent)
         #expect(settings.policy.oldPasswordAge == 5)
@@ -815,8 +825,9 @@ struct SessionHygieneTests {
         #expect(settings.cacheMaximumBytes == 77)
 
         // An app that names only its user agent gets what `HygieneSettings` gives by default.
-        let defaults = HygieneOptions(userAgent: userAgent).settings(http: http, localStore: localStore)
-        let expected = HygieneSettings(http: http, userAgent: userAgent, localStore: localStore)
+        let defaults = HygieneOptions(userAgent: userAgent).settings(over: make, localStore: localStore)
+        let expected = HygieneSettings(http: FakeHTTPClient(), userAgent: userAgent, localStore: localStore)
+        #expect(given.last == TransportHTTPClient.Limits(idleTimeout: 15, totalTimeout: 30))
         #expect(defaults.scanPolicy == expected.scanPolicy)
         #expect(defaults.policy.oldPasswordAge == expected.policy.oldPasswordAge)
         #expect(defaults.cacheCapacity == expected.cacheCapacity)

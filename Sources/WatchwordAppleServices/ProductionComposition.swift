@@ -66,7 +66,8 @@
             let store = try SQLiteRecordStore(url: AppContainer.databaseURL(in: container), attributes: attributes)
             let deviceLocalStore = AppContainer.deviceLocalStore(in: container, attributes: attributes)
             var configuration = configuration
-            configuration.hygiene = hygiene?.settings(http: URLSessionHTTPClient(), localStore: deviceLocalStore)
+            configuration.hygiene = hygiene?.settings(
+                over: URLSessionTransport.init(limits:), localStore: deviceLocalStore)
             return ProductionServices(
                 session: VaultSession(
                     store: store, keychain: keychain, biometrics: LocalAuthenticationGate(),

@@ -1925,7 +1925,7 @@ about checks" (every ending's sentence, items that could not be read, archived i
 lock during or at the end of Check Now). No test waits: a `SteppedSleep` ends the driver's timers when the test says,
 and a test that waits for a timer or a held request fails once nothing is left that would set or send one. Not covered
 by any test: `AppEnvironment`'s wiring, which only a Release build on a device or a Mac exercises. What it calls,
-`ProductionComposition`, is run by "Production composition: its files" (*Mac only*), which opens no vault.
+`ProductionComposition`, is run by "Production composition" (*Mac only*), which opens no vault.
 
 The functional suites (`WatchwordHygieneTests`) cover: SHA-1 prefix and suffix and the reuse HMAC against
 vectors from Python's `hashlib`/`hmac`; the parser on padded, unpadded, malformed, oversized and
@@ -1981,8 +1981,8 @@ estimator's cost was measured before and after with the same inputs (`02-archite
 
 Not covered, and why: no test calls the live service, and the fixtures are written to its documented format,
 not captured from it (it is not reachable from a cloud session); a capture on a Mac is open in milestone 6.
-The comparison's constant-time property is by construction and review, not measured. The `URLSession`
-adapter's obligations are §6.10's, run on a Mac only; a compressed body expanding past the limit and "nothing
+The comparison's constant-time property is by construction and review, not measured. The HTTP client's and its
+transports' obligations are §6.10's; a compressed body expanding past the limit and "nothing
 logged" are not tested (a URL-loading stub bypasses URLSession's own decoding, and logging is by review).
 
 ### 6.7 Phishing resistance (PRD F11)
@@ -2315,12 +2315,29 @@ macOS, where a rename fails CI as any other does, and reported as not required o
   name, and a case variant of it is a stray only on a case-sensitive volume (AD10); a sparse 8 GiB file is refused from its size before any byte is read; a planted
   directory is not a record; stray and look-alike names are never records and are erased; a truncated record reads
   back as exactly its bytes, for the session to refuse.
-- **"Adversarial: Apple adapters: HTTP client"** (`AdversarialURLSessionHTTPClientTests`, Mac). A1 at the Pwned
-  Passwords endpoint, through a real `URLSession` with a URL-loading stub in front of the network: bodies one byte and
-  16 MiB over the limit refused; a server that never answers, and one that sends headers and a few bytes, given up
-  on at the deadline (injected, already passed, so no test waits on a clock); redirects to another host and to plain
-  HTTP never followed; a body that reaches the limit and keeps coming refused; time limits of infinity, NaN or less
-  than nothing held to their range. Not covered: a compressed body (a stub bypasses URLSession's decoding).
+- **"Adversarial: HTTP client"** (`AdversarialHTTPClientTests`, every platform). A1 at the Pwned Passwords endpoint, and
+  a transport that does not do its part: a body one byte and 14 MiB over the limit, handed over all the same, refused; a
+  server that never answers, and one that sends a few bytes and stops, given up on at the deadline (injected: it passes
+  once the request arrived, so no test waits on a clock); time limits of infinity, NaN or less than nothing held to
+  their range; the caller's headers and the two defaults sent and nothing else; a redirect returned as it is and read as
+  a failed check. "HTTP client" (`TransportHTTPClientTests`) has the errors case by case, cancellation and what prints.
+- **"Adversarial: HTTP transport"** (`AdversarialHTTPTransportTests`, Mac, over `URLSessionTransport`, which ships) and
+  **"Adversarial: HTTP transport, Linux"** (`AdversarialHTTPTransportLinuxTests`, over `CorelibsURLSessionTransport`),
+  the same cases (`AdversarialHTTPTransport`) through a real `URLSession` with `StubURLProtocol` for the network, asked
+  of the port's contract and again of the client that ships: bodies one byte and 16 MiB over the limit, and one that
+  reaches it and keeps coming, refused; silence and a stall ended by cancellation; an answer from another host, port,
+  path or query, or over plain HTTP, refused; a body that breaks off an error; a redirect's status returned and its
+  location never opened; a reported redirect to another host or to plain HTTP never followed (on Linux corelibs ends the
+  process first, an exit test); no cookie sent back by the transport and no kept answer beside the next request. Not
+  covered, since `StubURLProtocol` stands in for the part of URLSession that would do it: a compressed body decoded; a
+  cookie stored or sent by URLSession itself, or a header it adds; a request it sends again on a lost connection; and an
+  answer kept in a cache, unless the loading system offers it to the stub (corelibs did not; Apple's is not
+  established). On the shipped transport the tests of its session's settings (`configuration()`) and of its request
+  (`requestShape()`) hold the cookies, the cache and the added headers.
+- **The `HTTPTransport` contract** (`HTTPTransportContract`; ADR 0012, D2) runs over `ScriptedHTTPTransport` everywhere
+  ("HTTP transport contract", which also runs it against a transport with one fault at a time and expects each to be
+  found), over `URLSessionTransport` on a Mac ("URLSession transport", with the test of every setting of its session)
+  and over `CorelibsURLSessionTransport` on Linux ("corelibs URLSession transport").
 - **"Adversarial: Apple adapters: iCloud Drive transport"** (`AdversarialCoordinatedFileSyncTransportTests`, Mac). A1
   writing the sync folder: a stream directory replaced by a link is neither listed, read nor written through under
   coordination; planted placeholders outside the layout are not objects, and one beside a present object changes

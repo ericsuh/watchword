@@ -67,8 +67,10 @@ sys.exit(run.get("status", 0))
 
 
 def areas():
+    """The adversarial suites a run on Linux must show."""
     with open(SUITE_LIST, encoding="utf-8") as handle:
-        return [line for line in handle.read().splitlines() if line and not line.startswith(("#", "darwin: "))]
+        return [line.replace("linux: ", "", 1) for line in handle.read().splitlines()
+                if line and not line.startswith(("#", "darwin: "))]
 
 
 def required(location):
@@ -397,7 +399,8 @@ class PlatformOnlySuiteTests(PackageRetryTestCase):
         self.task_with_plain_swift(TEST_TASK)
         shutil.copy(os.path.join(support.ROOT, "mise-tasks", "system-sqlite.sh"), self.path("mise-tasks"))
         with open(SUITE_LIST, encoding="utf-8") as handle:
-            apple = [line.split(": ", 1)[1] for line in handle.read().splitlines() if line.startswith("darwin: ")]
+            lines = [line for line in handle.read().splitlines() if line and not line.startswith(("#", "linux: "))]
+        areas_there = [line.replace("darwin: ", "", 1) for line in lines]
         self.again()
         # A path that says sqlite, as this work's own checkout does: only what a binary loads may count.
         products = self.path("sqlite-products")
@@ -406,7 +409,7 @@ class PlatformOnlySuiteTests(PackageRetryTestCase):
         if bundle is not None:
             self.write("sqlite-products/WatchwordStoreTests.xctest/Contents/MacOS/WatchwordStoreTests",
                        bundle.encode("latin-1"))
-        suites = "".join(f'✔ Suite "Adversarial: {area}" passed after 0.100 seconds.\n' for area in areas() + apple)
+        suites = "".join(f'✔ Suite "Adversarial: {area}" passed after 0.100 seconds.\n' for area in areas_there)
         run = self.passing(whole(TRUNCATED + ("passed",), *cases, location="darwin", but=but), suites, "darwin")
         return self.task(TEST_TASK, [run, {"output": products + "\n", "status": 0}], STUB_SQLITE=sqlite)
 
@@ -462,7 +465,7 @@ class PlatformOnlySuiteTests(PackageRetryTestCase):
         result = self.on_linux()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn(f"Not required on linux: {self.KEYCHAIN} (darwin)", result.stdout)
-        self.assertIn("Every suite linux requires ran (1).", result.stdout)
+        self.assertIn("Every suite linux requires ran (2).", result.stdout)
         result = self.on_a_mac()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn(f"Not required on darwin: {self.VERSION} (linux)", result.stdout)
@@ -565,7 +568,8 @@ class RequiredSuiteListTests(unittest.TestCase):
 
     def test_every_suite_only_one_platform_compiles_is_listed(self):
         expected = {place: set(required(place)) for place in ("linux", "darwin")}
-        expected["darwin"] |= {"Adversarial: " + line[len("darwin: "):] for line in self.listed() if line.startswith("darwin: ")}
+        for place, suites in expected.items():
+            suites |= {"Adversarial: " + line[len(place) + 2:] for line in self.listed() if line.startswith(place + ": ")}
         found = {"linux": set(), "darwin": set()}
         for name, (condition, suites, _) in self.guarded().items():
             with self.subTest(file=name):
@@ -589,7 +593,7 @@ class RequiredSuiteListTests(unittest.TestCase):
         suites = [title for _, _, text in self.sources() for title, _ in self.SUITE.findall(text)
                   if title.startswith("Adversarial: ")]
         self.assertEqual(len(suites), len(set(suites)))
-        self.assertEqual(sorted(suites), sorted("Adversarial: " + line.replace("darwin: ", "", 1) for line in self.listed()))
+        self.assertEqual(sorted(suites), sorted("Adversarial: " + re.sub("^(darwin|linux): ", "", line) for line in self.listed()))
         written = sum(len(re.findall(r'(?m)^(?!\s*//).*"Adversarial: ', text)) for _, _, text in self.sources())
         self.assertEqual(written, len(suites), "an adversarial suite is declared in a form SUITE does not read")
 
@@ -799,12 +803,13 @@ class LongTaskTests(support.ScriptTestCase):
 
     RUNNER = "WatchwordSyncTests-test-runner"
 
-    def says(self, result="passed", but=(), system="Darwin"):
+    def says(self, result="passed", but=(), system="Linux"):
         """What a run of every long and adversarial suite prints, less the suites named in `but`."""
         with open(SUITE_LIST, encoding="utf-8") as handle:
             names = [line for line in handle.read().splitlines() if line and not line.startswith("#")]
-        names = ["Adversarial: " + name.replace("darwin: ", "", 1) for name in names
-                 if system == "Darwin" or not name.startswith("darwin: ")]
+        elsewhere = "linux: " if system == "Darwin" else "darwin: "
+        names = ["Adversarial: " + re.sub("^(darwin|linux): ", "", name) for name in names
+                 if not name.startswith(elsewhere)]
         names += [title for _, _, title in long_suites()]
         lines = [f'✔ Suite "{name}" passed after 0.100 seconds.' for name in names if name not in but]
         return "\n".join(lines + [f"✔ Test run with 900 tests in 27 suites {result} after 9.000 seconds."])
