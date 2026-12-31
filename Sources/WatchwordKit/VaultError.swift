@@ -105,6 +105,10 @@ public enum VaultError: Error, Equatable, Sendable {
     case unknownDevice(UUID)
     /// A device cannot revoke itself: revoke it from another device, or delete the account from this one.
     case cannotRevokeThisDevice
+    /// Changes the device made wait here for a newer version of the app, and removing it now would lose them on this
+    /// device (`VaultSession.revokeDevice`). Nothing was changed. Updating first keeps them; told of it, the person can
+    /// remove the device all the same.
+    case changesAwaitUpdate(ChangesAwaitingUpdate)
     /// Enrolling a device needs an empty store and a configured sync transport.
     case enrolmentUnavailable
     /// The device ID offered for a new device does not commit to the account under the key offered with it

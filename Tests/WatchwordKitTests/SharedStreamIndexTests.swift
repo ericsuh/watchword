@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import WatchwordCrypto
+import WatchwordModel
 import WatchwordSharing
 import WatchwordTestSupport
 
@@ -25,10 +26,13 @@ struct SharedStreamIndexTests {
         SharedStreamIndex.ValueKey(device: device, digest: [UInt8](repeating: number, count: 32))
     }
 
-    static func segment(_ number: UInt8, by account: UUID, opened: Bool = true) -> SharedStreamIndex.Segment {
+    static func segment(_ number: UInt8, by account: UUID, _ reading: SharedStreamIndex.Reading = .read)
+        -> SharedStreamIndex.Segment
+    {
         SharedStreamIndex.Segment(
             digest: [UInt8](repeating: number, count: 32), account: account,
-            entries: opened ? [version(UInt64(number))] : [], values: opened ? [value(number)] : [], opened: opened)
+            entries: reading == .read ? [version(UInt64(number))] : [],
+            values: reading == .read ? [value(number)] : [], reading: reading)
     }
 
     /// Review finding Z157: a stream is one account's by identity. The session records only what verifies, and only
@@ -83,21 +87,42 @@ struct SharedStreamIndexTests {
         }
     }
 
+    /// A vault's name is judged by the segment that first carried its bytes (S61). Kept through a forgetting, that note
+    /// named a segment no longer here: a stream recorded again, once one registry alone lists the ID, whose later segment
+    /// carries the same row had its name refused on this device and taken on every other, until the next launch, which
+    /// builds the note again.
+    @Test("a stream forgotten leaves no word of the vault's names it carried")
+    func forgottenDescriptions() {
+        let name = [UInt8](repeating: 0xDE, count: 32)
+        var first = Self.segment(1, by: Self.victim)
+        first.descriptions = [name]
+        var later = Self.segment(3, by: Self.insider)
+        later.descriptions = [name]
+
+        var index = SharedStreamIndex()
+        index.record(device: Self.device, sequence: 1, segment: first)
+        #expect(index.descriptionCarriers[Self.device]?[name] == 1)
+        index.forget(stream: Self.device)
+        #expect(index == SharedStreamIndex())
+        index.record(device: Self.device, sequence: 3, segment: later)
+        #expect(index.descriptionCarriers[Self.device]?[name] == 3, "named a segment that is not here")
+    }
+
     @Test("a segment that does not open is in the chain, and is completed when it opens")
     func unopenedSegments() {
         var index = SharedStreamIndex()
-        index.record(device: Self.device, sequence: 1, segment: Self.segment(1, by: Self.victim, opened: false))
+        index.record(device: Self.device, sequence: 1, segment: Self.segment(1, by: Self.victim, .keyNotHeld))
         index.record(device: Self.device, sequence: 2, segment: Self.segment(2, by: Self.victim))
         #expect(index.account(ofStream: Self.device) == Self.victim)
         #expect(index.contiguous(device: Self.device, upTo: 2) == 2)
         #expect(index.chain(device: Self.device, through: 2) != nil)
-        #expect(index.segment(device: Self.device, sequence: 1)?.opened == false)
+        #expect(index.segment(device: Self.device, sequence: 1)?.reading == .keyNotHeld)
         #expect(index.firstCarrier[Self.device]?[Self.version(1)] == nil)
         let chain = index.chain(device: Self.device, through: 2)
 
         // The key arrives and the log is replayed: the same object, opened.
         index.record(device: Self.device, sequence: 1, segment: Self.segment(1, by: Self.victim))
-        #expect(index.segment(device: Self.device, sequence: 1)?.opened == true)
+        #expect(index.segment(device: Self.device, sequence: 1)?.reading == .read)
         #expect(index.firstCarrier[Self.device]?[Self.version(1)] == 1)
         #expect(index.valueCarriers[Self.value(1)]?[Self.device] == 1)
         #expect(index.chain(device: Self.device, through: 2) == chain)
@@ -108,6 +133,51 @@ struct SharedStreamIndexTests {
         #expect(index.firstCarrier[Self.device]?[Self.version(9)] == nil)
     }
 
+    /// §7.5: a segment that waits for a newer version of the app is known better than one whose key is not held and less
+    /// than one read, whichever of them is recorded first; a cut's chain runs over it the same.
+    @Test("a segment is completed by what is known better of it, and never the other way")
+    func readings() {
+        let orders: [([SharedStreamIndex.Reading], SharedStreamIndex.Reading)] = [
+            ([.keyNotHeld, .laterVersion], .laterVersion), ([.laterVersion, .keyNotHeld], .laterVersion),
+            ([.laterVersion, .read], .read), ([.read, .laterVersion], .read), ([.read, .keyNotHeld], .read),
+        ]
+        for (order, expected) in orders {
+            var index = SharedStreamIndex()
+            for reading in order {
+                index.record(device: Self.device, sequence: 1, segment: Self.segment(1, by: Self.victim, reading))
+            }
+            #expect(index.segment(device: Self.device, sequence: 1)?.reading == expected, "\(order)")
+            #expect((index.firstCarrier[Self.device]?[Self.version(1)] == 1) == (expected == .read), "\(order)")
+            #expect(index.chain(device: Self.device, through: 1) != nil)
+        }
+    }
+
+    /// §8.8: how far a write cut of a stream runs, by what the device had merged and what it knows of the rest.
+    @Test("a cut goes on past what was merged only from a segment that waits for a newer version, and without a gap")
+    func cutReach() {
+        func reach(_ readings: [SharedStreamIndex.Reading?], merged: UInt64, rowWaits: Bool = false) -> UInt64 {
+            var index = SharedStreamIndex()
+            for (offset, reading) in readings.enumerated() {
+                guard let reading else { continue }
+                index.record(
+                    device: Self.device, sequence: UInt64(offset) + 1,
+                    segment: Self.segment(UInt8(offset) + 1, by: Self.victim, reading))
+            }
+            return index.cutReach(device: Self.device, merged: merged, readableNextWaits: rowWaits)
+        }
+        #expect(reach([.read, .laterVersion, .read, .laterVersion], merged: 1) == 4)
+        #expect(reach([.laterVersion], merged: 0) == 1, "the stream's first segment waits")
+        #expect(reach([.read, .laterVersion, nil, .read], merged: 1) == 2, "a gap ends it")
+        #expect(reach([.read, .laterVersion, .keyNotHeld, .read], merged: 1) == 2)
+        #expect(reach([.read, .read, .laterVersion], merged: 1) == 1, "the next one only waits to be merged")
+        #expect(reach([.read, nil, .laterVersion], merged: 1) == 1)
+        #expect(reach([.read, .read, .laterVersion, .read], merged: 1, rowWaits: true) == 4, "it waits for a row here")
+        #expect(reach([.read, .read, nil, .read], merged: 1, rowWaits: true) == 2)
+        #expect(reach([.read, .keyNotHeld, .read], merged: 1, rowWaits: true) == 1)
+        #expect(reach([.read, .read], merged: 2) == 2)
+        #expect(reach([nil, .laterVersion], merged: 1) == 0, "what was merged is not all here")
+    }
+
     @Test("a saved index says the same after it is read back, unopened segments included")
     func savedAndParsed() throws {
         let keyset = Keyset.generate(accountID: UUID())
@@ -115,8 +185,9 @@ struct SharedStreamIndexTests {
         let vaultID = UUID()
         var index = SharedStreamIndex()
         index.record(device: Self.victim, sequence: 5, segment: Self.segment(5, by: Self.insider))
-        index.record(device: Self.device, sequence: 2, segment: Self.segment(2, by: Self.victim, opened: false))
+        index.record(device: Self.device, sequence: 2, segment: Self.segment(2, by: Self.victim, .keyNotHeld))
         index.record(device: Self.device, sequence: 3, segment: Self.segment(3, by: Self.victim))
+        index.record(device: Self.device, sequence: 4, segment: Self.segment(4, by: Self.victim, .laterVersion))
         index.awaiting = [Self.device]
         index.relied = [Self.victim, Self.insider]
         index.collected = [Self.device: 4, Self.victim: 1]
@@ -125,7 +196,8 @@ struct SharedStreamIndexTests {
         #expect(parsed == index)
         #expect(parsed.account(ofStream: Self.device) == Self.victim)
         #expect(parsed.account(ofStream: Self.victim) == Self.insider)
-        #expect(parsed.segment(device: Self.device, sequence: 2)?.opened == false)
+        #expect(parsed.segment(device: Self.device, sequence: 2)?.reading == .keyNotHeld)
+        #expect(parsed.segment(device: Self.device, sequence: 4)?.reading == .laterVersion)
         #expect(parsed.valueCarriers[Self.value(3)]?[Self.device] == 3)
         // An index of an earlier format (6, written while a stream's account was inferred, Z157), or one altered, is
         // refused whole and rebuilt from the log.
@@ -164,6 +236,28 @@ struct SharedStreamIndexTests {
         #expect(!believed(1, of: Self.version(1)), "a version of another record bounded the claim")
         #expect(!believed(3, accounts: owner + [Self.insider]), "another account lists the device")
         #expect(believed(.max, accounts: [Self.insider], retired: [Self.device]), "a revoked device publishes nothing")
+    }
+
+    /// Review finding S46: a claim to have seen a member's edits is believed without their stream only where the stream
+    /// can never be read here. One whose first segment waits for a newer version of the app (§7.5) will be.
+    @Test("a claim about a stream is believed for want of a key, and waits for an update")
+    func claimsAboutAnUnreadStream() throws {
+        let keyset = Keyset.generate(accountID: UUID())
+        var generator = SeededGenerator(seed: 46)
+        let ledger = try MembershipLedger.create(
+            vaultKey: VaultKey.generate(vaultID: UUID(), using: &generator), owner: keyset)
+        for (reading, believed) in [(SharedStreamIndex.Reading.keyNotHeld, true), (.laterVersion, false)] {
+            var vault = SharedVault(ledger: ledger)
+            vault.index.record(
+                device: Self.device, sequence: 1, segment: Self.segment(1, by: keyset.accountID, reading))
+            var (awaited, relied): (Set<UUID>, Set<UUID>) = ([], [])
+            let counts = VaultSession.knowledgeCounts(
+                VersionVector([Self.device: 2]), of: Self.version(2), author: nil, judgedBy: UUID(),
+                ownUnreceived: { _ in false }, in: vault, vouched: false, retired: [],
+                listing: { _ in [keyset.accountID] }, awaited: &awaited, relied: &relied)
+            #expect(counts == believed)
+            #expect(awaited == (believed ? [] : [Self.device]))
+        }
     }
 
     /// What the take-out held aside is a row of its own, which survives the index being refused or rebuilt (review

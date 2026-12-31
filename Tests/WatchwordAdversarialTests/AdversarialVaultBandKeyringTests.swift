@@ -47,7 +47,7 @@ extension AdversarialVaultSyncTests {
             vaultID: vaultID, deviceID: deviceID, store: vault.store, stateStore: InMemoryBandStateStore(),
             transport: bands, keyring: VaultBandKeyring(session: vault.session),
             merger: ItemRecordMerger(sealer: adapter, deviceID: deviceID),
-            configuration: BandSyncConfiguration(schemaVersions: [.item: ItemCodec.schemaVersion]))
+            configuration: BandSyncConfiguration(schemaVersions: [.item: ItemCodec.schemaVersions]))
     }
 
     /// A creates the account; B, enrolled from it, is registered on both; each runs the band engine over the real
@@ -693,7 +693,7 @@ extension AdversarialVaultSyncTests {
                 vaultID: vaultID, deviceID: deviceID, store: store, stateStore: InMemoryBandStateStore(),
                 transport: bands, keyring: adapter,
                 merger: ItemRecordMerger(sealer: VaultSyncAdapter(session: vault.session), deviceID: deviceID),
-                configuration: BandSyncConfiguration(schemaVersions: [.item: ItemCodec.schemaVersion]))
+                configuration: BandSyncConfiguration(schemaVersions: [.item: ItemCodec.schemaVersions]))
             func item(_ title: String) -> Item {
                 Item(
                     vaultID: vaultID, title: title, scopes: [ServiceScope(host: "firstbank.co.uk")],
@@ -793,7 +793,7 @@ extension AdversarialVaultSyncTests {
 
         let keyring = VaultBandKeyring(session: a.session)
         let stateStore = InMemoryBandStateStore()
-        var configuration = BandSyncConfiguration(schemaVersions: [.item: ItemCodec.schemaVersion])
+        var configuration = BandSyncConfiguration(schemaVersions: [.item: ItemCodec.schemaVersions])
         configuration.maximumQuarantinedPerDevice = 0
         let engine = BandSyncEngine(
             vaultID: personal, deviceID: account.deviceID, store: store, stateStore: stateStore,
@@ -917,7 +917,7 @@ extension AdversarialVaultSyncTests {
                 vaultID: personal, deviceID: account.deviceID, store: vault.store, stateStore: stateStore,
                 transport: bands, keyring: VaultBandKeyring(session: vault.session),
                 merger: ItemRecordMerger(sealer: VaultSyncAdapter(session: vault.session), deviceID: account.deviceID),
-                configuration: BandSyncConfiguration(schemaVersions: [.item: ItemCodec.schemaVersion]))
+                configuration: BandSyncConfiguration(schemaVersions: [.item: ItemCodec.schemaVersions]))
         }
         _ = try await first.session.save(Item(vaultID: personal, title: "X", scopes: [], fields: []))
         let published = try await engine(first).sync()
@@ -978,7 +978,7 @@ extension AdversarialVaultSyncTests {
         let engine = BandSyncEngine(
             vaultID: f.vaultID, deviceID: deviceID, store: f.a.store, stateStore: states, transport: f.bands,
             keyring: f.keyringA, merger: merger,
-            configuration: BandSyncConfiguration(schemaVersions: [.item: ItemCodec.schemaVersion]))
+            configuration: BandSyncConfiguration(schemaVersions: [.item: ItemCodec.schemaVersions]))
         let report = try await engine.sync()
         #expect(report.stoppedBy == nil && !report.locked)
         let codec = ItemCodec.admission.epoch
@@ -989,7 +989,7 @@ extension AdversarialVaultSyncTests {
         // item 12): the production keyring's epoch (which holds its own refusal inputs) after its length as eight
         // little-endian bytes (merge gate r1 on PR #25, finding 3), 0xFE, the engine's `BandRefusalInputs`, 0xFC, the
         // admission.
-        let configuration = BandSyncConfiguration(schemaVersions: [.item: ItemCodec.schemaVersion])
+        let configuration = BandSyncConfiguration(schemaVersions: [.item: ItemCodec.schemaVersions])
         let keyringEpoch = try await f.keyringA.verificationEpoch(vaultID: f.vaultID)
         #expect(keyringEpoch == (try await f.a.session.bandVerificationEpoch(vaultID: f.vaultID)))
         let length: [UInt8] = [32, 0, 0, 0, 0, 0, 0, 0]
@@ -1142,7 +1142,7 @@ extension AdversarialVaultSyncTests {
             vaultID: work, deviceID: account.deviceID, store: store, stateStore: states, transport: bands,
             keyring: keyring,
             merger: ItemRecordMerger(sealer: VaultSyncAdapter(session: vault.session), deviceID: account.deviceID),
-            configuration: BandSyncConfiguration(schemaVersions: [.item: ItemCodec.schemaVersion]))
+            configuration: BandSyncConfiguration(schemaVersions: [.item: ItemCodec.schemaVersions]))
         func item(_ title: String) -> Item {
             Item(
                 vaultID: work, title: title, scopes: [ServiceScope(host: "firstbank.co.uk")],

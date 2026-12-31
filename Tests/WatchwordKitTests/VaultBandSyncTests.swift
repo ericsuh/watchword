@@ -20,7 +20,7 @@ extension BandKeyringPair {
             vaultID: vaultID, deviceID: deviceID, store: vault.store, stateStore: InMemoryBandStateStore(),
             transport: transport, keyring: VaultBandKeyring(session: vault.session),
             merger: ItemRecordMerger(sealer: adapter, deviceID: deviceID),
-            configuration: BandSyncConfiguration(schemaVersions: [.item: ItemCodec.schemaVersion]))
+            configuration: BandSyncConfiguration(schemaVersions: [.item: ItemCodec.schemaVersions]))
     }
 }
 
@@ -101,7 +101,7 @@ struct VaultBandSyncTests {
             + atMax.canonicalAAD().count + Envelope.tagLength
 
         for limit in [measured.count + overhead, measured.count + overhead - 1] {
-            var configuration = BandSyncConfiguration(schemaVersions: [.item: ItemCodec.schemaVersion])
+            var configuration = BandSyncConfiguration(schemaVersions: [.item: ItemCodec.schemaVersions])
             configuration.maximumBandLength = limit
             let transport = InMemoryBandTransport()
             let fresh = BandSyncEngine(
@@ -118,6 +118,36 @@ struct VaultBandSyncTests {
                 #expect(!report.bandsWritten.contains(index) && report.ownBandsTooLarge == [location])
                 #expect(await transport.allObjects[location.name] == nil)
             }
+        }
+    }
+
+    /// The app was put back to an older version (docs/02-architecture.md §7.5): a newer one wrote the row in the store.
+    @Test("a stored row of a later version is neither merged over nor erased, and the report asks for an update")
+    func laterRow() async throws {
+        for deleting in [false, true] {
+            let pair = try await BandKeyringPair.make()
+            let bands = InMemoryBandTransport()
+            let engineA = try await BandKeyringPair.bandEngine(pair.a, vaultID: pair.vaultID, transport: bands)
+            let engineB = try await BandKeyringPair.bandEngine(pair.b, vaultID: pair.vaultID, transport: bands)
+            let saved = try await pair.a.session.save(Self.item(pair.vaultID, "Bank"))
+            try await engineA.sync()
+            try await engineB.sync()
+            let key = RecordKey(recordID: saved.id, kind: .item)
+            let row = try #require(try await pair.b.store.record(key))
+            let later = try LaterVersionRowTests.relabelled(row, schemaVersion: 2, ahead: 1)
+            try await pair.b.store.commit(StoreChange(upserts: [later]))
+
+            if deleting {
+                try await engineA.erase(key)
+            } else {
+                var edited = saved
+                edited.title = "Bank (joint)"
+                try await pair.a.session.save(edited)
+            }
+            try await engineA.sync()
+            let report = try await engineB.sync()
+            #expect(report.requiresNewerVersion && report.applied == 0, "\(deleting)")
+            #expect(try await pair.b.store.record(key) == later, "\(deleting)")
         }
     }
 

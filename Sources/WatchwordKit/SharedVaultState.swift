@@ -51,14 +51,37 @@ struct SharedStreamIndex: Sendable, Hashable {
         /// The values this segment carried that an earlier segment of the same stream had not (review finding S36):
         /// each the digest of an `AttributedValue`, filed under the device its stamp names.
         var values: [ValueKey] = []
-        /// Whether this device opened the segment. One sealed under a key it does not hold is recorded all the same,
-        /// by its digest and signer, which need no key: a cut's chain runs over it, but nothing is known of what it
-        /// carried (review finding Z51).
-        var opened = true
+        /// Whether this device read the segment. One it did not is recorded all the same, by its digest and signer,
+        /// which need no key: a cut's chain runs over it, but nothing is known of what it carried (Z51).
+        var reading = Reading.read
         /// The digests of the record envelopes of the vault's description this segment carried
         /// (`descriptionDigest`): which bytes it carried under each version, not only that it carried the version
         /// (review finding S61).
         var descriptions: [[UInt8]] = []
+    }
+
+    /// What this device knows of a segment beyond who signed which object. The raw value is the one in the saved index,
+    /// and the higher of two is the better known.
+    enum Reading: UInt8, Sendable, Hashable, Comparable {
+        /// Sealed under a key this device does not hold. It may never hold it, so a claim about the stream that rests
+        /// on what such a segment carried is not waited for (S42, S46; `VaultSession.firstSegmentUnopened`).
+        case keyNotHeld = 0
+        /// Read, with everything it carried filed.
+        case read = 1
+        /// Opened, and holding what only a newer version of the app reads: it stays staged for that version, so what
+        /// rests on it waits for the update (docs/02-architecture.md §7.5). An index that says so is refused by a build
+        /// from before this case, and rebuilt there from the log.
+        case laterVersion = 2
+
+        private var known: Int {
+            switch self {
+            case .keyNotHeld: 0
+            case .laterVersion: 1
+            case .read: 2
+            }
+        }
+
+        static func < (first: Reading, second: Reading) -> Bool { first.known < second.known }
     }
 
     /// A value as the index files it: the device its stamp names, and SHA-256 of its encoding with the whole stamp.
@@ -132,11 +155,11 @@ struct SharedStreamIndex: Sendable, Hashable {
     /// is what tells which one its signer held. A segment signed by another account than the stream's is refused: it
     /// cannot verify (Z157), and an index never holds two accounts' segments in one stream.
     ///
-    /// A segment recorded unopened is completed by the same object once it opens (a key arrived, and the log is
-    /// replayed): the same digest, now with what it carried.
+    /// A segment recorded unread is completed by the same object once more is known of it (a key arrived and the log is
+    /// replayed, or the app was updated): the same digest, now with what it carried.
     mutating func record(device: UUID, sequence: UInt64, segment: Segment) {
         if let held = streams[device]?[sequence] {
-            guard !held.opened, segment.opened, held.digest == segment.digest, held.account == segment.account else {
+            guard held.reading < segment.reading, held.digest == segment.digest, held.account == segment.account else {
                 return
             }
             streams[device]?[sequence] = segment
@@ -155,6 +178,7 @@ struct SharedStreamIndex: Sendable, Hashable {
         streams[device] = nil
         lowest[device] = nil
         firstCarrier[device] = nil
+        descriptionCarriers[device] = nil
         collected[device] = nil
         for value in Array(valueCarriers.keys) where valueCarriers[value]?[device] != nil {
             valueCarriers[value]?[device] = nil
@@ -224,6 +248,24 @@ struct SharedStreamIndex: Sendable, Hashable {
         return sequence
     }
 
+    /// How far a write cut of `device`'s stream runs, on a device that has merged it through `merged`: every segment of
+    /// that, as far as it is held without a gap, and where the stream then waits for a newer version of the app, on
+    /// through every segment verified here after it. That work was written with permission and is waited for, not
+    /// refused; cut off there, it would be taken out on every device that had already read it. A segment whose key
+    /// this device does not hold ends the run: nothing says that the stream's next merge will take it.
+    ///
+    /// The next segment waits where it holds a later version's record, which the index says, or where the row it would
+    /// be merged with is one (the app was put back to an older version): readable, so filed as read, and only the
+    /// store and the staging area can say so (`readableNextWaits`, `SyncEngine.waitsForNewerVersion`).
+    func cutReach(device: UUID, merged: UInt64, readableNextWaits: Bool = false) -> UInt64 {
+        var sequence = contiguous(device: device, upTo: merged)
+        guard sequence == merged, let stream = streams[device], merged < .max,
+            let next = stream[merged + 1]?.reading, next == .laterVersion || readableNextWaits
+        else { return sequence }
+        while sequence < .max, let next = stream[sequence + 1], next.reading != .keyNotHeld { sequence += 1 }
+        return sequence
+    }
+
     /// The devices whose streams are this account's (`account(ofStream:)`): what a write cut for it covers.
     func devices(signedBy account: UUID) -> [UUID] {
         streams.keys.filter { self.account(ofStream: $0) == account }.sorted { $0.precedes($1) }
@@ -256,7 +298,7 @@ struct SharedStreamIndex: Sendable, Hashable {
             for sequence in stream.keys.sorted() {
                 let segment = stream[sequence]!
                 out += SharedBytes.littleEndian(sequence) + segment.digest + SharedBytes.bytes(segment.account)
-                out += [segment.opened ? 1 : 0]
+                out += [segment.reading.rawValue]
                 out += SharedBytes.littleEndian32(UInt32(segment.entries.count))
                 for entry in segment.entries {
                     out += SharedBytes.bytes(entry.recordID) + [entry.kind] + SharedBytes.littleEndian(entry.version)
@@ -312,7 +354,7 @@ struct SharedStreamIndex: Sendable, Hashable {
             var previousSequence: UInt64 = 0
             for _ in 0..<count {
                 guard let sequence = reader.uint64(), sequence > previousSequence, let digest = reader.read(32),
-                    let signer = reader.uuid(), let openedFlag = reader.read(1), openedFlag[0] <= 1
+                    let signer = reader.uuid(), let flag = reader.read(1), let reading = Reading(rawValue: flag[0])
                 else { return nil }
                 guard let entryCount = reader.uint32(), Int(entryCount) <= reader.remaining / 25 else { return nil }
                 previousSequence = sequence
@@ -343,7 +385,7 @@ struct SharedStreamIndex: Sendable, Hashable {
                     device: device, sequence: sequence,
                     segment: Segment(
                         digest: digest, account: signer, entries: entries, values: values,
-                        opened: openedFlag[0] == 1, descriptions: descriptions))
+                        reading: reading, descriptions: descriptions))
                 // A stream holding two accounts' segments is no index this version wrote (Z157).
                 guard index.segment(device: device, sequence: sequence) != nil else { return nil }
             }

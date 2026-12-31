@@ -104,7 +104,7 @@ extension BandHousehold {
         configure: (inout BandSyncConfiguration) -> Void = { _ in }
     ) -> BandSyncEngine {
         var schemas = BandTestClient.schemaVersions
-        if carrying { schemas[.scanStatus] = 1 }
+        if carrying { schemas[.scanStatus] = 1...1 }
         var configuration = BandSyncConfiguration(schemaVersions: schemas, bandCount: client.bandCount)
         configure(&configuration)
         let merger: any BandRecordMerger =

@@ -62,6 +62,9 @@ enum AppEnvironment {
             case dark
         }
 
+        /// Beside `--uitest`: this device's app is older than the other device's (`DeviceRevocationTests`).
+        static let olderBuildArgument = "--uitest-older-build"
+
         /// Whether this is a Debug `--uitest` launch (macOS keeps its windows capturable for the screenshot tour).
         static var isUITestLaunch: Bool { ProcessInfo.processInfo.arguments.contains("--uitest") }
 
@@ -91,6 +94,9 @@ enum AppEnvironment {
                 // so the quarantine screen can be reached through the real sync path.
                 var sync = SyncSettings(state: InMemorySyncStateStore(), transport: transport)
                 sync.configuration.maximumVersionJump = UITestPeer.maximumVersionJump
+                // This device as one that has not been updated: it reads no version of an item that is written, so
+                // whatever the other device saves waits here (docs/02-architecture.md §7.5).
+                if arguments.contains(olderBuildArgument) { sync.configuration.schemaVersions[.item] = 0...0 }
                 let session = VaultSession(
                     store: store,
                     keychain: keychain,

@@ -134,9 +134,9 @@ struct BandRetirementTests {
         }
     }
 
-    static let newerSchemas: [EnvelopeKind: UInt64] = {
+    static let newerSchemas: [EnvelopeKind: ClosedRange<UInt64>] = {
         var schemas = BandTestClient.schemaVersions
-        schemas[.scanStatus] = 1
+        schemas[.scanStatus] = 1...1
         return schemas
     }()
 
@@ -200,7 +200,7 @@ struct BandRetirementTests {
     /// `a` as a later version that carries `scanStatus` at `schemaVersion`: the same store and band state.
     static func upgraded(_ a: BandTestClient, household: H, schemaVersion: UInt64 = 1) -> BandSyncEngine {
         var schemas = BandTestClient.schemaVersions
-        schemas[.scanStatus] = schemaVersion
+        schemas[.scanStatus] = schemaVersion...schemaVersion
         return BandSyncEngine(
             vaultID: H.vault, deviceID: a.deviceID, store: a.store, stateStore: a.stateStore, transport: household.base,
             keyring: a.keyring, merger: NewerMerger(base: FakeItemMerger(keyring: a.keyring)),

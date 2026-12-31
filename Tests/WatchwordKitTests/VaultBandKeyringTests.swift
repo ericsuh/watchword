@@ -440,7 +440,7 @@ struct VaultBandKeyringTests {
         let keyID = try await pair.keyringB.currentKeyID(vaultID: pair.vaultID)
         let location = pair.location(BandKeyringPair.deviceB, index: 31)
         let context = location.envelopeContext(keyID: keyID, bandCount: 32, counter: .max)
-        let limit = BandSyncConfiguration(schemaVersions: [.item: ItemCodec.schemaVersion]).maximumBandLength
+        let limit = BandSyncConfiguration(schemaVersions: [.item: ItemCodec.schemaVersions]).maximumBandLength
         // The engine's bound from its parts, not through the engine.
         let overhead =
             BandObject.containerLength + BandObject.maximumSignatureLength + EnvelopeHeader.fixedPrefixLength

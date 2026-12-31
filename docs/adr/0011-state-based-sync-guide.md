@@ -780,7 +780,7 @@ to R6-3 and R7-2 each came from an exception to it).
   loop; the retry and the parking loop refuse nothing for the bytes alone), and is never brought back (review findings
   R16-3, R17-3, R18-1 and R18-4). An entry that does not parse leaves the stash join as well, dropped, since the
   quarantine keeps records (R17-3; see R18-7 in "Phase 2 needs"). A refusal that may be the reader's
-  (`recordDoesNotOpen`: a codec too old, a key squatted, R10-6 and R11-3; `recordContextMismatch`: a later schema) takes
+  (`recordDoesNotOpen`: a codec too old, a key squatted, R10-6 and R11-3; `laterSchemaVersion`) takes
   nothing out, nor does a copy that misfiled it (`wrongBand`). A build that does not carry the kind hands them on
   unread, as every entry of a kind it does not carry (departure 9), and an upgrade joins those that open; the rest stay,
   as below ("A version no reader can open").
@@ -1259,7 +1259,7 @@ still holds everything it held; that needs a design.
   the answer could change (departure 8: at every sync for a refusal of the reader's own, at a move of the token or the
   refusal epoch otherwise, R20-1), and **once the carrier is revoked before then it is lost** from every device that did
   not join it: R7-2's outcome, reached through the share. Stale entries need no lasting failure. The common trigger is
-  an honest schema-version skew: a device whose items this device cannot read yet (`recordContextMismatch`) has every
+  an honest schema-version skew: a device whose items this device cannot read yet (`laterSchemaVersion`) has every
   version it writes meanwhile kept aside, one entry each, and after this device upgrades only the current version is
   joined; the superseded ones stay for good (`schemaSkewLeavesSupersededVersions`). A few days' skew can fill a
   carrier's share; the loss then needs one merge of that carrier's later version to fail here, and the carrier's

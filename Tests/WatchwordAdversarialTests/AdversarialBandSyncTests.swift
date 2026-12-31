@@ -493,7 +493,8 @@ extension AdversarialBandSyncTests {
             var broken = existing
             broken.version = existing.version + 10
             broken.envelope = try await a.keyring.sealRecord(
-                [1, 2, 3], recordID: target, kind: .item, schemaVersion: BandTestClient.schemaVersions[.item]!,
+                [1, 2, 3], recordID: target, kind: .item,
+                schemaVersion: BandTestClient.schemaVersions[.item]!.upperBound,
                 vaultID: H.vault, version: broken.version
             ).envelope
             bad = broken
@@ -623,7 +624,7 @@ extension AdversarialBandSyncTests {
         let index = try await a.band(of: x)
         let w = try await H.id(inBand: index, of: a, using: &generator)
         let junk = try await a.keyring.sealRecord(
-            [1, 2, 3], recordID: x, kind: .item, schemaVersion: BandTestClient.schemaVersions[.item]!,
+            [1, 2, 3], recordID: x, kind: .item, schemaVersion: BandTestClient.schemaVersions[.item]!.upperBound,
             vaultID: H.vault, version: version)
         let band = try await a.signedBand(
             index: index, counter: 900, records: [BandRecord(key: junk.key, row: junk, erasure: nil)])

@@ -241,7 +241,7 @@ struct BandPassedOverTests {
         planted.quarantine.insert(QuarantinedRecord(record: goodRecord, carriedBy: H.randomID(using: &ids)))
         await a.stateStore.tamper(vaultID: H.vault, planted)
         var schemas = BandTestClient.schemaVersions
-        schemas[.scanStatus] = 1
+        schemas[.scanStatus] = 1...1
         let upgraded = BandSyncEngine(
             vaultID: H.vault, deviceID: a.deviceID, store: a.store, stateStore: a.stateStore, transport: household.base,
             keyring: a.keyring, merger: StatusJoinMerger(keyring: a.keyring),
@@ -414,7 +414,7 @@ struct BandPassedOverTests {
         try await Self.write([lower, higher], by: c, counter: 2, in: household)
         #expect(try await a.sync().passedOver == 2)
         var schemas = BandTestClient.schemaVersions
-        schemas[.scanStatus] = 1
+        schemas[.scanStatus] = 1...1
         let upgraded = BandSyncEngine(
             vaultID: H.vault, deviceID: a.deviceID, store: a.store, stateStore: a.stateStore, transport: household.base,
             keyring: a.keyring, merger: StatusJoinMerger(keyring: a.keyring),

@@ -535,6 +535,8 @@ VaultSession", the screen models in "Screen models: sharing", and the adversaria
   closed on all of them, and nothing ends that: no marker is retired. A retirement the person chooses, signed by the
   account and a device registered now, with the joined chain forgotten on the device that joined it, is the design;
   it is the owner's to decide.
+- Before sharing ships: telling the person who removes or demotes a member that changes of theirs wait for an update of
+  Watchword and will take effect after it, a permanent deletion included (`02-architecture.md` §7.5).
 - Settling a contested member registry with a vault sharing code session (owner decision, open). Z11 removed the
   twelve-digit member-devices code and left `membersWithDisagreeingDevices` reported with nothing that settles it,
   pointing at ADR 0010's session, whose transcript could cover the member's registry tip. With this branch merged the

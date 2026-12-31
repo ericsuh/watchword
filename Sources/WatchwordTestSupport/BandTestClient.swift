@@ -14,7 +14,7 @@ import WatchwordSync
 /// merges of the records it names fail (review Info K: what makes a version be carried beside), and `configure` sets
 /// the engine's bounds (a small band or stash).
 public actor BandTestClient {
-    public static let schemaVersions: [EnvelopeKind: UInt64] = [.item: ItemCodec.schemaVersion]
+    public static let schemaVersions: [EnvelopeKind: ClosedRange<UInt64>] = [.item: ItemCodec.schemaVersions]
 
     public nonisolated let deviceID: UUID
     public nonisolated let vaultID: UUID
@@ -76,7 +76,7 @@ public actor BandTestClient {
         configure: (inout BandSyncConfiguration) -> Void
     ) -> BandSyncEngine {
         var schemas = schemaVersions
-        schemas[.scanStatus] = 1
+        schemas[.scanStatus] = 1...1
         var configuration = BandSyncConfiguration(schemaVersions: schemas, bandCount: bandCount)
         configure(&configuration)
         return BandSyncEngine(

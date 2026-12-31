@@ -1686,6 +1686,8 @@ struct VaultMetadataMerger: RecordMerger {
             if chosen == current, !(RecordStamp(local) < RecordStamp(remote)) { return .keepLocal }
         } catch SyncKeyringError.locked {
             throw SyncKeyringError.locked
+        } catch let error as EnvelopeError where error.isLaterSchemaVersion {
+            throw error
         } catch {
             // A local row that does not open is damage, not a version: the remote one replaces it.
         }

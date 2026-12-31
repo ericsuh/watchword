@@ -19,6 +19,15 @@ public enum SegmentAdmission: Sendable, Hashable {
     case wait
 }
 
+/// Why nothing is known of what a segment carries, though its signatures were checked.
+public enum UnreadSegment: Sendable, Hashable {
+    /// It is sealed under a key this device does not hold.
+    case keyNotHeld
+    /// It opened, and holds something only a newer version of the app reads (`SyncRejectionReason.requiresNewerVersion`):
+    /// it stays here for that version, which will read it.
+    case laterVersion
+}
+
 /// Which writes count in a vault several accounts write to: the integration side of a shared vault's write cut
 /// (docs/02-architecture.md §8.7, review finding S28). Production: `VaultSession`'s sync adapter, which answers from
 /// the vault's membership ledger, the members' device registries and an index of what each device's stream carried;
@@ -41,12 +50,14 @@ public protocol WriteJudge: Sendable {
         segment location: SyncObjectLocation, signature: [UInt8], envelope: [UInt8], entries: [SyncEntry]
     ) async throws
 
-    /// Called instead of `record` with a segment of the pass that carries its signatures and does not open here,
-    /// because it is sealed under a key this device does not hold: its name, its bytes and its signer are known
-    /// without the key. A judge that names a stream's account by its first segment, or binds a write cut to the
-    /// run of a stream's objects, needs them from every device alike, whichever keys each holds (review finding
-    /// Z51). The same segment may be given to `record` later, once it opens.
-    func recordUnopened(segment location: SyncObjectLocation, signature: [UInt8], envelope: [UInt8]) async throws
+    /// Called instead of `record` with a segment of the pass that carries its signatures and cannot be read here,
+    /// for the reason given: its name, its bytes and its signer are known all the same. A judge that binds a write cut
+    /// to the run of a stream's objects needs them from every device alike, whichever keys each holds and whichever
+    /// version of the app it runs (review finding Z51). The same segment may be given to `record` later, once it is
+    /// read.
+    func recordUnread(
+        segment location: SyncObjectLocation, signature: [UInt8], envelope: [UInt8], because reason: UnreadSegment
+    ) async throws
 
     /// Called with each snapshot of the pass that opened and validated, before any of its entries is judged: its
     /// coverage vector, the segments of each stream it says it merged. A judge that keeps a whole log reads snapshots
@@ -55,7 +66,8 @@ public protocol WriteJudge: Sendable {
     func recordSnapshot(_ location: SyncObjectLocation, covering vector: [UUID: UInt64]) async throws
 
     /// Whether the entries of this segment count. Asked in stream order, after `record` has seen every segment of
-    /// the pass.
+    /// the pass, and of a segment that waits for a newer version of the app too: one that does not count waits for
+    /// nothing.
     func admitsSegment(_ location: SyncObjectLocation, signature: [UInt8], envelope: [UInt8]) async throws
         -> SegmentAdmission
 
@@ -82,11 +94,10 @@ public protocol WriteJudge: Sendable {
 }
 
 extension WriteJudge {
-    /// A judge that keeps nothing by stream has nothing to note of a segment it cannot open.
-    public func recordUnopened(segment location: SyncObjectLocation, signature: [UInt8], envelope: [UInt8])
-        async throws
-    {
-    }
+    /// A judge that keeps nothing by stream has nothing to note of a segment it cannot read.
+    public func recordUnread(
+        segment location: SyncObjectLocation, signature: [UInt8], envelope: [UInt8], because reason: UnreadSegment
+    ) async throws {}
 
     /// A judge that keeps nothing by stream has nothing to note of a snapshot.
     public func recordSnapshot(_ location: SyncObjectLocation, covering vector: [UUID: UInt64]) async throws {}

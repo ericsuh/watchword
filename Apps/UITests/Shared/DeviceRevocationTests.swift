@@ -1,10 +1,11 @@
 import XCTest
 
-/// Milestone 3 UI test, run on iOS and macOS (docs/04-test-plan.md §5), in one launch to keep the iOS job short: a
-/// password changed on the other device is announced after a sync and refuses the old password here, with the way out
+/// Milestone 3 UI tests, run on iOS and macOS (docs/04-test-plan.md §5), each in one launch to keep the iOS job short:
+/// a password changed on the other device is announced after a sync and refuses the old password here, with the way out
 /// shown (PRD F10.1); the person takes the way out, then removes that device from the Devices screen with a password of
-/// their own (F10.2, docs/02-architecture.md §7.8), which is the one that opens the vault afterwards. The other device
-/// is `UITestPeer`, enrolled over the shared in-memory transport.
+/// their own (F10.2, docs/02-architecture.md §7.8), which is the one that opens the vault afterwards; and the question
+/// before a device is removed whose changes wait here for an update. The other device is `UITestPeer`, enrolled over
+/// the shared in-memory transport.
 final class DeviceRevocationTests: XCTestCase {
     static let newPassword = "a password chosen on revoking"
 
@@ -63,6 +64,62 @@ final class DeviceRevocationTests: XCTestCase {
         app.closeSettings()
         step("the new password")
         app.lockAndUnlock(password: Self.newPassword)
+    }
+
+    /// Changes made on the other device wait here for an update of Watchword: removing it asks first, naming the vault
+    /// (docs/02-architecture.md §7.8). Cancel removes nothing and leaves the form open; Remove Now removes the device.
+    /// This device launches as one that has not been updated.
+    @MainActor
+    func testRemovingADeviceWhoseChangesWaitForAnUpdateAsksFirst() throws {
+        step("launch")
+        let app = XCUIApplication.launchedWithAccount(arguments: ["--uitest", "--uitest-older-build"])
+        app.addItem(title: "Library")
+        app.openSettings()
+        app.syncNow()
+        step("a change made elsewhere waits")
+        // The launch's first peer hook also enrols the other device and syncs it twice.
+        app.runPeerHook(AccessibilityID.Debug.peerRename, expecting: "Renamed", finishWithin: 30)
+        app.syncNow(expecting: "waiting for an update")
+        app.waitForText("Update Watchword", in: AccessibilityID.Settings.syncNotice, timeout: 5)
+
+        step("asked, and cancelled")
+        app.openScreen(AccessibilityID.Settings.devices)
+        let other = UITestNames.otherDevice
+        app.tap(AccessibilityID.Devices.revoke(other), at: .either)
+        sendRemoval(in: app)
+        let question = app.staticTexts.matching(
+            NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", "in “Personal” are", "in “Personal” are")
+        ).firstMatch
+        XCTAssertTrue(question.appears(within: 20), app.debugDescription)
+        // The form behind the question has a Cancel of its own, with its identifier.
+        let cancel = app.buttons.matching(
+            NSPredicate(format: "label == %@ AND identifier != %@", "Cancel", AccessibilityID.Devices.cancel)
+        ).firstMatch
+        XCTAssertTrue(cancel.appears(within: 10), app.debugDescription)
+        cancel.click()
+        XCTAssertTrue(question.disappears(within: 10), "the question is still there")
+        XCTAssertTrue(app.buttons[AccessibilityID.Devices.confirm].isPresent, "the form was closed")
+        XCTAssertFalse(app.element(AccessibilityID.Devices.notice).isPresent, "removed all the same")
+
+        step("asked again, and removed")
+        sendRemoval(in: app)
+        XCTAssertTrue(question.appears(within: 20), app.debugDescription)
+        app.confirm("Remove Now")
+        app.waitForText("was removed", in: AccessibilityID.Devices.notice)
+        XCTAssertTrue(app.buttons[AccessibilityID.Devices.confirm].disappears(within: 5), "still open")
+        XCTAssertFalse(app.element(AccessibilityID.Devices.revoke(other)).isPresent, "a removed device offered again")
+    }
+
+    /// Fills in the form's three passwords and presses its Remove.
+    @MainActor
+    private func sendRemoval(in app: XCUIApplication) {
+        for (text, field) in [
+            (OnboardingAndUnlockTests.password, AccessibilityID.Devices.current),
+            (Self.newPassword, AccessibilityID.Devices.new), (Self.newPassword, AccessibilityID.Devices.confirmation),
+        ] {
+            app.enter(text, into: field, as: .secureTextField, at: .either)
+        }
+        app.tap(AccessibilityID.Devices.confirm, at: .outsideForm)
     }
 }
 

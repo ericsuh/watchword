@@ -66,6 +66,8 @@ public struct VaultMetadata: Codable, Hashable, Sendable {
 
 public enum VaultMetadataCodec {
     public static let schemaVersion: UInt64 = 1
+    /// The versions this build reads (`SyncConfiguration.schemaVersions`); it writes `schemaVersion`.
+    public static let schemaVersions: ClosedRange<UInt64> = 1...schemaVersion
     public static let maximumPayloadLength = 16 << 10
     public static let maximumNameLength = 256
 
@@ -314,8 +316,8 @@ extension VaultSession {
             throw VaultError.recordMismatch(row.recordID)
         }
         let vaultKey = try Self.vaultKey(opening: row, keys: keys)
-        let plaintext = try RecordCipher.open(
-            row.envelope, context: Self.metadataContext(row), key: vaultKey.key,
+        let plaintext = try Self.openRow(
+            row, context: Self.metadataContext(row), key: vaultKey.key,
             maximumLength: VaultMetadataCodec.maximumPayloadLength + 4096)
         defer { plaintext.zeroise() }
         // A vault's name: private, but not key material.
@@ -459,7 +461,15 @@ extension VaultSession {
         let vaultKey = try await writableVaultKey(id, keys: keys, account: account)
         try checkSharedRename(id, account: account)
         _ = try requireKeys(since: epoch)
-        let previous = existing.flatMap { try? openMetadata($0, keys: keys) }
+        let previous: VaultMetadata?
+        do {
+            previous = try existing.map { try openMetadata($0, keys: keys) }
+        } catch let error as EnvelopeError where error.isLaterSchemaVersion {
+            // A newer version's description, not damage: nothing is written over it.
+            throw error
+        } catch {
+            previous = nil
+        }
         let revision = try nextRevision(in: id, above: existing, account: account)
         let metadata = VaultMetadata(
             vaultID: id, name: name,

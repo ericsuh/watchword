@@ -537,8 +537,17 @@ public struct SyncSummary: Hashable, Sendable {
         var parts: [String] = []
         if report.applied > 0 { parts.append("\(report.applied) change(s) received") }
         if report.pushedEntries > 0 { parts.append("\(report.pushedEntries) change(s) sent") }
-        if !report.rejected.isEmpty {
-            parts.append("\(report.rejected.count) object(s) failed verification and were ignored")
+        // Whole and signed, only written by a later version: nothing about it failed, and it is waited for, not ignored
+        // (§7.5; `SyncNotice.updateRequired` says what to do).
+        let waiting = report.rejected.count(where: \.reason.requiresNewerVersion)
+        if waiting > 0 {
+            parts.append("\(waiting) object(s) from a newer version of Watchword are waiting for an update")
+        } else if report.requiresNewerVersion {
+            // One this device had already fetched: no object of this sync was refused for it.
+            parts.append("changes from a newer version of Watchword are waiting for an update")
+        }
+        if report.rejected.count > waiting {
+            parts.append("\(report.rejected.count - waiting) object(s) failed verification and were ignored")
         }
         if !report.quarantined.isEmpty {
             parts.append("\(report.quarantined.count) implausible change(s) held for review")

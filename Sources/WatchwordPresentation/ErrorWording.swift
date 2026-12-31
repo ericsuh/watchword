@@ -1,5 +1,6 @@
 import Foundation
 import WatchwordCrypto
+import WatchwordEnvelope
 import WatchwordInterchange
 import WatchwordKit
 import WatchwordMatching
@@ -39,6 +40,8 @@ public enum ErrorWording {
         case ItemCodecError.payloadTooLarge:
             return "This item is full: with its history, it cannot hold more. Nothing was saved. Put what is new in "
                 + "another item."
+        case EnvelopeError.laterSchemaVersion:
+            return "This was saved by a newer version of Watchword. Update Watchword to open or change it."
         case RecordStoreError.versionConflict:
             return "This item changed since it was shown. Review it and try again."
         case is VaultStillOpening:
@@ -132,6 +135,9 @@ public enum ErrorWording {
             return "This device has been removed from your account. It can no longer sync."
         case .cannotRevokeThisDevice:
             return "This device cannot remove itself. Remove it from another device."
+        case .changesAwaitUpdate:
+            return "Changes made on that device are waiting for an update of Watchword. Update Watchword first to keep "
+                + "them."
         case .unknownDevice:
             return "That device is not part of your account any more."
         case .invalidVaultName:

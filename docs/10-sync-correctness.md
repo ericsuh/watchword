@@ -592,8 +592,8 @@ of them (S28).
 **Format.** `NoteLine.removedBy`, `ItemHistoryEntry.writtenBy` and the revision in `ItemDiscard` are new; records
 without them still decode, `discards` in its first form (one vector per group) included, and are read as above.
 Empty lists are not encoded, so lines that are shown and entries from old records cost no bytes. A device's stream
-index of an earlier format filed none of these values, so it is refused on load and rebuilt by a replay
-(`SharedStreamIndex` format 3).
+index of a format before 3 filed none of these values, so it is refused on load and rebuilt by a replay, as an index of
+any earlier format is (`SharedStreamIndex.formatVersion`, now 8, whose comment lists what each format changed).
 
 **A restore's carried work (review of round 12, Z191, Z192; review of round 13, Z197, Z198).** A store restored onto
 other hardware writes under a new device ID `n`, and what its old ID `o` wrote and never published must be published by

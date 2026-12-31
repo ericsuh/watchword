@@ -399,7 +399,7 @@ extension BandHousehold {
         let store = InMemoryRecordStore()
         let keyring = FakeSyncKeyring(deviceID: id, keys: keys)
         var schemas = BandTestClient.schemaVersions
-        schemas[.scanStatus] = 1
+        schemas[.scanStatus] = 1...1
         let engine = BandSyncEngine(
             vaultID: Self.vault, deviceID: id, store: store, stateStore: InMemoryBandStateStore(), transport: base,
             keyring: keyring, merger: StatusJoinMerger(keyring: keyring),

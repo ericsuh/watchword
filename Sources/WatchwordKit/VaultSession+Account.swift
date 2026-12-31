@@ -75,6 +75,38 @@ public enum RevocationPasswordChoice: Sendable, Hashable {
     case change(current: String, new: String)
 }
 
+/// The vaults where changes one device of the account made wait on this one for a newer version of the app, unread
+/// (docs/02-architecture.md §7.5, §7.8), as `VaultError.changesAwaitUpdate` names them. Only the session makes one.
+/// Given back to `revokeDevice`, it is the person's yes: all the device has waiting in those vaults may be dropped,
+/// whatever arrives there later, since it would sit behind what waits already.
+///
+/// So nothing the device publishes there asks again. Changes in another vault, or in one that could not be checked
+/// before, ask once more, and that second yes is for every vault (`isFollowUp`). So a removal asks at most twice,
+/// however many vaults the device made for it to ask about.
+public struct ChangesAwaitingUpdate: Hashable, Sendable {
+    public let deviceID: UUID
+    /// Where changes wait that the person has not been asked about yet.
+    public let vaults: Set<UUID>
+    /// Where it could not be read just now whether any do.
+    public let uncheckedVaults: Set<UUID>
+    /// Asked once more, after a yes to less: a yes to this one is for every vault, named or not.
+    public let isFollowUp: Bool
+
+    /// The question still to be asked before `deviceID` is removed, `nil` for none: the vaults of `waiting` and of
+    /// `unchecked` that `confirmed` does not answer for. A yes about another device answers for nothing.
+    init?(
+        deviceID: UUID, waiting: Set<UUID>, unchecked: Set<UUID>, after confirmed: ChangesAwaitingUpdate?
+    ) {
+        let earlier = confirmed.flatMap { $0.deviceID == deviceID ? $0 : nil }
+        if let earlier, earlier.isFollowUp { return nil }
+        self.deviceID = deviceID
+        isFollowUp = earlier != nil
+        vaults = waiting.subtracting(earlier?.vaults ?? [])
+        uncheckedVaults = unchecked.subtracting(earlier?.vaults ?? []).subtracting(earlier?.uncheckedVaults ?? [])
+        guard !vaults.isEmpty || !uncheckedVaults.isEmpty else { return nil }
+    }
+}
+
 /// What this device trusts of the registry, kept in the Keychain (`KeychainItem.deviceRegistryAnchor`).
 ///
 /// `"WWRA3" ‖ genesis 32 ‖ credential 32 ‖ generation u64 ‖ headCount u16 ‖ heads ‖ pendingCount u8 ‖ pending ‖
@@ -1586,21 +1618,69 @@ extension VaultSession {
     /// What it does not do: take back what the device already holds. A device that was unlocked by someone else
     /// knows the account key and every vault key it had; `.change` stops it registering a new device, but reading
     /// what it can still reach ends only when it loses access to the sync store and the vault keys are rotated.
-    public func revokeDevice(_ deviceID: UUID, password: RevocationPasswordChoice) async throws {
+    ///
+    /// Changes the device made that wait here for a newer version of the app (§7.5) are dropped with its other objects,
+    /// and this device can hand on nothing it has not read. So while there are any, this throws
+    /// `VaultError.changesAwaitUpdate`, naming the vaults, and `losing` takes back what it carried once the person has
+    /// been told and removes the device all the same (PRD F7.7). That answers for those vaults, whatever the device
+    /// sends there meanwhile: another vault asks once more, and the second yes is for all of them.
+    public func revokeDevice(
+        _ deviceID: UUID, password: RevocationPasswordChoice, losing confirmed: ChangesAwaitingUpdate? = nil
+    ) async throws {
         guard let account = try await loadAccount() else { throw VaultError.noAccount }
         guard deviceID != account.deviceID else { throw VaultError.cannotRevokeThisDevice }
         _ = try requireKeys()
         guard try await registry(account).state.devices[deviceID] != nil else {
             throw VaultError.unknownDevice(deviceID)
         }
+        // Before a password is derived, so that the question comes first; asked again before the commit.
+        try await checkNothingAwaitsUpdate(from: deviceID, but: confirmed, account: account)
         // A vault deletion the device made, which this device has checked, must outlive the device's standing.
         try await adoptVerifiedDeletions(account: account)
         switch password {
         case .keepPassword(let current):
-            try await rotateCredentials(current: current, new: nil, revoking: deviceID)
+            try await rotateCredentials(current: current, new: nil, revoking: deviceID, losing: confirmed)
         case .change(let current, let new):
-            try await rotateCredentials(current: current, new: new, revoking: deviceID)
+            try await rotateCredentials(current: current, new: new, revoking: deviceID, losing: confirmed)
         }
+    }
+
+    /// Refuses (`changesAwaitUpdate`) while changes `deviceID` made wait here for a newer version of the app in a vault
+    /// that `confirmed` does not answer for.
+    func checkNothingAwaitsUpdate(
+        from deviceID: UUID, but confirmed: ChangesAwaitingUpdate?, account: AccountRecord
+    ) async throws {
+        guard let syncSettings else { return }
+        let directory = Set(try await vaultDirectory(account).keys)
+        var waiting: Set<UUID> = []
+        var unchecked: Set<UUID> = []
+        for vaultID in directory {
+            let engine = stageReader(of: vaultID, account: account, syncSettings)
+            do {
+                if try await engine.holdsWorkForNewerVersion(from: deviceID) { waiting.insert(vaultID) }
+            } catch SyncKeyringError.locked {
+                throw VaultError.locked
+            } catch {
+                // What cannot be read cannot be ruled out, nor may it keep a stolen device from being removed.
+                unchecked.insert(vaultID)
+            }
+        }
+        if let question = ChangesAwaitingUpdate(
+            deviceID: deviceID, waiting: waiting, unchecked: unchecked, after: confirmed)
+        {
+            throw VaultError.changesAwaitUpdate(question)
+        }
+    }
+
+    /// An engine for one vault that is only asked what waits in its staging area (`holdsWorkForNewerVersion`,
+    /// `waitsForNewerVersion`). Built here and not with `sharedEngineOptions`, which starts a replay's notes over.
+    func stageReader(of vaultID: UUID, account: AccountRecord, _ settings: SyncSettings) -> SyncEngine {
+        let adapter = VaultSyncAdapter(session: self)
+        return SyncEngine(
+            vaultID: vaultID, deviceID: account.deviceID, store: store, syncState: settings.state,
+            transport: settings.transport, keyring: adapter,
+            merger: ItemRecordMerger(sealer: adapter, deviceID: account.deviceID),
+            configuration: settings.configuration, judge: nil)
     }
 
     // MARK: - Enrolment of a new device (PRD F5.2, F10.2)

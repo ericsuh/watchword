@@ -80,7 +80,7 @@ struct LongRunningVaultSimulationTests {
         let initialDevices = TestEnvironment.iterations(standard: 3, long: 4)
         let server = SimulatedServer(seed: seed, maximumVisibilityDelay: 3, duplicateListings: true)
         var settings = SyncConfiguration(schemaVersions: [
-            .item: ItemCodec.schemaVersion, .vaultMetadata: VaultMetadataCodec.schemaVersion,
+            .item: ItemCodec.schemaVersions, .vaultMetadata: VaultMetadataCodec.schemaVersions,
         ])
         settings.snapshotThreshold = 6
         let configuration = settings

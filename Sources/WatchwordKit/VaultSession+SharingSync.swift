@@ -795,7 +795,7 @@ extension VaultSession {
 
     func judgeRecord(
         segment location: SyncObjectLocation, signature: [UInt8], envelope: [UInt8], entries: [SyncEntry],
-        opened: Bool = true
+        reading: SharedStreamIndex.Reading = .read
     ) async {
         guard location.kind == .segment, sharing.vaults[location.vaultID] != nil,
             let account = try? await loadAccount()
@@ -803,7 +803,7 @@ extension VaultSession {
         let ownView = try? await registry(account)
         // Not recorded while locked: a segment is recorded once, so it must be recorded with its values. A lock that
         // landed during the suspensions above stops the merge too, and the next sync records it. One recorded
-        // unopened (it was sealed under a key not held then) is recorded again when it opens.
+        // unread (sealed under a key not held then, or waiting for a newer version) is recorded again once it is read.
         //
         // Every segment that verifies in a device's stream is signed by the account the device's ID commits to (Z157),
         // so a stream holds one account's segments and nobody else's. A segment of an account whose work cannot count
@@ -815,7 +815,7 @@ extension VaultSession {
             let signer = signingAccount(signature, over: envelope, at: location, ownView: ownView, account: account),
             var vault = sharing.vaults[location.vaultID],
             Self.mayHaveWritten(signer, in: vault.ledger),
-            vault.index.segment(device: location.author, sequence: location.number).map({ !$0.opened && opened })
+            vault.index.segment(device: location.author, sequence: location.number).map({ $0.reading < reading })
                 ?? true
         else { return }
         // The values this segment carried that its stream had not carried before, for the work of the device their
@@ -837,7 +837,7 @@ extension VaultSession {
             segment: SharedStreamIndex.Segment(
                 digest: SharedStreamIndex.digest(name: location.name, envelope: envelope), account: signer,
                 entries: entries.map { VersionKey(recordID: $0.recordID, kind: $0.kind.rawValue, version: $0.version) },
-                values: values, opened: opened,
+                values: values, reading: reading,
                 descriptions: entries.compactMap {
                     $0.kind == .vaultMetadata ? $0.envelope.map(SharedStreamIndex.descriptionDigest) : nil
                 }))
@@ -863,7 +863,11 @@ extension VaultSession {
         {
             requestReplay(location.vaultID)
         }
-        if vault.index.awaiting.contains(location.author) { requestReplay(location.vaultID) }
+        // Not one that waits for a newer version: nothing it carries is known, so it supplies nothing that is awaited,
+        // and once it is read it is recorded again. (The cuts above ask by the segment's place alone.)
+        if reading != .laterVersion, vault.index.awaiting.contains(location.author) {
+            requestReplay(location.vaultID)
+        }
         // This device's own deletion, made on a copy that held a late write before it was shown the record that ended
         // the writer's permission, and published since: it erased here what the summary claimed, and a replay, which
         // holds it aside (S45), puts back what it should not have erased.
@@ -1445,10 +1449,10 @@ extension VaultSession {
     }
 
     /// Whether the stream's own first segment is segment 1, here, and sealed under a key this device does not hold:
-    /// what it carried cannot be checked (S42).
+    /// what it carried cannot be checked (S42). Not one that waits for a newer version of the app, which will be read.
     static func firstSegmentUnopened(_ device: UUID, in vault: SharedVault) -> Bool {
         guard vault.index.firstSequence(ofStream: device) == 1 else { return false }
-        return vault.index.segment(device: device, sequence: 1)?.opened == false
+        return vault.index.segment(device: device, sequence: 1)?.reading == .keyNotHeld
     }
 
     /// The attributable values of a stored version, as the index files them: an item's (`ItemMerge.attributedValues`),
@@ -1809,7 +1813,8 @@ extension VaultSession {
 
     /// The cut for `accountID`, taken now from what this device has merged of each of that account's devices'
     /// streams: the furthest sequence through which it holds every segment, and the chain of their digests (§8.8:
-    /// bound to objects, not positions). Take it after a sync, so it holds as much of their work as this device can.
+    /// bound to objects, not positions). Take it after a sync, so it holds as much of their work as this device can:
+    /// what waits here for a newer version of the app included (`SharedStreamIndex.cutReach`).
     func takeWriteCut(of accountID: UUID, in vaultID: UUID) async throws -> WriteCut {
         // The state this session signed (Z20): the cut is signed, so a planted `merged` must not widen it.
         guard let syncState else { throw SharedVaultError.syncNotConfigured }
@@ -1817,11 +1822,32 @@ extension VaultSession {
         let vault = try sharedVault(vaultID)
         var positions: [UUID: SyncWriteCut.Position] = [:]
         for device in vault.index.devices(signedBy: accountID) {
-            let sequence = vault.index.contiguous(device: device, upTo: state.merged[device] ?? 0)
+            let merged = state.merged[device] ?? 0
+            var readableNextWaits = false
+            if merged < .max, vault.index.segment(device: device, sequence: merged + 1)?.reading == .read {
+                readableNextWaits = try await waitsForUpdate(segment: merged + 1, of: device, in: vaultID)
+            }
+            let sequence = vault.index.cutReach(
+                device: device, merged: merged, readableNextWaits: readableNextWaits)
             guard sequence > 0, let chain = vault.index.chain(device: device, through: sequence) else { continue }
             positions[device] = SyncWriteCut.Position(sequence: sequence, chain: chain)
         }
         return try SyncWriteCut(positions: positions).encoded()
+    }
+
+    /// Whether `device`'s stream waits at this segment for a newer version of the app: asked of the staging area and
+    /// the store, since the index files a readable one as read.
+    private func waitsForUpdate(segment sequence: UInt64, of device: UUID, in vaultID: UUID) async throws -> Bool {
+        guard let syncSettings, let account = try await loadAccount() else { return false }
+        // Verifying a segment takes a registry it cannot read for one that vouches for nobody (`syncVerify`), and one
+        // that vouches for nobody waits for nothing: a cut would end here, short, and be signed.
+        _ = try await registry(account)
+        do {
+            return try await stageReader(of: vaultID, account: account, syncSettings)
+                .waitsForNewerVersion(segment: sequence, of: device)
+        } catch SyncKeyringError.locked {
+            throw VaultError.locked
+        }
     }
 }
 
@@ -1836,9 +1862,16 @@ extension VaultSyncAdapter: WriteJudge {
         await session.judgeRecordSnapshot(location, covering: vector)
     }
 
-    func recordUnopened(segment location: SyncObjectLocation, signature: [UInt8], envelope: [UInt8]) async throws {
+    func recordUnread(
+        segment location: SyncObjectLocation, signature: [UInt8], envelope: [UInt8], because reason: UnreadSegment
+    ) async throws {
+        let reading: SharedStreamIndex.Reading =
+            switch reason {
+            case .keyNotHeld: .keyNotHeld
+            case .laterVersion: .laterVersion
+            }
         await session.judgeRecord(
-            segment: location, signature: signature, envelope: envelope, entries: [], opened: false)
+            segment: location, signature: signature, envelope: envelope, entries: [], reading: reading)
     }
 
     func admitsSegment(_ location: SyncObjectLocation, signature: [UInt8], envelope: [UInt8]) async throws

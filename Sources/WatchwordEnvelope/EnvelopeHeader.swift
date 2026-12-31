@@ -79,10 +79,19 @@ public enum EnvelopeError: Error, Equatable, Sendable {
     /// The embedded authenticated data differs from the context re-derived from the storage location: the record was
     /// moved, relabelled, replayed as a newer version, or downgraded (SEC2).
     case contextMismatch
+    /// The embedded authenticated data is the expected context in everything but its schema version, which is above
+    /// every version the caller reads: a later version's record, not a damaged one (docs/02-architecture.md §7.5).
+    case laterSchemaVersion(UInt64)
     /// Shorter than an AEAD tag, so it cannot be a ciphertext.
     case ciphertextTooShort(Int)
     /// Larger than `Envelope.maximumLength`; rejected before any copy (SEC9).
     case tooLarge(Int)
+
+    /// Whether this is a newer version's record (`laterSchemaVersion`): the one failure here that is not damage.
+    public var isLaterSchemaVersion: Bool {
+        if case .laterSchemaVersion = self { return true }
+        return false
+    }
 }
 
 /// The authenticated, unencrypted prefix of every record (architecture §5).

@@ -3,9 +3,10 @@ import WatchwordEnvelope
 import WatchwordStore
 
 public struct SyncConfiguration: Sendable {
-    /// The record kinds sync carries, and the schema version each record's envelope must claim (`ItemCodec.schemaVersion`
-    /// for items). Entries of any other kind are refused when a payload is parsed.
-    public var schemaVersions: [EnvelopeKind: UInt64]
+    /// The record kinds sync carries, and the schema versions this build reads of each (`ItemCodec.schemaVersions` for
+    /// items), one of which each record's envelope must claim. A record of a later version stops its stream, as an
+    /// entry of a critical kind this build does not know does (`SyncRejectionReason.laterSchemaVersion`, §7.5).
+    public var schemaVersions: [EnvelopeKind: ClosedRange<UInt64>]
     public var maximumEntriesPerSegment = 256
     /// Segments are split well below the envelope cap, so one large edit cannot make a segment unwritable.
     public var maximumSegmentPayloadLength = 8 << 20
@@ -66,7 +67,7 @@ public struct SyncConfiguration: Sendable {
     public var maximumQuarantinedEntriesPerAuthor = 512
     public var maximumQuarantinedBytesPerAuthor = 16 << 20
 
-    public init(schemaVersions: [EnvelopeKind: UInt64]) {
+    public init(schemaVersions: [EnvelopeKind: ClosedRange<UInt64>]) {
         self.schemaVersions = schemaVersions
     }
 
@@ -96,6 +97,10 @@ public enum SyncRejectionReason: Sendable, Equatable {
     /// A record's envelope claims another record, vault, kind, key or version than the entry carrying it: a record
     /// swap or relabel inside a validly signed segment.
     case recordContextMismatch(UUID)
+    /// A record is what its entry names in everything but its schema version, which is above every version this build
+    /// reads for its kind (`SyncConfiguration.schemaVersions`): a later version of the app wrote it. The claim is its
+    /// writer's, inside a segment that verified.
+    case laterSchemaVersion(UUID)
     /// The merger could not merge the remote version (it does not open, or opens to another item).
     case mergeFailed(UUID)
     /// The merger returned a result the engine must not store.
@@ -104,6 +109,16 @@ public enum SyncRejectionReason: Sendable, Equatable {
     /// name says, or is not signed by the account key and a registered device (docs/02-architecture.md §7.7).
     case accountObjectRefused
     case other(String)
+
+    /// Whether the object is whole and signed, and only this build cannot read it: an entry of a critical kind it does
+    /// not know (ADR 0009), or a record of a later schema version. It waits for an update of the app, staged; nothing
+    /// about it failed verification.
+    public var requiresNewerVersion: Bool {
+        switch self {
+        case .format(.unsupportedRecordKind), .laterSchemaVersion: return true
+        default: return false
+        }
+    }
 }
 
 public struct SyncRejection: Sendable, Equatable {
@@ -188,7 +203,8 @@ public struct SyncReport: Sendable, Equatable {
     /// counted as erasures here, published by a later sync.
     public var deletionsDeferred = 0
     /// A stream stopped at an object that carries an entry of a critical record kind this version does not know
-    /// (`SyncFormatError.unsupportedRecordKind`, ADR 0009). Nothing past it is merged and nothing in it is skipped;
+    /// (`SyncFormatError.unsupportedRecordKind`, ADR 0009), or a record of a later schema version than it reads
+    /// (`SyncRejectionReason.laterSchemaVersion`). Nothing past it is merged and nothing in it is skipped;
     /// the object stays staged, and the app must be updated to go on. Shown as "update the app".
     public var requiresNewerVersion = false
     /// Entries of ignorable record kinds this version does not know, newly kept aside (ADR 0009); the streams
@@ -683,9 +699,8 @@ public actor SyncEngine {
         }
         var entries: [SyncEntry] = []
         for staged in segments {
-            guard let payload = try? await open(staged), (try? validate(payload, at: staged.location)) != nil else {
-                continue
-            }
+            // One that waits for a newer version says which versions it carries all the same.
+            guard let payload = try? await openUnapplied(staged.object, at: staged.location) else { continue }
             entries += payload.entries.filter { keys.contains($0.key) && $0.device == staged.location.author }
         }
         return entries
@@ -1292,19 +1307,26 @@ public actor SyncEngine {
                 let payload: SyncPayload
                 do {
                     payload = try await open(object)
-                } catch SyncKeyringError.unknownKey {
-                    // Signed by a device the vault's members list (`open` checks that before it asks for the key)
-                    // and sealed under a key this device does not hold. Which object it is and whose keys signed it
-                    // need no key, and every device must agree on both: a stream's first segment says whose the
-                    // stream is, and a write cut's chain runs over every object of it (review finding Z51).
-                    try await judge.recordUnopened(
-                        segment: object.location, signature: object.object.signature,
-                        envelope: object.object.envelope)
-                    continue
+                    try validate(payload, at: object.location)
                 } catch {
+                    // Signed by a device the vault's members list (`open` checks that before it asks for the key),
+                    // and sealed under a key this device does not hold or holding what only a newer version reads.
+                    // Which object it is and whose keys signed it need neither, and every device must agree on both:
+                    // a write cut's chain runs over every object of a stream (review finding Z51), and a hole in it
+                    // takes out every write of the account whose role ended.
+                    let reason: UnreadSegment
+                    if case SyncKeyringError.unknownKey = error {
+                        reason = .keyNotHeld
+                    } else if Self.requiresNewerVersion(error) {
+                        reason = .laterVersion
+                    } else {
+                        continue
+                    }
+                    try await judge.recordUnread(
+                        segment: object.location, signature: object.object.signature,
+                        envelope: object.object.envelope, because: reason)
                     continue
                 }
-                guard (try? validate(payload, at: object.location)) != nil else { continue }
                 try await judge.record(
                     segment: object.location, signature: object.object.signature,
                     envelope: object.object.envelope, entries: payload.entries)
@@ -1389,12 +1411,13 @@ public actor SyncEngine {
                 if sequence < next {
                     // A position already merged. Copies found under it since are applied late, as a stale
                     // snapshot's entries are; anything else staged below the stream's position is spent.
+                    var waitsForNewerVersion = false
                     if object.copies > 0, judge == nil {
-                        try await applyLate(
+                        waitsForNewerVersion = try await applyLate(
                             object, pending: pending, reconciling: reconciling, state: &state, highWater: &highWater,
                             report: &report)
                     }
-                    try await syncState.unstage([object.location])
+                    if !waitsForNewerVersion { try await syncState.unstage([object.location]) }
                     continue
                 }
                 if sequence > next {
@@ -1406,12 +1429,8 @@ public actor SyncEngine {
                 do {
                     // Every copy of the position that verified, each checked and opened before any entry of any is
                     // applied: the position is passed whole or not at all.
-                    let copies = try await openCopies(object)
+                    let (copies, admission) = try await openAdmitted(object)
                     let payload = copies[0].payload
-                    let admission =
-                        try await judge?.admitsSegment(
-                            object.location, signature: object.object.signature, envelope: object.object.envelope)
-                        ?? .apply
                     switch admission {
                     case .apply:
                         break
@@ -1484,12 +1503,17 @@ public actor SyncEngine {
                         try await syncState.unstage([object.location])
                         continue
                     }
-                    report.rejected.append(SyncRejection(name: object.location.name, reason: Self.reason(error)))
                     let isCovered = sequence <= covered(author, state)
+                    // One that a merged snapshot covers and a newer version would read is neither refused nor waited
+                    // for: there is nothing to say of it.
+                    if !(isCovered && Self.requiresNewerVersion(error)) {
+                        report.rejected.append(SyncRejection(name: object.location.name, reason: Self.reason(error)))
+                    }
                     if Self.requiresNewerVersion(error), !isCovered {
-                        // A critical kind this version does not know (ADR 0009): the stream stops here and skips
-                        // nothing. The segment is complete and authentic, so it stays staged for the version that
-                        // can read it. (One a merged snapshot covers is passed below, as any refused segment is.)
+                        // A critical kind this version does not know (ADR 0009), or a record of a later schema version
+                        // than it reads: the stream stops here and skips nothing. The segment is complete and
+                        // authentic, so it stays staged for the version that can read it. (One a merged snapshot covers
+                        // is passed below, as any refused segment is.)
                         report.requiresNewerVersion = true
                     } else {
                         // Unstaged, so the next sync fetches it again: a partially visible file may since have
@@ -1576,15 +1600,89 @@ public actor SyncEngine {
 
     /// Checks and opens a staged object: kind and context before decryption, the signature again (staged objects sit
     /// in a local file an attacker may edit), then the AEAD, then the payload, whose own location must match.
-    private func open(_ object: SignedObject, at location: SyncObjectLocation) async throws -> SyncPayload {
+    private func open(
+        _ object: SignedObject, at location: SyncObjectLocation, refusingCriticalKinds: Bool = true
+    ) async throws -> SyncPayload {
         let header = try EnvelopeHeader.parse(object.envelope, expecting: location.envelopeKind).header
         let context = location.envelopeContext(keyID: header.keyID)
         _ = try Envelope.parse(object.envelope, expecting: context)
         try await keyring.verify(object.signature, over: object.envelope, at: location)
         let plaintext = try await keyring.open(object.envelope, context: context)
-        let payload = try SyncPayload.parse(plaintext, allowedKinds: Set(configuration.schemaVersions.keys))
+        let payload = try SyncPayload.parse(
+            plaintext, allowedKinds: Set(configuration.schemaVersions.keys),
+            refusingCriticalKinds: refusingCriticalKinds)
         guard payload.location == location else { throw Rejection(reason: .locationMismatch) }
         return payload
+    }
+
+    /// Opens a staged object of which nothing is to be applied, although it waits for a newer version of the app:
+    /// everything `open` and `validate` check, but for what makes it wait. Entries of a critical kind this build does
+    /// not know are among `unknownEntries`, and a record of a later schema version is among `entries`, unread.
+    private func openUnapplied(_ object: SignedObject, at location: SyncObjectLocation) async throws -> SyncPayload {
+        let payload = try await open(object, at: location, refusingCriticalKinds: false)
+        do {
+            try validate(payload, at: location)
+        } catch let error where Self.requiresNewerVersion(error) {}
+        return payload
+    }
+
+    /// A segment's copies, opened and checked (`openCopies`), and what the judge makes of the segment.
+    ///
+    /// One that waits for a newer version of the app is judged too: whose work it is, and where in its stream, needs
+    /// nothing of it read. If it does not count it waits for nothing, so that a member who may not write, or no longer
+    /// may, cannot ask every device for an update for good by claiming one; it is passed over, or held aside with
+    /// what this build knows of it. A kind it does not know is not kept, as an ignorable one of any segment held aside
+    /// is not: a shared vault's log keeps the object.
+    private func openAdmitted(_ object: StagedObject) async throws -> (
+        copies: [(object: SignedObject, payload: SyncPayload)], admission: SegmentAdmission
+    ) {
+        let copies: [(object: SignedObject, payload: SyncPayload)]
+        do {
+            copies = try await openCopies(object)
+        } catch let error where Self.requiresNewerVersion(error) {
+            let admission = try await judge?.admitsSegment(
+                object.location, signature: object.object.signature, envelope: object.object.envelope)
+            guard admission == .holdAside || admission == .passOver else { throw error }
+            return ([(object.object, try await openUnapplied(object.object, at: object.location))], admission!)
+        }
+        let admission = try await judge?.admitsSegment(
+            object.location, signature: object.object.signature, envelope: object.object.envelope)
+        return (copies, admission ?? .apply)
+    }
+
+    /// Whether an object of `author`'s in this vault that verified waits here for a newer version of the app: dropping
+    /// its stage would then lose what this device has received and nobody here has read, with whatever its stream holds
+    /// behind that (docs/02-architecture.md §7.8). Reads the stage and merges nothing. Throws where the stage cannot be
+    /// read or the vault is locked.
+    public func holdsWorkForNewerVersion(from author: UUID) async throws -> Bool {
+        for staged in try await syncState.staged(vaultID: vaultID) where staged.location.author == author {
+            if try await waitsForNewerVersion(staged) { return true }
+        }
+        return false
+    }
+
+    /// The same of one segment of `author`'s: whether it is what its stream waits at.
+    public func waitsForNewerVersion(segment sequence: UInt64, of author: UUID) async throws -> Bool {
+        for staged in try await syncState.staged(vaultID: vaultID)
+        where staged.location.kind == .segment && staged.location.author == author && staged.location.number == sequence
+        {
+            if try await waitsForNewerVersion(staged) { return true }
+        }
+        return false
+    }
+
+    private func waitsForNewerVersion(_ staged: StagedObject) async throws -> Bool {
+        do {
+            for entry in try await openCopies(staged).flatMap(\.payload.entries) {
+                // Readable, and refused all the same where this device's own row of it is a newer version's.
+                if let row = try await store.record(entry.key), row.vaultID == vaultID { try checkNotLater(row) }
+            }
+            return false
+        } catch let error where Self.isFatal(error) {
+            throw error
+        } catch {
+            return Self.requiresNewerVersion(error)
+        }
     }
 
     /// `open` for a staged object's first copy (the only one, in a vault with a judge).
@@ -1615,11 +1713,13 @@ public actor SyncEngine {
     /// Applies the copies staged under a name whose position is already merged: every entry of every copy, through
     /// the path of any entry, and nothing else — the stream's position and its acknowledgement stay as they are. The
     /// same as merging a stale snapshot: idempotent, and unable to displace what was written knowing more. A copy
-    /// that does not open refuses the name, which is reported and looked at again by the next sync.
+    /// that does not open refuses the name, which is reported and looked at again by the next sync. Returns whether the
+    /// name waits for a newer version of the app: it then stays staged, so that it is not downloaded at every sync until
+    /// the update that can read it.
     private func applyLate(
         _ staged: StagedObject, pending: [RecordKey: PendingDeletion], reconciling: Bool, state: inout SyncState,
         highWater: inout UInt64, report: inout SyncReport
-    ) async throws {
+    ) async throws -> Bool {
         do {
             let copies = try await openCopies(staged)
             for copy in copies {
@@ -1632,10 +1732,14 @@ public actor SyncEngine {
             }
             noteExamined(staged, verified: copies.count, state: &state, report: &report)
             try await syncState.saveState(state)
+            return false
         } catch let error where Self.isFatal(error) {
             throw error
         } catch {
             report.rejected.append(SyncRejection(name: staged.location.name, reason: Self.reason(error)))
+            guard Self.requiresNewerVersion(error) else { return false }
+            report.requiresNewerVersion = true
+            return true
         }
     }
 
@@ -1650,25 +1754,24 @@ public actor SyncEngine {
         if staged.location.author == deviceID { state.handOnOwed = true }
     }
 
-    /// Structural checks on every entry before any is applied, so a malformed segment changes nothing.
+    /// Structural checks on every entry before any is applied, so a malformed segment changes nothing. A record of a
+    /// later schema version is reported only once everything else has passed: a payload with a mismatch in it too is
+    /// one no version could read, and does not wait for an update.
     private func validate(_ payload: SyncPayload, at location: SyncObjectLocation) throws {
         guard payload.vector.values.allSatisfy({ $0 <= configuration.maximumSequence }) else {
             throw Rejection(reason: .vectorOutOfRange)
         }
+        var later: UUID?
         for entry in payload.entries {
             if location.kind == .segment, entry.device != location.author {
                 throw Rejection(reason: .entryFromAnotherDevice(entry.recordID))
             }
             guard entry.version > 0 else { throw SyncFormatError.malformedEntry }
             guard let envelope = entry.envelope else { continue }
-            let context = EnvelopeContext(
-                recordID: entry.recordID, vaultID: vaultID, schemaVersion: configuration.schemaVersions[entry.kind]!,
-                kind: entry.kind, keyID: entry.keyID, recordVersion: entry.version)
             do {
-                _ = try Envelope.parse(
-                    envelope, expecting: context, maximumLength: SyncPayload.maximumEntryEnvelopeLength)
-            } catch {
-                throw Rejection(reason: .recordContextMismatch(entry.recordID))
+                try checkContext(of: entry, envelope: envelope, schemas: configuration.schemaVersions[entry.kind]!)
+            } catch let rejection as Rejection where rejection.reason.requiresNewerVersion {
+                later = later ?? entry.recordID
             }
         }
         // Entries of a kind this version does not know get every check it can make without knowing the kind: their
@@ -1684,6 +1787,24 @@ public actor SyncEngine {
             guard Self.headerNames(entry, envelope: envelope) else {
                 throw Rejection(reason: .recordContextMismatch(entry.recordID))
             }
+        }
+        if let later { throw Rejection(reason: .laterSchemaVersion(later)) }
+    }
+
+    /// Whether a record's envelope is the one its entry names, at one of the schema versions this build reads of its
+    /// kind. A later one is told apart from any other difference (`SyncRejectionReason.laterSchemaVersion`).
+    private func checkContext(of entry: SyncEntry, envelope: [UInt8], schemas: ClosedRange<UInt64>) throws {
+        let context = EnvelopeContext(
+            recordID: entry.recordID, vaultID: vaultID, schemaVersion: schemas.upperBound, kind: entry.kind,
+            keyID: entry.keyID, recordVersion: entry.version)
+        do {
+            _ = try Envelope.parse(
+                envelope, expecting: context, schemas: schemas,
+                maximumLength: SyncPayload.maximumEntryEnvelopeLength)
+        } catch EnvelopeError.laterSchemaVersion {
+            throw Rejection(reason: .laterSchemaVersion(entry.recordID))
+        } catch {
+            throw Rejection(reason: .recordContextMismatch(entry.recordID))
         }
     }
 
@@ -1757,8 +1878,9 @@ public actor SyncEngine {
     /// Processes kept entries whose kind this version carries, as if they had just arrived: every context check, then
     /// the merger, in ascending version order, so the U5 ceiling climbs through them as it would have for a device
     /// that read them on arrival. One that does not check or merge is kept for the person in the quarantine (PRD F7.7)
-    /// rather than stopping a stream that has long moved on. Only ignorable kinds are ever kept aside; an entry of a
-    /// critical kind here was planted in the file (A8) and is dropped unread.
+    /// rather than stopping a stream that has long moved on. One of a later schema version than this build reads stays
+    /// kept, and asks for an update: it is what the kept entries are for. Only ignorable kinds are ever kept aside; an
+    /// entry of a critical kind here was planted in the file (A8) and is dropped unread.
     private func processStashed(
         _ ready: [SyncStash.Kept], pending: [RecordKey: PendingDeletion], reconciling: Bool,
         state: inout SyncState, highWater: inout UInt64, report: inout SyncReport
@@ -1771,7 +1893,7 @@ public actor SyncEngine {
         for kept in order {
             let stashed = kept.entry
             guard EnvelopeKind.criticality(ofRawValue: stashed.rawKind) == .ignorable,
-                let kind = EnvelopeKind(rawValue: stashed.rawKind), let schema = configuration.schemaVersions[kind]
+                let kind = EnvelopeKind(rawValue: stashed.rawKind), let schemas = configuration.schemaVersions[kind]
             else {
                 stash.remove(kept)
                 continue
@@ -1788,22 +1910,15 @@ public actor SyncEngine {
                 continue
             }
             do {
-                if let envelope = entry.envelope {
-                    let context = EnvelopeContext(
-                        recordID: entry.recordID, vaultID: vaultID, schemaVersion: schema, kind: kind,
-                        keyID: entry.keyID, recordVersion: entry.version)
-                    do {
-                        _ = try Envelope.parse(
-                            envelope, expecting: context, maximumLength: SyncPayload.maximumEntryEnvelopeLength)
-                    } catch {
-                        throw Rejection(reason: .recordContextMismatch(entry.recordID))
-                    }
-                }
+                if let envelope = entry.envelope { try checkContext(of: entry, envelope: envelope, schemas: schemas) }
                 try await apply(
                     entry, pending: pending[entry.key], reconciling: reconciling, state: &state,
                     highWater: &highWater, report: &report)
             } catch let error where Self.isFatal(error) {
                 throw error
+            } catch let error where Self.requiresNewerVersion(error) {
+                report.requiresNewerVersion = true
+                continue
             } catch {
                 report.quarantined.append(entry.key)
                 try await keepAside(entry, state: &state, report: &report)
@@ -1966,6 +2081,7 @@ public actor SyncEngine {
             return false
         }
 
+        try checkNotLater(local)
         let decision: MergeDecision
         do {
             decision = try await merger.merge(local: local, remote: remote)
@@ -2050,7 +2166,22 @@ public actor SyncEngine {
         fits(SyncPayload.maximumEntryEnvelopeLength + SyncPayload.maximumErasureLength, in: usage, for: device)
     }
 
+    /// A row of this device's that a newer version of the app wrote (the app was put back to an older one) is what its
+    /// place in the store says in everything but its schema version. A merger that cannot open it would take it for
+    /// damage and put the remote version in its place, above it: the object waits for the update instead, and the row
+    /// stays. Asked here, before any merger is given a stored row. A row that differs in anything else is damage, and
+    /// the merger's to judge.
+    private func checkNotLater(_ row: StoredRecord) throws {
+        guard let schemas = configuration.schemaVersions[row.kind] else { return }
+        do {
+            try checkContext(of: SyncEntry(row), envelope: row.envelope, schemas: schemas)
+        } catch let rejection as Rejection where rejection.reason.requiresNewerVersion {
+            throw rejection
+        } catch {}
+    }
+
     private func resolve(_ erasure: Erasure, of record: StoredRecord) async throws -> ErasureDecision {
+        try checkNotLater(record)
         do {
             // The stamp alone, not the version in question: the same for every device that knows the same erasures.
             return try await merger.resolveErasure(erasure.summary, of: record, above: erasure.stamp.version)
@@ -2555,10 +2686,10 @@ public actor SyncEngine {
         }
     }
 
-    /// Whether an object was refused only because it carries a critical record kind this version does not know.
+    /// Whether an object was refused only because this version cannot read it yet
+    /// (`SyncRejectionReason.requiresNewerVersion`).
     static func requiresNewerVersion(_ error: any Error) -> Bool {
-        if case SyncFormatError.unsupportedRecordKind = error { return true }
-        return false
+        reason(error).requiresNewerVersion
     }
 
     static func reason(_ error: any Error) -> SyncRejectionReason {

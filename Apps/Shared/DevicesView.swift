@@ -96,7 +96,7 @@ struct DevicesView: View {
         .onDisappear { Task { try? await app.reload() } }
         .sheet(item: $revoking) { device in
             RevokeDeviceView(device: device, model: model, close: { revoking = nil })
-                .onDisappear { model.revocation = RevocationForm() }
+                .onDisappear { model.endRevocation() }
         }
         // The question before anything is uploaded again (§7.10). Dismissing it any other way is "Not Now".
         .alert(
@@ -185,6 +185,22 @@ struct RevokeDeviceView: View {
                     .accessibilityIdentifier(AccessibilityID.Devices.confirm)
                 }
             }
+        }
+        // Changes of the device wait for an update of Watchword (§7.8). Dismissing it any other way is "Cancel".
+        .alert(
+            model.revocationQuestion?.title ?? "",
+            isPresented: Binding(
+                get: { model.revocationQuestion != nil }, set: { if !$0 { model.declineRevocation() } }),
+            presenting: model.revocationQuestion
+        ) { question in
+            Button(question.confirmLabel, role: .destructive) {
+                Task { if await model.confirmRevocation(question) { close() } }
+            }
+            .accessibilityIdentifier(AccessibilityID.Devices.removeNow)
+            Button(question.declineLabel, role: .cancel) { model.declineRevocation() }
+                .accessibilityIdentifier(AccessibilityID.Devices.keepForNow)
+        } message: { question in
+            Text(question.message)
         }
         #if os(macOS)
             .frame(minWidth: 460, minHeight: 420)

@@ -95,7 +95,7 @@ extension AdversarialSyncTests {
         await f.keys.trust(device: flooder)
         let later: [EnvelopeKind: UInt64] = [.scanStatus: Self.scanSchema]
         var laterConfiguration = SyncTestClient.configuration
-        laterConfiguration.schemaVersions[.scanStatus] = Self.scanSchema
+        laterConfiguration.schemaVersions[.scanStatus] = Self.scanSchema...Self.scanSchema
         // The honest device writes items and results in the later version.
         let honest = SyncTestClient(
             deviceID: Self.a, vaultID: Self.vault, keys: f.keys, transport: f.transport,

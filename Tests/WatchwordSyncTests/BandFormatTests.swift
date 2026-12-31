@@ -160,7 +160,7 @@ struct BandFormatTests {
         let limit =
             scaled
             ? CappedBandKeyring.maximumBandLength(forCap: cap)
-            : BandSyncConfiguration(schemaVersions: [.item: 1]).maximumBandLength
+            : BandSyncConfiguration(schemaVersions: [.item: 1...1]).maximumBandLength
         #expect(limit == cap + BandObject.maximumSignatureLength + BandObject.containerLength)
         let location = BandLocation(vaultID: Self.vault, device: Self.device, index: 31)
         let keyID = SyncFixtures.deviceC
@@ -235,7 +235,8 @@ struct BandFormatTests {
     /// and two different sets of values never give the same bytes.
     @Test("the refusal epoch's inputs each move its bytes, and the encoding is injective")
     func refusalInputsMoveTheEpoch() {
-        let base = BandRefusalInputs(configuration: BandSyncConfiguration(schemaVersions: [.item: 1, .scanStatus: 2]))
+        let base = BandRefusalInputs(
+            configuration: BandSyncConfiguration(schemaVersions: [.item: 1...1, .scanStatus: 2...2]))
         var variants: [BandRefusalInputs] = [base]
         func vary(_ change: (inout BandRefusalInputs) -> Void) {
             var inputs = base
@@ -253,8 +254,12 @@ struct BandFormatTests {
         vary { $0.recordKinds.insert(200) }
         vary { $0.ignorableKinds = 10...126 }
         vary { $0.ignorableKinds = 11...127 }
-        vary { $0.schemaVersions[EnvelopeKind.item.rawValue] = 2 }
-        vary { $0.schemaVersions[EnvelopeKind.vaultMetadata.rawValue] = 1 }
+        // Both ends of a kind's range: a build that learns a later version, one that drops an earlier one, and one that
+        // moved from the one to the other.
+        vary { $0.schemaVersions[EnvelopeKind.item.rawValue] = 1...2 }
+        vary { $0.schemaVersions[EnvelopeKind.item.rawValue] = 2...2 }
+        vary { $0.schemaVersions[EnvelopeKind.item.rawValue] = 0...1 }
+        vary { $0.schemaVersions[EnvelopeKind.vaultMetadata.rawValue] = 1...1 }
         // The same number under another field, and a kind moved from one list to the other.
         vary {
             ($0.maximumEntryEnvelopeLength, $0.maximumErasureLength) =
@@ -279,14 +284,14 @@ struct BandFormatTests {
     /// of the next header version).
     @Test("the refusal epoch's inputs are the values the band and envelope checks enforce")
     func refusalInputsAreTheValuesEnforced() throws {
-        var configuration = BandSyncConfiguration(schemaVersions: [.item: 3], bandCount: 16)
+        var configuration = BandSyncConfiguration(schemaVersions: [.item: 2...3], bandCount: 16)
         configuration.maximumBandLength = 12_345
         configuration.maximumVersion = 1 << 40
         let inputs = BandRefusalInputs(configuration: configuration)
         #expect(inputs.bandFormat == BandFormat.version && inputs.envelopeVersion == EnvelopeHeader.currentVersion)
         #expect(inputs.maximumEnvelopeLength == Envelope.maximumLength)
         #expect(inputs.maximumBandLength == 12_345 && inputs.maximumVersion == 1 << 40)
-        #expect(inputs.schemaVersions == [EnvelopeKind.item.rawValue: 3])
+        #expect(inputs.schemaVersions == [EnvelopeKind.item.rawValue: 2...3])
         #expect(inputs.recordKinds == Set(BandPayload.recordKinds.map(\.rawValue)))
         #expect(inputs.ignorableKinds == EnvelopeKind.ignorableRawValues)
 

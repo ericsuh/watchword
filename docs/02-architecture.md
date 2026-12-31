@@ -837,6 +837,49 @@ revoked device carried is forgotten, as its objects are no longer read, except i
 which nothing else carries: those are kept, across a replay too, and hold nothing back. A device holding entries
 carried by a trusted device writes no ordinary snapshot (below).
 
+**Records of a later schema version.** The engine's configuration gives, for each kind it carries, the range of schema
+versions this build reads (`SyncConfiguration.schemaVersions`, and the band engine's); the build writes its codec's
+own. A record whose envelope is exactly the one its entry names, except that its schema version is above that range, is
+a later version's record, not a damaged one (`SyncRejectionReason.laterSchemaVersion`). It is treated as an entry of a
+critical kind the build does not know is: its stream stops there and skips nothing, the object stays staged and is not
+fetched again, and `SyncReport.requiresNewerVersion` asks for an update. The updated build merges it from staging. This
+holds on every path a record arrives by: a segment (one a merged snapshot covers is passed, waits for nothing and is not
+reported), a snapshot (nothing of it is applied and it covers nothing), a copy found late under a merged position, and an entry
+kept aside whose kind the build has since learnt, which stays kept. (The band prototype has no stream to stop: the
+record alone is refused and kept, and the report asks for the update.) Any other difference, a version below the range
+included, is `recordContextMismatch`, and a payload that holds both is a mismatch, since no version could read it.
+`Envelope.parse(_:expecting:schemas:maximumLength:)` is the one place that tells the three apart. It reads one integer,
+at the place a canonical context always has it, and then compares the whole context byte for byte.
+The claim is its writer's: it is inside a segment that is sealed and signed, so the store (A1) cannot make it, and a
+member or a device (A4) that makes it stops its own stream and no other, which it can do by publishing nothing. What
+another device builds on an edit inside the unread segment waits with it (§8.10, `knowledgeCounts`), as it would for one
+that had not arrived.
+Revoking a device of one's own account ends that, the request to update included (§7.8 says what the person is asked
+first). Three rules say what waits and what does not:
+
+- *A segment that waits is judged by its place and its signer, like any other.* The judge needs its location,
+  signature and envelope and nothing it carries (`WriteJudge.admitsSegment`), so a segment that cannot count, for a
+  later version or for a critical kind, does not wait: it is passed over or held aside (§8.10), and its stream goes
+  on. Of a held-aside one the entries of kinds this build knows are kept, a later version's byte for byte; the vault's
+  log holds the rest. So a member who may only read stops nothing with a claim, nor does one removed before making it.
+  Two limits are left open. A false claim made while its author could still write is inside the cut that ends the role,
+  like honest work, so the stream stays unread there and the devices go on asking for an update. And what waits inside
+  the cut takes effect only after the update, however long after the removal, with all that follows it in the cut: an
+  edit, a permanent deletion of an item that was the owner's, or, from an administrator, a name for the vault over one
+  the owner chose since. The member could have done each of these openly before the removal, so they gain no power, but
+  the person who removes or demotes them is not told that something of theirs is still to come. They must be, before
+  sharing ships (milestone 4).
+- *A stored row of a later version is not damage.* The app was put back to an earlier version, say. The engine refuses
+  what would be merged with such a row, or would erase it, as `laterSchemaVersion`, before any merger sees the row, and
+  the object waits; the session's openers name the error (`EnvelopeError.laterSchemaVersion`), and the three mergers
+  pass it on in place of publishing the remote version above the row. A rename and a scan result are not written over
+  one either. The item is unreadable on that device until it is updated.
+- *What waits still counts as published.* A restore's carry (`stagedEntries`, §8.10) reads which versions a waiting
+  segment carries, so it does not write published work again under a new device ID.
+
+Writers move to a new version of a kind only when every reader must stop at it; for a change that older builds should
+read past, take a new ignorable kind (ADR 0009).
+
 **Snapshots and garbage collection.** Once the segments not covered by a snapshot reach a threshold (never less
 than twice the number of streams, so the acknowledgements a snapshot causes cannot trigger the next), the lowest
 active device writes one; any device steps in once four times the threshold is reached. A failure elsewhere in the
@@ -877,6 +920,12 @@ and received by only one other device still reaches the rest (PRD F7.7), and the
 stopped reading the lost device's stream at a different point. The price is stated in §7.8: something a revoked
 device wrote after its revocation, but before some device learned of it, is handed on by that device like the
 rest.
+What waits for a newer version of the app is the exception: no device that cannot read it has merged it, so none hands
+it on, and it is dropped with the rest of the device's staged objects. The person is asked before a revocation drops
+it on the device they revoke from (§7.8). **Two cases ask nobody**, and are open: a revoking device that never received
+the changes has nothing to name, so the revocation goes through without a word of them; and a device that merely hears
+of the revocation drops what waits there. If the first holds and only the second had received the changes, they are lost
+unless a device that reads them had merged them before it heard.
 
 Known limits, tracked in `06-adversarial-review.md` §H: the store can withhold objects (reported, not prevented); an item's history
 lives in its record and is never pruned (F1.4), so an item edited often enough to reach the payload limit (SEC9)
@@ -1592,6 +1641,37 @@ the same commit by a credential change that names it as its parent. From the mom
 - it is retired from garbage collection and from snapshot election (Y6);
 - its ID and its key can never be registered again, by anyone;
 - the revoked device itself, if it runs this app, sees its standing, publishes nothing, and should be erased.
+
+*Changes that wait for an update.* What the device made and this one cannot read yet (§7.5) is dropped unread at that
+moment, and nobody hands it on. Only the person gives it up (F7.7): while such changes wait here, the revocation is
+refused with `VaultError.changesAwaitUpdate`, which only the session makes and which names the vaults. A call that
+brings the refusal back (`losing:`) is the person's yes, for that device and those vaults, **whatever the device sends
+there later**: that lands behind the waiting object and is lost with it anyway. If a yes covered only the objects
+counted at the time, a stolen device that goes on publishing would cancel each one. What asks once more:
+
+- a vault not named before in which changes now wait, one made since the first question included;
+- a vault named as one that could not be checked (its staging cannot be read, which keeps no device from being removed)
+  in which changes are now known to wait.
+
+*One removal asks at most twice, whatever the device does.* The second question names only what is new and says that
+the answer is for every vault, and a yes to it is (`ChangesAwaitingUpdate.isFollowUp`): nothing asks a third time. With
+a question for every vault, a stolen device that had made vaults beforehand and sent a change to another of them at each
+yes would have been asked about once for each. "Could not be checked" comes of this device's own storage and never of
+an object: one that fails its checks is skipped.
+
+The question is asked before anything is derived, ahead of every other refusal of the step, and again once all is
+signed, in case a sync brought another vault's changes while the passwords were derived. After it only the registry is
+read (`requireUnmoved`, below), and both come before the step's intent is written to the Keychain (`commitOwnStep`), so
+a refusal leaves no key, no intent and no row: every key made is wiped on the way out. What arrives between that read
+and the commit is as if it had come after the revocation. A waiting password change of another device's is no part of
+this: a removal never refuses for one, the form warns of it before anything is sent (`DevicesModel.revocationWarning`),
+and the question then says that its password comes first, since nothing is merged here until it is entered. The question
+names the vaults, so that a second one does not read like the first. A yes holds while the sheet is open, so a wrong
+password after it brings the error and not the question again; a lock (by the session's own count, Z188) or closing the
+sheet ends it. *Another* device of
+the account drops what waits there when it hears of the revocation, without asking. The device that revoked had read
+those changes, and hands them on, or had them waiting too, and the person said yes; or it had never received them, which
+nothing covers (§7.5, "Revoked devices").
 
 **What revocation does not do, and what the person must also do.** State this in the UI; the API makes the
 choice explicit (`RevocationPasswordChoice`).
@@ -2808,7 +2888,8 @@ asking, and the transport's own permission where it has one (CloudKit's read-onl
 
 **The write cut.** A record that ends an account's permission to write (the removal or departure of a member who
 could write, a change of role to read-only) carries a `WriteCut`: the signing administrator's device, after one more
-sync pass, commits to what it has merged of that account's work. So does a record that ends an administrator's role
+sync pass, commits to what it has merged of that account's work, and to what it has verified behind that and cannot read
+until it is updated (§7.5). So does a record that ends an administrator's role
 without ending their permission to write, a demotion to read-write (below, "Who may name the vault"). The verifier
 refuses a cut on any other record. To
 this module the cut is at most 2,048 opaque bytes, signed with the rest of the record and therefore the same on every
@@ -3445,18 +3526,28 @@ ID and the rotation after a promotion (`promotedWithinKeyEra`, Z152), the accoun
 the own-stream guard in `judgeRecord` and `streamAdmits` (Z46, Z30), and the replay asked for when a stream's account
 changed (Z51(b), Z120's trigger): every one answered "whose is this stream?", which identity now answers. What stays:
 **every device records every segment**, whether or not it opens there (Z51): who signed it and which object it is need
-no vault key, so a cut's chain is whole across segments the cutting device could not open (Z52); a stream's first
+no vault key, so a cut's chain is whole across segments the cutting device could not open (Z52). One that waits for a
+newer version of the app (§7.5) is marked apart from one whose key is not held (`SharedStreamIndex.Reading`): it will be
+read here, so what rests on it waits, and no claim about its stream is believed for want of a key (S46). The updated
+build completes the entry from the same object. Left out, as such segments first were, the chain had a hole, and a
+device that was behind took out everything it had merged of a member whose role ended. A stream's first
 sequence falling asks for a replay (Z151); and a version is exempt from the question about its own writer's edits only
 where its writer's own stream carried it or it is this device's own. What is left is what anyone who can create objects
 in the store can do (A1, and a member with write access to the folder): an object at a device's next number, junk or
 signed by any key at all, stops that device's stream there in that vault, reported (`ownStreamConflict`, and
 `waiting` elsewhere), nothing marked sent and nothing lost, until it is removed.
 
-**The write cut over sync's objects** (S28). The cut a removal, departure or demotion carries is, for each device
-whose segments the departing account's keys signed, the furthest sequence through which the signing device holds every
-segment of that stream and the chain `H_n = SHA-256("WW-cut-v1" ‖ H_{n-1} ‖ n ‖ digest_n)` through it
-(`SyncWriteCut`: at most 36 devices in 2,018 bytes; a cut that does not parse holds nothing). It is taken after a
-sync, from the stream index and the vault's merged positions. The judge then gives the three properties:
+**The write cut over sync's objects** (S28). The cut a removal, departure or demotion carries is, for each device whose
+segments the departing account's keys signed, the furthest sequence through which the signing device holds every segment
+of that stream and has merged it, going on past that point only from a segment that waits for a newer version of the app
+and only through segments it has verified without a gap (`SharedStreamIndex.cutReach`; a segment this device can read
+waits too where its own row of a record in it is a later version's, which the store and the staging area say and the
+index does not, `SyncEngine.waitsForNewerVersion`; where they, or this account's registry, cannot be read no cut is
+signed, and the removal is tried again: a short cut would harm everyone in the vault, so while they stay
+unreadable here the removal is left to another device that may make it, if there is one), and the chain `H_n =
+SHA-256("WW-cut-v1" ‖ H_{n-1} ‖ n ‖ digest_n)` through it (`SyncWriteCut`: at most 36 devices in 2,018 bytes; a cut that
+does not parse holds nothing). It is taken after a sync, from the stream index and the vault's merged positions. The
+judge then gives the three properties:
 
 - *Bound to objects.* Before a pass judges anything, every segment it is about to merge is recorded in the index
   (`WriteJudge.record`; a device's own segments as it publishes them), the first copy of a name kept. A segment of an
@@ -3476,7 +3567,8 @@ sync, from the stream index and the vault's merged positions. The judge then giv
   made on it supersedes what its writer was shown only through it, so it is held aside like the write (S44); and a
   claim to have seen a current member's edits that their stream has not published is a claim about edits that do not
   exist yet, which would supersede them when they are made, so the version waits for that stream (S46; one about this
-  device's own edits is refused). A current member's device whose stream this device cannot read from its first
+  device's own edits is refused). The next segment of that stream asks for the replay that judges it again, unless it
+  waits for a newer version of the app itself: nothing it carries is known then, and it is recorded again once read. A current member's device whose stream this device cannot read from its first
   segment is not checked. Nor is a stream that will never carry the edits here (Z144): a revoked device's, which is
   never read again (and a shared vault writes no snapshot to hand its work on), and a device of the owner's account
   whose first segments were collected before the vault was shared; for an account that may write, a claim about either

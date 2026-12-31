@@ -104,6 +104,64 @@ public struct RevocationForm: Hashable, Sendable {
     }
 }
 
+/// The question before a device is removed whose changes wait here for a newer version of Watchword, unread
+/// (`VaultError.changesAwaitUpdate`; docs/02-architecture.md §7.8). Only the session's refusal makes one. The first
+/// answers for the vaults that refusal named, which the message names too; a second for every vault, and says so.
+public struct RevocationQuestion: Hashable, Sendable, Identifiable {
+    public let device: DeviceRow
+    let changes: ChangesAwaitingUpdate
+    /// The form as it was sent, passwords included, so that the answer needs them typed only once. The model drops it
+    /// with the question, at a lock too.
+    let form: RevocationForm
+    /// The account password was changed on another device and not entered here: until it is, a sync merges nothing, so
+    /// an update alone would keep none of those changes.
+    let awaitsNewPassword: Bool
+    /// The vaults' names, as far as they can be read.
+    let vaultNames: [UUID: String]
+    /// The session's `lockCount` when it was made: a yes given across a lock is none.
+    let sessionLocks: UInt64
+
+    public var id: UUID { device.id }
+    public var title: String { "Some changes made on “\(device.name)” have not been read" }
+    public var message: String {
+        var text = changes.isFollowUp ? "This has changed since you answered. " : ""
+        if !changes.vaults.isEmpty {
+            text += "Changes made on that device in \(places(changes.vaults)) are waiting for an update of Watchword. "
+        }
+        if !changes.uncheckedVaults.isEmpty {
+            text +=
+                "Watchword could not check whether changes made on that device in "
+                + "\(places(changes.uncheckedVaults)) are waiting for an update. "
+        }
+        let first = awaitsNewPassword ? "enter the password that was set on your other device, " : ""
+        let lost =
+            changes.isFollowUp
+            ? "every change from it that waits, in any vault, is lost here, unless another of your devices has read it."
+            : "they are lost here, with anything else it sends before it is removed, unless another of your devices "
+                + "has read them."
+        return text
+            + "To keep them, cancel, \(first)update Watchword and sync, then remove the device. If you remove it now, "
+            + lost + " If the device was lost or stolen, remove it now."
+    }
+    public let confirmLabel = "Remove Now"
+    public let declineLabel = "Cancel"
+
+    /// Three names at most, cleaned as a device's is: whoever holds the device can have named a vault.
+    private func places(_ vaults: Set<UUID>) -> String {
+        let names = vaults.compactMap { vaultNames[$0].map(DeviceRow.clean) }.filter { !$0.isEmpty }.sorted().prefix(3)
+        let others = vaults.count - names.count
+        let rest: [String] =
+            switch (others, names.isEmpty) {
+            case (0, _): []
+            case (1, true): ["a vault"]
+            case (_, true): ["\(others) vaults"]
+            case (1, false): ["one other vault"]
+            case (_, false): ["\(others) other vaults"]
+            }
+        return SyncNotice.list(names.map { "“\($0)”" } + rest)
+    }
+}
+
 /// A password change made on another device that this one does not follow, as the Devices screen lists it for the
 /// person to choose (review findings Z1, Z8): who made it, and what following it would do here.
 public struct PasswordChangeRow: Hashable, Sendable, Identifiable {
@@ -177,6 +235,19 @@ public final class DevicesModel: LockSensitive {
     static let leavesDevicesOut =
         "Your account password was also changed on another device. A device set up with that other password will stop "
         + "syncing with this one. Before you go on, export what is only on it."
+    /// The question before removing a device whose changes wait for an update, while it is on screen.
+    public private(set) var revocationQuestion: RevocationQuestion?
+    /// What the person last said yes to losing, until the device is gone, the sheet is closed or the vault locks: a
+    /// removal that then fails for something else (a wrong password, say) does not ask them the same again. The session
+    /// takes it for the vaults it named and that device alone.
+    private var acceptedLoss: AcceptedLoss?
+
+    /// A yes, and the session's `lockCount` when its question was made: past a lock it is none, whether or not anything
+    /// has told this model of the lock yet (Z188).
+    private struct AcceptedLoss {
+        let changes: ChangesAwaitingUpdate
+        let sessionLocks: UInt64
+    }
     /// The question about uploading again after the sync storage was reset, while it is on screen
     /// (docs/02-architecture.md §7.10). Set only by `askToUploadAgain`, which a person's tap calls.
     public private(set) var reuploadQuestion: ReuploadQuestion?
@@ -196,7 +267,7 @@ public final class DevicesModel: LockSensitive {
 
     public func dropOnLock() {
         lockGeneration &+= 1
-        revocation = RevocationForm()
+        endRevocation()
         // A question answered after a lock would be answered unread.
         reuploadQuestion = nil
         // The last sync's summary names items and vaults by title (Z171): it does not outlast the keys (Z176).
@@ -299,14 +370,68 @@ public final class DevicesModel: LockSensitive {
     }
 
     /// Removes a device. Both choices take the current password; the session refuses this device and unknown ones.
+    /// Where changes the device made wait for an update, nothing is removed and `revocationQuestion` asks first.
     public func revoke(_ device: DeviceRow, with form: RevocationForm) async -> Bool {
+        let accepted = acceptedLoss
+        let isCurrent = await context.session.lockCount == accepted?.sessionLocks
+        return await revoke(device, with: form, losing: isCurrent ? accepted?.changes : nil)
+    }
+
+    /// The sheet was closed, or the vault locked: what was typed goes, and what was asked and answered with it.
+    public func endRevocation() {
+        revocation = RevocationForm()
+        revocationQuestion = nil
+        acceptedLoss = nil
+    }
+
+    /// "Remove Now": the person's yes to `question`. Said to the first, it is for the vaults named, and changes that
+    /// wait in another by now are asked about; said to the second, it is for all. One a lock overtook is dropped, told
+    /// of here or not (Z188): the next opening must not find a yes nobody gave in it.
+    public func confirmRevocation(_ question: RevocationQuestion) async -> Bool {
+        revocationQuestion = nil
+        let generation = lockGeneration
+        guard await context.session.lockCount == question.sessionLocks, generation == lockGeneration else {
+            return false
+        }
+        acceptedLoss = AcceptedLoss(changes: question.changes, sessionLocks: question.sessionLocks)
+        return await revoke(question.device, with: question.form, losing: question.changes)
+    }
+
+    /// "Cancel": nothing is removed, and the passwords typed are dropped.
+    public func declineRevocation() {
+        context.recordActivity()
+        revocationQuestion = nil
+    }
+
+    private func revoke(_ device: DeviceRow, with form: RevocationForm, losing changes: ChangesAwaitingUpdate?) async
+        -> Bool
+    {
         guard let choice = form.choice else {
             errorMessage = form.problem
             return false
         }
         var done = false
+        // As `syncNow`: the question holds the passwords typed and names vaults, so it is dropped if a lock landed
+        // during the awaits, whether or not anything has told this model of it yet (Z188).
+        let generation = lockGeneration
+        let sessionLocks = await context.session.lockCount
         await perform {
-            try await context.session.revokeDevice(device.id, password: choice)
+            do {
+                try await context.session.revokeDevice(device.id, password: choice, losing: changes)
+            } catch VaultError.changesAwaitUpdate(let waiting) {
+                // Read now: the sync that brought more may have brought a password change too, which the form warns of.
+                let awaits = (try? await context.session.isAwaitingNewPassword()) ?? awaitingNewPassword
+                let vaults = (try? await context.session.vaults(includingDeleted: true)) ?? []
+                let unlocked = await context.session.lockCount == sessionLocks
+                guard unlocked, generation == lockGeneration else { return }
+                awaitingNewPassword = awaits
+                revocationQuestion = RevocationQuestion(
+                    device: device, changes: waiting, form: form, awaitsNewPassword: awaits,
+                    vaultNames: Dictionary(vaults.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first }),
+                    sessionLocks: sessionLocks)
+                return
+            }
+            acceptedLoss = nil
             // Other devices learn of it at their next sync; this one tells them now where it can.
             if isSyncConfigured { _ = try? await context.session.syncAll() }
             try await readingAgain { try await reload() }

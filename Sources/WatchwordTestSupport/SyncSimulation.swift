@@ -12,7 +12,7 @@ import WatchwordSync
 /// further kinds it carries without reading them, merged by `OpaqueRecordMerger` and written with `saveRecord`; give
 /// them to `configuration` as well.
 public actor SyncTestClient {
-    public static let configuration = SyncConfiguration(schemaVersions: [.item: ItemCodec.schemaVersion])
+    public static let configuration = SyncConfiguration(schemaVersions: [.item: ItemCodec.schemaVersions])
 
     public let deviceID: UUID
     public let vaultID: UUID

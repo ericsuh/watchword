@@ -263,6 +263,171 @@ struct DevicesModelTests {
         #expect(model.rows.last?.isRevoked == false)
     }
 
+    /// §7.8: only the person gives up changes that wait for an update of Watchword. This device reads no version of an
+    /// item that was ever written, so what the iPad saves waits here.
+    @Test("a device whose changes wait for an update is removed only once the person was told, and asked about more")
+    func changesAwaitUpdate() async throws {
+        let devices = try await TwoDevices.make(
+            firstConfiguration: SyncConfiguration(schemaVersions: [
+                .item: 0...0, .vaultMetadata: VaultMetadataCodec.schemaVersions,
+                .scanStatus: ScanStatusCodec.schemaVersions,
+            ]))
+        let personalID = try #require(await devices.second.session.personalVaultID)
+        let garden = try await devices.first.session.createVault(name: "Garden")
+        try await devices.first.session.sync()
+        try await devices.second.session.sync()
+        func saveOnTheIPad(_ title: String, in vaultID: UUID) async throws {
+            try await devices.second.session.save(Item(vaultID: vaultID, title: title, scopes: [], fields: []))
+            try await devices.second.session.sync()
+            try await devices.first.session.sync()
+        }
+        try await saveOnTheIPad("One", in: personalID)
+        let probe = ContextProbe()
+        let model = DevicesModel(context: probe.context(devices.first.session))
+        await model.load()
+        let iPad = try #require(model.rows.last)
+        var form = RevocationForm()
+        form.currentPassword = TestVault.password
+        form.newPassword = "a brand new passphrase"
+        form.confirmation = "a brand new passphrase"
+
+        #expect(!(await model.revoke(iPad, with: form)))
+        #expect(model.errorMessage == nil && model.rows.last?.isRevoked == false)
+        let question = try #require(model.revocationQuestion)
+        #expect(question.title == "Some changes made on “Pat's iPad” have not been read")
+        #expect(
+            question.message.hasPrefix(
+                "Changes made on that device in “Personal” are waiting for an update of Watchword."))
+        #expect(question.message.contains("To keep them, cancel, update Watchword and sync"))
+        #expect(
+            question.message.contains(
+                "they are lost here, with anything else it sends before it is removed, unless another"))
+        #expect(question.confirmLabel == "Remove Now" && question.declineLabel == "Cancel")
+
+        model.declineRevocation()
+        #expect(model.revocationQuestion == nil && model.rows.last?.isRevoked == false)
+        #expect(!(await model.revoke(iPad, with: form)))
+        #expect(model.revocationQuestion == question)
+        model.dropOnLock()
+        #expect(model.revocationQuestion == nil, "it holds the passwords typed")
+
+        // A yes outlasts a failure that has nothing to do with it, and no longer than the sheet.
+        var mistyped = form
+        mistyped.currentPassword = "not the password"
+        #expect(!(await model.revoke(iPad, with: mistyped)))
+        #expect(!(await model.confirmRevocation(try #require(model.revocationQuestion))))
+        #expect(model.revocationQuestion == nil && model.errorMessage != nil && model.rows.last?.isRevoked == false)
+        #expect(!(await model.revoke(iPad, with: mistyped)))
+        #expect(model.revocationQuestion == nil && model.errorMessage != nil, "asked the same again")
+        model.endRevocation()
+        #expect(!(await model.revoke(iPad, with: form)))
+        #expect(model.revocationQuestion == question && model.errorMessage == nil)
+
+        // Changes arrived in another vault: asked once more, about that one.
+        try await saveOnTheIPad("Two", in: garden.id)
+        #expect(!(await model.confirmRevocation(question)))
+        let again = try #require(model.revocationQuestion)
+        #expect(model.rows.last?.isRevoked == false)
+        #expect(
+            again.message.hasPrefix(
+                "This has changed since you answered. Changes made on that device in “Garden” are waiting"))
+        // A yes from before a lock, or given across one, is none, though nothing has told the model of it yet and the
+        // vault is open again: nothing is removed, and the next question is a first one again.
+        await devices.first.session.lock()
+        try await devices.first.session.unlock(password: TestVault.password)
+        #expect(!(await model.confirmRevocation(again)))
+        #expect(model.revocationQuestion == nil)
+        await model.load()
+        #expect(model.rows.last?.isRevoked == false)
+        #expect(!(await model.revoke(iPad, with: form)))
+        let afresh = try #require(model.revocationQuestion)
+        #expect(!afresh.message.hasPrefix("This has changed"))
+        #expect(afresh.message.contains("“Garden” and “Personal”"))
+        // More in a vault answered for asks nothing.
+        try await saveOnTheIPad("Three", in: personalID)
+        #expect(await model.confirmRevocation(afresh))
+        #expect(model.revocationQuestion == nil && model.rows.last?.isRevoked == true)
+        #expect(model.notice?.contains("password changed") == true)
+    }
+
+    /// §7.8: while a password set on another device is not entered here, a sync merges nothing, so an update alone would
+    /// keep none of the changes the question is about. The form's warning and the question are both said.
+    @Test("where a password change waits too, the form warns of it and the question says what comes first")
+    func changesAwaitUpdateAndPassword() async throws {
+        let devices = try await TwoDevices.make(
+            firstConfiguration: SyncConfiguration(schemaVersions: [
+                .item: 0...0, .vaultMetadata: VaultMetadataCodec.schemaVersions,
+                .scanStatus: ScanStatusCodec.schemaVersions,
+            ]))
+        let second = devices.second.session
+        let vaultID = try #require(await second.personalVaultID)
+        try await second.save(Item(vaultID: vaultID, title: "One", scopes: [], fields: []))
+        try await second.sync()
+        let model = DevicesModel(context: ContextProbe().context(devices.first.session))
+        await model.syncNow()
+        #expect(!model.awaitingNewPassword && model.revocationWarning == nil)
+        // A sync the screen has not read since.
+        try await second.changePassword(current: TestVault.password, new: "changed on the iPad")
+        try await second.sync()
+        try await devices.first.session.sync()
+
+        var form = RevocationForm()
+        form.currentPassword = TestVault.password
+        form.newPassword = "a brand new passphrase"
+        form.confirmation = "a brand new passphrase"
+        #expect(!(await model.revoke(try #require(model.rows.last), with: form)))
+        let question = try #require(model.revocationQuestion)
+        #expect(question.message.contains("cancel, enter the password that was set on your other device, update"))
+        #expect(model.revocationWarning?.isEmpty == false)
+        #expect(await model.confirmRevocation(question))
+        #expect(model.rows.last?.isRevoked == true && !model.awaitingNewPassword)
+    }
+
+    /// The question holds the passwords typed and names vaults: one made across a lock is dropped, whether the session
+    /// locked and nothing has told the model yet (Z188), or the app told the model of a lock.
+    @Test("a question about waiting changes that a lock overtook is not shown", arguments: [true, false])
+    func changesAwaitUpdateAcrossALock(_ sessionLocks: Bool) async throws {
+        let store = LockingStore()
+        let devices = try await TwoDevices.make(
+            firstConfiguration: SyncConfiguration(schemaVersions: [
+                .item: 0...0, .vaultMetadata: VaultMetadataCodec.schemaVersions,
+                .scanStatus: ScanStatusCodec.schemaVersions,
+            ]), store: store)
+        let (first, second) = (devices.first, devices.second.session)
+        let vaultID = try #require(await second.personalVaultID)
+        try await second.save(Item(vaultID: vaultID, title: "One", scopes: [], fields: []))
+        try await second.sync()
+        let model = DevicesModel(context: ScreenContext(session: first.session))
+        await model.syncNow()
+        let iPad = try #require(model.rows.last)
+        var form = RevocationForm()
+        form.currentPassword = TestVault.password
+        form.newPassword = "a brand new passphrase"
+        form.confirmation = "a brand new passphrase"
+        // How many reads the refusal makes, and how many until the question is there.
+        await store.resetCount()
+        await #expect(throws: VaultError.self) {
+            try await first.session.revokeDevice(iPad.id, password: try #require(form.choice))
+        }
+        let refusal = await store.reads
+        await store.resetCount()
+        #expect(!(await model.revoke(iPad, with: form)))
+        let all = await store.reads
+        #expect(model.revocationQuestion != nil && all > refusal, "nothing is read after the refusal")
+        model.declineRevocation()
+
+        if sessionLocks {
+            await store.arm(atRead: all, first.session, until: { true })
+        } else {
+            await first.keychain.onRead { _ in await model.dropOnLock() }
+        }
+        #expect(!(await model.revoke(iPad, with: form)))
+        await first.keychain.onRead(nil)
+        let state = try await first.session.state()
+        #expect(state == (sessionLocks ? .locked : .unlocked))
+        #expect(model.revocationQuestion == nil, "the passwords typed stayed in the model after the lock")
+    }
+
     @Test("a password changed on the other device shows here after a sync, and the summary says so")
     func passwordChangedElsewhere() async throws {
         let devices = try await TwoDevices.make()

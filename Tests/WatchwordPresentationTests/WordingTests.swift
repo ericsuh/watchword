@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import WatchwordCrypto
+import WatchwordEnvelope
 import WatchwordInterchange
 import WatchwordKit
 import WatchwordPresentation
@@ -62,6 +63,37 @@ struct WordingTests {
         #expect(summary.updateRequired)
         #expect(summary.notices.contains(.updateRequired))
         #expect(SyncNotice.updateRequired.text.hasPrefix("Update Watchword"))
+    }
+
+    /// §7.5: an object that waits for an update is in `rejected` too, and nothing about it failed verification.
+    @Test("an object from a newer version is said to wait for an update, never to have failed verification")
+    func newerVersionIsNoFailure() {
+        var report = SyncReport()
+        report.rejected = [SyncRejection(name: "a", reason: .laterSchemaVersion(UUID()))]
+        let alone = SyncSummary.describe(report)
+        #expect(alone.contains("1 object(s) from a newer version of Watchword are waiting for an update"))
+        #expect(!alone.contains("failed verification") && !alone.contains("sent") && !alone.contains("received"))
+        report.rejected += [
+            SyncRejection(name: "b", reason: .format(.unsupportedRecordKind(200))),
+            SyncRejection(name: "c", reason: .recordContextMismatch(UUID())),
+        ]
+        let both = SyncSummary.describe(report)
+        #expect(both.contains("2 object(s) from a newer version"))
+        #expect(both.contains("1 object(s) failed verification and were ignored"))
+        report.rejected = [SyncRejection(name: "c", reason: .recordContextMismatch(UUID()))]
+        #expect(!SyncSummary.describe(report).contains("newer version"))
+        // What waits may have been fetched by an earlier sync, and no object of this one refused: the line under a
+        // notice that asks for an update never says that everything is up to date.
+        report.rejected = []
+        report.requiresNewerVersion = true
+        #expect(
+            SyncSummary.describe(report) == "Changes from a newer version of Watchword are waiting for an update.")
+    }
+
+    @Test("what a newer version saved is said to need an update, not to be damaged")
+    func laterVersionOfARow() {
+        let text = ErrorWording.message(for: EnvelopeError.laterSchemaVersion(2))
+        #expect(text.contains("newer version") && text.contains("Update Watchword"))
     }
 
     @Test("a shared vault gone on in a later format also says to update the app (§8.9)")

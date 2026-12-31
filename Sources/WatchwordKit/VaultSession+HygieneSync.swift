@@ -10,6 +10,8 @@ import WatchwordSync
 /// The record a vault's synced breach-check results are kept in (`SyncedScanRecord`, kind `scanStatus`).
 public enum ScanStatusCodec {
     public static let schemaVersion: UInt64 = 1
+    /// The versions this build reads (`SyncConfiguration.schemaVersions`); it writes `schemaVersion`.
+    public static let schemaVersions: ClosedRange<UInt64> = 1...schemaVersion
     public static let maximumPayloadLength = SyncedScanRecord.maximumEncodedLength
 }
 
@@ -36,8 +38,8 @@ extension VaultSession {
     func openScanStatus(_ row: StoredRecord, keys: UnlockedKeys) throws -> SyncedScanRecord {
         guard row.kind == .scanStatus else { throw VaultError.recordMismatch(row.recordID) }
         let vaultKey = try Self.vaultKey(opening: row, keys: keys)
-        let plaintext = try RecordCipher.open(
-            row.envelope, context: Self.scanStatusContext(row), key: vaultKey.key,
+        let plaintext = try Self.openRow(
+            row, context: Self.scanStatusContext(row), key: vaultKey.key,
             maximumLength: ScanStatusCodec.maximumPayloadLength + 4096)
         defer { plaintext.zeroise() }
         // Keyed digests and counts, sealed: not key material.
@@ -111,9 +113,13 @@ extension VaultSession {
             let keys = try requireKeys(since: epoch)
             let vaultKey = try await writableVaultKey(item.vaultID, keys: keys, account: account)
             let current = try requireKeys(since: epoch)
-            var record =
-                existing.flatMap { try? openScanStatus($0, keys: current) }
-                ?? SyncedScanRecord(itemID: item.id, vaultID: item.vaultID, version: 0)
+            var record = SyncedScanRecord(itemID: item.id, vaultID: item.vaultID, version: 0)
+            do {
+                if let existing { record = try openScanStatus(existing, keys: current) }
+            } catch let error as EnvelopeError where error.isLaterSchemaVersion {
+                // A newer version's record, not damage: nothing is written over it.
+                return
+            } catch {}
             let revision = try nextRevision(in: item.vaultID, above: existing, account: account)
             let bindingKey = try ScanBindingKey(HygieneKeys.scanBindingKey(vaultKey: vaultKey))
             defer { bindingKey.zeroise() }
@@ -202,6 +208,8 @@ struct ScanStatusMerger: RecordMerger {
             current = try await sealer.openScanStatus(local)
         } catch SyncKeyringError.locked {
             throw SyncKeyringError.locked
+        } catch let error as EnvelopeError where error.isLaterSchemaVersion {
+            throw error
         } catch {
             // A local row that does not open is damage, not a version: the remote one replaces it.
             if remote.version > local.version { return .adoptRemote }

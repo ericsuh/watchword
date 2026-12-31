@@ -609,7 +609,7 @@ struct BandKeyringStopTests {
         try await m.sync()
 
         var schemas = BandTestClient.schemaVersions
-        schemas[.scanStatus] = 1
+        schemas[.scanStatus] = 1...1
         let stop = MergerStop()
         let upgraded = BandSyncEngine(
             vaultID: H.vault, deviceID: a.deviceID, store: a.store, stateStore: a.stateStore, transport: household.base,

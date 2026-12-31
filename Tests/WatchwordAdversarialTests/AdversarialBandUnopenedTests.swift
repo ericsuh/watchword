@@ -223,7 +223,7 @@ extension AdversarialBandSyncTests {
         restoredAs: BandTestClient? = nil
     ) -> BandSyncEngine {
         var schemas = BandTestClient.schemaVersions
-        schemas[.scanStatus] = 1
+        schemas[.scanStatus] = 1...1
         var configuration = BandSyncConfiguration(schemaVersions: schemas, bandCount: a.bandCount)
         if let limit { configuration.maximumBandLength = limit }
         if let share { configuration.maximumStashedPerDevice = share }
@@ -347,7 +347,7 @@ extension AdversarialBandSyncTests {
     /// so that every check before `admit` passes and only opening can tell.
     static func row(underKey keyID: UUID, _ x: UUID, writer: UUID) throws -> StoredRecord {
         let context = EnvelopeContext(
-            recordID: x, vaultID: H.vault, schemaVersion: BandTestClient.schemaVersions[.item]!, kind: .item,
+            recordID: x, vaultID: H.vault, schemaVersion: ItemCodec.schemaVersion, kind: .item,
             keyID: keyID, recordVersion: 1)
         let header = try EnvelopeHeader(
             kind: .item, keyID: keyID, nonce: Array(repeating: 7, count: 12), aad: context.canonicalAAD())

@@ -103,9 +103,15 @@ public struct TestVault: Sendable {
     }
 
     /// The same store, Keychain, biometrics and clock seen by a new session: a relaunch, or the app after an update
-    /// when `appVersion` differs.
-    public func relaunched(appVersion: String = TestVault.appVersion, seed: UInt64 = 11) -> TestVault {
-        TestVault(
+    /// when `appVersion` differs. `reading` is what that build's sync reads of each record kind, where it is not what
+    /// this one does (`SyncConfiguration.schemaVersions`).
+    public func relaunched(
+        appVersion: String = TestVault.appVersion, seed: UInt64 = 11,
+        reading schemaVersions: [EnvelopeKind: ClosedRange<UInt64>]? = nil
+    ) -> TestVault {
+        var sync = sync
+        if let schemaVersions { sync?.configuration.schemaVersions = schemaVersions }
+        return TestVault(
             store: store, keychain: keychain, biometrics: biometrics, clock: clock, appVersion: appVersion,
             sync: sync, seed: seed, deviceKeys: deviceKeys)
     }

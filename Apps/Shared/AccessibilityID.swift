@@ -163,6 +163,8 @@ enum AccessibilityID {
         static let passwordUnknown = "revoke.passwordUnknown"
         static let confirm = "revoke.confirm"
         static let cancel = "revoke.cancel"
+        static let removeNow = "revoke.removeNow"
+        static let keepForNow = "revoke.keepForNow"
     }
 
     /// Changing the account password from Settings (`ChangePasswordView`).

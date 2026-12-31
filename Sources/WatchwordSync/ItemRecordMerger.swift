@@ -88,6 +88,9 @@ public struct ItemRecordMerger: RecordMerger {
             localItem = try await sealer.openItem(local)
         } catch SyncKeyringError.locked {
             throw SyncKeyringError.locked
+        } catch let error as EnvelopeError where error.isLaterSchemaVersion {
+            // Nor is one that a newer version of the app wrote: it is left alone until the update.
+            throw error
         } catch {
             // A local row that does not open is damage, not a version: the remote one replaces it.
             if remote.version > local.version { return .adoptRemote }

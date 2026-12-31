@@ -4,9 +4,10 @@ import WatchwordStore
 
 /// The band engine's settings (docs/adr/0011-state-based-sync.md). Prototype phase 1.
 public struct BandSyncConfiguration: Sendable {
-    /// The record kinds this device carries, with each one's schema version (bound into every record envelope's
-    /// context). A device joins only these kinds; its own bands carry others on unread (`BandSyncState.stash`).
-    public var schemaVersions: [EnvelopeKind: UInt64]
+    /// The record kinds this device carries, with the schema versions it reads of each (one is bound into every record
+    /// envelope's context). A device joins only these kinds; its own bands carry others on unread
+    /// (`BandSyncState.stash`).
+    public var schemaVersions: [EnvelopeKind: ClosedRange<UInt64>]
     /// N: how many bands each device keeps per vault (ADR 0011, "Band count"). A power of two.
     public var bandCount: Int
     /// Copies of one band name fetched and checked; more are counted, not read.
@@ -41,7 +42,7 @@ public struct BandSyncConfiguration: Sendable {
     public var maximumStashedPerDevice = 4096
     public var maximumStashedBytesPerDevice = 16 << 20
 
-    public init(schemaVersions: [EnvelopeKind: UInt64], bandCount: Int = BandFormat.defaultBandCount) {
+    public init(schemaVersions: [EnvelopeKind: ClosedRange<UInt64>], bandCount: Int = BandFormat.defaultBandCount) {
         precondition(BandFormat.bandCounts.contains(bandCount), "a band count must be a power of two up to 256")
         self.schemaVersions = schemaVersions
         self.bandCount = bandCount
@@ -72,8 +73,9 @@ public struct BandSyncConfiguration: Sendable {
 ///   (`SyncPayload.maximumEntryEnvelopeLength` and `maximumErasureLength`: `entryTooLarge`, `erasureTooLarge`, and
 ///   `checkRecord`'s parse), and U5's ceiling (`maximumVersion`, `versionAboveCeiling`).
 /// - The record kinds a band may hold (`BandPayload.recordKinds`, `notARecordKind`), the raw values a reader passes
-///   over unknown (`EnvelopeKind.ignorableRawValues`, `unsupportedRecordKind`), and the kinds carried with their
-///   schema versions (a record's context).
+///   over unknown (`EnvelopeKind.ignorableRawValues`, `unsupportedRecordKind`), and the kinds carried with the whole
+///   range of schema versions read of each (a record's context): a record refused as later is read again once the range
+///   reaches it, and one below the range once the range is extended down to it.
 ///
 /// Not here: the band count, which is fixed for the state (a different one is `bandCountChanged`, the state refused),
 /// so it cannot move under a remembered refusal.
@@ -88,7 +90,7 @@ struct BandRefusalInputs: Hashable, Sendable {
     var maximumVersion: UInt64
     var recordKinds: Set<UInt8>
     var ignorableKinds: ClosedRange<UInt8>
-    var schemaVersions: [UInt8: UInt64]
+    var schemaVersions: [UInt8: ClosedRange<UInt64>]
 
     init(configuration: BandSyncConfiguration) {
         bandFormat = BandFormat.version
@@ -119,8 +121,9 @@ struct BandRefusalInputs: Hashable, Sendable {
         out += [ignorableKinds.lowerBound, ignorableKinds.upperBound]
         out += SyncPayload.littleEndian(UInt64(recordKinds.count)) + recordKinds.sorted()
         out += SyncPayload.littleEndian(UInt64(schemaVersions.count))
-        for (kind, version) in schemaVersions.sorted(by: { $0.key < $1.key }) {
-            out += [kind] + SyncPayload.littleEndian(version)
+        for (kind, versions) in schemaVersions.sorted(by: { $0.key < $1.key }) {
+            out += [kind] + SyncPayload.littleEndian(versions.lowerBound)
+            out += SyncPayload.littleEndian(versions.upperBound)
         }
         return out
     }
@@ -149,6 +152,10 @@ public enum BandRejectionReason: Sendable, Equatable {
     /// A record's envelope claims another record, vault, kind, key or version than its entry: a swap inside a validly
     /// signed band. The record alone is kept aside.
     case recordContextMismatch(UUID)
+    /// A record that is what its entry names in everything but its schema version, which is above every version this
+    /// build reads for its kind: a later version of the app wrote it. The record alone is kept aside, and the report
+    /// asks for an update (`requiresNewerVersion`).
+    case laterSchemaVersion(UUID)
     /// A record whose keyed digest maps to another band than the one it was found in. The record alone is kept aside.
     case wrongBand(UUID)
     /// A record version that does not open, does not decode, or decodes to another record (`BandRecordMerger.admit`
@@ -224,7 +231,7 @@ public struct BandSyncReport: Sendable {
     /// Bands of a device this reader expects (it enrolled, and is not retired) that the listing lacks:
     /// withheld or deleted, reported.
     public var missing: [BandLocation] = []
-    /// A band or record of a later format or an unknown critical kind was refused alone.
+    /// A band or record of a later format, of a later schema version or of an unknown critical kind was refused alone.
     public var requiresNewerVersion = false
     /// Records of an ignorable kind this version does not carry, passed over unread (ADR 0009) and kept byte for byte
     /// (`BandSyncState.stash`, review finding N5). Phase 2 has a version that learns the kind fetch every band once
@@ -1123,6 +1130,7 @@ public actor BandSyncEngine {
             } catch {
                 working = before
                 report.recordsRefused.append(BandRejection(name: name, reason: Self.reason(error)))
+                if Self.isLaterFormat(error) { report.requiresNewerVersion = true }
                 if Self.isIntrinsic(error) {
                     keepAside(record, carriedBy: key.carriedBy, state: &next, report: &report)
                     // Whoever carried it (review finding R20-1): an entry leaves a slot only for a refusal of its bytes
@@ -2311,6 +2319,7 @@ public actor BandSyncEngine {
         report: inout BandSyncReport
     ) {
         report.recordsRefused.append(BandRejection(name: name, reason: Self.reason(error)))
+        if Self.isLaterFormat(error) { report.requiresNewerVersion = true }
         keepAside(record, carriedBy: device, state: &state, report: &report)
     }
 
@@ -2399,12 +2408,16 @@ public actor BandSyncEngine {
     /// and U5's ceiling on its version and its erasure's stamp. Returns the highest version it names.
     private func checkRecord(_ record: BandRecord) throws -> UInt64 {
         if let row = record.row {
+            let schemas = configuration.schemaVersions[row.kind]!
             let recordContext = EnvelopeContext(
-                recordID: row.recordID, vaultID: vaultID, schemaVersion: configuration.schemaVersions[row.kind]!,
-                kind: row.kind, keyID: row.keyID, recordVersion: row.version)
+                recordID: row.recordID, vaultID: vaultID, schemaVersion: schemas.upperBound, kind: row.kind,
+                keyID: row.keyID, recordVersion: row.version)
             do {
                 _ = try Envelope.parse(
-                    row.envelope, expecting: recordContext, maximumLength: SyncPayload.maximumEntryEnvelopeLength)
+                    row.envelope, expecting: recordContext, schemas: schemas,
+                    maximumLength: SyncPayload.maximumEntryEnvelopeLength)
+            } catch EnvelopeError.laterSchemaVersion {
+                throw BandRejectionReason.laterSchemaVersion(row.recordID)
             } catch {
                 throw BandRejectionReason.recordContextMismatch(row.recordID)
             }
@@ -2545,6 +2558,8 @@ public actor BandSyncEngine {
             return try await merger.resolveErasure(erasure.summary, of: row, above: erasure.stamp.version)
         } catch let error where Self.isFatal(error) || Self.defers(error) || Self.refusesVault(error) {
             throw error
+        } catch let error as EnvelopeError where error.isLaterSchemaVersion {
+            throw BandRejectionReason.laterSchemaVersion(row.recordID)
         } catch {
             throw BandRejectionReason.mergeFailed(row.recordID)
         }
@@ -2555,6 +2570,9 @@ public actor BandSyncEngine {
             return try await merger.merge(local: local, remote: remote)
         } catch let error where Self.isFatal(error) || Self.defers(error) || Self.refusesVault(error) {
             throw error
+        } catch let error as EnvelopeError where error.isLaterSchemaVersion {
+            // The store's row, since the band's versions were held to this build's range: a newer version wrote it.
+            throw BandRejectionReason.laterSchemaVersion(local.recordID)
         } catch {
             throw BandRejectionReason.mergeFailed(remote.recordID)
         }
@@ -3140,8 +3158,8 @@ public actor BandSyncEngine {
         default: break
         }
         switch error as? BandRejectionReason {
-        case .locationMismatch?, .recordContextMismatch?, .wrongBand?, .recordDoesNotOpen?, .versionAboveCeiling?,
-            .overLengthLimit?:
+        case .locationMismatch?, .recordContextMismatch?, .laterSchemaVersion?, .wrongBand?, .recordDoesNotOpen?,
+            .versionAboveCeiling?, .overLengthLimit?:
             return true
         default: return false
         }
@@ -3154,10 +3172,11 @@ public actor BandSyncEngine {
     /// writes above it is a requirement on the writers, not yet a fact (review finding R19-4: the session's saves stop
     /// at `UInt64.max` today, ADR 0011, "Phase 2 needs"); the eviction loses nothing either way, since it waits for the
     /// quarantine to hold the bytes. Not `recordDoesNotOpen`, which a codec too old (R10-6) or a genuine version under
-    /// a squatted key ID (R11-3) makes as well as junk; not `recordContextMismatch`, which a later schema version makes
-    /// (the honest skew); not `wrongBand`, which says where a copy put the record, not what it is (R17-3). Those leave
-    /// the entry where it is: a version some later build, or another device, may open. The stash join's entry that
-    /// does not parse has a rule of its own (`joinStashedVersions`). Only `checkRecord` and `checkPassedOver` throw the
+    /// a squatted key ID (R11-3) makes as well as junk; not `laterSchemaVersion` (the honest skew) nor
+    /// `recordContextMismatch`, which a build that reads another range may not find; not `wrongBand`, which says where
+    /// a copy put the record, not what it is (R17-3). Those leave the entry where it is: a version some later build, or
+    /// another device, may open. The stash join's entry that does not parse has a rule of its own
+    /// (`joinStashedVersions`). Only `checkRecord` and `checkPassedOver` throw the
     /// ceiling, so nothing the band check throws (`checkBand`, `checkedBand`: where the record falls, or the keyring's
     /// answer, a stop since the merge of PR #24's round 20) evicts, whatever its type (review finding R19-5, which
     /// removed round 19's `RefusalSource` tag as inert).
@@ -3172,6 +3191,7 @@ public actor BandSyncEngine {
     }
 
     static func isLaterFormat(_ error: any Error) -> Bool {
+        if case .laterSchemaVersion? = error as? BandRejectionReason { return true }
         switch error as? BandFormatError {
         case .laterFormat?, .unsupportedRecordKind?: return true
         default: return false

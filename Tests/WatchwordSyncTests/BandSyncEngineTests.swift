@@ -250,7 +250,7 @@ struct BandSyncEngineTests {
         try await b.save(Household.login(x, title: "x first"))
         try await household.settle()
         var other = BandTestClient.schemaVersions
-        other[.item] = (other[.item] ?? 1) + 1
+        other[.item] = 2...2
         let skewed = BandSyncEngine(
             vaultID: H.vault, deviceID: a.deviceID, store: a.store, stateStore: a.stateStore,
             transport: household.base, keyring: a.keyring, merger: FakeItemMerger(keyring: a.keyring),

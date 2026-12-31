@@ -63,8 +63,8 @@ public struct SyncSettings: Sendable {
         state: any SyncStateStore,
         transport: any SyncTransport,
         configuration: SyncConfiguration = SyncConfiguration(schemaVersions: [
-            .item: ItemCodec.schemaVersion, .vaultMetadata: VaultMetadataCodec.schemaVersion,
-            .scanStatus: ScanStatusCodec.schemaVersion,
+            .item: ItemCodec.schemaVersions, .vaultMetadata: VaultMetadataCodec.schemaVersions,
+            .scanStatus: ScanStatusCodec.schemaVersions,
         ])
     ) {
         self.state = state
@@ -1562,8 +1562,14 @@ public actor VaultSession: SharesExecutor {
     /// With `passingOver` it is refused where another device's change stands or is not named there (`changePassword`);
     /// without, for none. One that arrives while the step is being written makes two, as one made elsewhere at the same
     /// moment does (§7.8).
+    ///
+    /// `losing` is what the person was told a revocation costs (`revokeDevice`), asked about again once all is signed:
+    /// a sync may have received more from the device while a password was derived. The registry is read after it, last,
+    /// so that nothing widens what that read promises; both are over before the step's intent is written
+    /// (`commitOwnStep`), so a refusal leaves nothing behind but keys that are wiped on the way out.
     func rotateCredentials(
-        current: String, new: String?, revoking: UUID?, passingOver named: Set<ObjectDigest>? = nil
+        current: String, new: String?, revoking: UUID?, passingOver named: Set<ObjectDigest>? = nil,
+        losing confirmed: ChangesAwaitingUpdate? = nil
     ) async throws {
         if let new, new.count < VaultConfiguration.minimumPasswordLength {
             throw VaultError.passwordTooShort(minimum: VaultConfiguration.minimumPasswordLength)
@@ -1627,6 +1633,7 @@ public actor VaultSession: SharesExecutor {
             parents = [revocation.id]
         }
         guard let (newUnlockKey, kdf, salt) = fresh else {
+            if let revoking { try await checkNothingAwaitsUpdate(from: revoking, but: confirmed, account: record) }
             try await requireUnmoved(view, account: record, enrolment: previousEnrolment, passingOver: named)
             _ = try requireKeys(since: epoch)
             try await store.commit(StoreChange(upserts: rows))
@@ -1666,6 +1673,7 @@ public actor VaultSession: SharesExecutor {
         let headerRow = Self.headerRow(
             header, recordID: record.accountID, version: try Self.version(replacing: existing))
         rows.append(headerRow)
+        if let revoking { try await checkNothingAwaitsUpdate(from: revoking, but: confirmed, account: record) }
         try await requireUnmoved(view, account: record, enrolment: previousEnrolment, passingOver: named)
         _ = try requireKeys(since: epoch)
         try await commitOwnStep(
@@ -2071,9 +2079,8 @@ public actor VaultSession: SharesExecutor {
 
     func openItem(_ row: StoredRecord, keys: UnlockedKeys) throws -> Item {
         let vaultKey = try Self.vaultKey(opening: row, keys: keys)
-        let plaintext = try RecordCipher.open(
-            row.envelope, context: Self.itemContext(row), key: vaultKey.key,
-            maximumLength: ItemCodec.maximumEnvelopeLength)
+        let plaintext = try Self.openRow(
+            row, context: Self.itemContext(row), key: vaultKey.key, maximumLength: ItemCodec.maximumEnvelopeLength)
         defer { plaintext.zeroise() }
         // Decoded fields become Strings, which cannot be zeroised (PRD SEC4); the codec wipes its own buffers.
         let item = try ItemCodec.decode(plaintext)
@@ -2084,6 +2091,24 @@ public actor VaultSession: SharesExecutor {
         // Sync metadata is a writer's claim (Y30): every reader, the UI included, gets the one reading every device
         // makes of it, never counts above the row's version or values under a group they do not belong to.
         return ItemMerge.canonical(item, origin: Self.origin(row))
+    }
+
+    /// `RecordCipher.open` for a row of the store. A row that is what its place says in everything but a schema version
+    /// above the one this build reads is a newer version's, not damage (`EnvelopeError.laterSchemaVersion`), so that a
+    /// caller that writes over what does not open can leave it alone (docs/02-architecture.md §7.5). In the store that
+    /// version is a claim nothing has authenticated: whoever edits the file (A8) can make a row wait, on this device,
+    /// and nothing more.
+    static func openRow(_ row: StoredRecord, context: EnvelopeContext, key: EncryptionKey, maximumLength: Int) throws
+        -> SecureBytes
+    {
+        do {
+            return try RecordCipher.open(row.envelope, context: context, key: key, maximumLength: maximumLength)
+        } catch EnvelopeError.contextMismatch {
+            _ = try Envelope.parse(
+                row.envelope, expecting: context, schemas: context.schemaVersion...context.schemaVersion,
+                maximumLength: maximumLength)
+            throw EnvelopeError.contextMismatch
+        }
     }
 
     /// The key that opens `row`, by the key ID it names, for the vault it was found in. A key this device does not hold

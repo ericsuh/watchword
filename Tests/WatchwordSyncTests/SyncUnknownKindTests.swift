@@ -26,7 +26,7 @@ struct VersionedHousehold {
 
     static func laterConfiguration(_ tune: (inout SyncConfiguration) -> Void = { _ in }) -> SyncConfiguration {
         var configuration = SyncTestClient.configuration
-        for (kind, schema) in laterKinds { configuration.schemaVersions[kind] = schema }
+        for (kind, schema) in laterKinds { configuration.schemaVersions[kind] = schema...schema }
         tune(&configuration)
         return configuration
     }
@@ -421,7 +421,19 @@ extension SyncUnknownKindTests {
 /// A shared vault's judge, scripted: holds aside the segments it is told to, and admits or refuses every erasure.
 actor ScriptedJudge: WriteJudge {
     private var heldAside: Set<SyncObjectLocation> = []
+    private var passedOver: Set<SyncObjectLocation> = []
     private var refusesErasures = false
+    private(set) var unread: [SyncObjectLocation: UnreadSegment] = [:]
+
+    func passOver(_ location: SyncObjectLocation) {
+        passedOver.insert(location)
+    }
+
+    func recordUnread(
+        segment location: SyncObjectLocation, signature: [UInt8], envelope: [UInt8], because reason: UnreadSegment
+    ) {
+        unread[location] = reason
+    }
 
     func holdAside(_ location: SyncObjectLocation) {
         heldAside.insert(location)
@@ -434,7 +446,8 @@ actor ScriptedJudge: WriteJudge {
     func record(segment location: SyncObjectLocation, signature: [UInt8], envelope: [UInt8], entries: [SyncEntry]) {}
 
     func admitsSegment(_ location: SyncObjectLocation, signature: [UInt8], envelope: [UInt8]) -> SegmentAdmission {
-        heldAside.contains(location) ? .holdAside : .apply
+        if passedOver.contains(location) { return .passOver }
+        return heldAside.contains(location) ? .holdAside : .apply
     }
 
     func admits(_ record: StoredRecord) -> Bool {

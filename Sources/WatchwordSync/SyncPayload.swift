@@ -251,10 +251,12 @@ public struct SyncPayload: Sendable, Hashable {
 
     /// Parses a payload. `allowedKinds` are the record kinds this reader carries. An entry of any other kind never
     /// reaches the store or a merger: an ignorable one (ADR 0009) goes to `unknownEntries`, and a critical one refuses
-    /// the payload (`unsupportedRecordKind`).
+    /// the payload (`unsupportedRecordKind`). With `refusingCriticalKinds` off a critical one goes to `unknownEntries`
+    /// too: for a reader that applies nothing of the payload, and only looks at what it knows of it.
     public static func parse(
         _ bytes: [UInt8],
         allowedKinds: Set<EnvelopeKind>,
+        refusingCriticalKinds: Bool = true,
         maximumEntryEnvelopeLength: Int = SyncPayload.maximumEntryEnvelopeLength
     ) throws -> SyncPayload {
         var reader = ByteReader(bytes)
@@ -292,7 +294,9 @@ public struct SyncPayload: Sendable, Hashable {
             let recordID = try reader.uuid()
             let rawKind = try reader.byte()
             let kind = EnvelopeKind(rawValue: rawKind).flatMap { allowedKinds.contains($0) ? $0 : nil }
-            guard kind != nil || EnvelopeKind.criticality(ofRawValue: rawKind) == .ignorable else {
+            guard
+                kind != nil || !refusingCriticalKinds || EnvelopeKind.criticality(ofRawValue: rawKind) == .ignorable
+            else {
                 throw SyncFormatError.unsupportedRecordKind(rawKind)
             }
             if let previous,

@@ -44,6 +44,11 @@ segment and skips nothing (a merged snapshot that already covers it is still pas
 `SharedVaultStatus.requiresNewerVersion` for a membership chain in a later format, §8.9), and the object, being
 complete and authentic, stays staged so the updated version merges it without downloading it again. A staged
 snapshot its author has since collected is dropped from staging, so what waits is never more than what is listed.
+A record of a *known* kind in a later schema version than the reader reads is handled the same way, whatever its kind
+(docs/02-architecture.md §7.5, "Records of a later schema version"); raising an ignorable kind's schema version
+therefore stops older readers, where a new ignorable kind would not. In a shared vault both wait only where their
+segment counts: the judge is asked about a segment that cannot be read as about any other, so an account that may not
+write makes nobody ask for an update (added 2026-12-31).
 
 **An ignorable kind a reader does not carry** is parsed into `SyncPayload.unknownEntries`, checked as far as the reader
 can (a segment's entries are its author's; the version is positive; the record envelope's own header names the entry's
