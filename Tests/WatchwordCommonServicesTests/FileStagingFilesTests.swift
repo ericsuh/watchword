@@ -13,17 +13,18 @@ import WatchwordTestSupport
 struct FileStagingFilesTests {
     @Test("the contract holds")
     func contract() throws {
-        #expect(
-            try StagingFilesContract.violations { directory, names in
-                let policy = RecordingFileAttributePolicy(over: NoFileAttributePolicy())
-                let files = FileStagingFiles(temporaryDirectory: directory, attributes: policy, names: names)
-                return .init(files: files, write: files.writeExclusively(_:to:purpose:), audit: policy)
-            } == [])
+        let found = try StagingFilesContract.violations { directory, names in
+            let policy = RecordingFileAttributePolicy(over: NoFileAttributePolicy())
+            let files = FileStagingFiles(temporaryDirectory: directory, attributes: policy, names: names)
+            return .init(files: files, write: files.writeExclusively(_:to:purpose:), audit: policy)
+        }
+        #expect(found == [])
     }
 
     @Test("an implementation that breaks one obligation is found by it", arguments: BrokenStagingFiles.Flaw.allCases)
     func brokenImplementations(_ flaw: BrokenStagingFiles.Flaw) throws {
-        #expect(try findings(of: nil) == [])
+        let sound = try findings(of: nil)
+        #expect(sound == [])
         let found = try findings(of: flaw)
         #expect(found.contains { $0.contains(flaw.rawValue) }, "\(found)")
     }

@@ -19,7 +19,8 @@ enum AdversarialHTTPTransport {
     /// A1 answers with a body one byte over the limit, with one of 16 MiB, and with one that reaches the limit and
     /// keeps coming: reading stops there, so that memory is bounded by the limit and not by the server.
     static func oversized<Transport: HTTPTransport>(_ transport: Transport) async {
-        #expect(await HTTPTransportContract.stopsPastTheLimit(subject(transport)) == [])
+        let found = await HTTPTransportContract.stopsPastTheLimit(subject(transport))
+        #expect(found == [])
         for size in [2 << 20 + 1, 16 << 20] {
             let request = server.rangeRequest(answering: .respond(body: Array(repeating: 0x30, count: size)))
             #expect(request.maximumResponseBytes == 2 << 20)
@@ -33,7 +34,8 @@ enum AdversarialHTTPTransport {
     /// that did not end when it is cancelled would hold the scan open for as long as A1 likes, past the client's
     /// deadline.
     static func slow<Transport: HTTPTransport>(_ transport: Transport) async {
-        #expect(await HTTPTransportContract.endsWhenCancelled(subject(transport)) == [])
+        let found = await HTTPTransportContract.endsWhenCancelled(subject(transport))
+        #expect(found == [])
         for answer in [.stall, .drip(Array("00000".utf8))] as [HTTPScriptServer.Answer] {
             let request = server.rangeRequest(answering: answer)
             await #expect(throws: TransportHTTPClientError.timedOut) {
@@ -45,24 +47,28 @@ enum AdversarialHTTPTransport {
     /// A1 answers in another's name: from another host, another path or plain HTTP, which is what a redirect that was
     /// followed after all would look like, or with something that is not HTTP.
     static func anotherSource<Transport: HTTPTransport>(_ transport: Transport) async {
-        #expect(await HTTPTransportContract.refusesAnotherSourceOfTheAnswer(subject(transport)) == [])
+        let found = await HTTPTransportContract.refusesAnotherSourceOfTheAnswer(subject(transport))
+        #expect(found == [])
     }
 
     /// A1 drops the connection in the middle of a range, before the line of the person's own password: what had arrived
     /// must not be read as the whole range, which would say "not breached".
     static func brokenOff<Transport: HTTPTransport>(_ transport: Transport) async {
-        #expect(await HTTPTransportContract.throwsWhenTheBodyBreaksOff(subject(transport)) == [])
+        let found = await HTTPTransportContract.throwsWhenTheBodyBreaksOff(subject(transport))
+        #expect(found == [])
     }
 
     /// A1 answers with a redirect to a host of its choosing, or to plain HTTP on the same host, as a plain answer.
     static func redirectStatus<Transport: HTTPTransport>(_ transport: Transport) async throws {
-        #expect(try await HTTPTransportContract.returnsRedirectStatusAsResponse(subject(transport)) == [])
+        let found = try await HTTPTransportContract.returnsRedirectStatusAsResponse(subject(transport))
+        #expect(found == [])
     }
 
     /// The same, as the loading system reports a redirect it could follow: the request, with its headers, never reaches
     /// the new location.
     static func reportedRedirect<Transport: HTTPTransport>(_ transport: Transport) async {
-        #expect(await HTTPTransportContract.refusesReportedRedirect(subject(transport)) == [])
+        let found = await HTTPTransportContract.refusesReportedRedirect(subject(transport))
+        #expect(found == [])
     }
 
     /// A1 sets a cookie, and would know the vault again by it at the next check; or lets its answer be cached, which
@@ -71,7 +77,8 @@ enum AdversarialHTTPTransport {
     /// would (`StubURLProtocol`); on the transport that ships, "URLSession transport"'s tests of its session and its
     /// request do.
     static func remembered<Transport: HTTPTransport>(_ transport: Transport) async throws {
-        #expect(try await HTTPTransportContract.keepsNothingForTheNextRequest(subject(transport)) == [])
+        let found = try await HTTPTransportContract.keepsNothingForTheNextRequest(subject(transport))
+        #expect(found == [])
     }
 
     private static let server = StubURLProtocol.server

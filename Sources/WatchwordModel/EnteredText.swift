@@ -5,13 +5,40 @@ import Foundation
 public enum EnteredText {
     /// `text` without leading and trailing ASCII white space (space, tab, line feed, carriage return).
     ///
-    /// Not Foundation's `whitespacesAndNewlines`: that set differs between platforms and, on Apple's, includes
-    /// U+200B, so trimming with it would turn `example.com\u{200B}` into `example.com` on one platform and not on
-    /// another. Scalars, not characters: a space followed by a combining mark is not white space.
+    /// Not Foundation's `whitespacesAndNewlines`: that set is each platform's own and includes U+200B, so trimming with
+    /// it turns `example.com\u{200B}` into `example.com`. Scalars, not characters: a space followed by a combining mark
+    /// is not white space.
     public static func trimmed(_ text: String) -> String {
-        func isSpace(_ scalar: Unicode.Scalar) -> Bool {
-            scalar == " " || scalar == "\t" || scalar == "\n" || scalar == "\r"
+        trimmed(text) { $0 == " " || $0 == "\t" || $0 == "\n" || $0 == "\r" }
+    }
+
+    /// `text` without leading and trailing ASCII white space and spaces of any width (Unicode's `Zs`): for a website a
+    /// person types, whose keyboard may have no other space than U+3000. What shows as nothing, U+200B among it, stays,
+    /// and the website is refused for it in words (`ErrorWording`): no host is made of what the person cannot see.
+    public static func trimmedOfSpaces(_ text: String) -> String {
+        trimmed(text) { scalar in
+            switch scalar.value {
+            case 0x09, 0x0A, 0x0D, 0x20, 0xA0, 0x1680, 0x2000...0x200A, 0x202F, 0x205F, 0x3000: true
+            default: false
+            }
         }
+    }
+
+    /// `text` without leading and trailing white space of any kind, U+200B included: the scalars Foundation's
+    /// `whitespacesAndNewlines` holds, listed here so that no platform's Foundation decides it.
+    ///
+    /// For a name, a key or a code a person typed or pasted, which is read exactly or compared exactly afterwards, and
+    /// for text that is only shown or warned about. Never for a host that a scope is made of (`trimmedOfSpaces`).
+    public static func trimmedOfAnySpace(_ text: String) -> String {
+        trimmed(text) { scalar in
+            switch scalar.value {
+            case 0x09...0x0D, 0x20, 0x85, 0xA0, 0x1680, 0x2000...0x200B, 0x2028, 0x2029, 0x202F, 0x205F, 0x3000: true
+            default: false
+            }
+        }
+    }
+
+    private static func trimmed(_ text: String, of isSpace: (Unicode.Scalar) -> Bool) -> String {
         let scalars = text.unicodeScalars
         guard let first = scalars.firstIndex(where: { !isSpace($0) }),
             let last = scalars.lastIndex(where: { !isSpace($0) })

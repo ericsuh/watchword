@@ -1,4 +1,5 @@
 import Foundation
+import WatchwordModel
 
 /// An email address in the one shape the breached-account lookup will send: something `@` something, at most 254
 /// bytes, with no white space or control characters. Anything else is refused, not repaired.
@@ -239,7 +240,7 @@ public struct BreachedAccountClient: Sendable {
                 kept += 1
             }
         }
-        return String(scalars).trimmingCharacters(in: .whitespaces)
+        return EnteredText.trimmedOfAnySpace(String(scalars))
     }
 
     /// `text` if it is `YYYY-MM-DD` with a plausible month and day.

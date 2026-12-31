@@ -19,10 +19,10 @@
 
         @Test("this device's policy meets the contract")
         func contract() throws {
-            #expect(
-                try FileAttributePolicyContract.violations(
-                    of: AppleFileAttributePolicy(for: AppBuild.deviceClass), excluding: [.deviceLocal, .stagingFolder],
-                    classReadsBack: .declared(.manual(case: "file-protection"))) == [])
+            let found = try FileAttributePolicyContract.violations(
+                of: AppleFileAttributePolicy(for: AppBuild.deviceClass), excluding: [.deviceLocal, .stagingFolder],
+                classReadsBack: .declared(.manual(case: "file-protection")))
+            #expect(found == [])
         }
 
         @Test("on an iPhone or iPad each purpose has its class")

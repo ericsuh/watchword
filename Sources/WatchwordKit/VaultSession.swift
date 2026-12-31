@@ -1376,7 +1376,7 @@ public actor VaultSession: SharesExecutor {
         try await keychain.store(
             localKey.material.extracting(0..<EncryptionKey.byteCount),
             for: .quickUnlockKey(accountID: account.accountID))
-        var encoded = Array(try JSONEncoder().encode(state))
+        var encoded = try state.encoded()
         try await keychain.store(SecureBytes(wiping: &encoded), for: .quickUnlockState(accountID: account.accountID))
     }
 
@@ -1418,7 +1418,7 @@ public actor VaultSession: SharesExecutor {
     /// Writes the count into the state that is there; `false`, and nothing written, where there is none. Only enrolling
     /// adds a state: a count that did would turn quick unlock on again after it was turned off in another process.
     private func replaceQuickUnlockState(_ state: QuickUnlockState, accountID: UUID) async throws -> Bool {
-        var encoded = Array(try JSONEncoder().encode(state))
+        var encoded = try state.encoded()
         return try await keychain.replace(SecureBytes(wiping: &encoded), for: .quickUnlockState(accountID: accountID))
     }
 

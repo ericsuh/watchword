@@ -38,6 +38,7 @@ STEPS = {
         ("mise install conda:libsqlite", None),
         ("mise run ci:swift-version", None),
         ("mise run audit:dependencies", None),
+        ("mise run audit:portable-core", BUILT),
         ("mise run build -v", BUILT),
         ("mise run test --log test-output.log", BUILT),
         ("mise run test:adversarial", BUILT),

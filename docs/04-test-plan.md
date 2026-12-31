@@ -39,7 +39,8 @@ that a test target may contain both as long as a single test does not mix their 
   output and the sources to the list (§7) [`mise-tasks/test/contract_runs.py`;
   `Tests/ScriptTests/test_contract_runs.py`; "Contract declarations"]. That a core module depends on no service, and a
   product on no test support, is held in the manifest [`assert-no-dependencies.sh`;
-  `Tests/ScriptTests/test_dependency_tripwire.py`, `LayerTests`]. **What a store decides is tested twice**
+  `Tests/ScriptTests/test_dependency_tripwire.py`, `LayerTests`], and in the sources, with what a core module may name
+  [`assert-portable-core.sh`; `Tests/ScriptTests/test_portable_core.py`]. **What a store decides is tested twice**
   (`02-architecture.md` §6; ADR 0012, D8.5): on values ("Plan of a store change", "Sync state decisions"), and through
   every store ("Record store contract", "Sync state store contract", "Deletion-recording store"), which shows that it
   asks and writes the answer, in one step: SQLite with two connections writing and, for the records, a third reading as
@@ -2513,7 +2514,8 @@ last scheduled or dispatched run of `main` to have passed. Every Sunday a schedu
   re-run once, alone, for diagnosis only, `adversarial-flaky-tests.txt` names one that then passed, and the job fails
   either way), the strict build, which is the one place the Linux-only branches of `SecureMemory`, `CSQLite`'s included,
   are compiled with `-strict-memory-safety`, and the one script test that compiles Swift [`ci:swift-version`,
-  `audit:dependencies`, `build`, `test`, `test:adversarial`, `build:strict`, `test:scripts --only-compiler`].
+  `audit:dependencies`, `audit:portable-core`, `build`, `test`, `test:adversarial`, `build:strict`,
+  `test:scripts --only-compiler`].
 - `package-tests` (`Package tests (Xcode 27 / macOS 27)`): `xcode-27` (macOS 27) with Xcode 27.0; every package gate
   that needs the Apple toolchain, in one job. It checks that Xcode's Swift is the release Linux is pinned to, runs the
   dependency tripwire, `swift format lint --strict` with the repository `.swift-format`, `swift build -v` and
@@ -2579,7 +2581,10 @@ last scheduled or dispatched run of `main` to have passed. Every Sunday a schedu
   `Apps/project.yml` names in a string a document that a pull request may change alone); every gate of
   `cloud-verify.sh`; the
   dependency tripwire with a stand-in `swift` (the `Apps/project.yml` allowlist over each
-  planted bypass, and a manifest that reads its environment or leaves Swift 6 mode); the app tasks with a stand-in
+  planted bypass, and a manifest that reads its environment or leaves Swift 6 mode); the check of the core's sources over
+  a small checkout with a directory of every class (`test_portable_core.py`: every form of each rule and what is no
+  finding, comments and strings between them; a target, a directory or a source path of the Xcode project with no class;
+  what the message says of a listed line that moved, was copied, reworded or taken out); the app tasks with a stand-in
   `xcodebuild` that checks packages out with real git (no build unless the checkouts are the pinned commits,
   unchanged; every call given the source-packages directory; a Release product holding a Debug-only marker; the retry
   of a failed app test and the report of each test that passed only on it, from a result-bundle tree and xcodebuild's

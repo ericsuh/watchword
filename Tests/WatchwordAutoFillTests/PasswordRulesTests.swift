@@ -30,7 +30,7 @@ struct PasswordRulesTests {
 
     @Test("names are case-insensitive and whitespace is free")
     func lenientSpelling() throws {
-        let rules = try PasswordRules(parsing: "  REQUIRED:Upper ;MinLength : 8;;  allowed:ascii-printable")
+        let rules = try PasswordRules(parsing: "  REQUIRED:Upper ;\n\tMinLength : 8\r\n;;  allowed:ascii-printable")
         #expect(rules.required == [PasswordRules.upper])
         #expect(rules.minLength == 8)
         #expect(rules.allowed == PasswordRules.printable)
@@ -69,6 +69,7 @@ struct PasswordRulesTests {
             "required: upper lower", "allowed: [abc", "allowed: [\u{00E9}]", "allowed: [\u{0007}]", "minlength: -1",
             "minlength: 0", "minlength: twelve", "minlength: 1e3", "maxlength: 99999999999999999999",
             "minlength: 1234567", "max-consecutive: 0", "minlength:", "required: upper; :",
+            "minlength: 8\u{A0}", "\u{A0}minlength: 8",
         ])
     func malformed(_ text: String) {
         #expect(throws: PasswordRulesError.self) { try PasswordRules(parsing: text) }

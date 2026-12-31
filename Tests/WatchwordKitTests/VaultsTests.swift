@@ -141,7 +141,7 @@ struct VaultsTests {
         #expect(
             try await vault.session.vaults().map(\.name) == [VaultInfo.defaultPersonalName],
             "the Personal vault needs no record to exist")
-        let work = try await vault.session.createVault(name: "  Work  ")
+        let work = try await vault.session.createVault(name: " \u{A0}Work\u{200B}\n")
         let family = try await vault.session.createVault(name: "Family")
         #expect(work.name == "Work" && !work.isPersonal && !work.isDeleted)
         let listed = try await vault.session.vaults()
@@ -154,7 +154,9 @@ struct VaultsTests {
         #expect(try await vault.session.vaults().map(\.name) == ["Mine", "Allotment", "Family"])
         #expect(try await vault.session.vaults().first { $0.id == family.id }?.createdAt != nil)
 
-        for name in ["", "   ", String(repeating: "x", count: VaultMetadataCodec.maximumNameLength + 1)] {
+        for name in [
+            "", "   ", "\u{A0}\u{200B}", String(repeating: "x", count: VaultMetadataCodec.maximumNameLength + 1),
+        ] {
             await #expect(throws: VaultError.invalidVaultName) { try await vault.session.createVault(name: name) }
             await #expect(throws: VaultError.invalidVaultName) {
                 try await vault.session.renameVault(id: work.id, to: name)

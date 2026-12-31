@@ -130,7 +130,7 @@ public struct EditorRow: Identifiable, Sendable, RedactedInLogs {
 
     /// The name the row goes by, in the question that confirms removing it and beside its buttons.
     public var name: String {
-        FieldWording.name(of: Field(kind: kind, label: label, value: ""))
+        FieldWording.name(of: Field(id: origin.id, kind: kind, label: label, value: ""))
     }
 
     /// What is said in the value's own control while it is empty. Beside a question, the row's name would not say which

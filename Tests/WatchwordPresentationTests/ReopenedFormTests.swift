@@ -465,9 +465,10 @@ struct ReopenedFormTests {
         }
         let entry = try #require(form.unappliedDisplays.first)
         #expect(entry.now?.text(revealed: true) == "Removed" && entry.actions == [.use])
-        form.apply(.use, to: entry.id)
+        let given = UUID()
+        form.apply(.use, to: entry.id, newID: { given })
         let back = try #require(form.item?.fields.last)
-        #expect(back.id != pin.id && back.value == "2" && back.label == "PIN" && back.meta == pin.meta)
+        #expect(back.id == given && back.value == "2" && back.label == "PIN" && back.meta == pin.meta)
         #expect(form.unapplied.isEmpty)
 
         // The same ID and another kind is another field: it is not written into.
@@ -494,6 +495,19 @@ struct ReopenedFormTests {
         #expect(gone.unappliedDisplays.first?.actions == [])
         #expect(gone.unappliedDisplays.first?.note == ItemEditorForm.passkeyIsGone)
         #expect(gone.unappliedDisplays.first?.copies.map(\.id) == [.name], "nothing of its key")
+    }
+
+    @Test("a field added here whose ID the item now has for another comes in under a new one, which the caller gives")
+    func addedUnderAnIDInUse() throws {
+        let (taken, given) = (UUID(), UUID())
+        var form = ItemEditorForm(Self.item([Field(kind: .text, label: "Room", value: "12")]))
+        let added = form.add(.pin, id: taken)
+        form[try #require(added)]?.value = "2"
+        var now = Self.item([Field(id: taken, kind: .text, label: "Seat", value: "7")])
+        now.version += 1
+        let again = try #require(form.reopened(on: now, opening: 1, newID: { given }))
+        #expect(again.unapplied.isEmpty)
+        #expect(again.item?.fields.map(\.id) == [taken, given] && again.item?.fields.map(\.value) == ["7", "2"])
     }
 
     @Test("a field removed here and changed there stays until Remove It, or until it is removed by hand")

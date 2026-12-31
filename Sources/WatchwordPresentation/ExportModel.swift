@@ -79,6 +79,7 @@ public final class ExportModel: LockSensitive {
 
     private let context: ScreenContext
     private let now: @Sendable () -> Date
+    private let newID: @Sendable () -> UUID
     /// Where a file is written for the file mover; swept whole at launch, lock, unlock and termination (Z80).
     public let staging: any StagingFiles
     /// The file's bytes: plaintext for every format but the archive. Zeroised by `discardFile`.
@@ -87,11 +88,13 @@ public final class ExportModel: LockSensitive {
     private var stagedFile: URL?
 
     public init(
-        context: ScreenContext, staging: any StagingFiles, now: @escaping @Sendable () -> Date = { Date() }
+        context: ScreenContext, staging: any StagingFiles, now: @escaping @Sendable () -> Date = { Date() },
+        newID: @escaping @Sendable () -> UUID = { UUID() }
     ) {
         self.context = context
         self.staging = staging
         self.now = now
+        self.newID = newID
         context.locks?.register(self)
     }
 
@@ -166,7 +169,7 @@ public final class ExportModel: LockSensitive {
                     archive.restoreCheck.restoresEverything
                     ? [] : InterchangeWording.lines(for: archive.restoreCheck, titles: try await Self.titles(session))
                 file = ExportFile(
-                    id: UUID(), kind: kind, filename: "Watchword Backup \(stamp).\(kind.fileExtension)",
+                    id: newID(), kind: kind, filename: "Watchword Backup \(stamp).\(kind.fileExtension)",
                     itemCount: archive.itemCount, lines: lines, unreadableCount: archive.unreadable.count)
             case .applePasswordsCSV, .onePUX:
                 let format: PlaintextExportFormat = kind == .onePUX ? .onePUX : .applePasswordsCSV
@@ -179,7 +182,7 @@ public final class ExportModel: LockSensitive {
                 // Already zeroising memory, the session's own (Z83): no copy is made here.
                 contents = export.bytes
                 file = ExportFile(
-                    id: UUID(), kind: kind, filename: "Watchword Export \(stamp).\(kind.fileExtension)",
+                    id: newID(), kind: kind, filename: "Watchword Export \(stamp).\(kind.fileExtension)",
                     itemCount: export.report.exportedCount,
                     lines: export.report.warnings.map { InterchangeWording.text(for: $0, titles: titles) },
                     unreadableCount: export.unreadable.count)
@@ -192,7 +195,7 @@ public final class ExportModel: LockSensitive {
     /// screens, finding 5), and with the whole folder at the next launch, lock, unlock or termination if the process
     /// lives that long (Z80). The bytes stay here until then: a save that was cancelled can be asked for again.
     public func stage() throws -> URL {
-        guard let contents, let file else { throw CocoaError(.fileNoSuchFile) }
+        guard let contents, let file else { throw NothingToStage() }
         removeStagedCopy()
         let url = try staging.stage(contents, purpose: .export, named: file.filename)
         stagedFile = url

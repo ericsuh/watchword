@@ -83,7 +83,7 @@ public enum ErrorWording {
         case .secretKeyForAnotherAccount:
             return "That Secret Key belongs to another account."
         case .scopeRejected(let error):
-            return website(error) + " Enter the site's own domain, such as example.com."
+            return website(error)
         case .hostsNeedConfirmation(let hosts):
             return "Check " + hosts.map { HostText.ascii($0.host) }.joined(separator: ", ")
                 + " before adding it: it is not a site this item is saved for."
@@ -187,17 +187,27 @@ public enum ErrorWording {
     }
 
     /// The website a save was refused for, by name: an item can hold one from an import or an older version, and the
-    /// person has to know which of several to correct. In ASCII, so that it is what resolves, and cut to a line.
+    /// person has to know which of several to correct. In ASCII, so that it is what resolves, and cut to a line. A
+    /// host with a space in it, or copied with a character that shows nothing, is named as the person sees it, and the
+    /// sentence says what is wrong: its ASCII form (`example.xn--com-…`) is nothing they ever typed.
     private static func website(_ error: ScopeValidationError) -> String {
         func named(_ host: String) -> String {
             let ascii = FieldWording.line(HostText.ascii(host))
             return "“\(ascii.prefix(80))\(ascii.count > 80 ? "…" : "")”"
         }
+        let example = " Enter the site's own domain, such as example.com."
         switch error {
-        case .empty: return "One of the websites is empty."
+        case .empty: return "One of the websites is empty." + example
         case .publicSuffix(let host), .singleLabel(let host):
-            return "The website \(named(host)) is too broad to be one site."
-        case .notAHostname(let host): return "The website \(named(host)) is not a website address."
+            return "The website \(named(host)) is too broad to be one site." + example
+        case .notAHostname(let host):
+            let seen = FieldWording.asSeen(host)
+            let which = seen.text.isEmpty ? "One of the websites" : "The website \(named(seen.text))"
+            if seen.hidesSomething {
+                return which + " has a character in it that cannot be seen, which copying can bring along. Delete that "
+                    + "website and type it by hand."
+            }
+            return which + (seen.text.contains(" ") ? " has a space in it." : " is not a website address.") + example
         }
     }
 

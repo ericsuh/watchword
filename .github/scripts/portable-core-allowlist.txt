@@ -1,0 +1,180 @@
+# What the check of the core and its services admits (ADR 0012, D8 and Enforcement). `mise run audit:portable-core` reads
+# it and holds it both ways: a line it does not list is refused, and so is an entry whose line is not there, or is there
+# another number of times.
+#
+# A reason, then what it is given for. A reason goes on with nine spaces. An entry is a file, how many of its lines read
+# so, and the whole line without the space around it; an app's source that names no framework is listed as `file`:
+#
+#     because: <why it has to be there>
+#              <and on>
+#       <path>.swift: <n>x <the line>
+#       <path>.swift: file
+#
+# A line that moves takes its entry with it: change the path. A new entry is a question for review: could a port, an
+# argument or a service have it?
+
+# Conditionals
+
+because: counts work for the tests that bound it, in Debug builds only: a Release build has no counter, and no answer
+         depends on one
+  Sources/WatchwordMatching/PhishingDetector.swift: 1x #if DEBUG
+  Sources/WatchwordModel/ListMeter.swift: 1x #if DEBUG
+  Sources/WatchwordSync/BandSyncState.swift: 1x #if DEBUG
+
+because: the closed list of system bindings (D8.2): SecureMemory is the one module that may hold unsafe code, so what it
+         binds of each platform is chosen there. A new one needs an ADR
+  Sources/SecureMemory/CoreGraphicsBridge.swift: 1x #if canImport(CoreGraphics)
+  Sources/SecureMemory/KeychainBridge.swift: 1x #if canImport(Security)
+  Sources/SecureMemory/LocalAuthenticationBridge.swift: 1x #if canImport(LocalAuthentication)
+  Sources/SecureMemory/PBKDF2.swift: 2x #if canImport(CommonCrypto)
+  Sources/SecureMemory/SQLiteConnection.swift: 1x #if canImport(SQLite3)
+  Sources/SecureMemory/SecureBytes.swift: 1x #elseif canImport(Glibc)
+  Sources/SecureMemory/SecureBytes.swift: 1x #elseif canImport(Musl)
+  Sources/SecureMemory/SecureBytes.swift: 1x #if os(Linux)
+  Sources/SecureMemory/SecureBytes.swift: 2x #if canImport(Darwin)
+
+because: works around what only corelibs' URLSession does, and is not to exist where that is not the loading system
+  Sources/WatchwordLinuxServices/CorelibsURLSessionTransport.swift: 1x #if os(Linux)
+
+because: Linux has the URL loading system in a module of its own, and the stub of it is one file for both
+  Sources/WatchwordTestSupport/StubURLProtocol.swift: 1x #if canImport(FoundationNetworking)
+
+because: the whole file tests a service or a binding that only this platform has
+  Tests/SecureMemoryTests/SQLiteVersionTests.swift: 1x #if os(Linux)
+  Tests/WatchwordAdversarialTests/AdversarialCloudKitTransportTests.swift: 1x #if canImport(CloudKit)
+  Tests/WatchwordAdversarialTests/AdversarialCoordinatedFileSyncTransportTests.swift: 1x #if canImport(Darwin)
+  Tests/WatchwordAdversarialTests/AdversarialEmergencyKitRendererTests.swift: 1x #if canImport(Darwin)
+  Tests/WatchwordAdversarialTests/AdversarialHTTPTransportLinuxTests.swift: 1x #if os(Linux)
+  Tests/WatchwordAdversarialTests/AdversarialHTTPTransportTests.swift: 1x #if canImport(Darwin)
+  Tests/WatchwordAdversarialTests/AdversarialKeychainItemProtectionTests.swift: 1x #if canImport(Security)
+  Tests/WatchwordLinuxServicesTests/HTTPTransportContractLinuxTests.swift: 1x #if os(Linux)
+
+because: reads the counters of the Debug build
+  Tests/WatchwordAdversarialTests/AdversarialBandStashTests.swift: 1x #if DEBUG
+
+# Casts
+
+because: `StorageFailure` marks what a store throws. A record store's own errors and those of the SQLite library both
+         carry it, and an error is caught as `any Error`, so there is no type to ask (docs/02-architecture.md §7.5)
+  Sources/WatchwordKit/VaultSession+Bands.swift: 1x error is any StorageFailure ? error : SyncKeyringError.other
+  Sources/WatchwordKit/VaultSession+Bands.swift: 1x if error is any StorageFailure { return error }
+  Sources/WatchwordSync/BandSyncEngine.swift: 1x if error is any StorageFailure { return true }
+  Sources/WatchwordSync/BandSyncEngine.swift: 1x } catch let error where !(error is any StorageFailure) {
+  Sources/WatchwordSync/SyncEngine.swift: 1x case is any StorageFailure: return true
+  Sources/WatchwordSync/SyncEngine.swift: 1x } catch let error where error is any StorageFailure {
+
+# The system's clocks, identifiers, randomness and waiting (D8.3)
+
+because: the production form of a port or a parameter, which every caller can give instead
+  Sources/WatchwordAutoFill/CredentialVault.swift: 1x Date()
+  Sources/WatchwordAutoFill/CredentialVault.swift: 1x public struct SystemAutoFillClock: AutoFillClock {
+  Sources/WatchwordHygiene/TransportHTTPClient.swift: 1x public static let standardDeadline: Deadline = { limits in
+  Sources/WatchwordHygiene/TransportHTTPClient.swift: 1x self.init(limits: limits, deadline: Self.standardDeadline, over: makeTransport)
+  Sources/WatchwordHygiene/TransportHTTPClient.swift: 1x try? await Task.sleep(nanoseconds: limits.totalNanoseconds)
+  Sources/WatchwordKit/AutoSyncDriver.swift: 1x self.sleep = sleep ?? Self.systemSleep(now: now)
+  Sources/WatchwordKit/AutoSyncDriver.swift: 1x try await Task.sleep(nanoseconds: $0)
+  Sources/WatchwordKit/Ports.swift: 1x Date()
+  Sources/WatchwordKit/Ports.swift: 1x public struct SystemWallClock: WallClock {
+
+because: a default argument: the clock, the wait or the identifiers of production, where a test passes its own
+  Sources/WatchwordAutoFill/CredentialProviderModel.swift: 1x random: any RandomNumberGenerator & Sendable = SystemRandomNumberGenerator()
+  Sources/WatchwordAutoFill/CredentialProviderModel.swift: 1x vault: any CredentialVault, clock: any AutoFillClock = SystemAutoFillClock(),
+  Sources/WatchwordHygiene/HygieneEngine.swift: 1x random: R = SystemRandomNumberGenerator()
+  Sources/WatchwordKit/AutoFillSession.swift: 1x clock: any WallClock = SystemWallClock(), appVersion: String, autoLock: AutoLockSettings
+  Sources/WatchwordKit/AutoSyncDriver.swift: 1x settings: AutoSyncSettings = .standard, now: @escaping @Sendable () -> Date = { Date() },
+  Sources/WatchwordKit/Ports.swift: 1x random: any RandomNumberGenerator & Sendable = SystemRandomNumberGenerator()
+  Sources/WatchwordKit/VaultSession.swift: 1x random: any RandomNumberGenerator & Sendable = SystemRandomNumberGenerator()
+  Sources/WatchwordKit/VaultSession.swift: 1x random: any RandomNumberGenerator & Sendable = SystemRandomNumberGenerator(),
+  Sources/WatchwordKit/VaultSession.swift: 2x clock: any WallClock = SystemWallClock(),
+  Sources/WatchwordPresentation/AutoFillRequestModel.swift: 1x sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+  Sources/WatchwordPresentation/BreachCheckDriver.swift: 1x now: @escaping @Sendable () async -> Date = { Date() },
+  Sources/WatchwordPresentation/BreachCheckDriver.swift: 1x session: VaultSession, locks: LockSignal, now: @escaping @Sendable () async -> Date = { Date() },
+  Sources/WatchwordPresentation/BreachCheckDriver.swift: 1x sleep: @escaping Sleep = { try await Task.sleep(for: $0) }
+  Sources/WatchwordPresentation/BreachCheckDriver.swift: 1x sleep: @escaping Sleep = { try await Task.sleep(for: $0) }, step: @escaping Step
+  Sources/WatchwordPresentation/ChangePasswordModel.swift: 1x now: @escaping @MainActor () -> Date = { Date() }
+  Sources/WatchwordPresentation/ExportModel.swift: 1x context: ScreenContext, staging: any StagingFiles, now: @escaping @Sendable () -> Date = { Date() },
+  Sources/WatchwordPresentation/ExportModel.swift: 1x newID: @escaping @Sendable () -> UUID = { UUID() }
+  Sources/WatchwordPresentation/HygieneModel.swift: 1x context: ScreenContext, breachChecksAvailable: Bool, now: @escaping @Sendable () async -> Date = { Date() },
+  Sources/WatchwordPresentation/HygieneModel.swift: 1x sleep: @escaping Sleep = { try await Task.sleep(for: $0) },
+  Sources/WatchwordPresentation/ItemEditorForm.swift: 1x public init(_ item: Item, opening: Int = 0, newID: () -> UUID = { UUID() }) {
+  Sources/WatchwordPresentation/TrashModel.swift: 1x public init(context: ScreenContext, now: @escaping @Sendable () async -> Date = { Date() }) {
+  Sources/WatchwordPresentation/UnappliedChange.swift: 1x _ action: UnappliedDisplay.Action, to id: UnappliedDisplay.ID, newID: () -> UUID = { UUID() }
+  Sources/WatchwordPresentation/UnappliedChange.swift: 1x func reopened(on item: Item, opening: Int, newID: () -> UUID = { UUID() }) -> ItemEditorForm? {
+  Sources/WatchwordPresentation/UnlockModel.swift: 1x context: ScreenContext, privacy: ScreenPrivacy, now: @escaping @MainActor () -> Date = { Date() }
+
+because: a password and a salt that are drawn to be timed and thrown away: no key is made of them, and the time does not
+         depend on them
+  Sources/WatchwordCrypto/KDFCalibration.swift: 1x var generator = SystemRandomNumberGenerator()
+
+because: the convenience form of a function that takes the clock or the generator: what calls it in production is for
+         review
+  Sources/WatchwordCrypto/Keyset.swift: 2x var generator = SystemRandomNumberGenerator()
+  Sources/WatchwordCrypto/RecordCipher.swift: 1x var generator = SystemRandomNumberGenerator()
+  Sources/WatchwordCrypto/SecretKey.swift: 1x var generator = SystemRandomNumberGenerator()
+  Sources/WatchwordCrypto/VaultKey.swift: 2x var generator = SystemRandomNumberGenerator()
+  Sources/WatchwordGenerator/PasswordGenerator.swift: 1x extension PasswordGenerator where RNG == SystemRandomNumberGenerator {
+  Sources/WatchwordGenerator/PasswordGenerator.swift: 1x self.init(rng: SystemRandomNumberGenerator())
+  Sources/WatchwordKit/VaultSession.swift: 1x sync: sync, deviceKeys: deviceKeys, random: random, calibrationClock: ContinuousClock())
+  Sources/WatchwordSharing/Rotation.swift: 1x var generator = SystemRandomNumberGenerator()
+  Sources/WatchwordSync/ItemMerge.swift: 1x var generator = SystemRandomNumberGenerator()
+
+because: an identifier the caller leaves out is a new one. What makes an item from a file, a copy or another device
+         gives its own
+  Sources/WatchwordModel/Field.swift: 1x public init(id: UUID = UUID(), kind: FieldKind, label: String, value: String, meta: [String: String] = [:]) {
+  Sources/WatchwordModel/Item.swift: 1x id: UUID = UUID(),
+  Sources/WatchwordModel/PasskeyCredential.swift: 1x public static func passkey(_ credential: PasskeyCredential, id: UUID = UUID(), label: String = "Passkey") throws
+  Sources/WatchwordPresentation/ItemEditorForm.swift: 1x public mutating func add(_ kind: FieldKind, id: UUID = UUID()) -> EditorRow.ID? {
+
+# Reflection
+
+because: names the type of an error nothing here knows, for a report: no decision reads it
+  Sources/WatchwordAutoFill/CredentialProviderModel.swift: 1x return .refused(.vault(.failed(String(describing: type(of: error)))))
+  Sources/WatchwordKit/VaultSession+AutoFill.swift: 1x throw CredentialVaultError.failed(String(describing: type(of: error)))
+  Sources/WatchwordSync/SyncEngine.swift: 1x default: return .other(String(describing: type(of: error)))
+
+because: says why a shared vault's sync failed, for a report: no decision reads it
+  Sources/WatchwordKit/VaultSession+SharingSync.swift: 1x reports[vaultID, default: SharedVaultSyncReport()].failure = String(describing: error)
+  Sources/WatchwordKit/VaultSession+SharingSync.swift: 2x report.failure = String(describing: error)
+  Sources/WatchwordKit/VaultSession+Sync.swift: 1x sharingReports[vaultID, default: SharedVaultSyncReport()].failure = String(describing: error)
+
+# What Foundation decides (D8.6)
+
+because: part of how a password becomes a key (ADR 0003, ADR 0008): NFKD, which Unicode keeps stable, and an answer that
+         differed would open nothing
+  Sources/WatchwordCrypto/ArchiveKeyDerivation.swift: 1x var utf8 = Array(passphrase.decomposedStringWithCompatibilityMapping.utf8)
+  Sources/WatchwordCrypto/TwoSecretKeyDerivation.swift: 1x var utf8 = Array(password.decomposedStringWithCompatibilityMapping.utf8)
+  Sources/WatchwordKit/VaultSession.swift: 1x == Array(other.decomposedStringWithCompatibilityMapping.utf8)
+  Sources/WatchwordKit/VaultSession.swift: 1x Array(one.decomposedStringWithCompatibilityMapping.utf8)
+
+because: folds case, accents and width with no locale, to compare in memory. Nothing folded is stored or sent
+  Sources/WatchwordKit/VaultSession+Vaults.swift: 1x text.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
+  Sources/WatchwordMatching/PhishingDetector.swift: 1x .folding(options: [.diacriticInsensitive, .widthInsensitive, .caseInsensitive], locale: nil)
+
+because: the Gregorian year in UTC, whatever the person's calendar and time zone are
+  Sources/WatchwordHygiene/StrengthEstimator.swift: 1x calendar.timeZone = TimeZone(secondsFromGMT: 0) ?? calendar.timeZone
+  Sources/WatchwordHygiene/StrengthEstimator.swift: 1x var calendar = Calendar(identifier: .gregorian)
+
+because: trims, or is, a set of one named character
+  Sources/WatchwordModel/OTPParameters.swift: 1x in: CharacterSet(charactersIn: " "))
+  Sources/WatchwordModel/OTPParameters.swift: 1x let rest = String(label[label.index(after: colon)...]).trimmingCharacters(
+  Sources/WatchwordModel/OTPParameters.swift: 1x let prefix = String(label[..<colon]).trimmingCharacters(in: CharacterSet(charactersIn: " "))
+
+because: what a person reads, in their own order and their own way to write a date: nothing is stored or decided by it
+  Sources/WatchwordKit/VaultSession+Vaults.swift: 1x let order = $0.name.localizedStandardCompare($1.name)
+  Sources/WatchwordKit/VaultSession+Vaults.swift: 1x let order = $0.title.localizedStandardCompare($1.title)
+  Sources/WatchwordPresentation/ItemHistory.swift: 1x return "Replaced \(date.formatted(date: .abbreviated, time: .shortened))"
+  Sources/WatchwordPresentation/TrashModel.swift: 1x date.formatted(date: .abbreviated, time: .omitted)
+
+# App sources that name no framework
+
+because: identifiers that the apps and the UI tests' bundles are both built from
+  Apps/Shared/AccessibilityID.swift: file
+
+because: puts the app together: production's ports or the UI tests', and the models of the screens over them
+  Apps/Shared/AppEnvironment.swift: file
+  Apps/Shared/AppModel.swift: file
+
+because: the UI tests' household, samples and checks, compiled into Debug builds of the app only
+  Apps/Shared/UITestPeer.swift: file
+  Apps/Shared/UITestPublishCheck.swift: file
+  Apps/Shared/UITestSamples.swift: file

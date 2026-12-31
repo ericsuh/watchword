@@ -35,12 +35,12 @@ defaults:
   run:
     shell: bash
 
-# Which jobs run where. Linux: `plan`, `linux` (the package's tests, the security suite and the strict build, on the
-# Swift mise.toml pins), `scripts` (the script tests and the audits that need no compiler) and `required`. macOS, the
-# scarce and slow runners: `package-tests` and the five legs of `app-tests`, which alone build against the Apple SDKs,
-# CryptoKit and the SQLite that ships. The rule for leaving a Mac job out of a run (docs/08-repository-hardening.md §5):
-# only where the run can show that it could report nothing new, or where the run cannot let anything merge. Whatever
-# cannot be shown runs everything.
+# Which jobs run where. Linux: `plan`, `linux` (the check of the core's sources, the package's tests, the security suite
+# and the strict build, on the Swift mise.toml pins), `scripts` (the script tests and the audits that need no compiler)
+# and `required`. macOS, the scarce and slow runners: `package-tests` and the five legs of `app-tests`, which alone build
+# against the Apple SDKs, CryptoKit and the SQLite that ships. The rule for leaving a Mac job out of a run
+# (docs/08-repository-hardening.md §5): only where the run can show that it could report nothing new, or where the run
+# cannot let anything merge. Whatever cannot be shown runs everything.
 #
 # GitHub ignores case where an expression compares two strings: a base branch called `Main` equals 'main' in one. No
 # expression here decides alone on a value somebody else chose; the scripts compare again, in bash, exactly.
@@ -368,6 +368,12 @@ jobs:
       - name: mise run audit:dependencies
         id: dependencies
         run: mise run audit:dependencies
+
+      # The core's sources against ADR 0012's rules: read, not built. Here and not in `scripts`, because the manifest is
+      # what says which target declares what, and SwiftPM reads it.
+      - name: mise run audit:portable-core
+        if: ${{ !cancelled() && steps.swift.outcome == 'success' && steps.dependencies.outcome == 'success' }}
+        run: mise run audit:portable-core
 
       - name: mise run build
         if: ${{ !cancelled() && steps.swift.outcome == 'success' && steps.dependencies.outcome == 'success' }}

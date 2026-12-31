@@ -332,7 +332,7 @@ extension VaultSession {
     }
 
     private static func validatedName(_ name: String) throws -> String {
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = EnteredText.trimmedOfAnySpace(name)
         guard !trimmed.isEmpty, trimmed.count <= VaultMetadataCodec.maximumNameLength else {
             throw VaultError.invalidVaultName
         }

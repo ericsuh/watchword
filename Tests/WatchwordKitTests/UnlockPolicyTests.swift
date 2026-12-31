@@ -1,6 +1,8 @@
 import Foundation
+import SecureMemory
 import Testing
-import WatchwordKit
+
+@testable import WatchwordKit
 
 /// PRD F5.3/F5.4 as table tests (docs/04-test-plan.md §3, "F5.x unlock").
 @Suite("Quick-unlock policy")
@@ -87,6 +89,22 @@ struct UnlockPolicyTests {
     )
     func refusals(_ decision: UnlockDecision, _ reason: QuickUnlockRefusal) {
         #expect(decision == .requirePassword(reason))
+    }
+
+    /// The order of a dictionary's keys changes from one run of the process to the next, and a store that compares what
+    /// it holds must not see another state in it.
+    @Test("a state is stored as the same bytes each time, its keys in order, and read back from them")
+    func storedForm() throws {
+        let state = Self.state(failedAttempts: 2)
+        let bytes = try state.encoded()
+        let text = String(decoding: bytes, as: UTF8.self)
+        let keys = [
+            "accountUnlockKeyID", "appVersion", "biometricDomainState", "credentialGeneration", "enrolledAt",
+            "failedAttempts", "lastPasswordUnlockAt", "unlockKeyID", "wrappedAccountUnlockKey",
+        ]
+        let places = keys.compactMap { text.range(of: "\"\($0)\":")?.lowerBound }
+        #expect(places.count == keys.count && places == places.sorted(), "\(text)")
+        #expect(QuickUnlockState(stored: SecureBytes(copying: bytes)) == state)
     }
 
     @Test("settings are honoured")

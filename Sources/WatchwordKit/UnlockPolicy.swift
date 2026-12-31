@@ -65,6 +65,13 @@ public struct QuickUnlockState: Sendable, Hashable, Codable {
         guard let state = try? JSONDecoder().decode(QuickUnlockState.self, from: data) else { return nil }
         self = state
     }
+
+    /// The bytes `init(stored:)` reads: the same for the same state.
+    func encoded() throws -> [UInt8] {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        return Array(try encoder.encode(self))
+    }
 }
 
 /// Why quick unlock is refused and the password is required (PRD F5.3, F5.4).

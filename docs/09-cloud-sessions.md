@@ -180,7 +180,7 @@ Ask Claude to run:
 
 That script is the honest subset of `ci.yml`: what needs no Xcode. Each gate is the same
 `mise run <task>` the matching `ci.yml` step calls, after a check that the session's `swift` is the one `mise.lock` names — `ci:swift-version`, `build`, `test`, `test:adversarial`, then (without
-`--quick`) `build:strict`, `audit:unsafe`, `audit:dependencies`, `audit:actions`, `audit:mise-pins`,
+`--quick`) `build:strict`, `audit:unsafe`, `audit:dependencies`, `audit:portable-core`, `audit:actions`, `audit:mise-pins`,
 `audit:mise-lock`, `audit:known-flakes`, `test:scripts` and `lint` — so it cannot drift from CI, and it inherits the
 tasks' own checks that both test frameworks and every adversarial suite actually ran. It prints a pass/FAIL line per
 gate and a summary naming the Xcode-only gates it did not run, so a green result is never

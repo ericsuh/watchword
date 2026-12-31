@@ -79,7 +79,9 @@ struct AdversarialEmergencyKitStagingTests {
     /// kept none.
     @Test("the staged file holds exactly the PDF, and the implementation keeps no reference to it")
     func implementationKeepsNothing() throws {
-        #expect(try StagingFilesContract.writesExactBytes(AdversarialStagingFilesTests.files(in:names:)) == [])
-        #expect(try StagingFilesContract.keepsNoReference(AdversarialStagingFilesTests.files(in:names:)) == [])
+        let written = try StagingFilesContract.writesExactBytes(AdversarialStagingFilesTests.files(in:names:))
+        #expect(written == [])
+        let kept = try StagingFilesContract.keepsNoReference(AdversarialStagingFilesTests.files(in:names:))
+        #expect(kept == [])
     }
 }

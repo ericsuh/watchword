@@ -66,11 +66,15 @@ run = "swift format --in-place --recursive --configuration .swift-format Package
 
 [tasks.audit]
 description = "Supply-chain and memory-safety tripwires (docs/07-supply-chain.md, ADR 0001)"
-depends = ["audit:dependencies", "audit:memory-safety", "audit:actions", "audit:mise-pins", "audit:mise-lock", "audit:known-flakes"]
+depends = ["audit:dependencies", "audit:portable-core", "audit:memory-safety", "audit:actions", "audit:mise-pins", "audit:mise-lock", "audit:known-flakes"]
 
 [tasks."audit:dependencies"]
 description = "Fail on any third-party package, binary target, plugin, unsafe flag or non-Swift source"
 run = ".github/scripts/assert-no-dependencies.sh"
+
+[tasks."audit:portable-core"]
+description = "Fail on a core source that names a platform or an effect, or an import its target does not declare (ADR 0012)"
+run = ".github/scripts/assert-portable-core.sh"
 
 [tasks."audit:known-flakes"]
 description = "Fail on a known-flakes entry older than 14 days: fix the flake's root cause, or renew the entry with a reason"

@@ -1,6 +1,7 @@
 import Foundation
 import WatchwordCrypto
 import WatchwordKit
+import WatchwordModel
 import WatchwordSharing
 
 /// Turning what people send each other into the values the session takes, and back (PRD F4.1, F4.2). Every parser
@@ -24,7 +25,7 @@ public enum SharingCodes {
     /// The account a person means by `text`: a fingerprint code (`WWFP1-…`, which also names the fingerprint to check
     /// against) or an account ID as a UUID.
     public static func account(from text: String) -> AccountReference? {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = EnteredText.trimmedOfAnySpace(text)
         guard trimmed.utf8.count <= FingerprintCode.payloadLength else { return nil }
         if let code = try? FingerprintCode(scanned: trimmed) {
             return AccountReference(accountID: code.accountID, fingerprintCode: trimmed)
@@ -154,7 +155,7 @@ public struct FingerprintConfirmation: Hashable, Sendable {
 
     /// The evidence to offer, or `nil` while the person has typed nothing.
     public func evidence() -> VerificationEvidence? {
-        let typed = typedSafetyNumber.trimmingCharacters(in: .whitespacesAndNewlines)
+        let typed = EnteredText.trimmedOfAnySpace(typedSafetyNumber)
         return typed.isEmpty ? nil : .safetyNumber(typed)
     }
 

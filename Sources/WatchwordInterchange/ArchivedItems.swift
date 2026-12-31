@@ -53,6 +53,9 @@ public enum ArchivedItems {
         return assembler.result
     }
 
+    /// The vault the drafts of a restore check are made for, since they are kept nowhere.
+    private static let noVault = UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
+
     /// What a restore of an archive holding `items` would not bring back, worked out when the archive is made, so the
     /// person learns of it before relying on the file (review §Z, Z82). The same assembler and limits as the restore,
     /// with the trash included (whether to restore it is the person's choice then, not a loss). The drafts are thrown
@@ -62,7 +65,7 @@ public enum ArchivedItems {
     ) -> ArchiveRestoreCheck {
         do {
             let result = try importEntries(
-                items.map { ArchivedEntry(.item($0)) }, into: UUID(), limits: limits,
+                items.map { ArchivedEntry(.item($0)) }, into: noVault, limits: limits,
                 options: ImportOptions(includesTrashed: true), using: &generator)
             let skipped = result.report.skipped.compactMap { record -> ArchiveRestoreCheck.Skipped? in
                 guard let id = record.entry.sourceID.flatMap(UUID.init(uuidString:)) else { return nil }
@@ -73,7 +76,7 @@ public enum ArchivedItems {
             if limits == .archive {
                 do {
                     _ = try importEntries(
-                        items.map { ArchivedEntry(.item($0)) }, into: UUID(), limits: .archiveOfAnotherAccount,
+                        items.map { ArchivedEntry(.item($0)) }, into: noVault, limits: .archiveOfAnotherAccount,
                         options: ImportOptions(includesTrashed: true), using: &generator)
                 } catch InterchangeError.limitExceeded(let kind, _) {
                     check.limitReachedInAnotherAccount = kind

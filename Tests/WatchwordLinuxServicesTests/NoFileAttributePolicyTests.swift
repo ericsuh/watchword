@@ -8,8 +8,8 @@ import WatchwordLinuxServices
 struct NoFileAttributePolicyTests {
     @Test("the policy that sets nothing meets the contract")
     func contract() throws {
-        #expect(
-            try FileAttributePolicyContract.violations(
-                of: NoFileAttributePolicy(), excluding: [], classReadsBack: .checked) == [])
+        let found = try FileAttributePolicyContract.violations(
+            of: NoFileAttributePolicy(), excluding: [], classReadsBack: .checked)
+        #expect(found == [])
     }
 }

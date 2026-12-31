@@ -1,5 +1,6 @@
 import Foundation
 import WatchwordGenerator
+import WatchwordModel
 
 public enum PasswordRulesError: Error, Hashable, Sendable {
     case tooLong
@@ -56,7 +57,7 @@ public struct PasswordRules: Hashable, Sendable {
         self.init()
         for rule in PasswordRules.splitRules(text) {
             guard let colon = rule.firstIndex(of: ":") else { throw PasswordRulesError.malformed(rule) }
-            let name = rule[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
+            let name = EnteredText.trimmed(String(rule[..<colon])).lowercased()
             let value = String(rule[rule.index(after: colon)...])
             switch name {
             case "required":
@@ -166,7 +167,7 @@ public struct PasswordRules: Hashable, Sendable {
     }
 
     private static func parseNumber(_ text: String) throws -> Int {
-        let digits = text.trimmingCharacters(in: .whitespaces)
+        let digits = EnteredText.trimmed(text)
         guard !digits.isEmpty, digits.utf8.count <= 6, digits.utf8.allSatisfy({ (0x30...0x39).contains($0) }),
             let number = Int(digits), number >= 1
         else { throw PasswordRulesError.numberOutOfRange(digits) }

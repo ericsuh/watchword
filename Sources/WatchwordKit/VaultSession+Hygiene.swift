@@ -786,9 +786,11 @@ extension VaultSession {
     }
 
     private func storeScanLedger(_ ledger: ScanLedger, since epoch: UInt64) async -> Bool {
-        guard
-            let name = localName("scan-ledger", since: epoch), var encoded = try? Array(JSONEncoder().encode(ledger))
-        else { return false }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        guard let name = localName("scan-ledger", since: epoch), var encoded = try? Array(encoder.encode(ledger)) else {
+            return false
+        }
         let plaintext = SecureBytes(wiping: &encoded)
         defer { plaintext.zeroise() }
         return (try? await sealLocal(plaintext, name: name, since: epoch)) != nil

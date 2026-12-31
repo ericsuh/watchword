@@ -2,6 +2,7 @@ import Foundation
 import Observation
 import WatchwordCrypto
 import WatchwordKit
+import WatchwordModel
 
 /// The unlock screen: the account password and, on a device whose Keychain has no Secret Key, the key from the
 /// Emergency Kit (PRD F5.1, F5.2; docs/02-architecture.md §10). Keychain items never leave a device and go when its
@@ -83,7 +84,7 @@ public final class UnlockModel: LockSensitive {
         context.recordActivity()
         lastTyped = now()
         // A pasted key can end in a line break. An empty field is no key: this device's own is used if it has one.
-        let key = needsSecretKey ? secretKey.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+        let key = needsSecretKey ? EnteredText.trimmedOfAnySpace(secretKey) : ""
         do {
             if key.isEmpty {
                 try await context.session.unlock(password: password, ignoringPasswordChange: ignoringPasswordChange)
