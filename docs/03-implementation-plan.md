@@ -307,7 +307,7 @@ half delivered** on a Mac; the transports are open.
   elsewhere before the save. Logic in `ItemEditorForm`, `ItemEdits`, `UnappliedChange`, `ItemEditorModel`,
   `FieldDisplay` and `ConflictDisplay`, tested on Linux; the views and UI tests (`ItemEditorTests`) build and run only
   on a Mac. Open: scanning a setup key's QR code; a screen for the values an edit put aside
-  (`Item.retainedValues`); one for an item's history; the generator's options in the editor.
+  (`Item.retainedValues`); the generator's options in the editor.
   Open too: a password the person saves from AutoFill over one in conflict (`updateLogin`) settles the conflict for the
   password just used, and the value kept beside it goes to `Item.retainedValues`; the extension would have to say so
   first.
@@ -324,6 +324,10 @@ half delivered** on a Mac; the transports are open.
   100 kB (136 kB) give 50 MB, and 1,000 and 200 kB (272 kB) give 200 MB in 2.5 s: four times as much for an item twice
   as large, or about 3 GB for one of 1 MiB. It is written off the session's actor, so `lock()` does not wait for it. The
   fix changes the format: one row that has the notes, or a bound on what is written, reported.
+- **An item's earlier versions** (PRD F1.4; architecture §15): what each held and when it was replaced, an old secret
+  shown and copied, and one old field put back. Logic in `ItemHistoryList`, `EarlierVersion`, `EarlierField` and
+  `ItemDecisionModel.putBack`, tested on Linux; the views and the UI test (`EarlierVersionsTests`) build and run only on a
+  Mac. Open: a version records the item's fields alone, so an earlier title, website, tag or note cannot be shown.
 - **Starting again after a reset** (owner decision, 2026-11-17: re-upload, "but ask the user first"; architecture
   §7.10). Portable, run on Linux:
   - *Engine.* `SyncEngine.sync(handingOn:)`: one snapshot of everything the device holds, written only on that

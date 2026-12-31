@@ -117,7 +117,12 @@ Requirement IDs are stable and referenced from the test plan.
   questions; S1's AWS item has one password and one TOTP).
 - F1.4 Every item version is retained for good ("password history"): a full audit trail, never pruned
   by age or by count. The previous password is always retrievable. An edit that would make an item
-  larger than its payload limit (SEC9) is refused, never made room for by dropping history.
+  larger than its payload limit (SEC9) is refused, never made room for by dropping history. In the app a
+  person sees what each earlier version of an item held and when it was replaced, shows or copies an old
+  secret as they do a current one (F5.6, F5.7), and puts one old field back, which is a new version like
+  any edit.
+  *Gap:* the build records an item's fields only. An earlier title, website, tag or note is not kept, so
+  the audit trail is not full yet, and the screen says so.
 - F1.5 Items can be archived and restored, and permanently deleted after a 30-day trash period.
   Moving an item to the trash asks for confirmation first, and the dialog says it is deleted
   permanently after 30 days; that confirmed action is what lets the purge run without asking again

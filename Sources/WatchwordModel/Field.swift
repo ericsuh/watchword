@@ -76,6 +76,7 @@ extension Field {
     /// and reading it for each mark held the session, or the screen, for minutes (review finding Z295).
     public var usedRecoveryCodeIndices: Set<Int> {
         guard kind == .recoveryCodes, let used = meta[Field.usedCodesKey] else { return [] }
+        ListMeter.note(used.utf8.count)
         let codes = recoveryCodes.indices
         return Set(used.split(separator: ",").compactMap { Int($0) }.filter { codes.contains($0) })
     }
@@ -110,7 +111,8 @@ extension Field {
         if meta[Field.usedCodesKey] != nil { setUsedRecoveryCodes(kept) }
     }
 
-    private mutating func setUsedRecoveryCodes(_ indices: Set<Int>) {
+    /// Marks exactly the codes at `indices`, which name codes of the list as it is now.
+    package mutating func setUsedRecoveryCodes(_ indices: Set<Int>) {
         meta[Field.usedCodesKey] = indices.sorted().map(String.init).joined(separator: ",")
     }
 }

@@ -4,10 +4,10 @@ import WatchwordKit
 import WatchwordModel
 
 /// What a person decides on an item's own screen: the Trash, the Archive, which of several conflicting values to keep,
-/// and that a recovery code was used. Each answer is about the item as that screen showed it
-/// (docs/02-architecture.md §7.6), one at a time, and the next only once the item was read again. What needs saying of
-/// one, that it was refused or that the item could not be read again after it, is said beside the item, and in the list
-/// for a person who left the item before it came.
+/// that a recovery code was used, and that an earlier value is to be put back. Each answer is about the item as that
+/// screen showed it (docs/02-architecture.md §7.6), one at a time, and the next only once the item was read again. What
+/// needs saying of one, that it was refused or that the item could not be read again after it, is said beside the item,
+/// and in the list for a person who left the item before it came.
 @MainActor
 @Observable
 public final class ItemDecisionModel: LockSensitive {
@@ -101,6 +101,14 @@ public final class ItemDecisionModel: LockSensitive {
     /// shows it (`Item.retainedValues`).
     public nonisolated static func mayMarkCodes(of fieldID: UUID, in item: Item) -> Bool {
         !fieldsInConflict(of: item).contains(fieldID)
+    }
+
+    /// The person puts one field back as an earlier version of `item` held it (PRD F1.4): a save like any other, of the
+    /// item as shown, with that field and nothing else changed. What may not be put back (`EarlierField.standing`) is
+    /// not, whatever a screen offered; who may write in the vault is the session's to say.
+    public func putBack(_ field: EarlierField, in item: Item) async throws {
+        guard let draft = field.putBack(into: item) else { return }
+        try await decide(on: item) { _ = try await $0.save(draft) }
     }
 
     /// The fields two devices changed at the same time. Reads the whole item: asked once for a screen, not for each

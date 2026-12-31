@@ -211,6 +211,21 @@ enum AccessibilityID {
         static let showCodes = "detail.codes.show"
         static func copyCode(_ index: Int) -> String { "detail.codes.copy.\(index)" }
         static func markCode(_ index: Int) -> String { "detail.codes.mark.\(index)" }
+        /// Opens the item's earlier versions.
+        static let history = "detail.history"
+    }
+
+    /// An item's earlier versions, by their place from 0, the newest; and the fields of one, by their place in it.
+    enum History {
+        static let more = "history.more"
+        static func row(_ index: Int) -> String { "history.row.\(index)" }
+        static func copy(_ index: Int) -> String { "history.copy.\(index)" }
+        static func show(_ index: Int) -> String { copy(index) + ".show" }
+        /// How the field stands to the item now.
+        static func standing(_ index: Int) -> String { "history.standing.\(index)" }
+        static func putBack(_ index: Int) -> String { "history.putBack.\(index)" }
+        /// Any other control of a field, by its name on the item's screen.
+        static func control(_ name: String, _ index: Int) -> String { "history.\(index).\(name)" }
     }
 
     /// The item editor. A row is named by its kind and its place among those of that kind, from 0: `totp.0`. The first

@@ -925,6 +925,7 @@ higher number, so nothing is refused there that was not before.
 | `trash` | the item | version and clock: the purge deletes, 30 days on and with nobody asked again, all that this write had seen (`Item.isTrashedByPerson`) | |
 | `resolveConflict` | the values to choose from | version and clock | the Trash, chosen, is dated now and not when the item was first put there: its 30 days start at this choice (F1.5) |
 | `save`, `saveCredentialItem` | the item the draft was made from | version and clock, from the draft or the item the request read; a draft that has a version is of an item somebody stored, and with that item gone, deleted or moved to another vault, it is refused (`itemNotFound`) | only a draft of version 0 makes an item. The editor then goes on from the item as it is now, with another draft made from that one (§15); the refused draft is never given its version or clock |
+| an earlier value put back (`ItemDecisionModel.putBack`) | the item, and one field as an earlier version of it held it | as `save`, which it is: the draft is the item shown with that field changed | the value it replaces is in the history |
 | `purgeExpiredTrash` | nothing now: 30 days ago or more they trashed the item they were shown | the row opened to find it expired | an item holding an edit its trash had not seen is not purged |
 | `deleteVault`, `removeLocalCopies` | how many items, or how much unshared work, there is | the count; then the rows counted | an edit merged before the count is in the count, not shown |
 | `move`, `copy` | what the move would hide or resemble (`TransferConcern`) | the concern; then, for a move, the row copied and the trashed row just written | |
@@ -5311,7 +5312,7 @@ Package.swift (SwiftPM, tools 6.2, Swift 6 language mode)
   Sources/WatchwordPresentation the apps' screen models over VaultSession: vaults,
                                 sharing, devices, trash, quarantine, security
                                 report, import, export, unlock, the item editor,
-                                wording; BreachCheckDriver;
+                                an item's history, wording; BreachCheckDriver;
                                 the AutoFill extension's screen (§9.3) (portable)   [milestones 3-7]
   Sources/WatchwordCommonServices
                                 the services every platform has: SQLiteRecordStore  [milestone 2, done]
@@ -5371,7 +5372,7 @@ screen is what the logs show; that it also redraws the screen that pushed it, wh
 navigation stack is the likely cause. Sheets still make their models in their initialisers: they too are made again at a
 redraw, but no sheet has been seen to redraw what is behind it. `test:scripts` checks the pushed screens.
 
-Three of them hold a rule of their own:
+Some of them hold a rule of their own:
 
 - **The Trash screen** (`TrashModel`, PRD F1.5) lists every trashed item this device can read, with no field's value.
   It gives a date only to an item the purge will take (`Item.isTrashedByPerson`, in a vault that may be changed from
@@ -5512,6 +5513,67 @@ Three of them hold a rule of their own:
   asked for, and never a passkey. A lock drops the draft, and what a save found is not kept if a lock came between
   (Z188). Every change of the form is activity for auto-lock (§5). On iOS leaving the app locks it, so the one-time
   code's row says to copy the key first.
+- **An item's earlier versions** (`ItemHistoryList`, `EarlierVersion`, `EarlierField`; PRD F1.4), in a sheet opened from
+  the item's screen.
+
+  > It shows what the item's history holds and says what it does not. Put Back is the edit the person would make by
+  > typing one old field again: one field, over the item they are shown, saved as any edit is.
+
+  *One field at a time.* A whole old version would take back every change made since, those the person had forgotten
+  too. So nothing else of the item changes, no website is ever added (a version records none), and no sync metadata is
+  written but what `ItemMerge.stamped` makes of the edit. The session decides as for any save: an item that changed since
+  it was shown (`versionConflict`, §7.6), a vault this device may not write in, a full item.
+
+  *What it takes with it.* A field that is still in the item takes the old name, value and question, by the function the
+  editor applies an edit with (`ItemEdits.apply`); a site's report of the password there now goes, and when that site
+  last reported stays (§9.2). One that was taken out comes back whole, under its own ID, where the item's order still has
+  it. A past password that a file gave (alone in its entry, version 0) is an earlier value of the item's one password;
+  with several it is added, since nothing says which it was of.
+
+  *Which recovery codes are used*, on the screen and once put back:
+
+  > A mark anywhere in the item counts: in the item as it is, in any version, older ones than the one shown included, in
+  > a conflicting or a retained value. Codes are told by their bytes, equal ones of a list in order. The one mark that
+  > does not count is one taken back in place: the item's list of the same ID holds the code now, unmarked, and every
+  > version since the mark held it too, both those with a later date and those with a higher number.
+
+  Two neighbours in a merged history need not follow from each other: a device that had not heard of the mark adds an
+  entry without it, later than the one that has it. So a version that lacks a mark shows nothing by itself, and a code
+  that is no longer in the item keeps its mark. Date and number are both asked because a device's clock can be wrong and
+  a move to another vault starts the numbers again. What cannot be told goes to "used", since trying a code that is good
+  costs nothing and relying on one that is spent can lock a person out. The costs: a mark set by mistake and taken back
+  counts again once the code leaves its list, or where a version between lacks the code; and another member can make a
+  code look used, as they could by marking it. So the item can show a code unused that a version shows used and
+  "Different now", and Put Back marks it: a code typed in again, one whose list was away for a while, or one that a
+  retained value marks although the list that replaced it does not. The list of versions, which compares two versions as
+  they are stored, may then name no change. The screen says that the mark is from elsewhere in the item.
+
+  What remains: a mark the person did not keep when they chose the other of two conflicting lists, even where an earlier
+  version still has it, since nothing here tells that choice from a mark taken back in place; and a code spent, taken
+  out and typed into the same list again after a move, on a device whose clock was behind, where date and number both
+  mislead.
+
+  *What is not put back*, and why, stands beside the field, and `putBack` asks again: what is the same now or was empty
+  then; a field in conflict, which an edit would settle unasked, as in the editor; a passkey that is in the item, whose
+  difference is its site's and nothing here could show; another passkey, or a field of another kind, under the ID it
+  had (a passkey is the one it was by its credential ID, site, user handle and key); one too many (100 fields, 8
+  passkeys); anything of an item in the Trash.
+
+  *What is not claimed.* Conflicting and retained values were not replaced by anybody and are not listed. No device is
+  named: `ItemHistoryEntry.writtenBy` says who recorded the entry, which after a move, an import or a restore is not who
+  made the change. PRD F4.5's "attributed in history" is not built and lands with ADR 0011: it needs an entry to say who
+  made the change, and until it does the screen names nobody. The time is that device's word, or the file's for an
+  imported password, and one no calendar shows is called unknown. A version cannot be deleted, and the screen says that
+  they are kept as long as the item is. It also says that an earlier title, website, tag or note is not kept: a gap
+  against F1.4.
+
+  *Bounds.* Another member can have written the history. Versions are listed 50 at a time, each compared with the one
+  after it alone, with at most three names; a version is read once for its screen, and with recovery codes in it the
+  item's lists are read twice, once by date and once by number, whatever the others hold. A history can hold any number
+  of fields of one ID, so a comparison costs what the older field holds, and what has to be read out of the field that
+  has that ID now is read once (`FieldText`). The list grows by what is put back, so the row
+  whose screen is open stays in it. What is revealed is kept under the field itself (`EarlierField.RevealID`), so what
+  takes its place is never shown for it.
 - **What a screen shows of a field** is one function of its kind (`FieldDisplay`), which the item's screen, the editor
   and the choice between conflicting values (`ConflictDisplay`) all ask, and the import's merge screen for a passkey. A
   passkey is its site, its user name and its date, and its stored value, the private key, is never shown or copied. A

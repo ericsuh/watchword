@@ -128,8 +128,8 @@ struct FieldNames: Sendable, RedactedInLogs {
 }
 
 /// What a screen shows of a field, by its kind, and what its Copy button gives (PRD F1.2, F5.6, F5.7). The item's
-/// screen, the choice between conflicting values and the editor all ask this, so that none of them shows or copies what
-/// another would not.
+/// screen, its earlier versions, the choice between conflicting values and the editor all ask this, so that none of them
+/// shows or copies what another would not.
 ///
 /// A passkey's stored value is its private key: it is never shown or copied, here or anywhere (`PasskeyDisplay`). A
 /// one-time code's stored value is the key every code is made from: the code is what is shown and copied, and the key
@@ -171,7 +171,8 @@ public struct FieldDisplay: Sendable, Identifiable, RedactedInLogs {
     public let question: String?
     public let content: Content
 
-    public init(_ field: Field) {
+    /// - Parameter isEarlier: The field is one of an earlier version (`EarlierField`).
+    public init(_ field: Field, isEarlier: Bool = false) {
         id = field.id
         kind = field.kind
         name = FieldWording.name(of: field)
@@ -180,7 +181,7 @@ public struct FieldDisplay: Sendable, Identifiable, RedactedInLogs {
         case .passkey:
             content = .passkey(PasskeyDisplay(field))
         case .totp:
-            content = .oneTimeCode(OneTimeCodeDisplay(field))
+            content = .oneTimeCode(OneTimeCodeDisplay(field, isEarlier: isEarlier))
         case .recoveryCodes:
             let used = field.usedRecoveryCodeIndices
             content = .recoveryCodes(
@@ -254,15 +255,18 @@ public struct OneTimeCodeDisplay: Sendable, RedactedInLogs {
 
     static let missing = "No key is saved here."
     static let unusable = "No code can be made from what is saved here. Edit the item to enter the key again."
+    /// The same of an earlier version, where there is nothing to edit.
+    static let unusableEarlier = "No code can be made from what was saved here."
     /// Shown in place of a code when the clock reads a time no code can be made for.
     public static let clockProblem = "Check this device's date and time: no code can be made for them."
 
-    init(_ field: Field) {
+    init(_ field: Field, isEarlier: Bool = false) {
         setupKey = field.value
         parameters = try? field.otpParameters()
         let names = [parameters?.issuer, parameters?.account].compactMap { $0 }.map(FieldWording.line)
         account = names.isEmpty ? nil : names.joined(separator: " · ")
-        problem = parameters != nil ? nil : field.value.isEmpty ? Self.missing : Self.unusable
+        let unusable = isEarlier ? Self.unusableEarlier : Self.unusable
+        problem = parameters != nil ? nil : field.value.isEmpty ? Self.missing : unusable
     }
 
     /// The code valid at `date`, or `nil` where none can be made.

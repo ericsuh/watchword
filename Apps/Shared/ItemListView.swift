@@ -78,7 +78,7 @@ struct ItemListView: View {
             }
         } detail: {
             Group {
-                if let item = model.items.first(where: { $0.id == selection }) {
+                if let item = selection.flatMap(model.item) {
                     ItemDetailView(item: item, onEdit: { editing = item })
                 } else {
                     // A decision refused because the item is gone has no other screen to say so on.
