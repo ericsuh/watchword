@@ -7,6 +7,10 @@ struct WatchwordApp: App {
         @NSApplicationDelegateAdaptor(MacAppDelegate.self) private var appDelegate
     #endif
 
+    #if DEBUG && os(iOS)
+        init() { if AppEnvironment.isUITestLaunch { PlatformLifecycle.stopAnimating() } }
+    #endif
+
     var body: some Scene {
         WindowGroup {
             RootView()

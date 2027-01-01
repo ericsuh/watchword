@@ -340,6 +340,19 @@ with password re-entry, import of 1PUX/CSV fixtures.
     where `app:diagnose` prints how many lines the app wrote: tens of thousands mean that the copy is back.
     Seven runs of the tour with `NO` (mac-runs 52558442418, 52558445497, 52558448809, 52558452637, 52558456023,
     52558459104, and 52598700495 with a sampler beside it) passed with no query timing out or tried again.
+  - **The app does not animate.** XCTest counts the app's animations as they start and end, and waits before and after
+    every step until the count is back at none, a minute at most ("App animations complete notification not received").
+    On a loaded runner the count was left above none though nothing moved, and then each step took that minute: two item
+    editor tests reached their 600 s that way (CI runs 52904613100, attempt 2, and 53113363651, attempt 1), and single
+    waits of a minute are in five more logs. Which animation is lost there is not known. That a lost end does this is:
+    with one start counted that nothing ended, three waits in a row took a minute each, and ended once XCTest had been
+    told of more ends than starts (mac-run 53123382834), which it is a few times in every launch and otherwise ignores.
+    So on iOS a `--uitest` launch turns UIKit's animations off (`PlatformLifecycle.stopAnimating`, Debug only). In
+    the same run that left some 160 starts and ends to count in a launch of some 1,800, and opening and closing the
+    editor took 1.0 s in place of 2.0. It makes the wait rarer and cannot rule it out. `test:scripts` holds the app to
+    it.
+    **What this hides:** a fault of an iOS screen that only shows while it animates. The macOS tests run the same
+    screens with their animations, except the few that only iOS has.
   - **The app's own redraw loop.** In mac-run 52558456023 the app did not answer for 329 seconds after the tap on
     Invite Someone, though it copied nothing to its standard error; the test passed all the same. The same tap took 46 s
     in mac-run 52692773216 and 18 s in CI run 52682132677. No stacks were taken of those three. Two later runs logged

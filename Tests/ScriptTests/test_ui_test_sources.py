@@ -11,6 +11,7 @@ compiler would accept either way:
 - an allowance is set only through `allowance(_:)`, which refuses one above app:test's 600 s ceiling or not a whole
   number of minutes, and every call names its number as an integer literal (M1);
 - the app under test is made in one place, which keeps it from copying the system log to its standard error;
+- on iOS the app under test does not animate;
 - the app-tests job prints its diagnosis when a leg is cancelled, as one that runs into its timeout is (L3)."""
 
 import json
@@ -173,6 +174,21 @@ class LaunchTests(unittest.TestCase):
             r" +app\.launchArguments = arguments\n"
             r" +app\.launchEnvironment\[\"OS_ACTIVITY_DT_MODE\"\] = \"NO\"\n"
             r" +return app\n",
+        )
+
+    def test_on_ios_the_app_under_test_does_not_animate(self):
+        """XCTest waits for the app's animations by counting them, and a count it loses costs a minute at every step
+        (docs/04-test-plan.md §5)."""
+        self.assertRegex(
+            read(os.path.join(APPS, "Shared", "WatchwordApp.swift")),
+            r"    #if DEBUG && os\(iOS\)\n"
+            r" +init\(\) \{ if AppEnvironment\.isUITestLaunch \{ PlatformLifecycle\.stopAnimating\(\) \} \}\n"
+            r"    #endif\n",
+        )
+        self.assertRegex(
+            read(os.path.join(APPS, "iOS", "PlatformLifecycle.swift")),
+            r"#if DEBUG\n    extension PlatformLifecycle \{\n(?: +///.*\n)+ +@MainActor\n"
+            r" +static func stopAnimating\(\) \{ UIView\.setAnimationsEnabled\(false\) \}\n    \}\n#endif\n",
         )
 
 
