@@ -44,52 +44,74 @@ struct SQLiteRecordStoreTests {
     func newerSchemaRefused() throws {
         let url = StoreFixtures.temporaryDatabaseURL()
         _ = try SQLiteRecordStore(url: url, attributes: NoFileAttributePolicy())
-        try SQLiteConnection(path: SQLiteRecordStore.resolvingSymlinks(url.path)).execute("PRAGMA user_version = 3")
-        #expect(throws: RecordStoreError.unsupportedSchemaVersion(3)) {
+        try SQLiteConnection(path: SQLiteRecordStore.resolvingSymlinks(url.path)).execute("PRAGMA user_version = 4")
+        #expect(throws: RecordStoreError.unsupportedSchemaVersion(4)) {
             _ = try SQLiteRecordStore(url: url, attributes: NoFileAttributePolicy())
         }
     }
 
-    /// Review of round 11 (Z187): schema version 2 added `device_migration` (Z181), and nothing opened a database an
-    /// earlier build wrote. A version 1 database (its three schema objects exactly, `user_version` 1) holding an
-    /// account and a record opens, keeps both, and is version 2, with no migration recorded and room for one.
-    @Test("a version 1 database with an account is upgraded to version 2 and keeps its rows")
-    func upgradeFromVersion1() async throws {
+    /// Review of round 11 (Z187): schema version 2 added `device_migration` (Z181), and version 3 `given_up_devices`,
+    /// `deletion_journal` and `band_state` (§6.1). A database of each earlier version (its schema objects exactly, and
+    /// its `user_version`) holding an account, a record and, from version 2 on, a migration opens, keeps them, and is
+    /// version 3, with nothing in the new tables and room for it.
+    @Test("a database of an earlier version is upgraded to version 3 and keeps its rows", arguments: [1, 2])
+    func upgradeFromEarlierVersions(_ version: Int) async throws {
         let url = StoreFixtures.temporaryDatabaseURL()
         let record = StoreFixtures.record()
+        let migration = DeviceMigration(previousDeviceID: StoreFixtures.vaultB, authenticator: Array(0..<64))
+        var account = StoreFixtures.account()
+        if version >= 2 { account.migration = migration }
         do {
             let store = try SQLiteRecordStore(url: url, attributes: NoFileAttributePolicy())
-            try await store.commit(StoreChange(account: .create(StoreFixtures.account()), upserts: [record]))
+            try await store.commit(StoreChange(account: .create(account), upserts: [record]))
         }
         do {
-            // What version 1 created, and nothing else: the table version 2 added is dropped.
+            // What the version created, and nothing else: the tables later ones added are dropped.
             let connection = try SQLiteConnection(path: SQLiteRecordStore.resolvingSymlinks(url.path))
-            try connection.execute("DROP TABLE device_migration")
-            try connection.execute("PRAGMA user_version = 1")
-            let version1: [[SQLiteValue]] = [
-                [.text("account"), .text(SQLiteRecordStore.accountTable)],
-                [.text("records"), .text(SQLiteRecordStore.recordsTable)],
-                [.text("records_by_vault"), .text(SQLiteRecordStore.recordsIndex)],
-                [.text("sqlite_autoindex_records_1"), .null],
+            try connection.execute(
+                "DROP TABLE given_up_devices; DROP TABLE deletion_journal; DROP TABLE band_state;")
+            if version < 2 { try connection.execute("DROP TABLE device_migration") }
+            try connection.execute("PRAGMA user_version = \(version)")
+            let migrations: [[SQLiteValue]] = [
+                [.text("device_migration"), .text(SQLiteRecordStore.migrationTable)]
             ]
+            let expected: [[SQLiteValue]] =
+                [
+                    [.text("account"), .text(SQLiteRecordStore.accountTable)]
+                ] + (version < 2 ? [] : migrations) + [
+                    [.text("records"), .text(SQLiteRecordStore.recordsTable)],
+                    [.text("records_by_vault"), .text(SQLiteRecordStore.recordsIndex)],
+                    [.text("sqlite_autoindex_records_1"), .null],
+                ]
             let schema = try connection.query("SELECT name, sql FROM sqlite_schema ORDER BY name")
-            #expect(schema == version1)
-            #expect(try connection.query("PRAGMA user_version") == [[.integer(1)]])
+            #expect(schema == expected)
             connection.close()
         }
 
         let reopened = try SQLiteRecordStore(url: url, attributes: NoFileAttributePolicy())
-        let account = try await reopened.loadAccount()
-        #expect(account == StoreFixtures.account())
+        #expect(try await reopened.loadAccount() == account)
         #expect(try await reopened.record(record.key) == record)
         do {
             let connection = try SQLiteConnection(path: SQLiteRecordStore.resolvingSymlinks(url.path))
-            #expect(try connection.query("PRAGMA user_version") == [[.integer(2)]])
+            #expect(try connection.query("PRAGMA user_version") == [[.integer(3)]])
             connection.close()
         }
-        let migration = DeviceMigration(previousDeviceID: StoreFixtures.vaultB, authenticator: Array(0..<64))
-        try await reopened.commit(StoreChange(migration: .set(migration)))
-        #expect(try await reopened.loadAccount()?.migration == migration)
+        #expect(try await reopened.deletionJournal(in: StoreFixtures.vaultA).isEmpty)
+        let set = BandStateSet(vaultID: StoreFixtures.vaultA, set: 1)
+        #expect(try await reopened.bandState(set).isEmpty)
+        let deletion = DeletionJournalRow(
+            key: .init(
+                vaultID: StoreFixtures.vaultA, kind: EnvelopeKind.item.rawValue, recordID: record.recordID, version: 2,
+                deviceID: StoreFixtures.device), bytes: [1])
+        try await reopened.commit(
+            StoreChange(
+                migration: .set(migration), givenUp: .set([5]), conditionalDeletions: [record], journal: [deletion]),
+            saving: BandStateChange(rows: [BandStateRow(set: set, part: 0, bytes: [2])]))
+        (account.migration, account.givenUp) = (migration, [5])
+        #expect(try await reopened.loadAccount() == account)
+        #expect(try await reopened.record(record.key) == nil)
+        #expect(try await reopened.deletionJournal(in: StoreFixtures.vaultA) == [deletion])
+        #expect(try await reopened.bandState(set) == [0: [2]])
     }
 
     @Test("bound values are data, never SQL")

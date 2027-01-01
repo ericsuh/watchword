@@ -1458,6 +1458,13 @@ devices before republishing.
    retired ID.
 7. *Not yet answerable:* (3) and (5) are open, and the transfer per edit is about twice decision 1's figure.
 
+**Built ahead of the band engine's own state** (change 2, first half): where the state, the deletion journal and the
+record of given-up device IDs are kept, signed and committed, and the device ID every commit of the session names, are
+`02-architecture.md` §6.1. Of what follows, that settles the former device IDs (R19-3): they come from that record
+(`GivenUpDevices`), never from `AccountRecord.migration` or the restored chain, which go. Still to come with the
+engine's types: the encoding of the state and its signature, taking over what was written under a given-up ID, and the
+journal's reader and writer.
+
 **Phase 2 needs:** a production `BandKeyring` (built in PR #25 as `VaultBandKeyring`; `RecordCipher`,
 `DualSignature` under a band signature domain, the band digest with Python `hmac` known-answer vectors); the engine
 switch in `VaultSession` and the adapted `LongRunningVaultSimulationTests`; scan status and vault metadata in the bands

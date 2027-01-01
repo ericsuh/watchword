@@ -850,20 +850,22 @@ extension VaultSession {
                 throw VaultError.scopeRejected(error)
             }
         }
-        guard let record = try await loadAccount() else { throw VaultError.noAccount }
-        let keys = try requireKeys(since: epoch)
-        let vaultKey = try await writableVaultKey(vaultID, keys: keys, account: record)
-        let now = await clock.now()
         _ = try requireKeys(since: epoch)
-        var item = draft
-        item.vaultID = vaultID
-        item.trashedAt = trashed ? now : nil
-        item.keptAfterDeletion = false
-        let revision = try nextRevision(in: vaultID, above: nil, account: record)
-        item.version = revision.version
-        item = ItemMerge.stamped(item, previous: nil, previousOrigin: nil, revision: revision, using: &random)
-        try await commitItem(item, replacing: nil, vaultKey: vaultKey, account: record)
-        return item.id
+        return try await asThisDevice { record, _ in
+            let keys = try requireKeys(since: epoch)
+            let vaultKey = try await writableVaultKey(vaultID, keys: keys, account: record)
+            let now = await clock.now()
+            _ = try requireKeys(since: epoch)
+            var item = draft
+            item.vaultID = vaultID
+            item.trashedAt = trashed ? now : nil
+            item.keptAfterDeletion = false
+            let revision = try nextRevision(in: vaultID, above: nil, account: record)
+            item.version = revision.version
+            item = ItemMerge.stamped(item, previous: nil, previousOrigin: nil, revision: revision, using: &random)
+            try await commitItem(item, replacing: nil, vaultKey: vaultKey, account: record)
+            return item.id
+        }
     }
 
     /// Merges an imported draft into an existing item as an edit of it, computed over the item as it is when the

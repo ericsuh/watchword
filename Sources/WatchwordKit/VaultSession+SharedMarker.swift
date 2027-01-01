@@ -148,7 +148,8 @@ extension VaultSession {
             let row = Self.sharedMarkerRow(
                 vaultID: vaultID, accountID: account.accountID, author: author, object: object)
             if (try? await store.record(row.key)) == nil {
-                try? await store.commit(StoreChange(upserts: [row], expectations: [row.key: .absent]))
+                try? await store.commit(
+                    StoreChange(upserts: [row], expectations: [row.key: .absent]), as: account.deviceID)
             }
             sharing.markerConflicts.insert(vaultID)
         }
@@ -181,9 +182,10 @@ extension VaultSession {
             var replacement = row
             replacement.version = existing.version < .max ? existing.version + 1 : existing.version
             try await store.commit(
-                StoreChange(upserts: [replacement], expectations: [key: .row(existing)]))
+                StoreChange(upserts: [replacement], expectations: [key: .row(existing)]), as: account.deviceID)
         } else {
-            try await store.commit(StoreChange(upserts: [row], expectations: [key: .absent]))
+            try await store.commit(
+                StoreChange(upserts: [row], expectations: [key: .absent]), as: account.deviceID)
         }
         sharing.markers[vaultID] = sharing.markers[vaultID] ?? owner
         if let transport = syncSettings?.transport {

@@ -1051,7 +1051,7 @@ An import file is hostile (adversary A7); `docs/02-architecture.md` §14 is the 
   deletion it cannot sign as the new ID's (no current key for its vault) is parked, never thrown (Z185). The
   migration changes only through `StoreChange.migration`
   (`.set` at registration, `.clear` by the move); every other account write keeps the stored value, and the session
-  reads it back with `keepingStoredMigration` (Z186, Z196). A registration that fails before its commit deletes the key
+  reads the row back with `remember` (Z186, Z196). A registration that fails before its commit deletes the key
   it made, and only that key (`delete(accountID:deviceID:)`), and registrations never overlap
   (`registrationInFlight`, Z189, Z193); under the flag a registration reads the account again and commits only over the
   device ID it read (`StoreChange.expectedDeviceID`), and a sync registers a restored device an unlock did not (Z201).

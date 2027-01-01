@@ -41,6 +41,10 @@ public enum ErrorWording {
                 + "another item."
         case RecordStoreError.versionConflict:
             return "This item changed since it was shown. Review it and try again."
+        case RecordStoreError.accountVersionConflict:
+            // Another write of the account came first, above all a registration under a new device ID (§6.1). Not
+            // "nothing was changed": sharing a vault has written on the sync storage before it gets here.
+            return "Your account on this device changed while this was being done, so it was not finished. Try again."
         case is VaultStillOpening:
             return "Watchword is still opening your vault. If it does not appear within a minute, quit Watchword and "
                 + "open it again."
@@ -177,6 +181,9 @@ public enum ErrorWording {
             return "That device's code was made by an older version of Watchword. Make a new one on that device."
         case .deviceRegistryUnavailable:
             return "This device cannot check your other devices yet. Sync in Watchword, then try again."
+        case .requiresNewerVersion:
+            return "Watchword's files on this device were changed by a newer version of the app. Update Watchword, "
+                + "then try again."
         case .accountHeaderRolledBack:
             return "Watchword's files on this device are older than expected and were not trusted."
         case .vaultKeyMissing, .vaultKeyUnreadable:

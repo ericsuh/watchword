@@ -34,6 +34,10 @@ enum FuzzTarget: String, CaseIterable, Sendable {
     /// What a vault sharing code session reads from a camera, a keyboard or the board (ADR 0010): the scanned codes,
     /// typed numbers and confirmation codes, and the three board messages.
     case sharingCode = "sharing-code"
+    /// The signed rows the record store keeps for the band engine (docs/02-architecture.md §6.1), read as though the
+    /// account had signed them: what another device of it, or a later version, can have written.
+    case journalRow = "journal-row"
+    case givenUpRow = "given-up-row"
 
     /// Tight limits, so a run spends its time in the parsers and not in megabytes of input. The standard limits are
     /// the same code with larger numbers.
@@ -47,6 +51,10 @@ enum FuzzTarget: String, CaseIterable, Sendable {
         recordID: UUID(uuid: (1, 1, 1, 1, 1, 1, 0x41, 1, 0x81, 1, 1, 1, 1, 1, 1, 1)), vaultID: vaultID,
         schemaVersion: 1, kind: .item, keyID: UUID(uuid: (2, 2, 2, 2, 2, 2, 0x42, 2, 0x82, 2, 2, 2, 2, 2, 2, 2)),
         recordVersion: 7)
+
+    static let journalKey = DeletionJournalRow.Key(
+        vaultID: vaultID, kind: EnvelopeKind.item.rawValue, recordID: envelopeContext.recordID, version: 7,
+        deviceID: UUID(uuid: (3, 3, 3, 3, 3, 3, 0x43, 3, 0x83, 3, 3, 3, 3, 3, 3, 3)))
 
     func run(_ bytes: [UInt8]) {
         var generator = FuzzGenerator(seed: 0x5EED)
@@ -197,6 +205,21 @@ enum FuzzTarget: String, CaseIterable, Sendable {
                 return
             }
             require((try? PasskeyCredential(fieldValue: value)) == passkey, "a passkey does not round-trip")
+        case .journalRow:
+            let row = DeletionJournalRow(key: FuzzTarget.journalKey, bytes: bytes)
+            guard case .verified(let deletion) = JournalledDeletion.read(row, isSigned: { _, _ in true }) else {
+                return
+            }
+            require(deletion.key == row.key, "a journal row was read as another deletion")
+            require((try? deletion.signedBytes()) == bytes.dropLast(64), "a journal row was not its one encoding")
+        case .givenUpRow:
+            let read = GivenUpDevices.read(
+                bytes, accountID: FuzzTarget.vaultID, presentID: FuzzTarget.journalKey.deviceID,
+                isSigned: { _, _ in true })
+            guard case .verified(let record) = read else { return }
+            require((1...GivenUpDevices.maximumCount).contains(record.deviceIDs.count), "a record of no or many IDs")
+            require(!record.deviceIDs.contains(record.presentID), "the present ID was read as given up")
+            require(record.signedBytes() == bytes.dropLast(64), "a record of given-up IDs was not its one encoding")
         case .archive:
             guard let archive = try? AccountArchive.parse(bytes) else { return }
             require(archive.entryCount <= AccountArchive.maximumEntries, "an archive past the entry limit was read")

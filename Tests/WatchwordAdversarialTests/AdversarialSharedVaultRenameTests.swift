@@ -840,7 +840,7 @@ extension VaultSession {
         metadata.writtenBy = writtenBy
         let row = try sealMetadata(metadata, vaultKey: vaultKey, account: account)
         try await store.commit(
-            StoreChange(upserts: [row], expectations: [key: .asRead(existing)]))
+            StoreChange(upserts: [row], expectations: [key: .asRead(existing)]), as: account.deviceID)
     }
 
     /// Whether a segment of its author's stream that this device could read carried the description `row` holds.

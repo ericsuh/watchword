@@ -12,6 +12,37 @@ import WatchwordTestSupport
 // attempt's failure and whose record it is made from (Z247), and the restore's chain failing closed on a state read
 // (Z245). In the suite "shared vaults through the session".
 extension AdversarialSharedVaultTests {
+    /// Threat: as in `lastingChainRowFailureIsReported` (Z240), but the sync registers the new ID itself, so the move
+    /// fails inside that registration (docs/02-architecture.md §6.1). That sync says so too, not only the next one: the
+    /// failure of a registration is never dropped unsaid.
+    @Test("the sync that registers a restored device says that its move could not read a chain row")
+    func registeringSyncReportsTheUnreadableRow() async throws {
+        let household = SharedVaultHousehold()
+        let (vaultID, owner, members) = try await household.household(roles: [.readWrite], seed: 33_380)
+        let member = members[0]
+        let personal = try #require(try await member.vault.store.loadAccount()?.personalVaultID)
+        let original = try await member.session.save(Self.bank(in: personal))
+        try await Self.syncAll([member, owner])
+        _ = try await member.session.move(itemID: original.id, to: vaultID)
+        let middle = try await Self.restoredWithVaultClosed(member, household: household, owner: owner, seed: 33_381)
+        let before = try #require(try await middle.store.loadAccount())
+
+        let raw = try #require(member.vault.sync?.state as? InMemorySyncStateStore)
+        var damaged = try #require(await raw.loadState(vaultID: vaultID))
+        damaged.authenticator = Array(repeating: 0, count: damaged.authenticator.count)
+        await raw.tamper(damaged)
+        let failing = ChainRowUnreadableSharingStore(base: member.state)
+        await failing.failNextReads(.max, in: vaultID)
+        await middle.session.configureSharing(
+            SharingSettings(state: failing, contacts: member.contacts, directory: household.directory))
+        await middle.forgetDeviceKey(accountID: member.accountID)
+        let report = try await middle.session.syncAll()
+        let after = try #require(try await middle.store.loadAccount())
+        #expect(before.migration == nil && after.deviceID != before.deviceID, "nothing registered in this sync")
+        #expect(report.deviceMigrationIncomplete)
+        #expect(report.restoredChainUnreadable == [vaultID], "the sync did not say the row could not be read")
+    }
+
     /// Threat: none needed but a sharing store that keeps failing its reads of a chain row a restore's move needs
     /// (`lastingChainRowFailureIsReported`, Z240), and a lock, an unlock and a lock again while the move's attempt
     /// reads it; the review of round 22 (Z259). The unlock's move is turned away and asks again, the attempt throws

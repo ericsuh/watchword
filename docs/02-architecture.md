@@ -256,11 +256,12 @@ rule of its own. The store holds full item records only, and the extension's fir
   vault_id, key_id, version, device_id, envelope BLOB)` keyed by `(record_id, kind)`. The sync layer's
   state, staged downloads, pending deletions and quarantine (`WatchwordSync.SyncStateStore`) are in a second
   database beside it, `sync.sqlite` (`SQLiteSyncStateStore`, milestone 3), opened and schema-checked the
-  same way; a separate file keeps `WatchwordStore` ignorant of sync, and nothing needs both in one
+  same way; a separate file keeps `WatchwordStore` ignorant of sync, and nothing the log engine does needs both in one
   transaction (tombstones are signed before the deletion commits and recorded after it, so a lock in between loses
   none and a crash loses the tombstone rather than publish a deletion that did not happen; and the engine's state
   can be rebuilt by a reconciling sync, so a state row that does not decode, or that the session did not sign, is
-  read as no state). Still to come: the breach-check
+  read as no state). What the band engine keeps is in the vault's own database instead (§6.1). Still to come: the
+  breach-check
   prefix cache and scan ledger, as sealed local records rather than a plaintext `hibp_cache` table (§13.2,
   §13.3; milestone 6). The schema version is `PRAGMA user_version`; a newer one is refused, not
   misread. A commit names each row it read and was decided on (`StoreChange.expectations`,
@@ -271,13 +272,14 @@ rule of its own. The store holds full item records only, and the extension's fir
   rows of 2,000 bytes, about what a login takes, 13 ms in a release build (measured on the cloud VM; hashing them took
   20 ms).
 - **A store writes and does not decide.** What a commit does is one value of the core, the plan of a change
-  (`StoreChange.plan(currentAccount:existing:)`): the account row to store, with the migration the change names or else
-  the stored one, the rows to delete, then the rows to put. Every refusal is made there, on the rows as they are. A
-  store asks for the plan inside the step that writes (SQLite's `BEGIN IMMEDIATE` transaction, the in-memory store's
-  one turn), with what it reads there, and writes all of it or nothing: a change that is refused, or a write that
-  fails, leaves the store as it was, and another process (the app beside the extension) sees all of a change or none of
-  it in one read: the account and its migration, which are two tables, are read by one statement. The same holds of what
-  `sync.sqlite` keeps (§7.6). `RecordStoreContract` holds every store to it (§15).
+  (`StoreChange.plan(currentAccount:existing:journalled:)`): the account row to store, with the migration and the record
+  of given-up device IDs the change names or else the stored ones, the rows to delete, then the rows to put, and the
+  same for the deletion journal (§6.1). Every refusal is made there, on the rows as they are. A store asks for the plan
+  inside the step that writes (SQLite's `BEGIN IMMEDIATE` transaction, the in-memory store's one turn), with what it
+  reads there, and writes all of it or nothing: a change that is refused, or a write that fails, leaves the store as it
+  was, and another process (the app beside the extension) sees all of a change or none of it in one read: the account,
+  its migration and its record of given-up IDs, which are three tables, are read by one statement. The same holds of
+  what `sync.sqlite` keeps (§7.6). `RecordStoreContract` holds every store to it (§15).
 - Account-level rows live in `records` too, under the account's own ID where a vault's would be, so nothing
   about the schema changed: the published account header (kind 3, record ID the account's; any other record ID
   is a candidate header for a password changed elsewhere), one row per device-registry entry (kind 8, named by
@@ -396,6 +398,185 @@ rule of its own. The store holds full item records only, and the extension's fir
   - `deviceLocalSecret` — 32 random bytes this device makes for itself, mixed with the keyset into the key that
     seals its unsynced local records (the hygiene ledger and prefix cache, §13.8), so that another device of the
     account, which holds the same keyset, can neither read them nor plant its own.
+
+### 6.1 What the band engine keeps here, and the installation's one identity (ADR 0011, change 2)
+
+Three rules, for everything the band engine (ADR 0011) stores on a device and for every write the session makes:
+
+1. **A stored row acts only if this account signed it for the place it is in.** One that is signed and that this version
+   cannot read, because a later version wrote it, is *held*: kept as it is, reported, never replaced, and never taken
+   for an absent one. Anything else is no row (`SignedRow`: `verified`, `held`, `notSigned`).
+2. **A row leaves the store with its deletion on record in the same commit**, and the record goes only when a file of
+   this device that holds the deletion has been written.
+3. **An installation renames only what it wrote itself under an ID it gave up**, and that ID is named in a record signed
+   in the commit that gave it up. Every row a commit writes was sealed as the device ID the store still names at that
+   moment (`StoreChange.expectedDeviceID`).
+
+**Where it is kept: in the vault's own database, behind a port of its own.** Schema version 3 adds three tables.
+
+| Table | Holds | Read and written through |
+|---|---|---|
+| `given_up_devices` | at most one row: the signed record of rule 3 | `AccountRecord.givenUp`, `GivenUpWrite` |
+| `deletion_journal` | a signed row per deletion not yet in a written file, by vault, record, kind and stamp | `StoreChange.journal`, `.journalRemovals`, `BandStateRows.deletionJournal(in:)` |
+| `band_state` | the engine's saved state, by vault, band set and part, as bytes | `BandStateRows.bandState(_:)`, `commit(_:saving:)` |
+
+The alternative was a file beside it, as `sync.sqlite` is for the log engine. One file is better here:
+
+- *One commit can hold both.* Rule 2 needs the deletion and its record together. The log engine, with two files, signs a
+  tombstone first and records it after, and a crash between the two loses it.
+- *A backup takes back both or neither.* The state says what this device has merged and written, and the rows are what
+  it merged: a store older than its state, which two files allow, reads as edits undone.
+- *It costs the AutoFill extension nothing more.* The extension opens the database without migrating, so each new schema
+  version makes it wait until the app has been opened once. Rules 2 and 3 need the step anyway, and the extension reads
+  none of the three tables itself. It reads while the app saves a state, however large, since the database writes ahead.
+- *Same file, same rules:* the protection class of `vault`, in backups, the schema compared exactly when it is opened,
+  and an erase of the account that empties all of it.
+
+`BandStateRows` is a port apart from `RecordStore`, which it refines, so that whoever needs only records is given no
+more. It is declared in `WatchwordStore`, which knows a state as bytes under a set and a part: what the bytes mean is
+`WatchwordSync`'s. `sync.sqlite` stays as it is, the log engine's alone, until that engine is removed (change 6).
+
+**The rows' form.** Both signed rows are `magic ‖ format ‖ place ‖ body ‖ signature`, the signature the account's, over
+everything before it, under a `SignatureDomain` of its own (`deletionJournal`, magic `WWBJ`; `givenUpDevices`, magic
+`WWGU`). The place is what the row's columns say, or for the record of given-up IDs the account and the device ID the
+`account` row names, so a row moved elsewhere does not verify. The order of the checks is fixed: length, magic, place,
+signature, and only then the format. So a damaged format byte is no row, and only what the account signed can be held. A
+row is one exact encoding; a signed one with a byte more is of a form this version does not know, and is held.
+
+The length is looked at before the signature, so its bound is every format's and not this one's: 64 KiB for the record
+of given-up IDs, 32 MiB for a journal row. Both are permanent. A version that took its own longest row as the bound
+would call a later version's longer one unsigned, and write over it. How long a row of this format may be follows from
+its own counts, which are read after the signature.
+
+They are signed with the account's key, and not this device's: that one is lost with the hardware, and what the rows
+hold would be lost with it. So a sibling (another device of the account) signs as validly, and each row names the
+installation it is about.
+
+**The journal.** A row holds the deletion's stamp, its erasure summary (what its author had seen), the copy a move's
+deletion waits for, and in a shared vault the membership head. The store refuses a second, different row under the same
+key (`versionConflict`) unless the change removes the first by name: each may be the only record of a deletion. Taking a
+row out names its bytes too. A vault's rows are read whole by `deletionJournal(in:)`, each up to 32 MiB: whoever takes
+deletions in goes row by row instead, by a read the port does not have yet, and never holds a vault's journal in memory.
+*Nothing in production writes the journal yet*: until the session changes to the band engine (change 5) its deletions go
+through `DeletionRecordingStore` (§7.6).
+
+**The record of given-up IDs** is written by every registration that gives the installation a new device ID
+(`registerThisDevice`), whether or not syncing is configured, since no later moment knows the old ID: that one after
+those given up before it, each once, at most 32, the oldest dropped past that. It is kept by every other write of the
+account, as the migration is. One that does not verify names nobody. One a later version signed stops the registration
+(`VaultError.requiresNewerVersion`) until the app is updated, because replacing it would forget the IDs it names. An
+unlock goes on without it. Each sync tries the registration again, only downloads, and reports
+`OwnDeviceKeyWait.requiresNewerVersion`, which the summary words as "Update Watchword", in the headline and in a notice:
+no retry ends it. Any other failure of a registration ends by itself: after a lock the next unlock registers; where the
+Keychain, the store or the registry failed nothing was written, and the sync says that the device is registering, waits
+for its key or is not registered; where the registration landed and the move of its sync records after it failed, the
+sync says that. A sync gets that far although the key is missing: what it would sign for the vault directory waits until
+the device has registered.
+
+*Nothing reads it yet*: taking over what was written under those IDs comes with the band engine's state. Whoever builds
+that keeps to this: with no state and no file of an ID in the store, nothing is renamed, which is what protects a device
+that never synced. Not renamed is not "not sent": the new ID's first pass has to write every row the store holds,
+whichever device's name is on it. And a listing that merely does not show the ID's files yet (a folder that lags) is no
+proof that it never synced, so it may not decide this alone.
+
+**What A8 can still do.** Someone who can edit the file (§2) can make a row vanish or damage it, which each reader sees
+as no row, and can put back this installation's own earlier rows with the account row they belong to, which verify. That
+is the whole store rolled back (§6), with this in addition: an old record with an old state can have edits this device
+has already sent renamed and sent again under its present ID, which shows as conflicts between equal values and as note
+lines that appear twice. Nothing is lost by it. A sibling's record or state, planted here, verifies for no ID this
+installation has.
+
+**The device ID in every commit.** A write reads the account, awaits, seals its rows as the account's device ID and
+commits. A store restored onto other hardware can register a new ID meanwhile (at an unlock or a sync). After that no
+row may land under the old one: a name that is given up, and whose numbers another device may know as other edits, would
+be used once more, and whoever takes over what the old ID wrote could have finished already. So the store compares,
+inside the transaction. The session cannot forget to ask: its store is a `SessionStore`, which has no commit that does
+not name a device ID but the one that creates the account, where there is none to name; and the store under every
+session in the tests refuses such a commit (`IdentityCheckingRecordStore`). What the log engine commits is bound to the
+ID its sync began with in the same way.
+
+A refused write of the *person's* is made once more, from the start and as the ID the store now names
+(`VaultSession.asThisDevice`): save, import, a choice between conflicting values, a deletion for good, the purge, a copy
+or move, creating, renaming and deleting a vault, approving a device, and confirming the Emergency Kit. Each stamps and
+seals again, so nothing of the first try is left in what lands. If the registration itself wrote the item again, the
+person's draft is of an older version and is refused as any such draft is (`versionConflict`): the editor asks them to
+look again. If the ID changes a second time, or the store still names the same one, the error goes to the caller and
+nothing was written. What no person waits for is not repeated (the sync's own writes, a record sealed again, a
+take-out), since the next sync does it.
+
+Six things the person does are not repeated either. They end with an error, and asking again does them:
+
+- A password change, following one made elsewhere, and a revocation. Each signs what this device believes of the
+  registry, which the registration has just changed. Nothing has changed then, and the old password still opens the
+  account.
+- Sharing a vault and accepting an invitation. Each is several commits and uploads, and goes on from where it stopped
+  (§8.10).
+- Removing the local copies of a shared vault the account has left. How much of it nobody else has is counted for the
+  ID this device has, and the person has to have seen that number. Nothing was removed.
+
+The person reads "Your account on this device changed while this was being done, so it was not finished. Try again."
+(`accountVersionConflict`), or for a change of credentials that noticed earlier, what `deviceRegistryUnavailable` says.
+
+**Open: what is saved while a registration is being made.** This guard does not cover it. `registerThisDevice` reads the
+old ID's unpublished rows once, and then waits several times before its commit (the new key, the label, the registry
+entry). A save that lands in between names the ID the store still has, so it is accepted, rightly. The registration does
+not know of it and carries nothing; once its commit has landed, the log engine publishes only rows of the new ID. So in
+a vault of this account's own the save stays on this device, and no sync sends it until the item is edited again. It is
+not lost here, and nothing says so. It is older than the guard, no build syncs yet, and the carry it slips past goes
+with the log engine, so it is not mended there (owner decision of 2027-01-01). The rule that closes it: *what a given-up
+ID wrote is looked for in the rows, at every sync until it has been taken over, and never once at registration.* That
+suffices because after the registration's commit the store takes no further row of the old ID. ADR 0011's change 5 owes
+the test: a new item and an edit, each saved between the registration's look and its commit, both reach another device.
+
+**The account row is written whole** by four writes that read it before their awaits: a registration, a password change,
+following one made elsewhere, and the end of a move (the creation of the account and an enrolment have none to
+overwrite). So each field is either guarded or kept by the store (`StoreChange.plan`), never taken from a writer that
+did not mean to change it:
+
+| Fields | What keeps another writer's change |
+|---|---|
+| `kdf`, `salt`, `unlockKeyID`, `wrappedKeyset`, `keysetVersion`, `credentialGeneration` | They change together, and the write names the keyset version it read |
+| `deviceID` | The commit names the one it read |
+| `migration`, `givenUp`, `emergencyKitConfirmedAt` | Kept as stored unless the change sets them by name |
+| `accountID`, `personalVaultID`, `personalVaultKeyID`, `createdAt` | Nothing changes them |
+
+Confirming the Emergency Kit writes its one field and not the row. After each of these commits the session reads the
+account back (`VaultSession.remember`), and remembers only an answer that no other write of its own has overtaken. Only
+a read that failed says nothing: one that finds no account says that it was erased meanwhile, and none is remembered.
+
+**What the session derived from the account row goes before the first suspension after the commit that changed it.**
+Whoever calls in between meets the new row with what was made from the old one.
+
+| Derived from the row | What ends it |
+|---|---|
+| The evaluated registry | `remember` forgets it with the row. What may be kept afterwards: below |
+| The Account Unlock Key | It names the row's `unlockKeyID`. What uses it with the row compares the two: enrolling quick unlock, and a registration, which then writes nothing and is made later |
+| The key of the local records (§13.8) | Made for one device ID: a registration under another forgets it before `remember` and derives it again |
+| The registry's anchor, in the Keychain | Not the row's: a change of credentials names its step there before the commit, and a reader settles it by the row it holds |
+| The sharing state | Nothing in it is the device ID's or the credentials': ledgers, pins, other accounts' registries and markers are the account's. This account's own registry is asked for at each judgement |
+
+**A view of the registry is kept only if the anchor it was evaluated from names no step unsettled**
+(`VaultSession.registry`), so that it is always along the credentials of the row the session holds. A sync that read the
+row before a password change can evaluate the registry after it, along the credentials from before: kept, that view
+shows this device's own change as another device's, and after a lock the new password is refused, and the old one too.
+
+- *Why the anchor and not the row.* Every change of credentials writes its step into the anchor before its commit, and
+  only the anchor that follows the change no longer names it. So whoever evaluates along the old credentials after the
+  commit has met the step: with the row from before, which cannot settle it, or with the row of now, where what settles
+  it could not be read. Comparing rows would catch the first and not the second. An evaluation that began before the
+  step is made again (`ownStepChanges`). The view is of no device ID, so a registration matters to it only by its rows.
+- *Why not the count of changes* (`registryChanges`). A caller can read the anchor and the rows between two changes and
+  meet neither. The count is for the rows, which a registration or an approval changes without a step.
+- *Members' registries* are kept under the anchor the vault's chain gives them, move only forward from their pins
+  (§8.10), and depend on neither the row nor this account's anchor. No other view is kept: a shared vault's judgement
+  asks for this account's own each time.
+
+*After an erasure* (`deleteAccount`) a write that returns late puts back neither the account nor the anchor, and no
+keys, since the erasure locks; a caller that waited across it finds no account before it writes an anchor or a new
+secret for the local records, and writes none. Two of the Keychain's items can still come back, where a call was already
+past its last look at the lock: the state of a quick unlock being enrolled, which opens nothing without the key deleted
+beside it, and the Secret Key a person typed in an unlock that runs while the account is erased. Neither is reported;
+both belong to an account that is on this device no more.
 
 ## 7. Sync
 
@@ -5530,6 +5711,7 @@ Package.swift (SwiftPM, tools 6.2, Swift 6 language mode)
   Sources/SecureMemory          SecureBytes (only unsafe code)                      [milestone 1, done]
   Sources/CSQLite               module map over sqlite3.h, for Linux builds only    [ADR 0012; no code]
   Sources/WatchwordStore        record-store port, in-memory store                 [milestone 2, done]
+                                the band engine's rows beside it (§6.1)            [ADR 0011, change 2; not wired in]
   Sources/WatchwordSync         change log, merge, SyncTransport protocol          [milestone 3; its services below]
   Sources/WatchwordAutoFill     credential provider request model, TOTP, passkey
                                 authenticator, identity planner (§9.2)             [milestone 5]

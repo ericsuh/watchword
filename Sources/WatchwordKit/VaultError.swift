@@ -101,6 +101,9 @@ public enum VaultError: Error, Equatable, Sendable {
     /// The device registry cannot be evaluated on this device: entries are missing from the local store, or the
     /// Keychain holds no anchor for it. Nothing from the transport is trusted until a sync restores it.
     case deviceRegistryUnavailable
+    /// The store holds a record this account signed in a later version of the app, and this version would have to
+    /// replace it (docs/02-architecture.md §6.1, rule 1). Nothing was written.
+    case requiresNewerVersion
     /// This device has been revoked from the account. It publishes nothing; erase it, or enrol it again.
     case deviceRevoked
     case unknownDevice(UUID)

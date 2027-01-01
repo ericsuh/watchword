@@ -35,9 +35,11 @@ extension VaultSession {
     /// the judged head unsettled before its first row goes, so this is the state of one before then; the judged-basis
     /// guard's request for a replay (Z269) stays, and this pins it.
     func leavePartialTakeOut(of key: RecordKey, in vaultID: UUID) async throws {
-        guard let row = try await store.record(key), let syncSettings else { return }
+        guard let row = try await store.record(key), let syncSettings, let account = try await loadAccount() else {
+            return
+        }
         try await syncSettings.state.quarantine(SyncEntry(row), vaultID: vaultID)
-        try await store.commit(StoreChange(conditionalDeletions: [row]))
+        try await store.commit(StoreChange(conditionalDeletions: [row]), as: account.deviceID)
         takeOutsOwed.insert(vaultID)
     }
 

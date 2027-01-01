@@ -13,6 +13,7 @@ phishing resistance
 crypto core
 unlock and quick unlock
 local vault store
+signed rows of the record store
 darwin: Keychain item protection
 sync log
 sync log, item metadata

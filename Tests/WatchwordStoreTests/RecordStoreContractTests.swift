@@ -70,6 +70,11 @@ actor BrokenRecordStore: RecordStore {
         case ignoresTheDevice = "took a change over another device ID"
         case writesTheCallersMigration = "the account is not what it should be after an update held a cleared one"
         case ignoresTheMigration = "the account is not what it should be after one was set alone"
+        case writesTheCallersGivenUp = "the account is not what it should be after an update held other given-up IDs"
+        case ignoresTheGivenUp = "the account is not what it should be after given-up IDs were set alone"
+        case writesTheCallersConfirmation =
+            "the account is not what it should be after an update held a confirmation"
+        case ignoresTheConfirmation = "the account is not what it should be after the kit was confirmed alone"
         case takesOlderVersions = "took a version that is not later"
         case ignoresExpectations = "took a write over another row"
         case deletesWhatIsThere = "took a deletion of another row"
@@ -83,6 +88,7 @@ actor BrokenRecordStore: RecordStore {
         case failsWhereItsUpdateLost = "a writer of the account failed for another reason than losing: WriteFailed()"
         case listsRowsOfTwoMoments = "half of a change was seen"
         case readsTheMigrationOfAnotherMoment = "an account was read with the migration of another moment"
+        case readsTheGivenUpOfAnotherMoment = "an account was read with the given-up IDs of another moment"
         case remembersWhatItRead = ", by another handle"
         case erasesTheRowsOnly = "the account is not what it should be after an erase"
         case createsUnannounced = "file existed before it was announced for vault"
@@ -96,6 +102,7 @@ actor BrokenRecordStore: RecordStore {
         var rows: [RecordKey: StoredRecord] = [:]
         var earlier: [RecordKey: StoredRecord] = [:]
         var earlierMigration: DeviceMigration?
+        var earlierGivenUp: [UInt8]?
 
         func row(_ key: RecordKey) -> StoredRecord? { rows[key] }
 
@@ -119,6 +126,7 @@ actor BrokenRecordStore: RecordStore {
     func loadAccount() async -> AccountRecord? {
         var account = await storage.account
         if flaw == .readsTheMigrationOfAnotherMoment { account?.migration = await storage.earlierMigration }
+        if flaw == .readsTheGivenUpOfAnotherMoment { account?.givenUp = await storage.earlierGivenUp }
         return account
     }
 
@@ -170,6 +178,7 @@ actor BrokenRecordStore: RecordStore {
                 throw WriteFailed()
             }
             (storage.earlier, storage.earlierMigration) = (storage.rows, storage.account?.migration)
+            storage.earlierGivenUp = storage.account?.givenUp
             try Self.write(plan, to: storage, flaw: flaw)
         }
     }
@@ -183,12 +192,18 @@ actor BrokenRecordStore: RecordStore {
             }
         case (.ignoresTheKeysetVersion, .update(let written, _)):
             if let account { change.account = .update(written, expectedKeysetVersion: account.keysetVersion) }
-        case (.dropsTheConfirmation, .update(var written, let expected)):
-            written.emergencyKitConfirmedAt = nil
-            change.account = .update(written, expectedKeysetVersion: expected)
+        case (.dropsTheConfirmation, .update): change.kitConfirmation = .keep
+        case (.writesTheCallersConfirmation, .update(let written, _)):
+            if change.kitConfirmation == .keep, let confirmed = written.emergencyKitConfirmedAt {
+                change.kitConfirmation = .set(confirmed)
+            }
+        case (.ignoresTheConfirmation, nil): change.kitConfirmation = .keep
         case (.writesTheCallersMigration, .update(let written, _)):
             if change.migration == .keep { change.migration = written.migration.map { .set($0) } ?? .clear }
         case (.ignoresTheMigration, nil): change.migration = .keep
+        case (.writesTheCallersGivenUp, .update(let written, _)):
+            if change.givenUp == .keep { change.givenUp = written.givenUp.map { .set($0) } ?? .clear }
+        case (.ignoresTheGivenUp, nil): change.givenUp = .keep
         case (.ignoresTheDevice, _): change.expectedDeviceID = nil
         case (.ignoresExpectations, _): change.expectations = [:]
         case (.deletesWhatIsThere, _):

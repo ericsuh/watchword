@@ -30,7 +30,11 @@ linux: contract-declared: HTTPTransport CorelibsURLSessionTransport refusesRepor
 any: run RecordStore InMemoryRecordStore
 any: run RecordStore SQLiteRecordStore
 any: run RecordStore DeletionRecordingStore
+any: exempt RecordStore IdentityCheckingRecordStore: a test double that refuses a commit that names no device ID
+any: run BandStateRows InMemoryRecordStore
+any: run BandStateRows SQLiteRecordStore
 any: exempt RecordStore ReadOnlyRecordStore: it refuses every write and passes every read to the store it wraps
+any: exempt RecordStore DeviceBoundStore: private to the session; it names its device ID in every commit and passes the rest to the store it wraps
 any: exempt RecordStore UnreliableScanStore: a test double of a store whose reads a test makes fail or holds
 any: exempt RecordStore ArmedRecordStore: a test double of a store whose next commits a test makes fail
 any: run SyncStateStore InMemorySyncStateStore

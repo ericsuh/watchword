@@ -290,7 +290,12 @@ extension VaultSession {
 
     /// An anchor written while a step of this device's own is being committed carries its intent, whoever writes it and
     /// whenever they read the one before: a row ahead of an anchor that does not name it is nobody's (Z9).
+    ///
+    /// Not for an account this session no longer has: erased while the caller waited (`deleteAccount`), its anchor
+    /// would stay in the Keychain. Thrown and not passed over, since a step must not be committed with its intent
+    /// unwritten.
     func writeAnchor(_ anchor: RegistryAnchor, accountID: UUID) async throws {
+        guard account?.accountID == accountID else { throw VaultError.noAccount }
         var anchor = anchor
         if let ownStep, anchor.credential != ownStep.credential { anchor.intent = ownStep }
         var bytes = anchor.encoded()
@@ -357,7 +362,17 @@ extension VaultSession {
     /// holds the entries the anchor names — a file rolled back to before a revocation (A8) is refused, not believed.
     ///
     /// Read again if a step of this device's own began or ended meanwhile (`ownStepChanges`), and not kept if one is
-    /// under way: the anchor from before with the entries from after shows this device's own change as another's.
+    /// under way: the anchor from before with the entries from after shows this device's own change as another's. Read
+    /// again, too, if the registry changed while its rows were read (`registryChanges`): kept, the rows from before a
+    /// registration would say that this device is not one of the account's.
+    ///
+    /// A view along an anchor that names a step not settled is for its caller alone and is not kept
+    /// (docs/02-architecture.md §6.1). From the commit of a change of credentials until the anchor moves, a caller who
+    /// holds the account row from before it (a sync under way), or who cannot read what would settle the step, gets a
+    /// view along the old credentials: kept, it would show this device's own change as another's, and the new password
+    /// would be refused at the next unlock. `registryChanges` cannot say this, wherever it is taken: such a caller can
+    /// read both the anchor and the rows between two changes of it. Taken before `trustedAnchor`, which moves it, in
+    /// the extension at every read, it would also never let this end.
     func registry(_ account: AccountRecord) async throws -> RegistryView {
         while true {
             if let registryView { return registryView }
@@ -365,12 +380,14 @@ extension VaultSession {
             guard let accountKey = await trustedAccountSigningKey(account),
                 let anchor = await trustedAnchor(account)
             else { throw VaultError.deviceRegistryUnavailable }
+            // Counted from here: settling a step (`trustedAnchor`) forgets the view too.
+            let changes = registryChanges
             let rows = try await store.records(in: account.accountID, kind: .deviceRegistry)
-            guard steps == ownStepChanges else { continue }
+            guard steps == ownStepChanges, changes == registryChanges else { continue }
             let view = try Self.evaluateRegistry(
                 rows.map(\.envelope), accountID: account.accountID, accountKey: accountKey, genesis: anchor.genesis,
                 credential: anchor.credential, requiredHeads: anchor.heads)
-            if ownStep == nil { registryView = view }
+            if ownStep == nil, anchor.intent == nil { registryView = view }
             return view
         }
     }
@@ -833,7 +850,7 @@ extension VaultSession {
                     genesis: stored.header.genesisID, credential: stored.header.credentialID)
             {
                 try await pinRegistry(view, accountID: accountID)
-                registryView = view
+                registryView = nil
             }
         }
 
@@ -885,7 +902,7 @@ extension VaultSession {
         let genesis = try await registryGenesis(
             account: account, unlockKey: keys.accountUnlockKey, keyset: keys.keyset, now: await clock.now())
         _ = try requireKeys(since: epoch)
-        try await store.commit(StoreChange(upserts: genesis.rows))
+        try await store.commit(StoreChange(upserts: genesis.rows), as: account.deviceID)
         try await writeAnchor(genesis.anchor, accountID: account.accountID)
         registryView = nil
     }
@@ -998,6 +1015,7 @@ extension VaultSession {
         if let refreshed = try? await registry(updated) {
             try? await pinRegistry(refreshed, accountID: account.accountID)
         }
+        if asNewDevice { await renewLocalKey(since: epoch) }
         // After the registry is pinned again, so that the move reads the registry that lists the new ID. A move that
         // fails throws, and is made again at the next unlock or sync (Z181).
         if asNewDevice { try await completeDeviceMigration(account: updated) }
@@ -1012,6 +1030,12 @@ extension VaultSession {
         if let created { updated.deviceID = created.id }
         let now = await clock.now()
         let keys = try requireKeys(since: epoch)
+        // The key held is the account row's: between a password change's commit and the installing of its key, or after
+        // one whose outcome could not be read, it is the one from before, and an entry signed with what it yields
+        // counts for nobody. Nothing is written; the next unlock or sync registers.
+        guard keys.accountUnlockKey.keyID == account.unlockKeyID else {
+            throw RecordStoreError.accountVersionConflict
+        }
         let enrolment = EnrolmentKey.derive(from: keys.accountUnlockKey, accountID: account.accountID)
         defer { enrolment.zeroise() }
         let label = try sealedLabel(
@@ -1032,6 +1056,7 @@ extension VaultSession {
             parents: view.state.heads, author: .enrolment(credential: view.state.credential.id),
             body: .add(RegistryDevice(id: updated.deviceID, key: deviceKey, label: label)), account: updated,
             keyset: keyset, enrolment: enrolment)
+        _ = try requireKeys(since: epoch)
         var change = StoreChange(upserts: [Self.registryRow(entry, account: updated)])
         if asNewDevice {
             if syncSettings != nil {
@@ -1039,8 +1064,11 @@ extension VaultSession {
                 updated.migration = migration
                 change.migration = .set(migration)
             }
+            if let givenUp = try Self.recordOfGivingUp(by: account, for: updated.deviceID, signedBy: keyset) {
+                updated.givenUp = givenUp
+                change.givenUp = .set(givenUp)
+            }
             change.account = .update(updated, expectedKeysetVersion: account.keysetVersion)
-            change.expectedDeviceID = account.deviceID
             // The old ID's unpublished work in a shared vault is written again as the new ID's, where the old ID's
             // published work counts for the vault's members (it commits): otherwise every member's judge holds it
             // aside, the restored device's own on a replay, for want of a segment of the old ID's stream that carried
@@ -1055,12 +1083,16 @@ extension VaultSession {
                 change.expectations[row.row.key] = .row(row.replacing)
             }
         }
-        try await store.commit(change)
+        // As the ID the store still names, the one given up: a registration finished meanwhile under another new ID is
+        // not replaced in its turn (review of round 13, L-b).
+        try await store.commit(change, as: account.deviceID)
         if asNewDevice {
-            self.account = updated
             for row in change.upserts where row.kind == .item || row.kind == .vaultMetadata {
                 highestVersionSeen[row.vaultID] = max(highestVersionSeen[row.vaultID] ?? 0, row.version)
             }
+            // Sealed for the ID given up: what it wrote from now on would be nobody's (§13.8).
+            forgetLocalKey()
+            updated = await remember(updated, settingMigration: true)
         }
     }
 
@@ -1263,9 +1295,9 @@ extension VaultSession {
         done.migration = nil
         try await store.commit(
             StoreChange(
-                account: .update(done, expectedKeysetVersion: current.keysetVersion), migration: .clear,
-                expectedDeviceID: current.deviceID))
-        self.account = done
+                account: .update(done, expectedKeysetVersion: current.keysetVersion), migration: .clear),
+            as: current.deviceID)
+        await remember(done, settingMigration: true)
         return true
     }
 
@@ -1559,9 +1591,18 @@ extension VaultSession {
     /// there would reach nobody. An identity from an older build, or an edited one, is refused
     /// (`deviceIDDoesNotCommit`).
     public func approveDevice(id: UUID, key: DevicePublicKey, name: String) async throws {
-        let epoch = lockEpoch
-        _ = try requireKeys()
+        try await asThisDevice { account, epoch in
+            try await approveDevice(id: id, key: key, name: name, as: account, since: epoch)
+        }
+        registryView = nil
         guard let account = try await loadAccount() else { throw VaultError.noAccount }
+        try await pinRegistry(try await registry(account), accountID: account.accountID)
+    }
+
+    /// One try at `approveDevice`, as `account`'s device.
+    private func approveDevice(
+        id: UUID, key: DevicePublicKey, name: String, as account: AccountRecord, since epoch: UInt64
+    ) async throws {
         guard DeviceIdentifier.commits(id, to: account.accountID, key: key) else {
             throw VaultError.deviceIDDoesNotCommit
         }
@@ -1574,9 +1615,8 @@ extension VaultSession {
             parents: view.state.heads, author: .device(account.deviceID),
             body: .add(RegistryDevice(id: id, key: key, label: label)), account: account, keyset: keys.keyset)
         _ = try requireKeys(since: epoch)
-        try await store.commit(StoreChange(upserts: [Self.registryRow(entry, account: account)]))
-        registryView = nil
-        try await pinRegistry(try await registry(account), accountID: account.accountID)
+        try await store.commit(
+            StoreChange(upserts: [Self.registryRow(entry, account: account)]), as: account.deviceID)
     }
 
     /// Revokes a device (docs/02-architecture.md §7.8). From the moment each other device learns of it, nothing the
@@ -1827,13 +1867,15 @@ extension VaultSession {
         try await keychain.store(
             secretKey.bytes.extracting(0..<SecretKey.byteCount), for: .secretKey(accountID: accountID))
         do {
-            try await store.commit(StoreChange(account: .create(account), upserts: rows))
+            try await store.create(account, with: rows)
         } catch {
             try? await keychain.delete(.secretKey(accountID: accountID))
             try? await deviceKeys.delete(accountID: accountID)
             throw error
         }
         self.account = account
+        accountWrites &+= 1
+        registryView = nil
         try await writeAnchor(
             RegistryAnchor(
                 genesis: header.genesisID, credential: header.credentialID, generation: header.generation,
@@ -2107,7 +2149,7 @@ extension VaultSession {
                 change.deletions.append(row.key)
             }
             if !change.upserts.isEmpty || !change.deletions.isEmpty {
-                try await store.commit(change)
+                try await store.commit(change, as: account.deviceID)
                 report.registryEntriesFetched = change.upserts.count
             }
             // Progress: what was skipped as waiting on a parent may be wanted now.
@@ -2136,8 +2178,13 @@ extension VaultSession {
         // 2. Account headers: publish this device's, keep candidates for credentials it does not follow yet.
         try await syncHeaders(account: account, view: view, transport: transport, report: &report)
 
-        // 3. The vault directory.
-        try await syncDirectory(account: account, view: view, transport: transport, report: &report)
+        // 3. The vault directory. Its last step signs what this device vouches for. One whose key is gone (a store
+        // restored onto other hardware) cannot, and must register first, which the sync does after this: an error here
+        // would end every sync before it could, or before it said why it cannot (docs/02-architecture.md §6.1). The
+        // sync after the registration vouches.
+        do {
+            try await syncDirectory(account: account, view: view, transport: transport, report: &report)
+        } catch DeviceKeyError.keyMissing {}
         return report
     }
 
@@ -2194,7 +2241,7 @@ extension VaultSession {
             }
             held[header.author] = (header, row.key)
         }
-        if !stale.isEmpty { try await store.commit(StoreChange(deletions: stale)) }
+        if !stale.isEmpty { try await store.commit(StoreChange(deletions: stale), as: account.deviceID) }
         for author in authors.prefix(Self.maximumCandidateAuthors) {
             for credential in author.changes.prefix(Self.maximumHeaderAttempts) {
                 if let have = held[author.id], have.header.generation >= credential.generation { break }
@@ -2209,7 +2256,9 @@ extension VaultSession {
                 var change = StoreChange()
                 if try await store.record(row.key) == nil { change.upserts.append(row) }
                 if let replaced = held[author.id] { change.deletions.append(replaced.key) }
-                if !change.upserts.isEmpty || !change.deletions.isEmpty { try await store.commit(change) }
+                if !change.upserts.isEmpty || !change.deletions.isEmpty {
+                    try await store.commit(change, as: account.deviceID)
+                }
                 if !change.upserts.isEmpty { report.candidateHeadersFetched += 1 }
                 break
             }
@@ -2325,7 +2374,7 @@ extension VaultSession {
             }
             change.upserts.append(marker)
         }
-        if !change.upserts.isEmpty { try await store.commit(change) }
+        if !change.upserts.isEmpty { try await store.commit(change, as: account.deviceID) }
         if !fetched.markers.isEmpty { await loadSharedMarkersIfNeeded(force: true) }
         // Every device's marker for a vault must name the same owner (VaultSession+SharedMarker.swift, Z48).
         await examineSharedMarkers(listed: fetched.listed, view: view, account: account, transport: transport)

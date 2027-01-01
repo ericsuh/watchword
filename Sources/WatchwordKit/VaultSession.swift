@@ -139,7 +139,8 @@ final class UnlockedKeys: Sendable {
 /// store or the Keychain wins, and the in-flight operation fails with `locked` rather than resurrecting keys or
 /// reading a zeroised buffer.
 public actor VaultSession: SharesExecutor {
-    let store: any RecordStore
+    /// Reads, and commits that name the device they are made as (`SessionStore`).
+    let store: SessionStore
     let keychain: any KeychainStore
     let biometrics: any BiometricGate
     let clock: any WallClock
@@ -150,6 +151,8 @@ public actor VaultSession: SharesExecutor {
 
     var keys: UnlockedKeys?
     var account: AccountRecord?
+    /// How often this session has written the account row, counted as each commit comes back (`remember`).
+    var accountWrites: UInt64 = 0
     var lockEpoch: UInt64 = 0
     /// The lock epoch in which the installed keys were opened with the account password (creation, enrolment, a
     /// password unlock); `nil` after a quick unlock. Only `unconfirmedEmergencyKit` reads it (Z86).
@@ -195,7 +198,11 @@ public actor VaultSession: SharesExecutor {
     /// known, stayed current here for good (review of round 23, Z262).
     var takeOutsOwed: Set<UUID> = []
     /// The device registry as last evaluated from the local store; `nil` whenever it may have changed.
-    var registryView: RegistryView?
+    var registryView: RegistryView? {
+        didSet { if registryView == nil { registryChanges &+= 1 } }
+    }
+    /// Moved whenever the registry may have changed, so that rows read before that are not remembered after it.
+    private(set) var registryChanges: UInt64 = 0
     /// Registry entries fetched from the transport and found worth nothing (they can never count, or wait on a
     /// parent that is not there), not fetched again by this session until a sync keeps something new: a revoked
     /// device that floods the transport costs each of them one fetch (docs/02-architecture.md §7.8).
@@ -276,7 +283,7 @@ public actor VaultSession: SharesExecutor {
         random: any RandomNumberGenerator & Sendable = SystemRandomNumberGenerator(),
         calibrationClock: any Clock<Duration>
     ) {
-        self.store = store
+        self.store = SessionStore(store)
         // Until the Secure Enclave adapter exists, a device's signing key is a software key in the Keychain. The
         // extension signs nothing and gets none.
         switch configuration.role {
@@ -290,14 +297,6 @@ public actor VaultSession: SharesExecutor {
         self.syncSettings = sync
         self.random = InjectedGenerator(base: random)
         self.calibrationClock = calibrationClock
-    }
-
-    /// The store the session's own writes go through. With sync on, a `DeletionRecordingStore`, so every deletion
-    /// the person makes becomes an explicit tombstone for the sync layer to publish; the sync engine writes to
-    /// `store` directly, so the deletions it applies are not published again (docs/02-architecture.md §7.1).
-    func writer(for account: AccountRecord) -> any RecordStore {
-        guard let syncState else { return store }
-        return DeletionRecordingStore(base: store, syncState: syncState, deviceID: account.deviceID)
     }
 
     /// The configured sync state store, behind the wrapper that signs pending deletions as they are recorded and
@@ -346,8 +345,47 @@ public actor VaultSession: SharesExecutor {
 
     func loadAccount() async throws -> AccountRecord? {
         if let account { return account }
-        account = try await store.loadAccount()
-        return account
+        let writes = accountWrites
+        let stored = try await store.loadAccount()
+        // Not where this session wrote the row during the read: what was read may be from before it.
+        if writes == accountWrites { account = stored }
+        return stored
+    }
+
+    /// Remembers `written`, which a commit just landed, and gives the account as the store holds it then. A store keeps
+    /// three fields whatever a written row says (`StoreChange.plan`), and a writer that read the row before its awaits
+    /// has those of that moment: so the row is read again. Two commits can land in one order and come back here in the
+    /// other, so only the last one's read is remembered; it began after both had landed.
+    ///
+    /// Until the read answers, and where it fails, the account is `written` with the session's own copy of the fields
+    /// it does not set: the kit's confirmation, which nothing takes back, and unless `settingMigration` the migration.
+    /// That is never `nil`, which a sync under way would take for an account changed under it (`requireEntitlement`).
+    /// The record of IDs given up needs no copy: it changes only with the device ID, which the commit named.
+    ///
+    /// Only a read that failed says nothing. One that finds no account, or another, says that this one was erased while
+    /// its commit was on the way back (`deleteAccount`), and that is what is remembered: held on to, an erased account
+    /// would refuse a new one until the app is opened again. What the caller does next for the account it wrote, it
+    /// asks `account` about.
+    ///
+    /// What the session derived from the row goes here too, before the first suspension after the commit that changed
+    /// it (docs/02-architecture.md §6.1): a registry evaluated before a registration does not know the new device ID, and
+    /// whoever asks it in between would be told that this device was revoked.
+    @discardableResult
+    func remember(_ written: AccountRecord, settingMigration: Bool = false) async -> AccountRecord {
+        var known = written
+        if let cached = account, cached.accountID == written.accountID {
+            known.emergencyKitConfirmedAt = written.emergencyKitConfirmedAt ?? cached.emergencyKitConfirmedAt
+            if !settingMigration { known.migration = cached.migration }
+        }
+        account = known
+        accountWrites &+= 1
+        registryView = nil
+        let writes = accountWrites
+        let stored: AccountRecord?
+        do { stored = try await store.loadAccount() } catch { return known }
+        if writes == accountWrites { account = stored }
+        guard let stored, stored.accountID == written.accountID else { return known }
+        return stored
     }
 
     func requireKeys(since epoch: UInt64? = nil) throws -> UnlockedKeys {
@@ -421,8 +459,7 @@ public actor VaultSession: SharesExecutor {
         try await keychain.store(
             secretKey.bytes.extracting(0..<SecretKey.byteCount), for: .secretKey(accountID: accountID))
         do {
-            try await store.commit(
-                StoreChange(account: .create(record), upserts: [vaultKeyRecord] + genesis.rows))
+            try await store.create(record, with: [vaultKeyRecord] + genesis.rows)
         } catch {
             try? await keychain.delete(.secretKey(accountID: accountID))
             try? await deviceKeys.delete(accountID: accountID)
@@ -430,6 +467,7 @@ public actor VaultSession: SharesExecutor {
             throw error
         }
         account = record
+        accountWrites &+= 1
         registryView = nil
         try? await writeAnchor(genesis.anchor, accountID: accountID)
         try requireStillOpening(since: epoch, discarding: newKeys)
@@ -444,29 +482,15 @@ public actor VaultSession: SharesExecutor {
 
     /// Records that the person confirmed saving the Emergency Kit (PRD F5.1).
     public func confirmEmergencyKitSaved() async throws {
-        _ = try requireKeys()
-        guard var record = try await loadAccount() else { throw VaultError.noAccount }
-        guard record.emergencyKitConfirmedAt == nil else { return }
-        let expected = record.keysetVersion
-        record.emergencyKitConfirmedAt = await clock.now()
-        try await store.commit(StoreChange(account: .update(record, expectedKeysetVersion: expected)))
-        account = await keepingStoredMigration(record)
-    }
-
-    /// `record`, just committed with its migration kept (`MigrationWrite.keep`), as the store now holds it: with the
-    /// migration the store holds now, read again after the commit, never the one `record` was read with before its
-    /// awaits, which a move completed meanwhile cleared (review of round 11, Z186). Where the store cannot be read, the
-    /// migration this session caches: the two writes that change it cache it as they commit (`registerThisDevice`,
-    /// `completeDeviceMigration`), so that copy is the stored one but for a write outside this session (review of
-    /// round 12).
-    func keepingStoredMigration(_ record: AccountRecord) async -> AccountRecord {
-        var record = record
-        if let stored = try? await store.loadAccount(), stored.accountID == record.accountID {
-            record.migration = stored.migration
-        } else if let cached = account, cached.accountID == record.accountID {
-            record.migration = cached.migration
+        try await asThisDevice { read, _ in
+            guard read.emergencyKitConfirmedAt == nil else { return }
+            let now = await clock.now()
+            // The one field, not the row: what else changes in it meanwhile is another writer's.
+            try await store.commit(StoreChange(kitConfirmation: .set(now)), as: read.deviceID)
+            var known = account ?? read
+            known.emergencyKitConfirmedAt = now
+            await remember(known)
         }
-        return record
     }
 
     /// The Emergency Kit again, for printing a replacement (PRD F5.1). The account password is asked for in the same
@@ -659,7 +683,11 @@ public actor VaultSession: SharesExecutor {
             lock()
             throw VaultError.personalVaultMismatch
         } catch {
-            // Sync says why (`deviceRegistryUnavailable`); the person keeps access to their vault.
+            // The person keeps access to their vault. A sync tries each of these again and says what stops it: a
+            // registry it cannot use (`AccountSyncReport.registryUnavailable`), an unfinished move
+            // (`deviceMigrationIncomplete`), or a registration that has not happened (`ownDeviceKeyWait`, `standing`),
+            // one that waits for a newer version of the app included. Where syncing is not configured nothing is held
+            // up, so there is nothing to say: the installation goes on writing under the ID it has.
         }
         // Which vaults are shared (VaultSession+SharedMarker.swift); until this has been read, every vault but the
         // Personal one is held closed.
@@ -814,17 +842,15 @@ public actor VaultSession: SharesExecutor {
                 StoreChange(
                     account: .update(updated, expectedKeysetVersion: record.keysetVersion), upserts: [row],
                     deletions: stale),
-                credential: candidate.credentialID, header: row, accountID: record.accountID)
-            // Committed: if this pin cannot be written, the intent written before the commit completes it.
-            try? await pinRegistry(followed, accountID: record.accountID)
+                credential: candidate.credentialID, header: row, account: record)
         } catch {
             unlockKey.zeroise()
             keyset.zeroise()
             throw error
         }
-        updated = await keepingStoredMigration(updated)
-        account = updated
-        registryView = nil
+        updated = await remember(updated)
+        // Committed: if this pin cannot be written, the intent written before the commit completes it.
+        try? await pinRegistry(followed, accountID: record.accountID)
         return (unlockKey, keyset, updated)
     }
 
@@ -837,9 +863,13 @@ public actor VaultSession: SharesExecutor {
     /// returns where the step was made after all, and throws where it was not or that cannot be read, the intent then
     /// still in place for the next read. One step at a time, until the anchor names none: a second one's intent would
     /// replace the first one's.
-    func commitOwnStep(_ change: StoreChange, credential: ObjectDigest, header: StoredRecord, accountID: UUID)
-        async throws
-    {
+    ///
+    /// The change is `account`'s device's: written over an account that names another ID by now, it would put the old
+    /// one back, for it writes the account row whole.
+    func commitOwnStep(
+        _ change: StoreChange, credential: ObjectDigest, header: StoredRecord, account record: AccountRecord
+    ) async throws {
+        let accountID = record.accountID
         guard ownStep == nil else { throw RecordStoreError.accountVersionConflict }
         let intent = RegistryAnchor.Intent(credential: credential, header: ObjectDigest(hashing: header.envelope))
         do {
@@ -849,10 +879,11 @@ public actor VaultSession: SharesExecutor {
             guard intended.intent == nil else { throw RecordStoreError.accountVersionConflict }
             intended.intent = intent
             try await writeAnchor(intended, accountID: accountID)
-            try await store.commit(change)
+            try await store.commit(change, as: record.deviceID)
         } catch {
             // The account as read before says nothing now: the next read is the file's.
             account = nil
+            accountWrites &+= 1
             registryView = nil
             guard let stored = try? await loadAccount(), await trustedAnchor(stored)?.credential == credential else {
                 throw error
@@ -926,6 +957,7 @@ public actor VaultSession: SharesExecutor {
             now.accountUnlockKey.zeroise()
             try? await refreshQuickUnlock(after: await clock.now(), account: adopted.account)
             guard epoch == lockEpoch, let installed = keys else { return }
+            // The change is followed whatever happens here; a sync and the next unlock do the rest, and say why not.
             try? await reconcileAccountObjects(account: adopted.account, keys: installed)
             return
         }
@@ -1093,7 +1125,7 @@ public actor VaultSession: SharesExecutor {
             lock()
             throw VaultError.personalVaultMismatch
         } catch {
-            // As after a password unlock: sync reports a registry it cannot use.
+            // As after a password unlock: a sync says what stops it.
         }
         // Which vaults are shared (VaultSession+SharedMarker.swift); until this has been read, every vault but the
         // Personal one is held closed.
@@ -1629,7 +1661,7 @@ public actor VaultSession: SharesExecutor {
         guard let (newUnlockKey, kdf, salt) = fresh else {
             try await requireUnmoved(view, account: record, enrolment: previousEnrolment, passingOver: named)
             _ = try requireKeys(since: epoch)
-            try await store.commit(StoreChange(upserts: rows))
+            try await store.commit(StoreChange(upserts: rows), as: record.deviceID)
             registryView = nil
             try await pinRegistry(try await registry(record), accountID: record.accountID)
             return
@@ -1672,10 +1704,8 @@ public actor VaultSession: SharesExecutor {
             StoreChange(
                 account: .update(updated, expectedKeysetVersion: record.keysetVersion), upserts: rows,
                 deletions: candidates),
-            credential: credential.id, header: headerRow, accountID: record.accountID)
-        updated = await keepingStoredMigration(updated)
-        account = updated
-        registryView = nil
+            credential: credential.id, header: headerRow, account: record)
+        updated = await remember(updated)
         // The new password is committed: from here on, report success whatever happens to the session. Telling the
         // person "nothing changed" now would leave them believing the old password still works (F10.2). If the
         // anchor cannot be written now, the intent written before the commit moves it at the next read (Z9).
@@ -1720,6 +1750,7 @@ public actor VaultSession: SharesExecutor {
         }
         // Only now: until it is forgotten no other account can be created, whose records the erasure would take.
         account = nil
+        accountWrites &+= 1
         registryView = nil
         var leftovers: [KeychainItem] = []
         do {
@@ -1954,18 +1985,19 @@ public actor VaultSession: SharesExecutor {
     /// ledger on this device it is refused (review findings Z41, Z44). A deletion made while this account may not
     /// write would take effect here, and wait, signed, to be published the day it may.
     public func deletePermanently(id: UUID, expecting shown: ShownItemVersion) async throws {
-        let (item, row) = try await itemAndRow(id: id)
-        try shown.check(item)
-        guard item.isTrashed else { throw VaultError.itemNotTrashed(id) }
-        _ = try requireKeys()
-        guard let record = try await loadAccount() else { throw VaultError.noAccount }
-        try await checkSharedWrite(item.vaultID, account: record)
-        _ = try requireKeys()
-        // The item's synced scan results go with it (§13.9).
-        try await writer(for: record).commit(
-            StoreChange(
-                deletions: try await scanStatusKeys(of: [id]),
-                conditionalDeletions: [row]))
+        try await asThisDevice { record, epoch in
+            let (item, row) = try await itemAndRow(id: id)
+            try shown.check(item)
+            guard item.isTrashed else { throw VaultError.itemNotTrashed(id) }
+            _ = try requireKeys(since: epoch)
+            try await checkSharedWrite(item.vaultID, account: record)
+            _ = try requireKeys(since: epoch)
+            // The item's synced scan results go with it (§13.9).
+            try await writer(for: record).commit(
+                StoreChange(
+                    deletions: try await scanStatusKeys(of: [id]),
+                    conditionalDeletions: [row]))
+        }
     }
 
     /// Deletes items that have been in the trash for 30 days (PRD F1.5). Run after every password unlock. Not a
@@ -1975,8 +2007,10 @@ public actor VaultSession: SharesExecutor {
     /// place meanwhile, which may never have been trashed, fails the purge, and the next unlock asks again.
     public func purgeExpiredTrash() async throws {
         let now = await clock.now()
-        _ = try requireKeys()
-        guard let record = try await loadAccount() else { throw VaultError.noAccount }
+        try await asThisDevice { record, _ in try await purgeTrash(expiredAt: now, account: record) }
+    }
+
+    private func purgeTrash(expiredAt now: Date, account record: AccountRecord) async throws {
         let expired = try await openedItems(inVaults: Array(try await vaultDirectory(record).keys)).opened.filter {
             guard let trashedAt = $0.item.trashedAt, $0.item.isTrashedByPerson else { return false }
             return now.timeIntervalSince(trashedAt) >= VaultConfiguration.trashRetention
@@ -2010,9 +2044,19 @@ public actor VaultSession: SharesExecutor {
         expecting expectation: WriteExpectation? = nil,
         _ mutate: (inout Item, Item?, Date) throws -> Void
     ) async throws -> Item {
-        let epoch = lockEpoch
-        _ = try requireKeys()
-        guard let record = try await loadAccount() else { throw VaultError.noAccount }
+        try await asThisDevice { record, epoch in
+            try await write(
+                id: id, vaultID: vaultID, creating: draft, allowingDeletedVault: allowingDeletedVault,
+                expecting: expectation, as: record, since: epoch, mutate)
+        }
+    }
+
+    /// One try at `write`, as `record`'s device.
+    private func write(
+        id: UUID, vaultID: UUID?, creating draft: Item?, allowingDeletedVault: Bool,
+        expecting expectation: WriteExpectation?, as record: AccountRecord, since epoch: UInt64,
+        _ mutate: (inout Item, Item?, Date) throws -> Void
+    ) async throws -> Item {
         let now = await clock.now()
         let existingRow = try await store.record(RecordKey(recordID: id, kind: .item))
         let keys = try requireKeys(since: epoch)
