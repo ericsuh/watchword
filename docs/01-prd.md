@@ -260,6 +260,8 @@ Requirement IDs are stable and referenced from the test plan.
 - F7.2 Secondary transport: file-based, over the iCloud Drive container or any Files-app location
   chosen by the person (Dropbox, Google Drive, etc.), with per-device append-only logs and periodic
   snapshots. Sharing over this transport uses the provider's shared-folder feature.
+  *Decided (ADR 0011), not yet implemented:* each device keeps a fixed number of files with its current state instead of
+  logs and snapshots.
 - F7.3 All records carried by either transport are ciphertext produced by the Watchword envelope
   format; transports never see plaintext field values or item titles.
 - F7.4 Sync is incremental, resumable, and tolerant of offline edits; conflicts resolve at field

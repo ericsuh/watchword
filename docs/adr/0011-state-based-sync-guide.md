@@ -11,7 +11,7 @@ disagree, the ADR wins and this is a bug to fix. Sections of this ADR that code 
 | Work on restores | Decision 2 |
 | Work on shared vaults, removal or roles | Decisions 3 and 4 |
 | Wire bands into `VaultSession` | *Phase 1 status*, "Phase 2 needs", then *Migration* |
-| Judge whether to adopt it | *What gets worse*, the exit criteria, *Open questions* |
+| Judge whether syncing can ship on it | *What gets worse*, the exit criteria, *Open questions* |
 
 Figures marked as estimates are estimates, and judgements are marked as such.
 
@@ -31,6 +31,11 @@ Figures marked as estimates are estimates, and judgements are marked as such.
   `ThisDeviceOnly` as today, which leaves the Secure Enclave plan open.
 - **Retired device IDs' bands may accumulate**, as long as a sync's cost does not grow with them (decision 1, "Retired
   bands"). Cleaning them up is deferred ("Deferred: retired-ID clean-up").
+
+**Owner decision (2027-01-01).** "Yes build the simpler sharing rules. Stop all work on the old design and get rid of it
+where it's dead. All work should be based on the new sync and share designs". How that is carried out is our reading, not
+the owner's words: the order in the ADR's "What is left", that nothing is migrated ("Migration"), and that the exit
+criteria not yet met are met before syncing ships, not before building on.
 
 ## Context
 Sync was built as a per-device, append-only, numbered log on a store we do not trust (`02-architecture.md` §7.1, §7.5;
@@ -536,20 +541,10 @@ object and change tokens in listings; AutoFill, hygiene, interchange; and the pr
 listed above.
 
 ### Migration
-Nothing has been released (`owner-decisions.md`, item 21), so the upgrade is one way and needs no long coexistence.
+None (2027-01-01). Only a Debug `--uitest` launch configures syncing (`AppEnvironment.make`), over a transport in memory,
+so no vault outside the tests has a log. The switch deletes the log engine outright: no `LegacyLogReader`, no last
+segment of a critical kind for older versions, no folding, and rows an earlier build left in `sync.sqlite` are not read.
 
-- **Logs are read once and folded.** The first sync of the new version in a vault downloads and merges the log as now
-  (the existing download, verify and merge code, kept as a read-only `LegacyLogReader`), writes all N of its bands (its
-  enrolment, which is also a hand-on), and records in its signed state that the vault is folded. It goes on folding new
-  segments of devices that have not upgraded, judged by decision 3's rule (the signer's membership on the head), until
-  every registered device has written its bands; then the reader goes.
-- **Mixed versions.** An old client lists only `log/` and `snapshot/` and would silently see nothing new. So each
-  upgraded device writes one last segment in its old stream holding an entry of a new **critical** kind (raw value 128
-  or above, ADR 0009): an old client stops that stream at it, merges nothing past it and reports `requiresNewerVersion`
-  ("update the app"), which is ADR 0009's rule doing what it was made for. Bands carry a format version, which fixes N;
-  a later one is refused alone, as a critical unknown kind is.
-- **Shared vaults** migrate the same way per member device; the chain is untouched, and a record listing the read-only
-  role is read as a member (decision 4).
 - **Docs in the same change:** PRD F7.2 ("per-device append-only logs and periodic snapshots"), F4.1, F4.5, F4.7 and the
   read-only non-goal (decision 4); `02` §7.1–§7.3, §7.5, §7.7 (the restore), §7.10, §8.1 (the role table), §8.7, §8.8,
   §8.10; `04-test-plan.md` (decision 4); `10` §8 (rollback), §9 (the judge, replaced by a statement of forward-only
@@ -674,9 +669,10 @@ Scope (an estimate in files, not time):
   reservation and admission ports.
 - Tests: 4–6 new files (engine, the exhaustive delivery model, a `LongRunningStateSyncSimulationTests`, an adversarial
   suite not yet in the CI list).
-- Phase 2, only if phase 1 passes: an engine switch in `VaultSession` (2–4 files in `WatchwordKit`) to run
-  `LongRunningVaultSimulationTests` on it; drafts of the replacement and change tokens in `CloudKitTransport` and
-  `CoordinatedFileSyncTransport`, which only a Mac run (`mac-run.yml`) can build.
+- Phase 2 (owner decision of 2027-01-01 to build on this design; criteria 2 to 5 and 7 are not fully met, and now gate
+  shipping, not building): an engine switch in `VaultSession` to run `LongRunningVaultSimulationTests` on it; drafts of
+  the replacement and change tokens in `CloudKitTransport` and `CoordinatedFileSyncTransport`, which only a Mac run
+  (`mac-run.yml`) can build.
 
 Exit criteria:
 1. `LongRunningItemMergeLawTests` and `LongRunningItemMergeExhaustiveTests` pass unchanged (they test the merge, which
@@ -687,14 +683,16 @@ Exit criteria:
    ground truth.
 4. Measured band sizes at N = 16, 32 and 64, for 1,000 and 5,000 items and 2 and 6 devices: bands per vault, listing
    bytes and pages, upload bytes per edit and per sync, the weekly cost of scan status in the item bands and in a set of
-   its own, a new device's first download; against the log engine on the same histories.
+   its own, a new device's first download. (The comparison with the
+   log engine on the same histories is dropped: that engine is deleted first.)
 5. Measured on a Mac against iCloud Drive: how a rewritten band file behaves (how soon another device sees it, conflict
    versions when the same device writes twice, eviction and dataless files, coordination time for a vault's bands,
    whether modification date and size are a dependable change token). Not knowable on Linux.
 6. Flat cost: a sync's listings, downloads, verifications and time do not grow as retired IDs' bands pile up.
 7. A go/no-go list, answered honestly: go only if (1)–(3) and (6) hold, the deletion question has an answer the owner
    accepts, the upload per edit and the scanning cost are acceptable, iCloud Drive carries rewritten bands (5), and the
-   owner accepts decision 3's late-write semantics; no-go, or go for CloudKit only, if iCloud Drive cannot.
+   owner accepts decision 3's late-write semantics; no-go, or go for CloudKit only, if iCloud Drive cannot. Since
+   2027-01-01 this list decides whether syncing ships, and on which transports.
 
 ### Phase 1 status
 Built on Linux, beside `SyncEngine`, which is untouched and passes as before; `WatchwordSync` still imports only
@@ -1455,8 +1453,7 @@ devices before republishing.
    randomly and in targeted tests. P3 holds as tested, with the residuals above. The delivery model is not yet
    exhaustive at small bounds, and P4 needs shared vaults (phase 2).
 3. *Not met:* the vault simulation needs `VaultSession` (phase 2).
-4. *Partly met:* sizes as in the table. Not measured: scan status (not carried yet), and the log engine on the same
-   histories rather than the same vault.
+4. *Partly met:* sizes as in the table. Not measured: scan status (not carried yet).
 5. *Not met:* needs a Mac.
 6. *Met:* with 0, 10 and 50 retired IDs, a sync after one edit lists three times (the two live devices, and its own
    bands for the publish), 96 names, and fetches and verifies one band; a quiet sync fetches nothing; a new device
@@ -1479,8 +1476,9 @@ kind and length-prefixed, and each routed merger's derived from its codec as the
 review finding R20-1 and the merge gate's M1); the adapter's registry reads throwing a wait as it is (`locked`,
 `trustedKeyUnavailable`), never as another failure (R20-2; `VaultBandKeyring` throws `locked` while the device is
 locked); sharing configured (`configureSharing`) before any band pass on every device of the account, since until it is
-the keyring defers every vault but the Personal one (review K2-2, §7.11); the log kept for every vault the band keyring
-refuses, since a `.ledger` row A8 plants closes a private vault to bands (review K3-5); a pull precheck that tells
+the keyring defers every vault but the Personal one (review K2-2, §7.11); an answer for a
+private vault that a `.ledger` row A8 plants closes to bands (review K3-5), since no log is kept for it to fall back
+on: fixed, or accepted, before the switch; a pull precheck that tells
 "locked" from "not served" for staging while locked (review K3-7); the writer of a band entry in its authenticated
 context (Info G); persistent, signed band state, quarantine, stash and recorded deletions, and the Keychain counter
 reservation, whose signed bytes include the stash's opened marks (`StashedEntries.opened`) and `unplacedOwnWrites`

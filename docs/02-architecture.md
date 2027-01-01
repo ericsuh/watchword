@@ -2010,7 +2010,7 @@ upload is done only when every vault the plan named ran and nothing is still ask
 
 ### 7.11 The band keyring (ADR 0011 phase 2, first slice; as built, not wired in)
 
-ADR 0011 proposes state sync in band files beside the log; phase 1 built `BandSyncEngine` in `WatchwordSync` over the
+ADR 0011 (accepted) replaces the log with state sync in band files; phase 1 built `BandSyncEngine` in `WatchwordSync` over the
 `BandKeyring` port and fakes. This slice gives the port its production implementation: `VaultBandKeyring`, beside the
 log's keyring (`VaultSyncAdapter`, §7.6), in `VaultSession+Bands.swift`. It is a type of its own because the band port's
 registry reads throw and the log's `SyncKeyring.retiredAuthors` does not, and one type cannot witness both (the merge of
@@ -2102,20 +2102,20 @@ evidence about the logic only.
   owner's vault that never rotated is then shared only by its ledger (review K1-1). For bands, every vault the sharing
   state lists is shared, whether or not its ledger restored (`SharingRuntime.listedVaults`, review K2-1): with the
   markers deleted and the vault's `.owner` row deleted or its `.ledger` row damaged, the listing is all that says so. A
-  row planted there closes a private vault to bands only; it stays on the log, so Z50 is untouched. A8 deleting the
-  markers *and* the vault's `.ledger` row (the row the listing reads) remains Z77's residual.
+  row planted there closes a private vault to bands only; until the switch it stays on the log, so Z50 is untouched. A8
+  deleting the markers *and* the vault's `.ledger` row (the row the listing reads) remains Z77's residual.
 - **Not yet known is deferred, never private.** Which vaults are shared is known only once the markers are read and the
   sharing state loaded, so until then every vault but the Personal one is `trustedKeyUnavailable`, which the engine
   defers: while sharing is not configured in the session (review K2-2: a keyring that cannot read the state cannot tell
   an owner's never-rotated shared vault from a private one), while locked after a relaunch (the load needs the keys),
   and after a read that failed. **The engine switch must therefore configure sharing (`configureSharing` over the App
   Group's `sharing.sqlite`) before any band pass, on every device of the account**, or every vault but the Personal
-  one waits on the log. A lock that lands during the load is `locked`, not `trustedKeyUnavailable`. **It must also
-  keep the log available to every vault the band keyring refuses** (review K3-5): `listedVaults` grows from the local
+  one waits. A lock that lands during the load is `locked`, not `trustedKeyUnavailable`. **It also needs an answer
+  for a private vault the keyring refuses because of a planted row** (review K3-5): `listedVaults` grows from the local
   sharing state alone, whose `.ledger` rows A8 can plant under a private vault's ID, and it is never narrowed in the
-  session. Such a row closes that vault to bands, fail-closed, only while the vault stays on the log; a switch that took
-  a refused vault off the log would turn the planted row into a stall of its sync (no worse than A8 deleting the store,
-  but a new way to cause one).
+  session. Such a row closes that vault to bands, fail-closed. The switch deletes the log (ADR 0011), so the row would
+  then stall the vault's sync (no worse than A8 deleting the store, but a new way to cause one): to be fixed, or
+  accepted, before the switch.
 - **Costs of that** (review K2-3). A sharing state that cannot be read is read again at most once per
   `VaultSession.bandSharingRetryInterval` (60 s) at the same lock epoch and load generation, not at every per-record
   `bandDigest`; a lock, a new configuration, a pin made or a clock set back retries at once, and every answer
@@ -2352,7 +2352,7 @@ A shared vault has **members**, each an account with a role:
 | read-write | read and write items; not the vault's name |
 | read-only | read items. They hold the vault key like everyone else: this is a rule the clients keep, **not cryptography** (F4.5, §8.7) |
 
-This table and §8.7 describe the build as it is. ADR 0011's decision 4 (owner decision of 2026-12-07, proposed and not
+This table and §8.7 describe the build as it is. ADR 0011's decision 4 (owner decision of 2026-12-07, accepted and not
 yet implemented) removes the read-only role and administrator-only naming: every member may write and rename, and
 administrators keep membership only. The PRD records it in F4.1, F4.5 and F4.7, each with the rule the build keeps
 until the pull request that implements the decision, which rewrites this section with it.
@@ -2814,7 +2814,9 @@ refuses a cut on any other record. To
 this module the cut is at most 2,048 opaque bytes, signed with the rest of the record and therefore the same on every
 device; what it must let the integrator do is decide, from the cut and a write alone, whether the write is inside,
 with the same answer everywhere and no way for the account to add to the set afterwards (§8.8 says what that means
-for sync's logs). Then:
+for sync's logs). **Open, before sharing ships:** a cut can leave out work every device had merged, which then leaves
+the vault on all of them and is only held aside (`06-adversarial-review.md` Z304, Z305). ADR 0011's decision 3 does away
+with the cut. Then:
 
 - **A write inside the cut counts on every device, whenever it meets it.** A member invited later, or a device
   that was offline, accepts it directly. Nothing has to be published again for a demotion, which rotates nothing; a

@@ -28,7 +28,7 @@ to be updated.**
 - **When a device is revoked**, what it carried for others is forgotten, but its own records are kept.
 - **In a shared vault**, kept records are judged after the update by the same rules as any other write.
 
-[ADR 0011](0011-state-based-sync.md) would keep the numbering rule and drop the snapshot rule.
+[ADR 0011](0011-state-based-sync.md) will keep the numbering rule and drop the snapshot rule.
 
 ## Costs and risks
 
