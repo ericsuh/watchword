@@ -8,7 +8,7 @@ struct WatchwordApp: App {
     #endif
 
     #if DEBUG && os(iOS)
-        init() { if AppEnvironment.isUITestLaunch { PlatformLifecycle.stopAnimating() } }
+        init() {}
     #endif
 
     var body: some Scene {
