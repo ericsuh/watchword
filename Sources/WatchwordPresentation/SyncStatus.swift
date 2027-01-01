@@ -38,6 +38,9 @@ public enum SyncNotice: Hashable, Sendable, Identifiable {
     /// key of its own (`AccountSyncReport.ownDeviceKeyWait`, `.registering`; Z264), as a store restored onto other
     /// hardware does before its registration as a new device, which each sync and each unlock make.
     case deviceRegistering
+    /// As `deviceRegistering`, but only an update of the app lets it register (`.requiresNewerVersion`,
+    /// docs/02-architecture.md §6.1): a newer version wrote what the registration would have to replace.
+    case deviceRegistrationNeedsUpdate
     /// This device was due to write a snapshot and held it back because these devices' objects carried entries it
     /// cannot read (`SyncReport.snapshotWithheldBy`): the devices to update.
     case snapshotWithheld(by: [String])
@@ -107,6 +110,7 @@ public enum SyncNotice: Hashable, Sendable, Identifiable {
         case .restoredChainUnreadable: return "restoredChainUnreadable"
         case .deviceKeyUnreadable: return "deviceKeyUnreadable"
         case .deviceRegistering: return "deviceRegistering"
+        case .deviceRegistrationNeedsUpdate: return "deviceRegistrationNeedsUpdate"
         case .snapshotWithheld: return "snapshotWithheld"
         case .snapshotWithheldForReview: return "snapshotWithheldForReview"
         case .keptAside: return "keptAside"
@@ -157,6 +161,10 @@ public enum SyncNotice: Hashable, Sendable, Identifiable {
             return "This device is still registering with your account, for example after being restored onto new "
                 + "hardware. Until it has, changes are downloaded, and none are applied or sent. It tries again at "
                 + "each sync and each unlock. Nothing has been lost."
+        case .deviceRegistrationNeedsUpdate:
+            return "Update Watchword: its files on this device were changed by a newer version of the app, and "
+                + "without that version this device cannot register with your account. Until you update, changes are "
+                + "downloaded, and none are applied or sent. Nothing has been lost."
         case .snapshotWithheld(let names):
             return "Older devices need updating before this one can tidy the shared storage: "
                 + names.joined(separator: ", ") + "."
@@ -398,6 +406,7 @@ public struct SyncSummary: Hashable, Sendable {
         switch report.ownDeviceKeyWait {
         case .unreadable: notices.append(.deviceKeyUnreadable)
         case .registering: notices.append(.deviceRegistering)
+        case .requiresNewerVersion: notices.append(.deviceRegistrationNeedsUpdate)
         case nil: break
         }
         if !combined.snapshotWithheldBy.isEmpty {
@@ -530,6 +539,8 @@ public struct SyncSummary: Hashable, Sendable {
                 return "Changes were downloaded and will be applied once this device can read its own key."
             case .registering:
                 return "Changes were downloaded and will be applied once this device has finished registering."
+            case .requiresNewerVersion:
+                return "Changes were downloaded and will be applied once you have updated Watchword."
             case nil:
                 return "Changes were downloaded and will be applied when you unlock."
             }

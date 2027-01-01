@@ -385,6 +385,10 @@ half delivered** on a Mac; the transports are open.
   Collecting a deleted vault's objects from the transport.
 - **The log engine gets no new work** (ADR 0011, owner decision of 2027-01-01). Of what this list still calls open,
   everything about segments, snapshots, streams, positions, conflict copies and a shared vault's judge goes with it.
+- **Owed by the change that connects the band engine to the session** (ADR 0011, change 5): what is saved between a
+  registration's look at the old device ID's rows and its commit is sent by nobody today (`02-architecture.md` §6.1,
+  "Open"). The engine looks for what a given-up ID wrote in the rows at every sync, never once at registration. Its test
+  saves a new item and an edit in between, and both reach another device.
 - **Still open, from the audit of 2026-11-17 (`06-adversarial-review.md` §Z, Z20 to Z29):** keying the record store by
   (vault, record, kind), with its migration, so that a record ID in one vault cannot collide with another's (Z22; the
   engine now confines a collision to the one entry); a skip the author signs and readers honour, for an unsigned object

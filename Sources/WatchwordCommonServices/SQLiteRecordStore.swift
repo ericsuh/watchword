@@ -13,9 +13,11 @@ import WatchwordStore
 /// The schema version is `PRAGMA user_version`. A database from a newer schema is refused rather than misread.
 /// Tables for the sync change log and the HIBP cache arrive with milestones 3 and 6. Version 2 adds
 /// `device_migration`, the account record's `migration` (review of round 10, Z181), at most one row, written and
-/// cleared with the account row in one transaction.
-public final class SQLiteRecordStore: RecordStore {
-    public static let schemaVersion = 2
+/// cleared with the account row in one transaction. Version 3 adds `given_up_devices`, the account record's `givenUp`,
+/// kept the same way, `deletion_journal` and `band_state` (§6.1), which share this file with the records so that one
+/// commit, and one backup, holds them together.
+public final class SQLiteRecordStore: RecordStore, BandStateRows {
+    public static let schemaVersion = 3
 
     private let connection: SQLiteConnection
     private let isReadOnly: Bool
@@ -90,6 +92,32 @@ public final class SQLiteRecordStore: RecordStore {
             authenticator BLOB NOT NULL
         ) STRICT
         """
+    static let givenUpTable = """
+        CREATE TABLE given_up_devices (
+            singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+            bytes BLOB NOT NULL
+        ) STRICT
+        """
+    static let journalTable = """
+        CREATE TABLE deletion_journal (
+            vault_id BLOB NOT NULL CHECK (length(vault_id) = 16),
+            record_id BLOB NOT NULL CHECK (length(record_id) = 16),
+            kind INTEGER NOT NULL CHECK (kind BETWEEN 0 AND 255),
+            stamp_version BLOB NOT NULL CHECK (length(stamp_version) = 8),
+            stamp_device_id BLOB NOT NULL CHECK (length(stamp_device_id) = 16),
+            bytes BLOB NOT NULL,
+            PRIMARY KEY (vault_id, record_id, kind, stamp_version, stamp_device_id)
+        ) STRICT
+        """
+    static let bandStateTable = """
+        CREATE TABLE band_state (
+            vault_id BLOB NOT NULL CHECK (length(vault_id) = 16),
+            band_set INTEGER NOT NULL CHECK (band_set BETWEEN 0 AND 255),
+            part INTEGER NOT NULL CHECK (part BETWEEN 0 AND 4294967295),
+            bytes BLOB NOT NULL,
+            PRIMARY KEY (vault_id, band_set, part)
+        ) STRICT
+        """
 
     /// `(type, name, table, sql)` for every entry `sqlite_schema` may hold.
     static let expectedSchema: Set<[SQLiteValue]> = [
@@ -98,6 +126,11 @@ public final class SQLiteRecordStore: RecordStore {
         [.text("index"), .text("records_by_vault"), .text("records"), .text(recordsIndex)],
         [.text("index"), .text("sqlite_autoindex_records_1"), .text("records"), .null],
         [.text("table"), .text("device_migration"), .text("device_migration"), .text(migrationTable)],
+        [.text("table"), .text("given_up_devices"), .text("given_up_devices"), .text(givenUpTable)],
+        [.text("table"), .text("deletion_journal"), .text("deletion_journal"), .text(journalTable)],
+        [.text("index"), .text("sqlite_autoindex_deletion_journal_1"), .text("deletion_journal"), .null],
+        [.text("table"), .text("band_state"), .text("band_state"), .text(bandStateTable)],
+        [.text("index"), .text("sqlite_autoindex_band_state_1"), .text("band_state"), .null],
     ]
 
     private func migrate() throws {
@@ -115,6 +148,12 @@ public final class SQLiteRecordStore: RecordStore {
             if version < 2 {
                 try connection.execute(Self.migrationTable)
                 try connection.execute("PRAGMA user_version = 2")
+            }
+            if version < 3 {
+                try connection.execute(Self.givenUpTable)
+                try connection.execute(Self.journalTable)
+                try connection.execute(Self.bandStateTable)
+                try connection.execute("PRAGMA user_version = 3")
             }
             try verifySchema()
         }
@@ -139,17 +178,20 @@ public final class SQLiteRecordStore: RecordStore {
 
     // MARK: - RecordStore
 
-    /// The account and its migration in one statement, which sees one commit of another connection whole or not at all.
+    /// The account, its migration and its record of IDs given up in one statement, which sees one commit of another
+    /// connection whole or not at all.
     public func loadAccount() throws -> AccountRecord? {
         let rows = try connection.query(
             """
             SELECT account_id, device_id, personal_vault_id, personal_vault_key_id, kdf_algorithm, kdf_iterations,
                    kdf_salt_length, kdf_output_length, salt, unlock_key_id, wrapped_keyset, keyset_version,
-                   credential_generation, created_at, emergency_kit_confirmed_at, previous_device_id, authenticator
-            FROM account LEFT JOIN device_migration USING (singleton) WHERE singleton = 1
+                   credential_generation, created_at, emergency_kit_confirmed_at, previous_device_id, authenticator,
+                   given_up_devices.bytes
+            FROM account LEFT JOIN device_migration USING (singleton) LEFT JOIN given_up_devices USING (singleton)
+            WHERE singleton = 1
             """)
         guard let row = rows.first else { return nil }
-        guard row.count == 17 else { throw RecordStoreError.malformedRow("account") }
+        guard row.count == 18 else { throw RecordStoreError.malformedRow("account") }
         guard let algorithm = KDFAlgorithm(rawValue: try Self.text(row[4])) else {
             throw RecordStoreError.malformedRow("account.kdf_algorithm")
         }
@@ -180,7 +222,8 @@ public final class SQLiteRecordStore: RecordStore {
             credentialGeneration: try Self.version(row[12]),
             createdAt: Date(timeIntervalSince1970: try Self.real(row[13])),
             emergencyKitConfirmedAt: try Self.optionalReal(row[14]).map(Date.init(timeIntervalSince1970:)),
-            migration: migration
+            migration: migration,
+            givenUp: row[17] == .null ? nil : try Self.blob(row[17])
         )
     }
 
@@ -200,12 +243,76 @@ public final class SQLiteRecordStore: RecordStore {
         ).map(Self.storedRecord)
     }
 
+    public func bandState(_ set: BandStateSet) throws -> [UInt32: [UInt8]] {
+        var parts: [UInt32: [UInt8]] = [:]
+        for row in try connection.query(
+            "SELECT part, bytes FROM band_state WHERE vault_id = ? AND band_set = ?",
+            [Self.value(set.vaultID), .integer(Int64(set.set))])
+        {
+            guard row.count == 2, let part = UInt32(exactly: try Self.int(row[0])) else {
+                throw RecordStoreError.malformedRow("band_state")
+            }
+            parts[part] = try Self.blob(row[1])
+        }
+        return parts
+    }
+
+    public func deletionJournal(in vaultID: UUID) throws -> [DeletionJournalRow] {
+        try connection.query(
+            "SELECT record_id, kind, stamp_version, stamp_device_id, bytes FROM deletion_journal WHERE vault_id = ? "
+                + "ORDER BY record_id, kind, stamp_version, stamp_device_id",
+            [Self.value(vaultID)]
+        ).map { row in
+            guard row.count == 5, let kind = UInt8(exactly: try Self.int(row[1])) else {
+                throw RecordStoreError.malformedRow("deletion_journal")
+            }
+            return DeletionJournalRow(
+                key: DeletionJournalRow.Key(
+                    vaultID: vaultID, kind: kind, recordID: try Self.uuid(row[0]),
+                    version: try Self.ordered(row[2]), deviceID: try Self.uuid(row[3])),
+                bytes: try Self.blob(row[4]))
+        }
+    }
+
+    /// The columns of a journal row's key, in the order of `journalKeyMatches`.
+    private static func columns(_ key: DeletionJournalRow.Key) -> [SQLiteValue] {
+        [
+            value(key.vaultID), value(key.recordID), .integer(Int64(key.kind)), .blob(ordered(key.version)),
+            value(key.deviceID),
+        ]
+    }
+
+    private static let journalKeyMatches =
+        "vault_id = ? AND record_id = ? AND kind = ? AND stamp_version = ? AND stamp_device_id = ?"
+
+    /// A version as eight big-endian bytes, which SQLite orders as the numbers are ordered; an `INTEGER` holds only the
+    /// bit pattern of one past `Int64.max`.
+    private static func ordered(_ version: UInt64) -> [UInt8] {
+        (0..<8).map { UInt8(truncatingIfNeeded: version >> UInt64(56 - 8 * $0)) }
+    }
+
+    private static func ordered(_ value: SQLiteValue) throws -> UInt64 {
+        let bytes = try blob(value)
+        guard bytes.count == 8 else { throw RecordStoreError.malformedRow("deletion_journal.stamp_version") }
+        return bytes.reduce(0) { $0 << 8 | UInt64($1) }
+    }
+
     public func commit(_ change: StoreChange) throws {
+        try commit(change, saving: BandStateChange())
+    }
+
+    public func commit(_ change: StoreChange, saving state: BandStateChange) throws {
         guard !isReadOnly else { throw RecordStoreError.readOnly }
         try connection.transaction {
             // Planned inside the transaction (BEGIN IMMEDIATE holds the write lock), so no other connection to the
             // file can change what the plan was made on before it is written.
-            let plan = try change.plan(currentAccount: try loadAccount()) { try record($0) }
+            let plan = try change.plan(
+                currentAccount: try loadAccount(), existing: { try record($0) },
+                journalled: { key in
+                    try connection.query(
+                        "SELECT bytes FROM deletion_journal WHERE " + Self.journalKeyMatches, Self.columns(key)
+                    ).first?.first.map(Self.blob)
+                })
             if let account = plan.account {
                 try connection.query(
                     """
@@ -233,6 +340,11 @@ public final class SQLiteRecordStore: RecordStore {
                             + "VALUES (1, ?, ?)",
                         [Self.value(migration.previousDeviceID), .blob(migration.authenticator)])
                 }
+                try connection.execute("DELETE FROM given_up_devices")
+                if let givenUp = account.givenUp {
+                    try connection.query(
+                        "INSERT INTO given_up_devices (singleton, bytes) VALUES (1, ?)", [.blob(givenUp)])
+                }
             }
             for key in plan.deletions {
                 try connection.query(
@@ -252,6 +364,32 @@ public final class SQLiteRecordStore: RecordStore {
                         .blob(record.envelope),
                     ])
             }
+            for row in plan.journalRemovals {
+                try connection.query(
+                    "DELETE FROM deletion_journal WHERE " + Self.journalKeyMatches + " AND bytes = ?",
+                    Self.columns(row.key) + [.blob(row.bytes)])
+            }
+            for row in plan.journal {
+                try connection.query(
+                    """
+                    INSERT OR REPLACE INTO deletion_journal
+                        (vault_id, record_id, kind, stamp_version, stamp_device_id, bytes)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """, Self.columns(row.key) + [.blob(row.bytes)])
+            }
+            for set in state.removals {
+                try connection.query(
+                    "DELETE FROM band_state WHERE vault_id = ? AND band_set = ?",
+                    [Self.value(set.vaultID), .integer(Int64(set.set))])
+            }
+            for row in state.rows {
+                try connection.query(
+                    "INSERT OR REPLACE INTO band_state (vault_id, band_set, part, bytes) VALUES (?, ?, ?, ?)",
+                    [
+                        Self.value(row.set.vaultID), .integer(Int64(row.set.set)), .integer(Int64(row.part)),
+                        .blob(row.bytes),
+                    ])
+            }
         }
         if case .update = change.account {
             try? checkpoint(required: false)
@@ -261,7 +399,11 @@ public final class SQLiteRecordStore: RecordStore {
     public func eraseAll() throws {
         guard !isReadOnly else { throw RecordStoreError.readOnly }
         try connection.transaction {
-            try connection.execute("DELETE FROM records; DELETE FROM account; DELETE FROM device_migration;")
+            try connection.execute(
+                """
+                DELETE FROM records; DELETE FROM account; DELETE FROM device_migration; DELETE FROM given_up_devices;
+                DELETE FROM deletion_journal; DELETE FROM band_state;
+                """)
         }
         // secure_delete overwrote the rows in the main file and VACUUM drops the freed pages, but in WAL mode the
         // old pages (every superseded envelope and account header) are still in `-wal` until a checkpoint resets

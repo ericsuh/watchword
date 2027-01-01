@@ -40,7 +40,8 @@ public enum AccountWrite: Sendable, Hashable {
     /// First write; fails with `accountAlreadyExists` if there is one.
     case create(AccountRecord)
     /// Replaces the header only if its keyset version is still `expectedKeysetVersion` (a password change racing
-    /// another process must not silently lose).
+    /// another process must not silently lose). `migration`, `givenUp` and `emergencyKitConfirmedAt` stay as stored
+    /// whatever the record says, unless the change sets them by name.
     case update(AccountRecord, expectedKeysetVersion: UInt64)
 }
 
@@ -56,6 +57,28 @@ public enum MigrationWrite: Sendable, Hashable {
     case set(DeviceMigration)
     /// Removed: the move is complete, or was not this session's.
     case clear
+}
+
+/// How a commit changes the account record's `givenUp`, the signed record of the device IDs this installation had
+/// before (docs/02-architecture.md §6.1, rule 3). Kept unless the change says otherwise, for the reason
+/// `MigrationWrite` is.
+public enum GivenUpWrite: Sendable, Hashable {
+    /// The record the store holds stays; for `AccountWrite.create`, where there is none, the account's own is written.
+    case keep
+    /// Written: the commit that names a new device ID names the one it gives up, after those given up before it.
+    case set([UInt8])
+    /// Removed: nothing is left that was written under an earlier ID.
+    case clear
+}
+
+/// How a commit changes when the person confirmed saving the Emergency Kit (PRD F5.1), for the reason `MigrationWrite`
+/// is there: a password change or a registration that read the account before the confirmation would otherwise undo it.
+/// Nothing takes a confirmation back.
+public enum KitConfirmationWrite: Sendable, Hashable {
+    /// The one the store holds stays; for `AccountWrite.create`, where there is none, the account's own is written.
+    case keep
+    /// Written: the person confirmed it then.
+    case set(Date)
 }
 
 /// What a writer read, and so what the store must still hold for its change to apply.
@@ -90,6 +113,10 @@ public struct StoreChange: Sendable, Hashable {
     /// What becomes of the account record's `migration`: kept unless the change says otherwise (`MigrationWrite`).
     /// Anything but `.keep` needs an account in the store or written by this change.
     public var migration: MigrationWrite
+    /// What becomes of the account record's `givenUp`, under the same rule.
+    public var givenUp: GivenUpWrite
+    /// What becomes of the account record's `emergencyKitConfirmedAt`, under the same rule.
+    public var kitConfirmation: KitConfirmationWrite
     public var upserts: [StoredRecord]
     public var deletions: [RecordKey]
     /// Deletions that apply only if the store still holds exactly these rows; any other row, or none, fails the whole
@@ -102,21 +129,35 @@ public struct StoreChange: Sendable, Hashable {
     public var expectations: [RecordKey: RecordExpectation]
     /// The device ID the stored account record must still name for the change to apply (`accountVersionConflict`
     /// otherwise): a registration that read the record before an `await` names the ID it replaces, so that one finished
-    /// meanwhile under another new ID is not replaced in its turn (review of round 13, L-b).
+    /// meanwhile under another new ID is not replaced in its turn (review of round 13, L-b). Every change that writes a
+    /// row, deletes one or journals a deletion names the ID it is made as, so that none lands under an ID given up
+    /// meanwhile (docs/02-architecture.md §6.1, rule 3). Creating the account is the exception: there is none to name.
     public var expectedDeviceID: UUID?
+    /// Deletions recorded with the change that makes them (§6.1, rule 2). A row under the same key with other bytes
+    /// fails the whole change with `versionConflict`, for it may be a deletion on record: the writer that means to
+    /// replace one removes it by name. The same bytes again change nothing.
+    public var journal: [DeletionJournalRow]
+    /// Journal rows to take out, before `journal` is put in. Exactly these: a row under the key with other bytes stays,
+    /// and one that is not there is no error, so that taking a row out twice changes nothing.
+    public var journalRemovals: [DeletionJournalRow]
 
     public init(
-        account: AccountWrite? = nil, migration: MigrationWrite = .keep, upserts: [StoredRecord] = [],
-        deletions: [RecordKey] = [], conditionalDeletions: [StoredRecord] = [],
-        expectations: [RecordKey: RecordExpectation] = [:], expectedDeviceID: UUID? = nil
+        account: AccountWrite? = nil, migration: MigrationWrite = .keep, givenUp: GivenUpWrite = .keep,
+        kitConfirmation: KitConfirmationWrite = .keep, upserts: [StoredRecord] = [], deletions: [RecordKey] = [],
+        conditionalDeletions: [StoredRecord] = [], expectations: [RecordKey: RecordExpectation] = [:],
+        expectedDeviceID: UUID? = nil, journal: [DeletionJournalRow] = [], journalRemovals: [DeletionJournalRow] = []
     ) {
         self.account = account
         self.migration = migration
+        self.givenUp = givenUp
+        self.kitConfirmation = kitConfirmation
         self.upserts = upserts
         self.deletions = deletions
         self.conditionalDeletions = conditionalDeletions
         self.expectations = expectations
         self.expectedDeviceID = expectedDeviceID
+        self.journal = journal
+        self.journalRemovals = journalRemovals
     }
 }
 
@@ -141,17 +182,27 @@ extension StoreChange {
     /// What a change does to a store: all an implementation writes, in this order, in one atomic step
     /// (docs/02-architecture.md §6). Only `plan(currentAccount:existing:)` makes one.
     package struct Plan: Sendable, Hashable {
-        /// The account row to store, its migration included; `nil` where the row is left as it is.
+        /// The account row to store, whole, its migration and its record of IDs given up included; `nil` where the row
+        /// is left as it is.
         package let account: AccountRecord?
         /// Every key to delete, whether or not there is a row.
         package let deletions: [RecordKey]
         /// The rows to put, each in place of any row under its key, a later one in place of an earlier.
         package let upserts: [StoredRecord]
+        /// The journal rows to delete, each only where the stored one has the same bytes.
+        package let journalRemovals: [DeletionJournalRow]
+        /// The journal rows to put. Where one is stored under the key, it is the same row.
+        package let journal: [DeletionJournalRow]
 
-        fileprivate init(account: AccountRecord?, deletions: [RecordKey], upserts: [StoredRecord]) {
+        fileprivate init(
+            account: AccountRecord?, deletions: [RecordKey], upserts: [StoredRecord],
+            journalRemovals: [DeletionJournalRow], journal: [DeletionJournalRow]
+        ) {
             self.account = account
             self.deletions = deletions
             self.upserts = upserts
+            self.journalRemovals = journalRemovals
+            self.journal = journal
         }
     }
 
@@ -161,10 +212,13 @@ extension StoreChange {
     /// implementation calls it inside the transaction that writes the plan, with what it reads there: nothing the
     /// change was checked against may move before it is written. An error means that nothing is written.
     ///
-    /// - Parameter existing: The row the store holds under a key. The row and not its version, because a version number
-    ///   names no row (§7.6).
+    /// - Parameters:
+    ///   - existing: The row the store holds under a key. The row and not its version, because a version number names
+    ///     no row (§7.6).
+    ///   - journalled: The bytes of the journal row the store holds under a key.
     package func plan(
-        currentAccount: AccountRecord?, existing: (RecordKey) throws -> StoredRecord?
+        currentAccount: AccountRecord?, existing: (RecordKey) throws -> StoredRecord?,
+        journalled: (DeletionJournalRow.Key) throws -> [UInt8]?
     ) throws -> Plan {
         let accountRow = try accountRow(over: currentAccount)
         if let expectedDeviceID, currentAccount?.deviceID != expectedDeviceID {
@@ -180,8 +234,25 @@ extension StoreChange {
                     recordID: record.recordID, stored: stored, attempted: record.version)
             }
         }
+        let removed = Set(journalRemovals)
+        var written: [DeletionJournalRow.Key: [UInt8]] = [:]
+        for row in journal {
+            let standing: [UInt8]?
+            if let bytes = written[row.key] {
+                standing = bytes
+            } else {
+                standing = try journalled(row.key).flatMap {
+                    removed.contains(DeletionJournalRow(key: row.key, bytes: $0)) ? nil : $0
+                }
+            }
+            guard standing == nil || standing == row.bytes else {
+                throw RecordStoreError.versionConflict(recordID: row.key.recordID)
+            }
+            written[row.key] = row.bytes
+        }
         return Plan(
-            account: accountRow, deletions: deletions + conditionalDeletions.map(\.key), upserts: upserts)
+            account: accountRow, deletions: deletions + conditionalDeletions.map(\.key), upserts: upserts,
+            journalRemovals: journalRemovals, journal: journal)
     }
 
     /// Why the change is refused for its expectations, `nil` where each is met: of those that are not, the reason of the
@@ -202,9 +273,12 @@ extension StoreChange {
         return first?.reason
     }
 
-    /// The account row to store over `currentAccount`: the one this change writes, or the current one where only its
-    /// migration changes. The migration is what `migration` says and otherwise the stored one, never the copy a writer
-    /// read before its awaits (review of round 11, Z186).
+    /// The account row to store over `currentAccount`: the one this change writes, or the current one where only one of
+    /// three fields changes: its migration, its record of IDs given up, and when the kit was confirmed. Each of them is
+    /// what the change says and otherwise the stored one, never the copy a writer read before its awaits (review of
+    /// round 11, Z186). The rest of a written row needs no such rule (docs/02-architecture.md §6.1): what a password
+    /// change moves, it moves together with the keyset version, which the update names; the device ID the change names;
+    /// and nothing else ever changes.
     private func accountRow(over currentAccount: AccountRecord?) throws -> AccountRecord? {
         var row: AccountRecord
         switch account {
@@ -217,8 +291,10 @@ extension StoreChange {
             }
             row = written
             row.migration = currentAccount.migration
+            row.givenUp = currentAccount.givenUp
+            row.emergencyKitConfirmedAt = currentAccount.emergencyKitConfirmedAt
         case nil:
-            guard migration != .keep else { return nil }
+            guard migration != .keep || givenUp != .keep || kitConfirmation != .keep else { return nil }
             guard let currentAccount else { throw RecordStoreError.accountVersionConflict }
             row = currentAccount
         }
@@ -226,6 +302,15 @@ extension StoreChange {
         case .keep: break
         case .set(let written): row.migration = written
         case .clear: row.migration = nil
+        }
+        switch givenUp {
+        case .keep: break
+        case .set(let written): row.givenUp = written
+        case .clear: row.givenUp = nil
+        }
+        switch kitConfirmation {
+        case .keep: break
+        case .set(let confirmed): row.emergencyKitConfirmedAt = confirmed
         }
         return row
     }

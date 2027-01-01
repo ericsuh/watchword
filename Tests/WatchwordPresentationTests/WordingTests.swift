@@ -208,13 +208,40 @@ struct WordingTests {
         #expect(!summary.headline.contains("unlock"), "an open vault is told to unlock")
         #expect(summary.headline.contains("downloaded"))
         #expect(summary.notices.contains(notice))
-        #expect(summary.notices.filter { $0 == .deviceKeyUnreadable || $0 == .deviceRegistering }.count == 1)
+        let all: [SyncNotice] = [.deviceKeyUnreadable, .deviceRegistering, .deviceRegistrationNeedsUpdate]
+        #expect(summary.notices.filter(all.contains).count == 1)
         let text = notice.text
         #expect(text.contains("none are applied or sent"))
         #expect(text.contains("Nothing has been lost"))
         #expect(text.contains("tries again at each sync"))
         #expect(!text.contains("when you unlock"))
         #expect(!text.contains("enrol"), "a key that could not be read is a retry, never a reason to enrol again")
+    }
+
+    /// The one wait of this device's own that no retry ends (docs/02-architecture.md §6.1): what ends it is said first,
+    /// and nothing says that it is tried again.
+    @Test("a registration that waits for a newer version asks for the update, in the headline and the notice")
+    func registrationNeedsUpdate() {
+        var vault = SyncReport()
+        vault.deferredUntilUnlock = true
+        var report = AccountSyncReport()
+        report.vaults[UUID()] = vault
+        report.ownDeviceKeyWait = .requiresNewerVersion
+        let summary = SyncSummary(report)
+        #expect(summary.headline == "Changes were downloaded and will be applied once you have updated Watchword.")
+        #expect(summary.notices == [.deviceRegistrationNeedsUpdate])
+        let text = SyncNotice.deviceRegistrationNeedsUpdate.text
+        #expect(text.hasPrefix("Update Watchword"))
+        #expect(text.contains("none are applied or sent") && text.contains("Nothing has been lost"))
+        #expect(!text.contains("tries again") && !text.contains("unlock") && !text.contains("enrol"))
+    }
+
+    /// What a person sees of a write that a registration under a new device ID overtook and that is not repeated.
+    @Test("a write the account's own change overtook is worded as one to try again")
+    func accountChangedMeanwhile() {
+        let text = ErrorWording.message(for: RecordStoreError.accountVersionConflict)
+        #expect(text.hasPrefix("Your account on this device changed while this was being done"))
+        #expect(text.contains("not finished") && text.hasSuffix("Try again."))
     }
 
     @Test("a key that could not be read is a retry, and only a registration under way speaks of registering")

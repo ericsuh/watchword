@@ -127,6 +127,7 @@ extension VaultSession {
             let key = currentVaultKey(item.vaultID, keys: keys, account: account)
         else { throw VaultError.noAccount }
         let sealed = try sealItem(item, vaultKey: key, account: account)
-        try await store.commit(StoreChange(upserts: [sealed], expectations: [sealed.key: .absent]))
+        try await store.commit(
+            StoreChange(upserts: [sealed], expectations: [sealed.key: .absent]), as: account.deviceID)
     }
 }

@@ -85,14 +85,28 @@ extension VaultSession {
         // A device whose registration no longer counts registers again, now that it has seen why. A store restored
         // onto other hardware whose registration did not happen at the unlock (one was already under way then, or it
         // failed) registers as a new device here, as the next unlock would (review of round 13, L-b).
+        var registrationNeedsUpdate = false
         if let keys, let view = try? await registry(record), view.state.pendingCredentials.isEmpty,
             !(await passwordChangePending(record))
         {
-            if record.migration == nil, await ownDeviceKey(of: record) == .absent {
-                try? await registerThisDevice(account: record, keys: keys, asNewDevice: true)
-                record = try await loadAccount() ?? record
-            } else if view.state.standing(of: record.deviceID) == .unknown {
-                try? await registerThisDevice(account: record, keys: keys, asNewDevice: false)
+            var isNew = false
+            if record.migration == nil { isNew = await ownDeviceKey(of: record) == .absent }
+            if isNew || view.state.standing(of: record.deviceID) == .unknown {
+                do {
+                    try await registerThisDevice(account: record, keys: keys, asNewDevice: isNew)
+                } catch VaultError.requiresNewerVersion {
+                    // The record of given-up IDs is a later version's (§6.1): only the app's update ends this.
+                    registrationNeedsUpdate = true
+                } catch let unreadable as RestoredChainRowUnreadable {
+                    // Registered; the move that follows could not read a chain row, said as above (Z240).
+                    report.restoredChainUnreadable.insert(unreadable.vaultID)
+                } catch {
+                    // Anything else ends by itself or is said below, and this sync only downloads. A lock: the next
+                    // unlock registers. The Keychain, the store or the registry failing, or an account that changed
+                    // meanwhile: nothing was written, and the next sync or unlock tries again; the report says that
+                    // this device waits for its key or is registering (`ownDeviceKeyWait`), or is not registered
+                    // (`deviceStanding`). A move that failed after the registration is `deviceMigrationIncomplete`.
+                }
                 record = try await loadAccount() ?? record
             }
         }
@@ -130,7 +144,7 @@ extension VaultSession {
         if keys != nil, standing == .active, !report.awaitingNewPassword, !report.deviceMigrationIncomplete {
             switch ownKey {
             case .unreadable: report.ownDeviceKeyWait = .unreadable
-            case .absent: report.ownDeviceKeyWait = .registering
+            case .absent: report.ownDeviceKeyWait = registrationNeedsUpdate ? .requiresNewerVersion : .registering
             case .held: if registrationInFlight { report.ownDeviceKeyWait = .registering }
             }
         }
@@ -211,7 +225,8 @@ extension VaultSession {
                 vaultID, base: syncSettings.configuration, account: record, ownDevices: ownDevices,
                 ownIDCommits: ownIDCommits)
             return SyncEngine(
-                vaultID: vaultID, deviceID: stateWrites.deviceID, store: store, syncState: engineState,
+                vaultID: vaultID, deviceID: stateWrites.deviceID, store: store.bound(to: stateWrites.deviceID),
+                syncState: engineState,
                 transport: syncSettings.transport, keyring: adapter, merger: merger,
                 configuration: shared.configuration, judge: shared.judge)
         }
@@ -766,9 +781,17 @@ extension VaultSession {
                 }
             }
         }
-        let epoch = lockEpoch
-        _ = try requireKeys()
-        guard let record = try await loadAccount() else { throw VaultError.noAccount }
+        return try await asThisDevice { record, epoch in
+            try await resolve(
+                itemID: itemID, group: group, choosing: value, expecting: shown, as: record, since: epoch)
+        }
+    }
+
+    /// One try at `resolveConflict`, as `record`'s device.
+    private func resolve(
+        itemID: UUID, group: ItemGroup, choosing value: ItemGroupValue, expecting shown: ShownItemVersion,
+        as record: AccountRecord, since epoch: UInt64
+    ) async throws -> Item {
         let now = await clock.now()
         guard let row = try await store.record(RecordKey(recordID: itemID, kind: .item)) else {
             throw VaultError.itemNotFound(itemID)
@@ -1487,6 +1510,10 @@ public enum OwnDeviceKeyWait: Hashable, Sendable {
     /// not registered as a new device yet), or a registration of this installation was under way. A sync and an unlock
     /// each register it.
     case registering
+    /// As `registering`, but the registration waits for a newer version of the app: this installation's record of the
+    /// device IDs it gave up is one that version wrote, and without it this one would forget those IDs (§6.1). Trying
+    /// again ends nothing; updating the app does.
+    case requiresNewerVersion
 }
 
 /// What one sync of the account did: the account's own objects, and each vault's log.

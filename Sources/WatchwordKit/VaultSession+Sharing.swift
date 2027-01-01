@@ -851,7 +851,7 @@ extension VaultSession {
             change.upserts.append(row)
             change.expectations[row.key] = .absent
         }
-        if !change.upserts.isEmpty { try await store.commit(change) }
+        if !change.upserts.isEmpty { try await store.commit(change, as: account.deviceID) }
         guard epoch == lockEpoch, let current = self.keys else {
             vaultKey.zeroise()
             throw VaultError.locked
@@ -1574,7 +1574,7 @@ extension VaultSession {
         try await store.commit(
             StoreChange(
                 deletions: scans.map(\.key),
-                conditionalDeletions: items))
+                conditionalDeletions: items), as: account.deviceID)
         if let state = syncSettings?.state {
             try await state.discardQuarantined(try await state.quarantined(vaultID: vaultID), vaultID: vaultID)
         }

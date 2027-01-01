@@ -1,6 +1,7 @@
 #if !WATCHWORD_LIBFUZZER
     import Foundation
     import WatchwordEnvelope
+    import WatchwordStore
     import WatchwordSync
 
     /// The harness without libFuzzer: replays inputs through a target, and mutates a corpus blindly.
@@ -58,6 +59,28 @@
             return target
         }
 
+        /// The record store's signed rows, with and without what is optional in them.
+        private static func signedRowSeeds(_ context: EnvelopeContext) throws -> [(FuzzTarget, String, [UInt8])] {
+            let signature = [UInt8](repeating: 0x5A, count: 64)
+            let key = FuzzTarget.journalKey
+            let plain = JournalledDeletion(
+                vaultID: key.vaultID, kind: .item, recordID: key.recordID, version: key.version, deviceID: key.deviceID,
+                erasureSummary: [1, 2, 3])
+            var full = plain
+            full.after = JournalledDeletion.Copy(vaultID: context.keyID, recordID: context.recordID)
+            full.membershipHead = [UInt8](repeating: 9, count: 32)
+            var record: GivenUpDevices?
+            for (givenUp, present) in [(context.keyID, context.recordID), (context.recordID, key.deviceID)] {
+                record = GivenUpDevices(
+                    givingUp: givenUp, for: present, accountID: FuzzTarget.vaultID, after: record)
+            }
+            return [
+                (.journalRow, "deletion", try plain.signedBytes() + signature),
+                (.journalRow, "move-in-a-shared-vault", try full.signedBytes() + signature),
+                (.givenUpRow, "two-ids", (record?.signedBytes() ?? []) + signature),
+            ]
+        }
+
         /// Writes one valid input for each binary format into `<directory>/<target>/`, built with the formats' own
         /// writers, so a run starts from inputs that get past the first checks. The text formats' seeds are written by
         /// hand and committed beside them.
@@ -107,7 +130,7 @@
                 ),
                 (.amplify, "cxf-items", recipe(4, 64, credential)),
             ]
-            for (target, name, bytes) in seeds {
+            for (target, name, bytes) in seeds + (try signedRowSeeds(context)) {
                 let folder = directory.appendingPathComponent(target.rawValue, isDirectory: true)
                 try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
                 try Data(bytes).write(to: folder.appendingPathComponent(name))

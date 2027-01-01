@@ -43,6 +43,8 @@ package enum RecordStoreContract {
         found += try await createsAnAccountOnce(try await make())
         found += try await updatesTheAccountThatWasRead(try await make())
         found += try await keepsTheMigrationUnlessTold(try await make())
+        found += try await keepsTheGivenUpUnlessTold(try await make())
+        found += try await keepsTheKitConfirmationUnlessTold(try await make())
         found += try await movesVersionsForward(try await make())
         found += try await changesOnlyTheRowThatWasRead(try await make())
         found += try await refusedCreationLeavesNoAccount(try await make())
@@ -106,11 +108,11 @@ package enum RecordStoreContract {
         let first = StoreFixtures.account()
         try await subject.store.commit(StoreChange(account: .create(first)))
         found += try await differences(from: State(account: first), of: subject, after: "an account was created")
-        let second = StoreFixtures.account(
-            keysetVersion: .max - 1, confirmed: Date(timeIntervalSince1970: 1_800_000_100))
+        let confirmed = Date(timeIntervalSince1970: 1_800_000_100)
+        let second = StoreFixtures.account(keysetVersion: .max - 1, confirmed: confirmed)
         found += try await refusal(
-            of: StoreChange(account: .update(second, expectedKeysetVersion: 0)), by: subject.store, as: nil,
-            "an update of the account read")
+            of: StoreChange(account: .update(second, expectedKeysetVersion: 0), kitConfirmation: .set(confirmed)),
+            by: subject.store, as: nil, "an update of the account read")
         found += try await differences(from: State(account: second), of: subject, after: "an account was updated")
         return found
     }
@@ -207,6 +209,85 @@ package enum RecordStoreContract {
             found += try await refusal(of: change, by: store, as: nil, "a write where \(what)")
             let expected = State(account: account(version, migration))
             found += try await differences(from: expected, of: subject, after: what)
+        }
+        return found
+    }
+
+    /// The record of device IDs given up is kept as the migration is, and for the same reason (§6.1, rule 3): lost to a
+    /// password change that read the account before a registration, it is lost for good.
+    package static func keepsTheGivenUpUnlessTold<Store: RecordStore>(
+        _ subject: Subject<Store>
+    ) async throws -> [String] {
+        let store = subject.store
+        let (record, other): ([UInt8], [UInt8]) = (Array(0..<130), [7])
+        func account(_ version: UInt64, _ givenUp: [UInt8]?) -> AccountRecord {
+            var account = StoreFixtures.account(keysetVersion: version)
+            account.givenUp = givenUp
+            return account
+        }
+        var found = try await refusal(
+            of: StoreChange(givenUp: .set(record)), by: store, as: .accountVersionConflict,
+            "a record of given-up IDs with no account")
+        let writes: [(StoreChange, UInt64, [UInt8]?, String)] = [
+            (StoreChange(account: .create(account(0, record))), 0, record, "an account was created with given-up IDs"),
+            (
+                StoreChange(account: .update(account(1, nil), expectedKeysetVersion: 0)), 1, record,
+                "an update named no given-up IDs"
+            ),
+            (
+                StoreChange(account: .update(account(2, other), expectedKeysetVersion: 1)), 2, record,
+                "an update held other given-up IDs"
+            ),
+            (StoreChange(givenUp: .set(other)), 2, other, "given-up IDs were set alone"),
+            (
+                StoreChange(account: .update(account(3, other), expectedKeysetVersion: 2), givenUp: .clear), 3, nil,
+                "an update cleared the given-up IDs"
+            ),
+            (
+                StoreChange(account: .update(account(4, nil), expectedKeysetVersion: 3), givenUp: .set(record)), 4,
+                record, "an update set the given-up IDs"
+            ),
+            (StoreChange(givenUp: .clear), 4, nil, "the given-up IDs were cleared alone"),
+        ]
+        for (change, version, givenUp, what) in writes {
+            found += try await refusal(of: change, by: store, as: nil, "a write where \(what)")
+            found += try await differences(from: State(account: account(version, givenUp)), of: subject, after: what)
+        }
+        return found
+    }
+
+    /// When the person confirmed saving the Emergency Kit is kept as well (PRD F5.1): undone by a registration or a
+    /// password change that read the account before it, the kit would be shown again as never saved.
+    package static func keepsTheKitConfirmationUnlessTold<Store: RecordStore>(
+        _ subject: Subject<Store>
+    ) async throws -> [String] {
+        let store = subject.store
+        let (first, other) = (Date(timeIntervalSince1970: 1_800_000_200), Date(timeIntervalSince1970: 1_800_000_300))
+        func account(_ version: UInt64, _ confirmed: Date?) -> AccountRecord {
+            StoreFixtures.account(keysetVersion: version, confirmed: confirmed)
+        }
+        var found = try await refusal(
+            of: StoreChange(kitConfirmation: .set(first)), by: store, as: .accountVersionConflict,
+            "a kit's confirmation with no account")
+        let writes: [(StoreChange, UInt64, Date?, String)] = [
+            (StoreChange(account: .create(account(0, nil))), 0, nil, "an account was created unconfirmed"),
+            (
+                StoreChange(account: .update(account(1, other), expectedKeysetVersion: 0)), 1, nil,
+                "an update held a confirmation"
+            ),
+            (StoreChange(kitConfirmation: .set(first)), 1, first, "the kit was confirmed alone"),
+            (
+                StoreChange(account: .update(account(2, nil), expectedKeysetVersion: 1)), 2, first,
+                "an update named no confirmation"
+            ),
+            (
+                StoreChange(account: .update(account(3, nil), expectedKeysetVersion: 2), kitConfirmation: .set(other)),
+                3, other, "an update confirmed the kit"
+            ),
+        ]
+        for (change, version, confirmed, what) in writes {
+            found += try await refusal(of: change, by: store, as: nil, "a write where \(what)")
+            found += try await differences(from: State(account: account(version, confirmed)), of: subject, after: what)
         }
         return found
     }
@@ -310,7 +391,7 @@ package enum RecordStoreContract {
         let sound = StoreChange(
             account: .update(StoreFixtures.account(keysetVersion: 1), expectedKeysetVersion: 0),
             migration: .set(DeviceMigration(previousDeviceID: StoreFixtures.vaultB, authenticator: [1])),
-            upserts: [StoreFixtures.record(id(3)), StoreFixtures.record(id(1), version: 6)],
+            givenUp: .set([1]), upserts: [StoreFixtures.record(id(3)), StoreFixtures.record(id(1), version: 6)],
             deletions: [dropped.key])
         var (creating, stale, moved, deleting, expecting, lowering) = (sound, sound, sound, sound, sound, sound)
         creating.account = .create(account)
@@ -344,10 +425,12 @@ package enum RecordStoreContract {
         let move = DeviceMigration(previousDeviceID: StoreFixtures.vaultB, authenticator: [1])
         var account = StoreFixtures.account(keysetVersion: 1)
         let change = StoreChange(
-            account: .update(account, expectedKeysetVersion: 0), migration: .set(move), upserts: [again] + new,
+            account: .update(account, expectedKeysetVersion: 0), migration: .set(move),
+            givenUp: .set([1, 2]), upserts: [again] + new,
             deletions: [rows[0].key, rows[2].key, RecordKey(recordID: id(9), kind: .item)],
             conditionalDeletions: [rows[1]])
         account.migration = move
+        account.givenUp = [1, 2]
         let refused = try await refusal(of: change, by: subject.store, as: nil, "a change of every part")
         return try await refused
             + differences(
@@ -367,14 +450,16 @@ package enum RecordStoreContract {
         do {
             try await subject.store.commit(
                 StoreChange(
-                    account: .update(next, expectedKeysetVersion: 0), upserts: [new, tooLong],
+                    account: .update(next, expectedKeysetVersion: 0), givenUp: .set([1]), upserts: [new, tooLong],
                     deletions: [dropped.key]))
         } catch {
             return try await differences(
                 from: State(account: account, rows: [kept, dropped]), of: subject, after: "a write that failed")
         }
+        var taken = next
+        taken.givenUp = [1]
         return try await differences(
-            from: State(account: next, rows: [kept, new, tooLong]), of: subject, after: "a write of a long row")
+            from: State(account: taken, rows: [kept, new, tooLong]), of: subject, after: "a write of a long row")
     }
 
     /// Two handles that write over the row both read: one does and the other is refused, every time, however the two
@@ -420,7 +505,8 @@ package enum RecordStoreContract {
     }
 
     /// Two handles that update the account both read: one does and the other is refused, every time. Whoever reads it
-    /// meanwhile gets the record of one moment, its migration included, which a database may keep in a table beside it.
+    /// meanwhile gets the record of one moment, its migration and its given-up IDs included, which a database may keep
+    /// in tables beside it.
     package static func readsTheAccountOfOneMoment<Store: RecordStore>(
         _ subject: Subject<Store>
     ) async throws -> [String] {
@@ -428,9 +514,12 @@ package enum RecordStoreContract {
             var account = StoreFixtures.account(keysetVersion: version)
             account.wrappedKeyset = [UInt8(truncatingIfNeeded: version), writer]
             let move = DeviceMigration(previousDeviceID: StoreFixtures.vaultB, authenticator: account.wrappedKeyset)
-            guard version > 0 else { return StoreChange(account: .create(account), migration: .set(move)) }
+            let givenUp = GivenUpWrite.set(account.wrappedKeyset)
+            guard version > 0 else {
+                return StoreChange(account: .create(account), migration: .set(move), givenUp: givenUp)
+            }
             return StoreChange(
-                account: .update(account, expectedKeysetVersion: version - 1), migration: .set(move))
+                account: .update(account, expectedKeysetVersion: version - 1), migration: .set(move), givenUp: givenUp)
         }
         try await subject.store.commit(change(0, by: 0))
         let writing = LockedValue(true)
@@ -442,6 +531,9 @@ package enum RecordStoreContract {
                         let account = try await reader.loadAccount()
                         if account?.migration?.authenticator != account?.wrappedKeyset {
                             return ["an account was read with the migration of another moment"]
+                        }
+                        if account?.givenUp != account?.wrappedKeyset {
+                            return ["an account was read with the given-up IDs of another moment"]
                         }
                         // The writers need the thread too, where there are few.
                         await Task.yield()
@@ -493,6 +585,7 @@ package enum RecordStoreContract {
     package static func erasesEverything<Store: RecordStore>(_ subject: Subject<Store>) async throws -> [String] {
         var account = StoreFixtures.account()
         account.migration = DeviceMigration(previousDeviceID: StoreFixtures.vaultB, authenticator: [1])
+        account.givenUp = [1]
         try await subject.store.commit(
             StoreChange(account: .create(account), upserts: [StoreFixtures.record(id(1)), StoreFixtures.record(id(2))]))
         try await subject.store.eraseAll()

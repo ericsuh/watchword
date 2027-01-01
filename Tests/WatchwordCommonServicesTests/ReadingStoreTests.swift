@@ -78,9 +78,9 @@ struct ReadingStoreTests {
         #expect(!FileManager.default.fileExists(atPath: noFolder.deletingLastPathComponent().path))
     }
 
-    /// Only the app migrates. A version 1 database opens in the app and becomes version 2; here it is refused as it
-    /// is, and so is an empty file, which the app would fill.
-    @Test("another schema version is refused, older or newer, and nothing is migrated", arguments: [0, 1, 3])
+    /// Only the app migrates. An earlier version's database opens in the app and becomes version 3; here it is refused
+    /// as it is, and so is an empty file, which the app would fill.
+    @Test("another schema version is refused, older or newer, and nothing is migrated", arguments: [0, 1, 2, 4])
     func otherVersions(_ version: Int) async throws {
         let (url, app, _) = try await Self.made()
         let raw = try Self.raw(url)

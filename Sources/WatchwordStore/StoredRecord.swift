@@ -82,6 +82,10 @@ public struct AccountRecord: Sendable, Hashable {
     /// onto other hardware registers a new ID; review of round 10, Z181), or `nil`. Written in the commit that names
     /// the new ID and cleared once the move is complete, so a move a failure interrupted is done again.
     public var migration: DeviceMigration?
+    /// The signed record of the device IDs this installation had before `deviceID`, or `nil` (`GivenUpDevices`;
+    /// docs/02-architecture.md §6.1, rule 3). Bytes: the session checks the signature. Written in the commit that names
+    /// a new ID, and kept by every other account write (`GivenUpWrite`).
+    public var givenUp: [UInt8]?
 
     public init(
         accountID: UUID,
@@ -96,7 +100,8 @@ public struct AccountRecord: Sendable, Hashable {
         credentialGeneration: UInt64,
         createdAt: Date,
         emergencyKitConfirmedAt: Date? = nil,
-        migration: DeviceMigration? = nil
+        migration: DeviceMigration? = nil,
+        givenUp: [UInt8]? = nil
     ) {
         self.accountID = accountID
         self.deviceID = deviceID
@@ -111,6 +116,7 @@ public struct AccountRecord: Sendable, Hashable {
         self.createdAt = createdAt
         self.emergencyKitConfirmedAt = emergencyKitConfirmedAt
         self.migration = migration
+        self.givenUp = givenUp
     }
 }
 

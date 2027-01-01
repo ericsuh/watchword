@@ -1246,8 +1246,8 @@ shared vault held closed is parked, the move completes and the device publishes 
 deletion goes out once the vault opens (`restoreWithASharedVaultHeldClosed`, "shared vaults through the session", Z185;
 `deviceMigrationIncomplete`, wording); an account write that does not name the migration keeps it, and a password
 change across a completed move does not bring it back (`keepsTheMigrationUnlessTold`, record store
-contract; `passwordChangeKeepsACompletedMove`, Z186); a version 1 database opens as version 2 with its rows
-(`upgradeFromVersion1`, "SQLite record store", Z187); a summary made across a lock nobody has announced yet
+contract; `passwordChangeKeepsACompletedMove`, Z186); a database of an earlier version opens with its
+rows (`upgradeFromEarlierVersions`, "SQLite record store", Z187); a summary made across a lock nobody has announced yet
 is dropped (`unheardLockLeavesNoSummary`, `lockSignalMark`, Z188); a registration that fails before its commit leaves
 no device key (`failedRegistrationLeavesNoKey`, Z189); the unlock's retry of the move carries a private vault's
 deletion (`unlockRetryReadsMarkersFirst`, Z190). The review of the twelfth round (Z191 to Z196): a restore's
@@ -2126,7 +2126,8 @@ selected by `WATCHWORD_FUZZ_TARGET`: `csv`, `password-csv`, `inflate`, `zip`, `1
 import's scope derivation), `otpauth`, `passkey` and `archive` (`AccountArchive.parse`, everything checked before a key
 is derived; its seed is the archive an independent implementation wrote), and since ADR 0010 a sixteenth,
 `sharing-code` (what a vault sharing code session reads from the camera, a keyboard or the board: `ScannedSharingCode`,
-`FingerprintCode`, typed numbers and codes, and the three board messages, each held to its one spelling). Each target
+`FingerprintCode`, typed numbers and codes, and the three board messages, each held to its one spelling), and since
+ADR 0011's change 2 `journal-row` and `given-up-row` (the signed rows of §6.1 past their signature). Each target
 runs a parser over arbitrary bytes and then checks what must hold of anything it accepted (a CSV file re-reads as
 itself, an export re-imports and names no host that no scope of the exported items covered, the items' `www` scopes also
 taken away and the others narrowed to one host or to exclude every `www` host, an inflated stream is within its caps,
@@ -2173,7 +2174,7 @@ That bound costs the fallback most of its nightly work on `amplify`, the target 
 to its input, and the trade is accepted: an equal share of the time for every target is what bounds the job, so the
 target whose inputs cost most gets the fewest. The old count gave every target 240,000 mutations with the fifteen
 targets of the time (1800 / 15 = 120 seconds at 2,000 a second; `amplify` took 78.5 minutes of nightly run
-46142161184), and would give 224,000 with today's sixteen. In its 112 seconds `amplify` now runs about 5,000, 5,241 in
+46142161184), and would give 224,000 with sixteen. In its 112 seconds `amplify` now runs about 5,000, 5,241 in
 `mac-run.yml`'s `fuzz` gate (run 48236006751), about a 46th of the old count, while `csv` runs about 19 million. A
 super-linear cost that shows only after more recipes than that goes unfound by the fallback. Weighting the shares
 towards `amplify` buys back only part of it within the 90 minutes above: all 1800 seconds would run about 84,000, a
@@ -2518,6 +2519,41 @@ limit, a lock mid-session, VoiceOver reading the digits; it needs the sharing bo
 not exist yet, so until then it runs as far as the cases say). A feature that adds something only a person can check adds its cases in the same pull request;
 they are run before a release and after any change to the adapters or screens they name. They are not a gate: no
 CI job reads them.
+
+### 6.12 What the band engine keeps in the record store (ADR 0011, change 2)
+
+`02-architecture.md` §6.1, rule by rule. Nothing in production reads or writes the journal or the saved state yet, so
+what is checked is the store, the bytes, and what a registration and the session's writes do now.
+
+- *Rule 1.* "Adversarial: signed rows of the record store" (A8), with the account's real signatures: a bit changed at
+  every offset of a journal row and of a record of given-up IDs, a byte more or less, a row moved to another vault,
+  record, kind, version or device, one signed by another account or for any other purpose: none is signed. A planted
+  journal row erases nothing. A sibling's genuine record, and this device's own from before its last new ID, verify for
+  no other ID and are not taken over by the next registration. A later version's record is held, never replaced, and the
+  registration waits: at 32 IDs, at a byte more and at the 64 KiB bound, and the sync's summary asks for the update,
+  where a registration the store refuses is said to be registering and is made by the next sync. "Signed rows of the
+  record store" (`WatchwordStoreTests`) has the bytes against a layout written out by hand, and that every signed row of
+  another form is held, up to each row's permanent bound. Fuzz: `journal-row`, `given-up-row`.
+- *Rule 2.* `BandStateRowsContract`, over the in-memory store and the database: rows come back whole and in order; no
+  deletion on record is replaced unasked, or taken out but by its bytes; a refused change, and a write that fails at the
+  journal or at the state, leaves the records, the journal and the state as they were; two parts of a state are read
+  from one save. Each obligation also over a store that breaks it ("Band state rows contract"). `RecordStoreContract`
+  has the record of given-up IDs (`keepsTheGivenUpUnlessTold`) and the kit's confirmation
+  (`keepsTheKitConfirmationUnlessTold`).
+- *Rule 3.* "Device identity during a write" (`WatchwordKitTests`): each of the person's writes reaches the store after
+  a registration gave the installation another ID, and lands under the new one, once, and is received by another device;
+  one over a row the registration wrote again is refused with nothing lost; a second new ID, another writer's conflict
+  and a lock each end it. A password change, following one and a revocation are refused whole and done when asked for
+  again. A kit confirmed during each whole write of the account row stays confirmed, in the store and in the session.
+  What the session holds of the account after a write: an answer another write overtook, one that could not be read, a
+  write that returns last or after an erasure, and what was derived from the row before it (the registry, the key a
+  registration signs with, the key of the local records). A registry evaluated between a change of credentials and its
+  anchor, by a caller with the old row or one that could not settle the step: after a lock the new password opens the
+  account. Nothing is written to the Keychain for an account erased meanwhile. *Not tested:* sharing a vault, accepting
+  an invitation and removing local copies across a registration. Every session of the test support runs over
+  `IdentityCheckingRecordStore`, which fails a commit that names no device ID. The adversarial suite has the record of
+  given-up IDs: written with and without syncing, added to by a second registration, kept by every other account write,
+  and written together with the new ID or not at all.
 
 ## 7. CI implementation
 

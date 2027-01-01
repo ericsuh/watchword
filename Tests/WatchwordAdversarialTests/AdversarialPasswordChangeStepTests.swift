@@ -368,7 +368,7 @@ extension AdversarialAccountTests {
                 deviceID: Self.deviceB, envelope: [1])
             await #expect(throws: RecordStoreError.accountVersionConflict) {
                 try await session.commitOwnStep(
-                    StoreChange(), credential: before.credential, header: row, accountID: f.accountID)
+                    StoreChange(), credential: before.credential, header: row, account: record)
             }
             #expect(await session.readAnchor(f.accountID) == named)
         }
@@ -426,7 +426,7 @@ extension AdversarialAccountTests {
     func stepOverAnUnsettledOne() async throws {
         let f = try await Self.fixture()
         let (device, store) = try await Self.hooked(f)
-        let account = try await store.loadAccount()
+        let account = try #require(await store.loadAccount())
         var anchor = try #require(await device.session.readAnchor(f.accountID))
         anchor.intent = RegistryAnchor.Intent(
             credential: ObjectDigest(hashing: [1]), header: ObjectDigest(hashing: [2]))
@@ -435,7 +435,7 @@ extension AdversarialAccountTests {
         await #expect(throws: RecordStoreError.accountVersionConflict) {
             try await device.session.commitOwnStep(
                 StoreChange(deletions: [row.key]), credential: ObjectDigest(hashing: [3]), header: row,
-                accountID: f.accountID)
+                account: account)
         }
         #expect(try await store.loadAccount() == account)
         #expect(try await store.record(row.key) == row)

@@ -48,7 +48,7 @@ public struct HygieneSessionFixture: Sendable {
         self.biometrics = biometrics
         let seed = TestEnvironment.seed(fallback: 0) &+ seed
         session = VaultSession(
-            store: store, keychain: keychain, biometrics: biometrics, clock: clock,
+            store: IdentityCheckingRecordStore(store), keychain: keychain, biometrics: biometrics, clock: clock,
             configuration: VaultConfiguration(
                 appVersion: TestVault.appVersion, kdf: .fixed(.baseline), autoLock: autoLock,
                 hygiene: HygieneSettings(

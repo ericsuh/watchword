@@ -51,7 +51,7 @@ public struct TestVault: Sendable {
         self.sync = sync
         self.deviceKeys = deviceKeys
         session = VaultSession(
-            store: store,
+            store: IdentityCheckingRecordStore(store),
             keychain: keychain,
             biometrics: biometrics,
             clock: clock,
@@ -124,7 +124,7 @@ public struct TestVault: Sendable {
     ) -> VaultSession {
         let store = store ?? self.store
         return VaultSession(
-            store: overItsPorts ? ReadOnlyRecordStore(store) : store,
+            store: overItsPorts ? ReadOnlyRecordStore(store) : IdentityCheckingRecordStore(store),
             keychain: overItsPorts ? AutoFillKeychain(keychain) : keychain,
             biometrics: FakeBiometricGate(biometrics),
             clock: clock,

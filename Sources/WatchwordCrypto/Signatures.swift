@@ -41,6 +41,14 @@ public enum SignatureDomain: UInt8, Sendable, CaseIterable {
     /// have the same shape and differ only in the name, and a domain keeps a segment's signature from ever verifying as
     /// a band's, or the reverse, whatever a later format does to names.
     case syncBand = 12
+    /// The device IDs an installation had before its present one (`GivenUpDevices`, docs/02-architecture.md §6.1),
+    /// kept in the local database: what it may write again under its present ID. A record planted there could otherwise
+    /// make this device rename what another device of the account wrote.
+    case givenUpDevices = 13
+    /// A deletion this device's session made, in the journal the local database keeps until a written file holds it
+    /// (`JournalledDeletion`, §6.1). A domain of its own rather than `pendingDeletion`'s, for the reason `syncStash`'s
+    /// is: those messages begin with a vault ID and have no magic, and whoever creates a vault chooses its ID.
+    case deletionJournal = 14
 }
 
 public enum Signatures {

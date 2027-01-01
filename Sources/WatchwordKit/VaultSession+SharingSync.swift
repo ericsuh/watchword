@@ -1578,7 +1578,7 @@ extension VaultSession {
                 // writer: this is not a deletion to publish.
                 let view = try await registry(record)
                 try requireJudgedStanding(vaultID, head: head, revoked: revoked, now: view, record)
-                try await store.commit(StoreChange(conditionalDeletions: [row]))
+                try await store.commit(StoreChange(conditionalDeletions: [row]), as: record.deviceID)
                 if !added { sharing.vaults[vaultID]?.takenOutNotAdded[row.key, default: []].insert(entry.stamp) }
                 // Not deleted, to be rebuilt by the replay: the hygiene engine keeps what it knows of it (S47).
                 if kind == .item { hygieneRuntime?.takenOut.insert(row.recordID) }

@@ -220,7 +220,7 @@ extension VaultSession {
         }
         guard !change.upserts.isEmpty else { return }
         _ = try requireKeys(since: epoch)
-        try await store.commit(change)
+        try await store.commit(change, as: account.deviceID)
     }
 
     /// The key new records of a vault are sealed under.
@@ -407,9 +407,15 @@ extension VaultSession {
     @discardableResult
     public func createVault(name: String) async throws -> VaultInfo {
         let name = try Self.validatedName(name)
-        let epoch = lockEpoch
-        _ = try requireKeys()
-        guard let account = try await loadAccount() else { throw VaultError.noAccount }
+        return try await asThisDevice { account, epoch in
+            try await createVault(named: name, as: account, since: epoch)
+        }
+    }
+
+    /// One try at `createVault`, as `account`'s device.
+    private func createVault(named name: String, as account: AccountRecord, since epoch: UInt64) async throws
+        -> VaultInfo
+    {
         let now = await clock.now()
         let keys = try requireKeys(since: epoch)
 
@@ -426,7 +432,7 @@ extension VaultSession {
         var change = StoreChange(upserts: [wrap, index, metadata])
         for row in change.upserts { change.expectations[row.key] = .absent }
         do {
-            try await store.commit(change)
+            try await store.commit(change, as: account.deviceID)
         } catch {
             vaultKey.zeroise()
             throw error
@@ -448,9 +454,15 @@ extension VaultSession {
     @discardableResult
     public func renameVault(id: UUID, to name: String) async throws -> VaultInfo {
         let name = try Self.validatedName(name)
-        let epoch = lockEpoch
-        _ = try requireKeys()
-        guard let account = try await loadAccount() else { throw VaultError.noAccount }
+        return try await asThisDevice { account, epoch in
+            try await renameVault(id: id, named: name, as: account, since: epoch)
+        }
+    }
+
+    /// One try at `renameVault`, as `account`'s device.
+    private func renameVault(id: UUID, named name: String, as account: AccountRecord, since epoch: UInt64)
+        async throws -> VaultInfo
+    {
         let now = await clock.now()
         let existing = try await store.record(RecordKey(recordID: id, kind: .vaultMetadata))
         let keys = try requireKeys(since: epoch)
@@ -465,7 +477,7 @@ extension VaultSession {
         let row = try sealMetadata(metadata, vaultKey: vaultKey, account: account)
         var change = StoreChange(upserts: [row])
         change.expectations[row.key] = .asRead(existing)
-        try await store.commit(change)
+        try await store.commit(change, as: account.deviceID)
         return VaultInfo(
             id: id, name: name, createdAt: metadata.createdAt, isPersonal: id == account.personalVaultID,
             isDeleted: false)
@@ -489,9 +501,15 @@ extension VaultSession {
     /// vault, shown in the trash as kept after a deletion, from where the person can move it to another vault or
     /// delete it. The vault's key is kept, so that what arrives later can still be read.
     public func deleteVault(id: UUID, confirmingItemCount: Int) async throws {
-        let epoch = lockEpoch
-        _ = try requireKeys()
-        guard let account = try await loadAccount() else { throw VaultError.noAccount }
+        try await asThisDevice { account, epoch in
+            try await deleteVault(id: id, confirmingItemCount: confirmingItemCount, as: account, since: epoch)
+        }
+    }
+
+    /// One try at `deleteVault`, as `account`'s device.
+    private func deleteVault(
+        id: UUID, confirmingItemCount: Int, as account: AccountRecord, since epoch: UInt64
+    ) async throws {
         guard id != account.personalVaultID else { throw VaultError.cannotDeletePersonalVault }
         guard let entry = try await vaultDirectory(account)[id] else { throw VaultError.unknownVault(id) }
         guard !entry.isDeleted else { return }
@@ -660,9 +678,19 @@ extension VaultSession {
     private func transfer(
         itemID: UUID, to destination: UUID, removingOriginal: Bool, confirming: TransferConcern?
     ) async throws -> Item {
-        let epoch = lockEpoch
-        _ = try requireKeys()
-        guard let account = try await loadAccount() else { throw VaultError.noAccount }
+        try await asThisDevice { account, epoch in
+            try await transfer(
+                itemID: itemID, to: destination, removingOriginal: removingOriginal, confirming: confirming,
+                as: account, since: epoch)
+        }
+    }
+
+    /// One try at `transfer`, as `account`'s device. Its first commit is the transfer; the second, which completes a
+    /// move, throws nothing, so a transfer that was made is never made again.
+    private func transfer(
+        itemID: UUID, to destination: UUID, removingOriginal: Bool, confirming: TransferConcern?,
+        as account: AccountRecord, since epoch: UInt64
+    ) async throws -> Item {
         let now = await clock.now()
         guard let originalRow = try await store.record(RecordKey(recordID: itemID, kind: .item)) else {
             throw VaultError.itemNotFound(itemID)

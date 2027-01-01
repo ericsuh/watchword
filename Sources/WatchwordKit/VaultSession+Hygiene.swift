@@ -411,8 +411,12 @@ extension VaultSession {
     /// Derives the device-local key from the keyset and this device's secret, which it reads from the Keychain
     /// (creating it the first time). Without the secret (the Keychain refused), there is no local key for this unlock:
     /// the engine runs from an empty ledger and nothing is cached or stored, which is the safe reading.
-    private func installLocalKey(since epoch: UInt64) async {
-        guard let account else { return }
+    ///
+    /// The key is one device ID's, so a registration under another ID forgets it and asks for another
+    /// (`renewLocalKey`). One that lands while the secret is read here wins: the key of the ID given up is not
+    /// installed.
+    func installLocalKey(since epoch: UInt64) async {
+        guard hygieneRuntime != nil, let account else { return }
         guard let secret = try? await deviceLocalSecret(accountID: account.accountID) else { return }
         defer { secret.zeroise() }
         guard epoch == lockEpoch, let keys, self.account?.deviceID == account.deviceID,
@@ -423,6 +427,19 @@ extension VaultSession {
         hygieneRuntime?.localKey = key
     }
 
+    /// After a registration under a new device ID: the key of that ID, and the ledger the engine holds stored under it
+    /// now, not at the next check.
+    func renewLocalKey(since epoch: UInt64) async {
+        await installLocalKey(since: epoch)
+        await storeScanLedger(since: epoch)
+    }
+
+    /// Nothing is read or written of the local records until the next `installLocalKey`.
+    func forgetLocalKey() {
+        hygieneRuntime?.localKey?.zeroise()
+        hygieneRuntime?.localKey = nil
+    }
+
     /// This device's secret for its local records (`KeychainItem.deviceLocalSecret`). The Keychain is the only place
     /// it is kept: never in the store, never synced. One of any other length is replaced (it would open nothing).
     private func deviceLocalSecret(accountID: UUID) async throws -> SecureBytes {
@@ -431,6 +448,8 @@ extension VaultSession {
             if stored.count == DeviceLocalKeys.deviceSecretLength { return stored }
             stored.zeroise()
         }
+        // Not for an account erased during the read (`deleteAccount`), whose Keychain items nothing would delete again.
+        guard account?.accountID == accountID else { throw VaultError.noAccount }
         let fresh = SecureBytes(randomCount: DeviceLocalKeys.deviceSecretLength, using: &random)
         do {
             try await keychain.store(fresh, for: item)

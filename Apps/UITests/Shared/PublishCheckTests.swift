@@ -65,6 +65,7 @@ final class PublishCheckTests: XCTestCase {
             ("move of its sync records", { $0.deviceMigrationIncomplete = true }),
             ("its own device key", { $0.ownDeviceKeyWait = .unreadable }),
             ("its own device key", { $0.ownDeviceKeyWait = .registering }),
+            ("its own device key", { $0.ownDeviceKeyWait = .requiresNewerVersion }),
             ("is taken", { $0.vaults[Self.own]?.ownStreamConflict = 7 }),
             ("not yet verified", { $0.vaults[Self.own]?.ownStreamUnverified = 7 }),
             ("exhausted", { $0.vaults[Self.own]?.ownStreamExhausted = true }),
