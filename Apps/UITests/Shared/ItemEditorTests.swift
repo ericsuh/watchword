@@ -80,6 +80,44 @@ final class ItemEditorTests: XCTestCase {
         app.saveItem("Library")
     }
 
+    /// PROBE, never for main: whether a box just asked for ever lacks the focus.
+    @MainActor
+    func testProbeNewBoxTakesFocus() throws {
+        let app = XCUIApplication.launchedWithAccount()
+        app.startNewItem(title: "Library")
+        app.enter("pat", into: "edit.username", at: .either)
+        app.addField("One-time code", as: "totp")
+        app.enter("JBSW Y3DP EHPK 3PXP", into: AccessibilityID.Edit.value("totp.0"), as: .secureTextField, at: .below)
+        app.saveItem("Library")
+        app.itemRow("Library").firstMatch.click()
+        let end = Date().addingTimeInterval(470)
+        func check(_ box: XCUIElement, _ what: String) {
+            print("PROBE \(box.takesFocus(within: 4) ? "took" : "MISSED") \(what)")
+        }
+        while Date() < end {
+            app.buttons["detail.edit"].firstMatch.click()
+            app.chooseMore("Move Up", of: "totp.0")
+            for row in ["totp.0", "username.0"] {
+                app.chooseMore("Rename", of: row)
+                check(app.textFields[AccessibilityID.Edit.label(row)].firstMatch, "rename")
+            }
+            app.chooseMore("Move Down", of: "totp.0")
+            app.chooseMore("Rename", of: "totp.0")
+            check(app.textFields[AccessibilityID.Edit.label("totp.0")].firstMatch, "moved, its box open")
+            app.reveal(AccessibilityID.Edit.addField, at: .below).click()
+            app.chooseFromMenu("Recovery codes")
+            check(app.textViews[AccessibilityID.Edit.value("recoveryCodes.0")].firstMatch, "added codes")
+            app.reveal(AccessibilityID.Edit.addField, at: .below).click()
+            app.chooseFromMenu("One-time code")
+            check(app.secureTextFields[AccessibilityID.Edit.value("totp.1")].firstMatch, "added secret")
+            app.tapWhenEnabled(AccessibilityID.Edit.cancel, at: .outsideForm)
+            // Moved up and down again with blank boxes added, nothing may have changed, and nothing is then asked.
+            let discard = app.buttons.matching(NSPredicate(format: "label == %@", "Discard Changes")).firstMatch
+            if discard.appears(within: 2) { discard.click() }
+            XCTAssertTrue(app.buttons["detail.edit"].firstMatch.appears(within: 10))
+        }
+    }
+
     /// The keyboard makes two hyphens a dash and straight quotes curly ones in an ordinary field, and a site then
     /// refuses the password.
     @MainActor
@@ -172,7 +210,7 @@ extension XCUIApplication {
     }
 
     /// The menu just opened: its items are buttons on iOS and menu items on macOS.
-    private func chooseFromMenu(_ name: String) {
+    func chooseFromMenu(_ name: String) {
         #if os(iOS)
             let choices = buttons.matching(NSPredicate(format: "label == %@", name))
         #else

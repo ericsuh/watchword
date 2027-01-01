@@ -10,6 +10,26 @@ final class SecretKeyEntryTests: XCTestCase {
         allowance(600)
     }
 
+    /// PROBE, never for main: whether the Secret Key's box ever lacks the focus.
+    @MainActor
+    func testProbeSecretKeyTakesFocus() throws {
+        let password = OnboardingAndUnlockTests.password
+        let app = XCUIApplication.underTest()
+        app.launchEnvironment["WATCHWORD_UITEST_PASSWORD"] = password
+        app.launch()
+        let secretKey = app.createAccount(password: password)
+        let end = Date().addingTimeInterval(450)
+        while Date() < end {
+            app.loseKeychainAndLock(password: password)
+            let field = app.secureTextFields[AccessibilityID.Unlock.secretKey]
+            print("PROBE \(field.takesFocus(within: 4) ? "took" : "MISSED") secret key")
+            field.click()
+            field.enterText(secretKey)
+            app.tapWhenEnabled("unlock.submit", at: .outsideForm)
+            XCTAssertTrue(app.buttons["items.add"].appears(within: 30), app.debugDescription)
+        }
+    }
+
     @MainActor
     func testARestoredDeviceTakesTheSecretKeyFromTheKit() throws {
         step("launch")
