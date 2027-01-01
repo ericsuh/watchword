@@ -78,8 +78,9 @@ public enum VaultError: Error, Equatable, Sendable {
     case recordMismatch(UUID)
     case itemNotTrashed(UUID)
     case versionOverflow
-    /// The account was erased but some Keychain items could not be deleted.
-    case keychainCleanupIncomplete(Int)
+    /// The account was erased, but not everything beside the vault: so many Keychain items could not be deleted, or the
+    /// sealed records of this device's password checks (`DeviceLocalStore`) could not.
+    case accountCleanupIncomplete(keychainItems: Int, deviceRecords: Bool)
     /// `sync()` on a session built without `SyncSettings`.
     case syncNotConfigured
     /// A hygiene call on a session built without `HygieneSettings` (docs/02-architecture.md §13.8).

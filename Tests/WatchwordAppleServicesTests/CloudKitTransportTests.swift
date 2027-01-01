@@ -121,6 +121,21 @@
             #expect(database.queriedKeys.allSatisfy { $0 == ["name"] })
         }
 
+        /// The person deletes the zone while a device that has not seen it before lists it: the first page said that it
+        /// was there.
+        @Test("a zone deleted between two pages of its first listing is a reset, not a zone never created")
+        func deletedBetweenPages() async throws {
+            let database = databases.make(pageLimit: 2)
+            let writer = FakeCloudKitTransport(database: database, marker: InMemorySyncStoreMarker())
+            for number in 1...5 {
+                try await writer.create(SyncTransportContract.name + "\(number)", contents: [1])
+            }
+            database.onCall(.query, number: 2) { database.purgeZone("Watchword") }
+            let reader = FakeCloudKitTransport(database: database, marker: InMemorySyncStoreMarker())
+            await #expect(throws: SyncTransportError.storeReset) { try await reader.list(prefix: "vault/") }
+            #expect(database.zoneNames.isEmpty && database.savedZones == ["Watchword"])
+        }
+
         @Test("an object over the inline limit is an asset, and round-trips within the reader's limit")
         func asset() async throws {
             let database = databases.make()
@@ -188,6 +203,56 @@
             try await restarted.create(name, contents: [3])
             #expect(database.zoneNames == ["Watchword"])
             #expect(await fresh.hasSeen(restarted.markerName))
+        }
+
+        /// Two first creates at once on a device that never saw the zone: both saves find none, the first makes it and
+        /// marks it seen, and the second then asks the marker. The zone is there, so nothing was deleted. The marker
+        /// holds the second operation at its question while the whole of the first create runs.
+        @Test("an operation that missed the zone just before another made it is no reset")
+        func zoneMadeInBetween() async throws {
+            let name = SyncTransportContract.name
+            func second() -> FakeCloudKitTransport {
+                let (database, marker) = (databases.make(), InMemorySyncStoreMarker())
+                let first = FakeCloudKitTransport(database: database, marker: marker)
+                let held = HeldSyncStoreMarker(marker) { try await first.create(name, contents: [1]) }
+                return FakeCloudKitTransport(database: database, marker: held)
+            }
+            let sameName = second()
+            await #expect(throws: SyncTransportError.objectExists(name)) {
+                try await sameName.create(name, contents: [2])
+            }
+            #expect(try await sameName.fetch(name, maximumLength: 10) == [1])
+            let otherName = second()
+            try await otherName.create(name + "0", contents: [2])
+            #expect(try await otherName.list(prefix: "vault/") == [name, name + "0"])
+            let lists = second()
+            #expect(try await lists.list(prefix: "vault/") == [name])
+            let fetches = second()
+            #expect(try await fetches.fetch(name, maximumLength: 10) == [1])
+            let deletes = second()
+            try await deletes.delete(name)
+            #expect(try await deletes.fetch(name, maximumLength: 10) == nil)
+            for transport in [sameName, otherName, lists, fetches, deletes] {
+                #expect(transport.database.savedZones == ["Watchword"], "made once")
+            }
+        }
+
+        /// The zone is made, marked seen and deleted by the person, all before the second create asks the marker: it is
+        /// missing after it was seen, so it is a reset, and the create does not make it again.
+        @Test(
+            "a zone that is gone after it was seen is a reset for the operation that missed it, and is not made again")
+        func zoneGoneInBetween() async throws {
+            let (database, marker) = (databases.make(), InMemorySyncStoreMarker())
+            let first = FakeCloudKitTransport(database: database, marker: marker)
+            let held = HeldSyncStoreMarker(marker) {
+                try await first.create(SyncTransportContract.name, contents: [1])
+                database.purgeZone("Watchword")
+            }
+            let second = FakeCloudKitTransport(database: database, marker: held)
+            await #expect(throws: SyncTransportError.storeReset) {
+                try await second.create(SyncTransportContract.name, contents: [2])
+            }
+            #expect(database.zoneNames.isEmpty && database.savedZones == ["Watchword"])
         }
 
         /// The person's confirmed decision to upload again (docs/02-architecture.md §7.10): `startStoreAgain`

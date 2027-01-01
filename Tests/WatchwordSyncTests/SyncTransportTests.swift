@@ -72,7 +72,8 @@ struct SyncTransportContractTests {
 /// The in-memory transport with one obligation broken.
 struct BrokenTransport: SyncTransport {
     enum Fault: CaseIterable {
-        case ignoresPrefixes, overwrites, ignoresLimits, keepsDeleted, inventsCopies, hidesCopies
+        case ignoresPrefixes, overwrites, ignoresLimits, refusesTheLimit, keepsDeleted, deletesEverything
+        case saysBothCreated, emptiesWhenStartedAgain, inventsCopies, hidesCopies
 
         /// What the contract says of a transport with this fault.
         var finding: String {
@@ -80,7 +81,11 @@ struct BrokenTransport: SyncTransport {
             case .ignoresPrefixes: "listing by prefix gave"
             case .overwrites: "an object was overwritten"
             case .ignoresLimits: "an object over the limit was returned"
+            case .refusesTheLimit: "an object of the limit was not returned whole"
             case .keepsDeleted: "a deleted object is still listed"
+            case .deletesEverything: "deleting an object took another"
+            case .saysBothCreated: "2 of two creates at once were taken"
+            case .emptiesWhenStartedAgain: "starting the store again lost an object it held"
             case .inventsCopies: "a missing object has copies"
             case .hidesCopies: "copies counted as [:]"
             }
@@ -99,16 +104,34 @@ struct BrokenTransport: SyncTransport {
     }
 
     func fetch(_ name: String, maximumLength: Int) async throws -> [UInt8]? {
-        try await base.fetch(name, maximumLength: fault == .ignoresLimits ? .max : maximumLength)
+        let limit =
+            switch fault {
+            case .ignoresLimits: Int.max
+            case .refusesTheLimit: maximumLength - 1
+            default: maximumLength
+            }
+        return try await base.fetch(name, maximumLength: limit)
     }
 
     func create(_ name: String, contents: [UInt8]) async throws {
         if fault == .overwrites { await base.delete(name) }
-        try await base.create(name, contents: contents)
+        do {
+            try await base.create(name, contents: contents)
+        } catch SyncTransportError.objectExists where fault == .saysBothCreated {
+        }
     }
 
     func delete(_ name: String) async throws {
+        if fault == .deletesEverything { await empty() }
         if fault != .keepsDeleted { await base.delete(name) }
+    }
+
+    func startStoreAgain() async throws {
+        if fault == .emptiesWhenStartedAgain { await empty() }
+    }
+
+    private func empty() async {
+        for name in await base.list(prefix: "") { await base.delete(name) }
     }
 
     func listWithCopies(prefix: String) async throws -> SyncListing {

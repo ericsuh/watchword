@@ -487,6 +487,26 @@ struct AdversarialSyncTests {
         }
     }
 
+    /// Threat: anyone who can write to a shared folder (A1, or a member of a folder share) nests folders in it until a
+    /// path is too long to look at. A folder that cannot be looked at ends the listing, and so every sync; none that deep
+    /// can hold an object, so none is looked at. Here the folders are short enough for the test to remove again.
+    @Test("a listing does not follow folders nested below where an object can be")
+    func nestedFolders() async throws {
+        let root = TransportFixtures.temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let transport = FileSyncTransport(root: root)
+        let location = SyncObjectLocation.segment(vaultID: Self.vault, author: Self.a, sequence: 1)
+        try await transport.create(location.name, contents: [1])
+        let deep = SyncObjectLocation.vaultPrefix(Self.vault) + "a/a/a/a/a/a/object"
+        let file = root.appendingPathComponent(deep + ".wwe")
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data([1]).write(to: file)
+        #expect(try await transport.list(prefix: SyncObjectLocation.vaultPrefix(Self.vault)) == [location.name])
+        await #expect(throws: SyncTransportError.invalidName(deep)) {
+            try await transport.fetch(deep, maximumLength: 1)
+        }
+    }
+
     /// Threat: anyone who can write to a shared folder (A1, or a member of a folder share) plants symbolic links in the
     /// directory a file transport reads, to make a fetch read an arbitrary local file or a create write outside the
     /// folder. No path component may be a link.

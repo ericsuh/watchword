@@ -21,8 +21,8 @@ struct SQLiteSharingStoreTests {
         #expect(try await reopened.value(.ledger, vaultID: vault) == nil)
     }
 
-    @Test("asks before creating: its directory is protected before the database exists")
-    func asksBeforeCreating() throws {
+    @Test("its directory is protected before the database exists, and its files before it is used")
+    func protectsItsFiles() throws {
         try AttributeFixtures.checkDatabase(named: SQLiteSharingStore.databaseName) {
             try SQLiteSharingStore(url: $0, attributes: $1)
         }

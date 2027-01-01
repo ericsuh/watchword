@@ -57,7 +57,7 @@ raw `Int32` status, Security's codes (`unexpectedStatus(Int32)`, `Sources/Watchw
 **No production composition is under test.** The `--uitest` launch builds in-memory ports throughout
 (`Apps/Shared/AppEnvironment.swift:82-109`); the production branch calls `ProductionComposition` (slice 4b-2), of which
 a macOS package test checks where the files go and one refusal. No automated test, package or app, opens a vault through
-it (slice 5).
+it (slice 5c).
 
 **Against the rules for the core (D8).**
 
@@ -201,21 +201,15 @@ it (slice 5).
        directory afterwards; an implementation that creates no file (the core's in-memory ones) supplies an empty
        audit, so the obligation runs for every implementation. The contracts live in `WatchwordTestSupport`, which
        cannot name `FileAttributePolicy`, so `FileCreationAudit` is a test-support protocol that names only paths and
-       purposes' raw names. **Until those contracts exist (slice 5), slice 4b-2 checks the same property in each
-       consuming service's own suite**, in the slice that removes the stores' `#if os(iOS)` blocks and moves their
-       class behind the policy, so the protection of the vault's files is checked at every commit in between: an "asks
-       before creating" test over `RecordingFileAttributePolicy` in "SQLite record store"
-       (`SQLiteRecordStoreTests.swift`), "SQLite sync state store"
-       (`SQLiteSyncStateStoreTests.swift`), "Device-local file store"
-       (`FileDeviceLocalStoreTests.swift`) and "Sync store marker"
-       (`SyncStoreMarkerTests.swift`), all in `Tests/WatchwordCommonServicesTests`, and in a new "SQLite
-       sharing store" suite, since `SQLiteSharingStore` (`Sources/WatchwordCommonServices/SQLiteSharingStore.swift`,
-       both the `SharingStateStore` and the `VerifiedContactStore`) had none of its own. (Built; that the class returned
-       for a *file* is the one it is written with is seen by no test: the runner's Mac reports one class for every file,
-       however it was written (`docs/02-architecture.md` §6), so `classReadsBack` stays `manual`. The manual case does
-       not see it either, since `apply` sets the class again before anyone can look. The text of the lines that ask and
-       write is held instead, by `required_lines` in `assert-unsafe-confined.sh`, slice 4b-3.) Slice 5's contracts
-       subsume the five tests, which go when the contract runs replace them.
+       purposes' raw names. **Built**: each of the seven contracts has the obligation (`asksBeforeCreating`), and a
+       store's run says what it keeps in files (`CreatedFiles`): a directory with the recording policy the store was
+       given (`AuditedDirectory`, in `WatchwordCommonServicesTestSupport`), or nothing (`.inMemory`). What is a
+       service's own stays in its own suite: the order its directories and files are named in, that they are created
+       with the answer and protected before use, and what it does when refused. (That the class returned for a *file* is
+       the one it is written with is seen by no test: the runner's Mac reports one class for every file, however it was
+       written (`docs/02-architecture.md` §6), so `classReadsBack` stays `manual`. The manual case does not see it
+       either, since `apply` sets the class again before anyone can look. The text of the lines that ask and write is
+       held instead, by `required_lines` in `assert-unsafe-confined.sh`, slice 4b-3.)
    - *Staging: `StagingFiles`.* The core's staging port, declared in `WatchwordPresentation` and implemented in the
      common services as `FileStagingFiles`, over `FileAttributePolicy` (built in slice 4b-3; "today" below is the tree
      before it, and *As built* follows). Its whole operation set is today's
@@ -370,7 +364,7 @@ it (slice 5).
    should (the kit's contents are the core's `EmergencyKit`); a port for the PDF is not worth its cost while nothing
    else renders one.
 4. **`WatchwordLinuxServices`** (built in slice 4b-2 with its first member, `NoFileAttributePolicy`;
-   `CorelibsURLSessionTransport` in 4b-4; `EmulatedKeychain` comes in slice 5): the implementations a Linux build uses
+   `CorelibsURLSessionTransport` in 4b-4; `EmulatedKeychain` comes in slice 5b): the implementations a Linux build uses
    where neither the core's in-memory set nor the common services apply. It holds `EmulatedKeychain` with the biometric
    enrolment it models (D4), the `FileAttributePolicy` no-op and the test transport over corelibs' `URLSession` (below);
    `UnavailableBiometricGate` stays where it is, in the core (`Sources/WatchwordKit/InMemoryPorts.swift:29`). **Test
@@ -564,12 +558,12 @@ Foundation's values (`Date`, `Data`, `URL`) stay usable in the core.
   `FileAttributePolicy`, in the common services), whose production implementation performs an effect through an
   operating-system or platform service (storage, the Keychain, biometrics, the network, a cloud, the file system, a
   system registry), now or as planned. Contracts now: in slice 4b, for the ports it adds, `HTTPTransport`,
-  `FileAttributePolicy` and `StagingFiles`, and in slice 4c `RecordStore` and `SyncStateStore` (all built); in slice 5,
-  `SharingStateStore`, `VerifiedContactStore`, `DeviceLocalStore`, `SyncStoreMarker`, `KeychainStore`, `BiometricGate`
-  and `DeviceKeyStore`; and the existing `SyncTransport` and `BandTransport`. **Contract with its first platform
-  implementation**, in the same pull request: `BandStateStore` (its first persistent store);
-  `CredentialIdentityPublisher` (its `ASCredentialIdentityStore` service); `KeyBundleDirectory`, `SharingBoard` and
-  `ShareAccessControl` (their CloudKit services). An Apple implementation of a core port lives in
+  `FileAttributePolicy` and `StagingFiles`, and in slice 4c `RecordStore` and `SyncStateStore`, and in slice 5a
+  `SharingStateStore`, `VerifiedContactStore`, `DeviceLocalStore` and `SyncStoreMarker` (all built); in slice 5b,
+  `KeychainStore`, `BiometricGate` and `DeviceKeyStore`; and the existing `SyncTransport` and `BandTransport`.
+  **Contract with its first platform implementation**, in the same pull request: `BandStateStore` (its first persistent
+  store); `CredentialIdentityPublisher` (its `ASCredentialIdentityStore` service); `KeyBundleDirectory`, `SharingBoard`
+  and `ShareAccessControl` (their CloudKit services). An Apple implementation of a core port lives in
   `WatchwordAppleServices`, never in `Apps/`, so every gate covers it. **A port and its contract land in the same pull
   request**: `FileAttributePolicy` and `StagingFiles` arrive with theirs in slice 4b.
 - **Not platform-facing**, so no contract: ports the core implements itself (`SyncKeyring`, `RecordMerger`,
@@ -824,7 +818,7 @@ Foundation's values (`Date`, `Data`, `URL`) stay usable in the core.
     `WatchwordLinuxServices`, D1), and the only Apple transport is the hardened one. `assert-portable-core.sh`
     refuses, in `Apps/`, every use of a type the service modules export but for its static members, and any call of the
     `DEBUG` entry point (`services(container:keychain:`), outside the test bundles' sources.
-- **The composition is exercised** (slice 5). A macOS package test in the Apple services' test target builds it through
+- **The composition is exercised** (slice 5c). A macOS package test in the Apple services' test target builds it through
   the `DEBUG` entry point with the real common and Apple services (SQLite, `AppleFileAttributePolicy`,
   `LocalAuthenticationGate`) in a temporary directory, `EmulatedKeychain`, and `stagingFiles(temporaryDirectory:)`
   under that same directory. It checks what the Apple policy leaves on disk on macOS, with nothing recorded by
@@ -849,7 +843,7 @@ Foundation's values (`Date`, `Data`, `URL`) stay usable in the core.
   ships), it checks that the vault's files and the device-local files carry `completeUntilFirstUserAuthentication`, also after
   the person gave them another class (it is iOS's default, so finding it once shows nothing), a
   staged export `completeUnlessOpen`, a staged Emergency Kit `complete`, and the staging folder no class of its own.
-  The composition test of slice 5 points at it rather than adding another.
+  The composition test of slice 5c points at it rather than adding another.
 - The macOS package leg keeps running the whole package suite, core included: on Apple platforms `Crypto` is
   CryptoKit and PBKDF2 is CommonCrypto, so the core's cryptography is itself a platform dependency, chosen at compile
   time (ADR 0006). The macOS-only work is the Apple services' contract runs and the app suites.
@@ -988,7 +982,7 @@ needed a change to pass on the pinned 3.55.0: the record-store and sync-state co
   `WatchwordTestSupport` (whose `TestVault` builds sessions on the fake today) depends on `WatchwordLinuxServices`
   for it; both are test-only, and `WatchwordLinuxServices` depends on no test module.
 - **`KeychainStoreContract`** encodes those claims. It runs on Linux and macOS against `EmulatedKeychain` and
-  `InMemoryKeychainStore`, and against `SystemKeychainStore` in the entitled host, reached this way (slice 5):
+  `InMemoryKeychainStore`, and against `SystemKeychainStore` in the entitled host, reached this way (slice 5b):
   - `WatchwordTestSupport` is not a product (`Package.swift`) and the Xcode bundles link only products
     (`Apps/project.yml:260-272`), so the contract's source is **compiled a second time into the bundle**, as
     `SystemKeychainStoreTests.swift` is today (`project.yml:263-264`, the one path `yaml-audit.py`'s
@@ -1349,8 +1343,12 @@ held to properties: Ed25519 signing is randomised on CryptoKit and deterministic
 verify everywhere, and every signature a test makes is verified) and never compared. `SecureBytes`' specification says
 what holds everywhere (wiped by a call the compiler may not remove, a read after zeroisation traps) and what is best
 effort (page locking, `isPageLocked`, which `mlock` can refuse under the memory-lock limit, `SecureBytes.swift:65`;
-Linux's exclusion from core dumps, `:66-68`). Slice 5 gathers these into one conformance suite in `SecureMemoryTests`
-and `WatchwordCryptoTests`, run on both platforms.
+Linux's exclusion from core dumps, `:66-68`). **Built in slice 5a**: one conformance suite, in two halves, run on both
+platforms and conditional on neither: `SecureMemory`'s own in `SecureMemoryTests` ("Primitives' conformance:
+SecureMemory", with what is best effort in a suite of its own) and swift-crypto's in `WatchwordCryptoTests` ("Primitive
+known answers"). Each vector names the RFC or the independent implementation it is from. Foundation's values,
+`Observation` and the system's sources have no suite of their own: the core's suites are what hold them, on both
+platforms.
 
 *Why these are on the list*: `NonceLedger`, the shared executor and `LockedValue` each live in `SecureMemory` for an
 unsafe or `@unchecked Sendable` construct, and cannot be injected without losing their guarantee; the system's
@@ -1393,7 +1391,7 @@ amendment of ADR 0001). The name check is the enforcement.
   | What the list's search finds | `ItemSearch.filter`, the one search |
   | How often a sharing screen looks for the other device, and when no more | `refreshWhileWaiting` over `WaitingScreen` |
   | Which locks clear the clipboard; that the two passwords of a new account match | `LockReason.clearsClipboard`; `AppScreenModel` |
-  | Whether a missing zone is a reset, where CloudKit does not say | `SyncStoreMarker.missing(_:saidReset:)` |
+  | Whether a missing zone is a reset, where CloudKit does not say | `SyncStoreMarker.unlessNeverCreated(_:absence:_:)` |
   | How much of an import's file is read | `ImportFile` |
 
   Kept where they are:
@@ -1408,7 +1406,7 @@ amendment of ADR 0001). The name check is the enforcement.
     in-memory transport). `SyncObjectCopies` states their one rule and each names it. Two compile on a Mac only, inside
     a coordinated read, and a slip in moving them would lose a change quietly.
   - *Name parsing in the file transports* is how a provider names copies; *the Keychain's replacing in place* is for
-    slice 5's contract to pin; *the clipboard's 60 seconds* and *the scanner's length bound* are one constant each,
+    slice 5b's contract to pin; *the clipboard's 60 seconds* and *the scanner's length bound* are one constant each,
     handed to the platform.
 
 #### D8.5 Thin ports
@@ -1442,7 +1440,11 @@ evaluated:
   pending deletion on its version and device, the in-memory store on the whole stamp, as the port says. Every caller
   names a deletion's stamp, so nothing could tell; `removesPending` ends it, and the port stays.
 - **`SharingStateStore`, `VerifiedContactStore`: already thin** (opaque blobs by key; every decision, signing and
-  re-verification is the core's). No change.
+  re-verification is the core's). No change. Their contracts hold them to just that: bytes back as given, an empty value
+  a value and not an absence, one entry changed at a time, and the vaults that have a ledger listed once each in the
+  order of their IDs' bytes.
+- **`DeviceLocalStore`, `SyncStoreMarker`: as thin.** Slice 5a's contracts found no difference between what is in memory
+  and what is in files; asking what "absent" may mean found a defect in the files (`02-architecture.md` §13.8).
 - The rule this gives: a port whose implementations repeat a decision, not just a storage operation, has that decision
   made a core function. The more of the stores' semantics the core holds, the smaller the common services get.
 
@@ -1680,14 +1682,18 @@ no reason for a compiler conditional (D8.1); check `Analyze (swift)` on each sli
        (D8.6 #2), white space trimmed by Foundation's tables (`02-architecture.md` §15), errors made of a Foundation
        type.
      - **4d-2. The audit** (built) of the services and `Apps/`, with what it moved and what it kept (D8.4).
-5. **Contracts, the emulated Keychain, the composition test and the primitives' conformance.** The remaining contracts
-   of D2 in `WatchwordTestSupport`, run where D2 says, with their `contract-runs.txt` entries; `EmulatedKeychain` in
-   `WatchwordLinuxServices`; `WatchwordKeychainContractTests` running the Keychain contract and the composition's smoke
-   path in the signed scheme (its driver under `Apps/`, its shared sources in `OUTSIDE_SOURCES`), and the
-   `.enabled(if:)` conditions gone; the composition's package test, its smoke path and its on-disk backup-exclusion
-   check, pointing at slice 4b's iOS manual case for the protection classes (D2); the "asks before creating" tests
-   slice 4b added to the consuming services' suites, replaced by those contracts' obligation; the primitives'
-   conformance suite (D8.2).
+5. **Contracts, the emulated Keychain, the composition test and the primitives' conformance**, in three pull requests:
+   - **5a. The stores' contracts and the primitives** (built). Contracts for `SharingStateStore`, `VerifiedContactStore`,
+     `DeviceLocalStore` and `SyncStoreMarker` in `WatchwordTestSupport`, with their `contract-runs.txt` entries; "asks
+     before creating" an obligation of every store that keeps files, in place of the tests slice 4b added for it; the
+     transports' contracts completed (of two writers of one name at once one wins, an object of exactly the limit is
+     read, starting a store again takes nothing away); the primitives' conformance suite (D8.2).
+   - **5b. The Keychain.** `EmulatedKeychain` in `WatchwordLinuxServices`; the contracts of `KeychainStore`,
+     `BiometricGate` and `DeviceKeyStore`, with their `contract-runs.txt` entries; `WatchwordKeychainContractTests`
+     running the Keychain contract in the signed scheme (its driver under `Apps/`, its shared sources in
+     `OUTSIDE_SOURCES`), and the `.enabled(if:)` conditions gone.
+   - **5c. The composition test.** The composition's package test, its smoke path (also in the signed scheme) and its
+     on-disk backup-exclusion check, pointing at slice 4b's iOS manual case for the protection classes (D2).
 
 ## Out of scope, recorded as follow-ups
 

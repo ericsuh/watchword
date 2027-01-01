@@ -238,7 +238,7 @@ not run on a device. One High finding (U1), fixed.
 | U4 | Medium | `changePassword` threw `locked` if a lock landed after the commit, so the UI said "your vault is unchanged" while only the new password worked: a lock-out by misinformation (F10.2). | **Fixed.** Success is reported once the commit lands. Test: `lockDuringPasswordChange`. |
 | U5 | Low | One global Lamport high-water mark: one record with a version near `UInt64.max` froze writes to every item. Only a vault-key holder can write one today; any shared-vault member from milestone 4. | **Fixed** (per vault). Quarantining implausible jumps is **tracked** for milestone 3, where versions arrive from other devices. |
 | U6 | Low | Permanent deletion and trash purge deleted unconditionally, so a restore interleaved at the store `await` was silently undone. Purge trusts the wall clock. | **Fixed** with `StoreChange.conditionalDeletions` (`versionConflict`). The clock is **accepted**: moving it needs the unlocked device, which can delete directly. |
-| U7 | Low | `deleteAccount` stopped at the first Keychain error, possibly leaving the Secret Key behind. | **Fixed.** Every item is attempted; leftovers are reported (`keychainCleanupIncomplete`). |
+| U7 | Low | `deleteAccount` stopped at the first Keychain error, possibly leaving the Secret Key behind. | **Fixed.** Every item is attempted; leftovers are reported (`accountCleanupIncomplete`). |
 | U8 | Low | Enrolling quick unlock writes two Keychain items non-atomically; a quick unlock between them fails and forgets the enrolment. | **Accepted**: denial of service only, recovered by re-enabling. |
 | U9 | Low | `EmergencyKit`'s default `description` printed the Secret Key; decrypted and encoded item JSON buffers were never wiped; password unlock has no attempt backoff. | Kit **fixed** (redacted description and mirror); buffers **fixed** (`ItemCodec` returns and wipes protected storage). Backoff **tracked** as an ADR candidate: offline guessing is bounded by 2SKD, online guessing needs the unlocked device. |
 | S1 | Medium | The store trusted any schema at `user_version = 1`. `trusted_schema = OFF` does not stop plain triggers: a planted `BEFORE DELETE … RAISE(IGNORE)` made deletions and `eraseAll` report success while erasing nothing, and an `AFTER INSERT` trigger turned a one-off rollback into a permanent one. | **Fixed.** On open, `sqlite_schema` must equal exactly what `migrate()` creates (tables, index, autoindex, verbatim SQL), else `unexpectedSchema`. Test: `plantedSchema`. |
@@ -1923,3 +1923,12 @@ least since the fifth, and only this round's claims about the fit made it matter
 was taken out of the prototype (about 500 lines of `Sources/WatchwordSync/Band*.swift`), and with it the retirement
 record and envelope kind 129: about a third of all the findings, and half of those rated Medium or worse, had lived
 there ("Deferred: retired-ID clean-up").
+
+## AB. Reviews of the ports' contracts (ADR 0012, slice 5a)
+
+What the reviews left as it is, and why. What they fixed is in `docs/02-architecture.md` §7.2, §7.3 and §13.8.
+
+| # | Severity | Finding | Status |
+|---|---|---|---|
+| AB1 | Low | Anyone who can write to a folder a file transport reads (A1) can end every listing of it, and so every sync, with one folder that cannot be looked into (`unavailable`, §7.3). | **Accepted** for the log engine. They could delete everything there as well, and the sync says that it stopped. Passing the folder over would be worse: everything under it would read as absent. The rule safe both ways lists the rest, returns the folders it could not see, and has the engine treat what is under them as unknown, never as absent; it comes with the band file transport (ADR 0011). |
+| AB2 | Low | `VaultSession.deleteAccount` erases the database, then this device's sealed records, then the Keychain's items. If the second never ends and the app is started again, the database holds no account: a new one can be made, and the old one's Secret Key stays in the Keychain with nothing saying so. | **Open**, as before slice 5a. An interrupted deletion leaves no record that it was under way, so nothing can finish it; that record is a change to the account's deletion, not to a port. |

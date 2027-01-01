@@ -41,6 +41,8 @@ public enum BandTransportContract {
         var found: [String] = []
         found += try await listingAndTokens(try await make())
         found += try await conditionalReplacement(try await make(), staleWrites: staleWrites)
+        found += try await expectsWhatIsThere(try await make(), staleWrites: staleWrites)
+        found += try await oneOfTwoReplacementsWins(try await make(), staleWrites: staleWrites)
         found += try await bounds(try await make())
         return found
     }
@@ -117,8 +119,60 @@ public enum BandTransportContract {
         return found
     }
 
+    /// A write naming a token where nothing is there any more is refused, and leaves nothing; a provider that cannot
+    /// tell takes it.
+    public static func expectsWhatIsThere(
+        _ transport: any BandTransport, staleWrites: StaleWrites
+    ) async throws -> [String] {
+        let other = BandLocation(vaultID: vault, device: deviceB, index: 0).name
+        let token = try await transport.put(other, contents: [1], expecting: nil)
+        do {
+            _ = try await transport.put(name, contents: [2], expecting: token)
+            if staleWrites == .refused { return ["a write expecting a band was taken where there is none"] }
+        } catch BandTransportError.changedSinceLastRead(name) where staleWrites == .refused {
+        }
+        let copies = try await transport.fetch(name, maximumLength: 100, maximumCopies: 4)?.copies
+        return copies == (staleWrites == .refused ? nil : [[2]])
+            ? [] : ["a write expecting a band where there is none left \(String(describing: copies))"]
+    }
+
+    /// Of two replacements over one token at once, one is taken and the other refused; a provider that keeps both holds
+    /// both as copies. Neither loses a write that was taken.
+    public static func oneOfTwoReplacementsWins(
+        _ transport: any BandTransport, staleWrites: StaleWrites
+    ) async throws -> [String] {
+        let token = try await transport.put(name, contents: [0], expecting: nil)
+        @Sendable func replaces(_ byte: UInt8) async -> Result<UInt8, any Error> {
+            do {
+                _ = try await transport.put(name, contents: [byte], expecting: token)
+                return .success(byte)
+            } catch {
+                return .failure(error)
+            }
+        }
+        async let first = replaces(1)
+        async let second = replaces(2)
+        let outcomes = await [first, second]
+        var found: [String] = []
+        let taken = outcomes.compactMap { try? $0.get() }
+        if taken.count != (staleWrites == .refused ? 1 : 2) {
+            found.append("\(taken.count) of two replacements at once were taken")
+        }
+        for case .failure(let error) in outcomes where error as? BandTransportError != .changedSinceLastRead(name) {
+            found.append("the replacement that lost threw \(error), not changedSinceLastRead")
+        }
+        let copies = try await transport.fetch(name, maximumLength: 100, maximumCopies: 4)?.copies ?? []
+        if Set(copies) != Set(taken.map { [$0] }) { found.append("the band is not what was taken: \(copies)") }
+        return found
+    }
+
+    /// A copy of exactly the limit is returned; one over it, or past the count, is counted.
     public static func bounds(_ transport: any BandTransport) async throws -> [String] {
-        _ = try await transport.put(name, contents: Array(repeating: 7, count: 101), expecting: nil)
+        let contents = [UInt8](repeating: 7, count: 101)
+        _ = try await transport.put(name, contents: contents, expecting: nil)
+        guard try await transport.fetch(name, maximumLength: 101, maximumCopies: 1)?.copies == [contents] else {
+            return ["a band of the limit was not returned whole"]
+        }
         let fetched = try await transport.fetch(name, maximumLength: 100, maximumCopies: 4)
         guard let fetched, fetched.copies.isEmpty, fetched.omitted == 1, fetched.oversized == 1 else {
             return ["a band over the limit was not counted as omitted and oversized: \(String(describing: fetched))"]

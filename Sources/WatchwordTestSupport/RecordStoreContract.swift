@@ -17,11 +17,13 @@ package enum RecordStoreContract {
         package let second: any RecordStore
         /// A handle that only reads, as the AutoFill extension has it (§10).
         package let reader: any RecordStore
+        package let files: CreatedFiles
 
-        package init(store: Store, second: any RecordStore, reader: any RecordStore) {
+        package init(store: Store, second: any RecordStore, reader: any RecordStore, files: CreatedFiles) {
             self.store = store
             self.second = second
             self.reader = reader
+            self.files = files
         }
     }
 
@@ -50,7 +52,14 @@ package enum RecordStoreContract {
         found += try await oneOfTwoWritersWins(try await make())
         found += try await readsTheAccountOfOneMoment(try await make())
         found += try await erasesEverything(try await make())
+        found += try await asksBeforeCreating(try await make())
         return found
+    }
+
+    /// Every file and directory was named to the file-attribute policy before it existed (ADR 0012, D1).
+    package static func asksBeforeCreating<Store: RecordStore>(_ subject: Subject<Store>) async throws -> [String] {
+        try await subject.store.commit(StoreChange(upserts: [StoreFixtures.record()]))
+        return try subject.files.violations()
     }
 
     /// A row reads back as it was given: under its ID and kind, which are its name together; listed under its vault and

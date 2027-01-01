@@ -36,3 +36,13 @@ any: exempt RecordStore ArmedRecordStore: a test double of a store whose next co
 any: run SyncStateStore InMemorySyncStateStore
 any: run SyncStateStore SQLiteSyncStateStore
 any: exempt SyncStateStore AuthenticatedSyncState: a decorator of a store that runs; it signs what it saves and gives back no state or deletion the session did not sign
+any: run SharingStateStore InMemorySharingStateStore
+any: run SharingStateStore SQLiteSharingStore
+any: run VerifiedContactStore InMemoryVerifiedContactStore
+any: run VerifiedContactStore SQLiteSharingStore
+any: run DeviceLocalStore InMemoryDeviceLocalStore
+any: run DeviceLocalStore FileDeviceLocalStore
+any: exempt DeviceLocalStore UnreliableLocalStore: a test double of a store whose writes and erasure a test makes fail
+any: run SyncStoreMarker InMemorySyncStoreMarker
+any: run SyncStoreMarker FileSyncStoreMarker
+any: exempt SyncStoreMarker HeldSyncStoreMarker: a test double that runs a test's step before the first answer of the marker it wraps

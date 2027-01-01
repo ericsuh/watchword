@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import WatchwordCommonServices
+import WatchwordCommonServicesTestSupport
 import WatchwordLinuxServices
 import WatchwordStore
 import WatchwordSync
@@ -14,7 +15,7 @@ struct SyncStateStoreContractTests {
     func inMemory() async throws {
         let found = try await SyncStateStoreContract.violations {
             let store = InMemorySyncStateStore()
-            return .init(store: store, second: store, maximumPerDigest: nil)
+            return .init(store: store, second: store, maximumPerDigest: nil, files: .inMemory)
         }
         #expect(found == [])
     }
@@ -22,11 +23,12 @@ struct SyncStateStoreContractTests {
     @Test("the database meets the contract, across connections")
     func sqlite() async throws {
         let found = try await SyncStateStoreContract.violations {
-            let url = StateStoreFixtures.temporaryURL()
+            let directory = try AuditedDirectory(for: .vault, over: NoFileAttributePolicy(), database: "sync.sqlite")
+            let url = directory.root.appendingPathComponent("Library/Watchword/sync.sqlite")
             return .init(
-                store: try SQLiteSyncStateStore(url: url, attributes: NoFileAttributePolicy()),
-                second: try SQLiteSyncStateStore(url: url, attributes: NoFileAttributePolicy()),
-                maximumPerDigest: 16)
+                store: try SQLiteSyncStateStore(url: url, attributes: directory.policy),
+                second: try SQLiteSyncStateStore(url: url, attributes: directory.policy),
+                maximumPerDigest: 16, files: directory.files)
         }
         #expect(found == [])
     }
@@ -44,7 +46,8 @@ struct SyncStateStoreContractTests {
             let base = InMemorySyncStateStore()
             return .init(
                 store: BrokenSyncStateStore(flaw: flaw, base: base),
-                second: BrokenSyncStateStore(flaw: flaw, base: base), maximumPerDigest: 16)
+                second: BrokenSyncStateStore(flaw: flaw, base: base), maximumPerDigest: 16,
+                files: flaw == .createsUnannounced ? try .unannounced() : .inMemory)
         }
     }
 }
@@ -140,7 +143,7 @@ struct DeletionRecordingStoreTests {
             func store() -> DeletionRecordingStore {
                 DeletionRecordingStore(base: base, syncState: state, deviceID: SyncFixtures.deviceA)
             }
-            return .init(store: store(), second: store(), reader: ReadOnlyRecordStore(base))
+            return .init(store: store(), second: store(), reader: ReadOnlyRecordStore(base), files: .inMemory)
         }
         #expect(found == [])
     }
@@ -199,6 +202,7 @@ actor BrokenSyncStateStore: SyncStateStore {
         case recordsOverWhatItRemembers = "a deletion replaced a later one that another handle recorded"
         case removesWhatItRemembers = "a removal took a later deletion that another handle recorded"
         case leavesTheStash = "an erase left the stash"
+        case createsUnannounced = "file existed before it was announced for vault"
     }
 
     private let flaw: Flaw?

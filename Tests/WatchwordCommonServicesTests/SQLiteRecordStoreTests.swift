@@ -20,8 +20,8 @@ extension StoreFixtures {
 
 @Suite("SQLite record store")
 struct SQLiteRecordStoreTests {
-    @Test("asks before creating: its directory is protected before the database exists")
-    func asksBeforeCreating() throws {
+    @Test("its directory is protected before the database exists, and its files before it is used")
+    func protectsItsFiles() throws {
         try AttributeFixtures.checkDatabase(named: "Watchword.sqlite") {
             try SQLiteRecordStore(url: $0, attributes: $1)
         }

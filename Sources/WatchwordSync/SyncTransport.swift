@@ -100,7 +100,8 @@ public protocol SyncTransport: Sendable {
     /// Starts a store again that was reset (`storeReset`): the one call that may recreate a store this device has
     /// seen and then found missing. Called only on the person's confirmed decision to upload again
     /// (`VaultSession.reuploadAfterStoreReset`, docs/02-architecture.md §7.10), never by a sync. It uploads nothing
-    /// itself. The default does nothing: most transports have no store to recreate.
+    /// itself, and over a store that is there it takes nothing away. The default does nothing: most transports have no
+    /// store to recreate.
     func startStoreAgain() async throws
 }
 

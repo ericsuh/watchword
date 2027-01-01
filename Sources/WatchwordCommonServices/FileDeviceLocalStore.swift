@@ -40,6 +40,10 @@ public enum DeviceLocalFileError: Error, Equatable, Sendable {
 ///   in the store directory's place without touching what it points to. The directory is owner-only (0700), set again
 ///   before every write in case something widened it.
 ///
+/// - **Absent only when the file system says so.** A record or a directory that cannot be looked at (a path refused, an
+///   I/O error) is an error, never a record that is not there: a deletion that could not look does not report success,
+///   and `FileSyncStoreMarker` counts a store it could not look for as seen.
+///
 /// A link swapped in between the checks and the read is not caught (Foundation offers no `O_NOFOLLOW` open, as in
 /// `FileSyncTransport`); the read is still capped and what it returns is still opened under the key or ignored.
 ///
@@ -94,7 +98,7 @@ public struct FileDeviceLocalStore: DeviceLocalStore {
         case .present: break
         }
         let url = fileURL(for: name)
-        switch try Self.kind(of: url) {
+        switch try FileItemKind(at: url) {
         case .missing: return nil
         case .file: break
         case .directory, .other: throw DeviceLocalFileError.notARegularFile(name)
@@ -114,7 +118,7 @@ public struct FileDeviceLocalStore: DeviceLocalStore {
         try prepareDirectory()
         let url = fileURL(for: name)
         // A directory planted under the name would make the move fail anyway; say why.
-        if try Self.kind(of: url) == .directory { throw DeviceLocalFileError.notARegularFile(name) }
+        if try FileItemKind(at: url) == .directory { throw DeviceLocalFileError.notARegularFile(name) }
         let temporary = directory.appendingPathComponent(".tmp-\(UUID().uuidString)", isDirectory: false)
         // The record is announced as well: it is the temporary file, moved, and is created with the same options.
         _ = attributes.creationOptions(for: url, purpose: .deviceLocal)
@@ -123,7 +127,7 @@ public struct FileDeviceLocalStore: DeviceLocalStore {
         defer { try? FileManager.default.removeItem(at: temporary) }
         // Before the move, which keeps it: the record is never there without it.
         try attributes.apply(to: temporary, purpose: .deviceLocal)
-        if try Self.kind(of: url) != .missing { try FileManager.default.removeItem(at: url) }
+        if try FileItemKind(at: url) != .missing { try FileManager.default.removeItem(at: url) }
         try FileManager.default.moveItem(at: temporary, to: url)
     }
 
@@ -132,7 +136,7 @@ public struct FileDeviceLocalStore: DeviceLocalStore {
         for name in names {
             let url = fileURL(for: name)
             // Whatever is under the name goes, a planted link included (the link, never its target).
-            if try Self.kind(of: url) != .missing { try FileManager.default.removeItem(at: url) }
+            if try FileItemKind(at: url) != .missing { try FileManager.default.removeItem(at: url) }
         }
     }
 
@@ -141,7 +145,7 @@ public struct FileDeviceLocalStore: DeviceLocalStore {
     public func deleteAll() async throws {
         // A link above the directory: nothing of the store's is there to remove, and nothing is removed through it.
         guard try pathState(includingDirectory: false) != .replaced else { return }
-        if try Self.kind(of: directory) != .missing { try FileManager.default.removeItem(at: directory) }
+        if try FileItemKind(at: directory) != .missing { try FileManager.default.removeItem(at: directory) }
     }
 
     // MARK: - Directory
@@ -153,12 +157,16 @@ public struct FileDeviceLocalStore: DeviceLocalStore {
     /// Whether every component from `ancestor` to the store's directory is a real directory (`present`), the path
     /// stops at one that does not exist yet (`missing`), or something else stands on it (`replaced`).
     func pathState(includingDirectory: Bool = true) throws -> PathState {
-        guard try Self.kind(of: ancestor) == .directory else { return .missing }
+        switch try FileItemKind(at: ancestor) {
+        case .directory: break
+        case .missing: return .missing
+        case .file, .other: return .replaced
+        }
         var url = ancestor
         let checked = includingDirectory ? components : Array(components.dropLast())
         for component in checked {
             url.appendPathComponent(component, isDirectory: true)
-            switch try Self.kind(of: url) {
+            switch try FileItemKind(at: url) {
             case .directory: continue
             case .missing: return .missing
             case .file, .other: return .replaced
@@ -174,14 +182,14 @@ public struct FileDeviceLocalStore: DeviceLocalStore {
     /// never passed to `apply`**: they hold the vault's database, which belongs in a backup.
     private func prepareDirectory() throws {
         // The ancestor is trusted (the App Group container, or a test's temporary directory): created if missing.
-        if try Self.kind(of: ancestor) == .missing {
+        if try FileItemKind(at: ancestor) == .missing {
             try attributes.createDirectories(to: ancestor, purpose: .deviceLocal)
         }
         var url = ancestor
         for (index, component) in components.enumerated() {
             url.appendPathComponent(component, isDirectory: true)
             let isStore = index == components.count - 1
-            switch try Self.kind(of: url) {
+            switch try FileItemKind(at: url) {
             case .directory:
                 break
             case .missing:
@@ -189,7 +197,7 @@ public struct FileDeviceLocalStore: DeviceLocalStore {
                 if isStore { creation[.posixPermissions] = Self.ownerOnly }
                 try FileManager.default.createDirectory(
                     at: url, withIntermediateDirectories: false, attributes: creation)
-                guard try Self.kind(of: url) == .directory else { throw DeviceLocalFileError.directoryReplaced }
+                guard try FileItemKind(at: url) == .directory else { throw DeviceLocalFileError.directoryReplaced }
             case .file, .other:
                 throw DeviceLocalFileError.directoryReplaced
             }
@@ -199,21 +207,4 @@ public struct FileDeviceLocalStore: DeviceLocalStore {
     }
 
     private static var ownerOnly: NSNumber { NSNumber(value: 0o700) }
-
-    enum ItemKind {
-        case missing, file, directory, other
-    }
-
-    /// What is at `url`, without following a symbolic link in its last component (`attributesOfItem` does not
-    /// traverse one).
-    static func kind(of url: URL) throws -> ItemKind {
-        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path) else {
-            return FileManager.default.fileExists(atPath: url.path) ? .other : .missing
-        }
-        switch attributes[.type] as? FileAttributeType {
-        case .typeRegular?: return .file
-        case .typeDirectory?: return .directory
-        default: return .other
-        }
-    }
 }

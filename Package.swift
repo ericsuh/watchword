@@ -206,6 +206,7 @@ let package = Package(
             dependencies: [
                 "WatchwordStore", "WatchwordCommonServices", "WatchwordLinuxServices", "WatchwordEnvelope",
                 "WatchwordTestSupport",
+                "WatchwordCommonServicesTestSupport",
             ]
         ),
         .testTarget(
@@ -213,6 +214,7 @@ let package = Package(
             dependencies: [
                 "WatchwordSync", "WatchwordModel", "WatchwordStore", "WatchwordEnvelope", "WatchwordKit",
                 "WatchwordCommonServices", "WatchwordLinuxServices", "SecureMemory", "WatchwordTestSupport",
+                "WatchwordCommonServicesTestSupport",
             ]
         ),
         .testTarget(
@@ -222,6 +224,7 @@ let package = Package(
                 "WatchwordEnvelope", "WatchwordSync", "WatchwordSharing", "SecureMemory", "WatchwordTestSupport",
                 "WatchwordAutoFill", "WatchwordHygiene", "WatchwordInterchange", "WatchwordPresentation",
                 "WatchwordCommonServices", "WatchwordLinuxServices",
+                "WatchwordCommonServicesTestSupport",
             ]
         ),
         .testTarget(
@@ -242,6 +245,7 @@ let package = Package(
             dependencies: [
                 "WatchwordSharing", "WatchwordCrypto", "WatchwordEnvelope", "SecureMemory", "WatchwordTestSupport",
                 crypto,
+                "WatchwordCommonServices", "WatchwordCommonServicesTestSupport", "WatchwordLinuxServices",
             ]
         ),
         .testTarget(

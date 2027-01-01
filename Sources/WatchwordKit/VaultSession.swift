@@ -1694,7 +1694,9 @@ public actor VaultSession: SharesExecutor {
         try? await refreshQuickUnlock(after: await clock.now(), account: updated)
     }
 
-    /// Erases the local store and every Keychain item after checking the password (PRD F10.3, local part). It locks,
+    /// Erases the local store, this device's sealed records and every Keychain item after checking the password (PRD
+    /// F10.3, local part), and says so if some stayed (`accountCleanupIncomplete`). The sharing store and the memory of
+    /// which sync stores exist stay, and nothing says so yet (docs/02-architecture.md §13.8). It locks,
     /// and reports no `LockReason`: the screen that calls it must clear the clipboard as at a lock the person asked for
     /// (docs/02-architecture.md §10).
     public func deleteAccount(password: String) async throws {
@@ -1708,10 +1710,16 @@ public actor VaultSession: SharesExecutor {
         ).zeroise()
         lock()
         try await writer(for: record).eraseAll()
-        try? await eraseHygieneRecords()
+        // Everything is attempted even if one part fails, so an error cannot leave the Secret Key behind just because
+        // an earlier deletion threw; anything left over is reported.
+        var deviceRecordsLeft = false
+        do {
+            try await eraseHygieneRecords()
+        } catch {
+            deviceRecordsLeft = true
+        }
+        // Only now: until it is forgotten no other account can be created, whose records the erasure would take.
         account = nil
-        // Every item is attempted even if one fails, so a Keychain error cannot leave the Secret Key behind just
-        // because an earlier deletion threw; anything left over is reported.
         registryView = nil
         var leftovers: [KeychainItem] = []
         do {
@@ -1726,7 +1734,10 @@ public actor VaultSession: SharesExecutor {
                 leftovers.append(item)
             }
         }
-        if !leftovers.isEmpty { throw VaultError.keychainCleanupIncomplete(leftovers.count) }
+        if !leftovers.isEmpty || deviceRecordsLeft {
+            throw VaultError.accountCleanupIncomplete(
+                keychainItems: leftovers.count, deviceRecords: deviceRecordsLeft)
+        }
     }
 
     func storedSecretKey(accountID: UUID) async throws -> SecretKey {

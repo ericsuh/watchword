@@ -160,6 +160,13 @@ public enum ErrorWording {
             return "These codes were changed on two devices at the same time. Choose which to keep, then mark the code."
         case .itemIsTrashed:
             return "Restore the item from the Trash first."
+        case .accountCleanupIncomplete(let keychainItems, let deviceRecords):
+            let left = [
+                keychainItems > 0 ? "keys of it in the Keychain" : nil,
+                deviceRecords ? "encrypted records of its password checks" : nil,
+            ].compactMap { $0 }
+            return "Your account was erased from this device, but Watchword could not remove "
+                + left.joined(separator: ", and ") + "."
         case .syncNotConfigured:
             return "Sync between your devices is not available in this version yet."
         case .hygieneNotConfigured:

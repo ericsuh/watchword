@@ -10,7 +10,7 @@ import WatchwordSharing
 /// Production: `SQLiteSharingStore`, a database of its own beside the record store. Tests: `InMemorySharingStateStore`.
 public protocol SharingStateStore: Sendable {
     /// Every vault this device holds a membership ledger for, including those its account was removed from or left
-    /// (a device keeps that ledger, review finding S26).
+    /// (a device keeps that ledger, review finding S26), each once, in the order of the IDs' bytes.
     func sharedVaultIDs() async throws -> [UUID]
     func value(_ key: SharingStateKey, vaultID: UUID) async throws -> [UInt8]?
     /// Stores `value`, or removes the entry when it is `nil`.

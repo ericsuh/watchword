@@ -11,8 +11,8 @@ import WatchwordTestSupport
 
 @Suite("SQLite sync state store")
 struct SQLiteSyncStateStoreTests {
-    @Test("asks before creating: its directory is protected before the database exists")
-    func asksBeforeCreating() throws {
+    @Test("its directory is protected before the database exists, and its files before it is used")
+    func protectsItsFiles() throws {
         try AttributeFixtures.checkDatabase(named: "sync.sqlite") { try SQLiteSyncStateStore(url: $0, attributes: $1) }
     }
 

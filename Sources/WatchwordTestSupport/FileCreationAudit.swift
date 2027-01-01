@@ -23,6 +23,10 @@ public struct FileAnnouncement: Sendable, Hashable {
     static func comparable(_ path: String) -> String {
         path.hasPrefix("/private/var/") ? String(path.dropFirst("/private".count)) : path
     }
+
+    static func isDirectory(_ path: String) throws -> Bool {
+        try FileManager.default.attributesOfItem(atPath: path)[.type] as? FileAttributeType == .typeDirectory
+    }
 }
 
 /// What a service told its file-attribute policy, for "asks before creating" (ADR 0012, D1): **every file and directory a
@@ -53,7 +57,7 @@ extension FileCreationAudit {
         if created.isEmpty { found.append("nothing was created under \(root.path)") }
         for name in created {
             let path = FileAnnouncement.comparable(root.appendingPathComponent(name).path)
-            let expected = try Self.isDirectory(path) ? directories ?? purpose : purpose
+            let expected = try FileAnnouncement.isDirectory(path) ? directories ?? purpose : purpose
             let own = announcements.filter { $0.path == path && $0.purpose == expected }
             if own.contains(where: { !$0.wasThere }) { continue }
             let file = (path as NSString).lastPathComponent
@@ -72,8 +76,69 @@ extension FileCreationAudit {
         }
         return found
     }
+}
 
-    private static func isDirectory(_ path: String) throws -> Bool {
-        try FileManager.default.attributesOfItem(atPath: path)[.type] as? FileAttributeType == .typeDirectory
+/// Where the storage of a contract's subject keeps its files, for the contract's `asksBeforeCreating`. A run always says
+/// which: there is no default.
+package enum CreatedFiles: Sendable {
+    /// In memory: it creates none.
+    case inMemory
+    /// Everything under the directory was created by the service, for the purpose. `database` is as in
+    /// `FileCreationAudit.violations`.
+    case under(URL, audit: any FileCreationAudit, purpose: String, database: String?)
+
+    /// A file that was never announced, for a test that a contract asks.
+    package static func unannounced() throws -> CreatedFiles {
+        struct Silent: FileCreationAudit {
+            var announcements: [FileAnnouncement] { [] }
+        }
+        let root = try newDirectory()
+        try Data([1]).write(to: root.appendingPathComponent("file"))
+        return .under(root, audit: Silent(), purpose: "vault", database: nil)
+    }
+
+    /// An empty directory for a service to create its files under.
+    package static func newDirectory() throws -> URL {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("watchword-created-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        return root
+    }
+
+    /// Files announced once, before they were created, and never again.
+    package static func announcedOnce() throws -> CreatedFiles {
+        struct Single: FileCreationAudit {
+            let announcements: [FileAnnouncement]
+        }
+        let root = try newDirectory()
+        let file = root.appendingPathComponent("file")
+        let announcement = FileAnnouncement(of: file, purpose: "vault")
+        try Data([1]).write(to: file)
+        return .under(root, audit: Single(announcements: [announcement]), purpose: "vault", database: nil)
+    }
+
+    /// What `write` wrote over without announcing it again, where it writes over every file there is: a file written
+    /// over is a new one, with attributes of its own. A database's files are not written over.
+    func violations(replacing write: () async throws -> Void) async throws -> [String] {
+        guard case .under(let root, let audit, let purpose, nil) = self else {
+            try await write()
+            return []
+        }
+        let before = audit.announcements.count
+        try await write()
+        let announced = Set(audit.announcements.dropFirst(before).filter { $0.purpose == purpose }.map(\.path))
+        return try FileManager.default.subpathsOfDirectory(atPath: root.path).sorted().filter { name in
+            let path = root.appendingPathComponent(name).path
+            return try !FileAnnouncement.isDirectory(path) && !announced.contains(FileAnnouncement.comparable(path))
+        }.map { "\($0) was written over without being announced again for \(purpose)" }
+    }
+
+    /// What was created without being announced first. Ask once the service has written.
+    func violations() throws -> [String] {
+        switch self {
+        case .inMemory: []
+        case .under(let root, let audit, let purpose, let database):
+            try audit.violations(under: root, purpose: purpose, database: database)
+        }
     }
 }

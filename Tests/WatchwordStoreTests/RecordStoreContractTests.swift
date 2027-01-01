@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import WatchwordCommonServices
+import WatchwordCommonServicesTestSupport
 import WatchwordEnvelope
 import WatchwordLinuxServices
 import WatchwordStore
@@ -14,7 +15,7 @@ struct RecordStoreContractTests {
     func inMemory() async throws {
         let found = try await RecordStoreContract.violations {
             let store = InMemoryRecordStore()
-            return .init(store: store, second: store, reader: ReadOnlyRecordStore(store))
+            return .init(store: store, second: store, reader: ReadOnlyRecordStore(store), files: .inMemory)
         }
         #expect(found == [])
     }
@@ -23,11 +24,14 @@ struct RecordStoreContractTests {
     @Test("the database meets the contract, across connections")
     func sqlite() async throws {
         let found = try await RecordStoreContract.violations {
-            let url = StoreFixtures.temporaryDatabaseURL()
+            let directory = try AuditedDirectory(
+                for: .vault, over: NoFileAttributePolicy(), database: "Watchword.sqlite")
+            let url = directory.root.appendingPathComponent("Library/Watchword/Watchword.sqlite")
             return .init(
-                store: try SQLiteRecordStore(url: url, attributes: NoFileAttributePolicy()),
-                second: try SQLiteRecordStore(url: url, attributes: NoFileAttributePolicy()),
-                reader: try SQLiteRecordStore(readingExisting: url))
+                store: try SQLiteRecordStore(url: url, attributes: directory.policy),
+                second: try SQLiteRecordStore(url: url, attributes: directory.policy),
+                reader: try SQLiteRecordStore(readingExisting: url),
+                files: directory.files)
         }
         #expect(found == [])
     }
@@ -46,7 +50,8 @@ struct RecordStoreContractTests {
             return .init(
                 store: BrokenRecordStore(flaw: flaw, storage: storage),
                 second: BrokenRecordStore(flaw: flaw, storage: storage),
-                reader: BrokenRecordStore(flaw: flaw, storage: storage))
+                reader: BrokenRecordStore(flaw: flaw, storage: storage),
+                files: flaw == .createsUnannounced ? try .unannounced() : .inMemory)
         }
     }
 }
@@ -80,6 +85,7 @@ actor BrokenRecordStore: RecordStore {
         case readsTheMigrationOfAnotherMoment = "an account was read with the migration of another moment"
         case remembersWhatItRead = ", by another handle"
         case erasesTheRowsOnly = "the account is not what it should be after an erase"
+        case createsUnannounced = "file existed before it was announced for vault"
     }
 
     /// What is stored, and the rows and the migration as they were before the last change. A flaw that shows between

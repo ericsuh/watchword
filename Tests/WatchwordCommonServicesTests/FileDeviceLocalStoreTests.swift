@@ -7,8 +7,8 @@ import WatchwordKit
 import WatchwordLinuxServices
 import WatchwordTestSupport
 
-/// The file adapter of the `DeviceLocalStore` port (docs/02-architecture.md §13.8), against the same expectations the
-/// session has of `InMemoryDeviceLocalStore`, and what it asks of its `FileAttributePolicy`. The backup flag itself is read
+/// The file adapter of the `DeviceLocalStore` port (docs/02-architecture.md §13.8), beyond the port's contract
+/// (`DeviceLocalStoreContractTests`): what it leaves in its directory and refuses on its path, and what it asks of its `FileAttributePolicy`. The backup flag itself is read
 /// back by `AppleFileAttributePolicyTests`.
 @Suite("Device-local file store")
 struct FileDeviceLocalStoreTests {
@@ -18,31 +18,36 @@ struct FileDeviceLocalStoreTests {
             .appendingPathComponent("DeviceLocal", isDirectory: true)
     }
 
-    @Test("records round-trip, are replaced whole, and absence reads as nothing")
-    func roundTrip() async throws {
-        let store = FileDeviceLocalStore(directory: Self.temporaryDirectory(), attributes: NoFileAttributePolicy())
-        let name = UUID()
-        #expect(try await store.read(name) == nil)
-        try await store.write([1, 2, 3], as: name)
-        #expect(try await store.read(name) == [1, 2, 3])
-        try await store.write([4], as: name)
-        #expect(try await store.read(name) == [4])
-        try await store.write([], as: name)
-        #expect(try await store.read(name) == [])
+    /// A name past the file system's limit is one that nobody can look under, whoever runs the test. It is above the
+    /// store's directory, then that directory's own.
+    @Test(
+        "a store that could not look says so: it reads no absence, and reports no deletion",
+        arguments: [[unseeable, "DeviceLocal"], ["Watchword", unseeable]])
+    func couldNotLook(_ components: [String]) async throws {
+        let root = try AttributeFixtures.root()
+        try FileManager.default.createDirectory(
+            at: root.appendingPathComponent("Watchword"), withIntermediateDirectories: true)
+        let store = FileDeviceLocalStore(ancestor: root, components: components, attributes: NoFileAttributePolicy())
+        await #expect(throws: CocoaError.self) { try await store.read(UUID()) }
+        await #expect(throws: CocoaError.self) { try await store.write([1], as: UUID()) }
+        await #expect(throws: CocoaError.self) { try await store.delete([UUID()]) }
+        await #expect(throws: CocoaError.self) { try await store.deleteAll() }
     }
 
-    @Test("delete removes the named records only, and tolerates absence")
-    func deletion() async throws {
-        let store = FileDeviceLocalStore(directory: Self.temporaryDirectory(), attributes: NoFileAttributePolicy())
-        let (a, b) = (UUID(), UUID())
-        try await store.write([1], as: a)
-        try await store.write([2], as: b)
-        try await store.delete([a, UUID()])
-        #expect(try await store.read(a) == nil)
-        #expect(try await store.read(b) == [2])
+    private static let unseeable = String(repeating: "a", count: 300)
+
+    @Test("a file where the ancestor was is refused, not read as a store with nothing in it")
+    func ancestorReplaced() async throws {
+        let ancestor = try AttributeFixtures.root().appendingPathComponent("Container")
+        try Data([1]).write(to: ancestor)
+        let store = FileDeviceLocalStore(
+            ancestor: ancestor, components: ["DeviceLocal"], attributes: NoFileAttributePolicy())
+        await #expect(throws: DeviceLocalFileError.directoryReplaced) { try await store.read(UUID()) }
+        try await store.deleteAll()
+        #expect(try Data(contentsOf: ancestor) == Data([1]), "nothing of the store's is there to remove")
     }
 
-    @Test("deleteAll removes the directory and everything in it; the store works again afterwards")
+    @Test("deleteAll removes the directory and everything in it")
     func deleteAll() async throws {
         let directory = Self.temporaryDirectory()
         let store = FileDeviceLocalStore(directory: directory, attributes: NoFileAttributePolicy())
@@ -50,10 +55,6 @@ struct FileDeviceLocalStoreTests {
         try Data([9]).write(to: directory.appendingPathComponent("stray.txt"))
         try await store.deleteAll()
         #expect(!FileManager.default.fileExists(atPath: directory.path))
-        try await store.deleteAll()
-        let name = UUID()
-        try await store.write([5], as: name)
-        #expect(try await store.read(name) == [5])
     }
 
     @Test("writes are atomic: nothing but the records is left in the directory")
@@ -115,8 +116,8 @@ struct FileDeviceLocalStoreTests {
     /// Each call to the policy, in order (`-`: not there yet; `+`: there). A directory above the store's own is created
     /// with the answer and never passed to `apply`, which would take the vault's database out of backups; and a record
     /// has its attributes under its temporary name, so it is never without them under its own.
-    @Test("asks before creating: every directory, the temporary file and the record")
-    func asksBeforeCreating() async throws {
+    @Test("each path is named to the policy in order: every directory, the record, its temporary file")
+    func namesEachPath() async throws {
         let root = try AttributeFixtures.root()
         let policy = RecordingFileAttributePolicy(over: NoFileAttributePolicy())
         let store = FileDeviceLocalStore(
@@ -125,14 +126,12 @@ struct FileDeviceLocalStoreTests {
         let name = UUID()
         let record = name.uuidString + ".wwl"
         try await store.write([1], as: name)
-        #expect(try policy.violations(under: root, purpose: "deviceLocal") == [])
         let names = AttributeFixtures.names(of: policy).map { $0.hasPrefix(".tmp-") ? "temporary\($0.suffix(1))" : $0 }
         #expect(
             names == [
                 "Container-", "Watchword-", "DeviceLocal-", "DeviceLocal+", record + "-", "temporary-", "temporary+",
             ])
         try await store.write([2], as: name)
-        #expect(try policy.violations(under: root, purpose: "deviceLocal") == [])
         #expect(
             AttributeFixtures.names(of: policy).dropFirst(names.count).first == "DeviceLocal+",
             "an existing directory is given its attributes again")
