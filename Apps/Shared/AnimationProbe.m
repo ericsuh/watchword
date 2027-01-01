@@ -27,7 +27,7 @@ static void say(NSString *format, ...) {
 }
 
 // XCTest's own count of the app's animations: each start, stop and end it is told of, by whom, and what it answers.
-#define EVENTS 64
+#define EVENTS 128
 static struct { double at; char kind; int balance; void *frames[14]; int depth; } events[EVENTS];
 static int eventCount, balance;
 static os_unfair_lock eventLock = OS_UNFAIR_LOCK_INIT;
