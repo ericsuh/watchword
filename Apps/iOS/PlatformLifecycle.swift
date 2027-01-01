@@ -61,6 +61,17 @@ extension PlatformLifecycle {
     }
 }
 
+#if DEBUG
+    extension PlatformLifecycle {
+        /// An app under UI test does not animate. XCTest waits before and after every step until it has been told of
+        /// as many animations ending as starting, and an end it misses costs its whole minute at each step that
+        /// follows. Tests have ended at their time limit in such waits (docs/04-test-plan.md §5, "the app does not
+        /// animate"). The macOS tests run most of the same screens animated.
+        @MainActor
+        static func stopAnimating() { UIView.setAnimationsEnabled(false) }
+    }
+#endif
+
 @MainActor
 private enum PrivacyShield {
     static var window: UIWindow?
