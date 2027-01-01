@@ -139,6 +139,7 @@ run_tests() { # run_tests <action> <scheme> <destination> <result bundle name> <
     # The whole output beside the bundle too, for app:diagnose (the tests' STEP lines are in it) and flaky-tests.py.
     xcodebuild "$action" "${args[@]}" "${package_arguments[@]}" "$@" 2>&1 | tee "$results/$name.log" || status=$?
     stop_recorder
+    warn_of_second_touches "$name"
   else
     xcodebuild "$action" "${args[@]}" "${package_arguments[@]}" "$@" || status=$?
   fi
@@ -149,6 +150,18 @@ run_tests() { # run_tests <action> <scheme> <destination> <result bundle name> <
   # said to be one in a plain line, not called a flaky-test problem; a run that passed must still be read.
   if [ "$retrying" = true ]; then report_flaky "$name" "$status" || status=1; fi
   return "$status"
+}
+
+# warn_of_second_touches <name>: a UI test touched a switch again because the app had not acted on the first touch
+# (`toggleOn`; issue #34, docs/04-test-plan.md §5). It goes round a fault that is not explained, so that it is seen
+# although the test passed. Only the count is printed here: the log's own lines name the switches.
+warn_of_second_touches() {
+  local count
+  count=$(grep -a -c 'UI-test note: .* touched once more (issue #34)' "$results/$1.log") || true
+  if [ "${count:-0}" -gt 0 ]; then
+    echo "::warning title=Switch touched twice::$1: $count time(s) a switch still read off ten seconds after a touch" \
+      "and was touched again (issue #34). Search this log for \"touched once more\"."
+  fi
 }
 
 # save_test_tree <name>: the bundle's test tree as xcresulttool prints it, unaltered, in <results>/<name>.tests.json,
