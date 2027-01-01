@@ -354,7 +354,8 @@ with password re-entry, import of 1PUX/CSV fixtures.
     whether the run passes or fails, when it began and how long it was, the last line before it, what the app and the
     Mac were doing, and from 60 s on the app's stacks. The recorder (`mise-tasks/app/stall-recorder.py`, which
     `app:test` runs beside the iOS tests wherever it keeps their output) only observes: it never decides a run's status
-    nor writes to its log. Its `sample`, below, can slow the tests while it runs.
+    nor writes to its log, and the task's ending it, by force included, adds no line to the output. Its `sample`, below,
+    can slow the tests while it runs.
     A pause is xcodebuild's output not growing, looked at once a second (one `stat`). A line that XCUITest prints while
     the app still does not answer, every 31 s or so while it repeats a query, therefore ends one pause and begins the
     next: the 329 seconds above are two, of 60 and 269, and a stall made only of such short pauses leaves no stacks. At

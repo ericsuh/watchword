@@ -554,6 +554,21 @@ class TaskTests(AppTaskTestCase):
         result = self.run_task()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual((self.read("went-on"), result.stdout.count("(shown)\n")), ("gone\n", 1))
+        self.assertEqual(result.stderr, "", "the shell reported the job it had given up on")
+
+    def test_a_death_the_shell_knows_of_and_has_not_reported_is_never_reported(self):
+        """Its list of running jobs can lack the recorder before it has said that the recorder was killed. Here the
+        recorder is only unlisted then, and dies just before the task's next program."""
+        with open(self.path("bash-env"), "a", encoding="utf-8") as handle:
+            handle.write('jobs() { [ -e "$STUB_SCRATCH/unlisted" ] || builtin jobs "$@"; }\n'
+                         'kill() { if [ "$1" != -KILL ]; then builtin kill "$@"; return; fi\n'
+                         'held="$3"; : > "$STUB_SCRATCH/unlisted"\n'
+                         'python3() { unset -f python3; builtin kill -KILL -- "$held"; command python3 "$@"; }; }\n')
+        self.edit("mise-tasks/app/test", "SECONDS + 10)", "SECONDS + 0)")
+        self.stand_in(HANGS)
+        result = self.run_task()
+        self.assertEqual((result.returncode, result.stderr), (0, ""), result.stdout)
+        self.assertTrue(os.path.exists(self.path("unlisted")), "it was not killed: nothing is tested")
 
     def test_it_is_ended_whatever_fails_or_hangs_there(self):
         """With no `grep` for reading the shell's list of jobs; and before it has a process group of its own,
