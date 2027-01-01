@@ -43,7 +43,7 @@ struct SharingCodeSessionTests {
 
         let sent = try await owner.session.inviteThroughSharingCode(to: vaultID, as: .readWrite, checked: accepted)
         await #expect(throws: SharingError.invitationAlreadyCompleted, "one invitation per session") {
-            _ = try await owner.session.inviteThroughSharingCode(to: vaultID, as: .readOnly, checked: accepted)
+            _ = try await owner.session.inviteThroughSharingCode(to: vaultID, as: .readWrite, checked: accepted)
         }
         try await owner.session.sync()
         let received = try #require(try await invitee.session.sharingCodeInvitation())

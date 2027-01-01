@@ -380,8 +380,8 @@ extension VaultSession {
             case .ended(_, let author, _):
                 anchors[accountID] = author.bundle.signingKey
             case .nothingCounts:
-                // A read-only member's work does not count, but their devices are listed, so that a version naming
-                // one is judged as theirs.
+                // Nobody's work counts once the vault is deleted, but its members' devices are listed, so that a
+                // version naming one is judged as theirs.
                 if let member = ledger.state.member(accountID) { anchors[accountID] = member.bundle.signingKey }
             }
         }
@@ -837,10 +837,7 @@ extension VaultSession {
             segment: SharedStreamIndex.Segment(
                 digest: SharedStreamIndex.digest(name: location.name, envelope: envelope), account: signer,
                 entries: entries.map { VersionKey(recordID: $0.recordID, kind: $0.kind.rawValue, version: $0.version) },
-                values: values, opened: opened,
-                descriptions: entries.compactMap {
-                    $0.kind == .vaultMetadata ? $0.envelope.map(SharedStreamIndex.descriptionDigest) : nil
-                }))
+                values: values, opened: opened))
         vault.indexChanged = true
         sharing.vaults[location.vaultID] = vault
         if let firstWas, let first = vault.index.firstSequence(ofStream: location.author), first < firstWas {
@@ -852,13 +849,6 @@ extension VaultSession {
         // A segment inside a cut that this device was waiting for, or a new segment of a device a version was held
         // aside for, can make versions held aside count: judge again (written down, S41).
         if case .ended(let cut, _, _) = vault.ledger.writeStanding(of: signer),
-            let position = SyncWriteCut(cut).positions[location.author], location.number <= position.sequence
-        {
-            requestReplay(location.vaultID)
-        }
-        // The same for a former administrator who may still write: a segment inside the cut that bounds their
-        // descriptions of the vault can make one that was held aside count.
-        if case .ended(let cut, _) = vault.ledger.administratorStanding(of: signer),
             let position = SyncWriteCut(cut).positions[location.author], location.number <= position.sequence
         {
             requestReplay(location.vaultID)
@@ -926,9 +916,9 @@ extension VaultSession {
         // owner's account's, and the vault is judged as that account's other vaults are, which is not at all (Z56).
         if Self.isOwnersAloneHere(current.ledger, account: account.accountID) { return .apply }
         // The signer is the account the stream's device ID commits to (`signingAccount`, Z157): the stream is its, and
-        // its standing decides. An account whose work cannot count here at all (a member never let write) has its
-        // segments passed over in sequence and nothing of them kept (review finding Z137): refused at download as
-        // before, such a segment stopped its own device's stream on every device for good.
+        // its standing decides. An account whose work cannot count here at all has its segments passed over in sequence
+        // and nothing of them kept (review finding Z137): refused at download as before, such a segment stopped its own
+        // device's stream on every device for good.
         switch current.ledger.writeStanding(of: signer) {
         case .mayWrite:
             return .apply
@@ -949,7 +939,8 @@ extension VaultSession {
     /// values, field order, note lines; the description of a vault) is judged by its *bytes*, stamp included:
     ///
     /// - carried by a segment of the stream of the device its stamp names: it counts if one of those segments does,
-    ///   for the account that signed it (inside the cut, for one whose permission ended);
+    ///   for the account that signed it (inside the cut, for one whose permission ended); a vault's description also
+    ///   where none does and the version vouches for it, as in the last case (S56);
     /// - naming this device and carried by none of its segments: it counts only if this device's own copy of the
     ///   record holds it — a device knows what it wrote, so a value labelled with its revision that it never wrote
     ///   is refused at once, whoever's version carries it;
@@ -962,14 +953,7 @@ extension VaultSession {
     /// Note-line removals, discards and history entries are values like the rest, each naming its writer (S32, S43).
     /// Last, every edit the version's clock says it contains must count (`knowledgeCounts`, S44).
     ///
-    /// **A vault's description is its administrators' to write** (§8.7; owner decision of 2026-11-17). Its one value
-    /// must count as above *and* be an administrator's work: the segment that carried it must be one of an account
-    /// that is the owner or an administrator now, or inside the cut of the record that ended its role
-    /// (`administratorSegmentCounts`); this device's own, not yet published, counts only while its account holds the
-    /// role; and one that no segment held here shows to count is vouched for only by a version that an administrator
-    /// wrote, sealed since the record that ended its author's role if one did (`vouchesForDescriptions`). So a
-    /// read-write member's rename counts on no device, whoever's row carries it on, and a former administrator's
-    /// late one is taken out again.
+    /// A vault's description is one value and no role is asked about it: every member names the vault (§8.7).
     ///
     /// A version that does not open here cannot be judged and is held aside; receiving its key replays the log.
     func judgeAdmits(_ record: StoredRecord) async throws -> Bool {
@@ -987,49 +971,28 @@ extension VaultSession {
             self.accountsListing(device, in: record.vaultID, ownView: ownView, account: account)
         }
         let originKey = VersionKey(recordID: record.recordID, kind: record.kind.rawValue, version: record.version)
-        // A vault's description counts only as an administrator's work, on top of everything asked of a value.
-        let isDescription = record.kind == .vaultMetadata
-        guard
-            isDescription
-                ? Self.descriptionRowCounts(originKey, of: record, in: vault, listing: listing)
-                : Self.counts(originKey, device: record.deviceID, in: vault, listing: listing)
-        else { return false }
+        guard Self.counts(originKey, device: record.deviceID, in: vault, listing: listing) else { return false }
         guard let values = attributedValues(of: record, keys: keys) else { return false }
+        let isDescription = record.kind == .vaultMetadata
         var ownCopy: Set<SharedStreamIndex.ValueKey>?
-        let vouched =
-            isDescription
-            ? Self.vouchesForDescriptions(originKey, of: record, in: vault, account: account)
-            : Self.vouchesForUncarriedValues(record, in: vault, account: account.accountID)
+        let vouched = Self.vouchesForUncarriedValues(record, in: vault, account: account.accountID)
         let retired = revokedDevices(in: record.vaultID, ownView: ownView, account: account)
         var awaited: Set<UUID> = []
         var relied: Set<UUID> = []
         var admitted = true
-        // Whether this version vouches for a value of a device these accounts list that no segment held here shows to
-        // count: the version vouches at all, and every such account could have written the value.
-        let vouchesFor = { (accounts: [UUID]) in
-            vouched && !accounts.isEmpty
-                && accounts.allSatisfy({
-                    isDescription
-                        ? Self.descriptionMayBeVouched(of: $0, sealedUnder: record.keyID, in: vault.ledger)
-                        : Self.mayHaveWritten($0, in: vault.ledger)
-                })
-        }
         let revisions = Dictionary(values.map { ($0.value, $0.revision.version) }, uniquingKeysWith: max)
         // Every value is filed under the device its stamp names (`attributedValues`).
         for value in Set(values.map(\.value)) {
             if let carriers = vault.index.valueCarriers[value] {
-                if carriers.contains(where: {
-                    Self.segmentCounts($0.key, sequence: $0.value, in: vault)
-                        && (!isDescription || Self.administratorSegmentCounts($0.key, sequence: $0.value, in: vault))
-                }) {
-                    continue
-                }
-                // A description whose only carrier *here* does not count may still be one its writer made with the
-                // role, in a segment this device passes over: its former author, who holds the current key, can
-                // publish the same bytes again late. For a member who joined after a rotation an administrator's
-                // version sealed since the role ended vouches for it all the same, as it does for one carried
-                // nowhere here; otherwise that author could take the vault's name from every such member (S56).
-                guard isDescription, vouchesFor(listing(value.device)) else { return false }
+                if carriers.contains(where: { Self.segmentCounts($0.key, sequence: $0.value, in: vault) }) { continue }
+                // A description whose only carrier *here* does not count may still be one its author published as a
+                // member, in a segment this device passes over: removed since, they can publish the same bytes again,
+                // late. This version vouches for it all the same, as for one carried nowhere here; otherwise that
+                // author takes the vault's name from every member who joined after a rotation, and from no other
+                // (review finding S56; an item's value has the same hole, left open: Z306).
+                guard isDescription, vouched,
+                    Self.mayBeVouchedFor(listing(value.device), isDescription: true, in: vault.ledger)
+                else { return false }
                 continue
             }
             if value.device == account.deviceID {
@@ -1040,26 +1003,22 @@ extension VaultSession {
                         })
                 }
                 guard ownCopy?.contains(value) == true else { return false }
-                // A name this device wrote and has not published is inside no cut: it counts only while this account
-                // holds the role, so one written before this device heard that the role had ended is taken out.
-                if isDescription, vault.ledger.administratorStanding(of: account.accountID) != .holdsRole {
-                    return false
-                }
                 continue
             }
             let accounts = listing(value.device)
-            if vouchesFor(accounts) { continue }
+            // This version vouches for a value no segment held here carried, of a device every account listing which
+            // could have written it.
+            if vouched, Self.mayBeVouchedFor(accounts, isDescription: isDescription, in: vault.ledger) { continue }
             if !accounts.isEmpty { relied.insert(value.device) }
             // A stream that will never carry it here: a revoked device's, which is not read again, or one whose first
             // segments were collected before the vault was shared (review finding Z144). Believed of an account that
-            // may write, and for a description one that holds the role now (§T, V48, V50), in a version that
-            // otherwise counts, and never waited for.
+            // may write, in a version that otherwise counts, and never waited for.
             if !accounts.isEmpty,
                 Self.neverCarriesHere(
                     value.device, accounts: accounts, claimed: revisions[value] ?? .max, of: originKey, in: vault,
                     retired: retired)
             {
-                if Self.neverCarriedValueCounts(accounts, isDescription: isDescription, in: vault.ledger) { continue }
+                if Self.allMayWrite(accounts, in: vault.ledger) { continue }
                 admitted = false
                 continue
             }
@@ -1235,105 +1194,16 @@ extension VaultSession {
         return true
     }
 
-    /// Whether a version sealed under `keyID` can vouch for a description as `accountID`'s work: the account is the
-    /// owner or an administrator now (every description it signed counts), or it was one and the key was introduced
-    /// at or after the record that ended its role or its permission to write, whichever came last, so that whoever
-    /// sealed the version held that record and judged the description by its cut. Never while the account's removal
-    /// is owed: the record that says what counts is on a branch no key's epoch speaks for.
-    static func descriptionMayBeVouched(of accountID: UUID, sealedUnder keyID: UUID, in ledger: MembershipLedger)
-        -> Bool
-    {
-        guard mayHaveWritten(accountID, in: ledger) else { return false }
-        switch ledger.administratorStanding(of: accountID) {
-        case .holdsRole:
-            return true
-        case .neverHeld:
-            return false
-        case .ended:
-            guard !ledger.owedRemovals.contains(where: { $0.accountID == accountID }),
-                let sealed = ledger.keyEpoch(of: keyID), let ended = ledger.latestCutEpoch(of: accountID)
-            else { return false }
-            return sealed >= ended
-        }
-    }
-
-    /// Whether the segment of `device`'s stream at `sequence` counts as an administrator's: its signer is the owner
-    /// or an administrator now, or was one and the segment is inside the cut of the record that ended the role
-    /// (`MembershipLedger.administratorStanding`). Asked of the segment that carried a vault's description, beside
-    /// `segmentCounts`; a segment of a member who was never an administrator carries no description that counts.
-    static func administratorSegmentCounts(_ device: UUID, sequence: UInt64, in vault: SharedVault) -> Bool {
-        guard let segment = vault.index.segment(device: device, sequence: sequence) else { return false }
-        switch vault.ledger.administratorStanding(of: segment.account) {
-        case .holdsRole:
-            return true
-        case .ended(let cut, _):
-            return SyncWriteCut(cut).contains(device: device, sequence: sequence, index: vault.index) == true
-        case .neverHeld:
-            return false
-        }
-    }
-
-    /// Whether a version of the vault's description vouches for a description that no segment held here shows to
-    /// count. As for other values, only for an account the chain never entitled to some key, which passes over the
-    /// segments sealed under it (`passesOverSomeKey`). Such a member takes the name on the word of whoever sealed the
-    /// version that carries it on, so that must be an administrator's word: the version's own writer is one (its
-    /// segment counts as an administrator's; or it is this device's own, unpublished, and this account holds the
-    /// role). A member who may not name the vault cannot vouch for a name. When the version was sealed matters
-    /// account by account, for the description's author alone (`descriptionMayBeVouched`), not vault-wide as for
-    /// items: another member's demotion says nothing about this name.
-    static func vouchesForDescriptions(
-        _ key: VersionKey, of record: StoredRecord, in vault: SharedVault, account: AccountRecord
-    ) -> Bool {
-        let ledger = vault.ledger
-        guard ledger.keyEpoch(of: record.keyID) != nil, passesOverSomeKey(in: ledger, account: account.accountID)
-        else { return false }
-        switch descriptionCarriage(key, of: record, in: vault) {
-        case .carried(let sequence):
-            return administratorSegmentCounts(record.deviceID, sequence: sequence, in: vault)
-        case .otherBytes:
-            return false
-        case .notCarried:
-            return record.deviceID == account.deviceID
-                && ledger.administratorStanding(of: account.accountID) == .holdsRole
-        }
-    }
-
-    /// Where the stream of the device a row of the vault's description names carried that exact row.
-    enum DescriptionCarriage: Equatable {
-        /// Its first segment that carried these bytes.
-        case carried(UInt64)
-        /// A segment of that stream carried the version, with other bytes: the row is not that device's.
-        case otherBytes
-        /// No segment of that stream held here carried the version.
-        case notCarried
-    }
-
-    /// Where `record.deviceID`'s stream carried `record` byte for byte (review finding S61). A version key binds no
-    /// bytes, and a row's device is whatever the entry that delivered it says: segments make it their author, but a
-    /// snapshot can carry rows of any device. So a member could seal a name of their choosing at a version an
-    /// administrator's segment carried, label the row with that administrator's device and deliver it in a snapshot,
-    /// and every device that judged the row by its version would take it as the administrator's. A description is
-    /// the one record whose row vouches for a value to a newcomer as its writer's word (`vouchesForDescriptions`), so
-    /// it is judged by its bytes.
-    static func descriptionCarriage(_ key: VersionKey, of record: StoredRecord, in vault: SharedVault)
-        -> DescriptionCarriage
-    {
-        let digest = SharedStreamIndex.descriptionDigest(record.envelope)
-        if let sequence = vault.index.descriptionCarriers[record.deviceID]?[digest] { return .carried(sequence) }
-        return vault.index.firstCarrier[record.deviceID]?[key] == nil ? .notCarried : .otherBytes
-    }
-
-    /// `counts` for a row of the vault's description, by its bytes (`descriptionCarriage`, S61): the segment that
-    /// carried these bytes must count; a row whose version that stream carried with other bytes does not count; one
-    /// carried nowhere here is judged by who may write, as for any version.
-    static func descriptionRowCounts(
-        _ key: VersionKey, of record: StoredRecord, in vault: SharedVault, listing: (UUID) -> [UUID]
-    ) -> Bool {
-        switch descriptionCarriage(key, of: record, in: vault) {
-        case .carried(let sequence): return segmentCounts(record.deviceID, sequence: sequence, in: vault)
-        case .otherBytes: return false
-        case .notCarried: return counts(key, device: record.deviceID, in: vault, listing: listing)
-        }
+    /// Whether a version that vouches (`vouchesForUncarriedValues`) does so for a value of a device that `accounts`
+    /// list: at least one lists it, and the work of every one that does can count.
+    ///
+    /// A vault's description is vouched for as nobody's whose removal is owed. The record that says what of theirs
+    /// counts is on a losing branch, so the key in use may be older than it, and a version under that key may carry a
+    /// name its author chose after it: `VaultMetadataMerger` stores such a name again as another member's own row.
+    static func mayBeVouchedFor(_ accounts: [UUID], isDescription: Bool, in ledger: MembershipLedger) -> Bool {
+        guard !accounts.isEmpty, accounts.allSatisfy({ mayHaveWritten($0, in: ledger) }) else { return false }
+        return !isDescription
+            || !accounts.contains { account in ledger.owedRemovals.contains { $0.accountID == account } }
     }
 
     /// Notes what one judgement waited for and whose revocations it asked about (`awaiting`, `relied`). A judgement made
@@ -1383,19 +1253,6 @@ extension VaultSession {
     /// Whether every one of `accounts` may write now.
     static func allMayWrite(_ accounts: [UUID], in ledger: MembershipLedger) -> Bool {
         accounts.allSatisfy { ledger.writeStanding(of: $0) == .mayWrite }
-    }
-
-    /// Whether a value of a device whose stream will never carry it here (`neverCarriesHere`) is believed: every one of
-    /// `accounts` may write now, and for a vault's description every one also holds the owner's or an administrator's
-    /// role now (§T; review of the first merge, I2; V48). Not `descriptionMayBeVouched`, which believes a former
-    /// administrator's description in a version sealed under a key introduced at or after the cut that ended the role:
-    /// there the version is judged against that cut, and here nothing carried it, so a former administrator who may
-    /// still write could stamp a name as one of their own revoked devices' with the current key, and it counted (V50).
-    static func neverCarriedValueCounts(
-        _ accounts: [UUID], isDescription: Bool, in ledger: MembershipLedger
-    ) -> Bool {
-        guard allMayWrite(accounts, in: ledger) else { return false }
-        return !isDescription || accounts.allSatisfy { ledger.administratorStanding(of: $0) == .holdsRole }
     }
 
     /// The devices revoked from their own account, in this account's registry or in a member's as `vaultID`'s chain
@@ -1465,9 +1322,9 @@ extension VaultSession {
     /// the clock back (review finding S62). The judge opens a version to judge it, and a version it holds aside is
     /// never stored, so no other device's high water moves with it: a member who published a version at the very
     /// top of what the engine accepts (U5) would otherwise lift every device's next write above every other
-    /// device's ceiling, and an administrator's next rename, or anyone's next edit, would be quarantined there as
-    /// implausible. What is stored raises the clock where it is stored or sealed. Synchronous, so no `lock()` or
-    /// merge can land in between. A band merger's admission opens under it too (`syncAdmitItem`), and may throw.
+    /// device's ceiling, and anyone's next edit or rename would be quarantined there as implausible. What is stored
+    /// raises the clock where it is stored or sealed. Synchronous, so no `lock()` or merge can land in between. A band
+    /// merger's admission opens under it too (`syncAdmitItem`), and may throw.
     func withoutRaisingWriteClock<T>(_ vaultID: UUID, _ body: () throws -> T) rethrows -> T {
         let clock = highestVersionSeen[vaultID]
         defer { highestVersionSeen[vaultID] = clock }
@@ -1577,8 +1434,6 @@ extension VaultSession {
         for link in ledger.chain.reversed() {
             switch link.record.operation {
             case .removeMember, .memberLeft:
-                return link.state.epoch
-            case .changeRole(_, let role) where !role.mayWrite:
                 return link.state.epoch
             default:
                 continue
@@ -1758,7 +1613,7 @@ extension VaultSession {
 
     /// Throws unless `vaultID` stands as when a take-out judged its rows: on the membership `head`, and with the same
     /// revocations counting among the devices the judgements rest on (`judgedBasis`). Another call may take in a
-    /// record while the take-out suspends, and a member let write again by it would have had every unpublished edit
+    /// record while the take-out suspends, and an account it adds again would have had every unpublished edit
     /// left in the vault taken out, which no replay brings back (§8.10, Z299). The take-out stays owed, and the next
     /// one judges again. Not `async`, so that a caller can act on the answer before anything else runs here.
     private func requireJudgedStanding(

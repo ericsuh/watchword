@@ -89,7 +89,7 @@ a sealed, per-device, unsynced record. Representation (`02-architecture.md` §13
   and restore must neither erase a breach this device saw nor restart the deferral limit (review finding N1). The ledger
   is sealed under the device-local key; whoever can open it holds the keyset and could decrypt the items, so this
   weakens nothing. It still holds no hash or prefix.
-- **Shared vaults.** Results are records like any other: a read-only member writes none, the write judge attributes
+- **Shared vaults.** Results are records like any other: the write judge attributes
   each observation to its device and revision (S28: a removed member's late observation counts nowhere), and a
   rotation re-seals them.
 

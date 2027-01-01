@@ -27,8 +27,10 @@ extension AdversarialSharingTests {
         // The owner's path: one record on the same head, which the administrator was not shown.
         var winning = base
         try winning.adopt(
-            winning.ledger.proposeRoleChange(of: base.reader.accountID, to: .readWrite, signedBy: base.owner.keyset)
-                .encoded())
+            winning.ledger.proposeRoleChange(
+                of: base.secondWriter.accountID, to: .administrator, signedBy: base.owner.keyset
+            )
+            .encoded())
 
         var device = winning.ledger
         let report = device.ingest([removal.record.contents, addition.encoded()])
@@ -70,7 +72,7 @@ extension AdversarialSharingTests {
 
         // The branch went on to add them again: what it last meant is that they are a member.
         var again = branch
-        try await again.add(base.outsider, as: .readOnly, by: base.administrator)
+        try await again.add(base.outsider, as: .readWrite, by: base.administrator)
         let second = try #require(again.ledger.chain.last).record
         var takenBack = winning.ledger
         takenBack.ingest([addition.encoded(), removal.record.contents, second.encoded()])
@@ -188,8 +190,10 @@ extension AdversarialSharingTests {
             .departure(request), ledger: branch.ledger, signedBy: base.administrator.keyset)
         var winning = base
         try winning.adopt(
-            winning.ledger.proposeRoleChange(of: base.reader.accountID, to: .readWrite, signedBy: base.owner.keyset)
-                .encoded())
+            winning.ledger.proposeRoleChange(
+                of: base.secondWriter.accountID, to: .administrator, signedBy: base.owner.keyset
+            )
+            .encoded())
 
         var device = winning.ledger
         device.ingest([addition.encoded(), departure.record.contents])

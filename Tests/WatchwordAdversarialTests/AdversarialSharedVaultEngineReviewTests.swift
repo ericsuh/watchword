@@ -94,19 +94,19 @@ extension AdversarialSharedVaultTests {
     }
 }
 
-// Review finding Z146: a read-only member's segment at the first number of another member's stream decided whose the
+// Review finding Z146: a member's segment at the first number of another member's stream decided whose the
 // stream was.
 extension AdversarialSharedVaultTests {
-    /// Threat: a member the vault never let write (read-only from the start, A4), with a device registered under a
+    /// Threat: a member (A4; Z146's had never been allowed to write), with a device registered under a
     /// writer's device ID (S33), who signs segment 1 of that device's stream before the writer has published in the
     /// vault. Since Z137 every device took such a segment in and recorded it, and a stream belonged to the account that
-    /// signed its lowest segment: every other device took the writer's stream for the read-only member's and held aside
+    /// signed its lowest segment: every other device took the writer's stream for the other member's and held aside
     /// everything the writer published there, while the writer's device stepped over the planted segment and published
     /// from 2, told nothing. The writer's device ID commits to the writer's account (Z157): the plant verifies nowhere,
     /// names nothing and erases nothing. It sits at the number the writer would publish at, as anything anyone can
     /// create there would (A1): the writer is told, and goes on once it is gone.
-    @Test("a read-only member's segment at the start of a writer's stream does not take the stream")
-    func readOnlyMemberPlantAtSegmentOne() async throws {
+    @Test("a member's segment at the start of another member's stream does not take the stream")
+    func memberPlantAtSegmentOne() async throws {
         let household = SharedVaultHousehold()
         let owner = try await household.account(seed: 3400)
         let vaultID = try await owner.session.createVault(name: "Household").id
@@ -114,7 +114,7 @@ extension AdversarialSharedVaultTests {
         let victim = try await household.account(seed: 3401)
         let reader = try await household.account(seed: 3402)
         try await owner.invite(victim, to: vaultID, as: .readWrite, owner: owner)
-        try await owner.invite(reader, to: vaultID, as: .readOnly, owner: owner)
+        try await owner.invite(reader, to: vaultID, as: .readWrite, owner: owner)
         let bank = try await owner.session.save(Self.bank(in: vaultID))
         try await Self.syncAll([owner, victim, reader])
         let victimDevice = try await Self.deviceID(of: victim)

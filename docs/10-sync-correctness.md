@@ -759,30 +759,30 @@ version is what the engine bounds (U5), and the stamp must not escape that bound
 **In a shared vault** the judge of §9 decides which descriptions are in the set at all
 (`02-architecture.md` §8.7, "Who may name the vault"). A row counts when (1) its own revision is its writer's, in a
 segment that counts, and (2) its description, judged by its bytes with the stamp, was carried by a segment of the
-stream of the device the stamp names that counts as a write *and* as an administrator's: signed by an account that
-is the owner or an administrator on the accepted head, or that was one, inside the cut of the record that ended the
-role. Call it `J_d`. Like `J` it is a function of the row's bytes, the head and the stream index, so the set of
+stream of the device the stamp names that counts as a write: signed by an account the accepted head lists, or by a
+former member inside the cut of the record that ended the membership. No role is asked (ADR 0011, decision 4). Call it
+`J_d`. Like `J` it is a function of the row's bytes, the head and the stream index, so the set of
 descriptions that count, `U_d`, is the same on every device that holds the same segments, and the vault's name is
 the highest-stamped member of `U_d ∩ received`, whichever device learnt of a record first: one that learnt late takes
-out its row if `J_d` is now false and replays its log, exactly as for items. Three things differ from an item, and
-each was a hole until it was said:
+out its row if `J_d` is now false and replays its log, exactly as for items. Two things need saying:
 
 - *Authorship is not enough; selection must be bound too.* For an item, which values stand is decided by the stamps'
   `seen` vectors, which are part of the bytes the judge checks. For a description it was decided by the carrier's
   version, which is not. Ordering by the description's own stamp puts the selection back inside what is judged (S54).
-- *A carrier's writer need only be allowed to write*, since any device stores carriers; so (1) does not ask for the
-  role, and the role is asked of the description's own carrier in its author's stream.
 - *A device that cannot read that stream's old segments* (it joined after a rotation) takes a description on the word
-  of the row that carries it on, and for a name that word must be an administrator's, given at or after the record
-  that ended the author's role if one did (S55, S56). Where that cannot be shown the device shows no name rather
-  than one it cannot check, until the next rotation or rename (S57): the one place where devices that have received
-  the same versions may, for a while, not show the same name. That word is `J_d` applied by the sealer, so a device
-  seals a row again only after judging it against the head whose key it seals under (S59); a row sealed again
-  without that would carry `J_d` of an earlier head to devices that cannot compute it themselves.
+  of the row that carries it on, sealed under a key at or after the latest record that ended a membership, as it takes
+  an item's older values (S42). Until such a row reaches it, it shows no name rather than one it cannot check, so
+  devices that have received the same versions may, for a while, not show the same name. Nor do they where a current
+  member's own client seals a name under another member's stamp: that device takes it, and one that can read the other
+  stream holds it aside (S63, as S42 for items); dated ahead, such a stamp also outranks everyone's later renames on
+  that device (`02-architecture.md` §8.10). A late segment that repeats the name's bytes does not take the word back
+  (S56), since they are what the sealer judged, in a segment this device passes over. That word is `J_d` applied by
+  the sealer, so a device seals a row again only after judging it against the head whose key it seals under (S59); a
+  row sealed again without that would carry `J_d` of an earlier head to devices that cannot compute it themselves.
 
-`J_d` is false for a read-write member's description whatever row carries it, since no segment of an administrator's
-carried those bytes in the named device's stream; and for a former administrator's late one, whose carrier is outside
-the cut. It is true, on every device and for good, of every description an administrator wrote with the role that
-the device signing the end of that role had merged. The tests are `AdversarialSharedVaultRenameTests.swift`
+`J_d` is false for a former member's late description whatever row carries it, since its carrier is outside the cut,
+and for one labelled as another member's, which no segment of that member's stream carried. It is true, on every
+device, of every description a current member wrote, and of every one a former member wrote that the device signing
+the end of the membership had merged. The tests are `AdversarialSharedVaultRenameTests.swift`
 (`04-test-plan.md`).
 

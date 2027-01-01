@@ -31,13 +31,13 @@ extension VaultSession {
 // The review of the engine's fourth round (rows Z144 to Z149) in shared vaults (docs/06-adversarial-review.md §Z,
 // rows from Z150).
 extension AdversarialSharedVaultTests {
-    /// Threat: a member of the vault (A4) whose work cannot count, read-only from the start or removed, who registers a
-    /// device under another member's device ID in their own registry (S33 allows it) and then revokes it there. Every
-    /// registry's revocations were unioned: every device stopped reading the victim's stream, and the victim's own
-    /// device was told it was revoked and synced nothing in that vault. Since Z144 a revoked device's values are also
-    /// believed without its stream, so a member who may write could have claims stamped with the victim's device
-    /// believed. Z150 counted a revocation only from the account whose stream it was; round 5 (M2) found that
-    /// test met by a captured stream. Since Z157 no registry but the device's own account's counts the device at all.
+    /// Threat: a member of the vault (A4), or one who was removed (A5), who registers a device under another member's
+    /// device ID in their own registry (S33 allows it) and then revokes it there. Every registry's revocations were
+    /// unioned: every device stopped reading the victim's stream, and the victim's own device was told it was revoked
+    /// and synced nothing in that vault. Since Z144 a revoked device's values are also believed without its stream, so
+    /// a member who may write could have claims stamped with the victim's device believed. Z150 counted a revocation
+    /// only from the account whose stream it was; round 5 (M2) found that test met by a captured stream. Since Z157 no
+    /// registry but the device's own account's counts the device at all.
     @Test("a member's revocation of another member's device ID stops nothing")
     func memberRevokesAnotherMembersDevice() async throws {
         let household = SharedVaultHousehold()
@@ -48,7 +48,7 @@ extension AdversarialSharedVaultTests {
         let reader = try await household.account(seed: 3502)
         let former = try await household.account(seed: 3503)
         try await owner.invite(victim, to: vaultID, as: .readWrite, owner: owner)
-        try await owner.invite(reader, to: vaultID, as: .readOnly, owner: owner)
+        try await owner.invite(reader, to: vaultID, as: .readWrite, owner: owner)
         try await owner.invite(former, to: vaultID, as: .readWrite, owner: owner)
         let invitation = Invitation(vaultID: vaultID, ownerAccountID: owner.accountID)
         // The victim's laptop has published in the vault; its phone has joined and written nothing yet.
@@ -59,7 +59,7 @@ extension AdversarialSharedVaultTests {
         let laptopID = try await Self.deviceID(of: victim)
         let phoneID = try await Self.deviceID(of: phone)
 
-        // The former member lists the laptop's ID while it may write, and is removed; the reader lists the phone's.
+        // The former member lists the laptop's ID while a member, and is removed; the reader lists the phone's.
         // Each then revokes the device it listed.
         _ = try await household.secondDevice(of: former, deviceID: laptopID)
         _ = try await household.secondDevice(of: reader, deviceID: phoneID)
@@ -204,78 +204,6 @@ extension AdversarialSharedVaultTests {
     }
 }
 
-// Review finding Z152: promoting a read-only member brought Z146's capture back.
-extension AdversarialSharedVaultTests {
-    /// Threat: a read-only member (A4) who registers a device under a writer's device ID (S33) and signs segment 1 of
-    /// that device's stream before the writer has published, and then an ordinary promotion by the owner. Z146 passed
-    /// over that segment only while its signer's work could not count: once the member was let write, the planted
-    /// segment named the stream on every device, its tombstone counted, and every segment the writer published there
-    /// was held aside; Z152 then named streams by who could write when a key was current, and rotated after a
-    /// promotion. The writer's device ID commits to the writer's account (Z157): the plant verifies on no device,
-    /// before the promotion or after, no rotation is needed, and the promoted member's own later work counts as
-    /// anyone's.
-    @Test("a planted segment does not take a writer's stream when its read-only signer is promoted")
-    func promotionAfterAPlant() async throws {
-        let household = SharedVaultHousehold()
-        let owner = try await household.account(seed: 3800)
-        let vaultID = try await owner.session.createVault(name: "Household").id
-        try await owner.session.shareVault(vaultID)
-        let victim = try await household.account(seed: 3801)
-        let reader = try await household.account(seed: 3802)
-        try await owner.invite(victim, to: vaultID, as: .readWrite, owner: owner)
-        try await owner.invite(reader, to: vaultID, as: .readOnly, owner: owner)
-        let bank = try await owner.session.save(Self.bank(in: vaultID))
-        try await Self.syncAll([owner, victim, reader])
-        let victimDevice = try await Self.deviceID(of: victim)
-        let rogue = try await household.secondDevice(of: reader, deviceID: victimDevice)
-        try await rogue.session.acceptInvitation(
-            Invitation(vaultID: vaultID, ownerAccountID: owner.accountID),
-            ownerEvidence: .safetyNumber(owner.safetyNumber))
-        try await rogue.session.sync()
-        let summary = try ItemErasure(
-            seen: VersionVector([victimDevice: 1000]), row: 1000, device: victimDevice, date: nil
-        ).summary()
-        let deletion = SyncEntry.tombstone(
-            RecordKey(recordID: bank.id, kind: .item),
-            stamp: RecordStamp(version: 1001, device: victimDevice, deleted: true), erasure: summary)
-        try await Self.plantSegment(
-            by: rogue, as: victimDevice, sequence: 1, in: vaultID, entries: [deletion], on: household.transport)
-        let planted = SyncObjectLocation.segment(vaultID: vaultID, author: victimDevice, sequence: 1).name
-
-        let keyBefore = try await owner.session.sharedVaultStatus(vaultID).membership.vaultKeyID
-        try await owner.session.changeRole(of: reader.accountID, in: vaultID, to: .readWrite)
-        try await Self.syncAll([owner, victim, reader], rounds: 3)
-        #expect(try await owner.session.sharedVaultStatus(vaultID).membership.vaultKeyID == keyBefore)
-        for (name, account) in [("owner", owner), ("reader", reader), ("victim", victim)] {
-            #expect(Self.refused(planted, in: try await account.session.syncAll().vaults[vaultID]))
-            #expect(
-                (try? await account.session.item(id: bank.id))?.title == bank.title,
-                "the planted deletion counted on the \(name)'s device")
-        }
-        // Gone from the store, the plant leaves the victim's stream as it was, and the victim's work counts.
-        await Self.remove(planted, from: household.transport)
-        var item = Self.bank(in: vaultID)
-        item.title = "The victim's own"
-        let own = try await victim.session.save(item)
-        try await Self.syncAll([victim, owner, reader])
-        for (name, account) in [("owner", owner), ("reader", reader)] {
-            #expect(await account.session.streamOwner(victimDevice, in: vaultID) == victim.accountID)
-            #expect(
-                (try? await account.session.item(id: own.id))?.title == own.title,
-                "the victim's work is held aside on the \(name)'s device")
-        }
-        // The promoted member's own later work counts.
-        var later = Self.bank(in: vaultID)
-        later.title = "Written by the promoted member"
-        later = try await reader.session.save(later)
-        try await Self.syncAll([reader, owner, victim])
-        for account in [owner, victim] {
-            #expect((try? await account.session.item(id: later.id))?.title == later.title)
-        }
-    }
-}
-
-// Review finding Z155: what a member who may never write could add to the signed stream index had no bound.
 extension AdversarialSharedVaultTests {
     /// Signs `entries` as `sequence` of `device`'s stream with `signer`'s keys and puts it on the transport.
     static func plantSegment(
@@ -290,52 +218,6 @@ extension AdversarialSharedVaultTests {
         let signature = try await adapter.sign(envelope, at: location)
         try await transport.create(
             location.name, contents: SignedObject(signature: signature, envelope: envelope).serialized())
-    }
-
-    /// Threat: a read-only member (A4) who signs segment after segment into the stream of a device of their own.
-    /// Since Z146 each was recorded, by digest and signer, in every device's signed index, about 60 bytes apiece with
-    /// no limit: past the index's 64 MiB bound it is refused and rebuilt from the log at every load; Z155 recorded them
-    /// only below another account's segment in the same stream. A stream is one account's now (Z157), and nothing a
-    /// member who may never write signs is recorded at all: no cut runs over it, and a promotion replays the log. The
-    /// stream is passed over all the same, and the other streams go on.
-    @Test("a read-only member's segments are passed over and never recorded")
-    func readOnlyFloodIsNotRecorded() async throws {
-        let household = SharedVaultHousehold()
-        let owner = try await household.account(seed: 3900)
-        let vaultID = try await owner.session.createVault(name: "Household").id
-        try await owner.session.shareVault(vaultID)
-        let victim = try await household.account(seed: 3901)
-        let reader = try await household.account(seed: 3902)
-        try await owner.invite(victim, to: vaultID, as: .readWrite, owner: owner)
-        try await owner.invite(reader, to: vaultID, as: .readOnly, owner: owner)
-        _ = try await victim.session.save(Self.bank(in: vaultID))
-        try await Self.syncAll([owner, victim, reader])
-        let own = try await household.secondDevice(of: reader)
-        let ownDevice = try await Self.deviceID(of: own)
-        try await own.session.acceptInvitation(
-            Invitation(vaultID: vaultID, ownerAccountID: owner.accountID),
-            ownerEvidence: .safetyNumber(owner.safetyNumber))
-        try await own.session.sync()
-        for sequence in 1...12 {
-            try await Self.plantSegment(
-                by: own, as: ownDevice, sequence: UInt64(sequence), in: vaultID, on: household.transport)
-        }
-        try await owner.session.sync()
-        for sequence in 1...12 {
-            #expect(await !owner.session.recordedSegment(ownDevice, UInt64(sequence), in: vaultID))
-        }
-        #expect(
-            try await owner.session.syncAll().vaults[vaultID]?.waiting[ownDevice] == nil, "the stream was not passed")
-
-        var item = Self.bank(in: vaultID)
-        item.title = "Written beside the flood"
-        item = try await victim.session.save(item)
-        try await victim.session.sync()
-        try await Self.syncAll([owner], rounds: 2)
-        #expect(try await owner.session.item(id: item.id).title == item.title)
-        #expect(await owner.session.judgementIsSettled(vaultID))
-        try await owner.session.sync()
-        #expect(await owner.session.judgementIsSettled(vaultID), "the log is replayed at every sync")
     }
 }
 

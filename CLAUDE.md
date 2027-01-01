@@ -245,7 +245,7 @@ manifest by `assert-no-dependencies.sh`:
   and `admitItem`. Depends on `WatchwordModel`, `WatchwordEnvelope` and `WatchwordStore`; no CryptoKit.
 - **`WatchwordSharing`** — milestone 4's protocol core for shared vaults: the signed membership chain
   (`MembershipRecord`, `MembershipRules`, `MembershipLedger`, `writePermission`, `writeStanding` and the
-  `WriteCut`, `administratorStanding` for the vault's name, `status(of:)`), fingerprint
+  `WriteCut`, `status(of:)`), fingerprint
   verification (`FingerprintCode`, `VerifiedContacts` and its `VerifiedContact` token, `MemberKeyCheck`), vault sharing
   code sessions (ADR 0010: `SharingCodeStarter`, `SharingCodeJoiner`, `SharingCodeEvidence`, `ScannedSharingCode`,
   over the `SharingBoard` port with `InMemorySharingBoard`), both sides
@@ -845,23 +845,18 @@ An import file is hostile (adversary A7); `docs/02-architecture.md` §14 is the 
   gives a different self-signature each time. A Linux pass cannot show a mistake here.
 - A grant's vault, key ID and recipient come from its storage location, and its sender must be the one account
   `grantSender` names: the signer of the record that entitled the recipient to that key. Not "any administrator".
-- Read-only and "former member" are client rules, not cryptography (F4.5). `writePermission(for:)` is for a
-  device's own writes; for anyone else's, `writeStanding(of:)`: everything an account signed while it may write
-  *now*, and once it may not, exactly what is inside the `WriteCut` of the record that ended it. That record (a
-  removal or departure of a member who could write, a change to read-only) and no other carries a cut, signed, so
+- That only members write is a client rule, not cryptography (F4.5); there is no read-only role (ADR 0011, decision 4;
+  a stored role value 3 is read as a member, never written, never renumbered). `writePermission(for:)` is for a
+  device's own writes and asks membership alone; for anyone else's, `writeStanding(of:)`: everything an account signed
+  while it is a member *now*, and once it is not, exactly what is inside the `WriteCut` of the record that ended its
+  membership. That record (a removal or departure) and no other is signed with a cut, so
   every device applies the same one **whenever it heard of the record**: a write outside it is taken out again by a
   device that had merged it, held aside, and never published on (S28). "Judged when merged, merged for good" is the
   rule this replaced; do not bring it back, and do not judge a version only by who signed its envelope (it may
   carry another account's work). The cut's bytes are the integrator's (§8.8 says what they must bind).
-- **Only the owner and administrators name a shared vault** (PRD F4.7; owner decision of 2026-11-17, §8.7). For a
-  description ask `administratorStanding(of:)` as well as `writeStanding`: every description of an account that holds
-  the role *now* (so one written before a promotion counts once promoted, as S12 for writes; do not try to judge by
-  when a write claims to have been made), of a former administrator exactly those inside the cut of the record that
-  ended the role, of anyone else none. So **every record that ends an administrator's role carries a cut**, the
-  demotion to read-write included (`MembershipRules.accountWhoseWorkIsCut`); that cut bounds descriptions only, and a
-  member who may still write keeps `writeStanding == .mayWrite`. Do not replace the cut with "administrator now":
-  it would undo an administrator's renames on every device the day their role ends. Changing which records may
-  carry a cut is a format change once anything is released (§8.9).
+- **Any member names a shared vault** (PRD F4.7; ADR 0011, decision 4; §8.7). Roles decide membership records and
+  nothing else: never ask for one about a write or a name. A change of role carries no cut; one in an older record is
+  accepted and not read.
 - While a removal is owed, the displaced record's cut is believed only if that record and the one holding the cut
   were signed by accounts that could sign them on the accepted head; a former administrator's dead branch decides
   nothing about a member's writes (S29).
@@ -1170,7 +1165,7 @@ An import file is hostile (adversary A7); `docs/02-architecture.md` §14 is the 
   two owners (`markerConflicts`); never let it answer `nil` for a vault a key of which is held, nor before this session
   has listed the account's vault directory, nor for a vault that listing names (`directoryVaults`, Z59). The held-key
   fallback in `IncomingInvitation.accept` is for an invitation whose owner is this account, and for nothing else.
-- On this branch the unavailable vault also refuses a rename (`checkSharedRename`) and is refused `shareVault`
+- The unavailable vault refuses a rename like every write (`checkSharedWrite`), and is refused `shareVault`
   unless it is this account's own unfinished share (Z50, Z122); `shareVault` also refuses a vault with no marker here
   whose transport already lists a chain not rooted at this account (V31). `unavailableSharedVaults` says why a vault
   is closed (V33: `ownerNotChecked` when only the owner's pin is missing from an intact saved ledger, otherwise
@@ -1206,8 +1201,8 @@ An import file is hostile (adversary A7); `docs/02-architecture.md` §14 is the 
   `Sources/` or `Apps/` but the lines it lists for them (`hook_lines`, file and whole line, each as many times as it is listed) and
   `WatchwordTestSupport` (Z168, Z172, Z178): a new line naming one gets an entry there, and a new `package` hook of that kind one in `test_hooks`. A segment of an account whose work cannot count at all is passed over in sequence and nothing of it kept
   (`SegmentAdmission.passOver`, Z137): never refuse one at download, where no device would ever step over it. It is not
-  recorded at all (no cut runs over it; the change of head that lets its account write replays the log, which records
-  it then), so a never-writing member grows no index (Z146 and Z155, superseded by Z157).
+  recorded at all (no cut runs over it; if the
+  account is invited again, the change of head replays the log, which records it then).
 - **Every remote version is judged value by value** (`judgeAdmits`): its own revision, then every value it holds
   (`ItemMerge.attributedValues`, note-line removals, discards and history entries included, S32 and S43; a vault's
   description by `VaultMetadata.writtenBy`) by its *bytes, stamp included*, through a segment of the stream of the
@@ -1236,16 +1231,13 @@ An import file is hostile (adversary A7); `docs/02-architecture.md` §14 is the 
   it ran (`sharedEngineDidRun(requestsBefore:)`, Z120) and the take-out before it, its start and its end saw one
   membership head (`judgedAgainst`, `takenOutAgainst`, S65). Do not judge by who sealed a version, and do not keep what was
   merged "for good" (S28).
-- **A vault's description counts only as an administrator's work** (§8.7, §8.10; `06-adversarial-review.md` §T).
-  `renameVault` refuses a shared vault's member who holds neither role (`SharedVaultError.renameRefused`,
-  `checkSharedRename`, after `writableVaultKey`), but the rule is the judge's: the segment that carried the
-  description must count as a write *and* as an administrator's (`administratorSegmentCounts`: the role now, or inside
-  the cut that ended it), a description this device has not published counts only while its account holds the role,
-  and for a member who joined after a rotation only a version an administrator wrote vouches for a name
-  (`vouchesForDescriptions`, judged for the name's author alone). Only an administrator's device seals the
-  description again in `resealSharedVault`. Never judge a description by who sealed its row, and never let a path
-  that stores one again make it the sealer's. `SharedVaultStatus.mayRename` is what the screens show
-  (`VaultRow.mayRename`, `renameRefusal`); they decide nothing.
+- **A vault's description is judged like an item's values** (§8.7, §8.10): its bytes, through a segment of the stream of
+  the device that chose it (`VaultMetadata.writtenBy`) that counts as a write; no role is asked. One difference: where
+  carriers are held here and none counts, a version that vouches still carries it, unless its author's removal is owed
+  (`mayBeVouchedFor`, S56); an item's value is vouched for only where no carrier is held at all (S42; Z306, open). Any
+  member's device seals it again in `resealSharedVault`, keeping `writtenBy`. Never judge a description by who sealed
+  its row, and never let a path that stores one again make it the sealer's. `renameVault` is guarded by
+  `writableVaultKey` like every write; screens offer it wherever `readOnlyReason` is nil.
 - **Seal again only what was judged against the head it is sealed under** (S59). Vouching believes a version sealed
   under a key introduced at or after a record to have been judged with that record in hand, and a rotation ingests
   membership between the sync's take-out and its re-seal. `resealSharedVault` therefore calls
@@ -1307,7 +1299,8 @@ An import file is hostile (adversary A7); `docs/02-architecture.md` §14 is the 
 - Once the chain no longer lists this account, the vault's items are withheld from `credentialItems()`
   (`vaultsWithheldFromAutoFill`, which also withholds a vault with no ledger), the vault stays listed while items of
   it are here, and only `removeLocalCopies` takes them off the device, without publishing anything (Z45). Leaving does
-  not remove them, and no screen may say it does; read-only is worded as a client rule, never as encryption (F4.5).
+  not remove them, and no screen may say it does; that a former member's writes do not count is
+  worded as a client rule, never as encryption (F4.5).
   What this device wrote there and nobody else has is not a copy: `removeLocalCopies` refuses (`unsharedWork`) unless
   given the number the person was shown (an item whose clock holds an edit of this device's above what it published,
   never a merge it merely sealed, Z123), and the take-out at a change of head withdraws a deletion this device had

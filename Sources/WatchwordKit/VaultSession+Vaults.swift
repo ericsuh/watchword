@@ -51,9 +51,8 @@ public struct VaultMetadata: Codable, Hashable, Sendable {
     public var version: UInt64
     /// The write that chose this description, when the row was sealed again rather than written (a rotation's
     /// re-seal, a password change, the merge of two copies at one version); `nil` means the row's own version and
-    /// device. A shared vault's judge attributes the description to it (review finding S37), and counts it only as
-    /// the work of an account that was the vault's owner or an administrator (§8.7): every path that stores a
-    /// description again keeps this, so that sealing one again never makes it the sealer's.
+    /// device. A shared vault's judge attributes the description to it (review finding S37): every path that
+    /// stores a description again keeps this, so that sealing one again never makes it the sealer's.
     public var writtenBy: Revision? = nil
 
     /// The stamp of the write that chose this description, read from the row that carries it: `writtenBy`, or the
@@ -255,7 +254,7 @@ extension VaultSession {
     func writableVaultKey(_ vaultID: UUID, keys: UnlockedKeys, account: AccountRecord, allowingDeleted: Bool = false)
         async throws -> VaultKey
     {
-        // A shared vault adds the member's role to this check (PRD F4.5).
+        // A shared vault adds membership to this check (PRD F4.5).
         try await checkSharedWrite(vaultID, account: account)
         if vaultID != account.personalVaultID {
             guard let entry = try await vaultDirectory(account)[vaultID] else {
@@ -443,10 +442,9 @@ extension VaultSession {
         return VaultInfo(id: vaultID, name: name, createdAt: now, isPersonal: false, isDeleted: false)
     }
 
-    /// Renames a vault. The Personal vault can be renamed too; it cannot be deleted. A shared vault is renamed only
-    /// by its owner or an administrator (`SharedVaultError.renameRefused` for a member who may otherwise write;
-    /// docs/02-architecture.md §8.7): checked here before anything is sealed, and by every other device's write
-    /// judge, which is what binds a client that does not ask.
+    /// Renames a vault. The Personal vault can be renamed too; it cannot be deleted. A shared vault is renamed by
+    /// any member (docs/02-architecture.md §8.7): a rename is a write like any other, asked about in
+    /// `writableVaultKey` before anything is sealed.
     @discardableResult
     public func renameVault(id: UUID, to name: String) async throws -> VaultInfo {
         let name = try Self.validatedName(name)
@@ -457,7 +455,6 @@ extension VaultSession {
         let existing = try await store.record(RecordKey(recordID: id, kind: .vaultMetadata))
         let keys = try requireKeys(since: epoch)
         let vaultKey = try await writableVaultKey(id, keys: keys, account: account)
-        try checkSharedRename(id, account: account)
         _ = try requireKeys(since: epoch)
         let previous = existing.flatMap { try? openMetadata($0, keys: keys) }
         let revision = try nextRevision(in: id, above: existing, account: account)

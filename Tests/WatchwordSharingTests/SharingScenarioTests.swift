@@ -35,7 +35,7 @@ struct SharingScenarioTests {
     @Test("nothing a person would recognise reaches the store: no item text, and membership only as IDs and keys")
     func ciphertextOnly() async throws {
         let world = SharingWorld()
-        var (vault, owner, _) = try await world.household(roles: [.readWrite, .readOnly])
+        var (vault, owner, _) = try await world.household(roles: [.readWrite, .readWrite])
         try await owner.write("correct horse battery staple", to: vault, recordID: UUID(), version: 1)
         let key = try owner.currentKey(vault).key.material.unprotectedCopy()
         for (name, contents) in await world.store.allObjects {
@@ -44,32 +44,25 @@ struct SharingScenarioTests {
         }
     }
 
-    @Test("three people: a role change, a removal with rotation, and what the removed member can and cannot read")
+    @Test("three people: every member writes, a removal with rotation, and what the removed member can and cannot read")
     func threePeopleRemoval() async throws {
         let world = SharingWorld()
-        var (vault, owner, members) = try await world.household(roles: [.readWrite, .readOnly])
+        var (vault, owner, members) = try await world.household(roles: [.readWrite, .readWrite])
         var partner = members[0]
         var child = members[1]
         try await partner.sync(vault)
         let shared = UUID()
         try await owner.write("before", to: vault, recordID: shared, version: 1)
 
-        // Read-only is kept by the clients: the child's own client refuses, and a write forced past it is ignored.
-        await #expect(throws: SharingError.notPermitted) {
-            try await child.write("mine", to: vault, recordID: UUID(), version: 1)
-        }
-        let forced = UUID()
-        try await child.write("forced", to: vault, recordID: forced, version: 1, under: child.currentKey(vault))
-        #expect(try await owner.readable(in: vault)[forced] == nil)
-        #expect(try await partner.items(in: vault).first { $0.recordID == forced }?.outcome == .refused(.readOnly))
-
-        // The owner makes the child read-write; now it counts.
+        // Every member writes, and a change of role takes nothing of their work away or adds to it.
+        let childs = UUID()
+        try await child.write("the child's", to: vault, recordID: childs, version: 1)
+        #expect(try await partner.readable(in: vault)[childs] == "the child's")
+        try await owner.changeRole(of: child.accountID, to: .administrator, in: vault)
         try await owner.changeRole(of: child.accountID, to: .readWrite, in: vault)
         try await child.sync(vault)
         try await partner.sync(vault)
-        try await child.write("allowed now", to: vault, recordID: UUID(), version: 1)
-        #expect(try await partner.readable(in: vault).values.contains("allowed now"))
-        #expect(try await partner.readable(in: vault)[forced] == "forced", "judged by the membership now known")
+        #expect(try await partner.readable(in: vault)[childs] == "the child's")
 
         // The owner removes the partner.
         let oldKeyID = try owner.ledger(vault).state.vaultKeyID
@@ -138,7 +131,7 @@ struct SharingScenarioTests {
     func interruptedRotation() async throws {
         for interruptAfter in 0...6 {
             let world = SharingWorld()
-            var (vault, owner, members) = try await world.household(roles: [.readWrite, .readOnly], seed: 300)
+            var (vault, owner, members) = try await world.household(roles: [.readWrite, .readWrite], seed: 300)
             var partner = members[0]
             let removed = members[1]
             try await owner.write("one", to: vault, recordID: UUID(), version: 1)
@@ -166,7 +159,7 @@ struct SharingScenarioTests {
     @Test("writes made under the old key while a rotation is in progress are swept up by the next re-sealing pass")
     func lateWritesUnderOldKey() async throws {
         let world = SharingWorld()
-        var (vault, owner, members) = try await world.household(roles: [.readWrite, .readOnly])
+        var (vault, owner, members) = try await world.household(roles: [.readWrite, .readWrite])
         var partner = members[0]
         try await owner.planRotation(.removal(members[1].accountID), in: vault)
         #expect(try await owner.resumeRotation(in: vault) == .complete)
@@ -254,7 +247,7 @@ struct SharingScenarioTests {
     @Test("an administrator who finds a record at the epoch they planned for plans again instead of publishing")
     func removalPlannedAgain() async throws {
         let world = SharingWorld()
-        var (vault, owner, members) = try await world.household(roles: [.administrator, .readWrite, .readOnly])
+        var (vault, owner, members) = try await world.household(roles: [.administrator, .readWrite, .readWrite])
         var admin = members[0]
         try await admin.sync(vault)
         let stale = try await admin.planRotation(.removal(members[2].accountID), in: vault)
@@ -270,44 +263,8 @@ struct SharingScenarioTests {
         #expect(ledger.state.epoch == 5)
     }
 
-    @Test("what a member wrote before being made read-only counts for everyone, a member invited afterwards included")
-    func demotedMembersData() async throws {
-        let world = SharingWorld()
-        var (vault, owner, members) = try await world.household(roles: [.readWrite])
-        var member = members[0]
-        try await member.sync(vault)
-        let login = UUID()
-        try await member.write("login", to: vault, recordID: login, version: 1)
-
-        // The owner's device fetches what the member has written, and the record says that it counts.
-        try await owner.changeRole(of: member.accountID, to: .readOnly, in: vault)
-        let record = try #require(try owner.ledger(vault).chain.last?.record)
-        #expect(record.writeCut.bytes == member.streams[vault]?.last, "the cut is the member's last object")
-        #expect(
-            try owner.ledger(vault).recordsToReseal(in: await owner.inventory(of: vault)).isEmpty,
-            "a change of role rotates nothing, and nothing has to be sealed again for it to count")
-
-        var newcomer = try await world.member("newcomer", seed: 900)
-        let invitation = try await owner.invite(
-            newcomer.accountID, to: vault, as: .readWrite, safetyNumber: newcomer.safetyNumber)
-        try await newcomer.accept(invitation, ownerSafetyNumber: owner.safetyNumber)
-        try await newcomer.sync(vault)
-        #expect(try await newcomer.readable(in: vault) == [login: "login"])
-        #expect(try await newcomer.items(in: vault).map(\.outcome) == [.read("login")], "inside the cut")
-
-        // What the member writes now is outside it, for the newcomer and for the owner alike.
-        try await member.write("later", to: vault, recordID: login, version: 2, under: member.currentKey(vault))
-        for reader in [owner, newcomer] {
-            #expect(try await reader.readable(in: vault) == [login: "login"], "\(reader.name)")
-            #expect(try await reader.items(in: vault).last?.outcome == .refused(.readOnly))
-        }
-        try await member.sync(vault)
-        #expect(try await member.reseal(vault) == 0, "a member who may not write seals nothing again")
-        #expect(try await newcomer.reseal(vault) == 0)
-    }
-
-    @Test("an administrator who demotes without having fetched the member's work leaves it set aside, not lost")
-    func demotionSeenLater() async throws {
+    @Test("an administrator who removes a member without having fetched their work leaves it set aside, not lost")
+    func removalSignedUnaware() async throws {
         let world = SharingWorld()
         var (vault, owner, members) = try await world.household(roles: [.administrator, .readWrite])
         var admin = members[0]
@@ -315,17 +272,17 @@ struct SharingScenarioTests {
         try await admin.sync(vault)
         try await member.sync(vault)
         let note = UUID()
+        let before = Set(await world.store.allObjects.keys)
         try await member.write("note", to: vault, recordID: note, version: 1)
         try await owner.sync(vault)
         #expect(try await owner.readable(in: vault) == [note: "note"], "the owner's device had it")
 
-        // The administrator's device signs the demotion with a cut taken before it ever fetched the note: the cut
-        // holds nothing, and that is what every device goes by.
-        let record = try admin.ledger(vault).proposeRoleChange(
-            of: member.accountID, to: .readOnly, writeCut: try admin.writeCut(for: member.accountID, in: vault),
-            signedBy: admin.keyset)
-        #expect(record.writeCut == .nothing)
-        try await world.store.create(SharingObject(record).name, contents: record.encoded(), by: admin.accountID)
+        // The store shows the administrator's device nothing of the note when it signs the removal: the cut holds
+        // nothing, and that is what every device goes by.
+        await world.store.hide(await world.store.allObjects.keys.filter { !before.contains($0) }, from: admin.accountID)
+        #expect(try await admin.remove(member.accountID, from: vault) == .complete)
+        #expect(try admin.ledger(vault).chain.last?.record.writeCut == .nothing)
+        await world.store.reveal(to: admin.accountID)
         try await admin.sync(vault)
         try await owner.sync(vault)
         for reader in [admin, owner] {
@@ -337,7 +294,7 @@ struct SharingScenarioTests {
         let aside = try await owner.setAside(in: vault)
         #expect(
             aside == [
-                SetAsideItem(recordID: note, version: 1, origin: member.accountID, text: "note", refusal: .readOnly)
+                SetAsideItem(recordID: note, version: 1, origin: member.accountID, text: "note", refusal: .notAMember)
             ])
         #expect(try await admin.setAside(in: vault) == aside)
         try await owner.write(aside[0].text, to: vault, recordID: note, version: 2)
@@ -369,7 +326,7 @@ struct SharingScenarioTests {
         #expect(try await stays.readable(in: vault) == [login: "login"])
         var newcomer = try await world.member("newcomer", seed: 901)
         let invitation = try await owner.invite(
-            newcomer.accountID, to: vault, as: .readOnly, safetyNumber: newcomer.safetyNumber)
+            newcomer.accountID, to: vault, as: .readWrite, safetyNumber: newcomer.safetyNumber)
         try await newcomer.accept(invitation, ownerSafetyNumber: owner.safetyNumber)
         #expect(try await newcomer.readable(in: vault) == [login: "login"], "holds no old key: reads the re-seal")
         #expect(
@@ -388,7 +345,7 @@ struct SharingScenarioTests {
     @Test("a store that withholds, reorders and replays membership objects delays members but never misleads them")
     func hostileStoreBetweenThem() async throws {
         let world = SharingWorld()
-        var (vault, owner, members) = try await world.household(roles: [.readWrite, .readOnly])
+        var (vault, owner, members) = try await world.household(roles: [.readWrite, .readWrite])
         var partner = members[0]
         let child = members[1]
         try await partner.sync(vault)

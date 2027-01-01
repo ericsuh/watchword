@@ -287,10 +287,9 @@ half delivered** on a Mac; the transports are open.
 - **The account screens, built (CI's `app-tests` runs them on macOS and an iOS simulator):** the remaining UI of this milestone and of milestones 4,
   6 and 7, over portable view models in a new target, `WatchwordPresentation` (`02-architecture.md` §15), whose
   logic `WatchwordPresentationTests` runs on Linux against real sessions. Settings opens each screen in a sheet of
-  its own: **Vaults** (list, create, rename, offered for a shared vault only to its owner and administrators, a vault
-  filter in the item list, and for a shared vault its role and a
-  read-only banner, including "update Watchword" for one gone on in a later format); **Devices** (the list,
-  removal with a new password by default or, with both statements confirmed, keeping it; a sync status with
+  its own: **Vaults** (list, create, rename, a vault filter in the item list, and for a shared vault its role and a
+  banner where it cannot be changed, including "update Watchword" for one gone on in a later format); **Devices** (the
+  list, removal with a new password by default or, with both statements confirmed, keeping it; a sync status with
   `requiresNewerVersion` as "update the app" and `snapshotWithheldBy` naming the devices); a password changed on
   another device is a notice after sync, and the unlock screen explains `passwordChangedOnAnotherDevice` and offers
   `ignoringPasswordChange` for the person who did not make the change; **Held-Aside Changes**, the quarantine
@@ -439,7 +438,7 @@ half delivered** on a Mac; the transports are open.
 ## Milestone 4 — Sharing (protocol core and session integration done; transports and UI open)
 
 - `WatchwordSharing`: membership chain, invitations, fingerprints, rotation on removal/leave,
-  read-only enforcement in the client; CloudKit `CKShare` and `UICloudSharingController`/
+  the client's refusal of a former member's writes; CloudKit `CKShare` and `UICloudSharingController`/
   `NSSharingService` integration; folder-share flow for the file transport.
 - Exit: S3 and S4 pass end-to-end with two simulated users over `InMemorySyncTransport` and over
   CloudKit (manual workflow); adversarial tests for forged membership, stale-admin signatures,
@@ -448,9 +447,10 @@ half delivered** on a Mac; the transports are open.
   was first written: Ed25519 and HPKE run there through swift-crypto, so the chain-walking logic and the adversarial
   tests use real primitives, not fakes. Everything else is **Mac**: CryptoKit (the implementation that ships),
   `CKShare`, the sharing controllers and the UI.
-- **Before sharing ships:** a removal or a change of role can take the member's older work out of the vault on every
-  device, where it is only held aside (`06-adversarial-review.md` Z304, Z305). ADR 0011's decisions 3 and 4 do away with
-  what causes both.
+- **Before sharing ships:** a removal can take the member's older work out of the vault on every device, where it is only
+  held aside (`06-adversarial-review.md` Z304, Z305). ADR 0011's decision 3 does away with what causes both. Its
+  decision 4 is **implemented**: every member writes and may rename the vault, there is no read-only role, and a change
+  of role carries no cut (`02-architecture.md` §8.1, §8.7).
 
 **Delivered: the protocol core** (`02-architecture.md` §8), in `WatchwordSharing`, depending only on
 `WatchwordEnvelope`, `WatchwordCrypto` and `SecureMemory`:
@@ -490,20 +490,17 @@ revision and taken out of what was merged (S28 closed in the product); re-sealin
 session API a UI calls (verify, share, invite, accept, leave, change role, remove, rotate, status); `SyncEngine`
 quarantining a version whose merge cannot be sealed (Y37); scenarios S3 and S4 through `VaultSession`s of different
 accounts over `InMemorySyncTransport` (`SharedVaultScenarioTests`) and the adversarial suite "shared vaults through the
-session" (a removed and a demoted member's late writes, a forged grant, objects swapped between vaults, a rotation
+session" (a removed member's late writes, a forged grant, objects swapped between vaults, a rotation
 interrupted by `lock()`). The integration's review (`06-adversarial-review.md` §I, S36 to S43) found S28 still open
 through stamps a writer chooses, the vault's description and erasures; values are now judged by their bytes against
 the segment that carried them, descriptions by the write that chose them, and a replay rebuilds erasures. Key IDs
 another vault holds are refused, member registries are anchored per vault, and a replay that is asked for is written
 down. Note-line removals, discards and history entries name the write that made them and are judged like values
 (S32, S43), and a version whose clock holds an edit outside a cut is held aside with it (S44), as is one claiming
-edits a current member has not published (S46) and a tombstone whose erasure summary does either (S45). Only the
-owner or an administrator renames a shared vault (PRD F4.7, owner decision of 2026-11-17; `06-adversarial-review.md`
-§T): the session refuses a member, every record that ends an administrator's role carries a cut, the judge counts a
-description only as an administrator's work, descriptions merge by the stamp of the write that chose them, and a
-device seals again, after a rotation, only what it has judged against the new head (S59; `02-architecture.md` §8.7,
-§8.10). The rename control in `VaultsView` follows `VaultRow.mayRename`; that view change
-is not built.
+edits a current member has not published (S46) and a tombstone whose erasure summary does either (S45). Descriptions
+merge by the stamp of the write that chose them (S54), and a device seals again, after a rotation, only what it has
+judged against the new head (S59; `02-architecture.md` §8.7, §8.10). From 2026-11-17 until ADR 0011's decision 4 only
+the owner and administrators could rename a shared vault (`06-adversarial-review.md` §T).
 
 **Delivered: vault sharing codes** (ADR 0010, the owner's option A; `02-architecture.md` §8.4), on Linux: the
 `SharingBoard` port with `InMemorySharingBoard`, the session's three board messages and the transcript
@@ -557,8 +554,6 @@ VaultSession", the screen models in "Screen models: sharing", and the adversaria
   cannot take itself off the transport's share (`ShareAccessControl` has no leave operation, Z45).
 - An erasure summary claims what a late writer had seen when the deleting device had merged its version (S45), and a
   late version's claims about current members' future edits are carried on (S46).
-- A member invited after a demotion with no rotation since holds aside what only vouching could attribute (S42):
-  rotate on demotion, or before inviting, when the UI is built.
 - The transports' own sharing: `CKShare` with `UICloudSharingController`/`NSSharingService`, the folder-share flow
   for the file transport (the `ShareAccessControl` port is the seam), and the key directory's adapter (the account
   record; `KeyBundleDirectory` is the port, `VaultSession.publicKeyBundle` what it publishes).
@@ -570,7 +565,7 @@ VaultSession", the screen models in "Screen models: sharing", and the adversaria
   once the invitation arrives; or paste and type the owner's full code), the member list with unverified members and
   changed keys shown as such (D17) and a session offered with each, roles changed and members removed as the rules
   allow, leave, rotate, "pending rotation" (F4.3), the held-aside count linking to the quarantine, and this account's
-  own full code with a QR code. A demotion to read-only is followed by a rotation (S42's way out). `VaultSharingTests`
+  own full code with a QR code. `VaultSharingTests`
   invites `UITestPeer`'s second account by code and by scan, and joins its vault. Still open: the camera on a real
   device (manual cases), and the transports' own share sheets.
 - The manual CloudKit run of S3 and S4.

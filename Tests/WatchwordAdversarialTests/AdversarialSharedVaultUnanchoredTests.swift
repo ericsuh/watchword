@@ -27,14 +27,14 @@ extension AdversarialSharedVaultTests {
     /// ledger of a shared vault no longer restores at the next launch (S13 accepts the deletion on the premise that it
     /// puts the owner back in front of the person). The vault has no "shared" flag of its own, so it used to fall back
     /// to being one of the account's own: synced with no judge and with snapshots and collection on, written and
-    /// renamed by a member who may not, sealed under the smallest key ID held (perhaps one from before a rotation), and
-    /// offered for sharing, which minted a new genesis over the saved owner. The vault is now shared and unavailable:
-    /// nothing is written, renamed, published, verified or shared again, an invitation is not accepted without the
-    /// owner checked, and it comes back once the owner is checked again.
+    /// renamed by someone who may be no member any more, sealed under the smallest key ID held (perhaps one from before
+    /// a rotation), and offered for sharing, which minted a new genesis over the saved owner. The vault is now shared
+    /// and unavailable: nothing is written, renamed, published, verified or shared again, an invitation is not accepted
+    /// without the owner checked, and it comes back once the owner is checked again.
     @Test("a shared vault whose ledger does not restore is unavailable, never one of the member's own vaults")
     func unrestoredSharedVaultIsUnavailable() async throws {
         let household = SharedVaultHousehold()
-        let (vaultID, owner, members) = try await household.household(roles: [.readOnly], seed: 1_270)
+        let (vaultID, owner, members) = try await household.household(roles: [.readWrite], seed: 1_270)
         let member = members[0]
         await member.contacts.removePin(for: owner.accountID)
         let ownerRow = await member.state.value(.owner, vaultID: vaultID)
@@ -46,7 +46,7 @@ extension AdversarialSharedVaultTests {
         #expect(try await session.sharedVaultsAwaitingOwnerCheck() == [vaultID])
         // Only the pin is missing, and the screen says so (V33).
         #expect(try await session.unavailableSharedVaults()[vaultID] == .ownerNotChecked(owner: owner.accountID))
-        // A read-only member's device writes nothing, renames nothing and shares nothing again.
+        // The device writes nothing, renames nothing and shares nothing again.
         await #expect(throws: SharedVaultError.ledgerUnavailable(vaultID)) {
             _ = try await session.save(Self.bank(in: vaultID))
         }
@@ -76,11 +76,11 @@ extension AdversarialSharedVaultTests {
             _ = try await session.item(id: written.id)
         }
 
-        // Checked again, the owner's pin restores the vault, as shared and read-only.
+        // Checked again, the owner's pin restores the vault, as shared.
         try await session.verifyContact(owner.accountID, evidence: .safetyNumber(owner.safetyNumber))
         #expect(try await session.sharedVaultIDs().contains(vaultID))
         #expect(try await session.sharedVaultsAwaitingOwnerCheck().isEmpty)
-        #expect(try await session.sharedVaultStatus(vaultID).role == .readOnly)
+        #expect(try await session.sharedVaultStatus(vaultID).role == .readWrite)
     }
 
     /// Threat: A8 damages a shared vault's saved ledger (it no longer restores) while the owner's pin stays, A1 serves
@@ -233,7 +233,7 @@ extension AdversarialSharedVaultTests {
     @Test("a load of the shared vaults that read the pins before a new pin was made settles nothing")
     func staleLoadSettlesNothing() async throws {
         let household = SharedVaultHousehold()
-        let (vaultID, owner, members) = try await household.household(roles: [.readOnly], seed: 1_560)
+        let (vaultID, owner, members) = try await household.household(roles: [.readWrite], seed: 1_560)
         let member = members[0]
         await member.contacts.removePin(for: owner.accountID)
         let pins = HeldPinRead(base: member.contacts, holding: owner.accountID)

@@ -29,6 +29,18 @@ extension VaultSession {
                 digest: [UInt8](repeating: 1, count: 32), account: SyncFixtures.deviceC, entries: [version]))
     }
 
+    /// For tests: the vault's membership, and the keys it hands this account, taken in with no replay asked for: what a
+    /// change of what counts that brings no key leaves, as a revocation does (Z153). A removal alone always brings one.
+    func takeInMembershipWithoutReplayForTest(_ vaultID: UUID) async throws {
+        let before = try sharedVault(vaultID)
+        _ = try await ingestMembership(vaultID)
+        _ = try await admitVaultKeys(vaultID)
+        _ = try await fetchCurrentKey(vaultID)
+        sharing.vaults[vaultID]?.needsReconcile = before.needsReconcile
+        sharing.vaults[vaultID]?.index.judgedHead = before.index.judgedHead
+        try await saveSharedVault(vaultID)
+    }
+
     /// For tests: the vault as it is where its ledger could not be loaded.
     func dropLedgerForTest(of vaultID: UUID) {
         sharing.vaults[vaultID] = nil
@@ -66,13 +78,15 @@ extension AdversarialSharedVaultTests {
     }
 
     /// Threat: A8, who can read the record store and write `sync.sqlite`, against a member who moved an item into a
-    /// shared vault, and edited another there, and was made read-only before their device synced. The take-out holds
+    /// shared vault, and edited another there, and was removed from it before their device synced. The take-out holds
     /// both aside, as writes after the cut. With sixteen rows planted under each one's digest, the store refused them,
     /// the take-out removed the rows whatever it said, and nothing was reported. The edit was lost. So was the moved
     /// item, everywhere: its only copy was neither in the vault nor held aside, so nothing held back the deletion of
     /// the original (Z44), which this sync published. Both are held aside now, nothing of them goes out, no sync
-    /// replays the log for them, and the deletion goes only once the person has discarded the copy. A store that cannot
-    /// write them (here a trigger that fails the insert, for a full disk) leaves both in the vault for the next sync.
+    /// replays the log for them, and the deletion goes only once the person has discarded the copy. The edited item is
+    /// gone from the removed member's device (it has no key of the vault's now to merge the log with). A store that
+    /// cannot write them (here a trigger that fails the insert, for a full disk) leaves both in the vault for the next
+    /// sync.
     @Test("a take-out holds this device's unpublished work aside however crowded its digest is")
     func unpublishedWorkUnderACrowdedDigest() async throws {
         let household = SharedVaultHousehold()
@@ -90,14 +104,14 @@ extension AdversarialSharedVaultTests {
 
         let copy = try await member.session.move(itemID: original.id, to: vaultID)
         var edit = try await member.session.item(id: shared.id)
-        edit.title = "Edited before the demotion was known"
+        edit.title = "Edited before the removal was known"
         try await member.session.save(edit)
         let keys = [copy.id, shared.id].map { RecordKey(recordID: $0, kind: .item) }
         var rows: [StoredRecord] = []
         for key in keys { rows.append(try #require(try await member.vault.store.record(key))) }
         try await Self.crowdTheDigest(of: rows[0], first: 1, state: state, url: url)
         try await Self.crowdTheDigest(of: rows[1], first: 101, state: state, url: url)
-        try await owner.session.changeRole(of: member.accountID, in: vaultID, to: .readOnly)
+        try await owner.session.removeMember(member.accountID, from: vaultID)
 
         // Another device's version with the edit's number does not make the edit one the log holds.
         await member.session.recordAnotherVersionForTest(numberedAs: rows[1])
@@ -121,8 +135,9 @@ extension AdversarialSharedVaultTests {
                 #expect(try state.holdsQuarantined(SyncEntry(row), vaultID: vaultID), context)
             }
             #expect(try state.quarantined(vaultID: vaultID).count == 34, "each is kept once")
-            #expect(try await member.vault.store.record(keys[0]) == nil, "what does not count stayed in the vault")
-            #expect(try await member.session.item(id: shared.id).title == shared.title, context)
+            for key in keys {
+                #expect(try await member.vault.store.record(key) == nil, "what does not count stayed in the vault")
+            }
             #expect(try await member.session.unsharedWork(inSharedVault: vaultID) == 2, context)
             #expect(report.deletionsHeldBack == [vaultID], context)
             #expect(report.takeOutUnfinished.isEmpty && report.sharing[vaultID]?.failure == nil, context)
@@ -144,11 +159,11 @@ extension AdversarialSharedVaultTests {
         #expect(try state.pendingDeletions(vaultID: personal).isEmpty)
     }
 
-    /// Threat: a member (A4) who, once demoted, publishes a late write which this device merges before it learns of the
-    /// demotion, its digest crowded: by versions the member crafted to share it, or by rows A8 planted, as here. The
+    /// Threat: a member (A5) who, once removed, publishes a late write which this device merges before it learns of the
+    /// removal, its digest crowded: by versions the member crafted to share it, or by rows A8 planted, as here. The
     /// late write must not stay in the vault, shown and filled, because the quarantine will not keep it, nor hold this
     /// device's own changes and deletions. It is taken out; the report counts it as not kept; and it is not lost, the
-    /// log holding it: once its author may write again it is back. It is counted once, though the take-out and the
+    /// log holding it: once its author is a member again it is back. It is counted once, though the take-out and the
     /// replay after it are both refused, and not at all if the quarantine held it already. Where no segment recorded
     /// here carried the version, nothing says that the log holds it, so it is held aside like this device's unpublished
     /// work.
@@ -160,31 +175,31 @@ extension AdversarialSharedVaultTests {
         let url = StateStoreFixtures.temporaryURL()
         let state = try SQLiteSyncStateStore(url: url, attributes: NoFileAttributePolicy())
         let owner = try await household.account(seed: 29_950)
-        let (demoted, demotedView) = try await household.withheldAccount(seed: 29_967)
+        let (removed, removedView) = try await household.withheldAccount(seed: 29_967)
         let memberView = WithholdingTransport(base: household.transport)
         let member = try await SharingAccount.make(
             over: memberView, directory: household.directory, seed: 29_984, syncState: state)
         let vaultID = try await owner.session.createVault(name: "Household").id
         try await owner.session.shareVault(vaultID)
-        for account in [demoted, member] {
+        for account in [removed, member] {
             try await owner.invite(account, to: vaultID, as: .readWrite, owner: owner)
         }
         let bank = try await owner.session.save(Self.bank(in: vaultID))
         let deleted = try await member.session.save(Self.bank(in: vaultID))
-        try await Self.syncAll([owner, demoted, member])
+        try await Self.syncAll([owner, removed, member])
 
-        for view in [demotedView, memberView] {
+        for view in [removedView, memberView] {
             await view.withholdNew(under: SharingObjectLocation.vaultPrefix(vaultID))
         }
-        try await owner.session.changeRole(of: demoted.accountID, in: vaultID, to: .readOnly)
-        try await demoted.session.save(
-            Self.setting(.password, to: "late-password", in: try await demoted.session.item(id: bank.id)))
-        try await demoted.session.sync()
+        try await owner.session.removeMember(removed.accountID, from: vaultID)
+        try await removed.session.save(
+            Self.setting(.password, to: "late-password", in: try await removed.session.item(id: bank.id)))
+        try await removed.session.sync()
         try await member.session.sync()
         let key = RecordKey(recordID: bank.id, kind: .item)
         let late = try #require(try await member.vault.store.record(key))
         try #require(try await member.session.item(id: bank.id).field(.password)?.value == "late-password")
-        try #require(late.deviceID == (try await demoted.vault.store.loadAccount()?.deviceID))
+        try #require(late.deviceID == (try await removed.vault.store.loadAccount()?.deviceID))
         if write == .heldAlready {
             try #require(try state.quarantine(SyncEntry(late), vaultID: vaultID))
         } else {
@@ -211,14 +226,14 @@ extension AdversarialSharedVaultTests {
         try await owner.session.sync()
         #expect(try await owner.session.item(id: own.id).title == own.title, "the member's own change waited")
 
-        await demotedView.reveal()
-        try await owner.session.changeRole(of: demoted.accountID, in: vaultID, to: .readWrite)
-        try await Self.syncAll([owner, demoted, member])
+        await removedView.reveal()
+        try await owner.invite(removed, to: vaultID, as: .readWrite, owner: owner)
+        try await Self.syncAll([owner, removed, member])
         #expect(try await member.session.item(id: bank.id).field(.password)?.value == "late-password")
     }
 
-    /// Threat: A8 as above, against a version number this device used twice. A demoted member's late write (A4) is
-    /// merged here and edited, and the edit published; once this device learns of the demotion it is taken out, so the
+    /// Threat: A8 as above, against a version number this device used twice. A removed member's late write (A5) is
+    /// merged here and edited, and the edit published; once this device learns of the removal it is taken out, so the
     /// record is back at a lower version, and after a relaunch the person's next edits reach the published one's
     /// number again. The stream index names that number and not its bytes, so the unpublished edit read as one the log
     /// holds: with its digest crowded it was refused and removed, held nowhere and counted nowhere. What a device of
@@ -229,32 +244,36 @@ extension AdversarialSharedVaultTests {
         let url = StateStoreFixtures.temporaryURL()
         let state = try SQLiteSyncStateStore(url: url, attributes: NoFileAttributePolicy())
         let (owner, ownerView) = try await household.withheldAccount(seed: 30_000)
-        let (demoted, demotedView) = try await household.withheldAccount(seed: 30_017)
+        let (removed, removedView) = try await household.withheldAccount(seed: 30_017)
         let memberView = WithholdingTransport(base: household.transport)
         let member = try await SharingAccount.make(
             over: memberView, directory: household.directory, seed: 30_034, syncState: state)
         let vaultID = try await owner.session.createVault(name: "Household").id
         try await owner.session.shareVault(vaultID)
-        for account in [demoted, member] {
+        for account in [removed, member] {
             try await owner.invite(account, to: vaultID, as: .readWrite, owner: owner)
         }
         let bank = try await owner.session.save(Self.bank(in: vaultID))
-        try await Self.syncAll([owner, demoted, member])
+        try await Self.syncAll([owner, removed, member])
 
         // The owner never sees what follows in the logs, so no cut of theirs holds it.
         await ownerView.withholdNew(under: SyncObjectLocation.vaultPrefix(vaultID))
-        for view in [demotedView, memberView] {
+        for view in [removedView, memberView] {
             await view.withholdNew(under: SharingObjectLocation.vaultPrefix(vaultID))
         }
-        try await owner.session.changeRole(of: demoted.accountID, in: vaultID, to: .readOnly)
-        try await demoted.session.save(
-            Self.setting(.password, to: "late-password", in: try await demoted.session.item(id: bank.id)))
-        try await demoted.session.sync()
+        try await owner.session.removeMember(removed.accountID, from: vaultID)
+        try await removed.session.save(
+            Self.setting(.password, to: "late-password", in: try await removed.session.item(id: bank.id)))
+        try await removed.session.sync()
         try await member.session.sync()
         var edit = try await member.session.item(id: bank.id)
         try #require(edit.field(.password)?.value == "late-password")
-        edit.title = "Built on the late write"
-        let published = try await member.session.save(edit)
+        // Several, so that the published number is above the row that the owner's reseal leaves.
+        for index in 1...4 {
+            edit.title = "Built on the late write, \(index)"
+            edit = try await member.session.save(edit)
+        }
+        let published = edit
         try await member.session.sync()
         await memberView.reveal()
         try await member.session.sync()
@@ -273,10 +292,10 @@ extension AdversarialSharedVaultTests {
         try #require(own.version == published.version, "no version number is used twice: nothing is tested")
         let row = try #require(try await member.vault.store.record(RecordKey(recordID: bank.id, kind: .item)))
         try await Self.crowdTheDigest(of: row, first: 1, state: state, url: url)
-        try await owner.session.changeRole(of: member.accountID, in: vaultID, to: .readOnly)
+        try await owner.session.removeMember(member.accountID, from: vaultID)
 
         let report = try await relaunched.session.syncAll()
-        #expect(try await relaunched.session.item(id: bank.id).title == bank.title, "nothing was taken out")
+        #expect(try await member.vault.store.record(row.key) == nil, "nothing was taken out")
         #expect(try state.holdsQuarantined(SyncEntry(row), vaultID: vaultID), "the unpublished edit is gone")
         #expect(report.vaults[vaultID]?.quarantineFull == 0)
     }
@@ -325,17 +344,19 @@ extension AdversarialSharedVaultTests {
         try await Self.syncAll([phone, device])
         try #require(try await device.session.item(id: bank.id).title == "Edited on the laptop")
         try await Self.crowdTheDigest(of: row, first: 1, state: state, url: url)
-        try await owner.session.changeRole(of: laptop.accountID, in: vaultID, to: .readOnly)
+        try await owner.session.removeMember(laptop.accountID, from: vaultID)
 
         let first = try await device.session.syncAll()
-        #expect((try? await device.session.item(id: bank.id).title) == bank.title, "nothing was taken out")
+        // A removed member's own device has no key left to merge what counts with.
+        #expect(
+            (try? await device.session.item(id: bank.id).title) == (own ? nil : bank.title), "nothing was taken out")
         #expect(try state.holdsQuarantined(SyncEntry(row), vaultID: vaultID) == own)
         #expect(first.vaults[vaultID]?.quarantineFull == (own ? 0 : 1), "kept nowhere, and not counted once")
         let second = try await device.session.syncAll()
         #expect(second.vaults[vaultID]?.fetched == 0 && second.vaults[vaultID]?.quarantineFull == 0)
     }
 
-    /// A member, over `store`, who has moved two items of theirs into a shared vault and was made read-only before the
+    /// A member, over `store`, who has moved two items of theirs into a shared vault and was removed from it before the
     /// next sync: the vault and the two copies.
     private static func twoMovedCopies(seed: UInt64, store: RemovalSnapshotStore) async throws -> (
         household: SharedVaultHousehold, member: SharingAccount, vaultID: UUID, copies: Set<UUID>
@@ -352,12 +373,12 @@ extension AdversarialSharedVaultTests {
         try await Self.syncAll([owner, member])
         var copies: Set<UUID> = []
         for original in originals { copies.insert(try await member.session.move(itemID: original, to: vaultID).id) }
-        try await owner.session.changeRole(of: member.accountID, in: vaultID, to: .readOnly)
+        try await owner.session.removeMember(member.accountID, from: vaultID)
         return (household, member, vaultID, copies)
     }
 
     /// Threat: none but the process ending, as iOS ends one, between two removals of a take-out. A member moves two
-    /// items into a shared vault and is made read-only before syncing; the take-out holds both copies aside, and the
+    /// items into a shared vault and is removed from it before syncing; the take-out holds both copies aside, and the
     /// set that names them, for which the deletions of the originals wait (Z44, Z121), was saved with the first only.
     /// Relaunched, the device took the second copy for one that is nobody's work, and once the person had discarded
     /// the first, the second's original was erased everywhere. The set is saved, with both, before the first row goes.
@@ -429,11 +450,11 @@ extension AdversarialSharedVaultTests {
         #expect(try await state.pendingDeletions(vaultID: personal).count == 2)
     }
 
-    /// Threat: a demoted member (A4) whose two late writes, each under a crowded digest, reach this device in one sync
+    /// Threat: a removed member (A5) whose two late writes, each under a crowded digest, reach this device in one sync
     /// that replays the vault's log twice, as one does that learns something while it merges. Each replay is refused
     /// both, and the summary said that four could not be kept, of two. A version is counted once, and only if it is
     /// kept nowhere when the sync reports: not if the quarantine had room for it by the second replay, nor if its
-    /// author may write again by then and it is in the vault, as its row or as the edit the row was made on.
+    /// author is a member again by then and it is in the vault, as its row or as the edit the row was made on.
     @Test(
         "a version refused at two replays of one sync is counted once, and only if it is kept nowhere",
         arguments: Second.allCases)
@@ -443,29 +464,29 @@ extension AdversarialSharedVaultTests {
         let sqlite = try SQLiteSyncStateStore(url: url, attributes: NoFileAttributePolicy())
         let state = LoadFailingSyncState(base: sqlite, vaultID: SyncFixtures.vault)
         let owner = try await household.account(seed: 30_500)
-        let (demoted, demotedView) = try await household.withheldAccount(seed: 30_517)
+        let (removed, removedView) = try await household.withheldAccount(seed: 30_517)
         let memberView = WithholdingTransport(base: household.transport)
         let member = try await SharingAccount.make(
             over: memberView, directory: household.directory, seed: 30_534, syncState: state)
         let vaultID = try await owner.session.createVault(name: "Household").id
         try await owner.session.shareVault(vaultID)
-        for account in [demoted, member] {
+        for account in [removed, member] {
             try await owner.invite(account, to: vaultID, as: .readWrite, owner: owner)
         }
         let bank = try await owner.session.save(Self.bank(in: vaultID))
         let deleted = try await member.session.save(Self.bank(in: vaultID))
-        try await Self.syncAll([owner, demoted, member])
+        try await Self.syncAll([owner, removed, member])
 
-        for view in [demotedView, memberView] {
+        for view in [removedView, memberView] {
             await view.withholdNew(under: SharingObjectLocation.vaultPrefix(vaultID))
         }
-        try await owner.session.changeRole(of: demoted.accountID, in: vaultID, to: .readOnly)
+        try await owner.session.removeMember(removed.accountID, from: vaultID)
         let key = RecordKey(recordID: bank.id, kind: .item)
         for (index, password) in ["late-1", "late-2"].enumerated() {
-            try await demoted.session.save(
-                Self.setting(.password, to: password, in: try await demoted.session.item(id: bank.id)))
-            try await demoted.session.sync()
-            let row = try #require(try await demoted.vault.store.record(key))
+            try await removed.session.save(
+                Self.setting(.password, to: password, in: try await removed.session.item(id: bank.id)))
+            try await removed.session.sync()
+            let row = try #require(try await removed.vault.store.record(key))
             try await Self.crowdTheDigest(of: row, first: UInt8(1 + index * 100), state: sqlite, url: url)
         }
         try await member.session.sync()
@@ -476,7 +497,7 @@ extension AdversarialSharedVaultTests {
         try await member.session.deletePermanently(id: deleted.id)
 
         // The take-out is refused the row, and the first replay both versions; then this, before the second.
-        let demotedID = demoted.accountID
+        let removedID = removed.accountID
         await state.afterRefusals(3) {
             switch second {
             case .refused: break
@@ -485,7 +506,7 @@ extension AdversarialSharedVaultTests {
                 try raw.execute("DELETE FROM quarantine_entries")
                 raw.close()
             case .admitted:
-                try await owner.session.changeRole(of: demotedID, in: vaultID, to: .readWrite)
+                _ = try await owner.session.invite(removedID, to: vaultID, as: .readWrite)
                 _ = try await member.session.ingestMembership(vaultID)
             }
             await member.session.requestReplay(vaultID)
@@ -524,10 +545,10 @@ extension AdversarialSharedVaultTests {
         var bank = try await owner.session.save(Self.bank(in: vaultID))
         try await Self.syncAll([owner, member])
         bank = try await member.session.item(id: bank.id)
-        bank.title = "Edited before the demotion was known"
+        bank.title = "Edited before the removal was known"
         try await member.session.save(bank)
         let row = try #require(try await member.vault.store.record(RecordKey(recordID: bank.id, kind: .item)))
-        try await owner.session.changeRole(of: member.accountID, in: vaultID, to: .readOnly)
+        try await owner.session.removeMember(member.accountID, from: vaultID)
 
         let gone = VersionKey(recordID: SyncFixtures.vault, kind: EnvelopeKind.item.rawValue, version: 1)
         let account = try #require(try await member.vault.store.loadAccount())
@@ -574,26 +595,27 @@ extension AdversarialSharedVaultTests {
                 SharingSettings(state: sharing, contacts: member.contacts, directory: household.directory))
         }
 
-        /// `role` for the member, on the owner's device and the transport; the member's device learns of it when it
-        /// next asks.
-        func setRole(_ role: MemberRole) async throws {
-            try await owner.session.changeRole(of: member.accountID, in: vaultID, to: role)
+        /// Removes the member, on the owner's device and the transport; the member's device learns of it when it next
+        /// asks.
+        func remove() async throws {
+            try await owner.session.removeMember(member.accountID, from: vaultID)
         }
 
-        /// The record that lets the member write again, taken in by a call of the member's own.
-        func letWriteAgain() async throws {
-            try await setRole(.readWrite)
+        /// The record that makes the member one again, taken in by a call of the member's own.
+        func addAgain() async throws {
+            _ = try await owner.session.invite(member.accountID, to: vaultID, as: .readWrite)
             _ = try await member.session.ingestMembership(vaultID)
         }
     }
 
-    /// Threat: none but timing. A member with unpublished edits is made read-only, and while their device takes those
-    /// out, the record that lets them write again arrives through another call. The rows still there had been judged on
-    /// the head before, and all of them went: held aside and named, but gone from the vault for good, since no replay
-    /// offers what was never published. The take-out stops at the row it has reached and is owed; the next judges again
-    /// and finds they count. `holding`: the record arrives while the first row is being held aside, so that version is
-    /// in the vault and the held-aside list both, which says so, and stops holding the deletions once it has gone out.
-    @Test("a take-out stops when a record that lets the member write again arrives", arguments: [false, true])
+    /// Threat: none but timing. A member with unpublished edits is removed, and while their device takes those out, the
+    /// record that adds them again arrives through another call. The rows still there had been judged on the head
+    /// before, and all of them went: held aside and named, but gone from the vault for good, since no replay offers
+    /// what was never published. The take-out stops at the row it has reached and is owed; the next, in the same sync
+    /// since the addition brought a key, judges again and finds they count. `holding`: the record arrives while the
+    /// first row is being held aside, so that version is in the vault and the held-aside list both, and stops holding
+    /// the deletions once it has gone out.
+    @Test("a take-out stops when a record that adds the member again arrives", arguments: [false, true])
     func takeOutOvertakenByANewHead(holding: Bool) async throws {
         let stepped = try await Stepped(seed: holding ? 30_800 : 30_900)
         let (owner, member, vaultID, state) = (stepped.owner, stepped.member, stepped.vaultID, stepped.state)
@@ -608,19 +630,18 @@ extension AdversarialSharedVaultTests {
         }
         try await member.session.trash(id: deleted.id)
         try await member.session.deletePermanently(id: deleted.id)
-        try await stepped.setRole(.readOnly)
+        try await stepped.remove()
 
         if holding {
-            await state.afterHoldingAside { try await stepped.letWriteAgain() }
+            await state.afterHoldingAside { try await stepped.addAgain() }
         } else {
-            await stepped.sharing.whileTakingOut(vaultID, of: member.session) { try await stepped.letWriteAgain() }
+            await stepped.sharing.whileTakingOut(vaultID, of: member.session) { try await stepped.addAgain() }
         }
         let stopped = try await member.session.syncAll()
         for item in [first, second] {
             #expect(try await member.session.item(id: item.id).title == "Edited, not yet sent", "an edit was taken out")
         }
         #expect(stopped.sharing[vaultID]?.failure != nil, "the take-out did not stop: nothing is tested")
-        #expect(stopped.takeOutUnfinished == [vaultID])
         #expect(stopped.vaults[vaultID]?.quarantineFull == 0)
         #expect(try await state.quarantined(vaultID: vaultID).count == (holding ? 1 : 0))
 
@@ -633,11 +654,6 @@ extension AdversarialSharedVaultTests {
         }
         if holding {
             #expect(finished.deletionsHeldBack.isEmpty, "a version that went out holds the deletions")
-            #expect(try await member.session.quarantine().map(\.reason) == [.heldAsideAndInVault])
-            let screen = await QuarantineModel(context: ScreenContext(session: member.session))
-            await screen.load()
-            let row = try #require(await screen.sharedRows.first)
-            #expect(row.explanation.contains("still holds this same version"), "\(row.explanation)")
         }
         #expect(try await state.pendingDeletions(vaultID: vaultID).isEmpty)
         // The names saved before the take-out stopped go with the versions they name.
@@ -703,10 +719,12 @@ extension AdversarialSharedVaultTests {
         let screen = await QuarantineModel(context: ScreenContext(session: member.session))
         await screen.load()
         #expect(await screen.sharedRows.map(\.version.reason) == [.heldAsideAndInVault])
+        let explanation = try #require(await screen.sharedRows.first?.explanation)
+        #expect(explanation.contains("still holds this same version"), "\(explanation)")
     }
 
-    /// Threat: none but timing, as above, with only a deletion queued: the take-out withdraws what a member who may not
-    /// write had queued (Z57), and the record that lets them write again arrived before it did.
+    /// Threat: none but timing, as above, with only a deletion queued: the take-out withdraws what an account that may
+    /// not write had queued (Z57), and the record that adds it again arrived before it did.
     @Test("a take-out withdraws no deletion of a member who may write again by then")
     func withdrawalOvertakenByANewHead() async throws {
         let stepped = try await Stepped(seed: 31_000)
@@ -716,10 +734,10 @@ extension AdversarialSharedVaultTests {
         try await member.session.trash(id: item.id)
         try await member.session.sync()
         try await member.session.deletePermanently(id: item.id)
-        try await stepped.setRole(.readOnly)
-        await stepped.sharing.whileTakingOut(vaultID, of: member.session) { try await stepped.letWriteAgain() }
+        try await stepped.remove()
+        await stepped.sharing.whileTakingOut(vaultID, of: member.session) { try await stepped.addAgain() }
         let stopped = try await member.session.syncAll()
-        #expect(stopped.takeOutUnfinished == [vaultID])
+        #expect(stopped.sharing[vaultID]?.failure != nil, "the take-out did not stop: nothing is tested")
         #expect(try await state.pendingDeletions(vaultID: vaultID).count == 1, "the deletion was withdrawn")
         try await member.session.sync()
         #expect(try await state.pendingDeletions(vaultID: vaultID).isEmpty)
@@ -732,7 +750,7 @@ extension AdversarialSharedVaultTests {
     /// does not count; while it is being taken out the person revokes the laptop. Its stream is then waited for no
     /// longer, what names it is believed (Z144), and the edit counts. `holding`: revoked while the row is being held
     /// aside. The revocation stands from then on, and stops no later take-out: that of an item saved before the account
-    /// was made read-only finishes.
+    /// was removed finishes.
     @Test("a take-out stops when a revocation changes what counts", arguments: [false, true])
     func takeOutOvertakenByARevocation(holding: Bool) async throws {
         let household = SharedVaultHousehold()
@@ -787,7 +805,7 @@ extension AdversarialSharedVaultTests {
         try await Self.syncAll([owner, phone])
         let unsent = try await phone.session.save(Self.bank(in: vaultID))
         let version = try #require(try await phone.vault.store.record(RecordKey(recordID: unsent.id, kind: .item)))
-        try await owner.session.changeRole(of: laptop.accountID, in: vaultID, to: .readOnly)
+        try await owner.session.removeMember(laptop.accountID, from: vaultID)
         _ = try await phone.session.ingestMembership(vaultID)
         try await phone.session.takeOutWhatNoLongerCounts(vaultID)
         #expect(await phone.session.sharing.vaults[vaultID]?.index.relied.contains(laptopID) == true)
@@ -811,7 +829,7 @@ extension AdversarialSharedVaultTests {
         var edit = try await member.session.item(id: bank.id)
         edit.title = "Edited, not yet sent"
         try await member.session.save(edit)
-        try await stepped.setRole(.readOnly)
+        try await stepped.remove()
         _ = try await member.session.ingestMembership(vaultID)
         await state.afterHoldingAside {
             try await member.session.revokeDevice(tabletID, password: .keepPassword(current: TestVault.password))
@@ -823,8 +841,8 @@ extension AdversarialSharedVaultTests {
         #expect(try await member.vault.store.record(RecordKey(recordID: bank.id, kind: .item)) == nil)
     }
 
-    /// Threat: a demoted member (A4) whose late write an administrator's device merged before it learnt of the
-    /// demotion, and a person there who rotates the vault's key. While the rotation seals again, its take-out of that
+    /// Threat: a removed member (A5) whose late write an administrator's device merged before it learnt of the
+    /// removal, and a person there who rotates the vault's key. While the rotation seals again, its take-out of that
     /// write is overtaken by another record and stops. The rotation has gone through, its record published and its
     /// plan saved, and the person was told that it had failed. It is reported as still sealing again, and the next
     /// sync finishes it.
@@ -832,27 +850,27 @@ extension AdversarialSharedVaultTests {
     func rotationOvertakenByANewHead() async throws {
         let stepped = try await Stepped(seed: 32_300)
         let (owner, member, vaultID) = (stepped.owner, stepped.member, stepped.vaultID)
-        let (demoted, demotedView) = try await stepped.household.withheldAccount(seed: 32_334)
-        try await owner.invite(demoted, to: vaultID, as: .readWrite, owner: owner)
+        let (removed, removedView) = try await stepped.household.withheldAccount(seed: 32_334)
+        try await owner.invite(removed, to: vaultID, as: .readWrite, owner: owner)
         let third = try await stepped.household.account(seed: 32_351)
-        try await owner.invite(third, to: vaultID, as: .readOnly, owner: owner)
-        try await stepped.setRole(.administrator)
+        try await owner.invite(third, to: vaultID, as: .readWrite, owner: owner)
+        try await owner.session.changeRole(of: member.accountID, in: vaultID, to: .administrator)
         let bank = try await owner.session.save(Self.bank(in: vaultID))
-        try await Self.syncAll([owner, demoted, member])
-        for view in [demotedView, stepped.view] {
+        try await Self.syncAll([owner, removed, member])
+        for view in [removedView, stepped.view] {
             await view.withholdNew(under: SharingObjectLocation.vaultPrefix(vaultID))
         }
-        try await owner.session.changeRole(of: demoted.accountID, in: vaultID, to: .readOnly)
-        try await demoted.session.save(
-            Self.setting(.password, to: "late-password", in: try await demoted.session.item(id: bank.id)))
-        try await Self.syncAll([demoted, member])
+        try await owner.session.removeMember(removed.accountID, from: vaultID)
+        try await removed.session.save(
+            Self.setting(.password, to: "late-password", in: try await removed.session.item(id: bank.id)))
+        try await Self.syncAll([removed, member])
         try #require(try await member.session.item(id: bank.id).field(.password)?.value == "late-password")
         await stepped.view.reveal()
 
         let oldKey = try await member.session.sharedVault(vaultID).ledger.state.vaultKeyID
         try await member.session.planRotation(.routine, in: vaultID)
         await stepped.sharing.whileTakingOut(vaultID, of: member.session) {
-            try await owner.session.changeRole(of: third.accountID, in: vaultID, to: .readWrite)
+            try await owner.session.changeRole(of: third.accountID, in: vaultID, to: .administrator)
             _ = try await member.session.ingestMembership(vaultID)
         }
         // As if an automatic sync were under way, so that the call's own does not finish what it left.
@@ -877,7 +895,7 @@ extension AdversarialSharedVaultTests {
         #expect(row?.keyID == current, "the item stayed under the old key")
     }
 
-    /// Threat: none but timing: a person who edits an item while the late write it holds, a demoted member's (A4), is
+    /// Threat: none but timing: a person who edits an item while the late write it holds, a removed member's (A5), is
     /// being taken out. The edit is not lost under the removal: the take-out stops there, the first sync leaves the edit
     /// in the vault and says that it could not finish, and the second holds the edit aside, once, as built on what does
     /// not count.
@@ -885,19 +903,20 @@ extension AdversarialSharedVaultTests {
     func editBetweenJudgementAndRemoval() async throws {
         let stepped = try await Stepped(seed: 31_200)
         let (owner, member, vaultID, state) = (stepped.owner, stepped.member, stepped.vaultID, stepped.state)
-        let (demoted, demotedView) = try await stepped.household.withheldAccount(seed: 31_234)
-        try await owner.invite(demoted, to: vaultID, as: .readWrite, owner: owner)
+        let (removed, removedView) = try await stepped.household.withheldAccount(seed: 31_234)
+        try await owner.invite(removed, to: vaultID, as: .readWrite, owner: owner)
         let bank = try await owner.session.save(Self.bank(in: vaultID))
-        try await Self.syncAll([owner, demoted, member])
-        for view in [demotedView, stepped.view] {
+        try await Self.syncAll([owner, removed, member])
+        for view in [removedView, stepped.view] {
             await view.withholdNew(under: SharingObjectLocation.vaultPrefix(vaultID))
         }
-        try await owner.session.changeRole(of: demoted.accountID, in: vaultID, to: .readOnly)
-        try await demoted.session.save(
-            Self.setting(.password, to: "late-password", in: try await demoted.session.item(id: bank.id)))
-        try await Self.syncAll([demoted, member])
+        try await owner.session.removeMember(removed.accountID, from: vaultID)
+        try await removed.session.save(
+            Self.setting(.password, to: "late-password", in: try await removed.session.item(id: bank.id)))
+        try await Self.syncAll([removed, member])
         try #require(try await member.session.item(id: bank.id).field(.password)?.value == "late-password")
         await stepped.view.reveal()
+        try await member.session.takeInMembershipWithoutReplayForTest(vaultID)
 
         let edited = "Edited during the take-out"
         await stepped.sharing.whileTakingOut(vaultID, of: member.session) {
@@ -920,7 +939,7 @@ extension AdversarialSharedVaultTests {
         #expect(try await member.session.unsharedWork(inSharedVault: vaultID) == 1)
     }
 
-    /// Threat: none: a member's own edit, published while the record that made them read-only had not reached their
+    /// Threat: none: a member's own edit, published while the record that removed them had not reached their
     /// device, is taken out when it does, being outside the cut. Everyone who reads the log has it, so it is not named
     /// as work nobody else has: named, it would have held every vault's deletions back until the person discarded it.
     @Test("a member's own late write that was published does not hold the deletions when it is taken out")
@@ -932,7 +951,7 @@ extension AdversarialSharedVaultTests {
         let deleted = try await member.session.save(Self.bank(in: personal))
         try await Self.syncAll([owner, member])
         await stepped.view.withholdNew(under: SharingObjectLocation.vaultPrefix(vaultID))
-        try await stepped.setRole(.readOnly)
+        try await stepped.remove()
         var edit = try await member.session.item(id: bank.id)
         edit.title = "Late, and published"
         try await member.session.save(edit)
@@ -943,7 +962,7 @@ extension AdversarialSharedVaultTests {
         await stepped.view.reveal()
 
         let report = try await member.session.syncAll()
-        #expect(try await member.session.item(id: bank.id).title == bank.title, "nothing was taken out")
+        #expect(try await member.vault.store.record(row.key) == nil, "nothing was taken out")
         #expect(try await state.quarantined(vaultID: vaultID).contains(SyncEntry(row)))
         #expect(await member.session.sharing.vaults[vaultID]?.ownTakenOut.isEmpty == true)
         #expect(report.deletionsHeldBack.isEmpty)
@@ -987,7 +1006,7 @@ private enum Second: CaseIterable {
     case refused
     /// Room: the person has discarded what crowded them.
     case room
-    /// Their author allowed to write again.
+    /// Their author a member again.
     case admitted
 
     /// The rows the quarantine holds afterwards, those that crowd the digests among them.

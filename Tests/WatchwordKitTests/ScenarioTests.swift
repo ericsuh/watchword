@@ -8,8 +8,8 @@ import WatchwordTestSupport
 
 /// PRD scenarios S1–S4 against `VaultSession` with in-memory ports (docs/03-implementation-plan.md, milestone 2
 /// exit criteria; docs/04-test-plan.md §4). The vault stores and returns what each scenario needs and the matching
-/// layer decides over what came back from the store. The sharing halves of S3 and S4 (a second member, revocation,
-/// read-only) need the membership chain and arrive with milestone 4.
+/// layer decides over what came back from the store. The sharing halves of S3 and S4 (a second member,
+/// revocation) need the membership chain and arrive with milestone 4.
 @Suite("Scenarios S1–S4 against the vault")
 struct VaultScenarioTests {
     static func vault() async throws -> (TestVault, UUID) {

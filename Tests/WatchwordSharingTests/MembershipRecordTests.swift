@@ -15,11 +15,11 @@ struct MembershipRecordTests {
         try await household.add(guest, as: .readWrite, by: household.administrator)
         try household.adopt(
             household.ledger.proposeRoleChange(
-                of: guest.accountID, to: .readOnly, signedBy: household.administrator.keyset
+                of: household.writer.accountID, to: .administrator, signedBy: household.owner.keyset
             ).encoded())
         let request = try LeaveRequest.make(leaving: household.state, as: guest.keyset)
         try household.rotate(.departure(request), by: household.administrator)
-        try household.rotate(.removal(household.reader.accountID), by: household.owner)
+        try household.rotate(.removal(household.secondWriter.accountID), by: household.owner)
         try household.rotate(.routine, by: household.administrator)
         try household.adopt(household.ledger.proposeDeletion(signedBy: household.owner.keyset).encoded())
         return household.ledger.chain.map(\.record)
@@ -42,19 +42,25 @@ struct MembershipRecordTests {
     @Test("an honest record from the tests' own encoder is accepted: two encoders, one format")
     func independentEncoder() async throws {
         var household = try await SharingHousehold.make()
-        let forged = household.forgery(.changeRole(household.writer.accountID, to: .readOnly), signer: household.owner)
+        let forged = household.forgery(
+            .changeRole(household.writer.accountID, to: .administrator), signer: household.owner)
         let honest = try household.ledger.proposeRoleChange(
-            of: household.writer.accountID, to: .readOnly, signedBy: household.owner.keyset)
+            of: household.writer.accountID, to: .administrator, signedBy: household.owner.keyset)
         #expect(forged.content == honest.signedContent)
-        var withCut = forged
-        withCut.writeCut = [4, 5, 6]
-        let honestWithCut = try household.ledger.proposeRoleChange(
-            of: household.writer.accountID, to: .readOnly, writeCut: try WriteCut([4, 5, 6]),
+
+        let plan = try RotationPlanner.plan(
+            .removal(household.writer.accountID), ledger: household.ledger,
+            memberKeys: .findingNothing(in: household.ledger), writeCut: try WriteCut([4, 5, 6]),
             signedBy: household.owner.keyset)
-        #expect(withCut.content == honestWithCut.signedContent)
-        #expect(honestWithCut.hash != honest.hash, "the cut is part of what is signed and hashed")
+        var removal = household.forgery(
+            .removeMember(household.writer.accountID), signer: household.owner, newKeyID: plan.newKeyID)
+        let withoutCut = try MembershipRecord.parse(removal.signed(by: household.owner.keyset))
+        removal.writeCut = [4, 5, 6]
+        #expect(removal.content == plan.proposal.signedContent)
+        #expect(withoutCut.hash != plan.proposal.hash, "the cut is part of what is signed and hashed")
+
         try household.adopt(forged.signed(by: household.owner.keyset))
-        #expect(household.state.member(household.writer.accountID)?.role == .readOnly)
+        #expect(household.state.member(household.writer.accountID)?.role == .administrator)
     }
 
     @Test("a record cut short at any length is refused, and so is one with anything after it")

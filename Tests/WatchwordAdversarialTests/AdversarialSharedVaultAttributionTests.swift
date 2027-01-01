@@ -174,8 +174,7 @@ extension AdversarialSharedVaultTests {
     /// remaining member's device then stores the former member's name again as a version of its own, one above both;
     /// a judge that looked only at who wrote the row would count it everywhere. The description is judged by the write
     /// that chose it (`VaultMetadata.writtenBy`), so the late name counts nowhere, on the device that stored it again
-    /// as on the owner's. Both members are administrators: nobody else names a shared vault (§8.7), and
-    /// `lateRenameLaunderedThroughAMember` is the same shape through a member who may not.
+    /// as on the owner's.
     @Test("a removed member's late rename, stored again by a device that merged it, counts on no device")
     func lateRenameStoredAgain() async throws {
         let household = SharedVaultHousehold()
@@ -185,10 +184,6 @@ extension AdversarialSharedVaultTests {
         let (vaultID, owner, removed, member) = (setup.vaultID, setup.owner, setup.removed, setup.member)
         let removedDevice = try #require(await removed.session.deviceIDForTest())
         let memberDevice = try #require(await member.session.deviceIDForTest())
-        for account in [removed, member] {
-            try await owner.session.changeRole(of: account.accountID, in: vaultID, to: .administrator)
-        }
-        try await Fixture.syncAll([owner, removed, member])
         await setup.removedView.withholdNew(under: SharingObjectLocation.vaultPrefix(vaultID))
         await setup.memberView.withholdNew(under: SharingObjectLocation.vaultPrefix(vaultID))
         #expect(try await owner.session.removeMember(removed.accountID, from: vaultID) == .complete)
@@ -255,11 +250,11 @@ extension AdversarialSharedVaultTests {
         #expect(try await victim.session.item(id: bank.id).title == "Still mine")
     }
 
-    /// Threat: review finding S39. The owner of one vault (A4 there) is read-only in another that a victim shares
-    /// with account X, who may write there. In their own vault they list "X" with keys of their own and publish a
-    /// registry under X's account ID signed by those keys. The victim, a member of both, must judge each vault's
-    /// objects by the keys *that* vault's chain gives X: what the forged registry lists verifies in the attacker's
-    /// vault, and in the other vault is no device of X's at all.
+    /// Threat: review finding S39. The owner of one vault (A4 there) is a member of another that a victim shares with
+    /// account X. In their own vault they list "X" with keys of their own and publish a registry under X's account ID
+    /// signed by those keys. The victim, a member of both, must judge each vault's objects by the keys *that* vault's
+    /// chain gives X: what the forged registry lists verifies in the attacker's vault, and in the other vault is no
+    /// device of X's at all.
     @Test("two vaults listing one account with different keys each judge by their own")
     func registriesAnchoredPerVault() async throws {
         let household = SharedVaultHousehold()
@@ -270,7 +265,7 @@ extension AdversarialSharedVaultTests {
         let bills = try await owner.session.createVault(name: "Bills").id
         try await owner.session.shareVault(bills)
         try await owner.invite(x, to: bills, as: .readWrite, owner: owner)
-        try await owner.invite(attacker, to: bills, as: .readOnly, owner: owner)
+        try await owner.invite(attacker, to: bills, as: .readWrite, owner: owner)
         try await owner.invite(victim, to: bills, as: .readWrite, owner: owner)
 
         // The attacker's own directory says X's keys are the substitute's.

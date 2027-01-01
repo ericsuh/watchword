@@ -236,7 +236,7 @@ extension AdversarialAccountScreenTests {
             #expect(model.errorMessage == reason && model.rows.count == 1, "asked all the same, the session refuses")
         }
         let vault = try #require(try await VaultRow.load(from: device.session).first { $0.id == home.vaultID })
-        #expect(vault.isReadOnly && !vault.mayRename)
+        #expect(vault.isReadOnly && vault.readOnlyReason == reason)
         let vaults = VaultsModel(context: Self.context(device.session))
         await vaults.load()
         #expect(vaults.row(home.vaultID)?.readOnlyReason == reason)
@@ -272,8 +272,8 @@ extension AdversarialAccountScreenTests {
         #expect(model.rows.contains { $0.fate == .readOnly(reason: reason) })
         // Its owner is not offered a new name for it either, which the session refuses for the same reason.
         let vaults = try await VaultRow.load(from: vault.session)
-        #expect(vaults.filter { !$0.mayRename }.map(\.id) == [shared])
-        #expect(vaults.first { $0.id == shared }?.renameRefusal == reason)
+        #expect(vaults.filter(\.isReadOnly).map(\.id) == [shared])
+        #expect(vaults.first { $0.id == shared }?.readOnlyReason == reason)
         await #expect(throws: SharedVaultError.deviceKeyUnreadable) {
             try await vault.session.renameVault(id: shared, to: "Family")
         }

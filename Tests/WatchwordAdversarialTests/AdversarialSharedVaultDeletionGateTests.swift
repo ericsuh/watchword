@@ -45,8 +45,8 @@ extension AdversarialSharedVaultTests {
             "the victim's own deletion is held back by an entry someone else wrote")
     }
 
-    /// Threat: none; the order of one sync. A member moves an item from one shared vault into another and is made
-    /// read-only in the second before the device syncs: the copy is a write after the cut, taken out and held aside,
+    /// Threat: none; the order of one sync. A member moves an item from one shared vault into another and is
+    /// removed from the second before the device syncs: the copy is a write after the cut, taken out and held aside,
     /// and the first vault's deletion waits for it (Z44). But a shared vault whose log has to be replayed a second
     /// time in the same sync (here its saved stream index was lost, so the index is rebuilt and then judged against)
     /// went through a pass that published its pending deletions without asking: the original was erased for
@@ -68,8 +68,8 @@ extension AdversarialSharedVaultTests {
         let syncState = try #require(member.vault.sync?.state)
 
         let moved = try await member.session.move(itemID: item.id, to: second)
-        // Before the member's device syncs: read-only where the copy went.
-        try await owner.session.changeRole(of: member.accountID, in: second, to: .readOnly)
+        // Before the member's device syncs: removed where the copy went.
+        try await owner.session.removeMember(member.accountID, from: second)
         // And the device starts again without its saved index of the vault the item came from.
         await member.session.lock()
         await member.state.tamper(.streamIndex, vaultID: first, value: nil)
@@ -97,14 +97,14 @@ extension AdversarialSharedVaultTests {
         #expect(try await owner.session.items(in: first).items.isEmpty)
     }
 
-    /// Threat: none needed; a member who may write deletes an item for good, and is made read-only before their
-    /// device has synced (review finding Z57). The deletion is outside the cut the demotion carries, like any write
-    /// of theirs the others had not seen: published late it would be held aside by everyone. Unpublished, it used to
-    /// stay queued and signed on their device, where it counted as an erasure in every merge, and went out on the
-    /// day they were allowed to write again, months later perhaps, with nothing asking. It is withdrawn with the
-    /// rest of what no longer counts: the item is back on their device, and nothing waits to be published.
-    @Test("a deletion not yet published when its author was made read-only is withdrawn, not kept for a later day")
-    func deletionUnpublishedAtDemotion() async throws {
+    /// Threat: none needed; a member deletes an item for good, and is removed before their device has synced (review
+    /// finding Z57). The deletion is outside the cut the removal carries, like any write of theirs the others had not
+    /// seen: published late it would be held aside by everyone. Unpublished, it used to stay queued and signed on their
+    /// device, where it counted as an erasure in every merge, and went out on the day they were invited again, months
+    /// later perhaps, with nothing asking. It is withdrawn with the rest of what no longer counts, and nothing waits to
+    /// be published.
+    @Test("a deletion not yet published when its author was removed is withdrawn, not kept for a later day")
+    func deletionUnpublishedAtRemoval() async throws {
         let household = SharedVaultHousehold()
         let home = try await household.household(roles: [.readWrite], seed: 975)
         let (owner, member) = (home.owner, home.members[0])
@@ -116,20 +116,19 @@ extension AdversarialSharedVaultTests {
 
         try await member.session.deletePermanently(id: item.id)
         #expect(try await syncState.pendingDeletions(vaultID: vaultID).count == 1)
-        try await owner.session.changeRole(of: member.accountID, in: vaultID, to: .readOnly)
+        try await owner.session.removeMember(member.accountID, from: vaultID)
         try await Self.syncAll([owner, member])
         try await Self.syncAll([owner, member])
         #expect(
             try await syncState.pendingDeletions(vaultID: vaultID).isEmpty,
             "the deletion is still queued, to go out when they may write again")
-        #expect(try await member.session.items(in: vaultID).items.map(\.id) == [item.id])
 
-        try await owner.session.changeRole(of: member.accountID, in: vaultID, to: .readWrite)
+        try await owner.invite(member, to: vaultID, as: .readWrite, owner: owner)
         try await Self.syncAll([owner, member])
         try await Self.syncAll([owner, member])
         #expect(
             try await owner.session.items(in: vaultID).items.map(\.id) == [item.id],
-            "a deletion made before the demotion was published after the promotion")
+            "a deletion made before the removal was published after the new invitation")
         // Theirs to make again, now that it counts.
         try await member.session.deletePermanently(id: item.id)
         try await Self.syncAll([member, owner])
@@ -187,7 +186,7 @@ extension AdversarialSharedVaultTests {
 extension AdversarialSharedVaultTests {
     /// Threat: someone with the device's files (A8) deleting or corrupting the saved stream index, or no adversary at
     /// all: an index past its size bound, or of an earlier format, is refused on every load, and the index is
-    /// rebuilt from the log. A member moves an item from one shared vault into another and is made read-only in the
+    /// rebuilt from the log. A member moves an item from one shared vault into another and is removed from the
     /// second before syncing, so the copy is taken out and held aside and the first vault's deletion waits for it
     /// (Z44). The set that said so lived in the index, and a rebuild cannot find it again, since the copy is no longer
     /// in the store: the gate opened and the original was erased everywhere while its only copy sat in one device's
@@ -211,7 +210,7 @@ extension AdversarialSharedVaultTests {
         let syncState = try #require(member.vault.sync?.state)
 
         let moved = try await member.session.move(itemID: item.id, to: second)
-        try await owner.session.changeRole(of: member.accountID, in: second, to: .readOnly)
+        try await owner.session.removeMember(member.accountID, from: second)
         try await member.session.sync()
         #expect(try await syncState.pendingDeletions(vaultID: first).count == 1)
 

@@ -22,8 +22,8 @@ import WatchwordSync
 //
 // A vault any of these names, with no verified ledger loaded, is **unavailable** on this device: readable, and
 // otherwise held closed. `sharedCurrentKey` gives it no current key (never the smallest key ID held), so nothing is
-// sealed, signed or published and its engine only downloads (no snapshots, no collection); `checkSharedWrite`,
-// `checkSharedRename` and `checkSharedDeletion` refuse every write and the vault's deletion
+// sealed, signed or published and its engine only downloads (no snapshots, no collection); `checkSharedWrite`
+// and `checkSharedDeletion` refuse every write, a rename included, and the vault's deletion
 // (`SharedVaultError.ledgerUnavailable`); `shareVault` signs no second genesis for it. The way out is this device
 // accepting the vault's invitation itself (`acceptInvitation`, `sharedVaultInvitation`, `setUpSharedVaultAgain`), which
 // the marker's owner makes possible on a second device, or, where only the owner's pin is missing from an intact saved
@@ -228,14 +228,6 @@ extension VaultSession {
     /// Shared, and no verified ledger loaded for it: held closed on this device.
     func isSharedUnavailable(_ vaultID: UUID, keys: UnlockedKeys?, personalVaultID: UUID?) -> Bool {
         sharing.vaults[vaultID] == nil && isMarkedShared(vaultID, keys: keys, personalVaultID: personalVaultID)
-    }
-
-    /// Throws `ledgerUnavailable` for a vault that is shared and has no verified ledger here: whatever the caller was
-    /// about to do would treat it as one of the account's own.
-    func requireLedgerAvailable(_ vaultID: UUID, account: AccountRecord) throws {
-        if isSharedUnavailable(vaultID, keys: keys, personalVaultID: account.personalVaultID) {
-            throw SharedVaultError.ledgerUnavailable(vaultID)
-        }
     }
 
     /// The invitation this device would accept to set up a shared vault its account already takes part in: the

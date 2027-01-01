@@ -105,11 +105,11 @@ that a test target may contain both as long as a single test does not mix their 
 | F1.2 the item editor (docs/02 §15) | `WatchwordPresentationTests`: "Screen models: the item editor's form" — over random items (every kind, several of one, a field ID held twice, a one-time code that makes none, marks past the list's end, sections, conflicts, history, odd scopes): one opened and saved unchanged is equal byte for byte; rows typed in, removed, added and moved in any order give the item made by hand, no other field changed; the changes as data applied to the item give the same; a title, field, website, tag or switch in conflict not changed. A new item's two rows; what is refused and what adds nothing; one-time code text; recovery marks following their codes; tags; every bound, in bytes, and what was over it kept; line breaks; which password AutoFill uses, and nothing of it where AutoFill never offers the item; which kinds are typed exactly; what each box is called to someone who hears it alone; what is given back. "Screen models: the item editor" — through a real session: nothing written when nothing changed, a refused row, an item gone or changed, after a website's question too, a website that blocks the save named, a full item, activity at every change, a lock before and during a save, a yes about a website saved though its question closes before the save or after it and a no, a second save or a lock saving nothing, the line that names what stopped a save and goes with it, when Cancel asks, and that from Save on it is not offered and the form takes no change until the save was refused, a field asked about by name before it goes, a recovery code marked on the list shown and on no other, AutoFill filling the password the editor says it fills. `WatchwordKitTests` "Vault session: items" — a draft of an item that is gone or moved makes none. "Adversarial: account screens" (`AdversarialItemEditorFormTests`), where an item with very long lists, shown, edited, exported, listed and reported on by a site, costs in proportion to them, counted (Z295). XCUITest `ItemEditorTests`. Going on where the item changed elsewhere: "Screen models: the editor's form opened again on an item that changed" — over random items and edits, against a slow model of the rule: every change is in the form, listed or in the item already, exactly one of the three; a part nobody changed is the item's byte for byte; several changes of the item in a row, some of them undone, end as one would, in the form, on the list and in each entry; with edits, removals and entries used between refusals, the newest change of a part is the one in the form or listed first, and an earlier one is never in it and has no action; what is saved differs from the item by what was applied or used; and by example each entry's words, name, buttons, copy and reasons. "Screen models: the item editor, going on after a refused save" — through real sessions, two devices' among them: a difference nobody could see saved without asking, once, with the websites already confirmed; what was left out not saved with it, nor through a second refusal, a website's question or a lock; of two changes of one part the newer; a change the item held and lost again; everything else saved only after Save is pressed again; the item trashed, gone or unreadable; a second refusal; the question about what is left out, and the save that waits until it is closed; a control of the form before; a website's question asked again; a lock at each await. "Notes: the lines a person added". "Adversarial: account screens" (`AdversarialReopenedEditorTests`) — a long item counted, hostile names, secrets in no name, sentence or description, nothing revealed carried over, a conflict not settled, a row that took another's place under its number. XCUITest `ChangedMeanwhileTests`. Manual: `manual-tests/item-editor.md` |
 | F1.2, F5.6, F6.3 what a screen shows of a field | "Screen models: what is shown of a field" — what is shown, hidden and copied for every kind; a passkey as its site, name and date; the place of each of several alike, for identifiers no two share; a one-time code against RFC 6238's vectors, at the date asked about; two conflicting choices that differ in a name, a question, a mark, a website's reach (wherever it stands), a kind of space, marks nobody can see or something no screen shows say so; none of the types that hold a value says it in a log or a debugger. "Adversarial: account screens" — a passkey's key in nothing shown, copied, described or given back; names with line breaks and bidi marks on one plain line. "Adversarial: AutoFill request model" — a recovery code is not marked where its place holds another; no mark, report or largeBlob is written to a field in conflict (Z296). `WatchwordKitTests` "Vault session: sync between devices" — nor by the session, for the item's screen, until the person has chosen |
 | F1.4 an item's earlier versions (docs/02 §15) | `WatchwordPresentationTests` "Screen models: an item's history" — every version listed newest first with the names of what changed, fifty at a time, found again by the same name once there are more; unknown times; through a real session one field put back as a new version, with everything else and the whole history kept, refused over an item that changed since and in a locked vault; a field taken out back whole under its ID, in its place, without a new order; name and question with the value, a site's report gone and its last date kept; a recovery code marked in any version, a conflict or a retained value used, on screen and once put back, whatever became of its list (taken out, regenerated or removed beside a later version of another device, through two real sessions; typed in again; dates or numbers out of order), a mark taken back in place not, equal codes in order; another passkey under an old one's ID named as such; a file's past password; each reason a field is not put back, for the button and for the call; a field in conflict between two devices left alone while another is put back, one removed on one of them included; what is revealed hidden again and never standing for another value. "Adversarial: account screens" (`AdversarialItemHistoryTests`) — no value in a name, a sentence, a description or a dump, a passkey's key nowhere, hostile names on one line; a long history costs in proportion, counted, with any number of fields under one ID; a planted version adds no website and makes no spent code new, in the item still or gone from it. XCUITest `EarlierVersionsTests` |
-| F1.5 the trash | `WatchwordPresentationTests`: "Screen models: the trash" — each row's fate and date, the purge taking the item on that date and not a second before, items sync kept given no date and never purged, a deleted vault's leftovers, a read-only member told why and refused by the session, restore, permanent deletion, an item changed since it was shown neither deleted nor restored, a conflict found by the commit, one action at a time, unreadable items counted and the trash not called empty, no value in a row, a lock at every read of the list leaving no rows. "Adversarial: account screens" — an edit synced before each of the session's reads during a confirmed deletion survives on both devices; another device's version with the same number is not the one shown, nor another merge by the same device (`sameNumberSameWriter`), nor is either purged for the expired one; a device that may not take part, or whose key cannot be read, is offered nothing; an item whose place in the trash is chosen in a conflict 35 days old is kept for 30 days from the choice, on both devices, two devices that choose at once converge and are purged for neither, and no other change of an old trash makes it one the purge takes (Z288). "Record store contract" — a change decided on one row refuses every other, down to a byte of its envelope. "Screen models: the vault's list" — nothing read across a lock is handed over. XCUITest `TrashTests` |
+| F1.5 the trash | `WatchwordPresentationTests`: "Screen models: the trash" — each row's fate and date, the purge taking the item on that date and not a second before, items sync kept given no date and never purged, a deleted vault's leftovers, a removed member told why and refused by the session, restore, permanent deletion, an item changed since it was shown neither deleted nor restored, a conflict found by the commit, one action at a time, unreadable items counted and the trash not called empty, no value in a row, a lock at every read of the list leaving no rows. "Adversarial: account screens" — an edit synced before each of the session's reads during a confirmed deletion survives on both devices; another device's version with the same number is not the one shown, nor another merge by the same device (`sameNumberSameWriter`), nor is either purged for the expired one; a device that may not take part, or whose key cannot be read, is offered nothing; an item whose place in the trash is chosen in a conflict 35 days old is kept for 30 days from the choice, on both devices, two devices that choose at once converge and are purged for neither, and no other change of an old trash makes it one the purge takes (Z288). "Record store contract" — a change decided on one row refuses every other, down to a byte of its envelope. "Screen models: the vault's list" — nothing read across a lock is handed over. XCUITest `TrashTests` |
 | F3.x generator | Parameterised tests over all knob combinations; statistical uniformity test (chi-square over 100k samples, seeded); entropy formula tests; site-rule mapping tests |
 | F4.2 checking a contact (ADR 0010) | `WatchwordSharingTests` "Vault sharing codes" (typed and scanned input parsed exactly, every board message at its one length, the commitment and codes against Python `hashlib`, the whole transcript and both codes against `hashlib` (`transcriptKnownAnswer`, V30), the transcript binding every input and ignoring a re-signed bundle, an honest session, a scan each way, the invitation inside a session); "Fingerprint verification and invitations" (`reservedMethodIsNoPin`: a pin carrying the removed "compared by eye" is no pin). `WatchwordKitTests` "Vault sharing codes through VaultSession" (pins both ways, the invitation through the session joins the vault, a scan each way, a lock ends the session, no board, a malformed number). `WatchwordPresentationTests` "Screen models: sharing" (`inviteBySharingCode`, `memberVerification`, `memberCheckAgainstTheListedKeys` (V24), `screensDoNotShareASession` (V25), `checkTheOwnerThenJoin` (V27), the fallback by full code, and `fallbackShowsOnlyOwnDigits`: the fallback shows this device's own code and none of the directory's, V17), "Screen models: waiting for the other device" (a look every two seconds while the screen waits, none after the step moved on or the wait was cancelled, and no invitation shown to a person who went back while its owner was looked up: one a look found, one kept while they checked its owner, one pasted) and the wording tests. Adversarial: "sharing and membership" (`AdversarialSharingCodeTests.swift`) and "shared vaults through the session" (`AdversarialSharedVaultSharingCodeTests.swift`), §6.4. Fuzz: `sharing-code`. UI: `VaultSharingTests`. Manual: `camera-scanning.md`, `vault-sharing-code.md` |
-| F4.x sharing | The rules the build keeps until ADR 0011's decision 4 is implemented (PRD F4.1, F4.5: read-only and write cuts); that pull request rewrites or retires the read-only and cut tests here. Scenario S3/S4 over `InMemorySyncTransport`; revoke then verify former member cannot decrypt new versions and remaining members can; read-only client refuses writes (protocol core, milestone 4, `WatchwordSharingTests`: "Membership record format", "Sharing formats: known answers", "Membership chain rules", "Membership ledger", "Fingerprint verification and invitations", "Key grants and rotation", and "Shared vault simulation" — two and three members with real keysets over a hostile store: create, invite, verify, accept, write, role change, removal with rotation, leaving, an interrupted rotation, concurrent administrators, deletion; through `VaultSession`s of different accounts over `InMemorySyncTransport`: `WatchwordKitTests` "Shared vaults through VaultSession", S3 and S4 with invitation, verification, read-only refusal, promotion, removal with rotation; over CloudKit: open) |
-| F4.7 renaming a shared vault | The rule the build keeps until ADR 0011's decision 4 is implemented (owner or administrator only, PRD F4.7's "until then"); that pull request replaces these with tests that any member renames and concurrent renames merge. `WatchwordSharingTests` "Key grants and rotation": which of an account's descriptions count along a chain (all, the cut that ended the role, none), and a cut required exactly where a permission or an administrator's role ends. `WatchwordKitTests` "Shared vaults through VaultSession": `renamingASharedVault` (the typed refusal before anything is sealed, the owner's and an administrator's renames on every device, the member's own vaults unaffected, the role deciding in both directions, a rename made before the device heard of its demotion never published). `WatchwordPresentationTests` "Screen models: sharing": `whoMayRename`. Adversarial: "shared vaults through the session" (`AdversarialSharedVaultRenameTests.swift`) and "sharing and membership" (`administratorStandingFollowsTheOwnersRecord`), below. The view's control (`VaultsView`): not built here |
+| F4.x sharing | Every member writes, nobody else does, and only a removal or departure carries a write cut (which ADR 0011's decision 3 drops later, with its tests). Scenario S3/S4 over `InMemorySyncTransport`; revoke then verify former member cannot decrypt new versions and remaining members can; a former member's client refuses writes (protocol core, milestone 4, `WatchwordSharingTests`: "Membership record format", "Retired read-only role" (value 3 read as a member, its bytes, hash and signature kept, never written), "Sharing formats: known answers", "Membership chain rules", "Membership ledger", "Fingerprint verification and invitations", "Key grants and rotation", and "Shared vault simulation" — two and three members with real keysets over a hostile store: create, invite, verify, accept, write, role change, removal with rotation, leaving, an interrupted rotation, concurrent administrators, deletion; through `VaultSession`s of different accounts over `InMemorySyncTransport`: `WatchwordKitTests` "Shared vaults through VaultSession", S3 and S4 with invitation, verification, a member's edit, removal with rotation; over CloudKit: open) |
+| F4.7 renaming a shared vault | Any member renames it, a former member and a stranger do not, and concurrent renames merge. `WatchwordKitTests` "Shared vaults through VaultSession": `renamingASharedVault`. `WatchwordPresentationTests` "Screen models: sharing": `whoMayRename`. Adversarial: "shared vaults through the session" (`AdversarialSharedVaultRenameTests.swift`), below. The view's control (`VaultsView`): on a Mac only |
 | F5.x unlock | `UnlockPolicy` table tests for every expiry reason; `FakeKeychain` enrolment change invalidates quick unlock; lock zeroises (inspect `SecureBytes`) |
 | F5.1 Emergency Kit | `WatchwordKitTests`: "Vault session: account and unlock" (the kit again, with the password, and not while locked); "Adversarial: unlock and quick unlock" ("a quick-unlocked session cannot read the Emergency Kit without the account password", Z86); `WatchwordPresentationTests`: "Screen models: Emergency Kit and revealed secrets" (the password asked for from Settings, the PDF staged in the swept folder and removed after the save and on lock, Z84); "Emergency Kit PDF" (*Mac only*: the page, the QR code, the staged file, never written over, the storage line); "Adversarial: Emergency Kit staging" and, *Mac only*, "…, renderer" (every buffer of the PDF the app owns is zeroed, whoever kept a reference, and when staging fails); "Screen models: the app's screens" (no account while the two passwords typed differ). Manual, on a device: save the kit, cancel once and complete once, and list the container's `tmp/` and `Library/Caches` for a PDF |
 | F5.2 the Secret Key at unlock | `WatchwordPresentationTests`: "Screen models: unlocking" — a store restored without its Keychain asks for the key and opens with the printed key, the setup code or a pasted one; then the password alone, a new device ID, quick unlock, the kit, a save, a sync and the AutoFill extension all work; a mistyped key, another account's and a wrong pair worded apart as far as the session does; a device without a passcode; a damaged stored key; typed text dropped at sleep and after the idle timeout and not for leaving the app, and by a device that sleeps while the unlock runs; the shown key hidden again by every concealment and drop; a password changed elsewhere. "Screen models: the app's screens" — a new account's kit, then the list; an account made while a lock came is locked, says so, and has its kit and a vault for a new item from the first unlock; a kit or list that a lock overtook is not shown; a window's late start, and one that fails; an unlock another one beat leaves the vault to it; a call that fails takes nothing from one still reading, and the last one locks what nobody shows. "Adversarial: account screens" — one failure at every call to the store and the Keychain, on every way in, leaves the vault shown or locked behind a screen that refuses a wrong password, prompts for biometrics and shows no kit, and locks, unlocks and windows between any two calls do the same (Z281; "Screen models: the app's screens" adds a read that never ends: neither a new window nor anything typed shows the vault); a wrong key, another account's and a wrong password give one message and store nothing; a lock during the unlock wins and takes what was typed; the texts do not outlive the unlock, the screen or a lock. `Tests/ScriptTests/test_secret_fields.py` — no plain text field of the apps has a password, a passphrase or the Secret Key anywhere in its call or its modifiers, label and identifier included. XCUITest `SecretKeyEntryTests`; manual: `manual-tests/keychain-and-device-binding.md` |
@@ -152,8 +152,7 @@ Each test is written once against `VaultSession` and once as an XCUITest where U
   fingerprints, B fills password + TOTP, B edits the password, A observes the change after sync, A
   revokes B, A rotates automatically, B's client fails closed on the new version.
 - **E2E-S4 Shared library.** Same as S3 with PIN and card number inserted via the text-to-insert
-  handler, and with B holding `read-only` (B's edit is refused locally and by the transport fake). The read-only
-  step tests the build as it is; it goes with ADR 0011's decision 4, when B becomes a member who writes.
+  handler.
 
 Lifecycle flows also covered end to end: onboarding with Emergency Kit confirmation, second-device
 enrolment via Secret Key entry, password change, device loss recovery, account deletion, export
@@ -595,10 +594,10 @@ with password re-entry, import of 1PUX/CSV fixtures.
   field", "… sharing", "… member trust", "… hosts a merge would add", "… security report", "… import, export and
   restore", and the wording suites; with `WatchwordKitTests` "Vault session: held-aside versions and the lock
   signal"). The adversarial area "account screens" (`AdversarialAccountScreenTests`) attacks them: a pasted
-  fingerprint code taken for a comparison, a look-alike host from an import file, a shared vault an administrator
-  renamed "Personal" (and a member refused), a device named to pass for this one; and "shared vaults through the session" has the member list after a relaunch
-  with a substituted key (`06-adversarial-review.md` §Q). What only an XCUITest checks is that the views lay the models
-  out and pass the taps on.
+  fingerprint code taken for a comparison, a look-alike host from an import file, a shared vault a member renamed
+  "Personal", a device named to pass for this one; and "shared vaults through the session" has the member list after a
+  relaunch with a substituted key (`06-adversarial-review.md` §Q). What only an XCUITest checks is that the views lay
+  the models out and pass the taps on.
 - Accessibility audit (`XCUIApplication.performAccessibilityAudit()`) runs on every screen.
 
 ### 5.1 The screenshot tour
@@ -649,8 +648,8 @@ with the other UI tests, and a flow that breaks fails there.
   out), `devices`, `device-revoke` and `devices-after-revoke`; then `autofill-unlock`, `autofill-list` and
   `autofill-look-alike` (the Debug-only stand-in's buttons are behind the extension's screen, not in it); then `trash`
   and `unlock-secret-key` (a device with an empty Keychain asking for the Secret Key). Files are numbered in that order across the parts
-  (`01-onboarding.png`). Not in the tour: a shared vault gone on in a later format (read-only, "update Watchword"),
-  which needs a later version's membership record that no session API can make; its wording is tested in
+  (`01-onboarding.png`). Not in the tour: a shared vault gone on in a later format (closed to changes, "update
+  Watchword"), which needs a later version's membership record that no session API can make; its wording is tested in
   `WatchwordPresentationTests`.
 - **Adding a screen** is one line where the tour reaches it: `Screens.capture("vault-list", in: app, showing: "…")`.
   Names are lower-case words joined by hyphens and unique across the tour; the number comes from the order of capture,
@@ -982,8 +981,8 @@ against `CredentialProviderModel` with `FakeCredentialVault`:
   Lamport check rejects regression.
 - Former member: after revocation, replaying their old wrapped key cannot decrypt new versions;
   their pushed segments are rejected by remaining members.
-- Read-only member's writes are rejected by the transport fake and never merged (the build as it is; retired with
-  ADR 0011's decision 4, which removes the read-only role).
+- An account the chain never listed: what it writes and names is never stored, though it holds the vault's key
+  (`accountNeverListed`).
 - Two admins remove each other concurrently → deterministic outcome, no vault lock-out.
 - Vault sharing codes (ADR 0010, its security analysis), "sharing and membership": an adversary in the middle of two
   sessions it runs back to back, in either interleaving, gets codes that do not match and evidences nothing
@@ -1033,7 +1032,7 @@ against `CredentialProviderModel` with `FakeCredentialVault`:
   `moreThanOneKeyIDMarksAVaultShared`, V40); a chain that names no granted key held is not joined
   (`stalePrefixIsNotJoined`, V41); with no marker no pin is replaced on a session's word (`noMarkerNoPinReplacement`,
   V42); a kept invitation is delivered only in its role while the chain lists the invitee
-  (`keptInvitationFollowsTheChain`, V43). A value no stream will carry here counts for a description only as an administrator's (`uncarriedDescriptionNeedsTheRole`, V48), one who holds the role now: a demoted administrator's does not, even under a key rotated after the cut (`demotedAdministratorsUncarriedDescription`, V50).
+  (`keptInvitationFollowsTheChain`, V43).
 - A later format (ownership transfer, `02-architecture.md` §8.9): a record of a later format version, or of this one
   with an unknown operation, signed by the owner as of the record it follows, stops the chain there in every order
   and batching and after a smaller listing, and the device proposes, plans and writes nothing; the same bytes signed
@@ -1085,8 +1084,8 @@ loses no tombstone, and one before it deletes nothing (`DeletionLockRaceTests`).
 The review of those fixes (`06-adversarial-review.md` Z30 to Z39; `AdversarialSyncReviewTests.swift` in "sync log",
 `AdversarialSharedVaultOwnStreamTests.swift` in "shared vaults through the session"). A device's own stream in a
 shared vault: a member's segment far ahead in it, or at the last number, does not move its numbering
-(`memberPlantAheadInOwnStream`), and a read-only member's object there holds back nothing, deletions in other vaults
-included (`readOnlyMemberPlantInOwnStream`). The hold: an unfetchable name far ahead does not mute a device whose
+(`memberPlantAheadInOwnStream`), and another member's object there holds back nothing, deletions in other vaults
+included (`memberPlantInOwnStream`). The hold: an unfetchable name far ahead does not mute a device whose
 stream shows its own (`unfetchableNameFarAheadInOwnStream`), and a device whose state is behind its collected stream
 does not publish over a collected number while a trusted snapshot covers more of it
 (`olderStateUnderACoveringSnapshot`).
@@ -1106,8 +1105,8 @@ a segment missing from the listing (`collectionStopsAtAGap`), deletes lowest fir
 (`collectionOrderAndAFailedDelete`). The hold: a snapshot's claim about a stream that lists nothing holds nothing back
 (`claimAboutAStreamWithNothingListed`), and a claim ends with its signer (`claimEndsWithItsSigner`). Shared vaults: a
 deletion claiming the edits of a member who has never published erases nothing, from the owner's snapshot or a writer's
-segment (`claimAboutAMemberWhoNeverPublished`); a read-only member's segment in another member's stream is stepped over
-and nothing of it kept (`readOnlyMemberPlantIsSteppedOver`), and a taken place is worded
+segment (`claimAboutAMemberWhoNeverPublished`); a member's segment in another member's stream is refused and
+nothing of it kept (`memberPlantCountsNowhere`), and a taken place is worded
 (`WordingTests.ownStreamHeldBack`). What this device published: a planted deletion for a record it does not hold yet
 marks nothing as sent (`plantedDeletionBeforeTheRecordExists`). The jump ceiling: failed retries do not lift it
 (`failedRetriesDoNotLiftTheCeiling`), and a version a snapshot carries ahead of the ones below it is merged by the retry
@@ -1119,8 +1118,8 @@ The review of the third round (`06-adversarial-review.md` Z144 to Z149; `Adversa
 log", `AdversarialSharedVaultEngineReviewTests.swift` in "shared vaults through the session",
 `AdversarialVaultSyncEngineReviewTests.swift` in "sync with real keys"). Shared vaults: the items a revoked device
 edited stay visible and converge on a device of its account enrolled after the revocation, on a member who joins after
-it and on a device whose stream index was rebuilt (`revokedDeviceWorkStaysVisible`, Z144); a read-only member's segment
-at segment 1 of a writer's stream does not take the stream, and the writer is told (`readOnlyMemberPlantAtSegmentOne`,
+it and on a device whose stream index was rebuilt (`revokedDeviceWorkStaysVisible`, Z144); a member's segment
+at segment 1 of another's stream does not take the stream, and its owner is told (`memberPlantAtSegmentOne`,
 `WordingTests.ownStreamHeldBack`, Z146). The hold for this device's own stream: a junk name where a snapshot's claim
 points does not hold back a device that never published (`junkNameWhereAClaimPoints`), a restored state whose head is
 missing from the listing does not publish over a collected number (`restoredStateWithItsHeadMissing`), a store emptied
@@ -1174,35 +1173,30 @@ or another vault's record (`keptByTheRow`). Both stores keep what a take-out rem
 (`holdsWhatATakeOutKeeps`), and the engine names what it counts as not kept (`heldAsideSegmentsAreCapped`).
 The review of the fourth round (`06-adversarial-review.md` Z150 to Z156; `AdversarialSharedVaultEngineRound4Tests.swift`
 in "shared vaults through the session", the end of `AdversarialSyncEngineReviewTests.swift` in "sync log", and the
-stream index suite `SharedStreamIndexTests`). A read-only and a removed member each revoke a device ID of another
+stream index suite `SharedStreamIndexTests`). A current and a removed member each revoke a device ID of another
 member's, one that has published and one that has not: neither stops being read, nor its own device syncing
 (`memberRevokesAnotherMembersDevice`, Z150). An owner's stream whose first segment is withheld from a joiner is not
 taken for one collected before sharing, and judging again when it arrives agrees with every other device
 (`ownerStreamMissingItsFirstSegment`), while a stream a snapshot covers still is (`collectedOwnerStream`, Z151). A
-read-only member's plant at segment 1 of a writer's stream does not take it when the member is promoted, the key is
-rotated, and the promoted member's later work counts (`promotionAfterAPlant`; whose segment names a stream, in any
-arrival order, `namingSegmentsComeFirst`, Z152). A revocation learnt after a version was held aside for that device
-admits it, and the vault settles (`revocationLearntAfterTheHold`, Z153). A segment's acknowledgement does not hold back
-a device of a vault that keeps its whole log (`acknowledgementInAWholeLog`, Z154). A read-only member's flood of
-segments into its own device's stream is not recorded, and a plant the victim steps over is recorded once the victim
-publishes above it (`readOnlyFloodIsNotRecorded`, Z155). The deletion gate of Z148 opens once the copy is published
-(`plantedTombstoneForAMovesCopy`, Z156). Since Z157 the Z150, Z152 and Z155 tests check the rule that replaced
-theirs: a revocation of another member's device ID retires nothing because no registry but its own account's counts
-it; a planted segment verifies nowhere before or after a promotion, and no rotation follows one; a read-only member's
-flood is passed over and never recorded.
+revocation learnt after a version was held aside for that device admits it, and the vault settles
+(`revocationLearntAfterTheHold`, Z153). A segment's acknowledgement does not hold back a device of a vault that keeps
+its whole log (`acknowledgementInAWholeLog`, Z154). The deletion gate of Z148 opens once the copy is published
+(`plantedTombstoneForAMovesCopy`, Z156). Since Z157 the Z150 test checks the rule that replaced its own: a revocation of
+another member's device ID retires nothing because no registry but its own account's counts it. Z152's and Z155's tests
+went with the read-only role: each needed an account on the chain that could not write.
 The review of the fifth round (`06-adversarial-review.md` Z157 to Z161; `AdversarialSharedVaultStreamIdentityTests.swift`
 and the end of `AdversarialSharedVaultEngineRound4Tests.swift` in "shared vaults through the session", the end of
 `AdversarialSyncEngineReviewTests.swift` in "sync log", `DeviceIdentifierTests` in the crypto tests and the stream index
 suite). Device IDs commit to their account: known answers from Python's `hashlib`, and a registry counts in a shared
 vault only the devices whose IDs commit to it, another account's listing of one (under its own key or the device's)
 counting for nothing (`knownAnswers`, `committedDevicesOnly`, Z157). A stream holds one account's segments in any order
-of arrival (`oneAccountPerStream`). A writer's segment in a promoted member's stream verifies nowhere, before and after
+of arrival (`oneAccountPerStream`). A member's segment in another member's stream verifies nowhere, before and after
 a rotation, on the victim's device and others, and versions that saw the victim's edits count there
-(`plantInAPromotedMembersStream`, round 5's M1); a removed member's plant at a new device's segment 1 and revocation of
+(`plantInAnotherMembersStream`, round 5's M1); a removed member's plant at a new device's segment 1 and revocation of
 its ID retire it nowhere, and its work arrives once the object is gone (`removedMemberRevokesANewDevice`, M2); the
 Z46, Z51, Z120, Z137 and Z146 tests (`segmentsInAnotherMembersStream`, `streamOwnerForSomeoneWhoJoinedAfterARotation`,
-`anotherAccountsSegmentIsNeverRecorded`, `replayRequestedDuringAReplay`, `readOnlyMemberPlantIsSteppedOver`,
-`readOnlyMemberPlantAtSegmentOne`) check that another account's object squats like junk, says so, loses nothing and is
+`anotherAccountsSegmentIsNeverRecorded`, `replayRequestedDuringAReplay`, `memberPlantCountsNowhere`,
+`memberPlantAtSegmentOne`) check that another account's object squats like junk, says so, loses nothing and is
 stepped over by nobody. A device restored to an older state in a vault that keeps its whole log publishes above what
 its own account's other device merged, never at a number that device read, and a member's claim moves nothing
 (`restoredStateAboveItsOwnAccountsWitness`, Z159). What an owner's collected stream carried of one record bounds no
@@ -1218,7 +1212,7 @@ round 6's L-M1); a device of an account from before IDs committed does not share
 identity whose ID does not commit is neither approved nor enrolled as (`approvalRefusesNonCommittingIdentity`,
 `enrolmentRefusesNonCommittingIdentity`, Z162). A device that published above a witnessed floor merges its own
 segments below it once a lagging listing shows them (`ownSegmentsBelowTheFloorMergeWhenListed`, Z163). The member whose
-object holds a device's next number is named, junk names nobody (`plantInAPromotedMembersStream`,
+object holds a device's next number is named, junk names nobody (`plantInAnotherMembersStream`,
 `removedMemberRevokesANewDevice`, Z164). An ID two registries list counts in neither in either order
 (`listedTwiceCountsNowhere`), and a stream forgotten leaves the index of a device that never recorded it
 (`forgottenStream`, Z165). The review of the seventh round (Z167 to Z169): such a device restored onto other hardware
@@ -1428,8 +1422,8 @@ store's record, not the holder's (`turnedAwayMoveIsMadeFromTheStoreNotTheHolder`
 that cannot be read as the chain is read holds and is not reported as a chain row (`stateReadFailingInTheChainHolds`,
 `z245-state` and `z245-rowonly`, Z260). Each fails with the part it pins undone.
 The review of the twenty-third round (Z262 to Z266). In "shared vaults through the session": a take-out that fails on
-its state read in a sync where a replay was owed is not settled away by that replay, and a demoted member's late write
-merged before the demotion was known is taken out in the same sync (`takeOutThatFailedIsNotSettledAway`, the review's
+its state read in a sync where a replay was owed is not settled away by that replay, and a removed member's late write
+merged before the removal was known is taken out in the same sync (`takeOutThatFailedIsNotSettledAway`, the review's
 PoC; fails at 4bf9f9d, the late write kept, Z262); a sync while a restore's move waits on an unreadable chain row takes
 none of the earlier ID's rows out (`pendingMoveOnAChainRowTakesNothingOut`, the review's PoC; fails with the take-out's
 `writing` gate removed, two issues, Z263); an unlocked sync held back by this device's own key reports why
@@ -1471,7 +1465,7 @@ nil head included, so a take-out that only nulled it passes too. The immediate s
 between the take-out and the end of that sync, which no test reaches without simulating a kill (a sync cut short by
 the transport does not stand for one: the ledger the sharing pass ingested is unsaved too, so the relaunch's basis is
 not the old head anyway); it is argued by reading. So is the same save before the take-out withdraws pending deletions
-(Z57's withdrawal): `deletionUnpublishedAtDemotion` ("shared vaults through the session") runs it, a withdrawal with no
+(Z57's withdrawal): `deletionUnpublishedAtRemoval` ("shared vaults through the session") runs it, a withdrawal with no
 row taken out, and passes with it, but pins only the withdrawal.
 Review of this branch's eighth merge (V71): a rotation carried on after a take-out that did not finish leaves its
 reseal for the next sync, the record and the revocation going out, and completes there with every record under the new
@@ -1529,7 +1523,7 @@ adds: the account key alone, and a device key alone, refused (each object needs 
 device writing in another device's stream; a revoked device's segments and snapshots, refused locked and unlocked
 while what it wrote before arrives through a trusted device's snapshot; a registration the store withholds; and
 records and a vault's description that do not cross from one vault to another. Member key substitution,
-membership records, revocation of members and read-only enforcement are the sharing suite's, below, until sharing
+membership records and revocation of members are the sharing suite's, below, until sharing
 is wired into the session and sync.
 
 `WatchwordSyncTests`, "Sync engine: revoked devices" (fake keyring): a revoked device's objects not read and not
@@ -1550,8 +1544,8 @@ discarded it, and nothing typed reaches the transport.
 **Implemented in milestone 4, session integration** (`AdversarialSharedVaultTests`, suite "Adversarial: shared
 vaults through the session", real `VaultSession`s of different accounts over one `InMemorySyncTransport`): a removed
 member's late writes, merged by a device the store had not shown the removal, taken out again there and counted by no
-device, a member invited afterwards included, while what the cut held counts everywhere (S28); the same for a demoted
-member, with no rotation; a grant of a stranger's key filed under the current key's ID, alone and ahead of the genuine
+device, a member invited afterwards included, while what the cut held counts everywhere (S28);
+a grant of a stranger's key filed under the current key's ID, alone and ahead of the genuine
 one; segments and membership records copied from one shared vault into another; a stream index altered in the sharing
 state, and another account's saved ledger planted there (A8); a removal interrupted by `lock()`
 while publishing its grants, resumed and completed by the next sync. From the integration's review
@@ -1561,35 +1555,33 @@ permanent deletion merged before the removal was known (S40); an invitation whos
 vaults listing one account with different keys (S39); a replay asked for by a late stream, cut short by a lock and
 run after a relaunch (S41). From the fourth round (`AdversarialSharedVaultLateWriteTests.swift`): a late removal of a
 note line, made through the session and from a modified client that names no writer (S32); a late discard of
-retained values, back-dated to an in-cut revision, and a late history entry naming no writer (S43); and a demoted
+retained values, back-dated to an in-cut revision, and a late history entry naming no writer (S43); and a removed
 member's late title, whose knowledge an unaware member's rename on top of it carried (S44). From the fifth round
 (`AdversarialSharedVaultLateKnowledgeTests.swift`): a late version claiming the owner's future edits, which an unaware
 member's rename on top of it carried (S46), and a permanent deletion of a copy that held a late write (S45); and
 (`AdversarialSharedVaultTakeOutHygieneTests.swift`) the hygiene report of an item a take-out rebuilt (S47). Each is merged by a
 device the store had not shown the record, written on top of, and counts on no device once it is shown, the two
-devices holding the same item. For F4.7 and the review of its rule (`06-adversarial-review.md` §T,
-`AdversarialSharedVaultRenameTests.swift`), each failing without its fix: a read-write member's rename, plain, above
-the owner's later one and labelled as the owner's revision, held aside everywhere with the name unchanged and the
-member's items counting (S53); a demoted administrator's late rename taken out again on the device that merged it and
-on their own, the name they chose with the role kept; the same late name stored again by an unaware member's device
-as its own row; an owner's, an administrator's and a promoted member's renames converging on every device, with the
-session's refusals; a name written before its author's promotion, judged alike on every device at each head (S58);
-an older name sealed again above the current one by a member and by a former administrator, and a description dated
-above its row (S54); a name labelled as an administrator's revision and sealed by a member for a device that joined
-after a rotation (S55); a former author publishing their own name again late to such a device (S56); what such a
-device shows across another member's demotion, across the author's, and after the next rotation (S57); a device shown
-a demotion before the stream it bounds (`demotionHeardBeforeTheNamesItBounds`); a late name on the device of an
-administrator who joined after a rotation and learns of the demotion as it rotates, taken out before the re-seal
-(S59, `lateRenameSealedAgainWhileRotating`); a read-write member's re-seal after a rotation, which owes nothing it
-never seals (S60, `readWriteMemberResealsWithoutTheDescription`); a member's snapshot carrying a description row
-labelled as the owner's rotation re-seal, refused on a newcomer's device (S61, `forgedDescriptionInAMembersSnapshot`),
-and S61's second route, the same row one version up in a later segment of the owner's device's stream, published by a
-device the member enrolled under that device's ID, which renames the vault everywhere if a segment's signer is not
-asked for the role (S67, `forgedDescriptionInALaterSegmentOfTheOwnersStream`);
-a forged rename at the version ceiling, after which an administrator's rename and a member's item still land
+devices holding the same item. For the vault's name (F4.7, `AdversarialSharedVaultRenameTests.swift`; the findings are
+`06-adversarial-review.md` §T's, whose rule about roles is withdrawn): every member's renames converging on every
+device; an account the chain never listed naming nothing and writing nothing, though it holds the key
+(`accountNeverListed`); a name labelled as the owner's revision held aside everywhere (`renameLabelledAsTheOwners`); a
+removed member's late rename taken out again on the device that merged it, and the same late name stored again by an
+unaware member's device as its own row; the vault's name published again late by its removed author, which a member who
+joined after a rotation, and can read no other segment that carried it, keeps (S56, `ownNamePublishedAgainLate`), while
+a late name another member's device stored again under the older key does not reach that member
+(`lateNameStoredAgainVouchesForNothing`), and whose name a version can vouch for at all (`whoseNameIsVouchedFor`: no
+stranger's, and nobody's whose removal is owed); an older name sealed again above the current one, and a description
+dated above its row (S54); a device shown a removal before the stream it bounds
+(`removalHeardBeforeTheNamesItBounds`); a late name
+on a device that learns of the removal as it rotates, taken out before the re-seal (S59,
+`lateRenameSealedAgainWhileRotating`); every member's device sealing the name again after a rotation, for a newcomer
+(`memberResealsTheDescription`); a member's snapshot carrying a description row labelled as the owner's, refused (S61,
+`forgedDescriptionInAMembersSnapshot`), and the same row in a later segment of the owner's device's stream, signed by a
+member (`forgedDescriptionInALaterSegmentOfTheOwnersStream`);
+a forged rename at the version ceiling, after which the next rename and a member's item still land
 everywhere (S62, `forgedRenameAtTheCeiling`); a replay that saw the head move settling the head it began with
 (S65, `replaySettlesTheHeadItBeganWith`), and the same race through `syncAll` with the head moving between the take-out
-and the replay, where a demoted member's late write merged earlier would otherwise stay (S67,
+and the replay, where a removed member's late write merged earlier would otherwise stay (S67,
 `headMovedBeforeTheReplayThroughSyncAll`); and a member's deletion of the description, which erases it nowhere
 (`descriptionDeletedByAMember`, a property that held before the rule). Below them, `ItemMergeWriterTests` (`WatchwordSyncTests`) checks that each of those
 parts names its writer and that a merge's attributed parts are exactly its inputs', and
@@ -1609,7 +1601,7 @@ nothing is pinned, wrapped or joined. A shared vault with no ledger on the devic
 (`AdversarialSharedVaultWithoutLedgerTests.swift`, Z41): a member's second device after a rotation (no write, rename,
 second genesis or vault deletion, nothing of its own in the log, then the invitation accepted there and the next item
 sealed under the chain's key); the owner's second device, told by the marker, joining its own chain with the key the
-directory gave it; a read-only member's device whose ledger, owner row or owner's pin was deleted; the store
+directory gave it; a member's device whose ledger, owner row or owner's pin was deleted; the store
 withholding the marker while serving the granted key; a marker row deleted from the file and one planted; a sharing
 state that cannot be read at unlock; and an invitation naming another owner refused on a second device. In "crypto
 core", that the class of a vault key's wrap is authenticated (`grantedKeyWrapClass`). "Screen models: sharing" has the
@@ -1623,9 +1615,9 @@ the administrator wrote under the losing branch's key reaching the others, Z47),
 (`AdversarialSharingUndoneAdditionTests.swift`, "sharing and membership": order and restart, a routine rotation ending
 it, an addition that lost alone, a branch that added the member again); `LongRunningMembershipForkTests` compares
 `exposedKeyHolders` across orders and batches with the rest. The deletion paths
-(`AdversarialSharedVaultDeletionPathTests.swift`, Z44): a read-only member's permanent deletion, purge and move out,
-each refused with nothing queued, then allowed once the member may write; and a move whose copy was written after a
-demotion, whose deletion waits until the person discards the held-aside copy. A vault the account left
+(`AdversarialSharedVaultDeletionPathTests.swift`, Z44): a removed member's permanent deletion, purge and move out,
+each refused with nothing queued, then allowed once they are a member again; and a move whose copy was written after a
+removal, whose deletion waits until the person discards the held-aside copy. A vault the account left
 (`AdversarialSharedVaultFormerMemberTests.swift`, Z45): still a member and still on the share until the rotation, then
 listed for what it is, not given to AutoFill, unwritable, and removed from the device by the person without anything
 published; and a vault with no ledger not given to AutoFill. A stream's owner
@@ -1648,7 +1640,7 @@ deletions (Z54), and a second replay in one sync that must not publish the delet
 waiting on (Z55). A log the account's other device compacted after the vault was shared, which holds nothing of the
 owner's aside and stops the first invitation, and the marker published before the chain
 (`AdversarialSharedVaultLateCompactionTests.swift`, Z56), with the ledger's "its owner's alone" in "sharing and
-membership". A deletion unpublished at a demotion, withdrawn and not published at the promotion
+membership". A deletion unpublished at a removal, withdrawn and not published at a new invitation
 (`AdversarialSharedVaultDeletionGateTests.swift`), and a left vault's removal from a device that holds unsynced work
 of its own, refused until the number is acknowledged (`AdversarialSharedVaultFormerMemberTests.swift`), with the
 confirmation's text in "Screen models: sharing" (Z57). Claims of rows Z40 to Z47 that had no test of their own (Z58,
@@ -1690,19 +1682,17 @@ membership", real Ed25519, HPKE and AES-GCM; each test names its adversary):
 - *After revocation*: the old vault key against records sealed since, also relabelled with the new key ID; an old
   grant replayed under the new key's name; a fresh grant of a planted key from a former administrator, from an
   administrator demoted since, and from an administrator of another vault; a former member asking for the new key;
-  writes by a former member and by a read-only member reaching the store and counting for no remaining member; a
-  write in another member's name.
-- *Writes around a revocation* (the write cut, §8.7): a former member's write, and a demoted member's, aimed at a
+  writes by a former member reaching the store and counting for no remaining member; a write in another member's name.
+- *Writes around a revocation* (the write cut, §8.7): a former member's write, aimed at a
   device the store has not yet shown the record (merged there, taken out again and held aside once the record
   arrives, never published by that device, read by nobody else); the same write sealed again by that device as a
   version of its own before it knew (refused everywhere for the work it carries); objects claiming places in the
   former member's own stream that the cut covers; a stream prepared in advance of which the removing device was
   shown only the end; part of a stream withheld from a member who joins later (delays, never widens); a cut on a
-  record that ends neither a permission nor an administrator's role, a cut altered or over its bound; a removal
-  displaced by a fork, whose cut still governs while it is owed; a former administrator's cut on a dead branch built
-  from a genuine leave request; and for the vault's name (F4.7), a demoted administrator's branch from before the
-  demotion, an altered cut, and an administrator who is not the owner ending another's role, none of which moves
-  which descriptions count (`administratorStandingFollowsTheOwnersRecord`).
+  record that ends no membership, a cut altered or over its bound; a removal
+  displaced by a fork, whose cut still governs while it is owed; and a former administrator's cut on a dead branch
+  built from a genuine leave request. An administrator whose role the owner ended stays a member through a branch of
+  their own from before it, an altered record and another administrator's record (`endedRoleStaysEnded`).
 - *Fork and rollback*: a store serving an older chain; a saved ledger truncated, spliced, altered byte by byte or
   planted; a store showing two halves of a household different branches; a former administrator's rewrite fed a
   page, or an object, at a time in any order; a record signed on a stale head and released after the chain was built
@@ -1735,13 +1725,13 @@ Beside the adversarial suite, `LongRunningMembershipForkTests` holds the propert
 randomly generated histories with forks at many depths (stale owner and administrator devices), a ledger fed random
 subsets in random order, with repeats, is at every step exactly what a fresh device makes of the same records, and
 ends equal to the ledger fed everything at once (`orderAndBatchingDoNotMatter`; the nightly `test:long` widens it).
-`SharingScenarioTests` covers what a demoted and a removed member wrote reaching those who remain and a member
+`SharingScenarioTests` covers what a removed member wrote reaching those who remain and a member
 invited afterwards, and two concurrent removals ending with both members gone.
 
 Known answers for the formats (records, hashes, a leave request, published bundles, the fingerprint code) come from
 an independent Python implementation (`SharingKnownAnswerTests`). Still to come with integration: the same
-adversaries against `VaultSession` and `SyncEngine` (a former member's *segments* refused in `SyncKeyring.verify`,
-read-only writes refused by the transport fake), and anything that depends on the device registry.
+adversaries against `VaultSession` and `SyncEngine` (a former member's *segments* refused in `SyncKeyring.verify`), and
+anything that depends on the device registry.
 
 **ADR 0011's band sync, phase 1 (prototype, not wired into `VaultSession`)** (`AdversarialBand*Tests.swift`, suite
 "Adversarial: sync state (prototype)", over the fakes of `WatchwordTestSupport`, so these show that each check is made,

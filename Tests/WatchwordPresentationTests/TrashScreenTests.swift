@@ -193,23 +193,25 @@ struct TrashScreenTests {
         #expect(model.errorMessage == ErrorWording.message(for: refusal) && model.rows == [left])
     }
 
-    /// PRD F4.5: a member who may only read a shared vault sees its trash and may not touch it. The screen says so
-    /// and offers nothing; the session refuses whatever is asked.
-    @Test("in a shared vault a read-only member is told why, and neither restores nor deletes")
-    func readOnlyMember() async throws {
+    /// PRD F4.5: a former member sees the trash of the copies still here and may not touch it. The screen says so and
+    /// offers nothing; the session refuses whatever is asked.
+    @Test("in a shared vault a removed member is told why, and neither restores nor deletes")
+    func removedMember() async throws {
         let household = SharedVaultHousehold()
-        let home = try await household.household(roles: [.readOnly], seed: 881)
+        let home = try await household.household(roles: [.readWrite], seed: 881)
         let reader = try #require(home.members.first)
         let item = try await home.owner.session.save(
             login(home.vaultID, "Router", host: "router.example", username: "admin", password: "hunter2 hunter2"))
         try await home.owner.session.trash(id: item.id)
         try await home.owner.session.syncAll()
         try await reader.session.syncAll()
+        try await home.owner.session.removeMember(reader.accountID, from: home.vaultID)
+        try await reader.session.syncAll()
 
         let model = TrashModel(context: ScreenContext(session: reader.session))
         await model.load()
         let row = try #require(model.rows.first)
-        let refusal = ErrorWording.readOnly(.readOnly)
+        let refusal = ErrorWording.readOnly(.notAMember)
         #expect(row.fate == .readOnly(reason: refusal) && row.explanation.hasPrefix(refusal))
         #expect(!row.mayRestore && !row.mayDelete)
         await model.restore(row)

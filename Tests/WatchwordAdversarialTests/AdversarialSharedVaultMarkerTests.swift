@@ -90,7 +90,7 @@ extension AdversarialSharedVaultTests {
     @Test("an owner's shared vault whose sharing state is deleted stays shared and is set up again from the marker")
     func ownersDeletedSharingState() async throws {
         let household = SharedVaultHousehold()
-        let (vaultID, owner, _) = try await household.household(roles: [.readOnly], seed: 1_430)
+        let (vaultID, owner, _) = try await household.household(roles: [.readWrite], seed: 1_430)
         await Self.eraseSharingState(owner.state, vaultID: vaultID)
         let device = try await Self.relaunch(owner, directory: household.directory)
         let session = device.session

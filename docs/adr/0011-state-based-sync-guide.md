@@ -24,8 +24,7 @@ Figures marked as estimates are estimates, and judgements are marked as such.
   vault password).
 - **No read-only access and no administrator-only naming.** Both are removed, not kept as rules of the user interface:
   every member may write, and any member may set the vault's description (decision 4). Administrators remain, for
-  membership only. The PRD is amended with this ADR (F4.1, F4.5, F4.7), each requirement marked as decided but not
-  yet implemented, with the rule the build keeps until the pull request that implements decision 4.
+  membership only. Implemented, with the PRD (F4.1, F4.5, F4.7) and `02-architecture.md` §8.1 and §8.7.
 - **Banded files.** A fixed number of files group the records, as 1Password's OPVault did (decision 1).
 - **A restore registers a new device ID** (decision 2, variant (c)): each device keeps its hardware-bound key,
   `ThisDeviceOnly` as today, which leaves the Secure Enclave plan open.
@@ -363,7 +362,7 @@ history, revertible, and not secret from them (they wrote it). Writes a member m
 device had merged when it heard of the record are refused everywhere and stay only on the member's devices; under the
 cut, the same writes are lost unless the signing device had merged them (§8.7, "What is still lost").
 
-**Why this is consistent with F4.5 as amended** (decision 4). F4.5 will say that who may write is membership, kept by
+**Why this is consistent with F4.5 as amended** (decision 4). F4.5 says that who may write is membership, kept by
 every member's client and by the transport where it can, and not by cryptography beyond the rotation of F4.3. A client
 rule is applied with what the client knows; "judged on the head this device holds" is that rule and nothing more. The
 cut went further, making the rule retroactive on every device, and that is the part that cost the take-outs, replays
@@ -374,7 +373,7 @@ sharing codes (§8.4, ADR 0010), grants (§8.5), rotation as data (`RotationPlan
 format keeps its `WriteCut` field; records are signed with it empty and nobody reads it (removing it is a format
 question for §8.9). Committed device IDs (Z157) stay, because they are what tell a device's account.
 
-### 4. Every member writes, and any member names the vault (settled by the owner decision above)
+### 4. Every member writes, and any member names the vault (settled by the owner decision above; implemented)
 - **No read-only role.** Every member may write every record a member can write. The role is no longer offered when
   inviting or changing a role, and a vault's transport share gives every participant write access (§7.2's "the
   transport permission mirrors the vault role", and §7.3's shared folder).
@@ -389,23 +388,16 @@ question for §8.9). Committed device IDs (Z157) stay, because they are what tel
   administrator, which only the owner signs, so an administrator who is not the owner re-roles nobody. The membership
   chain's role set keeps `administrator` for this purpose; `readWrite` is the member; `readOnly` is no longer offered.
 - **Format.** A role's raw value is part of the record format and is never renumbered (`MemberRole`). A record that
-  lists the read-only value (3) is read as a member, who may write; proposals never write it. Nothing is released
-  (`owner-decisions.md`, item 21), so such records exist only in tests and development stores; whether the verifier
-  should also refuse the value in a new record is a format question (open question 7).
+  lists the read-only value (3) is read as a member, who may write; proposals never write it. The record's own bytes are
+  kept, so its hash and its signature hold. Nothing is released (`owner-decisions.md`, item 21), so such records exist
+  only in tests and development stores, and the verifier does not refuse the value in a new one (open question 7).
 - **No write cut on a change of role.** The cut on a demotion to read-write existed only to bound a former
   administrator's names (§8.7); with no role check on names, and no cut at all (decision 3), a change of role carries
-  none.
-- **The PRD is amended in the same pull request as this ADR**, each amended requirement marked as decided but not yet
-  implemented and followed by the rule the build keeps until then (merge-gate review of PR #24, round 2): F4.1 (an
-  invitation "with `read-write` or `read-only` permission" becomes an invitation as a member, or by the owner as an
-  administrator); F4.5 (read-only goes; what stays is that who may write is membership, kept by the clients and the
-  transport and not by cryptography beyond the key rotation of F4.3); F4.7 (any member may rename a shared vault, and
-  concurrent renames merge as other writes do); and the non-goal "Cryptographic enforcement of *read-only* access"
-  (`01-prd.md` §2), which goes with the role. The pull request that implements this decision (the role checks under
-  "Role checks in the session", below) rewrites or retires, with the code, `04-test-plan.md`'s rows for F4.x and F4.7,
-  E2E-S4's read-only step and its adversarial line "Read-only member's writes are rejected by the transport fake and
-  never merged", and `02-architecture.md` §8.1 and §8.7; until then they describe and test the build as it is, and say
-  so.
+  none. One that an older record carries is accepted and not read. Until decision 3 is implemented, a removal and a
+  departure still carry theirs.
+- **Membership is the one question.** `writePermission` and `writeStanding` ask whether the accepted
+  head lists the account, with its removal not owed; a former member's work and a stranger's count as they did.
+
 ## Consequences
 
 ### What becomes simpler
@@ -427,15 +419,14 @@ Deleted, or reduced to a small part (estimates of size from today's files):
   to re-upload (`ReuploadRefusal.sharedVault`), since a state has no segment for a cut to judge; "a shared vault keeps
   its whole log" (`maintainsLog` off), and with it `historyCompacted` (Z42), so an existing vault can be shared after
   compaction.
-- **Role checks in the session (decision 4):** `checkSharedWrite` keeps only the membership question, and
-  `writePermission` loses its read-only refusal (`MemberRole.mayWrite`, `WriteRefusal.readOnly`) and answers
-  membership alone, which is also the one question asked of every band read; F4.7's enforcement goes whole:
-  `mayRenameSharedVault`, `SharedVaultError.renameRefused`, `SharedVaultStatus.mayRename`, and the description cases
-  that ask `administratorStanding` in `VaultSession+Sharing.swift` and `VaultSession+SharingSync.swift`.
-- **`WatchwordSharing`:** `writeStanding`'s cut branches, `administratorStanding` whole, and `requiresWriteCut`,
-  including its demotion case.
+- **Role checks in the session (decision 4): gone.** `writePermission` answers membership alone, which is also the one
+  question asked of every band read, and `checkSharedWrite` asks nothing more of a rename than of a save. What went:
+  `MemberRole.mayWrite`, `WriteRefusal.readOnly`, `mayRenameSharedVault`, `SharedVaultError.renameRefused`,
+  `SharedVaultStatus.mayRename`, `administratorStanding` and the judge's cases about a description, `requiresWriteCut`,
+  and `ErrorWording.renameRefused`.
+- **`WatchwordSharing`:** `writeStanding`'s cut branches, and the cut of a removal or departure.
 - **`WatchwordPresentation`:** the wording of the move, the carry, the hold, Stop Waiting, the unfinished take-out and
-  the copy waits; the read-only role among `SharingModel`'s choices and its wording; `ErrorWording.renameRefused`.
+  the copy waits.
 
 Owner decisions (`owner-decisions.md`), checked one by one against the mechanism each is about:
 
@@ -545,11 +536,11 @@ None (2027-01-01). Only a Debug `--uitest` launch configures syncing (`AppEnviro
 so no vault outside the tests has a log. The switch deletes the log engine outright: no `LegacyLogReader`, no last
 segment of a critical kind for older versions, no folding, and rows an earlier build left in `sync.sqlite` are not read.
 
-- **Docs in the same change:** PRD F7.2 ("per-device append-only logs and periodic snapshots"), F4.1, F4.5, F4.7 and the
-  read-only non-goal (decision 4); `02` §7.1–§7.3, §7.5, §7.7 (the restore), §7.10, §8.1 (the role table), §8.7, §8.8,
-  §8.10; `04-test-plan.md` (decision 4); `10` §8 (rollback), §9 (the judge, replaced by a statement of forward-only
-  acceptance) and §10 (the vault's description, with no role); ADR 0007 (the re-seal no longer waits and is a hand-on),
-  ADR 0009 (the stash retired); `CLAUDE.md`'s `SyncEngine`, `VaultSession` and shared-vault invariants.
+- **Docs in the same change:** PRD F7.2 ("per-device append-only logs and periodic snapshots") and F4.5 (decision
+  3); `02` §7.1–§7.3, §7.5, §7.7 (the restore), §7.10, §8.7, §8.8, §8.10; `10` §8 (rollback), §9 (the judge, replaced
+  by a statement of forward-only acceptance) and §10 (the vault's description, with no judge); ADR 0007 (the re-seal no
+  longer waits and is a hand-on), ADR 0009 (the stash retired); `CLAUDE.md`'s `SyncEngine`, `VaultSession` and
+  shared-vault invariants.
 
 ### Tests
 - **Retire:** "sync log" extensions about sequencing, copies, the budget, the stash and snapshots
@@ -558,9 +549,8 @@ segment of a critical kind for older versions, no folding, and rows an earlier b
   79 tests: `…CarryGapTests`, `…CarryReadTests`, `…ChainRowReadTests`, `…ForkedCarryTests`, `…MoveAgainTests`,
   `…PendingMoveTests`, `…RestoredChainTests`, `…WaitingMoveTests`, `…DeletionGateTests`, and others), the judge files
   (about 58: `…LateWriteTests`, `…LateKnowledgeTests`, `…OwedReplayTests`, `…OwedTakeOutTests`, `…ReplayTests`,
-  `…StreamIdentityTests`, `…StreamOwnerTests`, `…OwnStreamTests`, `…SnapshotTests`, and others) and the role checks
-  (the read-only refusals, and the administrator-only cases of `AdversarialSharedVaultRenameTests`; renames merging
-  stays, without a role); in "sharing and membership", `administratorStandingFollowsTheOwnersRecord`;
+  `…StreamIdentityTests`, `…StreamOwnerTests`, `…OwnStreamTests`, `…SnapshotTests`, and others; those of the role checks
+  went with decision 4);
   `AdversarialAccountDeviceMigrationTests` and `AdversarialVaultStoreResetMoveTests`; `LongRunningSyncSimulationTests`
   and `LongRunningLateWriteSimulationTests`. Each retired test's threat is reread first: one that still applies is
   rewritten against the state engine, not dropped.
@@ -1605,6 +1595,6 @@ own registry shows the revocation, the reviews say it must guarantee, before any
    offered (after the person retires a restore's old ID, after a revocation, once retired bands pass some count, or
    only on request), and whether it extends to the devices of an account removed from a shared vault, which the
    registry does not show revoked. Whether a restore should prompt the person to retire its old ID stands either way.
-7. **The membership format** (§8.9): the `WriteCut` field left empty in this format or removed by a later one; and the
-   read-only role's value (3), read as a member, or also refused by the verifier in a new record (a change to the
-   unreleased format 2, where nothing is released to keep compatible with).
+7. **The membership format** (§8.9): the `WriteCut` field left empty in this format or removed by a later one. The
+   other half is answered: the read-only role's value (3) is read as a member in any record and never written
+   (`02-architecture.md` §8.1). Refusing it in new records would protect nothing, since it says no more than 2 does.

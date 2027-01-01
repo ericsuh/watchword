@@ -51,7 +51,7 @@ actor AnchorWindow {
 
 // The merge of round 25 into the hygiene branch: Z270's rule for an owed vault in this branch's replay pass.
 extension AdversarialSharedVaultTests {
-    /// Threat: a demoted member (A4) whose late write this device merged before it learnt of the demotion, the
+    /// Threat: a removed member (A5) whose late write this device merged before it learnt of the removal, the
     /// person's edit of that item, a sync state store that fails the sharing pass's take-out, and this account's
     /// registry unreadable when the replay's take-out asks for the judged basis (the Keychain closed for a moment, as
     /// a background sync can find it). That take-out returns with nothing decided and the vault still owed, and the
@@ -143,7 +143,7 @@ extension AdversarialSharedVaultTests {
         #expect(try await setting.sync.state.pendingDeletions(vaultID: setting.personal).isEmpty)
     }
 
-    /// Threat: a demoted member (A4) whose late write this device merged before it learnt of the demotion, and a vault
+    /// Threat: a removed member (A5) whose late write this device merged before it learnt of the removal, and a vault
     /// whose take-out is owed only from its replay on, its first pass not owed and publishing: in production a
     /// take-out run re-entrantly between the first pass and the replay, by a person's removal or rotation during the
     /// sync (`carryOutRotation`'s reseal; review of PR #22's ninth merge, V75), stood for by a test hook during the
@@ -196,9 +196,9 @@ extension AdversarialSharedVaultTests {
 
 // The review of PR #22's eighth merge (finding 1): a rotation carried on in the sync whose take-out did not finish.
 extension AdversarialSharedVaultTests {
-    /// Threat: a demoted member (A4) whose late write this device, an administrator's, merged before it learnt of the
-    /// demotion, a sync state store that fails both take-outs of a sync (a busy or damaged database), and a rotation
-    /// this device planned and saved and did not carry out (an interruption, §8.6), routine or removing the demoted
+    /// Threat: a removed member (A5) whose late write this device, an administrator's, merged before it learnt of the
+    /// removal, a sync state store that fails both take-outs of a sync (a busy or damaged database), and a rotation
+    /// this device planned and saved and did not carry out (an interruption, §8.6), routine or removing another
     /// member; any member can bring one about in the same pass, by a leave request an administrator turns into a
     /// departure rotation. The sync skipped the standalone reseal for a vault whose take-out did not finish, but the
     /// rotation resumed in the same pass reached `resealSharedVault` through its plan's reseal step, whose own take-out
@@ -214,7 +214,9 @@ extension AdversarialSharedVaultTests {
         let setting = try await Self.owedTakeOut(replayOwed: true, memberRole: .administrator)
         let (vaultID, failing, relaunched) = (setting.vaultID, setting.failing, setting.relaunched)
         let key = RecordKey(recordID: setting.bank, kind: .item)
-        let reason: RotationReason = removing ? .removal(setting.demoted.accountID) : .routine
+        let leaving = try await setting.household.account(seed: 951)
+        try await setting.owner.invite(leaving, to: vaultID, as: .readWrite, owner: setting.owner)
+        let reason: RotationReason = removing ? .removal(leaving.accountID) : .routine
         try await relaunched.session.planRotation(reason, in: vaultID)
         #expect(try await relaunched.session.sharedVault(vaultID).plan != nil, "no plan saved: nothing is tested")
         let oldKey = try await relaunched.session.sharedVault(vaultID).ledger.state.vaultKeyID
@@ -238,9 +240,9 @@ extension AdversarialSharedVaultTests {
         #expect(remaining > 0)
         #expect((first.sharing[vaultID]?.resealed ?? 0) == 0, "a vault whose take-out did not finish was sealed again")
         if removing {
-            #expect(vault.ledger.state.member(setting.demoted.accountID) == nil)
+            #expect(vault.ledger.state.member(leaving.accountID) == nil)
             #expect(
-                await setting.member.shareAccess.revoked.contains { $0.account == setting.demoted.accountID },
+                await setting.member.shareAccess.revoked.contains { $0.account == leaving.accountID },
                 "the removed member's transport access was not revoked")
         }
 
@@ -261,8 +263,8 @@ extension AdversarialSharedVaultTests {
 
 // The review of PR #22's ninth merge (finding 6): a person's rotation carried out while an automatic sync is under way.
 extension AdversarialSharedVaultTests {
-    /// Threat: a demoted member (A4) whose late write this device, an administrator's, merged before it learnt of the
-    /// demotion, and a person's removal or rotation here while an automatic sync is under way (a timer's, §7.9, begun
+    /// Threat: a removed member (A5) whose late write this device, an administrator's, merged before it learnt of the
+    /// removal, and a person's removal or rotation here while an automatic sync is under way (a timer's, §7.9, begun
     /// after the call's first sync let go of the sync). The rotation goes through: its record is published and
     /// adopted, and its reseal's take-out takes the late write's row out (S59). The call's own sync then threw
     /// `syncInProgress`, so the person was told the rotation had failed although it had gone through, and could only

@@ -24,7 +24,7 @@ struct MembershipChainTests {
         #expect(state.member(household.owner.accountID)?.role == .owner)
         #expect(state.member(household.administrator.accountID)?.role == .administrator)
         #expect(state.member(household.writer.accountID)?.role == .readWrite)
-        #expect(state.member(household.reader.accountID)?.role == .readOnly)
+        #expect(state.member(household.secondWriter.accountID)?.role == .readWrite)
         #expect(state.member(household.outsider.accountID) == nil)
         #expect(state.member(household.writer.accountID)?.since == 2)
         #expect(state.vaultKeyID == genesis.vaultKeyID, "adding members does not change the key")
@@ -34,20 +34,20 @@ struct MembershipChainTests {
             "members are in account order")
     }
 
-    @Test("an administrator may add and remove ordinary members, change their roles and rotate the key")
+    @Test("an administrator may add and remove ordinary members and rotate the key, and changes nobody's role")
     func administratorOperations() async throws {
         var household = try await SharingHousehold.make()
         let admin = household.administrator
         let guest = try SharingParty(seed: 50)
 
-        try await household.add(guest, as: .readOnly, by: admin)
-        #expect(household.state.member(guest.accountID)?.role == .readOnly)
+        try await household.add(guest, as: .readWrite, by: admin)
+        #expect(household.state.member(guest.accountID)?.role == .readWrite)
         #expect(household.state.member(guest.accountID)?.since == 4)
 
-        try household.adopt(
-            household.ledger.proposeRoleChange(of: guest.accountID, to: .readWrite, signedBy: admin.keyset).encoded())
-        #expect(household.state.member(guest.accountID)?.role == .readWrite)
-        #expect(household.state.member(guest.accountID)?.since == 4, "a role change keeps the stint")
+        #expect(throws: MembershipError.ownerOnly) {
+            _ = try household.ledger.proposeRoleChange(
+                of: guest.accountID, to: .administrator, signedBy: admin.keyset)
+        }
 
         let before = household.state.vaultKeyID
         try household.rotate(.removal(guest.accountID), by: admin)
@@ -97,7 +97,7 @@ struct MembershipChainTests {
         try household.adopt(household.ledger.proposeDeletion(signedBy: owner.keyset).encoded())
         #expect(household.state.isDeleted)
         #expect(throws: SharingError.vaultDeleted) {
-            _ = try household.ledger.proposeRoleChange(of: second.accountID, to: .readOnly, signedBy: owner.keyset)
+            _ = try household.ledger.proposeRoleChange(of: second.accountID, to: .administrator, signedBy: owner.keyset)
         }
         #expect(throws: SharingError.vaultDeleted) {
             _ = try RotationPlanner.plan(.routine, ledger: household.ledger, signedBy: owner.keyset)
@@ -134,10 +134,18 @@ struct MembershipChainTests {
     @Test("members who are not administrators cannot propose anything, and nor can an outsider")
     func nonAdministratorsCannotPropose() async throws {
         let household = try await SharingHousehold.make()
-        for party in [household.writer, household.reader, household.outsider] {
+        for party in [household.writer, household.secondWriter, household.outsider] {
             #expect(throws: SharingError.notPermitted) {
                 _ = try household.ledger.proposeRoleChange(
-                    of: household.reader.accountID, to: .readWrite, signedBy: party.keyset)
+                    of: household.secondWriter.accountID, to: .administrator, signedBy: party.keyset)
+            }
+            await #expect(throws: SharingError.notPermitted) {
+                _ = try household.ledger.proposeAddition(
+                    of: await household.contact(try SharingParty(seed: 51)), as: .readWrite, signedBy: party.keyset)
+            }
+            #expect(throws: SharingError.notPermitted) {
+                _ = try RotationPlanner.plan(
+                    .removal(household.writer.accountID), ledger: household.ledger, signedBy: party.keyset)
             }
             #expect(throws: SharingError.notPermitted) {
                 _ = try RotationPlanner.plan(.routine, ledger: household.ledger, signedBy: party.keyset)
@@ -150,15 +158,15 @@ struct MembershipChainTests {
         var household = try await SharingHousehold.make()
         let owner = household.owner
         await #expect(throws: MembershipError.memberAlreadyPresent(household.writer.accountID)) {
-            try await household.add(household.writer, as: .readOnly, by: owner)
+            try await household.add(household.writer, as: .readWrite, by: owner)
         }
         #expect(throws: MembershipError.memberNotFound(household.outsider.accountID)) {
             _ = try household.ledger.proposeRoleChange(
-                of: household.outsider.accountID, to: .readOnly, signedBy: owner.keyset)
+                of: household.outsider.accountID, to: .administrator, signedBy: owner.keyset)
         }
         #expect(throws: MembershipError.roleUnchanged) {
             _ = try household.ledger.proposeRoleChange(
-                of: household.reader.accountID, to: .readOnly, signedBy: owner.keyset)
+                of: household.secondWriter.accountID, to: .readWrite, signedBy: owner.keyset)
         }
         #expect(throws: SharingError.nothingToDo, "removing someone who is not there is already done") {
             _ = try RotationPlanner.plan(
@@ -234,7 +242,7 @@ struct MembershipChainTests {
                 == .keyNotRotated, "a removal that keeps the key the removed member holds")
         #expect(
             try refusal(
-                household.forgery(.changeRole(writer.accountID, to: .readOnly), signer: owner, newKeyID: fresh),
+                household.forgery(.changeRole(writer.accountID, to: .administrator), signer: owner, newKeyID: fresh),
                 signedBy: owner) == .unexpectedKeyChange)
         var zeroKey = household.forgery(.rotateKey, signer: owner, newKeyID: fresh)
         zeroKey.vaultKeyID = UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
@@ -265,12 +273,12 @@ struct MembershipChainTests {
         }
         #expect(try refusal(swappedKey, signedBy: admin) == .resultingMembersMismatch, "a member's key replaced")
         var backdated = household.forgery(
-            .addMember(household.outsider.accountID, role: .readOnly), signer: owner,
+            .addMember(household.outsider.accountID, role: .readWrite), signer: owner,
             adding: household.outsider.bundle)
         backdated.entries[backdated.entries.count - 1].since = 1
         #expect(try refusal(backdated, signedBy: owner) == .resultingMembersMismatch)
         var badBundle = household.forgery(
-            .addMember(household.outsider.accountID, role: .readOnly), signer: owner,
+            .addMember(household.outsider.accountID, role: .readWrite), signer: owner,
             adding: household.outsider.bundle)
         badBundle.entries[badBundle.entries.count - 1].selfSignature[0] ^= 1
         #expect(try refusal(badBundle, signedBy: owner) == .invalidKeyBundle(household.outsider.accountID))
@@ -290,12 +298,12 @@ struct MembershipChainTests {
     func memberLimit() async throws {
         var household = try await SharingHousehold.make()
         for index in 0..<(MembershipLimits.maximumMembers - 4) {
-            try await household.add(try SharingParty(seed: 10_000 + UInt64(index)), as: .readOnly, by: household.owner)
+            try await household.add(try SharingParty(seed: 10_000 + UInt64(index)), as: .readWrite, by: household.owner)
         }
         #expect(household.state.members.count == MembershipLimits.maximumMembers)
         let onceMore = try SharingParty(seed: 99_999)
         await #expect(throws: MembershipError.tooManyMembers) {
-            try await household.add(onceMore, as: .readOnly, by: household.owner)
+            try await household.add(onceMore, as: .readWrite, by: household.owner)
         }
         #expect(household.ledger.chain.last!.encoded.count <= MembershipRecord.maximumLength)
     }
@@ -317,31 +325,33 @@ struct MembershipChainTests {
         #expect(MembershipLimits.maximumAdministratorEpoch < MembershipLimits.maximumEpoch)
     }
 
-    @Test("write permission follows the role, the epoch asked about, and deletion")
+    @Test("every member may write, whatever their role; nobody else, and nobody in a deleted vault")
     func writePermission() async throws {
         var household = try await SharingHousehold.make()
         let ledger = household.ledger
         #expect(ledger.writePermission(for: household.owner.accountID, atEpoch: 3) == .allowed)
         #expect(ledger.writePermission(for: household.administrator.accountID, atEpoch: 3) == .allowed)
         #expect(ledger.writePermission(for: household.writer.accountID, atEpoch: 3) == .allowed)
-        #expect(ledger.writePermission(for: household.reader.accountID, atEpoch: 3) == .refused(.readOnly))
+        #expect(ledger.writePermission(for: household.secondWriter.accountID, atEpoch: 3) == .allowed)
         #expect(ledger.writePermission(for: household.outsider.accountID, atEpoch: 3) == .refused(.notAMember))
         #expect(
             ledger.writePermission(for: household.writer.accountID, atEpoch: 1) == .refused(.notAMember),
             "not yet a member at epoch 1")
         #expect(ledger.writePermission(for: household.writer.accountID, atEpoch: 4) == .refused(.unknownEpoch))
         #expect(WritePermission.allowed.isAllowed)
-        #expect(!WritePermission.refused(.readOnly).isAllowed)
+        #expect(!WritePermission.refused(.notAMember).isAllowed)
 
         try household.adopt(
             household.ledger.proposeRoleChange(
-                of: household.writer.accountID, to: .readOnly, signedBy: household.owner.keyset
+                of: household.administrator.accountID, to: .readWrite, signedBy: household.owner.keyset
             ).encoded())
-        #expect(household.ledger.writePermission(for: household.writer.accountID, atEpoch: 4) == .refused(.readOnly))
-        #expect(household.ledger.writePermission(for: household.writer.accountID, atEpoch: 3) == .allowed)
+        #expect(
+            household.ledger.writePermission(for: household.administrator.accountID) == .allowed,
+            "an administrator no longer is a member still")
 
         try household.rotate(.removal(household.writer.accountID), by: household.owner)
         #expect(household.state.writePermission(for: household.writer.accountID) == .refused(.notAMember))
+        #expect(household.ledger.writePermission(for: household.writer.accountID, atEpoch: 4) == .allowed)
 
         try household.adopt(household.ledger.proposeDeletion(signedBy: household.owner.keyset).encoded())
         #expect(household.state.writePermission(for: household.owner.accountID) == .refused(.vaultDeleted))

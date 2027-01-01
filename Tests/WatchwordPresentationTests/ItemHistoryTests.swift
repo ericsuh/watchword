@@ -257,17 +257,19 @@ struct ItemHistoryTests {
         #expect(try await s.vault.session.item(id: s.item.id).fields[0].value == "second")
     }
 
-    /// PRD F4.5: a member who may only read a shared vault sees the earlier versions, and the session refuses the rest.
-    @Test("in a shared vault a read-only member sees an earlier version and puts nothing back")
-    func readOnlyMember() async throws {
+    /// PRD F4.5: a former member still sees the earlier versions of the copies here, and the session refuses the rest.
+    @Test("in a shared vault a removed member sees an earlier version and puts nothing back")
+    func removedMember() async throws {
         let household = SharedVaultHousehold()
-        let home = try await household.household(roles: [.readOnly], seed: 884)
+        let home = try await household.household(roles: [.readWrite], seed: 884)
         let reader = try #require(home.members.first)
         var draft = try await home.owner.session.save(
             Item(vaultID: home.vaultID, title: "Router", scopes: [], fields: [Self.password("first")]))
         draft.fields[0].value = "second"
         try await home.owner.session.save(draft)
         try await home.owner.session.syncAll()
+        try await reader.session.syncAll()
+        try await home.owner.session.removeMember(reader.accountID, from: home.vaultID)
         try await reader.session.syncAll()
 
         let shown = try await reader.session.item(id: draft.id)
@@ -276,7 +278,7 @@ struct ItemHistoryTests {
         #expect(field.display.copied == "first" && field.standing == .different)
         let model = ItemDecisionModel(context: ScreenContext(session: reader.session)) {}
         try await model.putBack(field, in: shown)
-        #expect(model.notice(about: shown.id) == ErrorWording.readOnly(.readOnly))
+        #expect(model.notice(about: shown.id) == ErrorWording.readOnly(.notAMember))
         #expect(try await reader.session.item(id: shown.id) == shown)
     }
 

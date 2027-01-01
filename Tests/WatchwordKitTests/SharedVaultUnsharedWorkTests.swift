@@ -9,20 +9,22 @@ import WatchwordTestSupport
 
 // Review finding Z123 (docs/06-adversarial-review.md): what `unsharedWork(inSharedVault:)` counts.
 extension SharedVaultScenarioTests {
-    /// No adversary. A read-only member's device merges two concurrent edits by others and seals the result itself:
-    /// the row carries this device's ID and was never published (the member may not publish there). It holds
-    /// nothing anybody lacks, so it is not a change of this device's, and the confirmation before removing a left
+    /// No adversary. A member's device merges two concurrent edits by others and seals the result itself, and cannot
+    /// reach the store to publish it: the row carries this device's ID and was never published. It holds nothing
+    /// anybody lacks, so it is not a change of this device's, and the confirmation before removing a left
     /// vault's items must not count it as one to be discarded for good. An edit the device made and did not publish
     /// is counted.
     @Test("changes nobody else has are this device's unpublished edits, not the merges it sealed")
     func unsharedWorkCountsEditsNotMerges() async throws {
         let household = SharedVaultHousehold()
         let owner = try await household.account(seed: 12300)
-        let reader = try await household.account(seed: 12301)
+        let unreachable = FailingCreateTransport(base: household.transport)
+        let reader = try await SharingAccount.make(
+            over: unreachable, directory: household.directory, seed: 12301, board: household.board)
         let (writer, writerView) = try await household.withheldAccount(seed: 12302)
         let vaultID = try await owner.session.createVault(name: "Household").id
         try await owner.session.shareVault(vaultID)
-        try await owner.invite(reader, to: vaultID, as: .readOnly, owner: owner)
+        try await owner.invite(reader, to: vaultID, as: .readWrite, owner: owner)
         try await owner.invite(writer, to: vaultID, as: .readWrite, owner: owner)
         let bank = try await owner.session.save(Self.bank(in: vaultID))
         try await Self.syncAll([owner, writer, reader])
@@ -43,6 +45,7 @@ extension SharedVaultScenarioTests {
         try await writer.session.save(changed)
         try await writer.session.sync()
 
+        await unreachable.failCreates(under: "vault/\(vaultID.uuidString)/log/")
         try await reader.session.sync()
         let readerDevice = try #require(try await reader.vault.store.loadAccount()).deviceID
         let row = try #require(try await reader.vault.store.record(RecordKey(recordID: bank.id, kind: .item)))

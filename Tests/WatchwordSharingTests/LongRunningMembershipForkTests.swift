@@ -20,6 +20,7 @@ struct LongRunningMembershipForkTests {
         var household = try await SharingHousehold.make(seed: seed)
         let second = try SharingParty(seed: seed &+ 7_000)
         try await household.add(second, as: .administrator, by: household.owner)
+        let guest = try await household.contact(household.outsider)
         var generator = SeededGenerator(seed: seed)
         var heads = [household.ledger]
         var records = household.ledger.chain.map(\.encoded)
@@ -28,13 +29,19 @@ struct LongRunningMembershipForkTests {
         while records.count < count {
             let base = heads[Int.random(in: heads.indices, using: &generator)]
             let signer = signers[Int.random(in: signers.indices, using: &generator)]
-            let target = [household.writer, household.reader][Int.random(in: 0..<2, using: &generator)].accountID
+            let target = [household.writer, household.secondWriter][Int.random(in: 0..<2, using: &generator)].accountID
             let record: [UInt8]
             do {
                 switch Int.random(in: 0..<4, using: &generator) {
                 case 0:
-                    let role: MemberRole = base.state.member(target)?.role == .readOnly ? .readWrite : .readOnly
-                    record = try base.proposeRoleChange(of: target, to: role, signedBy: signer.keyset).encoded()
+                    // A change of role by the owner; an addition by anyone who may sign one.
+                    if signer.accountID == household.owner.accountID {
+                        let role: MemberRole =
+                            base.state.member(target)?.role == .administrator ? .readWrite : .administrator
+                        record = try base.proposeRoleChange(of: target, to: role, signedBy: signer.keyset).encoded()
+                    } else {
+                        record = try base.proposeAddition(of: guest, as: .readWrite, signedBy: signer.keyset).encoded()
+                    }
                 case 1:
                     record = try RotationPlanner.plan(
                         .removal(target), ledger: base, signedBy: signer.keyset, using: &generator

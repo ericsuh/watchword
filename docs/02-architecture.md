@@ -423,7 +423,7 @@ do not travel in log segments: they are a signed chain of their own, beside the 
   layer on top. Fields used for server-side ordering (`lamport`, `deviceID`, `kind`) are
   unencrypted but carry no secrets. (`CKRecord.Reference` cannot be encrypted and is not used.)
 - Sharing: a zone-wide `CKShare` per shared vault; invitees are added by Apple ID lookup; the
-  transport permission mirrors the vault role (`readWrite` or `readOnly`). The cryptographic grant
+  transport permission is `readWrite` for every participant (§8.1). The cryptographic grant
   (HPKE-wrapped VK) is a separate membership record, so transport membership without a wrapped key
   yields nothing.
 - Engine: `CKSyncEngine` drives upload/download scheduling and push; our merge layer is
@@ -1330,8 +1330,8 @@ still holding the earlier ID's work becomes the new ID's before the carry (Z254)
 alone, does not run on a state it cannot read (Z258), and a take-out that did not finish leaves its judged basis
 unsettled: no replay settles a vault's basis while a take-out begun for it has not ended normally (`takeOutsOwed`,
 beside S65's `takenOutAgainst`, which a take-out that throws leaves as it was), and a replay whose take-out throws waits
-for the next sync (Z262). Settled after one, every later take-out returned at its first guard, and a demoted member's
-late write merged before the demotion was known stayed current here for good. While a vault's take-out is owed it
+for the next sync (Z262). Settled after one, every later take-out returned at its first guard, and a removed member's
+late write merged before the removal was known stayed current here for good. While a vault's take-out is owed it
 publishes nothing, in its first pass (the one that hands on after a reset too) or in a replay whose take-out returned
 with nothing decided, since what this device holds there may be built on the write to be taken out (Z270, Z276; merged
 so at round 25); a vault still owed after the replay loop, or whose replay's take-out threw, holds every deletion back
@@ -2366,14 +2366,20 @@ A shared vault has **members**, each an account with a role:
 | Role | May |
 | --- | --- |
 | owner | everything an administrator may; and alone: grant or revoke the administrator role, remove an administrator, delete the vault. Exactly one, fixed for the life of the vault: never removed, never re-roled. |
-| administrator | invite and remove members who are not administrators, change them between read-write and read-only, rotate the vault key, rename the vault (§8.7) |
-| read-write | read and write items; not the vault's name |
-| read-only | read items. They hold the vault key like everyone else: this is a rule the clients keep, **not cryptography** (F4.5, §8.7) |
+| administrator | everything a member may; and: invite members, remove members who are not administrators, rotate the vault key |
+| member (`readWrite`) | read and write every record of the vault, its name included (§8.7) |
 
-This table and §8.7 describe the build as it is. ADR 0011's decision 4 (owner decision of 2026-12-07, accepted and not
-yet implemented) removes the read-only role and administrator-only naming: every member may write and rename, and
-administrators keep membership only. The PRD records it in F4.1, F4.5 and F4.7, each with the rule the build keeps
-until the pull request that implements the decision, which rewrites this section with it.
+**Every member writes, and any member names the vault** (ADR 0011, decision 4). The rule: an account may write every
+record of a shared vault, its description included, exactly while the accepted head lists it, its removal is not owed
+(§8.3) and the vault is neither deleted nor in a later format (§8.9); nobody else may. A role decides which membership
+records an account may sign and nothing else, so no check of a write or a name asks for one. There is no read-only
+role. The only change of role is between member and administrator, and only the owner signs it.
+
+**The retired value.** A role is a byte in the signed record: owner 0, administrator 1, member 2. Value 3 was
+read-only. A record that holds it is read as listing a member, who may write; its signed bytes are kept as they
+arrived, so its hash and signature still hold; no proposal writes it, and it is never given another meaning
+(`MemberRole.retiredReadOnly`). A change between 2 and 3 in such a record is a change that changes nothing, and is
+accepted; a proposal that would change nothing is refused (`roleUnchanged`). Nothing that wrote the value was released.
 
 Membership is a **chain of signed records**, one per change, each naming its epoch (the previous one plus one), the
 hash of its predecessor, the operation, the member list and vault key that result, and signed under
@@ -2396,7 +2402,7 @@ at most 2,048 bytes; a record is at most 12,090 bytes.
 
 | Object | Magic | Contents | Signed by |
 | --- | --- | --- | --- |
-| Membership record | `WWMR` | vault ID, epoch, previous hash, signer, operation (`createVault`, `addMember`, `removeMember`, `memberLeft`, `changeRole`, `rotateKey`, `deleteVault`) with operands, vault key ID and the epoch that introduced it, a write cut (opaque bytes; empty unless the operation ends an account's permission to write or its administrator role, §8.7), the resulting members (account ID, role, epoch added, X25519 and Ed25519 keys, bundle self-signature) in account order | the signer |
+| Membership record | `WWMR` | vault ID, epoch, previous hash, signer, operation (`createVault`, `addMember`, `removeMember`, `memberLeft`, `changeRole`, `rotateKey`, `deleteVault`) with operands, vault key ID and the epoch that introduced it, a write cut (opaque bytes; empty unless the operation ends a membership, §8.7), the resulting members (account ID, role, epoch added, X25519 and Ed25519 keys, bundle self-signature) in account order | the signer |
 | Key grant | `WWKG` | a `VaultKeyGrant`: vault, key ID, sender, recipient, recipient's X25519 key, HPKE encapsulated key, ciphertext (§4) | the sender (`.vaultKeyGrant`) |
 | Leave request | `WWLR` | vault, account, the epoch the member was added | the member |
 | Published key bundle | `WWKB` | account ID, X25519 key, Ed25519 key | self-signature (`.publicKeyBundle`) |
@@ -2448,13 +2454,14 @@ device has already seen, which the ledger holds. Everything the store offers is 
 **Verifying a record** against the state before it, cheapest first: the vault, the epoch (exactly the next), the
 previous hash; the signer is a member and an administrator of the previous state; the operation is one that signer
 may perform (§8.1); the shape of the key change (a removal, a departure and `rotateKey` name a new key, nothing else
-changes it); a write cut only where the operation ends an account's permission to write or its administrator role
-(§8.7), so that a record has one encoding; the signature, under the key the *previous state* lists for the signer; and only then what costs work or
-came with the record: the new key ID must not have been used on this record's own path, a new member's key bundle is
-validated, a departure's embedded leave request is checked, and the member list must be exactly the previous list
-with the operation applied. Unsigned junk costs exactly one signature check; the key-history check walks the
-rotations of the record's own path and nothing else in the tree (S22). Each failure is a typed `MembershipError`; a
-refused record changes nothing, and since a record names its predecessor by hash, a refusal is permanent.
+changes it); a write cut only where the operation ends a membership (§8.7), or on a change of role, where records from
+before ADR 0011 carry one and nothing reads it; the signature, under the key the *previous state* lists for the signer;
+and only then what costs work or came with the record: the new key ID must not have been used on this record's own
+path, a new member's key bundle is validated, a departure's embedded leave request is checked, and the member list must
+be exactly the previous list with the operation applied. Unsigned junk costs exactly one signature check; the
+key-history check walks the rotations of the record's own path and nothing else in the tree (S22). Each failure is a
+typed `MembershipError`; a refused record changes nothing, and since a record names its predecessor by hash, a refusal
+is permanent.
 
 **A grow-only set of records, and a function of it.** The ledger holds the *tree* of valid records it has seen: the
 accepted chain and the records on branches that lost a fork (`branches`). `ingest` only ever adds valid records to
@@ -2720,18 +2727,14 @@ Once a contact is pinned, a later lookup that returns other keys is `keySubstitu
 branch bound the person's comparison by eye to the fingerprint the screen showed, `comparedByEye(shown:)`; ADR 0010
 removed the comparison by eye altogether, so that case is gone here.)
 
-**Names of shared vaults.** Only a shared vault's owner or an administrator may rename it (owner decision,
-2026-11-17). The review of the account screens (finding 4) had left renaming with every member who may write, for the
-owner to confirm, and the owner decided the other way: a name is what a person reads before saving into a vault, and a
-member who can call a shared vault "Personal" can have someone's item land where they will read it. A rule kept by the
-screens alone would not bind a client that does not ask, so this is a rule of the protocol: every device's write judge
-refuses a description that is not an administrator's work, the same on every device whenever it heard of the
-membership records. §8.7 says which descriptions count and why the rule is the one it is; §8.10 how the session, the
-merge and the judge apply it. The screens still never let a name stand alone, because an administrator can choose any
-name: every list and the item editor label a vault by ownership and role (`VaultRow.badge`: "Your own vault", "Shared
-by you", "Shared with you · Can edit"), and the editor says where a new item goes, with "everyone in this vault can
-see it" for a shared one (finding 4). A vault's own screen offers a rename only to an account that may
-(`VaultRow.mayRename`, from `SharedVaultStatus.mayRename`), and says why to everyone else (`renameRefusal`).
+**Names of shared vaults.** Any member may rename a shared vault (ADR 0011, decision 4; PRD F4.7), and every device
+merges the name as it merges any write (§8.7). From 2026-11-17 until that decision only the owner and administrators
+could, because a name is what a person reads before saving into a vault, and a member who can call a shared vault
+"Personal" can have someone's item land where they will read it. That is still so, and the answer to it is that no
+screen lets a name stand alone: every list and the item editor label a vault by ownership and role (`VaultRow.badge`:
+"Your own vault", "Shared by you", "Shared with you · Can edit"), and the editor says where a new item goes, with
+"everyone in this vault can see it" for a shared one (finding 4 of the account screens' review). A vault's own screen
+offers a rename wherever the vault can be written to (`VaultRow.readOnlyReason`).
 
 ### 8.5 Key grants
 
@@ -2800,15 +2803,15 @@ request, and so cannot keep a departing member's key current unnoticed (S24).
 
 ### 8.7 Permissions (F4.5)
 
-As built: read-only, write cuts and administrator-only naming are the rules F4.5 and F4.7 keep "until then"; ADR 0011
-(decisions 3 and 4, not yet implemented) replaces them with forward-only revocation and no role check on writes or
-names (§8.1).
+As built: the write cut of a removal or departure is the rule F4.5 keeps "until then"; ADR 0011's decision 3, not yet
+implemented, replaces it with forward-only revocation. Decision 4 is implemented: no role is asked about a write or a
+name (§8.1).
 
 Two questions, both answered from a verified ledger.
 
 **May this account write now?** `MembershipLedger.writePermission(for:)` (over
-`MembershipState.writePermission(for:)`): allowed for the owner, administrators and read-write members of a vault
-that has not been deleted, unless their removal is owed (§8.3). The client asks it before its own writes.
+`MembershipState.writePermission(for:)`): allowed for every account the accepted head lists, in a vault that has not
+been deleted, unless their removal is owed (§8.3). The client asks it before its own writes, a rename among them.
 (`writePermission(for:atEpoch:)` answers for an earlier epoch of the accepted chain; that is for showing history.)
 
 **Which of this account's writes count?** `MembershipLedger.writeStanding(of:)`, asked before merging anything
@@ -2816,19 +2819,17 @@ another account wrote, and again about everything already merged whenever the le
 
 | Standing | What counts |
 | --- | --- |
-| `mayWrite` | everything the account signed. Judged *now*, not at the time a write claims: a former member holds the keys of their time and can date a write as they please. So a write made while read-only counts once its author is made read-write. |
+| `mayWrite` | everything the account signed. Judged *now*, not at the time a write claims: a former member holds the keys of their time and can date a write as they please. So a write made after a removal counts once its author is a member again. |
 | `ended(cut:author:refusal:)`: could write once, may not now | exactly the writes inside the **write cut** of the record that ended it (the latest such record of the accepted chain; for an owed removal, §8.3). `author` is the member as the chain listed them then, for checking signatures. |
-| `nothingCounts` | nothing: the account never could write here, or the vault was deleted |
+| `nothingCounts` | nothing: the chain never listed the account, or the vault was deleted |
 
-It is **not cryptographic**: a read-only member holds the vault key, and a former member holds every key of their
-time, so either can produce a ciphertext that decrypts. What stops it counting is every remaining member's client
-asking, and the transport's own permission where it has one (CloudKit's read-only participant).
+It is **not cryptographic**: a former member holds every key of their time, so they can produce a ciphertext that
+decrypts. What stops it counting is every remaining member's client asking, and the transport, which
+no longer takes their files.
 
-**The write cut.** A record that ends an account's permission to write (the removal or departure of a member who
-could write, a change of role to read-only) carries a `WriteCut`: the signing administrator's device, after one more
-sync pass, commits to what it has merged of that account's work. So does a record that ends an administrator's role
-without ending their permission to write, a demotion to read-write (below, "Who may name the vault"). The verifier
-refuses a cut on any other record. To
+**The write cut.** A record that ends a membership (a removal or a departure) carries a `WriteCut`: the signing
+administrator's device, after one more sync pass, commits to what it has merged of that account's work. No other
+record is proposed with one; the verifier lets a change of role carry one, unread, for records from before ADR 0011. To
 this module the cut is at most 2,048 opaque bytes, signed with the rest of the record and therefore the same on every
 device; what it must let the integrator do is decide, from the cut and a write alone, whether the write is inside,
 with the same answer everywhere and no way for the account to add to the set afterwards (§8.8 says what that means
@@ -2837,18 +2838,18 @@ the vault on all of them and is only held aside (`06-adversarial-review.md` Z304
 with the cut. Then:
 
 - **A write inside the cut counts on every device, whenever it meets it.** A member invited later, or a device
-  that was offline, accepts it directly. Nothing has to be published again for a demotion, which rotates nothing; a
-  removal re-seals for the key's sake (§8.6), and a re-sealed version says whose work it carries.
+  that was offline, accepts it directly. A removal re-seals for the key's sake (§8.6), and a re-sealed version says
+  whose work it carries.
 - **A write outside the cut counts on no device, including one that merged it before it had seen the record.**
   That device takes it out again and holds it aside for its person (never destroyed, never merged, never published
   again by the device on its own, alone or inside a version of its own). The person may write it again as their own;
   that is then their write.
 
 The second rule is what a per-device rule cannot give. Judging a write only against the membership a device knows
-*when it merges it*, and keeping what was merged, lets a former member with a store that still takes their writes
-(or a demoted member, for whom there is no transport step at all) aim one write at a device that has not yet been
-shown the record: that device merges it, later seals it again under its own name, and everyone accepts it (review
-finding S28). With the cut, when a device hears of the record changes nothing about which writes count.
+*when it merges it*, and keeping what was merged, lets a former member with a store that still takes their writes aim
+one write at a device that has not yet been shown the record: that device merges it, later seals it again under its own
+name, and everyone accepts it (review finding S28). With the cut, when a device hears of the record changes nothing
+about which writes count.
 
 What is still lost, in the sense of set aside on the devices that hold it rather than merged: whatever the account
 wrote that the signing device had not merged when it took the cut. That is the price of F4.5 being a rule the
@@ -2856,76 +2857,25 @@ clients keep (S12), and why the device syncs first and, for a removal, takes the
 anything else. An administrator chooses the cut they sign; one who signs less than they hold sets a member's work
 aside for everyone, which is within what an administrator who can remove the member can already do.
 
-**Who may name the vault** (owner decision, 2026-11-17: only the owner or an administrator renames a shared vault;
-§8.4). The vault's description (§5) is the one record a member who may write may not. The session refuses its own
-account (`SharedVaultError.renameRefused`), and for anyone else's description every device asks
-`MembershipLedger.administratorStanding(of:)`, beside `writeStanding(of:)`, before merging it and again about the one
-it holds whenever the head has changed. A description counts only if its writer's writes count *and* this says so:
+One chain from before ADR 0011 is worse off: a member made read-only with a cut and removed afterwards has an empty cut
+on the removal, because there was no permission left to end. None of their writes count after it, where the demotion's
+own cut once let the earlier ones stand. They are held aside, not destroyed, and nothing that could write such a chain
+was released.
 
-| Standing | Which of the account's descriptions count |
-| --- | --- |
-| `holdsRole`: the owner, or an administrator on the accepted head | every one the account signed. Judged *now*, like `mayWrite`, and for the same reason: nothing in a write says when it was made that its writer could not have chosen. So a name an account wrote before it was made an administrator counts once it is one. |
-| `ended(cut:author:)`: an administrator once, not now | exactly those inside the write cut of the record that ended the role (the latest such record of the accepted chain; for an owed removal, what the displaced record's branch said, §8.3). That record is a removal, a departure or a change of role, **to read-write as to read-only**. |
-| `neverHeld` | none: the account never was an administrator here, or the vault was deleted |
-
-Like read-only it is **not cryptographic**: every member holds the vault key and can seal a description. What stops
-it counting is every other member's client asking.
-
-Three rules were weighed.
-
-- *By current role alone*: a description counts while its author is the owner or an administrator. The smallest
-  rule, sound, and it needs no cut. What it admits: nothing of a former administrator's, early or late. What it
-  costs: the name an administrator gave the vault lapses on every device the day their role ends, by an act nobody
-  meant as a rename, with the version held aside on each of them, and comes back if they are promoted again.
-  Rejected: "a write inside the cut counts on every device, whenever it meets it" should hold for a name as for an
-  item, and a rename made with the role was a permitted write.
-- *By the role at the time the description claims* (a version, a date, or a membership record it names): a writer
-  chooses what a write claims, so a former administrator would name an epoch at which they held the role. Nothing
-  binds a writer except a commitment made by someone else.
-- *The cut* (chosen): that commitment already exists for writes, and three of the four ways a role ends already
-  carry it (a removal, a departure, a change to read-only: an administrator can always write). The fourth, a
-  demotion to read-write, ended no permission and carried none; it now carries one, taken the same way (§8.8,
-  `requiresWriteCut(changingRoleOf:to:)`), which bounds the former administrator's descriptions and says nothing
-  about their items: their `writeStanding` stays `mayWrite`. Only the owner signs such a record (§8.1).
-
-A fourth, the cut where a record already carried one and the current role for a demotion to read-write, needs no
-change to the verifier, and was rejected for what a person would see: the names of an administrator who was removed
-would stand while those of one merely demoted lapsed. "By current role alone" keeps the same adversaries out and
-admits less, and what it changes is visible to a person, so the choice of the cut over it is recorded for the owner
-(`06-adversarial-review.md` §T, K10); going from the cut to the role alone later only narrows what counts.
-
-The record's layout is unchanged: the field was always there, and what changed is which records the verifier lets
-carry a cut, and what an empty one on a demotion to read-write means (none of that account's names count). Nothing
-is released at format 2, so the version byte stays. After a release this would have to be a later format (§8.9): a
-device on the old rule would refuse the new record as invalid, for good, and carry on without it.
-
-What that comes to, case by case:
-
-- **The owner, or an administrator on the head**: their rename counts on every device.
-- **An administrator demoted to read-write**: the names they chose before the owner's device took the cut count for
-  good; one written after it counts on no device, and a device that merged it before it heard of the record takes it
-  out again and holds it aside. Their items are untouched.
-- **Demoted to read-only, removed, or gone by their own leave request**: the same, by the one cut that also bounds
-  their items.
-- **A read-write member whose client does not keep the rule**: never. Not a late one; not one written above an
-  administrator's description (a higher version changes nothing about whose work it is); not one labelled as an
-  administrator's revision (a description is judged by its bytes in the stream of the device its stamp names, S36);
-  and not one that an unaware member's device stored again as a row of its own (it is judged by the write that chose
-  it, `VaultMetadata.writtenBy`, S37).
-- **A member promoted to administrator after writing a name while read-write**: it counts from the promotion on.
-  Deliberately, as a write made while read-only counts once its author may write (S12): the alternative would need
-  to know when a write was made, which only its writer says; and it would bind nobody, because the account can write
-  the same name again the moment it holds the role. Every device changes its answer at the same head.
-- **A demotion displaced by a fork** is not owed (§8.3): until the owner's device proposes it again the account is
-  an administrator and its names count, and the new record's cut, taken then, decides.
+**Who may name the vault** (ADR 0011, decision 4): whoever may write. The vault's description (§5) is a record like any
+other. The session asks `writePermission` before it seals one, in the same place as for an item; for anyone else's,
+every device asks `writeStanding(of:)` about the account whose write chose the name, before merging it and again about
+the one it holds whenever the head has changed (§8.10). So a member's name counts on every device; a former member's
+counts inside the cut and nowhere outside it; and an account the chain never listed names nothing. Concurrent renames
+resolve as the next paragraph says.
 
 **A name is chosen, not only written.** Whoever may write can seal a version that carries a description on (the
-merge of two rows at one version does, on any device), so with descriptions ordered by their *row's* version a
-member could have chosen the vault's name without writing one: by sealing an old description again, genuine to the
-byte, above the current one (review finding S54). The description is therefore a last-writer-wins register on the
+merge of two rows at one version does, on any device), so with descriptions ordered by their *row's* version, sealing
+an old description again, genuine to the byte, above the current one would bring back the old name, by a rotation's
+re-seal as well as by intent (review finding S54). The description is therefore a last-writer-wins register on the
 stamp of the write that chose it (§7.7), which the judge checks with the rest of its bytes; a carrier's version
 decides only between carriers of the same description. A description dated above the row that carries it does not
-open at all, or an administrator who expects to lose the role could date a name above every rename to come.
+open at all, or a member who expects to be removed could date a name above every rename to come.
 
 ### 8.8 What integration calls, and what is not solved
 
@@ -2953,25 +2903,23 @@ written out against a hostile store. One sync pass, in this order:
    carries another account's edits is judged for both (below).
 6. **Rotation.** Continue any saved plan (`RotationPlan.parse(_:account:)`, `steps(in:)`); a superseded removal or
    departure is planned again. Plan each of `owedRemovals` this account may sign. As an administrator, plan a
-   rotation for each of `pendingLeaveRequests`. Every plan that removes a member who can write, and every change of
-   role to read-only or away from administrator, needs a write cut (`requiresWriteCut`), taken after step 5 of the
-   same pass. Then, as a member
-   who may write, seal again whatever `recordsToReseal` lists, from an inventory that holds only what counts; a
-   re-seal is the same item state at a higher version (`ItemMerge.written`), not an edit, so two devices doing it at
-   once converge, and it keeps every value's own author. The vault's description is sealed again only by an
-   administrator's device (§8.10). Planning and carrying out a rotation ingest membership again, so the head may have
-   moved since step 5 by someone else's record as well as this device's own: what no longer counts under the head is
-   taken out once more before anything is sealed again (S59), because a version sealed under the new key is believed
-   by a member who joins later to have been judged with every record up to that key in hand. Where this sync's take-out
-   did not finish (`takeOutsOwed`), nothing is sealed again, by a plan or otherwise, since that take-out would have no
-   replay after it in the sync: a plan revokes and publishes, and waits at `.resealing` until a sync whose take-out
-   finishes (V71). An owed removal never waits for such a plan (nothing is resealed while one is owed, so the plan
-   completes first); a leave request does, and becomes a departure on this device only then (V75). A person's removal
-   or rotation (`removeMember`, `rotateVaultKey`) carries its plan out at once, reseal included, then syncs so what it
-   sealed again goes out and what its take-out took out is replayed; where an automatic sync began meanwhile, that sync
-   or the next does both, and the call reports the rotation rather than `syncInProgress`, which said it had failed
-   although it had gone through (V75). So does a reseal whose take-out stopped because what it judged against had moved
-   (§8.10): the plan stays at `.resealing` for the next sync, the call's own where it runs.
+   rotation for each of `pendingLeaveRequests`. Every plan that removes a member needs a write cut, taken after step 5
+   of the same pass. Then, as a member who may write, seal again whatever `recordsToReseal` lists, from an inventory
+   that holds only what counts; a re-seal is the same item state at a higher version (`ItemMerge.written`), not an edit,
+   so two devices doing it at once converge, and it keeps every value's own author, the vault's description included.
+   Planning and carrying out a rotation ingest membership again, so the head may have moved since step 5 by someone
+   else's record as well as this device's own: what no longer counts under the head is taken out once more before
+   anything is sealed again (S59), because a version sealed under the new key is believed by a member who joins later to
+   have been judged with every record up to that key in hand. Where this sync's take-out did not finish
+   (`takeOutsOwed`), nothing is sealed again, by a plan or otherwise, since that take-out would have no replay after it
+   in the sync: a plan revokes and publishes, and waits at `.resealing` until a sync whose take-out finishes (V71). An
+   owed removal never waits for such a plan (nothing is resealed while one is owed, so the plan completes first); a
+   leave request does, and becomes a departure on this device only then (V75). A person's removal or rotation
+   (`removeMember`, `rotateVaultKey`) carries its plan out at once, reseal included, then syncs so what it sealed again
+   goes out and what its take-out took out is replayed; where an automatic sync began meanwhile, that sync or the next
+   does both, and the call reports the rotation rather than `syncInProgress`, which said it had failed although it had
+   gone through (V75). So does a reseal whose take-out stopped because what it judged against had moved (§8.10): the
+   plan stays at `.resealing` for the next sync, the call's own where it runs.
 
 Accepting an invitation passes the ledger the device already holds for that vault ID, if it ever held one
 (`continuing:`), and the owner it knows for it (`knownOwner:`).
@@ -3016,13 +2964,13 @@ Not solved here, and to be decided with integration:
   author's device when it next syncs, except an addition that its own branch went on to undo, which is let go and
   whose key is rotated instead (§8.3, Z43). Until then an invitee waits, a role change is not in effect, and a removed
   member is listed (with their writes counted only as far as the displaced record's cut). A displaced *demotion* is
-  not owed, so until its author proposes it again the member's writes count in full, the later ones included; the
-  new record's cut then decides. What a device sealed under the key of a rotation that lost is passed over by the
-  devices that never held that key and reaches them sealed again (§8.10, Z47); a **deletion** it published under
-  that key does not, and stays this device's alone until the item is touched again.
+  not owed, so until the owner's device proposes it again the account may still sign what an administrator may. What a
+  device sealed under the key of a rotation that lost is passed over by the devices that never held that key and reaches
+  them sealed again (§8.10, Z47); a **deletion** it published under that key does not, and stays this device's alone
+  until the item is touched again.
 - **A move across a vault this device may not publish to.** A move is a copy in one vault and a deletion in
-  another, and deletions go out only once everything else has. A vault that is not published to (this account was made
-  read-only there before the device synced) or whose copy was taken out and held aside as a write after the cut holds
+  another, and deletions go out only once everything else has. A vault that is not published to (this account was
+  removed from it before the device synced) or whose copy was taken out and held aside as a write after the cut holds
   an item that exists nowhere else; while any vault does, no vault's deletions are published (Z44,
   `holdsUnpublishedWork`). What releases them is the copy going out, or the person discarding the held-aside copy.
   A row the sync layer knows only by a deletion counts too while it holds an edit of this device's above what it
@@ -3116,13 +3064,13 @@ or this one with an operation it does not know. If such a record extends a recor
 ledger **stops there**: the accepted chain is the path to that record and nothing after it, whatever else is offered
 and in whatever order (`continuesInLaterFormat`, `laterFormatRecords`, held so that serving less rolls nothing back);
 the device proposes nothing and plans no rotation (`SharingError.requiresNewerVersion`) and may not write
-(`WriteRefusal.requiresNewerVersion`). Other members' writes are judged on the stopped chain and merged, read-only,
-until the update; an updated device re-judges everything against the full chain (§8.7's "taken out, not only kept
-out"). Anything else in a later format's clothing (unsigned, signed by an administrator, misplaced) is junk: one
-signature check at most, and nothing changes. Only the owner can stop the chain, and the owner can already delete the
-vault. The held records are saved with the ledger (`WWML`, after the branch records; `restore` accepts them as the
-one kind of saved record this version cannot parse, and only if they still stop the chain), and §8.8's step 1 offers
-a later-format object again until the ledger holds it. The adversarial tests are `laterFormatStopsTheChain` and
+(`WriteRefusal.requiresNewerVersion`). Other members' writes are judged on the stopped chain and merged, with the
+vault read-only here, until the update; an updated device re-judges everything against the full chain (§8.7's "taken
+out, not only kept out"). Anything else in a later format's clothing (unsigned, signed by an administrator, misplaced)
+is junk: one signature check at most, and nothing changes. Only the owner can stop the chain, and the owner can already
+delete the vault. The held records are saved with the ledger (`WWML`, after the branch records; `restore` accepts them
+as the one kind of saved record this version cannot parse, and only if they still stop the chain), and §8.8's step 1
+offers a later-format object again until the ledger holds it. The adversarial tests are `laterFormatStopsTheChain` and
 `laterFormatImpostors`.
 
 **What the future version still has to do:** the operation and its acceptance; the rule changes above (and
@@ -3179,14 +3127,13 @@ chain names (`currentVaultKey`, the seam §7.7 left), and a write the person mak
 `writableVaultKey` for save, copy, rename, conflict resolution and both sides of a move (the vault an item is moved
 out of is written to as well: the original is trashed, then deleted), and through `checkSharedWrite` for a permanent
 deletion and the 30-day purge, which skips a vault this account may not write to (review finding Z44: those three
-once asked nothing, so a read-only member's device deleted locally and queued signed tombstones that went out the day
-the member was allowed to write). The same check covers a removal that is owed, a chain stopped at a later format, and
-a vault with no ledger here. The screens ask the same question before they offer anything
+once asked nothing, so the device of an account that may not write deleted locally and queued signed tombstones that
+went out the day the account was let write). The same check covers a removal that is owed, a chain stopped at a later
+format, and a vault with no ledger here. The screens ask the same question before they offer anything
 (`writeRefusal(inVault:)`, which returns what `checkSharedWrite` would throw; `VaultRow.readOnlyReason` words it), so
-none offers a change that every write would be refused for. A rename also needs the owner's or an administrator's role (`checkSharedRename`,
-`SharedVaultError.renameRefused`; §8.7), asked before anything is sealed; vaults that are not shared, and the Personal
-vault, are renamed as before. Deleting a shared vault is the owner's and also proposes `deleteVault`; a member leaves
-instead.
+none offers a change that every write would be refused for. A rename is one of those writes and is asked nothing more
+(§8.7); vaults that are not shared, and the Personal vault, are renamed as before. Deleting a shared vault is the
+owner's and also proposes `deleteVault`; a member leaves instead.
 
 **"Shared" is a fact a device cannot lose** (review finding Z41). Whether a vault is governed by a chain was once
 answered by the ledger a device had loaded. The ledger is per-device state, so two kinds of device ran a shared vault
@@ -3288,8 +3235,7 @@ the device published, and not merely because the device sealed the row: a merge 
 its row too, and holds nothing the others lack (Z123). The key wraps and the ledger stay (S26). One consequence for the AutoFill extension, whose adapter is
 not built: its session must be given the sharing state (`configureSharing` over the App Group's `sharing.sqlite`)
 like the app's, or every shared vault is one with no ledger there and none of its items is offered. What the leaver's device already copied elsewhere, and what a
-removed member's device holds, cannot be taken back, which the removal dialog says (F4.3); "read-only" is worded as a
-rule the apps keep, not encryption (F4.5).
+removed member's device holds, cannot be taken back, which the removal dialog says (F4.3).
 
 **Sharing a vault that already holds work** (review finding Z42). A vault can be shared after months of use from
 several devices. At the genesis record its stream index is empty, and the judge attributes a value through the segment
@@ -3325,12 +3271,12 @@ still running, or a store that hides the snapshot from the inviting device: the 
 nothing lost.
 
 **A deletion not yet published when permission ended** (review finding Z57). A member who may write deletes an item
-for good and is made read-only, or removed, before their device syncs. The deletion is outside the cut like any write
+for good and is removed before their device syncs. The deletion is outside the cut like any write
 of that moment, and published late it would be held aside by everyone. Left queued on the device it counted as an
 erasure in every merge there and went out, signed, on the day the account was let write again. The take-out at the
-change of head withdraws it with the rest of what no longer counts: the pending deletion is removed, and the replay
-puts back what the log holds of the record. The person deletes it again if they are let write again and still want
-to.
+change of head withdraws it with the rest of what no longer counts: the pending deletion is removed. A replay puts
+back what the log holds of the record once the account is a member again and has the vault's key; the removed member's
+device has none until then. The person deletes it again if they still want to.
 
 **The session's API** (what a UI calls): `configureSharing`, `publicKeyBundle` (for the directory, and the person's
 own full vault sharing code), the vault sharing code session (`startSharingCodeSession`, `joinSharingCodeSession`,
@@ -3353,13 +3299,12 @@ chain entitles this account to it, and the device registry of every account the 
 `account/<id>/registry/` and evaluated from the genesis entry this device anchored for the key the chain gives that
 account, forward from the password change it follows (below). A registry is evaluated once per signing key the
 chains give an account, and each vault uses the one its own chain anchors (S39). Then each shared vault's log runs with the judge, publishing only if this
-account may write (a read-only or former member merges and publishes nothing, `sync(publishing:)`), and with
+account may write (a former member merges and publishes nothing, `sync(publishing:)`), and with
 `maintainsLog` off: a shared vault writes no snapshots and collects no segments, because a cut is judged against the
 departing account's own segments (§8.8, "a departed account's log"). After the logs: a saved plan continued, owed
 removals this account may sign planned, leave requests turned into rotations by an administrator, and what
-`recordsToReseal` lists sealed again through `ItemMerge.written` (the description only by an administrator's device,
-below), after what no longer counts under the head has been taken out again (`resealSharedVault`, S59). While locked
-only membership is ingested and the logs download.
+`recordsToReseal` lists sealed again through `ItemMerge.written`, after what no longer counts under the head has been
+taken out again (`resealSharedVault`, S59). While locked only membership is ingested and the logs download.
 
 **Verifying** (`SyncKeyring.verify`, `sharedVerify`): an object of a shared vault must carry the dual signature of a
 device in the registry of an account the chain lists, under that account's key as the chain lists it (for an account
@@ -3472,7 +3417,7 @@ in the store can do (A1, and a member with write access to the folder): an objec
 signed by any key at all, stops that device's stream there in that vault, reported (`ownStreamConflict`, and
 `waiting` elsewhere), nothing marked sent and nothing lost, until it is removed.
 
-**The write cut over sync's objects** (S28). The cut a removal, departure or demotion carries is, for each device
+**The write cut over sync's objects** (S28). The cut a removal or departure carries is, for each device
 whose segments the departing account's keys signed, the furthest sequence through which the signing device holds every
 segment of that stream and the chain `H_n = SHA-256("WW-cut-v1" ‖ H_{n-1} ‖ n ‖ digest_n)` through it
 (`SyncWriteCut`: at most 36 devices in 2,018 bytes; a cut that does not parse holds nothing). It is taken after a
@@ -3488,22 +3433,21 @@ sync, from the stream index and the vault's merged positions. The judge then giv
   that segment) and every value it holds counts: each group's values, kept and retained values, the field order,
   each note line, each removal of a line, each resolution's discard and each history entry once per write that
   recorded it (S32, S43), read through `ItemMerge.canonical`, and the vault's description, attributed to the write that
-  chose it (`VaultMetadata.writtenBy`, kept by every re-seal, S37) and counted only as an administrator's work
-  ("The vault's description", below). A removal, discard or entry that names no writer is
-  the work of the row carrying it. And every edit the version's clock says it contains, of any device but its own
-  writer's, must have been published in a segment of that device's stream that counts (a version of the record at or
-  above that count, `knowledgeCounts`): a version built on a late write holds what that write had seen, and an edit
-  made on it supersedes what its writer was shown only through it, so it is held aside like the write (S44); and a
-  claim to have seen a current member's edits that their stream has not published is a claim about edits that do not
-  exist yet, which would supersede them when they are made, so the version waits for that stream (S46; one about this
-  device's own edits is refused). A current member's device whose stream this device cannot read from its first
-  segment is not checked. Nor is a stream that will never carry the edits here (Z144): a revoked device's, which is
-  never read again (and a shared vault writes no snapshot to hand its work on), and a device of the owner's account
-  whose first segments were collected before the vault was shared; for an account that may write, a claim about either
-  is believed and never waited for, as such a device's own versions already were. A revocation is its own account's
-  (Z157): a registry counts only devices whose IDs commit to its account, so the revocations of every registry are
-  unioned, and a member's revocation of another member's device ID, which once retired it everywhere (Z150), revokes
-  nobody's device. "Collected" only
+  chose it (`VaultMetadata.writtenBy`, kept by every re-seal, S37; "The vault's description", below). A removal, discard
+  or entry that names no writer is the work of the row carrying it. And every edit the version's clock says it contains,
+  of any device but its own writer's, must have been published in a segment of that device's stream that counts (a
+  version of the record at or above that count, `knowledgeCounts`): a version built on a late write holds what that
+  write had seen, and an edit made on it supersedes what its writer was shown only through it, so it is held aside like
+  the write (S44); and a claim to have seen a current member's edits that their stream has not published is a claim
+  about edits that do not exist yet, which would supersede them when they are made, so the version waits for that stream
+  (S46; one about this device's own edits is refused). A current member's device whose stream this device cannot read
+  from its first segment is not checked. Nor is a stream that will never carry the edits here (Z144): a revoked
+  device's, which is never read again (and a shared vault writes no snapshot to hand its work on), and a device of the
+  owner's account whose first segments were collected before the vault was shared; for an account that may write, a
+  claim about either is believed and never waited for, as such a device's own versions already were. A revocation is its
+  own account's (Z157): a registry counts only devices whose IDs commit to its account, so the revocations of every
+  registry are unioned, and a member's revocation of another member's device ID, which once retired it everywhere
+  (Z150), revokes nobody's device. "Collected" only
   where an owner's snapshot merged here covers the missing segments (`SharedStreamIndex.collected`, from
   `WriteJudge.recordSnapshot`), and only for versions of the record no higher than the stream carried of that record
   (Z151; round 5's L-M3, Z160: a version of another record said nothing about this one): a compacted vault is
@@ -3525,18 +3469,21 @@ sync, from the stream index and the vault's merged positions. The judge then giv
   with its revision is refused there at once. A value carried by no segment held here waits: the version is held
   aside and the device its stamp names is remembered (`SharedStreamIndex.awaiting`), and a new segment of that
   device's stream replays the log; except where that stream will never carry it here, a revoked device's or the
-  owner's collected one, where it is believed for an account that may write, and for the vault's description only one that holds the owner's or an administrator's role now: nothing carried it, so no cut can judge it (Z144, V48, V50). The one exception is a member who joined after a rotation, who cannot open the
-  segments that carried older values: for them a version sealed under a key introduced at or after the latest record
-  that ended anyone's permission to write vouches for such values (its sealer held that record and every earlier
-  segment, and judged them), provided the device is listed by an account whose work can count. Segments sealed under a
-  key this account was never entitled to are passed over for that reason (`WriteJudge.passesOverSegment`), and so are
-  segments sealed under a key that only a record on a losing branch introduced (a rotation signed on a stale head):
-  the accepted chain never names that key, no grant of it is fetched, and the stream of whoever sealed under it would
-  otherwise wait there for good with everything written after (Z47). What they carried arrives sealed again under the
-  vault's key; if that branch comes to win, receiving its key replays the log. A segment passed over is still
-  recorded, unopened (Z51). A tombstone's
-  segment carries what applying it writes (`ItemMerge.attributedSettlement`), so a version kept after a deletion is
-  judged like any other.
+  owner's collected one, where it is believed for an
+  account that may write now: nothing carried it, so no cut can judge it (Z144). The one exception is a member who
+  joined after a rotation, who cannot open the segments that carried older values: for them a version sealed under a key
+  introduced at or after the latest record that ended anyone's permission to write vouches for such values (its sealer
+  held that record and every earlier segment, and judged them), provided the device is listed by an account whose work
+  can count. That holds only while no segment held here carried the value: once a removed member publishes one again
+  in a late segment such a device can read, and any late edit of an item repeats the values of theirs it keeps, the
+  vouching versions are held aside there (Z306, open; a vault's description is excepted, below). Segments sealed under
+  a key this account was never entitled to are passed over for that reason (`WriteJudge.passesOverSegment`), and so
+  are segments sealed under a key that only a record on a losing branch introduced (a rotation signed on a stale
+  head): the accepted chain never names that key, no grant of it is fetched, and the stream of whoever sealed under it
+  would otherwise wait there for good with everything written after (Z47). What they carried arrives sealed again
+  under the vault's key; if that branch comes to win, receiving its key replays the log. A segment passed over is
+  still recorded, unopened (Z51). A tombstone's segment carries what applying it writes
+  (`ItemMerge.attributedSettlement`), so a version kept after a deletion is judged like any other.
 - *Taken out.* When the head changes, every local version of the vault that no longer counts is held aside and taken
   out of the store, and the log is replayed with the judge (a reconciling sync), so that each record is rebuilt from
   the versions that count. The replay rebuilds the engine's erasures from the log too, so a deletion whose segment no
@@ -3636,50 +3583,45 @@ sync, from the stream index and the vault's merged positions. The judge then giv
   member could keep late writes in every such vault, given to AutoFill, with the vault publishing nothing and the
   device's deletions held (Z268, Z270) until the person had discarded entries sixteen at a time.
 
-**The vault's description** (§8.7, "Who may name the vault"). The judge asks more of a `vaultMetadata` version than of
-an item's, and the three properties above carry over:
+**The vault's description** (§8.7, "Who may name the vault") is judged as an item is, by the three properties above; no
+role is asked about it:
 
 - *Whose work.* The description is one value, its bytes the vault, the name, the creation date and the stamp of the
   write that chose it (`VaultMetadata.descriptionStamp`: `writtenBy`, kept by every path that stores a description
   again — the merge of two rows, a rotation's re-seal, a device registered again — or else the row's own). It counts
-  through a segment of the stream of the device that stamp names which carried those bytes, if that segment counts
-  as a write (above) **and as an administrator's** (`administratorSegmentCounts`): its signer is the owner or an
-  administrator on the head, or was one and the segment is inside the cut of the record that ended the role. A
-  read-write member's segment therefore carries no description that counts, whatever the description claims; a
-  version of anyone's that carries such a description on is held aside with it; and a description this device wrote
-  and has not published counts only while its own account holds the role, so a rename made before the device heard
-  of its demotion is taken out before it is ever published.
+  through a segment of the stream of the device that stamp names which carried those bytes, if that segment counts as a
+  write. So a version of anyone's that carries on a name outside its author's cut is held aside with it, and a name
+  labelled as another member's is not theirs.
 - *Which one.* Among the descriptions that count, the one with the highest stamp is the vault's (§7.7), whatever
-  version the row carrying it has reached. A member who may write can seal carriers, and so could otherwise choose
-  between names administrators once wrote (S54).
-- *Taken out.* `takeOutWhatNoLongerCounts` judges the description like every other record at each change of head,
-  and the replay rebuilds it from the versions that count: a promotion makes held-aside names count, a demotion
-  takes late ones out, on every device at the same head. A segment at or below a former administrator's cut that
-  arrives later asks for a replay, as one inside a write cut does.
-- *A member who joined after a rotation* cannot open the segment that first carried an older name, and takes it on
-  the word of the version that carries it on. For a description that word must be an administrator's
-  (`vouchesForDescriptions`): the version's own writer is the owner or an administrator (its segment counts as
-  one's), and for each account that could be the name's author, either it holds the role now or the version is
-  sealed under a key introduced at or after the record that ended its role, so that its sealer held that record and
-  judged the name by its cut. A member's version vouches for no name (S55), which is why only an administrator's
-  device seals the description again after a rotation (the device that planned the rotation is one). A device whose
-  account may not name the vault leaves the description out of what it counts as its own to seal again
-  (`sharedInventory(_:resealableBy:)`), so its `pendingRotation` does not report it as owed for as long as no
-  administrator's re-seal has reached it (S60). That word is judged by the row's bytes: each segment files the
-  digest of every description row it carried, and a row counts, and vouches, only through the segment of its
-  device's stream that carried those bytes (`descriptionCarriage`), never by its version alone, which a snapshot
-  can deliver under any device's name with other bytes (S61). The same word
-  stands when the only carrier of the name that such a member can read is a late copy its former author published
-  again (S56). Holding the record is not having judged by it: a device that learns of a demotion while it plans a
-  rotation of its own holds, for a moment, a late name it merged before and a key newer than the demotion. So
-  `resealSharedVault` takes out what no longer counts under the head before it seals anything again, items as well
-  as the description, and seals nothing while it cannot (S59); without that such a device, if its own account had
-  joined after a rotation, kept the late name as a row of its own and handed it to every member who joined since.
+  version the row carrying it has reached: sealing an old name again does not bring it back (S54).
+- *Taken out.* `takeOutWhatNoLongerCounts` judges the description like every other record at each change of head, and
+  the replay rebuilds it from the versions that count.
+- *A member who joined after a rotation* cannot open the segment that first carried an older name, and takes it on the
+  word of the version that carries it on, as for an item's older values. It keeps it on that word when the name's
+  author, removed since, publishes the same bytes again in a late segment, the only one that device can read (S56).
+  That word is a version sealed under a key introduced at or after the latest record that ended a membership, so it
+  brings in no name a former member chose late: whoever stored one before hearing of the removal sealed it under an
+  older key. And it is no word about an account whose removal is owed (`mayBeVouchedFor`), since the record that says
+  what of theirs counts is then on a losing branch and the key in use may be older than it. Every member's device that
+  may write seals the description again after a rotation (`sharedInventory`), so that word is there as soon as one of
+  them has synced. `resealSharedVault` takes out what no longer counts under the head before it seals anything again,
+  the description included, and seals nothing while it cannot (S59): a device that learns of a removal while it plans
+  a rotation of its own holds, for a moment, a late name it merged before and a key newer than the removal.
+
+Since every member is trusted with the name, a current member who writes their own client can give a newcomer a name
+that was never an author's, by sealing one again under the new key with another member's stamp, as they can an item's
+value (S42); the other devices hold that version aside, so the two show different names (S63). The stamp may also be
+dated ahead, as far as the version jump the engine allows: the newcomer then ignores everyone's later renames until
+one is stamped above it, and a routine rotation changes nothing, while every other device follows them. A rename made
+on the newcomer's own device ends it, being stamped above every version that device holds, unless the forged stamp is
+near the limit: what the newcomer then writes, the name and every item, is a jump the other devices hold aside as
+implausible. Removing the forger does not always end that (Z307, open). That member could have renamed the vault
+openly, but not kept a newcomer from everyone's later renames, nor everyone from the newcomer's writes.
 
 What is held aside is kept in the sync state's quarantine (`quarantinedVersions`, `SyncReport.heldAside`), never
 merged, never published by the device and discarded only by the person; the objects it came from are judged again
-on every replay of the log, so a write made while read-only counts once its author may write. A version that cannot be merged because the join would be
-over the payload limit is quarantined the same way (Y37).
+on every replay of the log, so a write made outside a membership counts once its author is a member again. A version
+that cannot be merged because the join would be over the payload limit is quarantined the same way (Y37).
 
 **A chain stopped at a later format** (§8.9) makes the vault read-only on this device, whatever its role, and says so:
 `SharedVaultStatus.requiresNewerVersion` for the UI (the person is told to update the app) and
@@ -3694,32 +3636,20 @@ the ledger holds it in `laterFormatRecords` (§8.8 step 1): one that arrives bef
 chain once that record is here. Tests: "Vault session: a shared vault in a later format", and
 `laterFormatBeforeItsParent` and `laterFormatImpostorsThroughTheSession` in "shared vaults through the session".
 
-**Limits** (also `06-adversarial-review.md` §I, S33 to S35, S42, S45 and S46, and §T, S57 and S58):
+**Limits** (also `06-adversarial-review.md` §I, S33 to S35, S42, S45 and S46, §T, S57, S58 and S63, Z306, Z307):
 
 - A device ID is listed by one account's registry at most, as a shared vault counts them (Z157): values stamped with a
   device that reached a newcomer only through vouching count while that account's work can count (S33). Another
   account's object at a device's next number stops that device's stream there until it is removed, as junk does (above).
 - Vouching is for a member who joined after a rotation, and only under a key introduced at or after the latest record
-  that ended a permission: a member invited after a demotion, with no rotation since, holds aside versions carrying
-  values from before the last rotation until the next one seals them again, and a store withholding one device's
-  stream from another delays every version carrying that device's values there (S42). Rotate after a demotion before
-  inviting.
+  that ended a membership, which rotates by itself. A store withholding one device's stream from another delays every
+  version carrying that device's values there (S42).
 - A permanent deletion's erasure summary is the deleting device's clock, and tombstones are judged by their segment
   only: a device that merged a late version and then deleted the item claims what the late writer had seen (S45). A
   late version's vectors can claim edits of a current member that do not exist yet, which a device merging it carries
   on (S46). Both tracked, neither reproduced.
-- A name chosen by an administrator whose role ended after the last rotation cannot be checked by a member who joined
-  after that rotation: the version carrying it on was sealed under a key older than the record, so nothing says its
-  sealer had judged it by the cut. That member's device shows no name for the vault (the row's badge still says whose
-  vault it is) and holds the version aside until the next rotation seals the name again or an administrator renames
-  the vault; every other device shows the name throughout (S57). The same word is missing from a carrier that a
-  read-write member's device stored when two rows met at one version: a member who joined since holds that row aside
-  and keeps the administrator's own row of the same name. Rotate after demoting an administrator, as after any
-  demotion (S42).
-- An administrator's choice of name is bounded only by the role: one who holds it can write any name, date it up to
-  the version jump the engine allows, and seal another's description again; a name written before a promotion counts
-  from the promotion on (§8.7). `modifiedAt` is not part of what the judge attributes, so a carrier can state another
-  time for a name it carries; nothing reads it (S58).
+- A member may write any name, and date it up to the version jump the engine allows. `modifiedAt` is not part of what
+  the judge attributes, so a carrier can state another time for a name it carries; nothing reads it (S58).
 - A member who joined after a rotation reads records sealed before it only once a device that holds the old key has
   sealed them again (rotation does so for every record a member who may write holds), and a version of a shared vault
   that does not open here is held aside, not merged (S34).
@@ -5048,7 +4978,7 @@ into account. The prefix cache is not synced; nor is the ledger.
   changes; the `0xFF`, a byte no UTF-8 text holds, keeps `K` from being the reuse token of any password (N3). A
   changed password has a new binding; an edit that leaves it leaves its result.
 - **Writing.** After a check completes (`runHygieneStep`), and only with sync configured, where this device may write
-  (`writableVaultKey`: not a read-only member, not a deleted vault), for the version checked and while unlocked, the
+  (`writableVaultKey`: a member, not a deleted vault), for the version checked and while unlocked, the
   session writes this device's observation under the vault's current key, conditionally on the row it read.
 - **Reading.** At unlock, at every reconcile (a changed item or scan-status row) and after every save, the session
   matches each other device's observation against the item's current passwords (`SyncedScanEvidence.matching`) and

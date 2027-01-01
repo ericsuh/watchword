@@ -69,7 +69,7 @@ extension AdversarialSyncTests {
 
     // MARK: - Collection keeps this device's own head (Z135)
 
-    /// Threat: anyone who can create a file under the vault's prefix (A1, or a read-only or former member of a shared
+    /// Threat: anyone who can create a file under the vault's prefix (A1, or a current or former member of a shared
     /// folder), holding no key. One name in the victim's own stream far past its head, which cannot be fetched (a
     /// placeholder not yet downloaded, a file with no read permission). Z31 anchors the victim on its listed head, so
     /// the name held nothing back; but collection kept "the newest" by listed names, so at the next quiet collection

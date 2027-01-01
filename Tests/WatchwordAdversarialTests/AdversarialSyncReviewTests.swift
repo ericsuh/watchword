@@ -12,7 +12,7 @@ import WatchwordTestSupport
 extension AdversarialSyncTests {
     // MARK: - This device's own stream (Z31)
 
-    /// Threat: anyone who can create a file under the vault's prefix without a key (A1, or a read-only or former
+    /// Threat: anyone who can create a file under the vault's prefix without a key (A1, or a current or former
     /// member of a shared folder): one name in the victim's own stream, far past its head, that cannot be fetched (a
     /// file named as a placeholder not yet downloaded, one with no read permission, or one in conflict). An own-stream
     /// object that could not be told from the device's own held its publishing back in that vault, at every sync,

@@ -115,6 +115,7 @@ private struct VaultDetailForm: View {
     @State private var checking: MemberRow?
 
     private var row: VaultRow? { vaults.row(model.vaultID) }
+    private var readOnlyReason: String? { row?.readOnlyReason ?? model.sharing?.readOnlyReason }
 
     var body: some View {
         Form {
@@ -127,18 +128,13 @@ private struct VaultDetailForm: View {
                 if row?.isPersonal == true {
                     Text("Your Personal vault is never shared.").foregroundStyle(.secondary)
                 }
-                // Only a shared vault's owner or an administrator renames it; the session decides and words it
-                // (`VaultRow.renameRefusal`, `VaultSharing.renameRefusal`), and a read-only vault says why in its
-                // banner below.
-                if (row?.renameRefusal ?? model.sharing?.renameRefusal) == nil {
+                // Any member renames a shared vault; one that takes no change says why in its banner below.
+                if readOnlyReason == nil {
                     Button("Rename…") { renaming = true }
                         .accessibilityIdentifier(AccessibilityID.Vault.rename)
-                } else if model.sharing?.readOnlyReason == nil, let refusal = model.sharing?.renameRefusal {
-                    Text(refusal).foregroundStyle(.secondary)
-                        .accessibilityIdentifier(AccessibilityID.Vault.renameRefused)
                 }
             }
-            if let reason = row?.readOnlyReason ?? model.sharing?.readOnlyReason {
+            if let reason = readOnlyReason {
                 Section {
                     Banner(
                         text: reason,

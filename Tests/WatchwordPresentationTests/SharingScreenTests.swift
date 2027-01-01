@@ -2,6 +2,7 @@ import Foundation
 import Testing
 import WatchwordCrypto
 import WatchwordKit
+import WatchwordModel
 import WatchwordPresentation
 import WatchwordSharing
 import WatchwordTestSupport
@@ -77,7 +78,7 @@ struct SharingScreenTests {
         #expect(shared.members.count == 2)
         let member = try #require(shared.members.first { $0.trust != .you })
         #expect(member.role == .readWrite && member.trust == .verified)
-        #expect(shared.roles(assignableTo: member) == [.administrator, .readOnly])
+        #expect(shared.roles(assignableTo: member) == [.administrator])
         #expect(shared.mayRemove(member))
 
         let joined = VaultsModel(context: ContextProbe().context(invitee.session))
@@ -136,7 +137,8 @@ struct SharingScreenTests {
 
         // Send before the invitee has typed this device's code (V26): the code stays on the screen, since their
         // device opens the invitation only once it has checked it.
-        invitation.role = .readOnly
+        #expect(InvitationModel.roles == [.readWrite, .administrator])
+        invitation.role = .administrator
         await invitation.invite()
         #expect(invitation.step == .issued(code: nil, confirmation: ownerCode), "\(invitation.errorMessage ?? "")")
         await accept.refresh()
@@ -164,7 +166,7 @@ struct SharingScreenTests {
         #expect(accept.step == .confirmJoin(shown) && accept.errorMessage == nil, "\(accept.errorMessage ?? "")")
         await accept.confirmJoin()
         #expect(accept.step == .joined(vaultID: vaultID), "\(accept.errorMessage ?? "")")
-        #expect(try await invitee.session.sharedVaultStatus(vaultID).role == .readOnly)
+        #expect(try await invitee.session.sharedVaultStatus(vaultID).role == .administrator)
         let pins = VerifiedContacts(store: owner.contacts, account: owner.bundle)
         #expect(try await pins.pinned(invitee.accountID)?.method == .sharingCode)
     }
@@ -220,26 +222,49 @@ struct SharingScreenTests {
         #expect(!after.unverifiedMembers.contains(member.accountID))
     }
 
-    @Test("a member made read-only sees the vault as read-only, and the key is rotated after the demotion (S42)")
-    func demotion() async throws {
+    @Test("the owner alone is offered a change of role, to administrator and back, and it changes no key")
+    func changesOfRole() async throws {
         let household = SharedVaultHousehold()
-        let home = try await household.household(roles: [.readWrite], seed: 520)
+        let home = try await household.household(roles: [.readWrite, .administrator], seed: 520)
         let owner = SharedVaultModel(vaultID: home.vaultID, context: ContextProbe().context(home.owner.session))
         await owner.load()
-        let member = try #require(owner.members.first { $0.trust != .you })
+        let member = try #require(owner.members.first { $0.id == home.members[0].accountID })
         let keyBefore = try await home.owner.session.sharedVaultStatus(home.vaultID).membership.vaultKeyID
-        await owner.changeRole(of: member, to: .readOnly)
-        #expect(owner.errorMessage == nil, "\(owner.errorMessage ?? "")")
-        #expect(owner.members.first { $0.id == member.id }?.role == .readOnly)
-        let keyAfter = try await home.owner.session.sharedVaultStatus(home.vaultID).membership.vaultKeyID
-        #expect(keyAfter != keyBefore)
+        for role in [MemberRole.administrator, .readWrite] {
+            let listed = try #require(owner.members.first { $0.id == member.id })
+            #expect(owner.roles(assignableTo: listed) == [role])
+            await owner.changeRole(of: listed, to: role)
+            #expect(owner.errorMessage == nil, "\(owner.errorMessage ?? "")")
+            #expect(owner.members.first { $0.id == member.id }?.role == role)
+        }
+        #expect(
+            try await home.owner.session.sharedVaultStatus(home.vaultID).membership.vaultKeyID == keyBefore)
 
+        // Neither an administrator nor a member is offered one, for anybody.
+        for other in home.members {
+            try await other.session.sync()
+            let view = SharedVaultModel(vaultID: home.vaultID, context: ContextProbe().context(other.session))
+            await view.load()
+            #expect(view.members.count == 3 && !view.isReadOnly)
+            #expect(view.members.allSatisfy { view.roles(assignableTo: $0).isEmpty })
+        }
+    }
+
+    @Test("a removed member sees the vault as read-only, and is told that they are not a member")
+    func removed() async throws {
+        let household = SharedVaultHousehold()
+        let home = try await household.household(roles: [.readWrite], seed: 522)
+        try await home.owner.session.save(
+            Item(vaultID: home.vaultID, title: "Router", scopes: [], fields: []))
+        try await home.owner.session.sync()
+        try await home.members[0].session.sync()
+        try await home.owner.session.removeMember(home.members[0].accountID, from: home.vaultID)
         try await home.members[0].session.sync()
         let view = SharedVaultModel(vaultID: home.vaultID, context: ContextProbe().context(home.members[0].session))
         await view.load()
-        #expect(view.isReadOnly && !view.mayInvite && view.mayLeave)
-        #expect(view.sharing?.readOnlyReason == ErrorWording.readOnly(.readOnly))
-        #expect(view.roles(assignableTo: try #require(view.members.first { $0.role == .owner })).isEmpty)
+        #expect(view.isReadOnly && !view.mayInvite && !view.mayLeave)
+        #expect(view.sharing?.readOnlyReason == ErrorWording.readOnly(.notAMember))
+        #expect(view.members.allSatisfy { view.roles(assignableTo: $0).isEmpty })
     }
 
     @Test("a member asks to leave; the owner sees the request as pending rotation until it is carried out")
@@ -413,57 +438,36 @@ extension SharingScreenTests {
 }
 
 extension SharingScreenTests {
-    /// Only a shared vault's owner or an administrator may rename it (docs/02-architecture.md §8.7): the vault list
-    /// says who may, from the session's answer, and words the session's refusal for everyone else.
-    @Test("the vault list says who may rename a shared vault, and words the refusal for a member")
+    /// Any member may rename a shared vault (docs/02-architecture.md §8.7): the list offers it wherever the vault is
+    /// not read-only, and words the session's refusal where it is.
+    @Test("the vault list lets any member rename a shared vault, and words the refusal for a former member")
     func whoMayRename() async throws {
         let household = SharedVaultHousehold()
-        let home = try await household.household(roles: [.administrator, .readWrite, .readOnly], seed: 661)
-        let (administrator, writer, reader) = (home.members[0], home.members[1], home.members[2])
+        let home = try await household.household(roles: [.readWrite], seed: 661)
+        let writer = home.members[0]
+        try await home.owner.session.save(
+            Item(vaultID: home.vaultID, title: "Router", scopes: [], fields: []))
+        try await home.owner.session.sync()
+        try await writer.session.sync()
 
-        let owners = VaultsModel(context: ContextProbe().context(home.owner.session))
-        await owners.load()
-        #expect(owners.row(home.vaultID)?.mayRename == true)
-        #expect(owners.row(home.vaultID)?.renameRefusal == nil)
-        let administrators = VaultsModel(context: ContextProbe().context(administrator.session))
-        await administrators.load()
-        #expect(administrators.row(home.vaultID)?.mayRename == true)
-
-        // A member who may edit items: told why not, and the session refuses if asked anyway.
-        let own = try await writer.session.createVault(name: "Garden").id
         let writers = VaultsModel(context: ContextProbe().context(writer.session))
         await writers.load()
-        let shared = try #require(writers.row(home.vaultID))
-        #expect(!shared.mayRename && !shared.isReadOnly)
-        #expect(shared.renameRefusal == ErrorWording.renameRefused)
-        #expect(shared.renameRefusal == "Only this vault's owner or an administrator can rename it.")
-        #expect(await !writers.rename(home.vaultID, to: "Personal"))
-        #expect(writers.errorMessage == ErrorWording.renameRefused)
-        #expect(writers.row(home.vaultID)?.name == "Household")
-        // Their own vaults are theirs to name.
-        #expect(writers.rows.first { $0.isPersonal }?.mayRename == true)
-        #expect(writers.row(own)?.mayRename == true)
-        #expect(await writers.rename(own, to: "Allotment"))
-        #expect(writers.errorMessage == nil)
+        #expect(writers.row(home.vaultID)?.readOnlyReason == nil)
+        #expect(await writers.rename(home.vaultID, to: "Home"))
+        #expect(writers.errorMessage == nil && writers.row(home.vaultID)?.name == "Home")
+        try await writer.session.sync()
+        try await home.owner.session.sync()
+        let owners = VaultsModel(context: ContextProbe().context(home.owner.session))
+        await owners.load()
+        #expect(owners.row(home.vaultID)?.name == "Home")
 
-        // A read-only member is told the vault is read-only, which is the wider reason.
-        let readers = VaultsModel(context: ContextProbe().context(reader.session))
-        await readers.load()
-        #expect(readers.row(home.vaultID)?.mayRename == false)
-        #expect(readers.row(home.vaultID)?.renameRefusal == ErrorWording.readOnly(.readOnly))
-
-        // The one screen of a vault reads the same answer.
-        let detail = SharedVaultModel(vaultID: home.vaultID, context: ContextProbe().context(writer.session))
-        await detail.load()
-        #expect(detail.sharing?.renameRefusal == ErrorWording.renameRefused)
-
-        // Promoted, the member may.
-        try await home.owner.session.changeRole(of: writer.accountID, in: home.vaultID, to: .administrator)
+        try await home.owner.session.removeMember(writer.accountID, from: home.vaultID)
         try await writer.session.sync()
         await writers.load()
-        #expect(writers.row(home.vaultID)?.mayRename == true)
-        #expect(await writers.rename(home.vaultID, to: "Home"))
-        #expect(writers.row(home.vaultID)?.name == "Home")
+        let refusal = ErrorWording.readOnly(.notAMember)
+        #expect(writers.row(home.vaultID)?.readOnlyReason == refusal)
+        #expect(await !writers.rename(home.vaultID, to: "Once more"))
+        #expect(writers.errorMessage == refusal && writers.row(home.vaultID)?.name == "Home")
     }
 }
 
@@ -611,7 +615,7 @@ extension SharingScreenTests {
         let vaults = VaultsModel(context: ContextProbe().context(relaunched.session))
         await vaults.load()
         let row = try #require(vaults.row(home.vaultID))
-        #expect(row.awaitingOwnerCheck && row.isShared && row.isReadOnly && !row.mayRename)
+        #expect(row.awaitingOwnerCheck && row.isShared && row.isReadOnly)
         #expect(row.badge == "Shared · check its owner")
         let detail = SharedVaultModel(vaultID: home.vaultID, context: ContextProbe().context(relaunched.session))
         await detail.load()
@@ -638,7 +642,7 @@ extension SharingScreenTests {
         await vaults.load()
         let row = try #require(vaults.row(home.vaultID))
         #expect(row.badge == "Shared · not set up here")
-        #expect(row.isShared && row.isReadOnly && !row.mayRename)
+        #expect(row.isShared && row.isReadOnly)
         let detail = SharedVaultModel(vaultID: home.vaultID, context: ContextProbe().context(relaunched.session))
         await detail.load()
         #expect(detail.maySetUpAgain)
@@ -935,16 +939,15 @@ extension SharingScreenTests {
 }
 
 extension SharingScreenTests {
-    /// What the screens say of leaving, removal and read-only is what the code does (review finding Z45): leaving does
-    /// not take the items off the device, a removed member keeps what they hold, and read-only is not encryption
-    /// (PRD F4.3, F4.5).
+    /// What the screens say of leaving, removal and the roles is what the code does (review finding Z45): leaving does
+    /// not take the items off the device, a removed member keeps what they hold, and every member writes and renames
+    /// (PRD F4.3, F4.5, F4.7).
     @Test("the leave, removal and role texts promise nothing the code does not do")
     func sharingStatementsAreTrue() {
         #expect(SharedVaultModel.leaveExplanation.contains("stays on it until you remove it"))
         #expect(!SharedVaultModel.leaveExplanation.contains("go from your devices"))
         #expect(SharedVaultModel.removalExplanation.contains("cannot be taken back"))
-        #expect(InvitationModel.roleExplanation.contains("not encryption"))
-        #expect(InvitationModel.roleExplanation.contains("holds the vault's key"))
+        #expect(InvitationModel.roleExplanation.contains("Every member can change the vault's items and rename it"))
         #expect(ErrorWording.readOnly(.notAMember).contains("no longer a member"))
     }
 

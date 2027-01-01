@@ -191,7 +191,7 @@ public actor VaultSession: SharesExecutor {
     /// The shared vaults whose take-out (`takeOutWhatNoLongerCounts`) began for a judged basis it had still to act on
     /// and did not finish (it threw: a sync state that could not be read, the store, the quarantine). Until one ends
     /// normally, no replay settles the vault's basis (`sharedEngineDidRun`): settled, every later take-out returned at
-    /// its first guard, and what it should have taken out, a demoted member's late write merged before the demotion was
+    /// its first guard, and what it should have taken out, a removed member's late write merged before the removal was
     /// known, stayed current here for good (review of round 23, Z262).
     var takeOutsOwed: Set<UUID> = []
     /// The device registry as last evaluated from the local store; `nil` whenever it may have changed.
@@ -1982,7 +1982,7 @@ public actor VaultSession: SharesExecutor {
             return now.timeIntervalSince(trashedAt) >= VaultConfiguration.trashRetention
         }
         guard !expired.isEmpty else { return }
-        // Not in a shared vault this account may not write to now (read-only, a removal owed, a later format, no
+        // Not in a shared vault this account may not write to now (not a member, a removal owed, a later format, no
         // ledger on this device): the purge is a deletion like any other (Z44), and there the trash is other
         // members' to empty.
         var writable: [UUID: Bool] = [:]

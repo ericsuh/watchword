@@ -55,10 +55,6 @@ struct SharedStreamIndex: Sendable, Hashable {
         /// by its digest and signer, which need no key: a cut's chain runs over it, but nothing is known of what it
         /// carried (review finding Z51).
         var opened = true
-        /// The digests of the record envelopes of the vault's description this segment carried
-        /// (`descriptionDigest`): which bytes it carried under each version, not only that it carried the version
-        /// (review finding S61).
-        var descriptions: [[UInt8]] = []
     }
 
     /// A value as the index files it: the device its stamp names, and SHA-256 of its encoding with the whole stamp.
@@ -76,10 +72,10 @@ struct SharedStreamIndex: Sendable, Hashable {
     /// their account (Z157): an earlier index was built while a stream's account was inferred and may file another
     /// account's segments in a stream, and every device that wrote one has an ID that commits to nothing, which no
     /// shared vault reads now, so there is nothing to carry forward and it is refused and rebuilt (round 5's L-M1 is
-    /// moot: no installation of format 6 has a stream that still counts). 8 since segments also file the digests of
-    /// the descriptions they carried (S61; that was format 4 on the branch that made it, merged after the formats
-    /// above): one of an earlier format filed none, and is refused and rebuilt the same way.
-    static let formatVersion: UInt8 = 8
+    /// moot: no installation of format 6 has a stream that still counts). 8 while segments also filed digests of the
+    /// descriptions they carried (S61), and 9 since they do not: any member names the vault (ADR 0011, decision 4), so
+    /// nothing asks for them. One of an earlier format is refused and rebuilt the same way.
+    static let formatVersion: UInt8 = 9
     static let maximumLength = 64 << 20
 
     /// By device, then sequence number.
@@ -95,11 +91,6 @@ struct SharedStreamIndex: Sendable, Hashable {
     /// device its stamp names only through these: its bytes, stamp included, in a segment of a stream whose signer's
     /// work counts at that sequence (S36, S37).
     private(set) var valueCarriers: [ValueKey: [UUID: UInt64]] = [:]
-    /// For each device's stream, the lowest sequence that carried each exact row of the vault's description, by the
-    /// digest of its envelope (S61). `firstCarrier` binds a version and no bytes: a member can seal other bytes under
-    /// a version an administrator's segment carried, stamped with that administrator's device, and deliver them where
-    /// nothing ties a row to its stream (a snapshot), so a description is judged as its stream's only through these.
-    private(set) var descriptionCarriers: [UUID: [[UInt8]: UInt64]] = [:]
     /// Devices a version was held aside for because a value naming them was carried by none of their segments here:
     /// a new segment of theirs can make it count, so recording one asks for a replay (`judgedHead` cleared).
     var awaiting: Set<UUID> = []
@@ -169,15 +160,6 @@ struct SharedStreamIndex: Sendable, Hashable {
         for value in segment.values where (valueCarriers[value]?[device] ?? .max) > sequence {
             valueCarriers[value, default: [:]][device] = sequence
         }
-        for digest in segment.descriptions where (descriptionCarriers[device]?[digest] ?? .max) > sequence {
-            descriptionCarriers[device, default: [:]][digest] = sequence
-        }
-    }
-
-    /// What identifies one row of the vault's description for `descriptionCarriers`: SHA-256 of its record envelope,
-    /// which binds the record, the vault, the key and the version (its context) and the description itself.
-    static func descriptionDigest(_ envelope: [UInt8]) -> [UInt8] {
-        ObjectDigest(hashing: Array("WW-description-v1".utf8) + envelope).bytes
     }
 
     /// The highest version of one record that any segment of `device`'s stream recorded here carried.
@@ -263,8 +245,6 @@ struct SharedStreamIndex: Sendable, Hashable {
                 }
                 out += SharedBytes.littleEndian32(UInt32(segment.values.count))
                 for value in segment.values { out += SharedBytes.bytes(value.device) + value.digest }
-                out += SharedBytes.littleEndian32(UInt32(segment.descriptions.count))
-                for digest in segment.descriptions { out += digest }
             }
         }
         for set in [awaiting, relied] {
@@ -331,19 +311,11 @@ struct SharedStreamIndex: Sendable, Hashable {
                     guard let stampDevice = reader.uuid(), let valueDigest = reader.read(32) else { return nil }
                     values.append(ValueKey(device: stampDevice, digest: valueDigest))
                 }
-                guard let descriptionCount = reader.uint32(), Int(descriptionCount) <= reader.remaining / 32 else {
-                    return nil
-                }
-                var descriptions: [[UInt8]] = []
-                for _ in 0..<descriptionCount {
-                    guard let description = reader.read(32) else { return nil }
-                    descriptions.append(description)
-                }
                 index.record(
                     device: device, sequence: sequence,
                     segment: Segment(
                         digest: digest, account: signer, entries: entries, values: values,
-                        opened: openedFlag[0] == 1, descriptions: descriptions))
+                        opened: openedFlag[0] == 1))
                 // A stream holding two accounts' segments is no index this version wrote (Z157).
                 guard index.segment(device: device, sequence: sequence) != nil else { return nil }
             }

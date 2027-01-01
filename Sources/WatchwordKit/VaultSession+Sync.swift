@@ -1661,15 +1661,14 @@ public struct AccountSyncReport: Sendable, Equatable {
 }
 
 /// The merger for a vault's description: a last-writer-wins register, which is all a vault's name needs
-/// (docs/02-architecture.md §7.7). The stamp that decides is the description's own, the (version, device) of the
-/// write that chose it (`VaultMetadata.descriptionStamp`), not the stamp of the row that carries it: a row sealed
-/// again (a rotation's re-seal, the merge of two copies below, a device registered again) is a carrier, and a
-/// carrier at a higher version must not bring an older name back over a newer one. In a shared vault that is what
-/// keeps the choice of name with the administrators who wrote the descriptions (§8.7, review finding S54): any
-/// member who may write can seal a carrier, and a description's stamp is part of what the judge checks, while a
-/// carrier's version is whatever its sealer chose. Between two carriers of one description the higher row stamp
-/// stands. Deterministic and commutative: every device ends on the description with the highest stamp, whatever
-/// order the versions arrive in. A description is never erased by sync.
+/// (docs/02-architecture.md §7.7). The stamp that decides is the description's own, the (version, device) of the write
+/// that chose it (`VaultMetadata.descriptionStamp`), not the stamp of the row that carries it: a row sealed again (a
+/// rotation's re-seal, the merge of two copies below, a device registered again) is a carrier, and a carrier at a
+/// higher version must not bring an older name back over a newer one. In a shared vault that is what keeps a name with
+/// the member who chose it (review finding S54): any member can seal a carrier, and a description's stamp is part of
+/// what the judge checks, while a carrier's version is whatever its sealer chose. Between two carriers of one
+/// description the higher row stamp stands. Deterministic and commutative: every device ends on the description with
+/// the highest stamp, whatever order the versions arrive in. A description is never erased by sync.
 struct VaultMetadataMerger: RecordMerger {
     let sealer: VaultSyncAdapter
     /// Only the log carries this kind yet (ADR 0011, "Phase 2 needs").

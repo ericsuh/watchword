@@ -49,22 +49,24 @@ struct KeyGrantAndRotationTests {
                 == owner.accountID, "the owner added the writer")
 
         let guest = try SharingParty(seed: 70)
-        try await household.add(guest, as: .readOnly, by: admin)
+        try await household.add(guest, as: .readWrite, by: admin)
         #expect(
             try household.ledger.grantSender(forKey: genesisKey, to: guest.accountID).accountID == admin.accountID,
             "the administrator added the guest")
 
-        let plan = try household.rotate(.removal(household.reader.accountID), by: admin)
+        let plan = try household.rotate(.removal(household.secondWriter.accountID), by: admin)
         for member in household.state.members {
             #expect(
                 try household.ledger.grantSender(forKey: plan.newKeyID, to: member.accountID).accountID
                     == admin.accountID, "whoever rotated grants the new key to everyone who remains")
         }
-        #expect(throws: SharingError.notEntitledToKey(household.reader.accountID), "removed before the key existed") {
-            _ = try household.ledger.grantSender(forKey: plan.newKeyID, to: household.reader.accountID)
+        #expect(
+            throws: SharingError.notEntitledToKey(household.secondWriter.accountID), "removed before the key existed"
+        ) {
+            _ = try household.ledger.grantSender(forKey: plan.newKeyID, to: household.secondWriter.accountID)
         }
         #expect(
-            try household.ledger.grantSender(forKey: genesisKey, to: household.reader.accountID).accountID
+            try household.ledger.grantSender(forKey: genesisKey, to: household.secondWriter.accountID).accountID
                 == owner.accountID, "still entitled to the key of their own time")
 
         let late = try SharingParty(seed: 71)
@@ -87,16 +89,16 @@ struct KeyGrantAndRotationTests {
     @Test("every remaining member opens their grant of a rotated key; a grant can be made again if it is lost")
     func openingGrants() async throws {
         var household = try await SharingHousehold.make()
-        let plan = try household.rotate(.removal(household.reader.accountID), by: household.owner)
+        let plan = try household.rotate(.removal(household.secondWriter.accountID), by: household.owner)
         #expect(plan.grants.count == 3)
         for party in [household.owner, household.administrator, household.writer] {
             let key = try household.ledger.openGrant(of: plan.newKeyID, from: Self.objects(plan), as: party.keyset)
             #expect(key.key.keyID == plan.newKeyID)
             #expect(key.key.material.constantTimeEquals(household.vaultKey.key.material))
         }
-        #expect(throws: SharingError.notEntitledToKey(household.reader.accountID)) {
+        #expect(throws: SharingError.notEntitledToKey(household.secondWriter.accountID)) {
             _ = try household.ledger.openGrant(
-                of: plan.newKeyID, from: Self.objects(plan), as: household.reader.keyset)
+                of: plan.newKeyID, from: Self.objects(plan), as: household.secondWriter.keyset)
         }
         #expect(throws: SharingError.grantNotFound) {
             _ = try household.ledger.openGrant(of: plan.newKeyID, from: [], as: household.writer.keyset)
@@ -127,7 +129,7 @@ struct KeyGrantAndRotationTests {
         let moved: [SharingObjectLocation] = [
             .grant(vaultID: UUID(), keyID: plan.newKeyID, recipient: writer.accountID, contents: mine.contents),
             .grant(
-                vaultID: household.vaultID, keyID: plan.newKeyID, recipient: household.reader.accountID,
+                vaultID: household.vaultID, keyID: plan.newKeyID, recipient: household.secondWriter.accountID,
                 contents: mine.contents),
             .grant(
                 vaultID: household.vaultID, keyID: plan.newKeyID, recipient: writer.accountID,
@@ -171,7 +173,7 @@ struct KeyGrantAndRotationTests {
             _ = try LeaveRequest.make(leaving: household.state, as: household.outsider.keyset)
         }
         let forged = LeaveRequest(
-            vaultID: request.vaultID, accountID: household.reader.accountID, memberSince: 3,
+            vaultID: request.vaultID, accountID: household.secondWriter.accountID, memberSince: 3,
             signature: request.signature)
         #expect(throws: SharingError.leaveRequestInvalid, "signed by someone else") {
             try forged.validate(against: household.state)
@@ -223,17 +225,17 @@ struct KeyGrantAndRotationTests {
         let household = try await SharingHousehold.make()
         var generator = SeededGenerator(seed: 9)
         let plan = try RotationPlanner.plan(
-            .removal(household.reader.accountID), ledger: household.ledger, signedBy: household.owner.keyset,
+            .removal(household.secondWriter.accountID), ledger: household.ledger, signedBy: household.owner.keyset,
             using: &generator)
         #expect(plan.baseEpoch == 3 && plan.baseHash == household.state.hash)
         #expect(plan.grants.count == 3)
-        let reader = household.reader.accountID
+        let reader = household.secondWriter.accountID
         #expect(
             plan.steps(in: household.ledger)
                 == [.revokeTransportAccess(reader)] + plan.grants.map(RotationStep.publish)
                 + [.publish(plan.record), .resealRecords])
         let record = try MembershipRecord.parse(plan.record.contents)
-        #expect(record.operation == .removeMember(household.reader.accountID))
+        #expect(record.operation == .removeMember(household.secondWriter.accountID))
         #expect(record.vaultKeyID == plan.newKeyID && record.hash == plan.recordHash)
         #expect(household.ledger.keyEpoch(of: plan.newKeyID) == nil, "planning changes nothing")
 
@@ -249,7 +251,7 @@ struct KeyGrantAndRotationTests {
         try after.adopt(plan.record.contents)
         #expect(plan.steps(in: after.ledger) == [.revokeTransportAccess(reader), .resealRecords])
         #expect(routine.steps(in: after.ledger).isEmpty, "superseded: nothing of it is published")
-        try await after.add(after.reader, as: .readOnly, by: after.owner)
+        try await after.add(after.secondWriter, as: .readWrite, by: after.owner)
         #expect(
             plan.steps(in: after.ledger) == [.resealRecords],
             "a member invited back since is not taken off the share by an old plan")
@@ -260,7 +262,7 @@ struct KeyGrantAndRotationTests {
         let household = try await SharingHousehold.make()
         var generator = SeededGenerator(seed: 9)
         let request = try LeaveRequest.make(leaving: household.state, as: household.writer.keyset)
-        for reason in [RotationReason.removal(household.reader.accountID), .departure(request), .routine] {
+        for reason in [RotationReason.removal(household.secondWriter.accountID), .departure(request), .routine] {
             let plan = try RotationPlanner.plan(
                 reason, ledger: household.ledger, signedBy: household.owner.keyset, using: &generator)
             let bytes = plan.encoded()
@@ -301,7 +303,7 @@ struct KeyGrantAndRotationTests {
         let oldKey = household.state.vaultKeyID
         var generator = SeededGenerator(seed: 9)
         let plan = try RotationPlanner.plan(
-            .removal(household.reader.accountID), ledger: household.ledger, signedBy: household.owner.keyset,
+            .removal(household.secondWriter.accountID), ledger: household.ledger, signedBy: household.owner.keyset,
             using: &generator)
         let a = SealedRecordReference(recordID: UUID(), kind: .item, keyID: oldKey, version: 4)
         let b = SealedRecordReference(recordID: UUID(), kind: .item, keyID: oldKey, version: 1)
@@ -329,46 +331,33 @@ struct KeyGrantAndRotationTests {
         let listed = try #require(household.state.member(writer))
         #expect(household.ledger.writeStanding(of: household.owner.accountID) == .mayWrite)
         #expect(household.ledger.writeStanding(of: writer) == .mayWrite)
-        #expect(
-            household.ledger.writeStanding(of: household.reader.accountID) == .nothingCounts(.readOnly),
-            "read-only since they were added")
         #expect(household.ledger.writeStanding(of: household.outsider.accountID) == .nothingCounts(.notAMember))
 
-        // Made read-only: the record says what counts of their work, and every device reads the same bytes.
-        let first = try WriteCut([1, 2, 3])
-        #expect(household.ledger.requiresWriteCut(changingRoleOf: writer, to: .readOnly))
+        // A change of role ends nobody's permission to write, and its record carries no cut.
         try household.adopt(
             household.ledger.proposeRoleChange(
-                of: writer, to: .readOnly, writeCut: first, signedBy: household.administrator.keyset
+                of: household.administrator.accountID, to: .readWrite, signedBy: household.owner.keyset
             ).encoded())
-        #expect(household.ledger.chain.last?.record.writeCut == first)
-        #expect(household.ledger.writeStanding(of: writer) == .ended(cut: first, author: listed, refusal: .readOnly))
-        #expect(household.ledger.writePermission(for: writer) == .refused(.readOnly))
+        #expect(household.ledger.chain.last?.record.writeCut == .nothing)
+        #expect(household.ledger.writeStanding(of: household.administrator.accountID) == .mayWrite)
+
+        // Removed: the record says what counts of their work, and every device reads the same bytes.
+        let first = try WriteCut([1, 2, 3])
+        try Self.remove(household.writer, from: &household, writeCut: first)
+        #expect(household.ledger.writeStanding(of: writer) == .ended(cut: first, author: listed, refusal: .notAMember))
+        #expect(household.ledger.writeStanding(of: writer).refusal == .notAMember)
+        #expect(household.ledger.writePermission(for: writer) == .refused(.notAMember))
         #expect(try Self.restored(household).writeStanding(of: writer) == household.ledger.writeStanding(of: writer))
 
-        // Removed while read-only: no permission ends, so the record carries no cut and the earlier one stands.
-        #expect(!household.ledger.requiresWriteCut(removing: writer))
-        var removed = household
-        try removed.rotate(.removal(writer), by: removed.owner)
-        #expect(removed.ledger.chain.last?.record.writeCut == .nothing)
-        #expect(removed.ledger.writeStanding(of: writer) == .ended(cut: first, author: listed, refusal: .notAMember))
-
-        // Read-write again: everything they sign counts, whatever the earlier cut said.
-        try household.adopt(
-            household.ledger.proposeRoleChange(of: writer, to: .readWrite, signedBy: household.administrator.keyset)
-                .encoded())
+        // A member again: everything they sign counts, whatever the earlier cut said.
+        try await household.add(household.writer, as: .readWrite, by: household.owner)
         #expect(household.ledger.writeStanding(of: writer) == .mayWrite)
 
-        // Removed while able to write: the removal's own cut is the one that counts from then on.
+        // Removed again: this removal's own cut is the one that counts from then on.
+        let again = try #require(household.state.member(writer))
         let second = try WriteCut([9])
-        #expect(household.ledger.requiresWriteCut(removing: writer))
-        var generator = SeededGenerator(seed: 12)
-        let plan = try RotationPlanner.plan(
-            .removal(writer), ledger: household.ledger, memberKeys: .findingNothing(in: household.ledger),
-            writeCut: second, signedBy: household.owner.keyset, using: &generator)
-        try household.adopt(plan.record.contents)
-        #expect(household.ledger.writeStanding(of: writer) == .ended(cut: second, author: listed, refusal: .notAMember))
-        #expect(household.ledger.writeStanding(of: writer).refusal == .notAMember)
+        try Self.remove(household.writer, from: &household, writeCut: second)
+        #expect(household.ledger.writeStanding(of: writer) == .ended(cut: second, author: again, refusal: .notAMember))
 
         // A deleted vault merges nothing.
         try household.adopt(household.ledger.proposeDeletion(signedBy: household.owner.keyset).encoded())
@@ -376,80 +365,11 @@ struct KeyGrantAndRotationTests {
         #expect(household.ledger.writeStanding(of: writer) == .nothingCounts(.vaultDeleted))
     }
 
-    @Test("which of an account's descriptions count follows the chain: all, the cut that ended the role, or none")
-    func administratorStanding() async throws {
-        var household = try await SharingHousehold.make()
-        let administrator = household.administrator.accountID
-        let writer = household.writer.accountID
-        let listed = try #require(household.state.member(administrator))
-        #expect(household.ledger.administratorStanding(of: household.owner.accountID) == .holdsRole)
-        #expect(household.ledger.administratorStanding(of: administrator) == .holdsRole)
-        #expect(household.ledger.administratorStanding(of: writer) == .neverHeld, "may write items, not the name")
-        #expect(household.ledger.administratorStanding(of: household.reader.accountID) == .neverHeld)
-        #expect(household.ledger.administratorStanding(of: household.outsider.accountID) == .neverHeld)
-        #expect(household.ledger.latestCutEpoch(of: administrator) == nil)
-
-        // Demoted to read-write: the record carries a cut for the descriptions, and the items are untouched.
-        let first = try WriteCut([1, 2, 3])
-        #expect(household.ledger.requiresWriteCut(changingRoleOf: administrator, to: .readWrite))
-        try household.adopt(
-            household.ledger.proposeRoleChange(
-                of: administrator, to: .readWrite, writeCut: first, signedBy: household.owner.keyset
-            ).encoded())
-        let demotion = household.state.epoch
-        #expect(household.ledger.chain.last?.record.writeCut == first)
-        #expect(household.ledger.administratorStanding(of: administrator) == .ended(cut: first, author: listed))
-        #expect(household.ledger.writeStanding(of: administrator) == .mayWrite)
-        #expect(household.ledger.writePermission(for: administrator) == .allowed)
-        #expect(household.ledger.latestCutEpoch(of: administrator) == demotion)
-        #expect(household.ledger.latestCutEpoch(of: writer) == nil)
-        #expect(
-            try Self.restored(household).administratorStanding(of: administrator)
-                == household.ledger.administratorStanding(of: administrator))
-
-        // Made read-only next: that record ends a permission to write and carries its own cut, but no role, so the
-        // descriptions are still judged by the cut of the record that ended the role.
-        let second = try WriteCut([4])
-        try household.adopt(
-            household.ledger.proposeRoleChange(
-                of: administrator, to: .readOnly, writeCut: second, signedBy: household.owner.keyset
-            ).encoded())
-        #expect(household.ledger.administratorStanding(of: administrator) == .ended(cut: first, author: listed))
-        #expect(
-            household.ledger.writeStanding(of: administrator)
-                == .ended(cut: second, author: listed.with(role: .readWrite), refusal: .readOnly))
-        #expect(household.ledger.latestCutEpoch(of: administrator) == household.state.epoch, "the later of the two")
-
-        // An administrator again: everything they signed counts, whatever the cuts said, as for writes.
-        try household.adopt(
-            household.ledger.proposeRoleChange(of: administrator, to: .administrator, signedBy: household.owner.keyset)
-                .encoded())
-        #expect(household.ledger.administratorStanding(of: administrator) == .holdsRole)
-
-        // Promoted: a member who never held the role holds it from now on, for whatever they signed.
-        try household.adopt(
-            household.ledger.proposeRoleChange(of: writer, to: .administrator, signedBy: household.owner.keyset)
-                .encoded())
-        #expect(household.ledger.administratorStanding(of: writer) == .holdsRole)
-
-        // Removed as an administrator: the removal's cut bounds descriptions and writes alike.
-        let third = try WriteCut([9])
-        var generator = SeededGenerator(seed: 14)
+    static func remove(_ party: SharingParty, from household: inout SharingHousehold, writeCut: WriteCut) throws {
         let plan = try RotationPlanner.plan(
-            .removal(administrator), ledger: household.ledger, memberKeys: .findingNothing(in: household.ledger),
-            writeCut: third, signedBy: household.owner.keyset, using: &generator)
+            .removal(party.accountID), ledger: household.ledger, memberKeys: .findingNothing(in: household.ledger),
+            writeCut: writeCut, signedBy: household.owner.keyset, using: &household.generator)
         try household.adopt(plan.record.contents)
-        let removed = listed
-        #expect(household.ledger.administratorStanding(of: administrator) == .ended(cut: third, author: removed))
-        #expect(
-            household.ledger.writeStanding(of: administrator)
-                == .ended(cut: third, author: removed, refusal: .notAMember))
-        #expect(household.ledger.latestCutEpoch(of: administrator) == household.state.epoch)
-
-        // A deleted vault counts nobody's descriptions.
-        try household.adopt(household.ledger.proposeDeletion(signedBy: household.owner.keyset).encoded())
-        #expect(household.ledger.administratorStanding(of: household.owner.accountID) == .neverHeld)
-        #expect(household.ledger.administratorStanding(of: writer) == .neverHeld)
     }
 
     static func restored(_ household: SharingHousehold) throws -> MembershipLedger {
@@ -459,7 +379,7 @@ struct KeyGrantAndRotationTests {
             account: household.owner.bundle)
     }
 
-    @Test("a change that ends a permission to write or an administrator's role needs a cut, and no other may carry one")
+    @Test("a rotation that ends a membership needs a cut, and no other may carry one")
     func writeCutRequired() async throws {
         let household = try await SharingHousehold.make()
         let ledger = household.ledger
@@ -473,44 +393,22 @@ struct KeyGrantAndRotationTests {
         }
         let request = try LeaveRequest.make(leaving: household.state, as: household.writer.keyset)
 
-        // Ends a permission: removing or releasing a member who can write, making one read-only.
+        // Ends a membership: a removal or a departure, whatever the role.
         #expect(throws: SharingError.writeCutRequired) { _ = try plan(.removal(household.writer.accountID), nil) }
         #expect(throws: SharingError.writeCutRequired) { _ = try plan(.departure(request), nil) }
-        #expect(throws: SharingError.writeCutRequired) {
-            _ = try ledger.proposeRoleChange(
-                of: household.administrator.accountID, to: .readOnly, writeCut: nil, signedBy: owner)
-        }
         #expect(try plan(.removal(household.writer.accountID), cut).proposal.writeCut == cut)
         #expect(try plan(.departure(request), .nothing).proposal.writeCut == .nothing, "an empty cut is a cut")
-        // Ends an administrator's role, though not their permission to write: the cut is for their descriptions.
-        #expect(throws: SharingError.writeCutRequired) {
-            _ = try ledger.proposeRoleChange(
-                of: household.administrator.accountID, to: .readWrite, writeCut: nil, signedBy: owner)
-        }
-        #expect(
-            try ledger.proposeRoleChange(
-                of: household.administrator.accountID, to: .readWrite, writeCut: cut, signedBy: owner
-            ).writeCut == cut)
         #expect(throws: SharingError.writeCutRequired) {
             _ = try plan(.removal(household.administrator.accountID), nil)
         }
 
-        // Ends none: a routine rotation, a read-only member's removal, a change between roles that may write.
+        // Ends none: a routine rotation.
         #expect(throws: SharingError.writeCutNotExpected) { _ = try plan(.routine, cut) }
-        #expect(throws: SharingError.writeCutNotExpected) { _ = try plan(.removal(household.reader.accountID), cut) }
-        #expect(throws: SharingError.writeCutNotExpected) {
-            _ = try ledger.proposeRoleChange(
-                of: household.writer.accountID, to: .administrator, writeCut: cut, signedBy: owner)
-        }
-        #expect(throws: SharingError.writeCutNotExpected) {
-            _ = try ledger.proposeRoleChange(
-                of: household.reader.accountID, to: .readWrite, writeCut: .nothing, signedBy: owner)
-        }
         #expect(try plan(.routine, nil).proposal.writeCut == .nothing)
 
         // Who may remove whom, for the step taken before a plan exists.
         let (admin, writer, reader) = (
-            household.administrator.accountID, household.writer.accountID, household.reader.accountID
+            household.administrator.accountID, household.writer.accountID, household.secondWriter.accountID
         )
         #expect(ledger.mayRemove(writer, signer: admin) && ledger.mayRemove(reader, signer: household.owner.accountID))
         #expect(ledger.mayRemove(admin, signer: household.owner.accountID), "an administrator, by the owner")
@@ -536,11 +434,10 @@ struct KeyGrantAndRotationTests {
         let two = reference(under: key)
         #expect(household.ledger.recordsToReseal(in: [one, two]).isEmpty)
 
-        // A change of role rotates nothing, so nothing is sealed again: what counts of the member's work is in the
-        // record's cut, not in who last sealed it.
+        // A change of role rotates nothing, so nothing is sealed again.
         try household.adopt(
             household.ledger.proposeRoleChange(
-                of: household.writer.accountID, to: .readOnly, signedBy: household.administrator.keyset
+                of: household.writer.accountID, to: .administrator, signedBy: household.owner.keyset
             ).encoded())
         #expect(household.ledger.recordsToReseal(in: [one, two]).isEmpty)
 
@@ -558,7 +455,7 @@ struct KeyGrantAndRotationTests {
     func planSuperseded() async throws {
         let household = try await SharingHousehold.make()
         var generator = SeededGenerator(seed: 9)
-        let reader = household.reader.accountID
+        let reader = household.secondWriter.accountID
         let admins = try RotationPlanner.plan(
             .removal(reader), ledger: household.ledger, signedBy: household.administrator.keyset, using: &generator)
         let owners = try RotationPlanner.plan(

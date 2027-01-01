@@ -71,14 +71,14 @@ extension AdversarialSharedVaultTests {
         #expect(!(try await owner.session.items(in: vaultID).items.map(\.title).contains(planted.title)))
     }
 
-    /// Threat: a member the vault never let write (read-only from the start, A4), with a device under the victim's
+    /// Threat: a member (A4; the review's had never been allowed to write), with a device under the victim's
     /// device ID (S33), who puts one signed object a little past the victim's head in the victim's stream. Nothing
-    /// that member signs counts, so the object is refused as `untrustedAuthor`, which the engine read as "cannot
+    /// that member signed counted, so the object was refused as `untrustedAuthor`, which the engine read as "cannot
     /// tell whether this is mine": the victim published nothing in that vault at any sync while the object was
     /// listed, and so held back its deletions in every vault, the Personal one included. Signatures that are not
     /// this device's own show that the object is not its own.
-    @Test("a read-only member's object in another member's device stream holds back nothing of that device's")
-    func readOnlyMemberPlantInOwnStream() async throws {
+    @Test("a member's object in another member's device stream holds back nothing of that device's")
+    func memberPlantInOwnStream() async throws {
         let household = SharedVaultHousehold()
         let owner = try await household.account(seed: 3030)
         let vaultID = try await owner.session.createVault(name: "Household").id
@@ -86,7 +86,7 @@ extension AdversarialSharedVaultTests {
         let victim = try await household.account(seed: 3031)
         let reader = try await household.account(seed: 3032)
         try await owner.invite(victim, to: vaultID, as: .readWrite, owner: owner)
-        try await owner.invite(reader, to: vaultID, as: .readOnly, owner: owner)
+        try await owner.invite(reader, to: vaultID, as: .readWrite, owner: owner)
         _ = try await victim.session.save(Self.bank(in: vaultID))
         try await Self.syncAll([owner, victim, reader])
         let victimDevice = try #require(try await victim.vault.store.loadAccount()).deviceID
@@ -96,7 +96,7 @@ extension AdversarialSharedVaultTests {
             ownerEvidence: .safetyNumber(owner.safetyNumber))
         try await rogue.session.sync()
 
-        // A read-only member's client publishes nothing; the adversary's writes the object itself.
+        // The adversary's client writes the object itself.
         let head = try await Self.head(of: victim, in: vaultID)
         let location = SyncObjectLocation.segment(vaultID: vaultID, author: victimDevice, sequence: head + 3)
         let payload = SyncPayload(

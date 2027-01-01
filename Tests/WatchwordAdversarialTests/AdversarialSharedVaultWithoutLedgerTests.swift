@@ -83,20 +83,22 @@ extension AdversarialSharedVaultTests {
     }
 
     /// Threat: someone with the device's files (A8) deletes the saved ledger, or the owner's pin, from the sharing
-    /// state of a read-only member's only device; or the file is lost in a restore. "A planted file can delete trust
-    /// and never add it" must mean the vault closes, not that the role check, the chain's key and the judge go with
+    /// state of a former member's only device; or the file is lost in a restore. "A planted file can delete trust and
+    /// never add it" must mean the vault closes, not that the membership check, the chain's key and the judge go with
     /// the ledger.
     @Test(
         "a shared vault whose saved ledger or owner's pin is gone is held closed, not run as a private vault",
         arguments: ["ledger", "owner", "pin"])
     func deletedSharingState(_ deleted: String) async throws {
         let household = SharedVaultHousehold()
-        let home = try await household.household(roles: [.readOnly], seed: 830)
+        let home = try await household.household(roles: [.readWrite], seed: 830)
         let (owner, reader) = (home.owner, home.members[0])
         let vaultID = home.vaultID
         _ = try await owner.session.save(Self.bank(in: vaultID))
         try await Self.syncAll([owner, reader])
-        await #expect(throws: SharedVaultError.writeRefused(.readOnly)) {
+        try await owner.session.removeMember(reader.accountID, from: vaultID)
+        try await Self.syncAll([owner, reader])
+        await #expect(throws: SharedVaultError.writeRefused(.notAMember)) {
             try await reader.session.save(Self.bank(in: vaultID))
         }
 
@@ -260,7 +262,7 @@ extension AdversarialSharedVaultTests {
     @Test("a sharing state that cannot be read at unlock closes shared vaults until it can")
     func unreadableSharingState() async throws {
         let household = SharedVaultHousehold()
-        let home = try await household.household(roles: [.readOnly], seed: 900)
+        let home = try await household.household(roles: [.readWrite], seed: 900)
         let reader = home.members[0]
         await reader.session.lock()
         let flaky = FlakySharingState(base: reader.state)
@@ -274,11 +276,9 @@ extension AdversarialSharedVaultTests {
             try await relaunched.session.save(Self.bank(in: home.vaultID))
         }
         await flaky.fail(false)
-        // The ledger loads now, and says what it always said: this account reads and does not write.
-        await #expect(throws: SharedVaultError.writeRefused(.readOnly)) {
-            try await relaunched.session.save(Self.bank(in: home.vaultID))
-        }
-        #expect(try await relaunched.session.sharedVaultStatus(home.vaultID).role == .readOnly)
+        // The ledger loads now, and says what it always said: this account is a member.
+        try await relaunched.session.save(Self.bank(in: home.vaultID))
+        #expect(try await relaunched.session.sharedVaultStatus(home.vaultID).role == .readWrite)
     }
 }
 

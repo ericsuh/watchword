@@ -266,7 +266,7 @@ extension AdversarialSharedVaultTests {
     @Test("a sync while a restore's move is pending takes none of the earlier ID's rows out")
     func pendingMoveTakesNothingOut() async throws {
         let household = SharedVaultHousehold()
-        let (vaultID, owner, members) = try await household.household(roles: [.readWrite, .readOnly], seed: 32_990)
+        let (vaultID, owner, members) = try await household.household(roles: [.readWrite, .readWrite], seed: 32_990)
         let member = members[0]
         let personal = try #require(try await member.vault.store.loadAccount()?.personalVaultID)
         let original = try await member.session.save(Self.bank(in: personal))
@@ -291,7 +291,7 @@ extension AdversarialSharedVaultTests {
         #expect(await failing.failed > 0, "no read of the state failed: nothing is tested")
 
         // The vault's membership changes since the backup, so that the sharing pass judges again.
-        try await owner.session.changeRole(of: members[1].accountID, in: vaultID, to: .readWrite)
+        try await owner.session.changeRole(of: members[1].accountID, in: vaultID, to: .administrator)
         try await owner.session.sync()
         let key = RecordKey(recordID: copy.id, kind: .item)
         _ = try? await restored.session.syncAll()
@@ -318,7 +318,7 @@ extension AdversarialSharedVaultTests {
     @Test("a sync while a restore's move waits on a chain row takes none of the earlier ID's rows out")
     func pendingMoveOnAChainRowTakesNothingOut() async throws {
         let household = SharedVaultHousehold()
-        let (vaultID, owner, members) = try await household.household(roles: [.readWrite, .readOnly], seed: 33_410)
+        let (vaultID, owner, members) = try await household.household(roles: [.readWrite, .readWrite], seed: 33_410)
         let member = members[0]
         let personal = try #require(try await member.vault.store.loadAccount()?.personalVaultID)
         let original = try await member.session.save(Self.bank(in: personal))
@@ -342,7 +342,7 @@ extension AdversarialSharedVaultTests {
         #expect(await rows.refused > 0, "no chain row read failed: nothing is tested")
 
         // The vault's membership changes since the backup, so that the sharing pass judges again.
-        try await owner.session.changeRole(of: members[1].accountID, in: vaultID, to: .readWrite)
+        try await owner.session.changeRole(of: members[1].accountID, in: vaultID, to: .administrator)
         try await owner.session.sync()
         let key = RecordKey(recordID: copy.id, kind: .item)
         _ = try? await restored.session.syncAll()

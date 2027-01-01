@@ -13,7 +13,7 @@ extension AdversarialSyncTests {
     // MARK: - Publishing held back for this device's own stream (Z145)
 
     /// Threat: an insider device of the account (C) together with anyone who can create a file in the folder (A1, a
-    /// read-only or former member of a shared folder, or C itself). C snapshots the vault claiming that device A's
+    /// current or former member of a shared folder, or C itself). C snapshots the vault claiming that device A's
     /// stream got to 5, though A has never published there, and an unreadable file is created under A's segment 5.
     /// Z139 let the claim hold A back only while some object of A's stream at or past its next number was listed, and
     /// the planted name was one: A published nothing there, held its deletions back in every vault, and nothing removed
@@ -145,7 +145,7 @@ extension AdversarialSyncTests {
 
     // MARK: - Collection above what was collected (Z149)
 
-    /// Threat: anyone who can create a file under the vault's prefix (A1, a read-only or former member of a shared
+    /// Threat: anyone who can create a file under the vault's prefix (A1, a current or former member of a shared
     /// folder), holding no key. Collection takes a contiguous run of listed numbers from the lowest (Z135); a name
     /// planted in the range this device had already collected was that lowest, so each pass deleted it alone and
     /// stopped at the gap above it, and planted again each sync it stalled collection for good, the log growing. The

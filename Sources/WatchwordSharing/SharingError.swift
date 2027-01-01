@@ -68,7 +68,7 @@ public enum MembershipError: Error, Hashable, Sendable {
     case leaveRequestInvalid
     /// The vault was deleted; nothing may follow.
     case vaultDeleted
-    /// A write cut on a record that ends nobody's permission to write (§8.7): one canonical form per record.
+    /// A write cut on a record that ends nobody's membership (§8.7): one canonical form per record.
     case unexpectedWriteCut
     /// Past `MembershipLimits.maximumAdministratorEpoch`: the last epochs are the owner's, so an administrator cannot
     /// use up the chain and leave the owner unable to remove them.
@@ -135,9 +135,9 @@ public enum SharingError: Error, Hashable, Sendable {
     case memberKeysNotChecked
     /// A rotation plan read from local storage was not signed by this account: it was altered or planted (§8.6).
     case savedPlanInvalid
-    /// The change ends an account's permission to write, and no `WriteCut` was given for it (§8.7).
+    /// The change ends an account's membership, and no `WriteCut` was given for it (§8.7).
     case writeCutRequired
-    /// A `WriteCut` was given for a change that ends nobody's permission to write.
+    /// A `WriteCut` was given for a change that ends nobody's membership.
     case writeCutNotExpected
     /// The vault has gone on in a format this version cannot read (`MembershipLedger.continuesInLaterFormat`, §8.9):
     /// nothing is proposed or planned on the chain this version stopped at.

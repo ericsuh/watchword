@@ -46,7 +46,7 @@ extension AdversarialSharedVaultTests {
         let prefix = SharingObjectLocation.membershipPrefix(vaultID)
         let known = Set(await household.transport.list(prefix: prefix))
         let other = try await household.account(seed: 744)
-        try await owner.invite(other, to: vaultID, as: .readOnly, owner: owner)
+        try await owner.invite(other, to: vaultID, as: .readWrite, owner: owner)
         let parent = Set(await household.transport.list(prefix: prefix)).subtracting(known)
         #expect(!parent.isEmpty)
         await view.hide(parent)

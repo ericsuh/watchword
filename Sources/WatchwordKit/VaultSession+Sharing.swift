@@ -246,9 +246,6 @@ public struct SharedVaultStatus: Sendable, Hashable {
     /// This account's role, `nil` once it was removed or left.
     public let role: MemberRole?
     public let writePermission: WritePermission
-    /// Whether this account may rename the vault: its owner or an administrator, while it may write (§8.7). For the
-    /// screens; `renameVault` checks again, and so does every other device's judge.
-    public let mayRename: Bool
     /// Members whose keys in the chain differ from this device's pins (shown as a warning), and members trusted
     /// through the chain only (shown as unverified).
     public let substitutedMembers: [UUID]
@@ -715,11 +712,7 @@ extension VaultSession {
     {
         switch operation {
         case .changeRole(let accountID, let role):
-            let cut =
-                ledger.requiresWriteCut(changingRoleOf: accountID, to: role)
-                ? try await takeWriteCut(of: accountID, in: vaultID) : nil
-            return try? ledger.proposeRoleChange(
-                of: accountID, to: role, writeCut: cut, signedBy: try requireKeys().keyset)
+            return try? ledger.proposeRoleChange(of: accountID, to: role, signedBy: try requireKeys().keyset)
         case .addMember(let accountID, let role):
             // The invitation over again, from the pin: the key may have changed on the winning branch.
             guard let settings = sharing.settings, let contacts = try? verifiedContacts(settings),
@@ -1193,9 +1186,8 @@ extension VaultSession {
         try await publishSharingObject(SharingObject(request))
     }
 
-    /// Changes a member's role (PRD F4.5). A sync first, so the record is built on the newest head and what the
-    /// member wrote has been merged; then, if the change takes away their permission to write, the cut that says
-    /// which of their writes count (§8.7); then the record.
+    /// Makes a member an administrator, or an administrator a member (PRD F4.5; only the owner may, §8.1). A sync
+    /// first, so that the record is built on the newest head. Their permission to write does not change.
     public func changeRole(of accountID: UUID, in vaultID: UUID, to role: MemberRole) async throws {
         _ = try sharingSettings()
         _ = try requireKeys()
@@ -1203,11 +1195,7 @@ extension VaultSession {
         _ = try sharedVault(vaultID)
         try await syncAll()
         let ledger = try sharedVault(vaultID).ledger
-        let cut =
-            ledger.requiresWriteCut(changingRoleOf: accountID, to: role)
-            ? try await takeWriteCut(of: accountID, in: vaultID) : nil
-        let record = try ledger.proposeRoleChange(
-            of: accountID, to: role, writeCut: cut, signedBy: try requireKeys().keyset)
+        let record = try ledger.proposeRoleChange(of: accountID, to: role, signedBy: try requireKeys().keyset)
         try await propose(record, in: vaultID)
         try await syncAll()
     }
@@ -1252,7 +1240,7 @@ extension VaultSession {
         try requireOwnerUndisputed(vaultID)
         let ledger = try sharedVault(vaultID).ledger
         var cut: WriteCut?
-        if let departing = reason.departingAccount, ledger.requiresWriteCut(removing: departing) {
+        if let departing = reason.departingAccount {
             cut = try await takeWriteCut(of: departing, in: vaultID)
         }
         let memberKeys = try await ledger.checkMemberKeys(against: contacts)
@@ -1361,19 +1349,9 @@ extension VaultSession {
     }
 
     /// The vault's live records as rotation sees them: only what counts, since what does not was taken out.
-    ///
-    /// With `account`, only what that account's device seals again: the vault's description is left out unless the
-    /// account may name the vault (`mayRenameSharedVault`), because only an administrator's device seals it again
-    /// (§8.7, review finding S55). So a read-write member's `pendingRotation` does not report as owed, for ever, a
-    /// record it never seals (PR review of `resealSharedVault`; docs/06-adversarial-review.md §T, S60). Without it,
-    /// everything, as the planning device (an administrator's) counts its plan.
-    func sharedInventory(_ vaultID: UUID, resealableBy account: UUID? = nil) async throws -> [SealedRecordReference] {
-        var kinds = [EnvelopeKind.item, .vaultMetadata, .scanStatus]
-        if let account, !mayRenameSharedVault(try sharedVault(vaultID), account: account) {
-            kinds.removeAll { $0 == .vaultMetadata }
-        }
+    func sharedInventory(_ vaultID: UUID) async throws -> [SealedRecordReference] {
         var inventory: [SealedRecordReference] = []
-        for kind in kinds {
+        for kind in [EnvelopeKind.item, .vaultMetadata, .scanStatus] {
             for row in try await store.records(in: vaultID, kind: kind) {
                 inventory.append(
                     SealedRecordReference(recordID: row.recordID, kind: kind, keyID: row.keyID, version: row.version))
@@ -1402,7 +1380,7 @@ extension VaultSession {
         _ = try requireKeys(since: epoch)
         let ledger = try sharedVault(vaultID).ledger
         guard ledger.writePermission(for: account.accountID).isAllowed, !isOwnerDisputed(vaultID) else { return 0 }
-        let stale = ledger.recordsToReseal(in: try await sharedInventory(vaultID, resealableBy: account.accountID))
+        let stale = ledger.recordsToReseal(in: try await sharedInventory(vaultID))
         var count = 0
         for reference in stale {
             let keys = try requireKeys(since: epoch)
@@ -1419,11 +1397,6 @@ extension VaultSession {
                 try await commitItem(
                     ItemMerge.written(canonical, as: revision), replacing: row, vaultKey: vaultKey, account: account)
             case .vaultMetadata:
-                // Only an administrator seals the description again. It stays the work of whoever chose it (S37),
-                // but a member who joined after this rotation cannot read the segment that first carried it, and
-                // takes it on the word of the version that carries it on: an administrator's word, never a member's,
-                // who may not name the vault (§8.10). The device that planned the rotation is an administrator's.
-                guard ledger.administratorStanding(of: account.accountID) == .holdsRole else { continue }
                 guard var metadata = try? openMetadata(row, keys: current) else { continue }
                 // Sealed again, not written: the description stays the work of whoever chose it (S37).
                 metadata.writtenBy = metadata.writtenBy ?? Self.origin(row)
@@ -1510,7 +1483,7 @@ extension VaultSession {
             (keys.map { Array($0.vaultKeys.values) } ?? []).filter { $0.vaultID == vaultID }.map(\.key.keyID))
         let pending = vault.ledger.pendingRotation(
             plan: plan, leaveRequests: leaveRequests,
-            inventory: try await sharedInventory(vaultID, resealableBy: account.accountID), heldKeyIDs: held)
+            inventory: try await sharedInventory(vaultID), heldKeyIDs: held)
         let heldAside = try await syncSettings?.state.quarantined(vaultID: vaultID).count ?? 0
         // Only a comparison made on the current head says anything; one is made now if the keys allow.
         if vault.keyCheck?.head != vault.ledger.state.hash, let settings = sharing.settings,
@@ -1523,7 +1496,6 @@ extension VaultSession {
         return SharedVaultStatus(
             vaultID: vaultID, membership: vault.ledger.state, role: vault.ledger.state.member(account.accountID)?.role,
             writePermission: vault.ledger.writePermission(for: account.accountID),
-            mayRename: mayRenameSharedVault(vault, account: account.accountID),
             substitutedMembers: check?.substituted ?? [], unverifiedMembers: check?.unverified ?? [],
             verifiedMembers: check.map { check in
                 vault.ledger.state.members.map(\.accountID).filter {
@@ -1706,9 +1678,10 @@ extension VaultSession {
         playsModifiedClient = playing
     }
 
-    /// The client's half of F4.5: a write the person makes to a shared vault needs `writePermission`. A shared vault
-    /// with no ledger loaded here takes no write at all (`ledgerUnavailable`), and none from a device whose ID does
-    /// not commit to its account (`deviceIDDoesNotCommit`, Z162).
+    /// The client's half of F4.5: a write the person makes to a shared vault, a rename included, needs
+    /// `writePermission`, which every member has and nobody else (§8.1). A shared vault with no ledger loaded here
+    /// takes no write at all (`ledgerUnavailable`), and none from a device whose ID does not commit to its account
+    /// (`deviceIDDoesNotCommit`, Z162).
     func checkSharedWrite(_ vaultID: UUID, account: AccountRecord) async throws {
         await loadSharedVaultsIfNeeded()
         guard let vault = sharing.vaults[vaultID] else {
@@ -1736,22 +1709,6 @@ extension VaultSession {
         } catch let refusal as SharedVaultError {
             return refusal
         }
-    }
-
-    /// Whether this account may rename `vaultID` now: any vault that is not shared, and a shared one as its owner or
-    /// an administrator on the head this device knows, while it may write at all (docs/02-architecture.md §8.7).
-    func mayRenameSharedVault(_ vault: SharedVault, account: UUID) -> Bool {
-        vault.ledger.writePermission(for: account).isAllowed
-            && vault.ledger.administratorStanding(of: account) == .holdsRole
-    }
-
-    /// The client's half of "only the owner or an administrator renames a shared vault": asked after
-    /// `checkSharedWrite`, which has loaded the shared vaults and refused an account that may not write at all.
-    func checkSharedRename(_ vaultID: UUID, account: AccountRecord) throws {
-        try requireLedgerAvailable(vaultID, account: account)
-        guard let vault = sharing.vaults[vaultID] else { return }
-        try requireOwnerUndisputed(vaultID)
-        guard mayRenameSharedVault(vault, account: account.accountID) else { throw SharedVaultError.renameRefused }
     }
 
     /// A shared vault is deleted through its chain, by its owner (§8.1); a member leaves instead. One with no ledger

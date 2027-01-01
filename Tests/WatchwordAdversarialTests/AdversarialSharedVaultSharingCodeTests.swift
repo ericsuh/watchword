@@ -584,9 +584,10 @@ extension AdversarialSharedVaultTests {
         #expect(await owner.session.undeliveredInvitation(to: vaultID, for: invitee.accountID) != nil)
 
         // Another role than the one the kept invitation added them in.
-        let (asReader, _) = try await owner.checkSharingCode(with: invitee)
+        let (inAnotherRole, _) = try await owner.checkSharingCode(with: invitee)
         await #expect(throws: MembershipError.memberAlreadyPresent(invitee.accountID)) {
-            _ = try await owner.session.inviteThroughSharingCode(to: vaultID, as: .readOnly, checked: asReader)
+            _ = try await owner.session.inviteThroughSharingCode(
+                to: vaultID, as: .administrator, checked: inAnotherRole)
         }
 
         // Removed since: the next session invites them again, on the chain as it is now.

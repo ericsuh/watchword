@@ -92,10 +92,10 @@ struct SharedVaultScenarioTests {
         #expect(try await owner.session.item(id: bank.id).title == "First Bank")
     }
 
-    @Test("S4: a library card shared with a read-only member, who reads it, cannot write, and writes once promoted")
+    @Test("S4: a library card shared with two members, each of whom reads it and edits it for everyone")
     func sharedLibraryCard() async throws {
         let household = SharedVaultHousehold()
-        let (vaultID, owner, members) = try await household.household(roles: [.readWrite, .readOnly], seed: 400)
+        let (vaultID, owner, members) = try await household.household(roles: [.readWrite, .readWrite], seed: 400)
         let (writer, reader) = (members[0], members[1])
         let library = try await owner.session.save(Self.library(in: vaultID))
         try await Self.syncAll([owner, writer, reader])
@@ -106,13 +106,7 @@ struct SharedVaultScenarioTests {
             #expect(card.field(.accountNumber)?.value == "2 1234 56789 0")
             #expect(card.field(.password)?.value == "library-password")
         }
-        // The read-only member's own client refuses the write (F4.5).
-        await #expect(throws: SharedVaultError.writeRefused(.readOnly)) {
-            var attempt = try await reader.session.item(id: library.id)
-            attempt.title = "Read-only edit"
-            try await reader.session.save(attempt)
-        }
-        // The read-write member's edit reaches both.
+        // One member's edit reaches both others.
         var renamed = try await writer.session.item(id: library.id)
         renamed.title = "City library"
         try await writer.session.save(renamed)
@@ -120,12 +114,10 @@ struct SharedVaultScenarioTests {
         #expect(try await owner.session.item(id: library.id).title == "City library")
         #expect(try await reader.session.item(id: library.id).title == "City library")
 
-        // Promoted, the reader may write, and everyone takes the write.
-        try await owner.session.changeRole(of: reader.accountID, in: vaultID, to: .readWrite)
-        try await Self.syncAll([owner, reader, writer])
-        var promoted = try await reader.session.item(id: library.id)
-        promoted.notes = "Renew in March"
-        try await reader.session.save(promoted)
+        // And so does the other's.
+        var noted = try await reader.session.item(id: library.id)
+        noted.notes = "Renew in March"
+        try await reader.session.save(noted)
         try await Self.syncAll([reader, owner, writer])
         #expect(try await owner.session.item(id: library.id).notes == "Renew in March")
         #expect(try await writer.session.item(id: library.id).notes == "Renew in March")
@@ -150,68 +142,49 @@ struct SharedVaultScenarioTests {
         }
     }
 
-    @Test("a shared vault is renamed by its owner or an administrator; a member is refused, and the role decides")
+    /// Any member names a shared vault (PRD F4.7), and the roles decide membership alone.
+    @Test("a shared vault is renamed by any member, and by nobody once they are removed")
     func renamingASharedVault() async throws {
         let household = SharedVaultHousehold()
         let (vaultID, owner, members) = try await household.household(
-            roles: [.administrator, .readWrite, .readOnly], seed: 450)
+            roles: [.administrator, .readWrite, .readWrite], seed: 450)
         let (administrator, writer, reader) = (members[0], members[1], members[2])
         let everyone = [owner, administrator, writer, reader]
 
-        // What the screens are told.
-        #expect(try await owner.session.sharedVaultStatus(vaultID).mayRename)
-        #expect(try await administrator.session.sharedVaultStatus(vaultID).mayRename)
-        #expect(try await !writer.session.sharedVaultStatus(vaultID).mayRename)
-        #expect(try await !reader.session.sharedVaultStatus(vaultID).mayRename)
-
-        // What the session does: the refusal is typed, and comes before anything is sealed.
-        await #expect(throws: SharedVaultError.renameRefused) {
-            try await writer.session.renameVault(id: vaultID, to: "Member's name")
-        }
-        await #expect(throws: SharedVaultError.writeRefused(.readOnly)) {
-            try await reader.session.renameVault(id: vaultID, to: "Reader's name")
-        }
-        try await Self.syncAll(everyone)
-        for account in everyone {
-            #expect(try await account.session.vaults().first { $0.id == vaultID }?.name == "Household")
-        }
-        try await administrator.session.renameVault(id: vaultID, to: "Family")
-        try await Self.syncAll([administrator] + everyone)
-        for account in everyone {
-            #expect(try await account.session.vaults().first { $0.id == vaultID }?.name == "Family")
+        for (account, name) in [(writer, "Family"), (administrator, "Home"), (owner, "Household 2")] {
+            #expect(try await account.session.renameVault(id: vaultID, to: name).name == name)
+            try await Self.syncAll([account] + everyone)
+            for account in everyone {
+                #expect(try await account.session.vaults().first { $0.id == vaultID }?.name == name)
+                #expect(try await account.session.quarantinedVersions().isEmpty)
+            }
         }
 
-        // A member's own vaults are theirs to name: the Personal vault, and one that is not shared.
-        let personal = try #require(try await writer.session.vaults().first { $0.isPersonal })
-        #expect(try await writer.session.renameVault(id: personal.id, to: "Mine").name == "Mine")
-        let own = try await writer.session.createVault(name: "Garden")
-        #expect(try await writer.session.renameVault(id: own.id, to: "Allotment").name == "Allotment")
-
-        // The role decides, in both directions, as soon as the device has the record.
-        try await owner.session.changeRole(of: writer.accountID, in: vaultID, to: .administrator)
-        try await owner.session.changeRole(of: administrator.accountID, in: vaultID, to: .readWrite)
-        try await Self.syncAll(everyone)
-        #expect(try await writer.session.sharedVaultStatus(vaultID).mayRename)
-        #expect(try await !administrator.session.sharedVaultStatus(vaultID).mayRename)
-        await #expect(throws: SharedVaultError.renameRefused) {
-            try await administrator.session.renameVault(id: vaultID, to: "Once more")
-        }
-        try await writer.session.renameVault(id: vaultID, to: "Home")
-        try await Self.syncAll([writer] + everyone)
+        // Two members rename it at once: one name, the same on every device.
+        try await writer.session.renameVault(id: vaultID, to: "From one")
+        try await reader.session.renameVault(id: vaultID, to: "From the other")
+        try await Self.syncAll([writer, reader] + everyone + everyone)
+        var names: Set<String> = []
         for account in everyone {
-            #expect(try await account.session.vaults().first { $0.id == vaultID }?.name == "Home")
+            names.insert(try #require(try await account.session.vaults().first { $0.id == vaultID }).name)
             #expect(try await account.session.quarantinedVersions().isEmpty)
         }
+        #expect(names.count == 1 && names.isSubset(of: ["From one", "From the other"]))
+        let agreed = try #require(names.first)
 
-        // A rename made before the device heard that the role had ended is never published: the next sync ingests
+        // A rename made before the device heard of its account's removal is never published: the next sync ingests
         // the record before any log, takes the name out and holds it aside here, and nobody else ever sees it.
         try await writer.session.renameVault(id: vaultID, to: "Not yet synced")
-        try await owner.session.changeRole(of: writer.accountID, in: vaultID, to: .readWrite)
+        try await owner.session.removeMember(writer.accountID, from: vaultID)
         try await Self.syncAll([writer] + everyone)
-        for account in everyone {
-            #expect(try await account.session.vaults().first { $0.id == vaultID }?.name == "Home")
+        for account in [owner, administrator, reader] {
+            #expect(try await account.session.vaults().first { $0.id == vaultID }?.name == agreed)
         }
+        #expect(try await writer.session.vaults().first { $0.id == vaultID }?.name != "Not yet synced")
         #expect(try await writer.session.quarantinedVersions().contains { $0.kind == .vaultMetadata })
+        await #expect(throws: SharedVaultError.writeRefused(.notAMember)) {
+            try await writer.session.renameVault(id: vaultID, to: "Once more")
+        }
         for account in [owner, administrator, reader] {
             #expect(try await account.session.quarantinedVersions().isEmpty)
         }
