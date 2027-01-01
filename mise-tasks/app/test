@@ -240,8 +240,15 @@ if [ "$platform" = ios ] || [ "$platform" = all ]; then
       while [ $((SECONDS - began)) -lt 2400 ]; do sleep 5; done
       echo "LOAD ends the tests"; pkill -INT -x xcodebuild || true
       wait ) & load=$!
+    # The app's processor time every two seconds: a wait in which it grows is the app's own work, a redraw loop say.
+    ( while true; do
+        ps -Axo pid=,state=,time=,command= | grep 'CoreSimulator/Devices/.*Watchword.app/Watchword' | grep -v grep \
+          | awk -v at="$(date -u +%H:%M:%S)" '{ print "CPU", at, $1, $2, $3 }' || true
+        sleep 2
+      done > /tmp/watchword-cpu.txt ) & cpu=$!
     run_tests test-without-building Watchword-iOS "$destination" iOS "${ios_signing[@]}" || failed="$failed iOS"
-    kill "$load" || true; pkill -x yes || true
+    kill "$load" "$cpu" || true; pkill -x yes || true
+    echo "CPULOOKS"; cat /tmp/watchword-cpu.txt || true; echo "CPULOOKSEND"
   else
     failed="$failed iOS(build)"
   fi
