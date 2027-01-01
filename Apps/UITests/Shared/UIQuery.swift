@@ -136,6 +136,13 @@ extension XCUIElement {
             click()
         }
     }
+
+    /// Whether the field gets the keyboard focus by itself: nothing is tapped.
+    func takesFocus(within timeout: TimeInterval) -> Bool {
+        let focused = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "hasKeyboardFocus == true"), object: self)
+        return XCTWaiter().wait(for: [focused], timeout: timeout) == .completed
+    }
 }
 
 extension XCTestCase {

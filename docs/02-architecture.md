@@ -5750,8 +5750,11 @@ Some of them hold a rule of their own:
   (`ItemEditorForm.rowNames`), in its caption, its buttons, the question before it is taken out and this line.
 
   *Where the person types next.* A box that appears because the person asked for it takes the focus: the name on Rename,
-  and on Add Field the value, or the question of a security question. The box asks for it itself, once it is on the
-  screen.
+  and on Add Field the value, or the question of a security question. So does the Secret Key's on the unlock screen, which
+  appears beside a password that stays typed. The box asks for it itself, in a view update after the one that made it
+  (`TakesFocus`, by `onAppear`). In the same update SwiftUI can drop the request without a word, and
+  what is typed next goes where the focus stayed: the title, or the password, unseen. That happened to 20 of 228 renames
+  on macOS, and to 7 of 60 asked for once the box had been laid out.
 
   *A yes outlives its question.* A dialog closes once its button's action has run, and the view may tell its model so
   before a task that action started has begun; SwiftUI promises no order. So the answer about a look-alike host is taken

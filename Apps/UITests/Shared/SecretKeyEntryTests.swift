@@ -24,9 +24,10 @@ final class SecretKeyEntryTests: XCTestCase {
         app.loseKeychainAndLock(password: password)
         XCTAssertFalse(app.buttons["items.add"].isPresent, "unlocked without a Secret Key")
         let field = app.secureTextFields[AccessibilityID.Unlock.secretKey]
+        // Without a tap: left in the password's box, the focus would have the key typed after the password, unseen.
+        XCTAssertTrue(field.takesFocus(within: 10), "the focus is not in the Secret Key's box: \(app.debugDescription)")
 
         step("the typed key is hidden until it is asked for")
-        field.click()
         field.enterText(secretKey)
         let shown = app.staticTexts[AccessibilityID.Unlock.shownSecretKey]
         XCTAssertFalse(shown.isPresent, "the Secret Key is on screen unasked")

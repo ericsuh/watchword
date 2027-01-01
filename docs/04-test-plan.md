@@ -178,15 +178,16 @@ with password re-entry, import of 1PUX/CSV fixtures.
   is not wired in yet.
 - `TrashTests` and `SecretKeyEntryTests`, on both platforms (run on an iOS simulator, not yet on macOS): an item
   restored from the Trash screen and one deleted there after its confirmation; and the unlock screen of a device with
-  no Secret Key, opened with the key read off the Emergency Kit at onboarding, hidden until Show is tapped. A
-  Debug-only hook in the Settings section ("Forget this device's Keychain") empties the launch's in-memory
-  Keychain, which no other step can do.
+  no Secret Key, opened with the key read off the Emergency Kit at onboarding, typed with no tap on its box first
+  (docs/02 §15), and hidden until Show is tapped. A Debug-only hook in the Settings section ("Forget this device's
+  Keychain") empties the launch's in-memory Keychain, which no other step can do.
 - `ChangePasswordTests`, on both platforms: a wrong current password refused in Settings'
   Change Account Password, the change made, and after a lock the old password refused and the new one unlocking.
 - `ItemEditorTests`, on both platforms: an item with two websites that resemble each other, a user name, a one-time code
   and a tag ended with Return, saved with the dialog's Add Anyway (Z294), read back with its live code hidden and then
-  shown, and edited, with Cancel asking first; the code then moved, renamed (the name takes the focus with no tap) and
-  taken out from its More menu, whose question names it as it is called now. And a password typed while it is shown, and
+  shown, and edited, with Cancel asking first; the code then moved, renamed (the name takes the focus with no tap, as
+  the value did when the code was added) and taken out from its More menu, whose question names it as it is called now.
+  And a password typed while it is shown, and
   recovery codes, with two hyphens and both kinds of quote, read back exactly (docs/02 §15), and a code marked used. And
   two items, of which the list's search shows the one that holds both words typed (F2.3; not yet run on a Mac). The
   menus' items are buttons on iOS and menu items on macOS (`chooseFromMenu`).
