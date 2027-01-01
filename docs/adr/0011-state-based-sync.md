@@ -1,8 +1,9 @@
 # ADR 0011: Sync by exchanging each device's current state, not a log of changes
 
-Status: proposed, 2026-12-02. The owner settled the four choices below on 2026-12-07. **The app still uses the log.** A
-prototype engine and its key handling are built and tested on Linux, but nothing in the app uses them. The full design
-and the prototype's state: [detailed guide](0011-state-based-sync-guide.md).
+Status: accepted, 2027-01-01 (owner decision; proposed 2026-12-02, its four choices settled 2026-12-07). **The app does
+not use it yet**: a prototype engine and its key handling are built and tested on Linux. Until the switch,
+`VaultSession` runs the log engine, which gets no new work; builds people install configure no sync.
+The full design and the prototype's state: [detailed guide](0011-state-based-sync-guide.md).
 
 ## Bottom line
 
@@ -50,13 +51,16 @@ About 255 of the roughly 620 rows in the review log come from the first three.
 
 ## What is left
 
-1. **Phase 2:** connect the prototype to the app, store its state, add the other kinds of record, and apply the removal
-   rule to shared vaults.
-2. **Measure** on iCloud Drive and CloudKit, on a Mac.
-3. **Decide** whether to adopt it, against the exit criteria in the guide. Go only if the tests hold, iCloud Drive
-   copes, and the costs above are acceptable.
-4. **Migrate:** read each old log once, write the bands, and stop. Nothing has been released, so there is no old version
-   to support for long.
+1. **Members:** every member may edit and rename; the read-only role goes.
+2. **The engine:** connect the prototype to the app, store its state, add the other kinds of record, and accept a
+   member's files only while they are a member.
+3. **Delete** the log engine, write cuts, the judging of merged work, and the special handling of restores, with the
+   tests and documents that describe only them.
+4. **Meet the exit criteria still open** (guide) before syncing ships, among them measuring on iCloud Drive and
+   CloudKit, on a Mac with a real iCloud account. If iCloud Drive does not cope, the owner decides what ships. CloudKit
+   alone is one option, and would change PRD G5 and F7.2.
+
+**Nothing is migrated.** No build outside the tests has ever synced, so no vault has a log to read.
 
 Seven questions are still open, listed in the guide. The main ones are how permanent deletion fits the merge, and what
 happens when a band passes its size limit.

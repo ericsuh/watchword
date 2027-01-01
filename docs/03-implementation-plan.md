@@ -384,6 +384,8 @@ half delivered** on a Mac; the transports are open.
   milestone 4. It is also the only cure for what a revoked device that kept the account key can still do to the
   other members of a shared vault: keep that member's devices in question (review finding Z6, architecture §8.10).
   Collecting a deleted vault's objects from the transport.
+- **The log engine gets no new work** (ADR 0011, owner decision of 2027-01-01). Of what this list still calls open,
+  everything about segments, snapshots, streams, positions, conflict copies and a shared vault's judge goes with it.
 - **Still open, from the audit of 2026-11-17 (`06-adversarial-review.md` §Z, Z20 to Z29):** keying the record store by
   (vault, record, kind), with its migration, so that a record ID in one vault cannot collide with another's (Z22; the
   engine now confines a collision to the one entry); a skip the author signs and readers honour, for an unsigned object
@@ -446,6 +448,9 @@ half delivered** on a Mac; the transports are open.
   was first written: Ed25519 and HPKE run there through swift-crypto, so the chain-walking logic and the adversarial
   tests use real primitives, not fakes. Everything else is **Mac**: CryptoKit (the implementation that ships),
   `CKShare`, the sharing controllers and the UI.
+- **Before sharing ships:** a removal or a change of role can take the member's older work out of the vault on every
+  device, where it is only held aside (`06-adversarial-review.md` Z304, Z305). ADR 0011's decisions 3 and 4 do away with
+  what causes both.
 
 **Delivered: the protocol core** (`02-architecture.md` §8), in `WatchwordSharing`, depending only on
 `WatchwordEnvelope`, `WatchwordCrypto` and `SecureMemory`:

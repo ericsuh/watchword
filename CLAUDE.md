@@ -52,7 +52,8 @@ mise run fuzz --max-total-time 60                      # libFuzzer over every ta
 
 mise run lint                                          # swift format lint --strict (alias fmt:check)
 mise run fmt                                           # swift format --in-place
-mise run audit                                         # dependency, unsafe, strict-build, action-pin, mise-pin, mise-lock, known-flakes tripwires
+mise run audit                                         # dependency, portable-core, unsafe, strict-build, action-pin, mise-pin, mise-lock, known-flakes tripwires
+mise run audit:portable-core                           # what a core source names and imports; its exceptions are lines of portable-core-allowlist.txt
 mise run audit:known-flakes                            # fails on a known-flakes entry more than 14 days old (offline: by its date)
 mise run audit:actions                                 # every `uses:` a 40-hex SHA; reads the workflows as YAML and refuses what it cannot read
 mise run audit:mise-lock                               # every mise.lock entry has its checksum; the Swift and the SQLite versions agree
@@ -388,10 +389,9 @@ protection and the screens, Credential Exchange, restoring an archive's vaults a
 `docs/adr/0012-platform-ports-and-linux-ci.md` is the decision and its `-guide.md` the exact rules (D1 to D8). The
 Linux CI jobs ("CI", below), SQLite on Linux (D3), and the service modules with the check of what may depend on what
 (D1, slice 4a) are built, as are the record of which implementation runs which contract (D2, slice 4b-1), the
-file attributes with the one factory of production services (slice 4b-2), the staging files (4b-3) and the network
-(4b-4); the Linux stand-in for the Keychain, the contracts of the other ports and the check of the core's sources are
-**not built yet**,
-and the pull request that builds each updates this file. These rules bind new code
+file attributes with the one factory of production services (slice 4b-2), the staging files (4b-3), the network
+(4b-4) and the check of the core's sources (4d-1); the Linux stand-in for the Keychain and the contracts of the other
+ports are **not built yet**, and the pull request that builds each updates this file. These rules bind new code
 now, and a change may not move old code away from them:
 
 - **The core** is every module but the services (`WatchwordCommonServices`, `WatchwordAppleServices`,
@@ -403,6 +403,12 @@ now, and a change may not move old code away from them:
   targets are for tests alone, `WatchwordTestSupport`, `WatchwordCommonServicesTestSupport`,
   `WatchwordAppleServicesTestSupport` and `WatchwordLinuxServices`: no product offers one, no other
   regular target depends on one, and `yaml-audit.py` refuses each as a product an app links.
+- **The sources are held to this too**, by `mise run audit:portable-core` (in the `linux` job): a tripwire over the
+  names it knows (D8.6 says what is left to review). An effect or an undeclared import is refused outright. A system
+  clock, generator, identifier or sleep, an `any` cast, reflection, Foundation's own tables and `#if DEBUG` (never with an
+  `#else`) need a line with a reason in `portable-core-allowlist.txt`: take the value as a parameter first. A new target
+  or directory of `Apps/` needs a class in the script, and an app source that imports no platform framework belongs in
+  the core or on the list.
 - **Effects only through ports**, passed as parameters or constructor arguments: no container, singleton or global. A
   default argument may supply a system clock, random source or identifier, never a platform service.
 - **Decisions live in the core**: vault reads and writes, sync, sharing, auto-lock, hygiene. Services and `Apps/`
@@ -569,8 +575,9 @@ An import file is hostile (adversary A7); `docs/02-architecture.md` §14 is the 
   `InterchangeGuide` warns instead). Don't add an apostrophe, and don't strip one.
 - Checks on names, cells and URLs work on bytes or Unicode scalars, never on `Character`s and never through
   Foundation's string searches or white-space sets: to `split` and `hasPrefix`, a slash followed by a combining mark
-  is not a slash (`../` + U+0301 passed as a name until review caught it), and `whitespacesAndNewlines` differs
-  between Linux and Apple platforms. Use `UTF8Text.trimmed`.
+  is not a slash (`../` + U+0301 passed as a name until review caught it), and `whitespacesAndNewlines` is each
+  platform's own and holds U+200B. Use `UTF8Text.trimmed`; for what a person types, `EnteredText`
+  (`docs/02-architecture.md` §15).
 - Searches over an entry's fields, URLs or sections use sets or dictionaries: a file can make any list long, and the
   fuzz and adversarial suites assume linear work.
 - Exporters return plaintext bytes and a report and do nothing else. Password re-entry, file protection and the OS
@@ -1771,7 +1778,8 @@ skipped this step kept adding bugs to the mechanisms they introduced; rounds tha
   `screenshots.yml` and of `ci.yml`'s `plan` and `required`, what holds between `ci.yml`'s jobs, and the supply-chain
   gates themselves (`audit:actions`, the adversarial-suite check, `audit:mise-pins`, `audit:mise-lock`,
   `ci:swift-version`, `assert-no-dependencies.sh` with its `Apps/project.yml` allowlist, `assert-unsafe-confined.sh`'s
-  test-hook check and its list of what `Apps/` may hold, the app tasks' resolved-package check, `app:release`,
+  test-hook check and its list of what `Apps/` may hold, `assert-portable-core.sh`, the app tasks' resolved-package
+  check, `app:release`,
   `app:archive`, `release.yml`'s inline steps, `distribute.py`, `review-release.sh`, `app:test`'s
   retry and flaky-test report, its stall recorder (`stall-recorder.py`),
   what the UI tests' sources must hold (allowances set only through `allowance(_:)`, the tour's part names), `ci:gate`'s
