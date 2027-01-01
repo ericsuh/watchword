@@ -559,7 +559,8 @@ extension AdversarialAccountTests {
         let readings = LockedValue<[Bool]>([])
         let keychain = FakeKeychain()
         let session = VaultSession(
-            store: InMemoryRecordStore(), keychain: keychain, biometrics: FakeBiometricGate(), clock: FakeClock(),
+            store: InMemoryRecordStore(), keychain: keychain, biometrics: FakeBiometricGate(on: keychain),
+            clock: FakeClock(),
             configuration: VaultConfiguration(
                 appVersion: TestVault.appVersion, kdf: .calibrate, autoLock: .neverIdle),
             deviceKeys: KeychainDeviceKeyStore(keychain: keychain, random: SeededGenerator(seed: 5)),

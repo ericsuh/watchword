@@ -17,6 +17,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import support  # noqa: E402
+from test_autofill_extension import load_spec  # noqa: E402
 
 SCRIPT = os.path.join(support.ROOT, ".github", "scripts", "assert-no-dependencies.sh")
 CRYPTO = {
@@ -177,11 +178,27 @@ class AppSpecTests(TripwireTestCase):
         self.spec(self.IOS_SOURCES, self.IOS_SOURCES + "        compilerFlags: -DDEBUG\n")
         self.assert_refused("sources[0].compilerFlags is not permitted")
 
-    def test_the_one_file_from_outside_apps_is_named_exactly(self):
-        self.spec(
-            "../Tests/WatchwordAppleServicesTests/SystemKeychainStoreTests.swift", "../Tests/WatchwordAppleServicesTests"
-        )
-        self.assert_refused("must be a path inside Apps/")
+    def test_the_files_from_outside_apps_are_named_exactly(self):
+        for path in ("../Tests/WatchwordAppleServicesTests/SystemKeychainStoreTests.swift",
+                     "../Sources/WatchwordTestSupport/KeychainStoreContract.swift",
+                     "../Sources/WatchwordTestSupport/ContractDeclaration.swift"):
+            for other in (os.path.dirname(path), os.path.dirname(path) + "/Fakes.swift"):
+                with self.subTest(path=path, other=other):
+                    self.setUp()
+                    self.spec(path, other)
+                    self.assert_refused("must be a path inside Apps/")
+
+    def test_ci_builds_the_keychain_contract_and_only_the_signed_scheme_runs_it(self):
+        """Every test of it fails in a host with no entitlement, which is all CI and `app:test macos` can sign. So the
+        scheme they test builds the bundle for testing, which is what keeps it compiling, and does not test it: no
+        unsigned run reports the contract, as run or as skipped."""
+        bundle = "WatchwordKeychainContractTests"
+        schemes = load_spec(os.path.join(support.ROOT, "Apps", "project.yml"))["schemes"]
+        self.assertEqual([name for name, scheme in schemes.items() if bundle in scheme["test"]["targets"]],
+                         ["WatchwordKeychainTests"])
+        self.assertEqual({name: scheme["build"]["targets"][bundle] for name, scheme in schemes.items()
+                          if bundle in scheme["build"]["targets"]},
+                         {"Watchword-macOS": ["test"], "WatchwordKeychainTests": ["test"]})
 
     def test_any_package_but_the_repository_s_own_is_refused(self):
         own = "packages:\n  Watchword:\n    path: ..\n"

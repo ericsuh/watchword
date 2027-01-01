@@ -18,7 +18,7 @@ that holds Swift has a class in `CLASSES` or `APP_CLASSES`, which says what is c
   unscanned  Apple's side: any conditional and any import
   app        an app's or an extension's sources: no service constructed but by the production composition, and no file
              that imports no framework of the platform's, unless it is listed (such a file belongs in the core)
-  app-test   the UI tests: any
+  app-test   the UI tests, and the Keychain contract's driver: any
 
 It reads tokens, not lines: what a comment or a string says is not code, what a string interpolates is, and a name
 written over two lines is one name. Text it cannot read for certain is refused, not guessed at. It is a tripwire and
@@ -70,6 +70,7 @@ APP_CLASSES = {
     "Apps/AutoFill": "app",
     "Apps/AutoFillUI": "app",
     "Apps/KeychainHost": "app",
+    "Apps/KeychainContractTests": "app-test",
     "Apps/UITests": "app-test",
 }
 SERVICES = ("Sources/WatchwordAppleServices", "Sources/WatchwordCommonServices", "Sources/WatchwordLinuxServices")

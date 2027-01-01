@@ -81,7 +81,7 @@ source "$here/adversarial-suites.sh"
 check_adversarial_suites "$log" ${retry_log:+"$retry_log"}
 
 # A suite of disabled tests still reports as passed, so a skipped test is looked for on its own. The console names a
-# skipped test by its title alone, and tests of other targets may be skipped (the Keychain round trip, which needs a
+# skipped test by its title alone, and tests of other targets may be skipped (the real CloudKit, which needs a
 # signed process), so this reads the xUnit file, which names each test's target.
 python3 -I -B "$here/rerun.py" skipped --xunit "${log%.log}.xunit.xml" --target WatchwordAdversarialTests
 

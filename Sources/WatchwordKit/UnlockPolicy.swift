@@ -102,8 +102,10 @@ public enum UnlockDecision: Sendable, Hashable {
 /// In the extension's role an enrolment that differs is not a refusal here. The domain state the app recorded cannot be
 /// compared there: Apple says it "is different in different processes, so you can't compare the value from one app to
 /// the value from another app" (developer.apple.com/documentation/localauthentication/lacontext/
-/// evaluatedpolicydomainstate). A changed enrolment is still refused, by the Keychain, which no longer releases a key
-/// stored under `biometryCurrentSet` (F5.3).
+/// evaluatedpolicydomainstate). A face or finger of a changed enrolment is still refused, by the Keychain, which no
+/// longer releases to it a key stored under `biometryCurrentSet` (F5.3). On a Mac a paired companion device, such as an
+/// Apple Watch, is a second way to that key, which the enrolment does not govern: there it may still release the key to
+/// the extension until the app has compared (docs/02-architecture.md §10).
 ///
 /// Passing this policy is necessary but never sufficient: the Keychain must still release the Local Unlock Key, and that
 /// key must still open the wrapped AUK, which must still open the keyset.

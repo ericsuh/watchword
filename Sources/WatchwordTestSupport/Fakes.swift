@@ -2,6 +2,7 @@ import Foundation
 import SecureMemory
 import WatchwordCrypto
 import WatchwordKit
+import WatchwordLinuxServices
 
 /// A wall clock tests move by hand, so time-based policy (F5.4 expiry, F5.5 auto-lock, F1.5 retention) is tested
 /// without sleeping (CLAUDE.md, "Tests").
@@ -25,13 +26,19 @@ public actor FakeClock: WallClock {
     }
 }
 
-/// A biometric gate whose enrolment the test controls (docs/04-test-plan.md §2).
+/// A test's controls over the biometric gate of a `FakeKeychain`'s device (docs/04-test-plan.md §2).
 public actor FakeBiometricGate: BiometricGate {
-    private var state: BiometricEnrolment
+    /// The device this is the gate of.
+    public nonisolated var device: EmulatedDevice { gate.device }
+    private nonisolated let gate: EmulatedBiometricGate
+    private nonisolated let seenAs: BiometricEnrolment?
     private var enrolmentHook: (@Sendable () async -> Void)?
 
-    public init(_ state: BiometricEnrolment = .enrolled(domainState: [0x01, 0x02, 0x03])) {
-        self.state = state
+    /// - Parameter seenAs: What this gate answers whatever the device's enrolment is: the domain state of another
+    ///   process, where the same enrolment has another (docs/02-architecture.md §10).
+    public init(on keychain: FakeKeychain, seenAs: BiometricEnrolment? = nil) {
+        gate = EmulatedBiometricGate(on: keychain.device)
+        self.seenAs = seenAs
     }
 
     public func enrolment() async -> BiometricEnrolment {
@@ -39,7 +46,7 @@ public actor FakeBiometricGate: BiometricGate {
             self.enrolmentHook = nil
             await enrolmentHook()
         }
-        return state
+        return seenAs ?? gate.enrolment()
     }
 
     /// Runs `hook` once, inside the next question and before its answer: what the other process did meanwhile.
@@ -47,13 +54,15 @@ public actor FakeBiometricGate: BiometricGate {
         enrolmentHook = hook
     }
 
-    public func set(_ state: BiometricEnrolment) {
-        self.state = state
+    /// Changes the device's enrolment, and with it what its Keychain holds (`EmulatedDevice.setEnrolment`).
+    public func set(_ enrolment: BiometricEnrolment) {
+        device.setEnrolment(enrolment)
     }
 }
 
-/// A Keychain that simulates what the real one does to the quick-unlock item (docs/04-test-plan.md §2): scripted
-/// biometric outcomes, invalidation on enrolment change, and a way to make it release the wrong bytes.
+/// A test's controls over the Keychain of an `EmulatedDevice` (docs/04-test-plan.md §2): what it did, steps landed in
+/// the middle of a call, and failures no device state gives. It keeps no item and decides nothing of its own: what the
+/// Keychain does is the emulation's.
 public actor FakeKeychain: KeychainStore {
     /// What the next biometric prompt (a read of `.quickUnlockKey`) does.
     public enum BiometricOutcome: Sendable {
@@ -63,7 +72,7 @@ public actor FakeKeychain: KeychainStore {
         /// The OS released something, but not the stored key: models a Keychain that has been tampered with or a
         /// buggy adapter. Unlock must still fail.
         case releaseBytes([UInt8])
-        /// The item is gone, as after `biometryCurrentSet` invalidation.
+        /// The OS has invalidated the item, unseen by the policy's inputs (`EmulatedDevice.InvalidatedKey`).
         case invalidated
         /// The prompt never ends: the app is killed while it is up. The read returns nothing to its caller, ever;
         /// it ends only when the task that made it is cancelled.
@@ -77,9 +86,12 @@ public actor FakeKeychain: KeychainStore {
         case delete(KeychainItem)
     }
 
-    private var items: [KeychainItem: [UInt8]] = [:]
+    /// The device this is the Keychain of.
+    public nonisolated let device: EmulatedDevice
+    private nonisolated let keychain: EmulatedKeychain
     /// Every `store`, `replace` and `delete` since `forgetChanges()`, in order: what a session that may change nothing is
-    /// checked against, since storing equal bytes again leaves no other trace.
+    /// checked against, since storing equal bytes again leaves no other trace. What the device took away by itself is
+    /// not among them.
     public private(set) var changes: [Change] = []
     private var outcomes: [BiometricOutcome] = []
     public private(set) var biometricPrompts = 0
@@ -89,53 +101,49 @@ public actor FakeKeychain: KeychainStore {
     private var storeHook: (@Sendable (KeychainItem) async -> Void)?
     private var refusedWhileLocked: Set<KeychainItem> = []
     private var refusedStores: Set<KeychainItem> = []
-    private var hasNoPasscode = false
     private var heldPrompts: [AsyncStream<Void>.Continuation] = []
     private var heldWaiters: [CheckedContinuation<Void, Never>] = []
     /// Prompts that went up and never ended (`BiometricOutcome.neverReturns`), counted from the start.
     public var promptsHeld: Int { heldPrompts.count }
 
-    public init() {}
+    public init(on device: EmulatedDevice = EmulatedDevice()) {
+        self.device = device
+        keychain = EmulatedKeychain(on: device)
+    }
 
     public func store(_ value: SecureBytes, for item: KeychainItem) async throws {
         if let storeHook { await storeHook(item) }
-        if hasNoPasscode || refusedStores.contains(item) { throw KeychainError.unexpectedStatus(-1) }
+        if refusedStores.contains(item) {
+            // What was there is gone all the same, as where the device refuses (`EmulatedDevice`).
+            if case .quickUnlockKey = item { keychain.delete(item) }
+            throw KeychainError.unexpectedStatus(-1)
+        }
+        try keychain.store(value, for: item)
         changes.append(.store(item))
-        items[item] = value.unprotectedCopy()
     }
 
     public func replace(_ value: SecureBytes, for item: KeychainItem) async throws -> Bool {
         if let storeHook { await storeHook(item) }
         if refusedStores.contains(item) { throw KeychainError.unexpectedStatus(-1) }
         changes.append(.replace(item))
-        guard items[item] != nil else { return false }
-        items[item] = value.unprotectedCopy()
-        return true
+        return try keychain.replace(value, for: item)
     }
 
     public func read(_ item: KeychainItem, prompt: String) async throws -> SecureBytes? {
         if let readHook { await readHook(item) }
         if refusedWhileLocked.contains(item) { throw KeychainError.interactionNotAllowed }
-        guard case .quickUnlockKey = item else {
-            return items[item].map { SecureBytes(copying: $0) }
-        }
+        guard case .quickUnlockKey = item else { return try keychain.read(item, prompt: prompt) }
         biometricPrompts += 1
         prompts.append(prompt)
-        let outcome = outcomes.isEmpty ? .succeed : outcomes.removeFirst()
-        switch outcome {
-        case .succeed:
-            let released = items[item].map { SecureBytes(copying: $0) }
-            if let releaseHook {
-                self.releaseHook = nil
-                await releaseHook()
-            }
-            return released
-        case .fail: throw KeychainError.authenticationFailed
-        case .cancel: throw KeychainError.userCancelled
+        guard !outcomes.isEmpty else { return try await released(item, person: nil) }
+        switch outcomes.removeFirst() {
+        case .succeed: return try await released(item, person: .isRecognised)
+        case .fail: return try await released(item, person: .isNotRecognised)
+        case .cancel: return try await released(item, person: .cancels)
         case .releaseBytes(let bytes): return SecureBytes(copying: bytes)
         case .invalidated:
-            items[item] = nil
-            return nil
+            device.invalidateUnlockKeys()
+            return try keychain.read(item, person: .isRecognised)
         case .neverReturns:
             let (stream, continuation) = AsyncStream<Void>.makeStream()
             heldPrompts.append(continuation)
@@ -146,9 +154,18 @@ public actor FakeKeychain: KeychainStore {
         }
     }
 
+    private func released(_ item: KeychainItem, person: EmulatedDevice.Person?) async throws -> SecureBytes? {
+        let released = try keychain.read(item, person: person)
+        if let releaseHook {
+            self.releaseHook = nil
+            await releaseHook()
+        }
+        return released
+    }
+
     public func delete(_ item: KeychainItem) {
         changes.append(.delete(item))
-        items[item] = nil
+        keychain.delete(item)
     }
 
     // MARK: Scripting
@@ -173,15 +190,19 @@ public actor FakeKeychain: KeychainStore {
         changes = []
     }
 
-    /// Every item held, byte for byte.
-    public var snapshot: [KeychainItem: [UInt8]] { items }
+    /// Whether `item` was deleted through this Keychain since `forgetChanges()`: that a session destroyed it, which
+    /// `contains` does not show where the device may have taken it away itself.
+    public func hasDeleted(_ item: KeychainItem) -> Bool {
+        changes.contains(.delete(item))
+    }
 
-    /// Makes every read of `items` throw `KeychainError.interactionNotAllowed`, as the real Keychain does whenever the
-    /// device is locked for an item of a `WhenUnlocked` or `WhenPasscodeSet` accessibility class: the registry anchor
-    /// and the account signing key's copy are `WhenPasscodeSetThisDeviceOnly` (`SystemKeychainStore`), so a background
-    /// sync meets this every night the device is locked, not only before the first unlock after boot, which is the
-    /// `AfterFirstUnlock` classes' (merge gate r1 on PR #25, finding 5). An empty set reads them again, as unlocking
-    /// the device does. Stores are unaffected.
+    /// Every item held, byte for byte.
+    public var snapshot: [KeychainItem: [UInt8]] { device.contents }
+
+    /// Makes every read of `items`, and of no other, throw `KeychainError.interactionNotAllowed`. A device that is
+    /// locked refuses them all (`EmulatedDevice.setLocked`), as a background sync meets every night: they are
+    /// `WhenPasscodeSetThisDeviceOnly` (`SystemKeychainStore`; merge gate r1 on PR #25, finding 5). This is for a test
+    /// that asks what one unreadable item costs. An empty set reads them again. Stores are unaffected.
     public func refuseWhileLocked(_ items: Set<KeychainItem>) {
         refusedWhileLocked = items
     }
@@ -191,13 +212,9 @@ public actor FakeKeychain: KeychainStore {
         refusedStores = items
     }
 
-    /// Turns the device's passcode off or on again. Off, every item goes and nothing can be stored: the items are
-    /// `WhenPasscodeSetThisDeviceOnly`, a class a device without a passcode does not have
-    /// (developer.apple.com/documentation/security/ksecattraccessiblewhenpasscodesetthisdeviceonly). The status is
-    /// this fake's own; nothing may depend on which it is.
+    /// Turns the device's passcode off, which takes every item, or on again (`EmulatedDevice.setPasscode`).
     public func setPasscode(_ isSet: Bool) {
-        hasNoPasscode = !isSet
-        if !isSet { items = [:] }
+        device.setPasscode(isSet)
     }
 
     /// As `onRead`, at the start of every `store` and `replace`, before the item is written or looked for.
@@ -212,27 +229,26 @@ public actor FakeKeychain: KeychainStore {
         }
     }
 
-    /// Drops every biometry-bound item, as the OS does when the enrolled set changes.
+    /// Invalidates every biometry-bound item while the gate still answers as before: what the OS did is not in the
+    /// policy's inputs yet. A change of enrolment that is seen everywhere is `FakeBiometricGate.set`.
     public func invalidateBiometricItems() {
-        for key in items.keys {
-            if case .quickUnlockKey = key { items[key] = nil }
-        }
+        device.invalidateUnlockKeys()
     }
 
     public func contains(_ item: KeychainItem) -> Bool {
-        items[item] != nil
+        raw(item) != nil
     }
 
     public func raw(_ item: KeychainItem) -> [UInt8]? {
-        items[item]
+        device.contents[item]
     }
 
     public func overwrite(_ item: KeychainItem, with bytes: [UInt8]) {
-        items[item] = bytes
+        device.plant(bytes, for: item)
     }
 
     public var isEmpty: Bool {
-        items.isEmpty
+        device.contents.isEmpty
     }
 }
 

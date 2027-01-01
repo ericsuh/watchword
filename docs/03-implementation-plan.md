@@ -136,10 +136,10 @@ Status: delivered, with these scoping notes.
   the view (review finding Z61): `VaultSession.save(_:confirmingHosts:)` refuses a look-alike host the caller
   has not named, and `ItemEditorModel` asks; the editor's dialog is built and UI-tested. The
   assessment banner on revealing a secret (`05-anti-phishing.md` L6) is not built and stays open.
-- Real Keychain round trips need an entitled, signed process; `swift test` and CI skip them
+- The real Keychain needs an entitled, signed process; `swift test` and CI have none
   (`errSecMissingEntitlement`) and check the query attributes instead. On a Mac,
-  `mise run app:test-keychain --team <ID>` runs the round trip signed, in the app-hosted
-  `WatchwordKeychainTests` bundle (a free Personal Team is enough; `04-test-plan.md` §6.2).
+  `mise run app:test-keychain --team <ID>` runs the Keychain's contract signed, in the app-hosted
+  `WatchwordKeychainContractTests` bundle (a free Personal Team is enough; `04-test-plan.md` §6.2).
 
 ## Milestone 3 — Sync
 

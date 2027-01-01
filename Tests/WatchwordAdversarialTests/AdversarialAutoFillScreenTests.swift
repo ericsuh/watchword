@@ -309,7 +309,8 @@ extension AdversarialUnlockTests {
         await vault.keychain.forgetChanges()
         let before = try await Shared(vault)
         let opened = VaultSession.autoFillVault(
-            store: vault.store, keychain: vault.keychain, biometrics: FakeBiometricGate(TestVault.foreignEnrolment),
+            store: vault.store, keychain: vault.keychain,
+            biometrics: FakeBiometricGate(on: vault.keychain, seenAs: TestVault.foreignEnrolment),
             clock: vault.clock, appVersion: TestVault.appVersion, autoLock: .default(for: .mobile))
         let model = AutoFillRequestModel(openVault: { opened })
         var replies: [AutoFillReply] = []
@@ -340,7 +341,8 @@ extension AdversarialUnlockTests {
         let before = try await Shared(vault)
         await vault.keychain.forgetChanges()
         let opened = VaultSession.autoFillVault(
-            store: vault.store, keychain: vault.keychain, biometrics: FakeBiometricGate(TestVault.foreignEnrolment),
+            store: vault.store, keychain: vault.keychain,
+            biometrics: FakeBiometricGate(on: vault.keychain, seenAs: TestVault.foreignEnrolment),
             clock: vault.clock, appVersion: TestVault.appVersion, autoLock: .default(for: .mac))
         // The extension's role: in the app's, another process's domain state would refuse biometrics.
         #expect(try await opened.status().quickUnlock == .allowed)

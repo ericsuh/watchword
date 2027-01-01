@@ -294,11 +294,13 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.benchside.WatchwordMacUITests
 
   # App-hosted Keychain tests (docs/04-test-plan.md §6.2). The data-protection Keychain needs a signed process with a
-  # keychain-access-groups entitlement, which `swift test` cannot have, so SystemKeychainStoreTests.swift is compiled a
-  # second time into a bundle hosted by this app. The host's only entitlement is its own access group: a free Personal
-  # Team can provision that, but not the main app's App Group or AutoFill entitlements. `mise run app:test-keychain
-  # --team <ID>` signs and runs it; CI and `app:test macos` sign ad hoc with the entitlements dropped, so there the
-  # round trip skips (the test's `isEntitled` probe sees errSecMissingEntitlement).
+  # keychain-access-groups entitlement, which `swift test` cannot have, so the Keychain's contract runs in a bundle
+  # hosted by this app. The host's only entitlement is its own access group: a free Personal Team can provision that,
+  # but not the main app's App Group or AutoFill entitlements. There are two bundles, and no test asks at run time
+  # whether it may run: WatchwordKeychainTests (the error mapping) needs no entitlement, and CI and `app:test macos`,
+  # which sign ad hoc with the entitlements dropped, run it; WatchwordKeychainContractTests needs one, and
+  # only the signed scheme runs it (`mise run app:test-keychain --team <ID>`). Watchword-macOS builds it without running
+  # it, so that CI compiles it.
   WatchwordKeychainHost:
     type: application
     platform: macOS
@@ -325,6 +327,27 @@ targets:
         product: WatchwordKit
       - package: Watchword
         product: WatchwordAppleServices
+    settings:
+      base:
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/WatchwordKeychainHost.app/Contents/MacOS/WatchwordKeychainHost
+        BUNDLE_LOADER: $(TEST_HOST)
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: com.benchside.WatchwordKeychainHostTests
+
+  # The contract and the lines it prints are compiled here a second time: WatchwordTestSupport is no product.
+  WatchwordKeychainContractTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: KeychainContractTests
+      - path: ../Sources/WatchwordTestSupport/KeychainStoreContract.swift
+      - path: ../Sources/WatchwordTestSupport/ContractDeclaration.swift
+    dependencies:
+      - target: WatchwordKeychainHost
+      - package: Watchword
+        product: WatchwordKit
+      - package: Watchword
+        product: WatchwordAppleServices
       - package: Watchword
         product: SecureMemory
     settings:
@@ -332,7 +355,7 @@ targets:
         TEST_HOST: $(BUILT_PRODUCTS_DIR)/WatchwordKeychainHost.app/Contents/MacOS/WatchwordKeychainHost
         BUNDLE_LOADER: $(TEST_HOST)
         GENERATE_INFOPLIST_FILE: YES
-        PRODUCT_BUNDLE_IDENTIFIER: com.benchside.WatchwordKeychainHostTests
+        PRODUCT_BUNDLE_IDENTIFIER: com.benchside.WatchwordKeychainHostContractTests
 
 schemes:
   Watchword-iOS:
@@ -351,19 +374,22 @@ schemes:
         Watchword-macOS: all
         WatchwordMacUITests: [test]
         WatchwordKeychainTests: [test]
+        # Built by `app:test macos`, so by CI, and never run there: it is not among the test targets below.
+        WatchwordKeychainContractTests: [test]
     run:
       config: Debug
     test:
       config: Debug
-      # WatchwordKeychainTests runs here unentitled (CI), so it compiles and its round trip skips.
+      # Unentitled (CI). Never WatchwordKeychainContractTests, every test of which would fail here.
       targets: [WatchwordMacUITests, WatchwordKeychainTests]
-  # The signed Keychain run (`mise run app:test-keychain`): only the test host and its bundle, so automatic signing
+  # The signed Keychain run (`mise run app:test-keychain`): only the test host and its bundles, so automatic signing
   # never has to provision the main app's App Group or AutoFill entitlements.
   WatchwordKeychainTests:
     build:
       targets:
         WatchwordKeychainHost: all
         WatchwordKeychainTests: [test]
+        WatchwordKeychainContractTests: [test]
     test:
       config: Debug
-      targets: [WatchwordKeychainTests]
+      targets: [WatchwordKeychainTests, WatchwordKeychainContractTests]

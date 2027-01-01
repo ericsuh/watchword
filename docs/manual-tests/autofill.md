@@ -112,7 +112,8 @@ Steps:
 4. Open the app.
 5. **Expected**: "Use biometrics" is refused there too until the account password has been entered.
 
-On a Mac, repeat with an Apple Watch set up to approve. Record whether the extension offers it.
+On a Mac a paired Apple Watch is a second way to the key, which a new finger does not close:
+[`quick-unlock.md`](quick-unlock.md), "On a Mac, a Watch after a new finger".
 
 ### A password changed on another device
 

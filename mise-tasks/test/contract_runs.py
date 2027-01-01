@@ -1,8 +1,8 @@
-"""Holds the contract runs to contract-runs.txt (ADR 0012, D2), for `mise run test`'s unfiltered run (not a task itself:
-mise runs only executable files).
+"""Holds the contract runs to contract-runs.txt (ADR 0012, D2), for `mise run test`'s unfiltered run and for
+`mise run app:test-keychain` (not a task itself: mise runs only executable files).
 
     python3 -I -B contract_runs.py --log <the run's output> --list <contract-runs.txt> --root <checkout>
-                                   --platform <uname -s>
+                                   --platform <uname -s, or keychain-host>
 
 Three things must agree, and any difference is an error (exit 1):
 
@@ -12,6 +12,9 @@ Three things must agree, and any difference is an error (exit 1):
 - the list, which says for each where its contract runs or why it does not;
 - the output, where a run prints `contract-ran: <Port> <Implementation>` when it begins, and `contract-declared: ...`
   for an obligation it does not check or cannot meet (`ContractRun` and `ContractDeclaration`).
+
+The signed Keychain host is not `swift test`: an implementation has one entry for the one and may have another for the
+other (`keychain-host:`, `run` alone). Each output is held to its own entries; the list is checked whole with either.
 
 What it cannot see: a conformance a macro writes, and a run that prints the line and then checks nothing (each contract
 has a test over transports that break it). A type that conforms in a test target is that target's own double and is not
@@ -35,6 +38,8 @@ ENTRY = re.compile(rf"([a-z-]+): (?:run ({NAME}) ({NAME})|exempt ({NAME}) ({NAME
 # Where `swift test` builds: a type compiles on a subset of these.
 EVERYWHERE = frozenset(("darwin", "linux"))
 LOCATIONS = {"any": EVERYWHERE, "darwin": frozenset(("darwin",)), "linux": frozenset(("linux",))}
+# A run that is not `swift test`'s, and where a type it runs must compile.
+HOSTS = {"keychain-host": "darwin"}
 # What a condition of a `#if` says of `swift test`, a debug build. Another is refused, not guessed at.
 CONDITIONS = {"DEBUG": EVERYWHERE, "os(Linux)": LOCATIONS["linux"], "os(macOS)": LOCATIONS["darwin"]}
 CONDITIONS.update({f"canImport({module})": LOCATIONS["darwin"] for module in (
@@ -257,21 +262,24 @@ def location(path, name, here):
 
 
 def read_list(path):
-    """({(port, name): (location, whether it runs)}, {declaration line: location})."""
+    """{host, or None for `swift test`: ({(port, name): (location, whether it runs)}, {declaration line: location})}."""
     try:
         with open(path, encoding="utf-8") as handle:
             lines = [line for line in handle.read().splitlines() if line and not line.startswith("#")]
     except (OSError, UnicodeDecodeError) as error:
         raise Unreadable(f"it cannot be read: {error}")
-    entries, declared, obligations = {}, {}, set()
+    spaces = {host: ({}, {}, set()) for host in (None, *HOSTS)}
     for line in lines:
         match = ENTRY.fullmatch(line)
         declaration = match and match.group(7) and DECLARED.fullmatch(match.group(7))
         if match is None or (match.group(7) and declaration is None):
             raise Unreadable(f"this line is in no form it can have: {line}")
         where = match.group(1)
-        if where not in LOCATIONS and where != "app":
+        if where not in LOCATIONS and where not in HOSTS and where != "app":
             raise Unreadable(f"nothing checks a run at `{where}:`: {line}")
+        if where in HOSTS and match.group(4):
+            raise Unreadable(f"`{where}:` is for runs, and a type that is not run there has no entry: {line}")
+        entries, declared, obligations = spaces[where if where in HOSTS else None]
         if declaration:
             key, seen = declaration.group(1, 2, 3), obligations
         else:
@@ -283,7 +291,7 @@ def read_list(path):
             declared[match.group(7)] = where
         else:
             entries[key] = (where, match.group(2) is not None)
-    return entries, declared
+    return {host: (entries, declared) for host, (entries, declared, _) in spaces.items()}
 
 
 def read_output(path):
@@ -306,8 +314,9 @@ def read_output(path):
     return ran, declared
 
 
-def listing_problems(root, files, ports, entries, declared):
+def listing_problems(root, files, ports, spaces):
     """What is wrong with the list, whatever ran."""
+    entries, declared = spaces[None]
     for port in sorted(ports):
         found = conformers(files, port)
         if not found:
@@ -328,19 +337,33 @@ def listing_problems(root, files, ports, entries, declared):
         if port not in ports:
             yield f"{port} {name} is listed, and {port} has no contract"
     for line, where in declared.items():
-        port, name, obligation, kind, text = DECLARED.fullmatch(line).groups()
-        entry = entries.get((port, name), (None, False))
-        if not entry[1] or not LOCATIONS.get(where, frozenset("?")) <= LOCATIONS.get(entry[0], frozenset()):
-            yield f"it declares an obligation of {port} {name}, which has no `run` entry there: {line}"
-        elif obligation not in ports.get(port, ()):
-            yield f"{port}Contract has no obligation {obligation}: {line}"
-        elif kind == "manual" and not os.path.isfile(os.path.join(root, "docs", "manual-tests", text + ".md")):
-            yield f"docs/manual-tests/ has no case {text}: {line}"
+        entry = entries.get(DECLARED.fullmatch(line).group(1, 2), (None, False))
+        there = entry[1] and LOCATIONS.get(where, frozenset("?")) <= LOCATIONS.get(entry[0], frozenset())
+        yield from declaration_problems(root, ports, line, there)
+    for host, place in HOSTS.items():
+        hosted, declared = spaces[host]
+        for port, name in sorted(hosted):
+            where = entries.get((port, name), (None, False))[0]
+            if not LOCATIONS[place] <= LOCATIONS.get(where, frozenset()):
+                yield f"{port} {name} is listed at `{host}:`, and has no entry for `{place}:`, where it must compile"
+        for line in declared:
+            yield from declaration_problems(root, ports, line, DECLARED.fullmatch(line).group(1, 2) in hosted)
+
+
+def declaration_problems(root, ports, line, there):
+    """What is wrong with one declaration, given whether its contract is listed as run there."""
+    port, name, obligation, kind, text = DECLARED.fullmatch(line).groups()
+    if not there:
+        yield f"it declares an obligation of {port} {name}, which has no `run` entry there: {line}"
+    elif obligation not in ports.get(port, ()):
+        yield f"{port}Contract has no obligation {obligation}: {line}"
+    elif kind == "manual" and not os.path.isfile(os.path.join(root, "docs", "manual-tests", text + ".md")):
+        yield f"docs/manual-tests/ has no case {text}: {line}"
 
 
 def run_problems(entries, declared, ran, printed, platform):
-    """What is wrong with what ran on this platform."""
-    here = {word for word, where in LOCATIONS.items() if platform in where}
+    """What is wrong with what ran on this platform, or in this host."""
+    here = {platform} if platform in HOSTS else {word for word, where in LOCATIONS.items() if platform in where}
     for (port, name), (where, runs) in sorted(entries.items()):
         if where in here and runs and (port, name) not in ran:
             yield f"{port}Contract did not run over {name}, which `{where}:` requires"
@@ -364,13 +387,13 @@ def main():
     arguments = parser.parse_args()
     platform = arguments.platform.lower()
     try:
-        if platform not in EVERYWHERE:
+        if platform not in EVERYWHERE and platform not in HOSTS:
             raise Unreadable(f"it knows no platform {platform}")
-        entries, declared = read_list(arguments.list)
+        spaces = read_list(arguments.list)
         files = swift_files(arguments.root)
-        problems = list(listing_problems(arguments.root, files, contracts(files), entries, declared))
+        problems = list(listing_problems(arguments.root, files, contracts(files), spaces))
         ran, printed = read_output(arguments.log)
-        problems += run_problems(entries, declared, ran, printed, platform)
+        problems += run_problems(*spaces[platform if platform in HOSTS else None], ran, printed, platform)
     except (Unreadable, OSError, UnicodeDecodeError) as error:
         problems = [str(error)]
     for problem in problems:

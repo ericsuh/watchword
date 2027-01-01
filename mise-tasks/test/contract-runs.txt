@@ -6,8 +6,11 @@
 #   <location>: exempt <Port> <Implementation>: <reason> it compiles there and is not run: a test double or a decorator
 #   <location>: contract-declared: ...                   the line the run prints for an obligation not met or not shown
 #
-# A location is where the type compiles: `any`, `darwin` or `linux` (`swift test` there), or `app` (Apps/).
-# (Data, not a task: mise runs only executable files.)
+# A location is where the type compiles: `any`, `darwin` or `linux` (`swift test` there), or `app` (Apps/). Beside its
+# entry for `swift test` an implementation may have one for `keychain-host`, the signed process of
+# `mise run app:test-keychain`, which holds its own output to those (`run` and `contract-declared:` only). CI cannot
+# sign one, so nobody but the person who runs that task sees them fail. (Data, not a task: mise runs only executable
+# files.)
 any: run SyncTransport InMemorySyncTransport
 any: run SyncTransport FileSyncTransport
 any: run SyncTransport SimulatedTransport
@@ -50,3 +53,28 @@ any: exempt DeviceLocalStore UnreliableLocalStore: a test double of a store whos
 any: run SyncStoreMarker InMemorySyncStoreMarker
 any: run SyncStoreMarker FileSyncStoreMarker
 any: exempt SyncStoreMarker HeldSyncStoreMarker: a test double that runs a test's step before the first answer of the marker it wraps
+any: run KeychainStore InMemoryKeychainStore
+any: contract-declared: KeychainStore InMemoryKeychainStore releasesTheUnlockKeyToThePersonAlone unmet: it has no biometric prompt: the Local Unlock Key is read like any item
+any: contract-declared: KeychainStore InMemoryKeychainStore bindsTheUnlockKeyToTheEnrolment unmet: it knows of no biometric enrolment
+any: contract-declared: KeychainStore InMemoryKeychainStore refusesReadsWhileLocked unmet: it knows of no device that locks
+any: contract-declared: KeychainStore InMemoryKeychainStore keepsNothingWithoutAPasscode unmet: it knows of no passcode
+any: run KeychainStore EmulatedKeychain
+any: run KeychainStore FakeKeychain
+any: exempt KeychainStore AutoFillKeychain: the extension's refusing Keychain; it refuses most writes and two reads, and passes the rest to the one it wraps
+darwin: exempt KeychainStore SystemKeychainStore: it needs a signed process with a Keychain entitlement, so it runs at keychain-host
+keychain-host: run KeychainStore SystemKeychainStore
+keychain-host: contract-declared: KeychainStore SystemKeychainStore releasesTheUnlockKeyToThePersonAlone manual: quick-unlock
+keychain-host: contract-declared: KeychainStore SystemKeychainStore keepsTheUnlockKeyOfEachAccount manual: quick-unlock
+keychain-host: contract-declared: KeychainStore SystemKeychainStore bindsTheUnlockKeyToTheEnrolment manual: quick-unlock
+keychain-host: contract-declared: KeychainStore SystemKeychainStore refusesReadsWhileLocked manual: keychain-and-device-binding
+keychain-host: contract-declared: KeychainStore SystemKeychainStore keepsNothingWithoutAPasscode manual: keychain-and-device-binding
+keychain-host: contract-declared: KeychainStore SystemKeychainStore staysOnTheDevice manual: keychain-and-device-binding
+any: run BiometricGate EmulatedBiometricGate
+any: run BiometricGate FakeBiometricGate
+any: run BiometricGate UnavailableBiometricGate
+any: contract-declared: BiometricGate UnavailableBiometricGate followsTheEnrolment unmet: it stands for a device without biometrics, whatever the device has
+darwin: run BiometricGate LocalAuthenticationGate
+darwin: contract-declared: BiometricGate LocalAuthenticationGate followsTheEnrolment manual: quick-unlock
+any: run DeviceKeyStore KeychainDeviceKeyStore
+any: run DeviceKeyStore FakeDeviceKeyStore
+any: exempt DeviceKeyStore RefusingDeviceKeyStore: the extension's; it holds no key and refuses every call

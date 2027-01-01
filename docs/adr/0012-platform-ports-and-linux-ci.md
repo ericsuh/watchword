@@ -2,7 +2,7 @@
 
 Status: accepted, 2026-12-10. Steps 1 to 3 of the rollout are built, and of step 4 the modules, the record of contract
 runs, the file attributes with the factory, the staging files, the network, the stores' decisions and the check of the
-core's sources; of step 5, all but the Keychain and the app's assembly. Amends ADR 0001 and ADR 0006. Building or
+core's sources; of step 5, all but the test of the app's assembly. Amends ADR 0001 and ADR 0006. Building or
 reviewing a slice? The exact rules are in the [detailed guide](0012-platform-ports-and-linux-ci-guide.md) (sections D1
 to D8).
 
@@ -20,7 +20,7 @@ work lands in five steps.
 | --- | --- |
 | Core modules contain platform code: the SQLite stores, `#if` blocks, direct clock and file calls. | The core has no platform conditionals. Every effect reaches it through a small interface (a *port*), passed in as a parameter. |
 | On Linux, Apple-only code dropped out of the build unnoticed: 96 of about 2,590 tests never compiled, and 17 labelled "sqlite" tested the in-memory store instead. | Real SQLite on Linux. A required suite that goes missing fails the run. |
-| Nearly every test of the vault session trusts a fake Keychain that is never compared with the real one. | One shared test suite (a *contract*) for each port a platform implements, run against every implementation of it. |
+| Nearly every test of the vault session trusted a fake Keychain that was never compared with the real one. | One shared test suite (a *contract*) for each port a platform implements, run against every implementation of it. |
 | No test builds the services the way the shipped app does. | One factory assembles them for the app, and a test runs it. |
 | CI ran no package tests on Linux, and jobs that need no Mac waited for one. | Two Linux jobs: package tests, and script tests with the audits. The Mac jobs are two: the package, and the apps. |
 | Mac runners are scarce, and are spent on changes they cannot say anything new about. | A first job leaves the Mac jobs out for a draft, a change to documents only, and a merge whose exact tree was already tested. When it cannot prove one of these, they run. |
@@ -34,7 +34,7 @@ work lands in five steps.
 | Core (the 13 existing portable modules) | Every decision: vault reads and writes, sync, sharing, auto-lock, password health | everything |
 | `WatchwordCommonServices` | Real services that run everywhere: SQLite stores, file sync, local files | apps, tests |
 | `WatchwordAppleServices` (was `WatchwordPlatform`) | Keychain, Face ID and Touch ID, CloudKit, iCloud Drive, networking, the Emergency Kit PDF | apps |
-| `WatchwordLinuxServices` | Stand-ins for Linux tests: a file-attribute policy that sets nothing and a test network transport; an emulated Keychain to come | tests only |
+| `WatchwordLinuxServices` | Stand-ins for Linux tests: a file-attribute policy that sets nothing, a test network transport and an emulated Keychain | tests only |
 
 **Rules for the core.**
 
@@ -93,7 +93,7 @@ Each step is its own pull request, built on the one before, except step 4, which
    contract runs, done; file attributes and the factory, done; staging, done; the network, done); move store decisions
    into the core (done); add the check that enforces the core's rules.
 5. In three parts: the stores' contracts and the tests of the primitives (done); the emulated Keychain and the
-   Keychain's contracts; the test of the app's assembly.
+   Keychain's contracts (done); the test of the app's assembly.
 
 ## Alternatives rejected
 

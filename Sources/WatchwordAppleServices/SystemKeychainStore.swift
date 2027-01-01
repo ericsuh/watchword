@@ -13,8 +13,10 @@
     /// locked, and is destroyed if the device passcode is removed.
     ///
     /// The Local Unlock Key additionally carries an access control of `biometryCurrentSet` (iOS) or `biometryCurrentSet
-    /// or companion` (macOS, F5.3: Touch ID or a paired Apple Watch). The OS releases it only after authenticating
-    /// against the enrolment that existed when it was stored, and invalidates it when that enrolment changes.
+    /// or companion` (macOS, F5.3: Touch ID or a paired companion device, such as an Apple Watch). The OS releases it
+    /// to a face or finger only under the enrolment that existed when it was stored, and to none once that enrolment
+    /// changes. The companion is a second way that the enrolment does not govern: after a change only the app's own
+    /// comparison refuses it (docs/02-architecture.md §10).
     public struct SystemKeychainStore: KeychainStore {
         public let service: String
         /// `nil` uses the app's default access group (the first in its entitlement).

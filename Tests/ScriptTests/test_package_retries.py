@@ -376,6 +376,7 @@ class PlatformOnlySuiteTests(PackageRetryTestCase):
 
     VERSION = "SecureMemoryTests.SQLiteVersionTests"
     KEYCHAIN = "WatchwordAppleServicesTests.SystemKeychainStoreTests"
+    CLOUD = "WatchwordAppleServicesTests.CloudKitTransportTests"
 
     def passing(self, cases, suites=None, location="linux"):
         return {"output": XCTEST_RAN + run_started("", tests=11)
@@ -446,20 +447,20 @@ class PlatformOnlySuiteTests(PackageRetryTestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_the_suite_that_may_skip_must_still_run_a_test(self):
-        """The real Keychain and the real CloudKit need a signed process, which `swift test` is not."""
-        skips = (self.KEYCHAIN, "roundTrip()", "skipped")
+        """The real CloudKit needs a signed process, which `swift test` is not."""
+        skips = (self.CLOUD, "realCloudKit()", "skipped")
         result = self.on_a_mac(skips)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assert_not_run(self.on_a_mac(skips, but=(self.KEYCHAIN,)), self.KEYCHAIN, "ran no test")
+        self.assert_not_run(self.on_a_mac(skips, but=(self.CLOUD,)), self.CLOUD, "ran no test")
 
     def test_only_a_named_test_may_skip(self):
-        cloud = "WatchwordAppleServicesTests.CloudKitTransportTests"
         other = "WatchwordAppleServicesTests.CoordinatedFileSyncTransportTests"
-        for suite, name in ((self.KEYCHAIN, "query()"), (cloud, "roundTrip()"), (other, "realCloudKit()")):
+        for suite, name in ((self.KEYCHAIN, "errorMapping()"), (self.CLOUD, "roundTrip()"), (other, "realCloudKit()")):
             with self.subTest(suite=suite, name=name):
-                result = self.on_a_mac((suite, name, "skipped"), (self.KEYCHAIN, "entitled()", "skipped"))
+                result = self.on_a_mac((suite, name, "skipped"), (self.CLOUD, "realCloudKit()", "skipped"))
                 self.assert_not_run(result, suite, f"skipped {name}")
-                self.assertNotIn("entitled()", result.stdout)
+                self.assertNotIn(f"{self.CLOUD}, which this platform requires (required-suites.txt), skipped realCloudKit()",
+                                 result.stdout)
 
     def test_each_platform_answers_for_its_own(self):
         result = self.on_linux()
@@ -765,9 +766,9 @@ class SkippedAdversarialTestTests(PackageRetryTestCase):
         self.assertNotIn("tampered()", result.stdout)
 
     def test_a_skipped_test_of_another_target_is_no_failure(self):
-        """The Keychain round trip is skipped wherever the test process is not signed, CI's runners included; a target
-        whose name merely starts as the security suite's does is another target."""
-        others = (("WatchwordAppleServicesTests.SystemKeychainStoreTests", "roundTrip()", "skipped"),
+        """The real CloudKit is skipped wherever the test process is not signed, CI's runners included; a target whose
+        name merely starts as the security suite's does is another target."""
+        others = (("WatchwordAppleServicesTests.CloudKitTransportTests", "realCloudKit()", "skipped"),
                   ("WatchwordAdversarialTestsSupport.Helpers", "roundTrip()", "skipped"))
         result = self.task(TEST_TASK, [self.passing_run(TRUNCATED + ("passed",), *others)])
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

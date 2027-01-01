@@ -29,6 +29,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import support  # noqa: E402
+import test_contract_runs  # noqa: E402
 import test_distribute  # noqa: E402
 import test_required_checks  # noqa: E402
 
@@ -298,8 +299,37 @@ class ResolvedPackagesTests(AppTaskTestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("::error::App tests failed: macOS", result.stdout)
 
+    def keychain(self, *lines, **environment):
+        """The signed run over a checkout that holds what its check reads, printing these lines among others."""
+        if not os.path.exists(self.path("Sources")):
+            shutil.copytree(os.path.join(support.ROOT, "Sources"), self.path("Sources"))
+            shutil.copytree(os.path.join(support.ROOT, "docs", "manual-tests"), self.path("docs", "manual-tests"))
+            for name in ("contract_runs.py", "contract-runs.txt"):
+                shutil.copy(os.path.join(os.path.dirname(TASKS), "test", name), self.path("mise-tasks", "test", name))
+        output = self.write("output.txt", "Testing started\n" + "".join(lines) + "** TEST SUCCEEDED **\n")
+        return self.task("test-keychain", usage_team="ABCDE12345", STUB_OUTPUT=output, TMPDIR=self.scratch, **environment)
+
+    def test_the_keychain_run_must_show_that_the_contract_ran(self):
+        """xcodebuild passes a scheme whose bundle holds no test, or whose tests printed nothing it showed."""
+        whole = test_contract_runs.printed("keychain-host").splitlines(keepends=True)
+        self.assertEqual(whole[0], "contract-ran: KeychainStore SystemKeychainStore\n")
+        result = self.keychain(*whole)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("** TEST SUCCEEDED **", result.stdout)
+        self.assertIn("Every contract run keychain-host requires ran (1; obligations declared: 6).", result.stdout)
+        result = self.keychain(*whole[1:])
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("KeychainStoreContract did not run over SystemKeychainStore, which `keychain-host:` requires",
+                      result.stdout)
+        result = self.keychain(*whole[:-1])
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("no run declared this, which is listed: " + whole[-1].strip(), result.stdout)
+        result = self.keychain(*whole, STUB_EXIT="65")
+        self.assertEqual(result.returncode, 65, result.stdout + result.stderr)
+        self.assertEqual([name for name in os.listdir(self.scratch) if name.startswith("watchword-keychain")], [])
+
     def test_the_keychain_run_is_held_to_the_same_commits(self):
-        result = self.task("test-keychain", usage_team="ABCDE12345")
+        result = self.keychain(test_contract_runs.printed("keychain-host"))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.actions(), ["-resolvePackageDependencies", "test"])
         self.write("stub.log", "")

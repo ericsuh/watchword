@@ -486,77 +486,34 @@ struct DeviceRegistrySessionTests {
     }
 }
 
+/// What the software store keeps beyond the port's contract (`DeviceKeyStoreContractTests`).
 @Suite("Device key store (software)")
 struct KeychainDeviceKeyStoreTests {
     static let accountID = UUID(uuidString: "AC000000-0000-4000-8000-0000000000AC")!
     static let deviceID = Fleet.deviceID(1)
 
-    @Test("the software key is made once, kept in the Keychain for its device, signs, and is destroyed on request")
-    func lifecycle() async throws {
+    @Test("the key is an Ed25519 seed beside its device's ID, in one Keychain item that goes with it")
+    func oneItem() async throws {
         let keychain = FakeKeychain()
         let store = KeychainDeviceKeyStore(keychain: keychain, random: SeededGenerator(seed: 5))
-        #expect(try await store.publicKey(accountID: Self.accountID, deviceID: Self.deviceID) == nil)
-        await #expect(throws: DeviceKeyError.keyMissing) {
-            try await store.sign([1, 2, 3], accountID: Self.accountID, deviceID: Self.deviceID)
-        }
-
         let key = try await store.create(accountID: Self.accountID, deviceID: Self.deviceID)
         #expect(key.algorithm == .ed25519)
-        #expect(try await store.publicKey(accountID: Self.accountID, deviceID: Self.deviceID) == key)
+        #expect(await keychain.snapshot.keys.elementsEqual([.deviceSigningKey(accountID: Self.accountID)]))
         #expect(await keychain.raw(.deviceSigningKey(accountID: Self.accountID))?.count == 16 + 32)
-
-        let message = Array("a segment".utf8)
-        let signature = try await store.sign(
-            DeviceSignatures.signedBytes(domain: .logSegment, deviceID: Self.deviceID, message: message),
-            accountID: Self.accountID, deviceID: Self.deviceID)
-        try DeviceSignatures.verify(
-            signature, for: message, domain: .logSegment, deviceID: Self.deviceID, key: key)
-        // A second store over the same Keychain is the same device after a relaunch.
-        let relaunched = KeychainDeviceKeyStore(keychain: keychain)
-        #expect(try await relaunched.publicKey(accountID: Self.accountID, deviceID: Self.deviceID) == key)
-
         try await store.delete(accountID: Self.accountID)
-        #expect(try await store.publicKey(accountID: Self.accountID, deviceID: Self.deviceID) == nil)
         #expect(await keychain.isEmpty)
     }
 
-    @Test("the fake keeps the port's contract: one key per account, for one device, gone when forgotten")
-    func fake() async throws {
-        let store = FakeDeviceKeyStore(seed: 9)
+    @Test("a malformed item is no key, and making one replaces it")
+    func malformed() async throws {
+        let keychain = FakeKeychain()
+        let store = KeychainDeviceKeyStore(keychain: keychain, random: SeededGenerator(seed: 5))
+        await keychain.overwrite(.deviceSigningKey(accountID: Self.accountID), with: [1, 2, 3])
         #expect(try await store.publicKey(accountID: Self.accountID, deviceID: Self.deviceID) == nil)
-        let key = try await store.create(accountID: Self.accountID, deviceID: Self.deviceID)
-        #expect(try await store.publicKey(accountID: Self.accountID, deviceID: Self.deviceID) == key)
-        #expect(try await store.publicKey(accountID: Self.accountID, deviceID: Fleet.deviceID(2)) == nil)
-        let message = Array("an entry".utf8)
-        let signature = try await store.sign(
-            DeviceSignatures.signedBytes(domain: .deviceRegistry, deviceID: Self.deviceID, message: message),
-            accountID: Self.accountID, deviceID: Self.deviceID)
-        try DeviceSignatures.verify(
-            signature, for: message, domain: .deviceRegistry, deviceID: Self.deviceID, key: key)
-        #expect(await store.signatures == 1)
-        await store.forget(accountID: Self.accountID)
         await #expect(throws: DeviceKeyError.keyMissing) {
             try await store.sign([1], accountID: Self.accountID, deviceID: Self.deviceID)
         }
-        #expect(await store.isEmpty())
-    }
-
-    @Test("a key stored for one device ID is not another device's, and a malformed item is no key")
-    func boundToItsDevice() async throws {
-        let keychain = FakeKeychain()
-        let store = KeychainDeviceKeyStore(keychain: keychain, random: SeededGenerator(seed: 5))
-        _ = try await store.create(accountID: Self.accountID, deviceID: Self.deviceID)
-        let other = Fleet.deviceID(2)
-        #expect(try await store.publicKey(accountID: Self.accountID, deviceID: other) == nil)
-        await #expect(throws: DeviceKeyError.keyMissing) {
-            try await store.sign([1], accountID: Self.accountID, deviceID: other)
-        }
-        await keychain.overwrite(.deviceSigningKey(accountID: Self.accountID), with: [1, 2, 3])
-        #expect(try await store.publicKey(accountID: Self.accountID, deviceID: Self.deviceID) == nil)
-        // Creating again replaces it: one key per installation.
-        let first = try await store.create(accountID: Self.accountID, deviceID: Self.deviceID)
-        let second = try await store.create(accountID: Self.accountID, deviceID: Self.deviceID)
-        #expect(first != second)
-        #expect(try await store.publicKey(accountID: Self.accountID, deviceID: Self.deviceID) == second)
+        let key = try await store.create(accountID: Self.accountID, deviceID: Self.deviceID)
+        #expect(try await store.publicKey(accountID: Self.accountID, deviceID: Self.deviceID) == key)
     }
 }

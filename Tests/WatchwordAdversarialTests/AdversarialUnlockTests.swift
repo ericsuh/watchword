@@ -3,6 +3,7 @@ import SecureMemory
 import Testing
 import WatchwordCrypto
 import WatchwordEnvelope
+import WatchwordLinuxServices
 import WatchwordModel
 import WatchwordStore
 import WatchwordTestSupport
@@ -22,8 +23,12 @@ import WatchwordTestSupport
 ///   is wound back; a lock must actually zeroise keys, and must win against an unlock already in flight.
 @Suite("Adversarial: unlock and quick unlock", .tags(.adversarial))
 struct AdversarialUnlockTests {
-    static func enrolled() async throws -> (TestVault, EmergencyKit) {
-        let vault = TestVault()
+    /// - Parameter invalidatedKey: What the device does with the Local Unlock Key at a change of enrolment. A test that
+    ///   changes one runs over every answer (docs/04-test-plan.md §2).
+    static func enrolled(
+        _ invalidatedKey: EmulatedDevice.InvalidatedKey = .keptAndRefused
+    ) async throws -> (TestVault, EmergencyKit) {
+        let vault = TestVault(keychain: FakeKeychain(on: EmulatedDevice(invalidatedKey: invalidatedKey)))
         let kit = try await vault.createAccount()
         try await vault.session.enableQuickUnlock(password: TestVault.password)
         await vault.session.lock()
@@ -38,14 +43,19 @@ struct AdversarialUnlockTests {
     /// them may unlock, and no key material may appear in the session.
     @Test(
         "a gate that says yes is not enough: without the Keychain releasing the key, nothing unlocks",
-        arguments: zip(
-            [FakeKeychain.BiometricOutcome.fail, .cancel, .invalidated],
-            [
-                "\(VaultError.biometricAuthenticationFailed)", "\(KeychainError.userCancelled)",
-                "\(VaultError.quickUnlockRefused(.enrolmentChanged))",
-            ]))
-    func gateAloneNeverUnlocks(_ outcome: FakeKeychain.BiometricOutcome, _ expected: String) async throws {
-        let (vault, _) = try await Self.enrolled()
+        arguments: [
+            (
+                FakeKeychain.BiometricOutcome.fail, EmulatedDevice.InvalidatedKey.gone,
+                "\(VaultError.biometricAuthenticationFailed)"
+            ),
+            (.cancel, .gone, "\(KeychainError.userCancelled)"),
+            (.invalidated, .gone, "\(VaultError.quickUnlockRefused(.enrolmentChanged))"),
+            (.invalidated, .keptAndRefused, "\(VaultError.biometricAuthenticationFailed)"),
+        ])
+    func gateAloneNeverUnlocks(
+        _ outcome: FakeKeychain.BiometricOutcome, _ invalidatedKey: EmulatedDevice.InvalidatedKey, _ expected: String
+    ) async throws {
+        let (vault, _) = try await Self.enrolled(invalidatedKey)
         #expect(try await vault.session.status().quickUnlock == .allowed)
         await vault.keychain.script(outcome)
         let error = await #expect(throws: (any Error).self) { try await vault.session.quickUnlock() }
@@ -189,9 +199,13 @@ struct AdversarialUnlockTests {
 
     /// Threat: an enrolment outliving the conditions it was granted under. Each F5.4 trigger — interval expiry, an
     /// app update, a biometric re-enrolment (someone adds their own face), a clock wound back to stay inside the
-    /// interval — must refuse *before* any biometric prompt, and must destroy the Local Unlock Key.
-    @Test("each expiry reason refuses before prompting and destroys the key")
-    func expiryReasons() async throws {
+    /// interval — must refuse *before* any biometric prompt, and the session must destroy the Local Unlock Key itself,
+    /// whether or not the OS has taken it away. Only a changed enrolment is final; after the others the password enrols
+    /// again, from the state.
+    @Test(
+        "each expiry reason refuses before prompting and destroys the key",
+        arguments: EmulatedDevice.InvalidatedKey.allCases)
+    func expiryReasons(_ invalidatedKey: EmulatedDevice.InvalidatedKey) async throws {
         let cases: [(String, (TestVault) async -> TestVault, QuickUnlockRefusal)] = [
             (
                 "interval",
@@ -222,29 +236,125 @@ struct AdversarialUnlockTests {
                     return vault
                 }, .clockMovedBackwards
             ),
+            (
+                "password changed, and no new key could be stored",
+                { vault in
+                    await #expect(throws: Never.self) {
+                        try await vault.session.unlock(password: TestVault.password)
+                        let accountID = try #require(await vault.session.account?.accountID)
+                        await vault.keychain.refuseStores(of: [.quickUnlockKey(accountID: accountID)])
+                        try await vault.session.changePassword(
+                            current: TestVault.password, new: "a different long password")
+                    }
+                    await vault.keychain.refuseStores(of: [])
+                    await vault.session.lock()
+                    return vault
+                }, .credentialsChanged
+            ),
         ]
         for (name, change, reason) in cases {
-            let (vault, kit) = try await Self.enrolled()
+            let (vault, kit) = try await Self.enrolled(invalidatedKey)
             let changed = await change(vault)
+            await vault.keychain.forgetChanges()
             await #expect(throws: VaultError.quickUnlockRefused(reason), "\(name)") {
                 try await changed.session.quickUnlock()
             }
             #expect(await vault.keychain.biometricPrompts == 0, "\(name): no prompt")
+            #expect(await vault.keychain.hasDeleted(.quickUnlockKey(accountID: kit.accountID)), "\(name)")
             #expect(!(await vault.keychain.contains(.quickUnlockKey(accountID: kit.accountID))), "\(name)")
+            let forgotten = await vault.keychain.hasDeleted(.quickUnlockState(accountID: kit.accountID))
+            #expect(forgotten == (reason == .enrolmentChanged), "\(name)")
             #expect(try await changed.session.state() == .locked, "\(name)")
         }
     }
 
-    /// Threat: the OS invalidated the item after a biometric enrolment change (`biometryCurrentSet`) but the policy
-    /// inputs have not caught up yet. A missing key is final: quick unlock is forgotten, not retried.
-    @Test("an item the OS invalidated forgets quick unlock entirely")
-    func invalidatedByOS() async throws {
-        let (vault, kit) = try await Self.enrolled()
-        await vault.keychain.invalidateBiometricItems()
-        await #expect(throws: VaultError.quickUnlockRefused(.enrolmentChanged)) {
-            try await vault.session.quickUnlock()
+    /// Threat: as "re-enrolment" above, met by the password before anybody tried biometrics. The person whose finger
+    /// was added must not get quick unlock renewed for them by the owner's own password, and the key is destroyed by
+    /// the session, not left to the OS.
+    @Test(
+        "the password after a changed enrolment forgets quick unlock and destroys its key",
+        arguments: EmulatedDevice.InvalidatedKey.allCases)
+    func passwordAfterAChangedEnrolment(_ invalidatedKey: EmulatedDevice.InvalidatedKey) async throws {
+        let (vault, kit) = try await Self.enrolled(invalidatedKey)
+        await vault.biometrics.set(.enrolled(domainState: [9, 9, 9]))
+        await vault.keychain.forgetChanges()
+        try await vault.session.unlock(password: TestVault.password)
+        #expect(await vault.keychain.hasDeleted(.quickUnlockKey(accountID: kit.accountID)))
+        #expect(await vault.keychain.hasDeleted(.quickUnlockState(accountID: kit.accountID)))
+        #expect(!(await vault.keychain.contains(.quickUnlockKey(accountID: kit.accountID))))
+        #expect(try await vault.session.status().quickUnlock == nil)
+    }
+
+    /// Threat: the OS invalidated the item after a biometric enrolment change (`biometryCurrentSet`) but the policy's
+    /// inputs say nothing of it. Either they have not caught up, or someone who knows the device's passcode enrolled a
+    /// finger of their own while the owner was away and removed it again: they are then what they were. Nothing opens
+    /// by quick unlock again under the key of before, whichever way the Keychain refuses it (`InvalidatedKey`). One
+    /// that is not there is a changed enrolment: key and state are deleted, and quick unlock is the owner's to turn on.
+    /// One that is refused looks like a face not recognised: it counts as such, the third destroys the key, and the
+    /// password, which was open to the person all along, enrols the owner again.
+    @Test(
+        "a key the OS invalidated unlocks nothing, and ends with the password",
+        arguments: EmulatedDevice.InvalidatedKey.allCases, [true, false])
+    func invalidatedByOS(_ invalidatedKey: EmulatedDevice.InvalidatedKey, enrolmentPutBack: Bool) async throws {
+        let (vault, kit) = try await Self.enrolled(invalidatedKey)
+        let key = KeychainItem.quickUnlockKey(accountID: kit.accountID)
+        let state = KeychainItem.quickUnlockState(accountID: kit.accountID)
+        let old = await vault.keychain.raw(key)
+        if enrolmentPutBack {
+            let enrolled = await vault.biometrics.enrolment()
+            await vault.biometrics.set(.enrolled(domainState: [9, 9, 9]))
+            await vault.biometrics.set(enrolled)
+        } else {
+            await vault.keychain.invalidateBiometricItems()
         }
-        #expect(!(await vault.keychain.contains(.quickUnlockState(accountID: kit.accountID))))
+        await vault.keychain.forgetChanges()
+        #expect(try await vault.session.status().quickUnlock == .allowed, "the policy has nothing to refuse by")
+        switch invalidatedKey {
+        case .gone:
+            await #expect(throws: VaultError.quickUnlockRefused(.enrolmentChanged)) {
+                try await vault.session.quickUnlock()
+            }
+            #expect(await vault.keychain.hasDeleted(key))
+            #expect(await vault.keychain.hasDeleted(state))
+            await #expect(throws: VaultError.quickUnlockRefused(.notEnabled)) { try await vault.session.quickUnlock() }
+        case .keptAndRefused:
+            for attempt in 1...3 {
+                #expect(await !vault.keychain.hasDeleted(key), "before attempt \(attempt)")
+                await #expect(throws: VaultError.biometricAuthenticationFailed) {
+                    try await vault.session.quickUnlock()
+                }
+            }
+            #expect(await vault.keychain.hasDeleted(key))
+            #expect(await !vault.keychain.hasDeleted(state))
+            await #expect(throws: VaultError.quickUnlockRefused(.tooManyFailedAttempts)) {
+                try await vault.session.quickUnlock()
+            }
+        }
+        #expect(!(await vault.keychain.contains(key)))
+        #expect(try await vault.session.state() == .locked)
+        #expect(await vault.session.keys == nil)
+
+        try await vault.session.unlock(password: TestVault.password)
+        #expect(try await (vault.session.status().quickUnlock != nil) == (invalidatedKey == .keptAndRefused))
+        #expect(await vault.keychain.raw(key) != old)
+        guard invalidatedKey == .keptAndRefused else { return }
+        await vault.session.lock()
+        try await vault.session.quickUnlock()
+    }
+
+    /// Threat: as above, and the person types the password after the first refusal, before anything was deleted. The
+    /// key that was refused is replaced, never kept beside a state that would let it be tried again.
+    @Test("the password replaces a key the Keychain keeps and refuses, at once")
+    func passwordReplacesARefusedKey() async throws {
+        let (vault, kit) = try await Self.enrolled(.keptAndRefused)
+        let key = KeychainItem.quickUnlockKey(accountID: kit.accountID)
+        let old = try #require(await vault.keychain.raw(key))
+        await vault.keychain.invalidateBiometricItems()
+        await #expect(throws: VaultError.biometricAuthenticationFailed) { try await vault.session.quickUnlock() }
+        try await vault.session.unlock(password: TestVault.password)
+        #expect(try #require(await vault.keychain.raw(key)) != old)
+        await vault.session.lock()
+        try await vault.session.quickUnlock()
     }
 
     /// Threat: replay of a quick-unlock enrolment from before a password change — someone who learned the old
