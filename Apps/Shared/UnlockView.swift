@@ -15,6 +15,8 @@ private struct UnlockFields: View {
     @Environment(AppModel.self) private var model
     @Bindable var unlocking: UnlockModel
     @FocusState private var focus: Entry?
+    /// The box that takes the focus once it is there.
+    @State private var wanted: Entry?
 
     private enum Entry: Hashable { case password, secretKey }
 
@@ -28,7 +30,7 @@ private struct UnlockFields: View {
         }
         .onAppear { focus = .password }
         .onChange(of: unlocking.needsSecretKey) { _, needed in
-            if needed { focus = .secretKey }
+            if needed { wanted = .secretKey }
         }
         // The model is the app's, one for every window: the vault is locked or open for all of them, and what is typed
         // is in one place for everything that drops it. So a window that closes also drops what another was given.
@@ -79,7 +81,7 @@ private struct UnlockFields: View {
                         // Always this field, whose text no other keyboard than the system's is given
                         // (docs/02-architecture.md §10): shown, the key stands below it.
                         SecureField("Secret Key", text: $unlocking.secretKey)
-                            .focused($focus, equals: .secretKey)
+                            .modifier(TakesFocus(box: .secretKey, focus: $focus, wanted: $wanted))
                             .onSubmit(unlock)
                             .textFieldStyle(.roundedBorder)
                             .accessibilityIdentifier(AccessibilityID.Unlock.secretKey)
