@@ -20,7 +20,7 @@ final class ItemEditorTests: XCTestCase {
         // A site and one that looks like it: saved only on the answer to a question.
         app.enter("citylibrary.org, cityl1brary.org", into: "edit.host", at: .either)
         app.enter("pat", into: "edit.username", at: .either)
-        app.addField("One-time code", as: "totp")
+        app.addField("One-time code", as: "totp", focusing: app.secureTextFields[AccessibilityID.Edit.value("totp.0")])
         app.enter("JBSW Y3DP EHPK 3PXP", into: AccessibilityID.Edit.value("totp.0"), as: .secureTextField, at: .below)
         // Return adds the tag, and does not press Save: `enter` ends with it on iOS only.
         #if os(iOS)
@@ -153,10 +153,15 @@ extension XCUIApplication {
         XCTAssertTrue(save.disappears(within: 10), "the editor is still open")
     }
 
-    /// Adds a field from the editor's menu, and waits for its row.
-    func addField(_ name: String, as kind: String) {
+    /// Adds a field from the editor's menu, and waits for its row. `box`, its value's, then has the focus without a tap;
+    /// that is asked first, since looking for the row can scroll, which ends the typing on iOS.
+    func addField(_ name: String, as kind: String, focusing box: XCUIElement? = nil) {
         reveal(AccessibilityID.Edit.addField, at: .below).click()
         chooseFromMenu(name)
+        if let box {
+            XCTAssertTrue(
+                box.firstMatch.takesFocus(within: 10), "a new field left the focus elsewhere: \(debugDescription)")
+        }
         reveal(AccessibilityID.Edit.label(kind + ".0"), as: .textField, at: .either)
     }
 
@@ -188,14 +193,5 @@ extension XCUIApplication {
         let field = reveal(identifier, as: .textView, at: .below)
         field.click()
         field.enterText(text)
-    }
-}
-
-extension XCUIElement {
-    /// Whether the field gets the keyboard focus by itself: nothing is tapped.
-    fileprivate func takesFocus(within timeout: TimeInterval) -> Bool {
-        let focused = XCTNSPredicateExpectation(
-            predicate: NSPredicate(format: "hasKeyboardFocus == true"), object: self)
-        return XCTWaiter().wait(for: [focused], timeout: timeout) == .completed
     }
 }

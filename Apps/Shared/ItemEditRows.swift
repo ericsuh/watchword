@@ -64,23 +64,6 @@ private enum EditorBox: Hashable {
     case value(EditorRow.ID)
 }
 
-private struct TakesFocus: ViewModifier {
-    let box: EditorBox
-    let focus: FocusState<EditorBox?>.Binding
-    @Binding var wanted: EditorBox?
-
-    func body(content: Content) -> some View {
-        content
-            .focused(focus, equals: box)
-            // Asked for by the box itself: before it is on the screen the focus has nowhere to go.
-            .onChange(of: wanted, initial: true) {
-                guard wanted == box else { return }
-                wanted = nil
-                focus.wrappedValue = box
-            }
-    }
-}
-
 /// The question before a field is taken out, by its name (`ItemEditorModel.remove`). On the form and not on the row: a
 /// row scrolled away takes its dialog with it.
 struct FieldRemovalDialog: ViewModifier {
