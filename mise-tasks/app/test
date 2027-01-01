@@ -39,6 +39,9 @@
 # pause. It never decides the run's status nor writes to <results>/iOS.log, but in a pause of 60 s or more it runs
 # `sample`, which can slow the tests for up to 240 s, past the end of the pause too.
 #
+# A switch a UI test had to touch a second time (issue #34) is a "Switch touched twice" warning, passed or not: read from
+# <results>/<platform>.log, so not without --results where nothing is retried.
+#
 # Every UI test keeps a margin under its execution-time allowance (docs/04-test-plan.md §5.2): its typical duration on
 # the slowest CI leg at most a third of it. A test near its allowance is split or made to do less, and the allowance
 # (600 s, which is also the ceiling a test may set) is never raised to make room.
@@ -139,6 +142,7 @@ run_tests() { # run_tests <action> <scheme> <destination> <result bundle name> <
     # The whole output beside the bundle too, for app:diagnose (the tests' STEP lines are in it) and flaky-tests.py.
     xcodebuild "$action" "${args[@]}" "${package_arguments[@]}" "$@" 2>&1 | tee "$results/$name.log" || status=$?
     stop_recorder
+    warn_of_second_touches "$name"
   else
     xcodebuild "$action" "${args[@]}" "${package_arguments[@]}" "$@" || status=$?
   fi
@@ -149,6 +153,18 @@ run_tests() { # run_tests <action> <scheme> <destination> <result bundle name> <
   # said to be one in a plain line, not called a flaky-test problem; a run that passed must still be read.
   if [ "$retrying" = true ]; then report_flaky "$name" "$status" || status=1; fi
   return "$status"
+}
+
+# warn_of_second_touches <name>: a UI test touched a switch again because the app had not acted on the first touch
+# (`toggleOn`; issue #34, docs/04-test-plan.md §5). It goes round a fault that is not explained, so that it is seen
+# although the test passed. Only the count is printed here: the log's own lines name the switches.
+warn_of_second_touches() {
+  local count
+  count=$(grep -a -c 'UI-test note: .* touched once more (issue #34)' "$results/$1.log") || true
+  if [ "${count:-0}" -gt 0 ]; then
+    echo "::warning title=Switch touched twice::$1: $count time(s) a switch still read off ten seconds after a touch," \
+      "so the test went to touch it again (issue #34). Search this log for \"touched once more\"."
+  fi
 }
 
 # save_test_tree <name>: the bundle's test tree as xcresulttool prints it, unaltered, in <results>/<name>.tests.json,

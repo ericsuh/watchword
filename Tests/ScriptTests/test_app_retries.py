@@ -303,6 +303,19 @@ class AppTestRetryTests(AppTaskTestCase):
         self.assertIn("macOS: no test passed only on retry (read from the result bundle and xcodebuild's output)",
                       result.stdout)
 
+    def test_a_switch_touched_twice_is_a_warning_although_the_run_passed(self):
+        """`toggleOn` goes round issue #34; the fault must stay visible. The note is the Swift source's own."""
+        with open(os.path.join(support.ROOT, "Apps/UITests/Shared/OnboardingAndUnlockTests.swift"),
+                  encoding="utf-8") as handle:
+            (note,) = re.findall(r'print\("(UI-test note: .*touched once more.*)"\)', handle.read())
+        note = note.replace("\\(identifier)", "kit.confirmSaved")
+        self.assertNotIn("\\(", note)
+        self.write("output.txt", CONSISTENT_LOG + f"{note}\n{note}\n")
+        result = self.run_tests(tests=tree(case("testCreate()"), case("testWrongPassword()", "Failed", "Failed")))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("::warning title=Switch touched twice::macOS: 2 time(s)", result.stdout)
+        self.assertEqual(self.flaky_file(), "")
+
     def test_an_earlier_run_s_list_does_not_survive(self):
         self.write(os.path.join("TestResults", "flaky-tests.txt"), "macOS: SomethingOld/testOld()\n")
         self.write("output.txt", CONSISTENT_LOG)
