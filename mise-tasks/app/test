@@ -230,7 +230,18 @@ if [ "$platform" = ios ] || [ "$platform" = all ]; then
       xcrun simctl spawn "$udid" defaults write com.apple.Accessibility "$key" -bool true \
         || echo "::warning::Could not set $key in the simulator: XCTest will switch accessibility on itself."
     done
+    # A proof, not for main. The load of the CI jobs that froze, on purpose: nine busy loops on the runner's three
+    # cores, once a round is done (before that, they kept the tests from ever starting).
+    ( trap 'kill $(jobs -pr) 2> /dev/null; exit 0' TERM
+      began=$SECONDS
+      until grep -a -q '^PROBE ' "$results/iOS.log" 2> /dev/null || [ $((SECONDS - began)) -gt 2400 ]; do sleep 1; done
+      echo "LOAD begins $((SECONDS - began)) s after the simulator was ready"
+      for _ in 1 2 3 4 5 6 7 8 9; do yes > /dev/null & done
+      while [ $((SECONDS - began)) -lt 2400 ]; do sleep 5; done
+      echo "LOAD ends the tests"; pkill -INT -x xcodebuild || true
+      wait ) & load=$!
     run_tests test-without-building Watchword-iOS "$destination" iOS "${ios_signing[@]}" || failed="$failed iOS"
+    kill "$load" || true; pkill -x yes || true
   else
     failed="$failed iOS(build)"
   fi
