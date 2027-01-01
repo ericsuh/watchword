@@ -248,6 +248,7 @@ if [ "$platform" = ios ] || [ "$platform" = all ]; then
     grep -E '^(NAME|WRAP)' /tmp/watchword-animations.txt | sort -u | cut -c1-300 | head -800 || true
     sed -nE '/^STUCK( held)?$/,/^STUCKEND$/p' /tmp/watchword-animations.txt | cut -c1-1200 | head -6000 || true
     echo "ANIMATIONEND"
+    echo "EXPERIMENTS"; grep -E '^(EXPERIMENT|ORPHAN)' /tmp/watchword-animations.txt | cut -c1-260 | head -4000 || true; echo "EXPERIMENTSEND"
     echo "LOOKS"; grep '^LOOK' /tmp/watchword-animations.txt | cut -d' ' -f2,4,6,10,12,14 | head -20000 || true; echo "LOOKSEND"
   else
     failed="$failed iOS(build)"

@@ -47,6 +47,31 @@ static void record(char kind) {
     os_unfair_lock_unlock(&eventLock);
 }
 
+static int inProgress(void) {
+    Class notifier = NSClassFromString(@"XCTAnimationsIdleNotifier");
+    SEL selector = NSSelectorFromString(@"isAnimationInProgress");
+    if (!notifier || !class_getClassMethod(notifier, selector)) return -1;
+    return ((BOOL (*)(id, SEL))objc_msgSend)(notifier, selector);
+}
+
+/// An end that XCTest was told of while it counted no animation, which it can only ignore: who told it, and the next
+/// events, because a start that comes after its own end is never ended again.
+static _Atomic int follow;
+static void odd(char kind, int before) {
+    if (kind == '-' && before == 0) {
+        void *frames[10];
+        int depth = backtrace(frames, 10);
+        char **symbols = backtrace_symbols(frames, depth);
+        say(@"ORPHAN %.3f main %d", CACurrentMediaTime(), [NSThread isMainThread]);
+        for (int frame = 2; symbols && frame < depth; frame++) say(@"ORPHAN   FRAME %s", symbols[frame]);
+        free(symbols);
+        follow = 8;
+    } else if (follow > 0) {
+        follow--;
+        say(@"ORPHAN then %.3f %c inProgress %d main %d", CACurrentMediaTime(), kind, before, [NSThread isMainThread]);
+    }
+}
+
 /// '+' an animation started, '-' one stopped, '!' XCTest took the app for idle, '?' it asked to be told.
 static BOOL wrap(Class type, NSString *name, char kind, BOOL takesOne) {
     SEL selector = NSSelectorFromString(name);
@@ -56,7 +81,7 @@ static BOOL wrap(Class type, NSString *name, char kind, BOOL takesOne) {
     say(@"WRAP %@ %s", name, method_getTypeEncoding(method));
     id block = takesOne
         ? (id)^(id receiver, id argument) { record(kind); ((void (*)(id, SEL, id))before)(receiver, selector, argument); }
-        : (id)^(id receiver) { record(kind); ((void (*)(id, SEL))before)(receiver, selector); };
+        : (id)^(id receiver) { odd(kind, inProgress()); record(kind); ((void (*)(id, SEL))before)(receiver, selector); };
     method_setImplementation(method, imp_implementationWithBlock(block));
     return YES;
 }
@@ -76,13 +101,21 @@ static void install(int tries) {
     wrap(meta, @"addAnimationIdleHandler:", '?', YES);
     installedAt = CACurrentMediaTime();
     say(@"WRAP done");
-}
-
-static int inProgress(void) {
-    Class notifier = NSClassFromString(@"XCTAnimationsIdleNotifier");
-    SEL selector = NSSelectorFromString(@"isAnimationInProgress");
-    if (!notifier || !class_getClassMethod(notifier, selector)) return -1;
-    return ((BOOL (*)(id, SEL))objc_msgSend)(notifier, selector);
+    NSDictionary<NSString *, NSString *> *environment = NSProcessInfo.processInfo.environment;
+    // The two experiments. One start that nothing will ever end, 40 s in, and its end 200 s later: does each wait in
+    // between take XCTest's whole minute? And an app that animates nothing: does XCTest still count anything?
+    if (environment[@"WATCHWORD_PROBE_LOSE_AN_END"]) {
+        SEL start = NSSelectorFromString(@"animationDidStart"), stop = NSSelectorFromString(@"animationDidStop");
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 40 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+            ((void (*)(id, SEL))objc_msgSend)(notifier, start);
+            say(@"EXPERIMENT start inProgress %d", inProgress());
+        });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 240 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+            ((void (*)(id, SEL))objc_msgSend)(notifier, stop);
+            say(@"EXPERIMENT end inProgress %d", inProgress());
+        });
+    }
+    if (environment[@"WATCHWORD_PROBE_STILL"]) { [UIView setAnimationsEnabled:NO]; say(@"EXPERIMENT still"); }
 }
 
 static void history(void) {
