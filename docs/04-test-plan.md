@@ -297,18 +297,32 @@ with password re-entry, import of 1PUX/CSV fixtures.
     lines. So every test takes the step through `confirmEmergencyKit`, which reveals the switch and then Continue, and
     scrolls whichever key it gets. A repeated run is too short to show the fix by not failing; its log shows it: on an
     iPhone 17, a swipe between finding `kit.secretKey` and every tap on `kit.continue`.
-  - **A switch is turned on by one touch, and never touched again** (`toggleOn`). A touch the app has not acted on yet
-    looks like one it dropped, so a second touch may undo the first. The helper used to tap, wait two seconds and tap
-    again, up to three times. Run 51904447451 took all three and the switch was off at the end; reading
-    its value there took about 1 to 11 s, and the log cannot say which taps were dropped and which came late. So on iOS
-    it waits until the switch and the keyboard stand still, holds one press for 0.3 s, waits up to ten seconds for the
-    value and looks once more; on macOS it is one click. If the switch is still off, the test fails with the element
-    tree.
+  - **A switch is touched once, and once more only where the test would otherwise fail** (`toggleOn`). This goes round
+    issue #34 and does not fix it. A touch the app has not acted on yet looks like one it dropped, so a second touch may
+    undo the first. The helper used to tap, wait two seconds and tap again, up to three times. Run 51904447451 took all
+    three, each more than ten seconds after the one before, and the switch was off at the end; reading its value there
+    took about 1 to 11 s, and the log cannot say which taps were dropped and which came late.
+    So on iOS it waits until the switch and the keyboard stand still, holds one press for 0.3 s, waits up to ten seconds
+    for the value and looks again. If that says off, it presses once more, unless the switch has come on by the time it
+    stands still, and waits again. No wait proves that the first press will not still arrive. If it does, the two
+    normally leave the switch off and the test fails, as it would have without the second. On macOS it is one click. A
+    switch that is still off fails the test with the element tree.
     Why held: issue #34 measured the first touch on the Emergency Kit's switch. 9 taps in 66 were dropped (they began
     and ended on the switch and nothing acted on them), and no press of 0.3 s or longer in 74. The import's switches
     are the same kind of control and were not measured.
+    Why a second press: a held press was dropped too, in CI run 53064387528, the one such in 880 found in the logs at
+    hand. The switch and the keyboard were at rest. The first look at the value came 3.4 s after the press where 2.3 s is
+    usual; that one and the next three were answered in under 0.2 s each, and the switch still read off at least 15 s
+    after the press. Whether the short pause has to do with it is not known.
+    A slide was tried in place of the second press, because one that only ever turns a switch on could be repeated
+    freely. In the simulator it does not: 168 slides towards on, made on a switch that was on, all turned it off
+    (mac-run 53071909905).
+    **Every second press is a warning** of `app:test` ("Switch touched twice") and a line of the log naming the switch.
+    More than a rare one is a reason to look at the app again.
     **What this hides:** in those runs 3 presses in 26 of about 0.11 s, as short as some people's taps, were dropped
-    too (none in 16 at 0.15 s), and a held press cannot show that. Whether a finger on a device meets it is not known:
+    too (none in 16 at 0.15 s), and a held press cannot show that. A second press also hides an app that ignores a full
+    press once, and one that takes the press and then loses it, as a view built again with its state reset would: the
+    warning cannot tell these from a touch iOS dropped. Whether a finger on a device meets any of this is not known:
     issue #34 stays open for it, as a possible defect of the app.
   - **The app does not copy the system log to its standard error.** Launched by xcodebuild, it otherwise does, which
     is what the environment variable `OS_ACTIVITY_DT_MODE` turns on, and for every element a query visits XCTest logs

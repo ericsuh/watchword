@@ -122,23 +122,57 @@ extension XCUIElement {
         enterText(text)
     }
 
-    /// Turns a SwiftUI `Toggle` on, with one touch, and waits until it reads on. A switch already on is left alone.
+    /// Turns a SwiftUI `Toggle` on and waits until it reads on. A switch already on is left alone.
     ///
     /// On iOS the element spans the whole form row and a touch on its centre does nothing: the control is the switch
     /// inside it, at the trailing edge. It is touched once it and the keyboard are at rest, by a press held for
-    /// `switchPress`, never a tap: iOS has been seen to drop a tap on a switch (issue #34; docs/04-test-plan.md §5).
+    /// `switchPress`, never a tap: iOS has been seen to drop a tap on a switch, and once a held press (issue #34;
+    /// docs/04-test-plan.md §5).
     ///
-    /// There is no second touch. A touch the app has not acted on yet looks the same as one it dropped, so a second
-    /// could turn off what the first is turning on. CI run 51904447451 sent three taps on a slow simulator and the
-    /// switch ended off; its log cannot say which of them were dropped and which came late.
+    /// A touch the app has not acted on yet looks the same as one it dropped, so a second could turn off what the
+    /// first is turning on, and no wait rules that out: CI run 51904447451 sent three taps to a slow simulator, each
+    /// more than ten seconds after the one before, and the switch ended off. So there is one further touch on iOS, and
+    /// only where the test would otherwise fail: a look begun after the ten-second wait says off. Should the first
+    /// touch still have been on its way, the two normally leave the switch off and the test fails, as it would have.
+    /// This goes round the fault and does not fix it: the log names every switch touched twice, and `app:test` warns
+    /// of them.
     ///
     /// A switch that does not turn on fails the test with the element tree (`attachTree`).
     func toggleOn(in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
         // iOS reports a switch's value as the string "1"; macOS reports a checkbox's as the number 1.
+        func reading() -> String? { value.map { "\($0)" } }
+        if reading() == "1" { return }
+        guard touchSwitch(in: app, file: file, line: line) else { return }
+        if readsOn() { return }
+        #if os(iOS)
+            let late = reading()
+            if late == "1" { return }
+            if late == "0" {
+                print("UI-test note: \(identifier) read off after the ten-second wait; touched once more (issue #34)")
+                guard touchSwitch(in: app, file: file, line: line) else { return }
+                if readsOn() { return }
+            }
+        #endif
+        app.attachTree("turn on \(identifier)", target: identifier)
+        XCTFail("\(identifier) did not turn on", file: file, line: line)
+    }
+
+    /// Whether the switch reads on within ten seconds, or at one look after them: on a slow simulator reading the value
+    /// has taken 11 s, longer than the wait, so the wait can end on a look that began before the switch turned.
+    private func readsOn() -> Bool {
         let isOn = NSPredicate { element, _ in
             (element as? XCUIElement)?.value.map { "\($0)" } == "1"
         }
-        if isOn.evaluate(with: self) { return }
+        let turnedOn = XCTNSPredicateExpectation(predicate: isOn, object: self)
+        if XCTWaiter().wait(for: [turnedOn], timeout: 10) == .completed { return true }
+        guard isOn.evaluate(with: self) else { return false }
+        print("UI-test note: \(identifier) read on only after the ten-second wait")
+        return true
+    }
+
+    /// One touch on the switch, or a failed test where it never stood still. None if it reads on by the time it is at
+    /// rest: getting there takes several looks, in which an earlier touch may have been acted on.
+    private func touchSwitch(in app: XCUIApplication, file: StaticString, line: UInt) -> Bool {
         #if os(macOS)
             click()
         #else
@@ -150,27 +184,19 @@ extension XCUIElement {
             guard touched.comesToRest(in: app) else {
                 app.attachTree("turn on \(identifier)", target: identifier)
                 XCTFail("\(identifier) or the keyboard was still moving after ten looks", file: file, line: line)
-                return
+                return false
             }
+            if value.map({ "\($0)" }) == "1" { return true }
             touched.coordinate(withNormalizedOffset: CGVector(dx: hasControl ? 0.85 : 0.93, dy: 0.5))
                 .press(forDuration: Self.switchPress)
         #endif
-        let turnedOn = XCTNSPredicateExpectation(predicate: isOn, object: self)
-        if XCTWaiter().wait(for: [turnedOn], timeout: 10) == .completed { return }
-        // One more look, and no touch: on a slow simulator reading the value has taken 11 s, longer than the wait, so
-        // the wait can end on a look that began before the switch turned.
-        if isOn.evaluate(with: self) {
-            print("UI-test note: \(identifier) read on only after the ten-second wait")
-            return
-        }
-        app.attachTree("turn on \(identifier)", target: identifier)
-        XCTFail("\(identifier) did not turn on", file: file, line: line)
+        return true
     }
 
     #if os(iOS)
         /// How long `toggleOn` holds a switch. Measured on the Emergency Kit's switch, not derived from a known cause
         /// (issue #34): of first touches, presses of 0.3 s and longer all took (74 of 74), and taps of 0.06 to 0.07 s
-        /// missed 9 times in 66.
+        /// missed 9 times in 66. One press of 0.3 s has missed since (CI run 53064387528).
         private static let switchPress: TimeInterval = 0.3
 
         /// Whether the element and the keyboard are where they were at the look before, within ten looks. A touch made
