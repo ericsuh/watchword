@@ -187,6 +187,12 @@ extension XCUIElement {
                 return false
             }
             if value.map({ "\($0)" }) == "1" { return true }
+            // PROBE, never for main: the first touch of each switch is made on its label, where it does nothing.
+            SwitchProbe.touches += 1
+            if SwitchProbe.touches % 2 == 1 {
+                coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.5)).press(forDuration: Self.switchPress)
+                return true
+            }
             touched.coordinate(withNormalizedOffset: CGVector(dx: hasControl ? 0.85 : 0.93, dy: 0.5))
                 .press(forDuration: Self.switchPress)
         #endif
@@ -226,3 +232,5 @@ extension XCUIElement {
         }
     #endif
 }
+
+@MainActor private enum SwitchProbe { static var touches = 0 }
